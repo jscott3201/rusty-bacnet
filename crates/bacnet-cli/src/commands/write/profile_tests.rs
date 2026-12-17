@@ -83,7 +83,7 @@ fn loaded_as(
 
 /// An authorized profile that allows write sessions gives its workspace
 /// (made if missing), its danger and its transport; a command that isn't
-/// a write loads nothing.
+/// a write loads nothing, nor does a `file-write` that names none.
 #[test]
 fn an_authorized_profile_gives_its_workspace_and_transport() {
     let dangerous = Safety {
@@ -113,6 +113,27 @@ fn an_authorized_profile_gives_its_workspace_and_transport() {
     assert!(loaded(writem, dir.path()).unwrap().is_some());
     let read = &["bacnet", "read", "10.0.0.1", "av:1", "pv"];
     assert!(loaded(read, dir.path()).unwrap().is_none());
+    // A `file-write` loads one only when it names one (#3117).
+    let bare = &[
+        "bacnet",
+        "--allow-write",
+        "file-write",
+        "10.0.0.1",
+        "8",
+        "in.bin",
+    ];
+    assert!(loaded(bare, dir.path()).unwrap().is_none());
+    let file_write = &[
+        "bacnet",
+        "--allow-write",
+        "file-write",
+        "10.0.0.1",
+        "8",
+        "in.bin",
+        "--profile",
+        "lab",
+    ];
+    assert!(loaded(file_write, dir.path()).unwrap().is_some());
 }
 
 /// Refused before anything is sent: no `--profile` (naming it), transport

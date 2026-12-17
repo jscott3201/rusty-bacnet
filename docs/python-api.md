@@ -926,7 +926,9 @@ else:
   `port`, the File of each slot (`certificates`, or `file(slot)`), the
   `signing_request` File and whether `changes_pending`. A port that isn't a
   BACnet/SC port of revision 24 raises `BacnetNotScPortError`, one that names
-  no certificate File `BacnetNoCertificateFilesError`.
+  no certificate File `BacnetNoCertificateFilesError`. An Abort that ended
+  the read of a certificate File's reference raises `BacnetAbortError`
+  instead: it isn't the port's answer.
 - `stage_sc_certificate(files, slot, pem)` puts one PEM certificate, as bytes
   or str, in `"operational"`, `"issuer-1"` or `"issuer-2"`: File_Size 0, then
   the certificate. It is checked first, and nothing is sent when the slot

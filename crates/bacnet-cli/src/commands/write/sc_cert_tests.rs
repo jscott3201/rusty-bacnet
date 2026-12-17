@@ -31,6 +31,8 @@ fn caller(dangerous: bool) -> OneShot {
     OneShot {
         command: COMMAND,
         dangerous,
+        person: false,
+        certs: Box::default(),
     }
 }
 

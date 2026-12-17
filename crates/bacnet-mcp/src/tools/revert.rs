@@ -7,15 +7,18 @@
 //! plan grant that covers it, or for T1 the client's confirmation
 //! ([`revert_stdio`](super::revert_stdio)); attached, the person at the
 //! TUI. An entry nothing here may approve is left for a person, listed and
-//! audited as skipped; the others are put back. The desk reads each target
+//! audited as skipped; so is one for a person only, the strongest group's
+//! or a File's contents its device's BACnet/SC ports name ([`raised`],
+//! #3117), whoever would confirm it. The others are put back. The desk reads each target
 //! first and leaves one changed since its write. Entries another front end
 //! or principal wrote are refused. The revert runs on a task of its own
 //! under the workspace's lock, so one once started is recorded whatever
 //! happens to the call.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use bacnet_tool::safety::certs;
 use bacnet_tool::safety::ledger::{Entry, Ledger, Origin};
 use bacnet_tool::safety::{FrontEnd, Outcome, Unsent, revert_address, tiers};
 use bacnet_transport::port::TransportPort;
@@ -152,15 +155,21 @@ pub(crate) struct Reverting {
     pub(crate) skipped: Vec<Skip>,
 }
 
+/// The entries [`raised`] found for a person only, by ledger id, and why.
+pub(crate) type Raised = BTreeMap<u64, &'static str>;
+
 /// `entry` left for a person when it holds a write to the strongest group:
 /// bacnet_write never sends one now, but an entry a release before #2973
-/// wrote may, and putting its old value back is a write to it too. Read
-/// from the entry's raw identifiers, so one whose object identifier doesn't
-/// parse is checked as well.
-pub(super) fn held(entry: &Entry) -> Option<Skip> {
+/// wrote may, and putting its old value back is a write to it too. So is
+/// one `raised` names (#3117). Read from the entry's raw identifiers, so
+/// one whose object identifier doesn't parse is checked as well.
+pub(super) fn held(entry: &Entry, raised: &Raised) -> Option<Skip> {
     let object_type = ObjectType::from_raw(entry.object_type);
     let property = PropertyIdentifier::from_raw(entry.property);
-    let why = tiers::reach(object_type, property).person_only()?;
+    let why = match tiers::reach(object_type, property).person_only() {
+        Some(why) => why,
+        None => raised.get(&entry.id).copied()?,
+    };
     Some(Skip {
         entry: entry.clone(),
         reason: "person-only",
@@ -169,6 +178,51 @@ pub(super) fn held(entry: &Entry) -> Option<Skip> {
             entry.label()
         ),
     })
+}
+
+/// Which of `entries` put back a File's contents its device's BACnet/SC
+/// ports name, or any File's when they can't be learned, and why (#3117):
+/// each read where its write went, once the policy allows that address (one
+/// it refuses is left to the desk, which refuses it before anything is
+/// sent), the server's session remembering what each device named. An
+/// entry from before addresses were kept is for a person: nothing here
+/// reads a device the policy hasn't seen.
+pub(super) async fn raised<'e, T: TransportPort + 'static>(
+    ctx: &Ctx<T>,
+    entries: impl Iterator<Item = &'e Entry>,
+) -> Raised {
+    let mut raised = Raised::new();
+    let Ok(ops) = ctx.client() else {
+        return raised;
+    };
+    let (client, limits) = (ops.low_level(), ops.limits());
+    for entry in entries {
+        let (object_type, property) = (ObjectType::from_raw(entry.object_type), entry.property());
+        let static_tier = tiers::reach(object_type, property).person_only();
+        let Some(file) = entry.object().filter(|_| static_tier.is_none()) else {
+            continue;
+        };
+        if !certs::reached(object_type, property) {
+            continue;
+        }
+        let named = match &entry.address {
+            Some(address) => {
+                let at = address.clone().localized(client.network_number());
+                if ctx.allow(&at, entry.device).is_err() {
+                    continue;
+                }
+                ctx.writes
+                    .certs
+                    .named(client, limits, &at, entry.device)
+                    .await
+            }
+            None => Err(certs::UNADDRESSED),
+        };
+        if let Some(why) = certs::judged(file, named.as_deref().map_err(|why| *why)) {
+            raised.insert(entry.id, why);
+        }
+    }
+    raised
 }
 
 /// The audit record of an entry left for a person: a `revert` with outcome
@@ -280,7 +334,12 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let chosen = |e: &&Entry| {
         ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
     };
-    for entry in entries.iter().filter(chosen).filter(|e| held(e).is_none()) {
+    let unraised = Raised::new();
+    for entry in entries
+        .iter()
+        .filter(chosen)
+        .filter(|e| held(e, &unraised).is_none())
+    {
         match &entry.address {
             Some(address) => ctx.allow(&address.clone().localized(own), entry.device)?,
             None if !ctx.policy.allows_device(entry.device) => {
@@ -305,14 +364,17 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     let sending = write_task::sending();
     if ctx.attached.is_some() {
         // The TUI holds the workspace: the person there confirms the
-        // revert, and its desk does it (#2185). An entry for the strongest
-        // group is skipped, audited and reported, left in the ledger for a
+        // revert, and its desk does it (#2185). An entry for a person only
+        // is skipped, audited and reported, left in the ledger for a
         // person, and the others are put back.
-        let skipped: Vec<Skip> = entries.iter().filter(chosen).filter_map(held).collect();
+        let raised = raised(ctx, entries.iter().filter(chosen)).await;
+        let skipped: Vec<Skip> = (entries.iter().filter(chosen))
+            .filter_map(|e| held(e, &raised))
+            .collect();
         let skipping = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
         audit_skipped(&workspace, &skipping, &skipped).await;
         let skipping = (workspace, account, sending, fields);
-        return attached(ctx, &entries, (wanted, skipped), skipping).await;
+        return attached(ctx, &entries, (wanted, skipped, raised), skipping).await;
     }
     let handoff = (workspace, account, sending, fields);
     super::revert_stdio::run(ctx, (raw, retry, peer), (wanted, &entries), handoff).await
@@ -325,7 +387,7 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 async fn attached<T: TransportPort + 'static>(
     ctx: &Arc<Ctx<T>>,
     entries: &[Entry],
-    (wanted, skipped): (Option<BTreeSet<u64>>, Vec<Skip>),
+    (wanted, skipped, raised): (Option<BTreeSet<u64>>, Vec<Skip>, Raised),
     (workspace, account, sending, fields): (
         crate::policy::Workspace,
         Arc<bacnet_ops::limits::Account>,
@@ -342,7 +404,7 @@ async fn attached<T: TransportPort + 'static>(
             ours(e, &ctx.principal)
                 && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
                 && e.undo().is_some()
-                && held(e).is_none()
+                && held(e, &raised).is_none()
         })
         .cloned()
         .collect();
@@ -419,7 +481,7 @@ async fn attached<T: TransportPort + 'static>(
                 .filter(|e| {
                     ours(e, &ctx.principal)
                         && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
-                        && held(e).is_none()
+                        && held(e, &raised).is_none()
                 })
                 .map(|e| Undone {
                     entry: e.clone(),

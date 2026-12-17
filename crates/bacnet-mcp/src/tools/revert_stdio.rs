@@ -10,6 +10,8 @@
 //!
 //! An entry nothing here may approve is left for a person: listed under
 //! `skipped` with the approver's reason, audited, and kept in the ledger.
+//! So is one for a person only ([`held`]), with `person-only`, before any
+//! approver is asked.
 //! The others go through the desk on a task of its own, under the
 //! workspace's lock, where the entries are sorted again as the ledger holds
 //! them then; the desk reads each target before it writes.
@@ -28,7 +30,7 @@ use bacnet_types::hex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::revert::{NAME, Skip, body, held, ours, skipped_record};
+use super::revert::{NAME, Raised, Skip, body, held, ours, raised, skipped_record};
 use super::write::{self, Peer, Retry, Step};
 use super::write_task::{hand_off, open};
 use crate::context::Ctx;
@@ -100,13 +102,19 @@ fn tier(entry: &Entry) -> Option<(Tier, Option<&'static str>)> {
     }
 }
 
-/// Sort the `chosen` ones of `entries` (oldest first): the strongest group
-/// left for a person, then each by its revert's tier, against `plan` when
-/// one is in force: what it covers, or with none T1.
-fn sort(entries: &[Entry], chosen: impl Fn(&Entry) -> bool, plan: Option<&PlanGrant>) -> Sorted {
+/// Sort the `chosen` ones of `entries` (oldest first): those for a person
+/// only (the strongest group, and those `raised`) left for a person, then
+/// each by its revert's tier, against `plan` when one is in force: what it
+/// covers, or with none T1.
+fn sort(
+    entries: &[Entry],
+    chosen: impl Fn(&Entry) -> bool,
+    plan: Option<&PlanGrant>,
+    raised: &Raised,
+) -> Sorted {
     let mut sorted = Sorted::default();
     for entry in entries.iter().filter(|e| chosen(e)) {
-        if let Some(skip) = held(entry) {
+        if let Some(skip) = held(entry, raised) {
             sorted.skipped.push(skip);
             continue;
         }
@@ -220,7 +228,8 @@ pub(super) async fn run<T: TransportPort + 'static>(
         let chosen = |e: &Entry| {
             ours(e, &ctx.principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
         };
-        let sorted = sort(entries, chosen, None);
+        let raised = raised(ctx, entries.iter().filter(|e| chosen(e))).await;
+        let sorted = sort(entries, chosen, None, &raised);
         let approver = ClientElicitation {
             arm: ctx.policy.writes.arm,
             armed: ctx.writes.is_armed(),
@@ -278,17 +287,20 @@ async fn task<T: TransportPort + 'static>(
     let chosen =
         |e: &Entry| ours(e, &principal) && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id));
     let entries = desk.entries();
+    // Read again as the ledger holds them now, the session remembering
+    // each device's Files: the same answer, but for an entry written since.
+    let raised = raised(&ctx, entries.iter().filter(|e| chosen(e))).await;
     let (via, sorted) = match how {
         How::Plan => match ctx.writes.plan(&ctx.policy.writes) {
             // The grant ended after the call looked: each entry is left,
             // and recorded so, as when its budget runs out.
             None => {
-                let mut sorted = sort(&entries, chosen, None);
+                let mut sorted = sort(&entries, chosen, None, &raised);
                 sorted.leave_all(("plan-spent", "the plan grant ended".into()));
                 (None, sorted)
             }
             Some(plan) => {
-                let mut sorted = sort(&entries, chosen, Some(plan));
+                let mut sorted = sort(&entries, chosen, Some(plan), &raised);
                 // Counted under the workspace's lock, which `desk` holds,
                 // before anything is sent, as a planned write is.
                 let n = u32::try_from(sorted.approvable.len()).unwrap_or(u32::MAX);
@@ -306,7 +318,7 @@ async fn task<T: TransportPort + 'static>(
             via,
             arm,
         } => {
-            let sorted = sort(&entries, chosen, None);
+            let sorted = sort(&entries, chosen, None, &raised);
             if digest(&sorted.approvable) != confirmed {
                 let detail = "the entries confirmed have changed";
                 let fields = json!({ "why": "stale", "detail": detail });
@@ -324,7 +336,7 @@ async fn task<T: TransportPort + 'static>(
             (Some(via), sorted)
         }
         How::Unasked(refusal) => {
-            let mut sorted = sort(&entries, chosen, None);
+            let mut sorted = sort(&entries, chosen, None, &raised);
             sorted.leave_all(refusal.unwrap_or(("unconfirmed", UNASKED.into())));
             (None, sorted)
         }

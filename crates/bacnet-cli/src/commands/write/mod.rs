@@ -5,10 +5,13 @@
 //! read, planned, confirmed and sent on the shared write desk (`desk`).
 //! Both need the `tui` feature, which holds the profiles: without it a
 //! write is refused, naming the feature. `sc-cert` (#2852) runs on the
-//! same desk with its own steps (`sc_cert`).
+//! same desk with its own steps (`sc_cert`), and so does a `file-write`
+//! given a profile (`file_write`, #3117).
 
 #[cfg(feature = "tui")]
 pub(crate) mod desk;
+#[cfg(feature = "tui")]
+pub(crate) mod file_write;
 #[cfg(feature = "tui")]
 mod parse;
 #[cfg(feature = "tui")]
@@ -30,9 +33,9 @@ use crate::transport::TransportArgs;
 #[cfg(feature = "tui")]
 pub(crate) use profile::WriteProfile;
 
-/// Load the profile a `write`, `writem` or `sc-cert` names into `cli` before anything
-/// is sent (`profile::load`); refused without the `tui` feature, which
-/// holds the profiles. Any other command is left alone.
+/// Load the profile a `write`, `writem`, `sc-cert` or `file-write` names into `cli`
+/// before anything is sent (`profile::load`); refused without the `tui`
+/// feature, which holds the profiles. Any other command is left alone.
 pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
     #[cfg(feature = "tui")]
     {
@@ -46,6 +49,9 @@ pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
             Some(Command::Write { .. }) => "write",
             Some(Command::Writem { .. }) => "writem",
             Some(Command::ScCert { .. }) => "sc-cert",
+            Some(Command::FileWrite {
+                profile: Some(_), ..
+            }) => "file-write",
             _ => return Ok(()),
         };
         let message = format!(

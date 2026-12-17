@@ -2712,9 +2712,11 @@ CLI's `sc-cert` command.
     the Command fails the command, recorded as `verdict_unread`.
 - *MCP* has none of these writes. The tier table keeps a Network Port's
   Command for a person only, and a File's File_Size, a stage's first
-  step, is T3 by the File's type, which a plan grant never covers. A
-  test pins both refusals with the tool list, so a tool that would write
-  a File's data or reinitialize a device changes that test first.
+  step, is T3 by the File's type, which a plan grant never covers; to a
+  File the device's BACnet/SC port names it is for a person only too
+  (§6.24). A test pins the refusals with the tool list, so a tool that
+  would write a File's data or reinitialize a device changes that test
+  first.
 - *The request paths* of WriteProperty and AtomicWriteFile in the client
   and the server behave as before: the steps are new callers. The
   client's sizing of a confirmed request now sits in helpers its send
@@ -2804,6 +2806,104 @@ CLI's `sc-cert` command.
   sent again before the hold only asks the policy again, and the
   admission test makes its certificate before it holds a write.
 
+### 6.24 As built (#3117): a certificate File is for a person only
+
+The tier table judges a write by object type and property, so File_Size
+was T3 on every File. On a File a port names, File_Size 0 empties a
+certificate staged or waiting there: the link runs on until an
+activation, but the port's next validation fails, and another person's
+stage is undone. Decision (maintainer, 2026-12-17): by reference. Before
+judging the write, read which Files the device's Network Ports name,
+cached per device, and raise only those to person-only.
+
+- *What is read.* `bacnet_tool::safety::certs` reads the device's
+  Object_List, then each Network Port's `ScPortFiles::PROPERTIES`
+  (network type, the operational and issuer Files, the signing request's
+  File, Changes_Pending), decoded by `ScPortFiles::from_rows`, the decode
+  `Device::sc_port` uses, so there is one reader. A ReadPropertyMultiple
+  that fails whole is read again a property at a time
+  (`Reader::properties_or_each`), as `Device::sc_port` was. The signing
+  request's File is raised too: its contents are the device's.
+- *Fails closed.* When the Files can't be learned, every File write to
+  the device is for a person only, and the reason says the tool could not
+  learn whether the File holds a port's certificate, then why: the device
+  silent, an Abort (never the device's answer, whether it ends the whole
+  read or one property's row of a read a property at a time; one for a
+  read too long says so), the device's Error or Reject, an Object_List
+  read only in part, a port with a vendor's network type (values 64 and
+  up, which may be an SC port on a device before 24), or an SC port that
+  names no Files. A device with no Network Port, or none of SC (a
+  standard type), names none, and its File writes keep T3.
+  `ScPortFiles::from_rows` keeps the same line for `sc-cert`: an aborted
+  network type or certificate File row comes back as the Abort, where it
+  was taken before as the port having no such File, and it wins over the
+  device's Error for another row, in any order of rows.
+- *One place decides.* The desk's `prepare` reads the Files once per
+  preview for a write of a File's File_Size, sets `Planned::person_only`
+  and plans it at T3 for the strongest group's reason. The desk's
+  `commit` and `revert` refuse a write or revert for a person only for a
+  caller that isn't a person's (`Caller::person`), whatever approved it.
+  The paths: the TUI's write and revert (a person, confirmed at T3); the
+  one-shot `write` and `writem` (at a terminal alone, once the instance
+  is typed); `bacnet_write` without a plan, under one, and on a client's
+  confirmed retry (refused as `person-only` before anything is asked;
+  attached, before the TUI is asked); `bacnet_revert` on stdio and
+  attached (left for a person as `person-only`, read after the policy
+  allows the entry's address). Attached, the agent's server previews on
+  its own memory of the ports and the TUI's desk prepares again on its
+  own before sending: when that one knows the File as a certificate's,
+  the desk refuses it, recorded, though the server's preview didn't.
+  `sc-cert stage` is person-only already and doesn't read the Files
+  twice: it writes the port's own Files.
+- *`file-write`.* An AtomicWriteFile, outside the desk. To a File a port
+  names it is refused, naming `sc-cert stage`, which writes a port's
+  certificate Files. On a device whose references can't be learned it
+  goes from a person alone: with `--profile NAME` at a terminal, the
+  reason shown and the device instance typed, recorded in the profile's
+  audit log as `sending` first (not sent if that record fails) and with
+  its outcome after. After the prompt the ports are read again, and a
+  File they now name is refused as above. It is refused off a terminal,
+  and without a profile, which leaves no audit log to record it in; a
+  failed read of the device's instance is recorded too. On a device that
+  names none it goes as before, recorded when a profile is given.
+- *Effect.* A File a port names, or any File on a device whose
+  references can't be learned, has no MCP path for File_Size at all: no
+  plan covers it, and a person's approval at an attached TUI doesn't
+  either, since the TUI's desk sees a hosted agent's caller. The one-shot
+  `write` with `--accept-tier t3` off a terminal no longer sends it.
+  Every other File's File_Size stays T3 as before.
+- *Cache.* Per session (the TUI's, an MCP server's, a one-shot command's),
+  keyed by the device's instance and address in its local form, so a
+  device re-addressed, or another one at the address, is read again. A
+  failed read isn't kept. A write through the desk to one of the
+  properties read, or a ReinitializeDevice from the TUI, has the device
+  read again before its next File write; the Files it named before stay
+  for a person only beside the new ones, so what the session knew only
+  ever adds Files. Of those properties only Operational_Certificate_File
+  is past the ledger's limit (4194303); Issuer_Certificate_Files and
+  Certificate_Signing_Request_File go through the desk, and over MCP with
+  a person's approval at an attached TUI, so a write to either clears
+  the device's entry too. A read that was out across such a change is
+  kept as stale, merged with what was known: its Files stay for a person
+  only, and the next write reads the device again. Past 1,024 devices a
+  new one is read for each write.
+- *The limit.* A reference changed another way (another client, another
+  session, the device's own console) after the session read it isn't
+  seen until the session ends or the tool changes the device. The
+  references are written rarely, and only on a dangerous profile.
+- *Not covered.* Record_Count of a record-access File (no certificate
+  File is one). A write that names the File's data by another property.
+  DeleteObject of a File a port names, which the object-management
+  commands send without reading the references. In attached mode the two
+  memories of the ports (the server's for the preview, the TUI's for the
+  send) can disagree; the send's is the one that refuses. `file-write`
+  keeps no memory between runs and reads the references on every run: on
+  an MS/TP device that doesn't segment, an Object_List read an element at
+  a time, then each port's properties.
+- *perf-counts.* Unchanged: the harness builds neither `bacnet-ops` nor
+  `bacnet-tool`, and the request paths of the client and server are not
+  touched.
+
 ## 7. Identity
 
 ### 7.1 One helper
@@ -2883,7 +2983,7 @@ same registration.
 |---|---|---|---|
 | Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on `BACnetServer`, unprefixed on `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
 | CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
-| MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, and a plan grant never covers a write whose tier comes from the object type |
+| MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, a plan grant never covers a write whose tier comes from the object type, and File_Size to a File an SC port names is for a person only (§6.24) |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |
 | bacnet-ops | none | decoders and labels for the four constructed types and BACnetHealth (raw octets only as a fallback) | the stage-validate-activate flow as a typed client call, for the CLI and Python |
 

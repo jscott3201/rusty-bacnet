@@ -558,8 +558,8 @@ fn state_text(element: Option<Result<Vec<u8>, String>>) -> Planned {
     };
     // The rows hold no State_Text: an indexed write reads its element alone.
     let read = PreRead {
-        rows: Vec::new(),
         element,
+        ..PreRead::default()
     };
     preview(&[spec], &[read], |_, _, _| false, false, false)
         .unwrap()
@@ -618,8 +618,8 @@ fn writing_index_0_is_a_resize_with_no_pre_image() {
         ..spec(Some("4"), 12)
     };
     let read = PreRead {
-        rows: Vec::new(),
         element: Some(Ok(encoded(&[PropertyValue::Unsigned(3)]))),
+        ..PreRead::default()
     };
     let planned = preview(&[spec], &[read], |_, _, _| false, false, false)
         .unwrap()

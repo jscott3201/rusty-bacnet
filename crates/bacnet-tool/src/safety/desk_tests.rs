@@ -6,7 +6,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::*;
-use crate::safety::ledger::State;
+use crate::safety::ledger::{Place, State};
 use crate::safety::{Effect, FrontEnd, Occupancy, Stored, Tier};
 
 /// A caller at `level`, refusing with `refusal`.
@@ -67,6 +67,7 @@ fn planned(priority: u8, gate: Gate) -> Planned {
         notes: Vec::new(),
         gate,
         why: None,
+        person_only: None,
     }
 }
 

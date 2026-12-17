@@ -8,6 +8,8 @@ fn caller() -> OneShot {
     OneShot {
         command: "write",
         dangerous: false,
+        person: false,
+        certs: Box::default(),
     }
 }
 

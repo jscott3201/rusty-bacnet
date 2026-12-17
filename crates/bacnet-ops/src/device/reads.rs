@@ -21,8 +21,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 use super::{Device, DeviceAddress, path_to};
 use crate::client::batch::{self, BatchRow, Batched, Missing};
 use crate::client::{
-    DEVICE_PROPERTIES, DeviceSummary, Halt, ListRead, Naming, PagedLog, ReadVia, RpmFailure,
-    Wanted, device_error, failed_locally, rpm_failure, unreachable,
+    DEVICE_PROPERTIES, DeviceSummary, ListRead, Naming, PagedLog, ReadVia, Wanted, device_error,
 };
 use crate::error::OpsError;
 use crate::format::{Floats, LogColumns, PropertyError, RawRow, StateTexts, Value, ValueFormat};
@@ -192,29 +191,12 @@ impl<T: TransportPort + 'static> Device<T> {
         wanted: Wanted<'_>,
     ) -> Result<(Vec<RawRow>, ReadVia), Error> {
         let mut reader = self.client.reader(at, self.instance());
-        let read = reader.properties(object, wanted).await;
+        // An RPM the device failed as a whole, not by refusing the service
+        // or for its size, is read by ReadProperty this time, as a bulk
+        // read reads such a batch.
+        let read = reader.properties_or_each(object, wanted).await;
         self.client.settle(&reader);
-        match read {
-            // An RPM the device failed as a whole, not by refusing the
-            // service or for its size: read this object by ReadProperty
-            // this time, as a bulk read reads such a batch. Not when the
-            // client's own link failed it (#1833): ReadProperty would fail
-            // the same way.
-            Err(Halt::Device(error))
-                if reader.rpm
-                    && !unreachable(&error)
-                    && !failed_locally(&error)
-                    && rpm_failure(&error) == RpmFailure::Other =>
-            {
-                tracing::debug!(
-                    "{object}: the RPM failed as a whole ({error}); reading one property at a time"
-                );
-                let mut once = self.client.reader(at, self.instance());
-                once.rpm = false;
-                once.properties(object, wanted).await.map_err(device_error)
-            }
-            read => read.map_err(device_error),
-        }
+        read.map_err(device_error)
     }
 
     /// The device's Object_List: whole, or element by element when the

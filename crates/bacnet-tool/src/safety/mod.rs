@@ -7,6 +7,9 @@
 //!   the pre-image, what Present_Value will do, and the tier.
 //! - [`tiers`]: the tier of a write with no priority, by object type and
 //!   property (#2973).
+//! - [`certs`]: which Files a device's BACnet/SC ports keep their
+//!   certificates in, read before a write that reaches a File's contents is
+//!   judged, so that one to such a File is for a person only (#3117).
 //! - [`ledger`]: every change still in effect, with its pre-image, saved to
 //!   the profile workspace after each change so it outlives a crash.
 //! - [`audit`]: the append-only `audit.jsonl`.
@@ -20,6 +23,7 @@
 //! even when the caller goes away under a write.
 
 pub mod audit;
+pub mod certs;
 pub mod desk;
 pub mod file;
 pub mod ledger;
@@ -316,6 +320,11 @@ pub struct Planned {
     /// Why its tier is above T1, in one short clause; `None` at T1 or
     /// blocked.
     pub why: Option<&'static str>,
+    /// Why it is for a person only, when it is (T3, and never sent by an
+    /// agent): the table's strongest group ([`tiers::Reach::PersonOnly`]),
+    /// or a write that reaches a File its device's BACnet/SC ports name,
+    /// or any File when they couldn't be learned ([`certs`], #3117).
+    pub person_only: Option<&'static str>,
 }
 
 impl Planned {
@@ -379,7 +388,7 @@ pub struct Preview {
 impl Preview {
     /// True when `fresh`, read again just before sending, plans the same
     /// writes as this confirmed preview: the same pre-images, slot holders
-    /// and priorities.
+    /// and priorities, and none for a person only that wasn't (#3117).
     pub fn unchanged(&self, fresh: &Preview) -> bool {
         self.items.len() == fresh.items.len()
             && self.items.iter().zip(&fresh.items).all(|(a, b)| {
@@ -387,7 +396,13 @@ impl Preview {
                     && (a.occupancy == b.occupancy)
                     && (a.priority == b.priority)
                     && (a.commandable == b.commandable)
+                    && (a.person_only == b.person_only)
             })
+    }
+
+    /// Its first write for a person only, and why ([`Planned::person_only`]).
+    pub fn person_only(&self) -> Option<(&Planned, &'static str)> {
+        (self.items.iter()).find_map(|item| Some((item, item.person_only?)))
     }
 
     /// The service it goes out as.

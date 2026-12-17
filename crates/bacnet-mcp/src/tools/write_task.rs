@@ -19,7 +19,7 @@ use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
-use super::write::{Args, blocked, context, items, over_mcp};
+use super::write::{Args, blocked, context, for_a_person, items, over_mcp};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::Workspace;
@@ -145,6 +145,10 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
             return Err(ToolError::refused("stale", format!("{STALE}: {detail}")));
         }
     };
+    if let Some(error) = for_a_person(&fresh) {
+        desk_refusal(&desk, &caller, &error, &fresh).await;
+        return Err(error);
+    }
     if let Some(minutes) = state.arm {
         ctx.writes.arm(minutes, args.reason.clone());
         let fields = json!({ "minutes": minutes, "reason": args.reason });
@@ -184,6 +188,11 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
         )
         .await
         .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
+    // No plan grant covers a write for a person only (#3117).
+    if let Some(error) = for_a_person(&preview) {
+        desk_refusal(&desk, &refusing, &error, &preview).await;
+        return Err(error);
+    }
     let tier = match preview.gate.clone() {
         Gate::Allowed(tier) => over_mcp(&mut preview, tier),
         Gate::Blocked(why) => {

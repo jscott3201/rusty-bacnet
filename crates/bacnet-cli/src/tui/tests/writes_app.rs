@@ -344,6 +344,7 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
         why: None,
+        person_only: None,
     };
     let mut ledger = Ledger::open(dir.path()).unwrap();
     let id = ledger.begin(
@@ -424,6 +425,7 @@ fn write(before: Stored, value: Stored) -> Change {
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
         why: None,
+        person_only: None,
     };
     Change::Write(Box::new(Preview {
         address,

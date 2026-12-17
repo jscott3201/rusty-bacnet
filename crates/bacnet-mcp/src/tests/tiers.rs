@@ -8,7 +8,6 @@
 
 use bacnet_objects::access_control::AccessDoorObject;
 use bacnet_objects::command::CommandObject;
-use bacnet_objects::file::FileObject;
 use bacnet_objects::schedule::ScheduleObject;
 use bacnet_tool::safety::ledger::{Ledger, Origin};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
@@ -16,6 +15,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use serde_json::{Value, json};
 
+use super::cert_files::{add_port, file_size};
 use super::plan::{authorized, plan};
 use super::writes::{answered, audit, call, meta, one, revert, slot, writes};
 use super::{LAB, LAB_MAC, Lab};
@@ -308,6 +308,7 @@ fn old_command_entry(dir: &std::path::Path) -> u64 {
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
         why: None,
+        person_only: None,
     };
     let mut ledger = Ledger::open(dir).unwrap();
     let place = bacnet_tool::safety::ledger::Place::default();
@@ -426,12 +427,13 @@ async fn a_plan_never_covers_priority_for_writing() {
 /// note §8): VALIDATE_CHANGES to a Network Port's Command is refused as
 /// for a person only, with a plan grant that names Command and nothing
 /// sent. `bacnet_write` reaches a File's File_Size, a stage's first step,
-/// which empties a certificate File; it is refused as well, with a plan
-/// grant that names File_Size, since its tier comes from the File's type,
-/// which a plan can't name, and the File keeps its data. No tool sends
-/// AtomicWriteFile or ReinitializeDevice, so neither a certificate nor an
-/// activation can go: the tools are these, and a new one is checked
-/// against this first.
+/// which empties a certificate File: to a File the device's BACnet/SC port
+/// names it is refused as for a person only too (#3117), with a plan grant
+/// that names File_Size, and the File keeps its data. To another File it
+/// stays outside the plan, since its tier comes from the File's type,
+/// which a plan can't name. No tool sends AtomicWriteFile or
+/// ReinitializeDevice, so neither a certificate nor an activation can go:
+/// the tools are these, and a new one is checked against this first.
 #[tokio::test(start_paused = true)]
 async fn a_bacnet_sc_port_s_certificate_steps_stay_outside_mcp() {
     let dir = tempfile::tempdir().unwrap();
@@ -439,10 +441,8 @@ async fn a_bacnet_sc_port_s_certificate_steps_stay_outside_mcp() {
     let mut grant = plan(10);
     grant.properties = vec![PropertyIdentifier::COMMAND, PropertyIdentifier::FILE_SIZE];
     policy.writes.plan = authorized(dir.path(), grant);
-    let mut lab = Lab::start(policy).await;
-    let mut certificate = FileObject::new(5, "Operational certificate", "text/plain").unwrap();
-    certificate.set_data(b"-----BEGIN CERTIFICATE-----".to_vec());
-    lab.add_object(Box::new(certificate)).await;
+    let mut lab = Lab::start_r24(policy).await;
+    add_port(&lab).await;
     let before = lab.sends().len();
     let validate = unprioritized("network-port:2", "command", json!(9));
     let reply = call(&mut lab, "bacnet_write", validate, json!({})).await;
@@ -452,19 +452,18 @@ async fn a_bacnet_sc_port_s_certificate_steps_stay_outside_mcp() {
     let emptied = unprioritized("file:5", "file-size", json!(0));
     let reply = call(&mut lab, "bacnet_write", emptied, json!({})).await;
     let (reason, message) = refusal(&reply);
+    assert_eq!(reason, "person-only", "{reply}");
+    assert!(message.contains("certificate"), "{message}");
+    points_only_at_the_tui(&message);
+    let unnamed = unprioritized("file:8", "file-size", json!(0));
+    let reply = call(&mut lab, "bacnet_write", unnamed, json!({})).await;
+    let (reason, message) = refusal(&reply);
     assert_eq!(reason, "outside-plan", "{reply}");
     assert!(message.contains("not object types"), "{message}");
-    let oid = ObjectIdentifier::new(ObjectType::FILE, 5).unwrap();
-    let size = {
-        let db = lab.server.database().read().await;
-        let file = db.get(&oid).unwrap();
-        file.read_property(PropertyIdentifier::FILE_SIZE, None)
-    };
-    assert_eq!(
-        size.unwrap(),
-        PropertyValue::Unsigned(27),
-        "nothing written"
-    );
+    for instance in [5, 8] {
+        let size = file_size(&lab, instance).await;
+        assert_eq!(size, PropertyValue::Unsigned(27), "nothing written");
+    }
 
     let tools = lab
         .agent

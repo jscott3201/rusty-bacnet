@@ -18,9 +18,10 @@ use bacnet_ops::raw::{Halt, Reader};
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::class::Class;
 use bacnet_tool::safety::audit::Context;
+use bacnet_tool::safety::certs::CertFiles;
 use bacnet_tool::safety::desk::{Caller, Desk, STALE, Sent, Unplanned};
 use bacnet_tool::safety::ledger::Origin;
-use bacnet_tool::safety::{Gate, Level, Outcome, Preview, Tier, WriteSpec, item_json, text, tiers};
+use bacnet_tool::safety::{Gate, Level, Outcome, Preview, Tier, WriteSpec, item_json, text};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -80,6 +81,14 @@ pub(super) struct OneShot {
     pub(super) command: &'static str,
     /// The profile's `dangerous`.
     pub(super) dangerous: bool,
+    /// A person at a terminal answers its confirmations: a write for a
+    /// person only may go, once typed for (#2973, #3117).
+    pub(super) person: bool,
+    /// Which Files the device's BACnet/SC ports name, read once for the
+    /// command's writes (#3117). Boxed: the `sc-cert` step, which never
+    /// reads them through the desk, holds its caller across its requests,
+    /// and its future has a bound (`future_size_tests`).
+    pub(super) certs: Box<CertFiles>,
 }
 
 impl Caller for OneShot {
@@ -101,6 +110,14 @@ impl Caller for OneShot {
 
     fn may_look(&self) -> bool {
         false
+    }
+
+    fn person(&self) -> bool {
+        self.person
+    }
+
+    fn cert_files(&self) -> Option<&CertFiles> {
+        Some(&self.certs)
     }
 }
 
@@ -136,6 +153,8 @@ pub(crate) async fn send<T: TransportPort + 'static>(
     let caller = OneShot {
         command,
         dangerous: workspace.dangerous,
+        person: confirm.interactive(),
+        certs: Box::default(),
     };
     desk.settle_abandoned(&caller).await;
     let rate = RequestLimits::new(0);
@@ -229,14 +248,13 @@ pub(crate) async fn send<T: TransportPort + 'static>(
 
 /// The first write of `preview` that is for a person only, as its target
 /// and why: one a person sends only at a terminal, typing the device
-/// instance (#2973).
+/// instance (#2973), as the table's strongest group or a File the device's
+/// BACnet/SC ports name (#3117).
 fn person_only(preview: &Preview) -> Option<String> {
-    preview.items.iter().find_map(|item| {
-        let spec = &item.spec;
-        let why = tiers::reach(spec.object.object_type(), spec.property).person_only()?;
-        let target = format!("{} {}", object_label(spec.object), kebab(spec.property));
-        Some(format!("{target} is for a person only: {why}"))
-    })
+    let (item, why) = preview.person_only()?;
+    let spec = &item.spec;
+    let target = format!("{} {}", object_label(spec.object), kebab(spec.property));
+    Some(format!("{target} is for a person only: {why}"))
 }
 
 /// The refusal of a write for a person only with stdin not a terminal.
@@ -316,6 +334,8 @@ pub(crate) fn open(
     let caller = OneShot {
         command,
         dangerous: workspace.dangerous,
+        person: false,
+        certs: Box::default(),
     };
     // A record that wasn't written goes with the refusal, which `main`
     // prints: no log subscriber is set up this early.
@@ -362,7 +382,7 @@ async fn refused(
 
 /// The instance of the device at `address`: its Device object's identifier,
 /// read by the wildcard instance, which a device answers as its own.
-async fn instance<T: TransportPort + 'static>(
+pub(super) async fn instance<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
     address: &DeviceAddress,

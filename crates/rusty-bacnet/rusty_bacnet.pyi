@@ -4654,7 +4654,9 @@ class Device:
         On await: ``BacnetNotScPortError`` for another object type (nothing
         sent) or network type, ``BacnetNoCertificateFilesError`` when the
         port names no File for a certificate, and the device's refusal or
-        silence as for a read."""
+        silence as for a read. An Abort that ended the read of a certificate
+        File's reference raises ``BacnetAbortError``, not
+        ``BacnetNoCertificateFilesError``: it isn't the port's answer."""
         ...
 
     def stage_sc_certificate(

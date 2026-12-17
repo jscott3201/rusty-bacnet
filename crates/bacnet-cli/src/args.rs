@@ -772,6 +772,12 @@ pub(crate) enum Command {
         start: i32,
         /// Input file path.
         input: String,
+        /// The profile whose transport sends it and whose audit log records
+        /// it first. A File on a device whose Network Ports can't be read
+        /// goes only with one, from a person at a terminal (#3117);
+        /// transport flags are refused with it.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
 
     /// List the serial ports to pass to --mstp (a JSON array of names,

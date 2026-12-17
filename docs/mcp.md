@@ -623,7 +623,18 @@ so it takes back that one change and nothing another commander did.
   Program's Program_Change and a Network Port's Command are never sent
   (`person-only`, before the device is looked up or anything read, plan
   or not, at any priority): a person sends them from the bacnet TUI, at
-  T3. Over MCP a write that isn't on the T1 allow-list (Present_Value of
+  T3. So is File_Size of a File a BACnet/SC port of the device keeps a
+  certificate or signing request in (#3117): before the first such write
+  to a device the server reads its Network Ports, once for the session,
+  and refuses File_Size to the Files they name as `person-only`, after
+  that read and before anything is asked or sent; a batch holding one is
+  refused whole. When the Files can't be learned (the device silent, an
+  Abort, its Error, a port of a vendor's network type, or an SC port that
+  names no Files), every File's File_Size there is refused the same way,
+  saying the server couldn't learn whether the File holds a certificate.
+  Such a File has no path over MCP at all: no plan covers it, and a
+  person's approval at an attached TUI doesn't either. A device with no
+  SC port leaves its Files at T3, as before. Over MCP a write that isn't on the T1 allow-list (Present_Value of
   an input, output or value object; a name other than the Device's; a
   description or location; state texts other than an output's; units) is
   T3 at any priority (an Accumulator's or an Access Door's Present_Value
@@ -763,7 +774,9 @@ so it takes back that one change and nothing another commander did.
   ledger, and gets an audit record (`revert`, outcome `skipped`); it
   doesn't make the call an error. That includes an entry an older release
   wrote for the `person-only` group, which is never reverted over MCP
-  (#2973). It sends no Who-Is:
+  (#2973), and an entry for File_Size of a File an SC port names, or of
+  any File on a device whose ports can't be read (#3117), read where the
+  entry's write went once the policy allows that address. It sends no Who-Is:
   an entry whose device the discovery table can't place (a routed station
   with no row, or an entry from before addresses were kept whose instance
   no row claims) is reported not reverted, saying why.
@@ -812,7 +825,8 @@ so it takes back that one change and nothing another commander did.
   properties, not object types: a write the table raises is covered when
   its property is listed, except that `present-value` covers only the
   input, output and value objects (never a Schedule's, Timer's, Channel's,
-  Staging's or Accumulator's), nothing covers the `person-only` group, and
+  Staging's or Accumulator's), nothing covers the `person-only` group
+  (File_Size of a File an SC port names among it, #3117), and
   nothing covers a property whose value is itself a priority, an address
   or a place to write or report to, or what an object writes at its own
   priority (`priority-for-writing`, `priority-array`, references,
@@ -1094,8 +1108,11 @@ stderr; when the TUI ends the session it exits cleanly.
   works on stdio).
   - A write's first call reads the targets and previews the change at its
     tier over MCP (a write off the T1 allow-list is T3 at any priority,
-    and the dialog says why; priority 6 and the `person-only` group are
-    refused). The call then waits, outside its `call_budget_s`, for the
+    and the dialog says why; priority 6 and the `person-only` group,
+    File_Size of a File an SC port names among it, are refused). The
+    TUI's desk reads the ports again on its own memory of them before it
+    sends, and refuses, recorded, a File it knows as a certificate's that
+    the server's read didn't. The call then waits, outside its `call_budget_s`, for the
     TUI's answer.
   - The request opens the TUI's preview dialog under an "agent request"
     banner naming the agent (its connection number, and the name its

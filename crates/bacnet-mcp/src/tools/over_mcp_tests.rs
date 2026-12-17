@@ -40,6 +40,7 @@ fn at_16(object_type: ObjectType, tier: Tier) -> Preview {
         notes: Vec::new(),
         gate: Gate::Allowed(tier),
         why: None,
+        person_only: None,
     };
     Preview {
         address,
