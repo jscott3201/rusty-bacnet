@@ -5,12 +5,12 @@
 //! service parameters. Selectors 0 to 33 are the confirmed requests by
 //! service choice (Clause 21), so a seed's first octet can be its request's
 //! own, except that GetAlarmSummary (3), whose request has no parameters,
-//! and the reserved choices 13, 24 and 25 hold an ACK instead. Then come the
-//! unconfirmed requests, the other ACKs and the formal error productions,
-//! which a client decodes from its peers. Each round trips as
-//! [`round_trip`] states. The last two have no encoder: the forwarded event
-//! notification only decodes, and the borrowed ReadProperty-ACK must agree
-//! with the owned one.
+//! and the retired choices 13, 24 and 25, historical services with no codec
+//! here, hold an ACK instead. Then come the unconfirmed requests, the other
+//! ACKs and the formal error productions, which a client decodes from its
+//! peers. Each round trips as [`round_trip`] states. The last two have no
+//! encoder: the forwarded event notification only decodes, and the borrowed
+//! ReadProperty-ACK must agree with the owned one.
 //!
 //! [`round_trip`]: crate::round_trip
 

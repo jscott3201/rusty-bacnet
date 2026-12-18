@@ -118,6 +118,11 @@ bacnet_enum! {
 
 bacnet_enum! {
     /// Bit positions within a `BACnetServicesSupported` bit string (Clause 21).
+    ///
+    /// Bits 13, 24 and 25 belong to services removed before 135-2020; they
+    /// are named so an older device's string reads by name. Naming a bit
+    /// sets nothing: a device advertises only the services it is given, and
+    /// none of this stack's own service lists holds these three.
     pub struct ServiceSupported(u8);
 
     const ACKNOWLEDGE_ALARM = 0;
@@ -133,7 +138,8 @@ bacnet_enum! {
     const CREATE_OBJECT = 10;
     const DELETE_OBJECT = 11;
     const READ_PROPERTY = 12;
-    // 13: readPropertyConditional (removed)
+    /// Historical ReadPropertyConditional, removed in protocol revision 12.
+    const READ_PROPERTY_CONDITIONAL = 13;
     const READ_PROPERTY_MULTIPLE = 14;
     const WRITE_PROPERTY = 15;
     const WRITE_PROPERTY_MULTIPLE = 16;
@@ -144,7 +150,10 @@ bacnet_enum! {
     const VT_OPEN = 21;
     const VT_CLOSE = 22;
     const VT_DATA = 23;
-    // 24: authenticate (removed), 25: requestKey (removed)
+    /// Historical Authenticate, removed in protocol revision 11.
+    const AUTHENTICATE = 24;
+    /// Historical RequestKey, removed in protocol revision 11.
+    const REQUEST_KEY = 25;
     const I_AM = 26;
     const I_HAVE = 27;
     const UNCONFIRMED_COV_NOTIFICATION = 28;
@@ -178,8 +187,9 @@ impl ServiceSupported {
     /// The choice and bit numberings diverge for every service added after
     /// the original standard (read-range is choice 26 but bit 35,
     /// get-event-information choice 29 but bit 39, …) — always map through
-    /// here, never by reusing the choice number as a bit. `None` for choices
-    /// with no defined bit (reserved/unassigned values).
+    /// here, never by reusing the choice number as a bit. Every named choice
+    /// has a bit, the removed services' included (13, 24 and 25 keep their
+    /// own numbers); `None` for an unassigned choice.
     pub fn from_confirmed_choice(choice: ConfirmedServiceChoice) -> Option<Self> {
         Some(match choice.to_raw() {
             0 => Self::ACKNOWLEDGE_ALARM,
@@ -195,6 +205,7 @@ impl ServiceSupported {
             10 => Self::CREATE_OBJECT,
             11 => Self::DELETE_OBJECT,
             12 => Self::READ_PROPERTY,
+            13 => Self::READ_PROPERTY_CONDITIONAL,
             14 => Self::READ_PROPERTY_MULTIPLE,
             15 => Self::WRITE_PROPERTY,
             16 => Self::WRITE_PROPERTY_MULTIPLE,
@@ -205,6 +216,8 @@ impl ServiceSupported {
             21 => Self::VT_OPEN,
             22 => Self::VT_CLOSE,
             23 => Self::VT_DATA,
+            24 => Self::AUTHENTICATE,
+            25 => Self::REQUEST_KEY,
             26 => Self::READ_RANGE,
             27 => Self::LIFE_SAFETY_OPERATION,
             28 => Self::SUBSCRIBE_COV_PROPERTY,
@@ -316,18 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn service_choice_identity_range_and_reserved() {
-        // Choices 0..=23 (minus reserved 13) map bit == choice.
-        for c in (0..=23u8).filter(|c| *c != 13) {
+    fn service_choice_identity_range_and_unassigned() {
+        // Choices 0..=25, the removed 13, 24 and 25 included, map bit == choice.
+        for c in 0..=25u8 {
             let bit = ServiceSupported::from_confirmed_choice(ConfirmedServiceChoice::from_raw(c))
                 .unwrap()
                 .to_raw();
             assert_eq!(bit, c, "choice {c} should be the identity mapping");
         }
-        // Reserved/unassigned choices have no bit.
-        assert!(
-            ServiceSupported::from_confirmed_choice(ConfirmedServiceChoice::from_raw(13)).is_none()
-        );
+        // Unassigned choices have no bit.
         assert!(
             ServiceSupported::from_confirmed_choice(ConfirmedServiceChoice::from_raw(35)).is_none()
         );
