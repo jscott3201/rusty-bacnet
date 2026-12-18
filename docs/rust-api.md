@@ -301,7 +301,11 @@ the [June 29, 2026 errata](https://www.ashrae.org/file%20library/technical%20res
 (p. 17, item 6). It also labels six historical confirmed choices for
 older captures, ReadPropertyConditional (13), the virtual terminal
 services (21–23), Authenticate (24) and RequestKey (25). Use
-`ServiceSupported` separately for device capability bits.
+`ServiceSupported` separately for device capability bits. It names the
+bits of those removed services under the same identifiers, and
+`from_confirmed_choice` maps each historical choice to its bit, so an
+older device's Protocol_Services_Supported reads by name; naming a bit
+adds nothing to what a device of this stack advertises.
 
 ### Primitives
 

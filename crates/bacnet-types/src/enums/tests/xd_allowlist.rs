@@ -61,6 +61,8 @@ ours-only NetworkType 8 | withdrawn by revision 18, before 2020
 ours-only ObjectType 38 | network security, which 2020 already removed
 ours-only ObjectTypesSupported 38 | network security, which 2020 already removed
 ours-only PropertyIdentifier 327..337 | network security, which 2020 already removed
+ours-only ServiceSupported 13 | revision 12 removed ReadPropertyConditional, retained for older devices' strings
+ours-only ServiceSupported 24..25 | revision 11 removed Authenticate and RequestKey, retained for older devices' strings
 
 file-error EngineeringUnits 47910 MILLISIEMENS_PER_CENTIMETER active-energy-pulse-value | the file lists the pulse-value name here as well; we keep that name at 47918
 ours-only EngineeringUnits 47918 | Addendum cn's unit list gives this name 47910, already millisiemens-per-centimeter, and its index 47918; the file follows the list, we the index
