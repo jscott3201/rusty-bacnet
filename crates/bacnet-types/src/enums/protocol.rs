@@ -33,7 +33,8 @@ bacnet_enum! {
     const CREATE_OBJECT = 10;
     const DELETE_OBJECT = 11;
     const READ_PROPERTY = 12;
-    // 13: reserved
+    /// Historical ReadPropertyConditional, removed in protocol revision 12.
+    const READ_PROPERTY_CONDITIONAL = 13;
     const READ_PROPERTY_MULTIPLE = 14;
     const WRITE_PROPERTY = 15;
     const WRITE_PROPERTY_MULTIPLE = 16;
@@ -41,10 +42,16 @@ bacnet_enum! {
     const CONFIRMED_PRIVATE_TRANSFER = 18;
     const CONFIRMED_TEXT_MESSAGE = 19;
     const REINITIALIZE_DEVICE = 20;
+    /// Historical virtual terminal service, removed by Addendum 135-2020cp.
     const VT_OPEN = 21;
+    /// Historical virtual terminal service, removed by Addendum 135-2020cp.
     const VT_CLOSE = 22;
+    /// Historical virtual terminal service, removed by Addendum 135-2020cp.
     const VT_DATA = 23;
-    // 24-25: reserved
+    /// Historical Authenticate, removed in protocol revision 11.
+    const AUTHENTICATE = 24;
+    /// Historical RequestKey, removed in protocol revision 11.
+    const REQUEST_KEY = 25;
     const READ_RANGE = 26;
     const LIFE_SAFETY_OPERATION = 27;
     const SUBSCRIBE_COV_PROPERTY = 28;
@@ -76,6 +83,38 @@ bacnet_enum! {
     const UNCONFIRMED_AUDIT_NOTIFICATION = 12;
     const WHO_AM_I = 13;
     const YOU_ARE = 14;
+}
+
+/// Selects the service choice numbering used by a BACnet request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ServiceClass {
+    /// Confirmed requests and their acknowledgments and errors.
+    Confirmed,
+    /// Unconfirmed requests.
+    Unconfirmed,
+}
+
+impl ServiceClass {
+    /// Look up a service choice without decoding a packet or allocating.
+    ///
+    /// Returns the constant name from [`ConfirmedServiceChoice`] or
+    /// [`UnconfirmedServiceChoice`], including historical names for older
+    /// captures. Unknown choices return `None`. A name alone implies neither
+    /// payload decoding nor device support.
+    ///
+    /// ```
+    /// use bacnet_types::enums::ServiceClass;
+    ///
+    /// assert_eq!(ServiceClass::Confirmed.name(12), Some("READ_PROPERTY"));
+    /// assert_eq!(ServiceClass::Unconfirmed.name(12), Some("UNCONFIRMED_AUDIT_NOTIFICATION"));
+    /// assert_eq!(ServiceClass::Confirmed.name(255), None);
+    /// ```
+    pub const fn name(self, choice: u8) -> Option<&'static str> {
+        match self {
+            Self::Confirmed => ConfirmedServiceChoice::from_raw(choice).name(),
+            Self::Unconfirmed => UnconfirmedServiceChoice::from_raw(choice).name(),
+        }
+    }
 }
 
 bacnet_enum! {

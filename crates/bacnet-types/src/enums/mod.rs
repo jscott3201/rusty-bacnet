@@ -215,6 +215,9 @@ mod resolve;
 #[cfg(feature = "alloc")]
 pub use resolve::*;
 
+#[cfg(test)]
+mod service_names_tests;
+
 // The tests resolve values, which needs alloc.
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
