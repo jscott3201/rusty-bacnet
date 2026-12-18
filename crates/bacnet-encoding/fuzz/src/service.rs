@@ -138,7 +138,7 @@ services! {
     "CreateObject-Request": CreateObjectRequest;
     "DeleteObject-Request": DeleteObjectRequest;
     "ReadProperty-Request": ReadPropertyRequest;
-    "ReadProperty-ACK (13 is reserved)": ReadPropertyACK;
+    "ReadProperty-ACK (13 is retired)": ReadPropertyACK;
     "ReadPropertyMultiple-Request": ReadPropertyMultipleRequest;
     "WriteProperty-Request": WritePropertyRequest;
     "WritePropertyMultiple-Request": WritePropertyMultipleRequest;
@@ -149,8 +149,8 @@ services! {
     "VT-Open-Request": VTOpenRequest;
     "VT-Close-Request": VTCloseRequest;
     "VT-Data-Request": VTDataRequest;
-    "ReadPropertyMultiple-ACK (24 is reserved)": RpmAck;
-    "ReadRange-ACK (25 is reserved)": ReadRangeAck;
+    "ReadPropertyMultiple-ACK (24 is retired)": RpmAck;
+    "ReadRange-ACK (25 is retired)": ReadRangeAck;
     "ReadRange-Request": ReadRangeRequest;
     "LifeSafetyOperation-Request": LifeSafetyOperationRequest;
     "SubscribeCOVProperty-Request": SubscribeCOVPropertyRequest;
@@ -230,7 +230,7 @@ mod tests {
             "CreateObject-Request",
             "DeleteObject-Request",
             "ReadProperty-Request",
-            "ReadProperty-ACK (13 is reserved)",
+            "ReadProperty-ACK (13 is retired)",
             "ReadPropertyMultiple-Request",
             "WriteProperty-Request",
             "WritePropertyMultiple-Request",
@@ -241,8 +241,8 @@ mod tests {
             "VT-Open-Request",
             "VT-Close-Request",
             "VT-Data-Request",
-            "ReadPropertyMultiple-ACK (24 is reserved)",
-            "ReadRange-ACK (25 is reserved)",
+            "ReadPropertyMultiple-ACK (24 is retired)",
+            "ReadRange-ACK (25 is retired)",
             "ReadRange-Request",
             "LifeSafetyOperation-Request",
             "SubscribeCOVProperty-Request",
