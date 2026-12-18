@@ -287,6 +287,22 @@ assert_eq!(ObjectType::from_raw(0), ot);
 
 **Key enums:** `ObjectType` (u32), `PropertyIdentifier` (u32), `ErrorClass` (u16), `ErrorCode` (u16), `EnableDisable` (u32), `ReinitializedState` (u32), `Segmentation` (u8), `EventState` (u32), `EventType` (u32), `NotifyType` (u32), `Polarity` (u32), `Reliability` (u32), `LifeSafetyOperation` (u32), `MessagePriority` (u32), `VTClass` (u32)
 
+### Service names
+
+`bacnet_types::enums::ServiceClass::Confirmed.name(34)` returns
+`Some("AUTH_REQUEST")`. Select `Unconfirmed` for unconfirmed requests.
+The lookup uses the same names as the typed service choices and needs
+neither a packet nor an allocator. Unknown choices return `None` and
+the typed choices display the number in decimal.
+
+The registry covers the 29 confirmed and 15 unconfirmed choices in
+ASHRAE 135-2024, Clauses 21.2 (pp. 915–916) and 21.3 (p. 925), with
+the [June 29, 2026 errata](https://www.ashrae.org/file%20library/technical%20resources/standards%20and%20guidelines/standards%20errata/standards/135-2024-errata-summary-2026-06-29.pdf)
+(p. 17, item 6). It also labels six historical confirmed choices for
+older captures, ReadPropertyConditional (13), the virtual terminal
+services (21–23), Authenticate (24) and RequestKey (25). Use
+`ServiceSupported` separately for device capability bits.
+
 ### Primitives
 
 ```rust

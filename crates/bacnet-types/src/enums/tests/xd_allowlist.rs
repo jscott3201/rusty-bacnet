@@ -44,6 +44,8 @@ older-name EngineeringUnits 243 KILOVOLT_AMPERE_REACTIVE_HOURS kilovolt-ampere-h
 older-name EngineeringUnits 244 MEGAVOLT_AMPERE_REACTIVE_HOURS megavolt-ampere-hours-reactive | Addendum cn moves reactive ahead of hours; the file keeps the 2020 order
 
 
+ours-only ConfirmedServiceChoice 13 | revision 12 removed ReadPropertyConditional, retained for old captures
+ours-only ConfirmedServiceChoice 24..25 | revision 11 removed Authenticate and RequestKey, retained for old captures
 ours-only EnableDisable 1 | deprecated before 2020; kept to decode older requests
 ours-only ErrorCode 1 | network security, which 2020 already removed
 ours-only ErrorCode 6 | network security, which 2020 already removed
