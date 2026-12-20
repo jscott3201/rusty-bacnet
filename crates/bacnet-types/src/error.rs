@@ -580,15 +580,20 @@ pub enum Error {
     /// sent. The client does not recover: open the link again with a new
     /// client (or node). The client says how its receive side ended, and
     /// can be waited on for it, which a host watching for this uses in
-    /// place of a request's failure. A stop the host asked for never ends
-    /// a request with this: that is [`Error::RequestCutOff`] or
-    /// [`Error::State`].
+    /// place of a request's failure. An end an owner asked for (a stop of
+    /// the client, of its node, or of its link) never ends a request with
+    /// this: that is [`Error::RequestCutOff`] or [`Error::State`].
     #[error("{}", ReceiveEnd { sent: *.sent })]
     ReceiveEnded {
         /// `false`: the request was refused before anything was sent.
         /// `true`: it was open when the receive side ended, so it, or some
         /// of its segments, may have gone out and the device may have
-        /// carried it out: a write is not to be sent again blindly.
+        /// carried it out: the outcome of a write is unknown, so read it
+        /// back rather than send it again blindly or take it as not
+        /// applied. A request is open from the moment it is registered,
+        /// whatever of it has left: `true` covers a segmented request whose
+        /// first segment went out and whose later ones did not, and one
+        /// whose first frame was still being sent.
         sent: bool,
     },
 }

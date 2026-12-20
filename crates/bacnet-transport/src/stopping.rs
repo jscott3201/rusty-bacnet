@@ -131,6 +131,14 @@ impl StopGate {
         )
     }
 
+    /// Whether a stop has begun, or an abort come, since the last start:
+    /// the link was closed on purpose
+    /// ([`TransportPort::closed_on_purpose`](crate::port::TransportPort::closed_on_purpose),
+    /// #3160). A stop that was cancelled before an abort doesn't count.
+    pub(crate) fn stop_asked(&self) -> bool {
+        !matches!(*self.lock(), Gate::Open)
+    }
+
     /// Whether a stop has finished, or an abort come, since the last start.
     pub(crate) fn is_stopped(&self) -> bool {
         matches!(

@@ -99,6 +99,11 @@ struct Held {
 }
 
 impl HeldLeases {
+    /// Nothing held.
+    pub(crate) const fn none() -> Self {
+        Self(None)
+    }
+
     /// The leases `tokens` of `coordinator`, each with its transaction's
     /// owner; nothing to hold with no token or, once the seat has closed,
     /// no coordinator.

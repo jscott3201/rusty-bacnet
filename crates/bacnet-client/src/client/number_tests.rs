@@ -17,6 +17,7 @@ async fn client_number_learns_and_answers_through_network_intake() {
 
 mod answering;
 mod asking;
+mod below_minimum;
 mod claims;
 mod folding;
 mod lifecycle;

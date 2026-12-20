@@ -293,8 +293,10 @@ async fn a_fresh_channel_each_start_closes_when_the_link_stops() {
     assert_eq!(&first.recv().await.unwrap().npdu[..], &[1]);
 
     // Stopping drops the handle's sender; the receiver closes once the test
-    // drops its own clone.
+    // drops its own clone. The link reads as closed on purpose (#3160).
+    assert!(!transport.closed_on_purpose());
     transport.stop().await.unwrap();
+    assert!(transport.closed_on_purpose());
     assert!(handle.inbound().is_none());
     drop(tx);
     assert!(first.recv().await.is_none());
@@ -302,7 +304,9 @@ async fn a_fresh_channel_each_start_closes_when_the_link_stops() {
     // A second start makes a new channel; abort closes it too.
     let mut second = transport.start().await.unwrap();
     assert!(handle.inbound().is_some());
+    assert!(!transport.closed_on_purpose(), "a start opens it again");
     transport.abort();
+    assert!(transport.closed_on_purpose());
     assert!(handle.inbound().is_none());
     assert!(second.recv().await.is_none());
     assert_eq!(handle.starts(), 2);

@@ -768,6 +768,11 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         self.abort_and_release();
     }
 
+    /// A stop has begun, or an abort come, since the last start (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.stop_asked()
+    }
+
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
         self.send_unicast_inner(npdu, mac, &[]).await
     }

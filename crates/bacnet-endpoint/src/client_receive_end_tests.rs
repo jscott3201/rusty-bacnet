@@ -11,7 +11,7 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::enums::ConfirmedServiceChoice;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
@@ -110,11 +110,12 @@ async fn a_node_stop_reads_as_asked_for() {
     let end = timeout(AT_ONCE, ended).await.expect("the end is told");
     assert_eq!(end, ReceiveEnd::NodeStopped);
     assert!(end.requested());
+    // Refused as closed, as a stopped node's seat refuses.
     let later = client
         .confirmed_request(PEER, ConfirmedServiceChoice::WRITE_PROPERTY, &[0x01])
         .await;
     assert!(
-        !matches!(later, Err(Error::ReceiveEnded { .. })),
+        matches!(later, Err(Error::State(Lifecycle::Closed, _))),
         "{later:?}"
     );
 }

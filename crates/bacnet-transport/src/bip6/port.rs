@@ -774,6 +774,11 @@ impl TransportPort for Bip6Transport {
         self.network_port_lease.locked().take();
     }
 
+    /// A stop has begun, or an abort come, since the last start (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.stop_asked()
+    }
+
     /// A router routes through this port: an NPDU for a VMAC that needs
     /// resolving is queued rather than waited for
     /// ([`UnresolvedSend::Queue`]), so one unknown destination, which any

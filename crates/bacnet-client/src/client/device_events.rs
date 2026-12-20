@@ -78,8 +78,12 @@ pub(super) fn heard_i_am(
         source_address,
     };
     let below_minimum = i_am.max_apdu_length < u32::from(MINIMUM_MESSAGE_SIZE);
-    if below_minimum {
-        keep_usable_max_apdu(&table, &mut device);
+    if below_minimum && !keep_usable_max_apdu(&table, &mut device) {
+        // Another device's row, with a usable value, stays as it is.
+        return IAmWants {
+            below_minimum,
+            ..IAmWants::default()
+        };
     }
     // A relay naming this network lands on a local row by the number alone.
     let relayed_here = source_network.is_none()
@@ -138,43 +142,70 @@ pub(super) fn heard_i_am(
 /// puts on the Device object's Max_APDU_Length_Accepted): the claim breaks
 /// the standard, and I-Am has no sender check, so one wrong or forged
 /// broadcast could otherwise stop every request to a device the client was
-/// talking to (#3159). When the row at the I-Am's address holds the same
-/// instance with a usable value, `device` keeps that value; the rest of the
-/// row is taken from the I-Am as usual. A device never heard with a usable
-/// value keeps the claim, and its requests fail with the typed length error
-/// as before: the client invents no capability a device never claimed. A
-/// row of another instance at the address is another device, whose value
-/// is not this one's.
+/// talking to (#3159). What the row at the I-Am's address holds decides,
+/// for the direct and the relayed forms alike:
+///
+/// - the same instance with a usable value: `device` keeps that value, and
+///   the rest of the row is taken from the I-Am as usual;
+/// - another instance with a usable value: the I-Am changes nothing and
+///   asks for nothing (returns `false`), so it can't displace a working
+///   device by naming another instance at its address;
+/// - no row, or none with a usable value: the claim stands, and the
+///   device's requests fail with the typed length error as before. The
+///   client invents no capability a device never claimed.
 ///
 /// Logged at debug level with the address and instance, so the sender can
 /// be found; the caller counts it
 /// ([`BACnetClient::below_minimum_max_apdu_i_ams`]).
 #[cold]
 #[inline(never)]
-fn keep_usable_max_apdu(table: &DeviceTable, device: &mut DiscoveredDevice) {
+fn keep_usable_max_apdu(table: &DeviceTable, device: &mut DiscoveredDevice) -> bool {
     let Some(address) = device.address() else {
-        return;
+        return true;
     };
-    let kept = table
+    let usable = table
         .get(address.network_number, &address.mac_address)
-        .filter(|row| {
-            row.object_identifier == device.object_identifier
-                && row.max_apdu_length >= u32::from(MINIMUM_MESSAGE_SIZE)
-        })
-        .map(|row| row.max_apdu_length);
-    debug!(
-        device = device.object_identifier.instance_number(),
-        address = %bacnet_types::mac_text::StationText::new(
-            address.network_number,
-            &address.mac_address,
-        ),
-        claimed = device.max_apdu_length,
-        kept,
-        "an I-Am claims a Max APDU Length Accepted below 50 octets; the device's row keeps a \
-         usable value it holds"
-    );
-    if let Some(kept) = kept {
-        device.max_apdu_length = kept;
+        .filter(|row| row.max_apdu_length >= u32::from(MINIMUM_MESSAGE_SIZE))
+        .map(|row| (row.object_identifier, row.max_apdu_length));
+    let instance = device.object_identifier.instance_number();
+    let station =
+        bacnet_types::mac_text::StationText::new(address.network_number, &address.mac_address);
+    let claimed = device.max_apdu_length;
+    match usable {
+        Some((holder, kept)) if holder == device.object_identifier => {
+            debug!(
+                device = instance,
+                address = %station,
+                claimed,
+                kept,
+                "an I-Am claims a Max APDU Length Accepted below 50 octets; the device's row \
+                 keeps the usable value it holds"
+            );
+            device.max_apdu_length = kept;
+            true
+        }
+        Some((holder, _)) => {
+            debug!(
+                device = instance,
+                address = %station,
+                claimed,
+                holder = holder.instance_number(),
+                "an I-Am claims a Max APDU Length Accepted below 50 octets for another \
+                 instance than the row at its address, which holds a usable value; the row \
+                 stays as it is"
+            );
+            false
+        }
+        None => {
+            debug!(
+                device = instance,
+                address = %station,
+                claimed,
+                "an I-Am claims a Max APDU Length Accepted below 50 octets, and no usable value \
+                 is held at its address; the claim stands"
+            );
+            true
+        }
     }
 }
 

@@ -12,7 +12,7 @@ use bacnet_encoding::apdu::{Apdu, SimpleAck};
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, UnconfirmedServiceChoice};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::primitives::ObjectIdentifier;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -286,9 +286,21 @@ async fn a_stop_reads_as_asked_for() {
         .confirmed_request(PEER, ConfirmedServiceChoice::WRITE_PROPERTY, &[0x01])
         .await;
     assert!(
-        !matches!(after, Err(Error::ReceiveEnded { .. })),
+        matches!(after, Err(Error::State(Lifecycle::Closed, _))),
         "{after:?}"
     );
+}
+
+/// The first end recorded stands: a stop after the link's end changes
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn a_stop_after_the_link_s_end_leaves_the_end_as_it_was() {
+    let mut rig = Rig::new().await;
+    let ended = rig.client.receive_ended();
+    rig.close_link();
+    assert_eq!(timeout(AT_ONCE, ended).await, Ok(ReceiveEnd::LinkClosed));
+    rig.client.stop().await.unwrap();
+    assert_eq!(rig.client.receive_end(), Some(ReceiveEnd::LinkClosed));
 }
 
 #[tokio::test(start_paused = true)]

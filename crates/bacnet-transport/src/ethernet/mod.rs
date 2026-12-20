@@ -610,6 +610,11 @@ mod transport {
             drop(socket);
         }
 
+        /// A stop has begun, or an abort come, since the last start (#3160).
+        fn closed_on_purpose(&self) -> bool {
+            self.stop_gate.stop_asked()
+        }
+
         async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
             if self.tasks.is_running() {
                 return Err(crate::stopping::start_refused(

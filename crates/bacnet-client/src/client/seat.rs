@@ -77,8 +77,8 @@ pub(super) struct Own<T: TransportPort> {
     controls: Controls,
     /// Recorded as this is dropped: see the `Drop`.
     ending: Option<ReceiveEnding>,
-    /// The APDU queue closed.
-    closed: bool,
+    /// The APDU queue closed: on purpose or not, as the link said then.
+    link_end: Option<ReceiveEnd>,
 }
 
 /// The dispatch task has ended. A stop or drop of the client recorded
@@ -88,11 +88,7 @@ pub(super) struct Own<T: TransportPort> {
 impl<T: TransportPort> Drop for Own<T> {
     fn drop(&mut self) {
         if let Some(ending) = self.ending.take() {
-            ending.end(if self.closed {
-                ReceiveEnd::LinkClosed
-            } else {
-                ReceiveEnd::TaskEnded
-            });
+            ending.end(self.link_end.unwrap_or(ReceiveEnd::TaskEnded));
         }
     }
 }
@@ -109,7 +105,7 @@ impl<T: TransportPort + 'static> Own<T> {
             apdu_rx,
             controls,
             ending: None,
-            closed: false,
+            link_end: None,
         }
     }
 }
@@ -165,8 +161,16 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
         self.ending = Some(ending);
     }
 
+    /// The link's end, asked for when the link says it was closed on
+    /// purpose (#3160). Read once, here: its receive queue has closed. Out
+    /// of line, so the dispatch loop's code stays as it was.
+    #[inline(never)]
     fn queue_closed(&mut self) {
-        self.closed = true;
+        self.link_end = Some(if self.network.transport().closed_on_purpose() {
+            ReceiveEnd::LinkStopped
+        } else {
+            ReceiveEnd::LinkClosed
+        });
     }
 }
 
@@ -238,27 +242,41 @@ impl InitiationGate for DccGate {
 /// one that was stopped, as before.
 impl<T: TransportPort> Drop for Seated<T> {
     fn drop(&mut self) {
-        if let Some(ending) = self.ending.take() {
-            ending.end(match self.holds.ended() {
-                Some(SeatEnd::Stopped) => ReceiveEnd::NodeStopped,
-                Some(SeatEnd::LinkClosed) => ReceiveEnd::LinkClosed,
-                _ => ReceiveEnd::TaskEnded,
-            });
-        }
-        if let Some((tsm, discovery)) = self.closing.take() {
+        let end = seat_end(self.holds.ended());
+        let closing = self.closing.take();
+        if let Some((_, discovery)) = &closing {
             discovery.asking.seal();
-            // A blocking lock, where the crate's other drops only try: a
-            // close skipped here would leave the client's leases taken and
-            // its coordinator in place. It can't deadlock: an aborted task
-            // is dropped by the runtime, never inside a caller that holds
-            // the guard, and no TSM guard is held across an await.
-            let held = tsm.lock().close_coordinated();
-            // The node's link may still send a frame of a request ended
-            // here, and its other roles lease from the same pool until it
-            // has stopped: the invoke IDs go back after the hold (#3024),
-            // with the TSM's lock let go of.
-            held.release_after(self.lease_hold);
         }
+        // A blocking lock, where the crate's other drops only try: a close
+        // skipped here would leave the client's leases taken and its
+        // coordinator in place. It can't deadlock: an aborted task is
+        // dropped by the runtime, never inside a caller that holds the
+        // guard, and no TSM guard is held across an await. The end is
+        // recorded and the seat closed under one hold of it (#3160). The
+        // node's link may still send a frame of a request ended here, and
+        // its other roles lease from the same pool until it has stopped:
+        // the invoke IDs go back after the hold (#3024), with the TSM's
+        // lock let go of.
+        match (self.ending.take(), closing) {
+            (Some(ending), Some(_)) => ending.end_then(end, Tsm::close_coordinated),
+            (Some(ending), None) => ending.end(end),
+            (None, Some((tsm, _))) => {
+                let held = tsm.lock().close_coordinated();
+                held.release_after(self.lease_hold);
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// The client's receive end for how its node closed its seat: a stop of
+/// the node is asked for, its link's end is not, and anything else, the
+/// node's own dispatch ending or no end recorded, is a task's end (#3160).
+pub(super) fn seat_end(ended: Option<SeatEnd>) -> ReceiveEnd {
+    match ended {
+        Some(SeatEnd::Stopped) => ReceiveEnd::NodeStopped,
+        Some(SeatEnd::LinkClosed) => ReceiveEnd::LinkClosed,
+        _ => ReceiveEnd::TaskEnded,
     }
 }
 

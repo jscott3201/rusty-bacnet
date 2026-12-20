@@ -716,13 +716,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
     /// I-Ams heard since start whose Max APDU Length Accepted is below the
     /// 50 octets every device must accept (Clause 5.2.1.2 (c) and Clause
-    /// 12.11.18), on the local network or routed (#3159). Such an I-Am does
-    /// not replace a usable value in the device's row: when the row at its
-    /// address holds the same instance with 50 octets or more, the row keeps
-    /// that value and takes the rest of the I-Am, so one wrong or forged
-    /// broadcast no longer stops the requests to a device that works. A
-    /// device never heard with a usable value keeps the claim, and its
-    /// requests fail before anything is sent, with the
+    /// 12.11.18), on the local network or routed (#3159). Such an I-Am
+    /// never takes a usable value from the row at its address: when that
+    /// row holds the same instance with 50 octets or more, the row keeps
+    /// that value and takes the rest of the I-Am, and when it holds another
+    /// instance with such a value, the I-Am changes nothing. So one wrong or
+    /// forged I-Am, direct or relayed, no longer stops the requests to a
+    /// device that works. A device never heard with a usable value keeps
+    /// the claim, and its requests fail before anything is sent, with the
     /// [`Error::InvalidConfig`] that names the limit. Each such I-Am is
     /// logged at debug level with its address and instance.
     pub fn below_minimum_max_apdu_i_ams(&self) -> u64 {
@@ -872,11 +873,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// neither polled nor dropped keeps it until the node stops. A client
     /// with its own link keeps them until that link has stopped.
     pub async fn stop(&self) -> Result<(), Error> {
-        // Asked for: recorded before the dispatch task ends (#3160).
-        if let Some(tasks) = &self.tasks {
-            tasks.receive_end.set(ReceiveEnd::Stopped);
-        }
-        let held = self.tsm.lock().stop_client();
+        // Asked for: recorded before the dispatch task ends, under the
+        // TSM's lock the stop closes it in, so a host the record wakes is
+        // refused (#3160).
+        let held = {
+            let mut tsm = self.tsm.lock();
+            if let Some(tasks) = &self.tasks {
+                tasks.receive_end.set(ReceiveEnd::Stopped);
+            }
+            tsm.stop_client()
+        };
         let seated = self.device_table.asking.seated;
         // On a seat the hold is timed, and is arranged here, before this
         // future first waits: a stop dropped part-way has already left

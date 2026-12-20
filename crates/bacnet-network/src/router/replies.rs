@@ -26,6 +26,10 @@ impl ReplyLifetime {
         self.stopped.store(true, Ordering::Release);
         self.direct.seal();
     }
+    /// Whether the router's stop or drop has sealed it.
+    pub(super) fn is_sealed(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
     fn check(&self) -> Result<(), Error> {
         if self.stopped.load(Ordering::Acquire) {
             Err(unavailable())

@@ -56,6 +56,7 @@ use super::application_replies::Plan;
 use super::application_transactions::Side;
 use super::dispatch::{Outputs, Shared};
 use super::originate::{OriginateFailure, originate, originate_attached};
+use super::replies::ReplyLifetime;
 use super::{BACnetRouter, LocalApduReceiver, StartedRouter};
 
 /// Room for the network header in front of an APDU: what B/IP leaves
@@ -161,6 +162,10 @@ pub struct RouterApplicationPort {
     follow: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// Set by a stop through `&self`, after which every send fails (#2617).
     stopped: std::sync::atomic::AtomicBool,
+    /// The router's replies, which its stop or drop seals: held weakly, so
+    /// the port tells a router closed by its owner from one whose links
+    /// all failed, and keeps nothing of it alive (#3160).
+    router_replies: Weak<ReplyLifetime>,
     source: SourceSelection,
 }
 
@@ -303,6 +308,7 @@ impl BACnetRouter {
             published: watch::Sender::new(initial),
             follow: std::sync::Mutex::new(None),
             stopped: std::sync::atomic::AtomicBool::new(false),
+            router_replies: Arc::downgrade(&self.replies),
             source: SourceSelection::default(),
         }
     }
@@ -455,6 +461,17 @@ impl TransportPort for RouterApplicationPort {
         self.stopped
             .store(true, std::sync::atomic::Ordering::Release);
         self.end_tasks();
+    }
+
+    /// The port was stopped or aborted, or its router was stopped or
+    /// dropped by its owner (#3160). A router whose links all failed
+    /// closes the port's queue too, and reads `false`.
+    fn closed_on_purpose(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .router_replies
+                .upgrade()
+                .is_none_or(|replies| replies.is_sealed())
     }
 
     async fn send_unicast(&self, npdu: &[u8], _mac: &[u8]) -> Result<(), Error> {

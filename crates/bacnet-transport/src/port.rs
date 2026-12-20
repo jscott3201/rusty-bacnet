@@ -757,6 +757,19 @@ pub trait TransportPort: Send + Sync {
     /// that holds nothing.
     fn abort(&self) {}
 
+    /// Whether the link was closed on purpose since it last started: its
+    /// own [`Self::stop`] or [`Self::abort`] ran, or what it is a share of
+    /// was stopped or dropped by its owner (a router's application port,
+    /// whose router was). A receive queue that closed without that, after a
+    /// receive task failed, reads `false`.
+    ///
+    /// A client reads it once, after its receive queue has closed, to tell
+    /// an end its owner asked for from a failure (#3160), and never on a
+    /// request's path. The default, `false`, reads every end as a failure.
+    fn closed_on_purpose(&self) -> bool {
+        false
+    }
+
     /// Send NPDU bytes to a specific MAC address (unicast).
     ///
     /// When [`Error::SendTooLong`] is returned, the NPDU or its encoded link

@@ -134,3 +134,22 @@ async fn an_abort_during_a_cancelled_stop_leaves_the_gate_aborted() {
     gate.enter().await.expect("the next stop runs").finish();
     assert!(gate.enter().await.is_none());
 }
+
+/// A stop asked for reads so from the moment it begins, as does an abort;
+/// a stop cancelled without an abort, or a new start, reads as not asked
+/// for again (#3160).
+#[tokio::test]
+async fn a_stop_reads_as_asked_for_from_its_start() {
+    let mut gate = StopGate::default();
+    assert!(!gate.stop_asked());
+    let stopping = gate.enter().await.expect("the stop runs");
+    assert!(gate.stop_asked(), "asked for while it runs");
+    drop(stopping);
+    assert!(!gate.stop_asked(), "a cancelled stop asked nothing");
+    gate.enter().await.expect("the stop runs").finish();
+    assert!(gate.stop_asked());
+    gate.open();
+    assert!(!gate.stop_asked());
+    gate.abort();
+    assert!(gate.stop_asked(), "an abort asks at once");
+}

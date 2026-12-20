@@ -1,7 +1,9 @@
 //! An I-Am whose Max APDU Length Accepted is below the 50 octets every
 //! device accepts (#3159): it doesn't replace a usable value the device's
-//! row holds, it is counted, and a device never heard with a usable value
-//! keeps today's typed length error.
+//! row holds, it doesn't displace a row of another instance that holds one,
+//! it is counted, and a device never heard with a usable value keeps
+//! today's typed length error. The relayed form, and a routed one the
+//! table holds, are in `number_tests::below_minimum`.
 
 use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
@@ -100,6 +102,32 @@ impl Lab {
             .await
             .expect("the client took the I-Am")
             .expect("device events stay open");
+    }
+
+    /// Send an I-Am the client takes without telling anyone, and wait
+    /// until it has counted `count` below-minimum I-Ams.
+    async fn hear_counted(&mut self, instance: u32, max_apdu_length: u32, count: u64) {
+        self.device
+            .send_unicast(&i_am(instance, max_apdu_length, None), &CLIENT_MAC)
+            .await
+            .unwrap();
+        timeout(PROMPT, async {
+            while self.client.below_minimum_max_apdu_i_ams() < count {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the client counted the I-Am");
+    }
+
+    /// The instance at the device's local address.
+    async fn row_instance(&self) -> u32 {
+        self.client
+            .get_device_at(0, &DEVICE_MAC)
+            .await
+            .expect("the device has a row")
+            .object_identifier
+            .instance_number()
     }
 
     /// The Max APDU Length Accepted of the row at the device's address.
@@ -219,16 +247,32 @@ async fn another_usable_value_still_replaces_the_old_one() {
     lab.stop().await;
 }
 
-/// Another instance at the address is another device: the old device's
-/// value is not its own, so its claim stands.
+/// Another instance below 50 octets at an address whose row holds a usable
+/// value changes nothing, so one such frame can't displace a working
+/// device; it is counted all the same.
 #[tokio::test(start_paused = true)]
-async fn another_instance_at_the_address_takes_its_own_claim() {
+async fn another_instance_below_50_octets_leaves_a_usable_row_as_it_is() {
     let mut lab = lab().await;
     lab.hear(INSTANCE, 1476, None).await;
+    lab.hear_counted(INSTANCE + 1, 0, 1).await;
+    assert!(lab.events.try_recv().is_err(), "nothing changed");
+    assert_eq!(lab.row_instance().await, INSTANCE);
+    assert_eq!(lab.row_max_apdu(false).await, 1476);
+    lab.request_is_sent(false).await.unwrap();
+    lab.stop().await;
+}
+
+/// A row without a usable value holds nothing to keep: another instance's
+/// claim takes the address, as any I-Am does.
+#[tokio::test(start_paused = true)]
+async fn another_instance_takes_an_address_without_a_usable_value() {
+    let mut lab = lab().await;
+    lab.hear(INSTANCE, 49, None).await;
     lab.hear(INSTANCE + 1, 0, None).await;
     // The replaced device's Lost event, then the new one's Discovered.
     timeout(PROMPT, lab.events.recv()).await.unwrap().unwrap();
+    assert_eq!(lab.row_instance().await, INSTANCE + 1);
     assert_eq!(lab.row_max_apdu(false).await, 0);
-    assert_eq!(lab.client.below_minimum_max_apdu_i_ams(), 1);
+    assert_eq!(lab.client.below_minimum_max_apdu_i_ams(), 2);
     lab.stop().await;
 }

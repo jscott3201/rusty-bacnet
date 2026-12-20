@@ -312,7 +312,7 @@ pub struct Tsm {
     /// once the client stopped (#2637), and once its receive side ended
     /// (#3160). Registration reads only this, so
     /// none costs a request anything it didn't already check; `stopped`,
-    /// `receive_ended`, `restricted` and `diverted` say, on the cold path of
+    /// `receive_end`, `restricted` and `diverted` say, on the cold path of
     /// a refused registration, which emptied it.
     leasing: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
     /// The node restricts initiation (DeviceCommunicationControl).
@@ -322,10 +322,10 @@ pub struct Tsm {
     /// The client has stopped, or is stopping (#2637): no transaction is
     /// registered again.
     stopped: bool,
-    /// The client's receive side ended without a stop (#3160): no answer
-    /// can arrive, so no transaction is registered again, and a refusal
-    /// says why.
-    receive_ended: bool,
+    /// How the client's receive side ended, other than by a stop of the
+    /// client or of its node (#3160): no answer can arrive, so no
+    /// transaction is registered again, and a refusal says why.
+    receive_end: Option<crate::client::ReceiveEnd>,
     /// The task reassembling the segmented requests this client answers,
     /// once the first came (#2646). Only the cold branches of the dispatch,
     /// `stop`, the drop and a closing seat touch it.

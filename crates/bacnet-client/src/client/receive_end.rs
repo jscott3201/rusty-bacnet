@@ -2,18 +2,23 @@
 //!
 //! A client hears every answer, I-Am and notification through one dispatch
 //! task. That task ends when the client stops, when the node it is seated
-//! on stops, and also when nobody asked: the link's receive queue closes
-//! (the transport's receive task ended after an error or a panic) or the
-//! task itself panics. Sending still works then, so without a sign a host
-//! sees every device stop answering at once, each request at its timeout.
+//! on stops, when its link is closed on purpose under it, and also when
+//! nobody asked: the link's receive queue closes (the transport's receive
+//! task ended after an error or a panic) or the task itself panics. Sending
+//! may still work then, so without a sign a host sees every device stop
+//! answering at once, each request at its timeout.
 //!
 //! The source of the task's inbound work ([`Own`](super::seat::Own) or
 //! [`Seated`](super::seat::Seated)) holds a [`ReceiveEnding`] and records
 //! the end as it is dropped, which it is however the task ends: a break, an
 //! abort or a panic. The first end recorded stands, so a stop, which records
-//! itself before it aborts the task, reads as asked for. An end nobody asked
-//! for fails the requests still open, at once, with
-//! [`Error::ReceiveEnded`] and refuses every later one before it is sent
+//! itself before it aborts the task, reads as asked for. The end is
+//! recorded under the TSM's lock, with the TSM closed for it in the same
+//! hold, so a host woken by it can't register a request that goes out. An
+//! end asked for ends requests as a stop does: the open ones cut off, later
+//! ones refused as closed ([`Error::State`]). An end nobody asked for fails
+//! the requests still open, at once, with [`Error::ReceiveEnded`] and
+//! refuses every later one with it before it is sent
 //! ([`Tsm::end_receive`]). The device purge, with the routed-path checks
 //! beside it, ends in every case.
 //!
@@ -27,6 +32,7 @@ use std::future::Future;
 use tokio::sync::watch;
 
 use super::*;
+use crate::tsm::HeldLeases;
 
 /// How a client's receive side ended (#3160); see
 /// [`BACnetClient::receive_end`]. [`requested`](Self::requested) tells a
@@ -40,10 +46,15 @@ pub enum ReceiveEnd {
     /// The node the client is seated on
     /// ([`BACnetClient::start_on_seat`]) was stopped or dropped.
     NodeStopped,
+    /// The client's own link was closed on purpose under it: the
+    /// transport was stopped or aborted past the client, or what it is a
+    /// share of was stopped or dropped by its owner, as a router is under
+    /// its application port
+    /// ([`TransportPort::closed_on_purpose`]).
+    LinkStopped,
     /// The link's receive queue closed while nobody asked: the transport's
-    /// receive task ended, after an error or a panic, or the transport was
-    /// stopped directly, past the client; on a node, the node's link did
-    /// so and the node closed the client's seat.
+    /// receive task ended, after an error or a panic; on a node, the node's
+    /// link did so and the node closed the client's seat.
     LinkClosed,
     /// A dispatch task ended while nobody asked: the client's own panicked,
     /// or its runtime shut down; on a node, the node's own dispatch ended.
@@ -51,13 +62,15 @@ pub enum ReceiveEnd {
 }
 
 impl ReceiveEnd {
-    /// Whether the host asked for this end: a stop or drop of the client or
-    /// of its node. Requests then end as a stop ends them
-    /// ([`Error::RequestCutOff`], [`Error::State`]). Any other end fails
-    /// them with [`Error::ReceiveEnded`], and the link is to be opened
-    /// again with a new client.
+    /// Whether an owner asked for this end: a stop or drop of the client,
+    /// of its node, or of its link. Requests then end as a stop ends them:
+    /// an open one cut off ([`Error::RequestCutOff`]), a later one refused
+    /// as closed ([`Error::State`] with
+    /// [`Lifecycle::Closed`]). Any
+    /// other end fails them with [`Error::ReceiveEnded`], and the link is
+    /// to be opened again with a new client.
     pub const fn requested(self) -> bool {
-        matches!(self, Self::Stopped | Self::NodeStopped)
+        matches!(self, Self::Stopped | Self::NodeStopped | Self::LinkStopped)
     }
 }
 
@@ -117,20 +130,37 @@ pub(super) struct ReceiveEnding {
 }
 
 impl ReceiveEnding {
-    /// Record `end`, unless an end is recorded already. One nobody asked
-    /// for then fails the open requests and refuses every later one
-    /// ([`Tsm::end_receive`]). The purge ends either way.
+    /// [`Self::end_then`], with nothing more to close.
+    pub(super) fn end(self, end: ReceiveEnd) {
+        self.end_then(end, |_| HeldLeases::none());
+    }
+
+    /// Record `end`, unless an end is recorded already, and close the TSM
+    /// for it ([`Tsm::end_receive`]), then run `then`, all under one hold
+    /// of the TSM's lock: a host the record wakes registers only after the
+    /// TSM refuses. A stop of the client or of its node isn't closed here:
+    /// the stop closes the TSM as it records itself, and a closing seat
+    /// passes [`Tsm::close_coordinated`] as `then`. The purge ends either
+    /// way, and the routing end goes last, so a waiter it wakes reads the
+    /// end recorded.
     ///
     /// Called from a drop, so it takes the TSM's lock blocking, as a closing
     /// seat does: no TSM guard is held across an await, and a task's future
     /// is dropped by the runtime, never inside a caller holding the guard.
-    pub(super) fn end(self, end: ReceiveEnd) {
+    /// The record's wakeups only schedule their tasks.
+    pub(super) fn end_then(self, end: ReceiveEnd, then: impl FnOnce(&mut Tsm) -> HeldLeases) {
         self.purge.abort();
-        if self.cell.set(end) && !end.requested() {
+        let (ended, closed) = {
+            let mut tsm = self.tsm.lock();
+            let closes = !matches!(end, ReceiveEnd::Stopped | ReceiveEnd::NodeStopped);
+            let ended = (self.cell.set(end) && closes).then(|| tsm.end_receive(end));
+            (ended, then(&mut tsm))
+        };
+        if let Some(held) = ended {
             debug!(?end, "the client's receive side ended without a stop");
-            let held = self.tsm.lock().end_receive();
             held.release_after(self.lease_hold);
         }
+        closed.release_after(self.lease_hold);
         drop(self.routing_end);
     }
 }
@@ -152,16 +182,18 @@ impl<T: TransportPort> BACnetClient<T> {
     /// How the client's receive side ended, or `None` while it runs (#3160).
     ///
     /// The client hears every answer, I-Am and notification through its
-    /// receive side. [`ReceiveEnd::requested`] is `true` for a stop the
-    /// host made, of the client or of the node it is seated on. Otherwise
+    /// receive side. [`ReceiveEnd::requested`] is `true` for a stop an
+    /// owner made, of the client, of the node it is seated on, or of its
+    /// own link: requests then end as after the client's stop. Otherwise
     /// the link's receive queue closed, as when the transport's receive
     /// task ends after an error or a panic, or a dispatch task ended: no
     /// answer can arrive again although sends may still go out, so the
     /// requests open at that moment have failed with
-    /// [`Error::ReceiveEnded`] (`sent: true`) and every later one fails with
-    /// it (`sent: false`) before anything is sent. Unconfirmed requests are
-    /// still sent on a client with its own link. The client does not
-    /// recover: open the link again with a new client.
+    /// [`Error::ReceiveEnded`] (`sent: true`, a segmented one whatever of
+    /// it had left) and every later one fails with it (`sent: false`)
+    /// before anything is sent. Unconfirmed requests are still sent on a
+    /// client with its own link. The client does not recover: open the
+    /// link again with a new client.
     pub fn receive_end(&self) -> Option<ReceiveEnd> {
         self.tasks
             .as_ref()
@@ -190,3 +222,7 @@ impl<T: TransportPort> BACnetClient<T> {
 #[cfg(test)]
 #[path = "receive_end_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "receive_end_link_tests.rs"]
+mod link_tests;
