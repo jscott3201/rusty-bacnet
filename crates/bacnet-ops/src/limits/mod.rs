@@ -16,6 +16,7 @@
 //! with its own [`TokenBucket`] ([`charged`]).
 
 mod account;
+pub mod records;
 mod schedule;
 
 pub use self::account::{Account, TokenBucket, charged, refund};
@@ -289,7 +290,7 @@ impl RequestLimits {
         }
         if let Some(account) = &account {
             account.count_request();
-            account.add_wait(start.elapsed());
+            account::waited(account, start.elapsed());
         }
         Turn { _permit: permit }
     }
@@ -312,7 +313,7 @@ impl RequestLimits {
         }
         if let Some(account) = &account {
             account.count_request();
-            account.add_wait(start.elapsed());
+            account::waited(account, start.elapsed());
         }
     }
 

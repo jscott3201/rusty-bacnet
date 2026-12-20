@@ -102,6 +102,24 @@ async fn lab() -> (Client<LoopbackTransport>, BACnetServer<LoopbackTransport>) {
 pub(super) async fn lab_on<C: TransportPort + 'static>(
     wrap: fn(LoopbackTransport) -> C,
 ) -> (Client<C>, BACnetServer<LoopbackTransport>) {
+    let config = ClientConfig {
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
+        ..ClientConfig::default()
+    };
+    let limits = RequestLimits::new(0);
+    lab_with(wrap, config, limits, Default::default()).await
+}
+
+/// [`lab_on`], with the low-level client's `config` and `options` and the
+/// client's `limits`.
+pub(super) async fn lab_with<C: TransportPort + 'static>(
+    wrap: fn(LoopbackTransport) -> C,
+    config: ClientConfig,
+    limits: RequestLimits,
+    options: bacnet_client::client::ClientOptions,
+) -> (Client<C>, BACnetServer<LoopbackTransport>) {
     let identity = DeviceIdentity::new(LAB, 42).unwrap();
     let mut ai = AnalogInputObject::new(1, "Zone Temp", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     ai.set_present_value(21.5);
@@ -124,17 +142,11 @@ pub(super) async fn lab_on<C: TransportPort + 'static>(
         .build()
         .await
         .unwrap();
-    let config = ClientConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
-            .with_apdu_timeout(std::time::Duration::from_secs(1))
-            .with_apdu_retries(0),
-        ..ClientConfig::default()
-    };
-    let low = BACnetClient::start(config, wrap(client_port))
+    let low = BACnetClient::start_with_options(config, wrap(client_port), options)
         .await
         .unwrap();
     low.add_device(LAB, &[2]).await.unwrap();
-    let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
+    let client = Client::new(Arc::new(low), Arc::new(limits));
     (client, server)
 }
 

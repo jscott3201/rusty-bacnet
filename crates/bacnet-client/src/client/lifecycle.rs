@@ -512,6 +512,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             routed_path_limits,
             group_source_request_drops,
             pacer,
+            outcomes: options.request_records,
         }
     }
 

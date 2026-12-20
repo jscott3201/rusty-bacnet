@@ -12542,6 +12542,78 @@ let node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAS
     .await?;
 ```
 
+### Request records
+
+A host that runs several callers through one client (a poller, a watch list,
+an operator's probe) can be told how each request ended (#3149). Give any
+`BACnetClient` builder a sink with `request_records` (or
+`ClientOptions::with_request_records`), and the client hands it one
+`RequestRecord` for every confirmed or unconfirmed request it sends, as that
+request ends. It is off by default; a client without a sink times and keeps
+nothing for it.
+
+| Field | What it says |
+|---|---|
+| `destination` | One station (its network, 0 for this link, its MAC and the router it went through) or which kind of broadcast |
+| `device_instance` | The Device instance the discovery table has at that address, if any |
+| `service` | The confirmed or unconfirmed service choice |
+| `invoke_id` | The invoke ID on the wire; `None` for an unconfirmed request, one refused before it had an ID, or one a node's source audit ran in the node's own task |
+| `origin` | `Caller`, or what the client sent for itself: `CovRenewal` for a managed COV subscription's renewals |
+| `request_octets`, `response_octets` | Octets of service data each way (APDU, NPDU and link headers are not counted) |
+| `request_segmented`, `retries` | Whether the request went in segments, and how often the whole request was sent again |
+| `waited` | From the call to the request being ready to send: its turn under pacing and at a routed path |
+| `round_trip` | From there to the end: the send, the retries and the wait for the answer |
+| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` |
+
+A record holds no octet of a request's or an answer's service data, so no
+password or written value can reach a sink through it. The sink is a small
+synchronous trait, `RequestSink`, called inside the request's own future
+(or where that future is dropped): it must be cheap and must not block.
+`outcome::channel` makes a sink that queues records for another task and
+counts the ones a full queue dropped:
+
+```rust
+use bacnet_client::client::outcome::{self, RequestRecord};
+
+let (sink, mut records) = outcome::channel::<RequestRecord>(1024);
+let counters = sink.clone();
+let client = BACnetClient::bip_builder().request_records(Arc::new(sink)).build().await?;
+tokio::spawn(async move {
+    while let Some(record) = records.recv().await {
+        println!("{:?} {:?} in {:?}", record.service, record.outcome, record.round_trip);
+    }
+});
+let dropped = counters.counters().dropped;
+```
+
+A call refused before it names a station (an address of the wrong form, a
+device the table doesn't know) makes no record, and neither does an
+unconfirmed request refused before its send. Network-layer messages and B/IP
+management requests are not application requests and make none.
+
+`bacnet-ops` adds the caller. Its connect builders take `request_records`
+with a `limits::records::CallerSink`, which gets each record as a
+`CallerRecord`: the client's record, the `Account` of the `charged` call the
+request ran in, and how long that call waited for the request limits (its
+bucket, the device's gate and the rates) since its previous record. The
+requests one call makes, such as each ReadProperty of a ReadPropertyMultiple
+fallback or each page of a log read, each make a record under that account.
+A request the client sent for itself carries no account. For a low-level
+client built by hand, `limits::records::caller_records(sink)` makes the sink
+its builder takes.
+
+```rust
+use bacnet_ops::limits::records::{CallerRecord, channel};
+use bacnet_ops::limits::{Account, charged};
+
+let (sink, mut records) = channel::<CallerRecord>(1024);
+let client = Client::bip().request_records(Arc::new(sink)).connect().await?;
+let poller = Arc::new(Account::new(None));
+let objects = charged(poller.clone(), client.device(1234).await?.list_objects()).await?;
+let record = records.recv().await.unwrap();
+assert!(Arc::ptr_eq(record.account.as_ref().unwrap(), &poller));
+```
+
 ### List Manipulation
 
 ```rust

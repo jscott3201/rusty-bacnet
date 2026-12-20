@@ -286,6 +286,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &[u8],
         attributes: Attributes<'_>,
     ) -> Result<Bytes, Error> {
+        // A client that records its requests runs this path under a watch
+        // (#3149), which comes back here with the watch in place.
+        if self.outcomes.is_some() && outcome::unwatched() {
+            return self
+                .watched_request(target, service_choice, service_data, attributes)
+                .await;
+        }
         // The target is checked and localized first (`send_target`); the
         // peer's limits still come from the device-table row of the target
         // as named.
@@ -384,6 +391,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         };
 
         let owner = registration.owner.clone();
+        if self.outcomes.is_some() {
+            outcome::registered(invoke_id, &owner, false);
+        }
         // The transaction keeps the request's data attributes, so its sends
         // carry them from there (#2723).
         owner.set_data_attributes(attributes);
@@ -631,6 +641,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .lock()
             .cancel_transaction_for_owner(tsm_mac, invoke_id, owner);
         self.enqueue_transaction_cleanup(tsm_mac, invoke_id, owner, false, None);
+        if self.outcomes.is_some() {
+            outcome::unsent();
+        }
     }
 
     /// An answer from the device ([`answered_by_peer`]) starts the age of
@@ -800,9 +813,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         encode_apdu(&mut buf, &pdu)?;
 
         self.ask_before(service_choice).await?;
-        self.network
+        let sent = self
+            .network
             .send_apdu(&buf, destination_mac, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::Local(destination_mac);
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request on the local network.
@@ -821,9 +840,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         encode_apdu(&mut buf, &pdu)?;
 
         self.ask_before(service_choice).await?;
-        self.network
+        let sent = self
+            .network
             .broadcast_apdu(&buf, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::LocalBroadcast;
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request globally (DNET=0xFFFF).
@@ -842,9 +867,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         encode_apdu(&mut buf, &pdu)?;
 
         self.ask_before(service_choice).await?;
-        self.network
+        let sent = self
+            .network
             .broadcast_global_apdu(&buf, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::GlobalBroadcast;
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request to a specific remote network.
@@ -872,15 +903,23 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         if matches!(dest_network, 1..=0xFFFE) {
             self.ask_before(service_choice).await?;
         }
-        if self.network.local_network_number().get() == Some(dest_network) {
-            return self
+        let (to, sent) = if self.network.local_network_number().get() == Some(dest_network) {
+            let sent = self
                 .network
                 .broadcast_apdu(&buf, false, NetworkPriority::Normal)
                 .await;
+            (outcome::SentTo::LocalBroadcast, sent)
+        } else {
+            let sent = self
+                .network
+                .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)
+                .await;
+            (outcome::SentTo::NetworkBroadcast(dest_network), sent)
+        };
+        if self.outcomes.is_some() {
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
         }
-        self.network
-            .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)
-            .await
+        sent
     }
 }
 

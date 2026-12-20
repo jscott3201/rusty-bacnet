@@ -305,6 +305,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             Some(Err(error)) => return Box::pin(std::future::ready(Err(error))),
             audited => audited.and_then(Result::ok),
         };
+        if self.outcomes.is_some() {
+            super::outcome::diverted();
+        }
         let (runner, invoke_id) = self.runner();
         let station = Station::of(named);
         let data = Bytes::copy_from_slice(service_data);
@@ -410,6 +413,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             routed_path_limits: Arc::clone(&self.routed_path_limits),
             group_source_request_drops: Arc::clone(&self.group_source_request_drops),
             pacer: Arc::new(pacer),
+            // Shared: run in its caller's task, the copy's request leaves
+            // its notes with the caller's watch (#3149).
+            outcomes: self.outcomes.clone(),
         };
         (runner, invoke_id)
     }

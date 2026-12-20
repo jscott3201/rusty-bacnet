@@ -260,3 +260,6 @@ mod share;
 
 #[path = "source_audit_guard_tests.rs"]
 mod guard;
+
+#[path = "source_request_records_tests.rs"]
+mod request_records;

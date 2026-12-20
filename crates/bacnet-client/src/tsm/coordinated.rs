@@ -373,7 +373,12 @@ impl Tsm {
             Apdu::SimpleAck(pdu) => Some(pdu.service_choice),
             Apdu::ComplexAck(pdu) if !pdu.segmented => Some(pdu.service_choice),
             Apdu::Error(pdu) => Some(pdu.service_choice),
-            Apdu::Reject(_) | Apdu::Abort(_) => None,
+            Apdu::Reject(_) => None,
+            Apdu::Abort(_) => {
+                // The device's own Abort, for a request's record (#3149).
+                current_owner.note_peer_abort();
+                None
+            }
             _ => return CoordinatedCompletion::Rejected,
         };
         CoordinatedCompletion::Completed(self.complete_transaction_inner(

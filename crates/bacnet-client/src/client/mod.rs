@@ -226,6 +226,8 @@ pub struct ClientOptions {
     confirmed_cov_notification_ack_policy: ConfirmedCOVNotificationAckPolicy,
     /// See [`Self::with_node_dcc_override`].
     node_dcc_override: bool,
+    /// See [`Self::with_request_records`].
+    request_records: Option<Arc<dyn outcome::RequestSink>>,
 }
 
 impl Default for ClientConfig {
@@ -254,6 +256,7 @@ impl Default for ClientOptions {
             confirmed_cov_notification_ack_policy:
                 cov_notifications::default_confirmed_cov_notification_ack_policy(),
             node_dcc_override: false,
+            request_records: None,
         }
     }
 }
@@ -679,6 +682,9 @@ pub struct BACnetClient<T: TransportPort = AnyTransport> {
     /// See [`Self::group_source_request_drops`].
     group_source_request_drops: Arc<std::sync::atomic::AtomicU64>,
     pacer: Arc<pacing::RequestPacer>,
+    /// Where each request's record goes as it ends (#3149); `None`, the
+    /// default, for a client that makes none.
+    outcomes: Option<Arc<dyn outcome::RequestSink>>,
 }
 
 impl BACnetClient<BipTransport> {
@@ -954,6 +960,7 @@ mod lifecycle;
 mod messages;
 mod network_reports;
 mod object_mgmt;
+pub mod outcome;
 pub(crate) mod pacing;
 mod property;
 mod read_range;

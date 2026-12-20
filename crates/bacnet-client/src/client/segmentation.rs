@@ -121,6 +121,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         };
 
         let owner = registration.owner.clone();
+        if self.outcomes.is_some() {
+            outcome::registered(invoke_id, &owner, true);
+        }
         // The transaction keeps the request's data attributes, so each
         // segment and the wait's sends carry them from there (#2723).
         owner.set_data_attributes(attributes);

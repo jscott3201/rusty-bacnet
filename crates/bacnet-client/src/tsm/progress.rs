@@ -62,6 +62,10 @@ struct Rare {
     /// with the last owner: no send of the request can be in progress
     /// after that, and the drop starts the lease's timed hold.
     parked: Mutex<Option<ParkedLease>>,
+    /// The device ended the transaction with an Abort PDU of its own
+    /// (#3149). Kept only for a request whose record is being made, which
+    /// makes this cell at registration: any other request has none to mark.
+    peer_abort: std::sync::atomic::AtomicBool,
 }
 
 impl Rare {
@@ -144,6 +148,41 @@ impl TransactionOwner {
         // Never one, as a transaction is ended once; dropped with the
         // lock let go of.
         drop(earlier);
+    }
+
+    /// Make the cell [`note_peer_abort`](Self::note_peer_abort) marks: a
+    /// record of this transaction's request is being made (#3149).
+    pub(crate) fn watch(&self) {
+        let _ = self.0.rare();
+    }
+
+    /// The device's own Abort PDU is ending this transaction. Marks only a
+    /// transaction that already has the cell, so a request nobody records
+    /// allocates nothing for it.
+    pub(super) fn note_peer_abort(&self) {
+        if let Some(rare) = self.0.rare.get() {
+            rare.peer_abort
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Whether the device's own Abort PDU ended this transaction; `false`
+    /// for one that was never [`watch`](Self::watch)ed.
+    pub(crate) fn peer_aborted(&self) -> bool {
+        self.0
+            .rare
+            .get()
+            .is_some_and(|rare| rare.peer_abort.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Whether the transaction was last receiving a segmented answer: for
+    /// one that ended with an acknowledgement, whether that came in
+    /// segments.
+    pub(crate) fn answer_segmented(&self) -> bool {
+        matches!(
+            self.0.snapshot().1,
+            TransactionProgress::SegmentedResponse { .. }
+        )
     }
 
     /// Publish new progress and wake the waiting task.

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 mod ack_form;
+pub(crate) use ack_form::takes_complex as takes_complex_ack;
 mod final_segment;
 #[cfg(test)]
 pub(crate) use final_segment::TerminalResponseAdmission;

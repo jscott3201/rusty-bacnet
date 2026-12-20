@@ -522,3 +522,6 @@ mod read_many_more_tests;
 
 #[cfg(test)]
 mod write_tests;
+
+#[cfg(test)]
+mod records_tests;

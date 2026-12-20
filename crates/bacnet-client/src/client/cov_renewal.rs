@@ -369,6 +369,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                             };
                             request.send(&client, &target).await
                         };
+                        // The client's own request, in this task (#3149).
+                        let renewal = outcome::own(outcome::Origin::CovRenewal, renewal);
                         tokio::pin!(renewal);
                         tokio::select! {
                             _ = &mut stop_rx => break,

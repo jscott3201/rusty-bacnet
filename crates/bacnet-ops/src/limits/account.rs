@@ -20,7 +20,15 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 tokio::task_local! {
-    static ACCOUNT: Arc<Account>;
+    static CALL: Call;
+}
+
+/// What rides with a [`charged`] call: its account, and how long its
+/// requests waited for the limits since the last request record it made
+/// (#3149), in microseconds.
+struct Call {
+    account: Arc<Account>,
+    unrecorded_wait_us: AtomicU64,
 }
 
 /// One caller's tally: the requests it sent and how long they waited for
@@ -84,7 +92,7 @@ impl Account {
         }
     }
 
-    pub(super) fn add_wait(&self, waited: Duration) {
+    fn add_wait(&self, waited: Duration) {
         let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
         self.throttled_us.fetch_add(micros, Ordering::Relaxed);
     }
@@ -96,7 +104,11 @@ impl Account {
 
 /// Run `future` with every request it sends charged to `account`.
 pub async fn charged<F: Future>(account: Arc<Account>, future: F) -> F::Output {
-    ACCOUNT.scope(account, future).await
+    let call = Call {
+        account,
+        unrecorded_wait_us: AtomicU64::new(0),
+    };
+    CALL.scope(call, future).await
 }
 
 /// Take back the last request this task's call was charged for, when its
@@ -109,7 +121,25 @@ pub fn refund() {
 
 /// The account of the call running on this task, if any.
 pub(super) fn current() -> Option<Arc<Account>> {
-    ACCOUNT.try_with(Arc::clone).ok()
+    CALL.try_with(|call| Arc::clone(&call.account)).ok()
+}
+
+/// The call running on this task waited `waited` for the limits: counted
+/// on its account, and kept for the record of the request it waited for.
+pub(super) fn waited(account: &Account, waited: Duration) {
+    account.add_wait(waited);
+    let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+    let _ = CALL.try_with(|call| call.unrecorded_wait_us.fetch_add(micros, Ordering::Relaxed));
+}
+
+/// The account of the call running on this task and the limits wait
+/// [`waited`] kept since this was last asked, for a request's record.
+pub(super) fn for_record() -> Option<(Arc<Account>, Duration)> {
+    CALL.try_with(|call| {
+        let micros = call.unrecorded_wait_us.swap(0, Ordering::Relaxed);
+        (Arc::clone(&call.account), Duration::from_micros(micros))
+    })
+    .ok()
 }
 
 /// A token bucket: at most `burst` requests at once, refilled at
