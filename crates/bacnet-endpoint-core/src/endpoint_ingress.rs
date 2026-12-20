@@ -524,9 +524,14 @@ async fn session_task<T: TransportPort + 'static>(
     // stops. A client that is itself still alive keeps its own reference:
     // the layer stops through it all the same (#2617), and that client's
     // later requests fail with the transport's stopped error.
-    // Each seated role learns whether its end was asked for (#3160).
+    // Each seated role learns whether its end was asked for (#3160): a
+    // link whose owner stopped it, or closed what it is a share of, says
+    // so once its receive queue has closed.
     queues.seats.close(match exit {
         ClassifierExit::Cancelled => SeatEnd::Stopped,
+        ClassifierExit::InputClosed if network.transport().closed_on_purpose() => {
+            SeatEnd::LinkStopped
+        }
         ClassifierExit::InputClosed => SeatEnd::LinkClosed,
         ClassifierExit::PolicyRouteClosed(_) => SeatEnd::NodeEnded,
     });

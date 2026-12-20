@@ -10649,19 +10649,23 @@ tokio::spawn(async move {
 
 `ReceiveEnd::requested()` is `true` when an owner asked for the end:
 `Stopped` (the client's stop or drop), `NodeStopped` (its node's) and
-`LinkStopped` (the client's own link stopped or aborted under it, or closed
-with what it is a share of, as a router's application port is when its
-router is stopped or dropped; the transport says so through
-`TransportPort::closed_on_purpose`). Requests then end as a stop ends them:
-one open at that moment is cut off (`Error::RequestCutOff { sent: true }`),
-and a later one is refused as closed (`Error::State` with
-`Lifecycle::Closed`). After an end nobody asked for (`LinkClosed`,
-`TaskEnded`), the requests open at that moment fail at once with
+`LinkStopped` (the client's link, or for a seated client its node's, stopped
+or aborted under it by its owner, or closed with what it is a share of, as a
+router's application port is when its router is stopped or dropped; the
+transport says so through `TransportPort::closed_on_purpose`, which a
+transport wrapping another must forward). Requests then
+end as a stop ends them: one open at that moment is cut off
+(`Error::RequestCutOff { sent: true }`), and a later one is refused as
+closed (`Error::State` with `Lifecycle::Closed`). After an end nobody asked
+for (`LinkClosed`, `TaskEnded`), the requests open at that moment fail at once with
 `Error::ReceiveEnded { sent: true }`, and every later one, a request still
 waiting for its pacing turn included, fails with
 `Error::ReceiveEnded { sent: false }` before anything is sent. The end is
 recorded and the client's transactions closed in one step, so a host that
-acts on it at once is refused.
+acts on it at once is refused. The link is asked only once its receive queue
+has closed, so a link that fails and is stopped by its owner a moment later
+can read as `LinkStopped`. A stop of the client after any end refuses later
+requests as closed, while `receive_end()` keeps the first end.
 
 `sent: true` covers every request registered when the end came, whatever of
 it had left: a segmented request whose first segment went out and whose
@@ -10682,10 +10686,11 @@ builder made it. The transport lives in the client's network layer for the
 client's whole life, so this is a shared borrow: `&mut self` methods such as
 `start` and the setters stay out of reach, and `client.stop()` stops the
 transport in place. The transport's own `stop()` takes a shared borrow too
-(#2617): called through `transport()` it stops the link under the client,
-whose sends then fail, and whose confirmed requests then end as after its
-own stop (`ReceiveEnd::LinkStopped`, #3160). What you take from it can outlive the borrow, which
-suits a long-lived UI:
+(#2617): called through `transport()` it stops the link under the client
+(for a seated client, its node's shared link), whose sends then fail, and
+whose confirmed requests then end as after its own stop
+(`ReceiveEnd::LinkStopped`, #3160). What you take from it can outlive the
+borrow, which suits a long-lived UI:
 
 ```rust
 // BACnet/SC (sc_builder): an owned watch receiver, an event stream, and

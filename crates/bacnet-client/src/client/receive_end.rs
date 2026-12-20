@@ -8,11 +8,13 @@
 //! may still work then, so without a sign a host sees every device stop
 //! answering at once, each request at its timeout.
 //!
-//! The source of the task's inbound work ([`Own`](super::seat::Own) or
-//! [`Seated`](super::seat::Seated)) holds a [`ReceiveEnding`] and records
-//! the end as it is dropped, which it is however the task ends: a break, an
-//! abort or a panic. The first end recorded stands, so a stop, which records
-//! itself before it aborts the task, reads as asked for. The end is
+//! A client with its own link keeps a [`ReceiveEnding`] in its dispatch
+//! loop ([`LoopEnding`]): the loop records the link's end as it ends, and
+//! one dropped unfinished, by an abort or a panic, records a task's end. A
+//! seated client's seat ([`Seated`](super::seat::Seated)) keeps it instead
+//! and records the end as it is dropped, which it is however the task ends.
+//! The first end recorded stands, so a stop, which records itself before it
+//! aborts the task, reads as asked for. The end is
 //! recorded under the TSM's lock, with the TSM closed for it in the same
 //! hold, so a host woken by it can't register a request that goes out. An
 //! end asked for ends requests as a stop does: the open ones cut off, later
@@ -46,11 +48,13 @@ pub enum ReceiveEnd {
     /// The node the client is seated on
     /// ([`BACnetClient::start_on_seat`]) was stopped or dropped.
     NodeStopped,
-    /// The client's own link was closed on purpose under it: the
-    /// transport was stopped or aborted past the client, or what it is a
-    /// share of was stopped or dropped by its owner, as a router is under
-    /// its application port
-    /// ([`TransportPort::closed_on_purpose`]).
+    /// The client's link, or on a node the node's link, was closed on
+    /// purpose under it: the transport was stopped or aborted past the
+    /// client and its node, or what it is a share of was stopped or dropped
+    /// by its owner, as a router is under its application port
+    /// ([`TransportPort::closed_on_purpose`]). A link that fails and is
+    /// stopped a moment later can read so too: the link is asked only once
+    /// the receive queue has closed.
     LinkStopped,
     /// The link's receive queue closed while nobody asked: the transport's
     /// receive task ended, after an error or a panic; on a node, the node's
@@ -113,7 +117,9 @@ impl ReceiveEndCell {
 }
 
 /// What records a client's receive end, handed to the source of its
-/// dispatch task's inbound work, which calls [`Self::end`] as it is dropped.
+/// dispatch task's inbound work: a seat calls [`Self::end_then`] as it is
+/// dropped, and a client with its own link hands it to its dispatch loop
+/// ([`LoopEnding`]).
 pub(super) struct ReceiveEnding {
     pub(super) cell: Arc<ReceiveEndCell>,
     pub(super) tsm: Arc<SyncMutex<Tsm>>,
@@ -162,6 +168,59 @@ impl ReceiveEnding {
         }
         closed.release_after(self.lease_hold);
         drop(self.routing_end);
+    }
+}
+
+/// A [`ReceiveEnding`] kept by the dispatch loop of a client with its own
+/// link (#3160), in place of the routing end the loop held before: one
+/// pointer, so the loop's future keeps its size and shape, and the record
+/// runs out of line, off the loop's path. The loop calls
+/// [`Self::loop_ended`] as it ends; dropped without that, as the runtime
+/// drops a task it aborted or caught a panic in, it records a task's end.
+/// A seated client's loop keeps none.
+pub(super) struct LoopEnding(Option<Box<ReceiveEnding>>);
+
+impl LoopEnding {
+    /// For a dispatch loop whose seat records the end.
+    pub(super) const fn none() -> Self {
+        Self(None)
+    }
+
+    pub(super) fn new(ending: ReceiveEnding) -> Self {
+        Self(Some(Box::new(ending)))
+    }
+
+    /// The dispatch loop ended: its receive queue closed, or its client is
+    /// gone, whose drop recorded itself first. The link's end, then, asked
+    /// for when the link says it was closed on purpose, which is read once,
+    /// here.
+    #[inline(never)]
+    pub(super) fn loop_ended<T: TransportPort>(&mut self, transport: &T) {
+        if let Some(ending) = self.0.take() {
+            let end = if transport.closed_on_purpose() {
+                ReceiveEnd::LinkStopped
+            } else {
+                ReceiveEnd::LinkClosed
+            };
+            ending.end(end);
+        }
+    }
+
+    #[inline(never)]
+    fn task_ended(&mut self) {
+        if let Some(ending) = self.0.take() {
+            ending.end(ReceiveEnd::TaskEnded);
+        }
+    }
+}
+
+/// The loop's future was dropped before it ended: the runtime drops a
+/// panicked task's future after catching the panic, and an aborted one's.
+impl Drop for LoopEnding {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            self.task_ended();
+        }
     }
 }
 

@@ -2,7 +2,8 @@
 //! the forms that come through a router. One relayed back from this
 //! network lands on a local row by the number alone, and leaves another
 //! device's row with a usable value as it was. One that names a routed
-//! row through another station than its router is held as the row was.
+//! row through another station than its router is held by the route
+//! check, whatever value it claims, before the Max APDU rule is reached.
 //! Each is counted.
 use super::asking::open_site;
 use super::local_routes::{
@@ -68,8 +69,10 @@ async fn a_relayed_i_am_below_50_octets_leaves_another_device_s_row_as_it_is() {
     site.client.stop().await.unwrap();
 }
 
+/// Pins the count only: the route check holds this I-Am before the Max
+/// APDU rule is reached, so the row reads the same without that rule.
 #[tokio::test(start_paused = true)]
-async fn a_routed_i_am_below_50_octets_the_table_holds_is_counted() {
+async fn a_held_routed_i_am_below_50_octets_is_still_counted() {
     let site = open_site(false).await;
     let station = [4];
     site.client
@@ -85,7 +88,7 @@ async fn a_routed_i_am_below_50_octets_the_table_holds_is_counted() {
         .await
         .unwrap();
 
-    // Through station 6, not the row's router: the row is held.
+    // Through station 6, not the row's router: the route check holds it.
     let routed = relayed_from(REMOTE_NETWORK, &station);
     send_to_client(&site.inbound, &i_am_claiming(9, 0), &[6], routed).await;
     counted(&site.client, 1).await;

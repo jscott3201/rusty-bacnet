@@ -23,7 +23,7 @@ use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 use super::dispatch_turn::{Turn, TurnOrder};
 use super::lifecycle::Controls;
 use super::network_number::{self, Owner, Received};
-use super::receive_end::{ReceiveEnd, ReceiveEnding};
+use super::receive_end::{LoopEnding, ReceiveEnd, ReceiveEnding};
 use super::*;
 use bacnet_endpoint_core::host::SeatEnd;
 
@@ -61,13 +61,11 @@ pub(super) trait Inbound<T: TransportPort + 'static>: Send + 'static {
     /// The seat's line back to its node, when the client runs on one.
     fn seat(&self) -> Option<SeatHolds>;
 
-    /// Take what records how the receive side ended, which this records
-    /// as it is dropped, however the dispatch task ends (#3160). Called
-    /// once, before the dispatch task starts.
-    fn ends_with(&mut self, ending: ReceiveEnding);
-
-    /// The dispatch loop found the APDU queue closed, and ends.
-    fn queue_closed(&mut self);
+    /// Take what records how the receive side ended, which a seat records
+    /// as it is dropped, however the dispatch task ends, or hand it back
+    /// for the dispatch loop to keep (#3160). Called once, before the
+    /// dispatch task starts.
+    fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding;
 }
 
 /// A standalone client's own layer and its receivers.
@@ -75,22 +73,6 @@ pub(super) struct Own<T: TransportPort> {
     network: Arc<NetworkLayer<T>>,
     apdu_rx: ApduReceiver,
     controls: Controls,
-    /// Recorded as this is dropped: see the `Drop`.
-    ending: Option<ReceiveEnding>,
-    /// The APDU queue closed: on purpose or not, as the link said then.
-    link_end: Option<ReceiveEnd>,
-}
-
-/// The dispatch task has ended. A stop or drop of the client recorded
-/// itself first; otherwise the end is the link's, when the queue closed,
-/// or the task's own, when it panicked or its runtime shut down (#3160):
-/// the runtime drops a panicked task's future after catching the panic.
-impl<T: TransportPort> Drop for Own<T> {
-    fn drop(&mut self) {
-        if let Some(ending) = self.ending.take() {
-            ending.end(self.link_end.unwrap_or(ReceiveEnd::TaskEnded));
-        }
-    }
 }
 
 impl<T: TransportPort + 'static> Own<T> {
@@ -104,8 +86,6 @@ impl<T: TransportPort + 'static> Own<T> {
             network,
             apdu_rx,
             controls,
-            ending: None,
-            link_end: None,
         }
     }
 }
@@ -129,7 +109,6 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
             network,
             apdu_rx,
             controls,
-            ..
         } = self;
         order.poll_turn(
             cx,
@@ -157,20 +136,10 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
         None
     }
 
-    fn ends_with(&mut self, ending: ReceiveEnding) {
-        self.ending = Some(ending);
-    }
-
-    /// The link's end, asked for when the link says it was closed on
-    /// purpose (#3160). Read once, here: its receive queue has closed. Out
-    /// of line, so the dispatch loop's code stays as it was.
-    #[inline(never)]
-    fn queue_closed(&mut self) {
-        self.link_end = Some(if self.network.transport().closed_on_purpose() {
-            ReceiveEnd::LinkStopped
-        } else {
-            ReceiveEnd::LinkClosed
-        });
+    /// Kept by the dispatch loop, which records the link's end as it ends
+    /// (#3160).
+    fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding {
+        LoopEnding::new(ending)
     }
 }
 
@@ -237,9 +206,9 @@ impl InitiationGate for DccGate {
 /// First the client records how its receive side ended (#3160): its own
 /// stop or drop recorded itself already; otherwise the seat says why the
 /// node closed it, and a seat the node left open means the task ended by
-/// itself (a panic, its runtime's shutdown). A node that lost its link ends
+/// itself (a panic, its runtime's shutdown). A node whose link failed ends
 /// the open requests, and refuses later ones, with [`Error::ReceiveEnded`];
-/// one that was stopped, as before.
+/// one that was stopped, or whose link its owner stopped, as a stop does.
 impl<T: TransportPort> Drop for Seated<T> {
     fn drop(&mut self) {
         let end = seat_end(self.holds.ended());
@@ -270,11 +239,13 @@ impl<T: TransportPort> Drop for Seated<T> {
 }
 
 /// The client's receive end for how its node closed its seat: a stop of
-/// the node is asked for, its link's end is not, and anything else, the
-/// node's own dispatch ending or no end recorded, is a task's end (#3160).
+/// the node, or of its link by the link's owner, is asked for, a link
+/// that failed is not, and anything else, the node's own dispatch ending
+/// or no end recorded, is a task's end (#3160).
 pub(super) fn seat_end(ended: Option<SeatEnd>) -> ReceiveEnd {
     match ended {
         Some(SeatEnd::Stopped) => ReceiveEnd::NodeStopped,
+        Some(SeatEnd::LinkStopped) => ReceiveEnd::LinkStopped,
         Some(SeatEnd::LinkClosed) => ReceiveEnd::LinkClosed,
         _ => ReceiveEnd::TaskEnded,
     }
@@ -349,12 +320,12 @@ impl<T: TransportPort + 'static> Inbound<T> for Seated<T> {
         Some(self.holds.clone())
     }
 
-    fn ends_with(&mut self, ending: ReceiveEnding) {
+    /// Kept here: the seat says why it closed, and the end is recorded as
+    /// the seat closes.
+    fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding {
         self.ending = Some(ending);
+        LoopEnding::none()
     }
-
-    // The seat says why it closed: a stopped node closes it too.
-    fn queue_closed(&mut self) {}
 }
 
 /// What a seated client's request or send fails with once its seat has

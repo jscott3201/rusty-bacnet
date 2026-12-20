@@ -301,6 +301,12 @@ async fn a_stop_after_the_link_s_end_leaves_the_end_as_it_was() {
     assert_eq!(timeout(AT_ONCE, ended).await, Ok(ReceiveEnd::LinkClosed));
     rig.client.stop().await.unwrap();
     assert_eq!(rig.client.receive_end(), Some(ReceiveEnd::LinkClosed));
+    // The end stays the first, but the refusal is the stop's.
+    let later = request(&rig.client, 0x01).await.unwrap();
+    assert!(
+        matches!(later, Err(Error::State(Lifecycle::Closed, _))),
+        "{later:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

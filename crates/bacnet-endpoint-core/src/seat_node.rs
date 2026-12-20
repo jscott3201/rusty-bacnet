@@ -38,6 +38,12 @@ pub(crate) struct SeatedRole {
 pub enum SeatEnd {
     /// The endpoint was stopped or dropped.
     Stopped,
+    /// The link's receive queue closed because the link's owner asked for
+    /// it: the link was stopped or aborted under the endpoint, or what it
+    /// is a share of (a router, for its application port) was stopped or
+    /// dropped. The link says so through
+    /// [`TransportPort::closed_on_purpose`](bacnet_transport::port::TransportPort::closed_on_purpose).
+    LinkStopped,
     /// The link's receive queue closed while nobody asked for it: the
     /// transport's receive task ended, after an error or a panic. The
     /// endpoint then stops the link.

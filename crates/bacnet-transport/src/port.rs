@@ -758,14 +758,17 @@ pub trait TransportPort: Send + Sync {
     fn abort(&self) {}
 
     /// Whether the link was closed on purpose since it last started: its
-    /// own [`Self::stop`] or [`Self::abort`] ran, or what it is a share of
-    /// was stopped or dropped by its owner (a router's application port,
-    /// whose router was). A receive queue that closed without that, after a
-    /// receive task failed, reads `false`.
+    /// own [`Self::stop`] began, even one cancelled later, or its
+    /// [`Self::abort`] ran, or what it is a share of was stopped or dropped
+    /// by its owner (a router's application port, whose router was). A
+    /// receive queue that closed without that, after a receive task failed,
+    /// reads `false`.
     ///
-    /// A client reads it once, after its receive queue has closed, to tell
-    /// an end its owner asked for from a failure (#3160), and never on a
-    /// request's path. The default, `false`, reads every end as a failure.
+    /// A client, or the node it is seated on, reads it once, after its
+    /// receive queue has closed, to tell an end its owner asked for from a
+    /// failure (#3160), and never on a request's path. The default, `false`,
+    /// reads every end as a failure. A transport that wraps another must
+    /// forward it, or every stop its owner asks for reads as a failed link.
     fn closed_on_purpose(&self) -> bool {
         false
     }

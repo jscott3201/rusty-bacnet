@@ -22,8 +22,8 @@
 //! takes any `TransportPort` (a real link, a double, another `TestTransport`)
 //! behind an object-safe adapter, so the type stays concrete. The inner
 //! transport answers whatever the test does not set, rule by rule, runs
-//! `start`, `stop` and `abort`, and takes the unicasts and broadcasts sent
-//! under [`SendMode::Forward`].
+//! `start`, `stop` and `abort`, says whether its end was asked for, and
+//! takes the unicasts and broadcasts sent under [`SendMode::Forward`].
 //!
 //! Every send runs this pipeline, unless the transport has stopped: from a
 //! stop's return, or an abort, to the next start every send fails at once
@@ -658,9 +658,15 @@ impl TransportPort for TestTransport {
     }
 
     /// A stop has begun, or an abort come, since the last start, as on a
-    /// real link (#3160).
+    /// real link (#3160), or the inner transport says its own end was asked
+    /// for: one stopped past this one, or a share of something its owner
+    /// stopped, as a wrapper must forward.
     fn closed_on_purpose(&self) -> bool {
         self.stop_gate.stop_asked()
+            || self
+                .inner
+                .as_ref()
+                .is_some_and(|inner| inner.closed_on_purpose())
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

@@ -27,6 +27,7 @@ pub(super) trait InnerPort: Send + Sync {
     fn start(&mut self) -> BoxFuture<'_, Result<mpsc::Receiver<ReceivedNpdu>, Error>>;
     fn stop(&self) -> BoxFuture<'_, Result<(), Error>>;
     fn abort(&self);
+    fn closed_on_purpose(&self) -> bool;
     fn prepare_for_routing(&mut self);
     fn send_unicast<'a>(
         &'a self,
@@ -72,6 +73,9 @@ impl<T: TransportPort + 'static> InnerPort for T {
     }
     fn abort(&self) {
         TransportPort::abort(self);
+    }
+    fn closed_on_purpose(&self) -> bool {
+        TransportPort::closed_on_purpose(self)
     }
     fn prepare_for_routing(&mut self) {
         TransportPort::prepare_for_routing(self);

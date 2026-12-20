@@ -529,3 +529,18 @@ async fn the_port_is_closed_on_purpose_only_by_a_stop() {
     assert!(port.closed_on_purpose());
     router.stop().await.unwrap();
 }
+
+/// A test transport in front of the port forwards its answer, as every
+/// wrapper must: a router stopped past the wrapper reads as asked for
+/// through it (#3160).
+#[tokio::test]
+async fn a_wrapper_in_front_of_the_port_forwards_its_answer() {
+    let (mut router, apdus, _peers) = start(2).await;
+    let port = router.application_port(apdus);
+    let wrapper = bacnet_transport::test_transport::TestTransport::builder()
+        .inner(port)
+        .build();
+    assert!(!wrapper.closed_on_purpose());
+    router.stop().await.unwrap();
+    assert!(wrapper.closed_on_purpose(), "the inner port's answer");
+}

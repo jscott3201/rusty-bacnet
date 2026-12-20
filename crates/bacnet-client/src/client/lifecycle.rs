@@ -1,6 +1,6 @@
 use super::dispatch_context::{DispatchContext, InboundApdu};
 use super::dispatch_turn::{Turn, TurnOrder};
-use super::receive_end::{ReceiveEnd, ReceiveEndCell, ReceiveEnding};
+use super::receive_end::{LoopEnding, ReceiveEnd, ReceiveEndCell, ReceiveEnding};
 use super::seat::{Inbound, Own};
 use super::*;
 use bacnet_network::layer::ReceivedNetworkControl;
@@ -191,9 +191,13 @@ impl Controls {
 /// first names them, the order its captures were in when the task was a
 /// block inside `assemble`.
 struct DispatchTask<S> {
-    /// Where the APDUs and network controls come from. It holds the
-    /// routing-query end, dropped when the task ends, however it ends
-    /// (#2612), once the receive end is recorded (#3160).
+    /// Records the receive side's end for a client with its own link, and
+    /// holds the routing-query end, dropped when the task ends, however it
+    /// ends (#2612), once the receive end is recorded (#3160). One pointer,
+    /// where the routing end was, so the loop's future keeps its shape; a
+    /// seated client's seat records its end instead.
+    ending: LoopEnding,
+    /// Where the APDUs and network controls come from.
     inbound: S,
     /// Requests' cleanups (`TransactionGuard`).
     cleanup_rx: mpsc::UnboundedReceiver<TransactionCleanup>,
@@ -234,6 +238,8 @@ struct DispatchTask<S> {
     response_warning: Arc<WarnThrottle>,
     /// The receive-side limits this client puts on the wire.
     response_limits: ResponseLimits,
+    /// The device purge, which ends with the loop.
+    device_purge: tokio::task::AbortHandle,
 }
 
 /// Every [`DEVICE_PURGE_INTERVAL`], drop the devices not heard from in
@@ -439,17 +445,19 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             device_collision_tx.clone(),
             route_checks,
         );
-        // Recorded as the dispatch task's inbound source is dropped, however
+        // Recorded as the dispatch loop ends, or as a seat closes, however
         // the task ends (#3160).
         let receive_end = Arc::new(ReceiveEndCell::new());
-        inbound.ends_with(ReceiveEnding {
+        let ending = inbound.ends_with(ReceiveEnding {
             cell: Arc::clone(&receive_end),
             tsm: Arc::clone(&tsm),
             lease_hold: config.requests.apdu_timeout(),
             purge: device_purge_task.abort_handle(),
             routing_end,
         });
+        let device_purge = device_purge_task.abort_handle();
         let dispatch_task = tokio::spawn(Self::dispatch_task(DispatchTask {
+            ending,
             inbound,
             cleanup_rx,
             network_report_tx: network_report_tx_dispatch,
@@ -471,6 +479,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             i_have_tx: i_have_tx_dispatch,
             response_warning,
             response_limits,
+            device_purge,
         }));
 
         // Shared: each paced request's guard keeps the pacer it reports to.
@@ -540,6 +549,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         mut task: DispatchTask<S>,
     ) -> impl Future<Output = ()> + Send + 'static {
         async move {
+            // Records the end when this task ends, however it ends (#3160).
+            let mut ending = task.ending;
             let mut seg_state: HashMap<SegKey, SegmentedReceiveState> = HashMap::new();
             let mut order = TurnOrder::default();
 
@@ -626,7 +637,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     }
                     Turn::Apdu(received) => {
                         let Some(received) = received else {
-                            task.inbound.queue_closed();
                             break;
                         };
                         let network_dispatch = task.inbound.network();
@@ -697,9 +707,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     }
                 }
             }
-            // No device can be heard from again: the inbound source records
-            // how the receive side ended, and ends the purge, as it is
-            // dropped with `task` (#3160).
+            // The receive queue closed: no device can be heard from again,
+            // so the purge ends with the loop, as it did inside it. The link
+            // says whether that was asked for (#3160); a seat records its own
+            // end as it is dropped with `task`.
+            task.device_purge.abort();
+            ending.loop_ended(task.inbound.network().transport());
         }
     }
 

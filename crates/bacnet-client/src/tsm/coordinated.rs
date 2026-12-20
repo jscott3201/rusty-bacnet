@@ -241,10 +241,12 @@ impl Tsm {
     /// as it ends, so from then on it is refused as any closed seat is
     /// (#2637); one whose node lost its link closes its seat too, and is
     /// refused for the receive side's end. A link closed on purpose is
-    /// refused as closed, an end nobody asked for as itself.
+    /// refused as closed, an end nobody asked for as itself, until the
+    /// client's own stop: from then on every refusal is the stop's.
     #[cold]
     fn refusal(&self) -> CoordinatedRegistrationError {
         match self.receive_end {
+            Some(_) if self.stopped => {}
             Some(end) if end.requested() => return CoordinatedRegistrationError::LinkStopped,
             Some(_) => return CoordinatedRegistrationError::ReceiveEnded,
             None => {}

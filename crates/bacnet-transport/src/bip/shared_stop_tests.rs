@@ -2,7 +2,8 @@
 //! the transport alive, every later send fails with the stopped error, the
 //! socket is closed, and so its port free, as soon as the stop returns,
 //! stops beside each other both wait for it, sends racing a stop end
-//! cleanly, and a send left waiting holds no socket.
+//! cleanly, a send left waiting holds no socket, and a stop cancelled part
+//! way still reads as asked for.
 //!
 //! That the socket is closed is read from the transport's own references
 //! ([`closed`]), not by binding its port again: the port is an ephemeral
@@ -314,4 +315,25 @@ async fn an_abort_fails_later_sends_and_a_start_waits_for_a_stop() {
         transport.stop().await.unwrap();
         return;
     }
+}
+
+/// A stop cancelled while it waits for the tasks it aborted has closed the
+/// link all the same: the receiver ends, and the link reads as closed on
+/// purpose until a start (#3160), so a client on it records an end asked
+/// for. The next stop joins what the cancelled one left.
+#[tokio::test]
+async fn a_stop_cancelled_while_it_joins_still_reads_as_asked_for() {
+    let (transport, socket, mut rx) = shared().await;
+    assert!(!transport.closed_on_purpose());
+    let mut stop = Box::pin(transport.stop());
+    assert!(
+        poll_once(&mut stop).await.is_pending(),
+        "the stop waits for the tasks it aborted"
+    );
+    drop(stop);
+    assert!(rx.recv().await.is_none(), "the link closed");
+    assert!(transport.closed_on_purpose());
+    transport.stop().await.unwrap();
+    assert!(closed(&socket));
+    assert!(transport.closed_on_purpose());
 }

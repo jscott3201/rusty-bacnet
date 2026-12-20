@@ -1,8 +1,9 @@
 //! How the end of a standalone client's receive side reads when its link
 //! says why it closed (#3160). A link stopped under the client, or a
 //! router's application port whose router is stopped, was closed on
-//! purpose: the end reads as asked for, an open request is cut off and a
-//! later one refused as closed, as after the client's own stop. A dispatch
+//! purpose, as is one whose router is dropped: the end reads as asked for,
+//! an open request is cut off and a later one refused as closed, as after
+//! the client's own stop. A dispatch
 //! task that panics ends as a task's end, and a segmented request open at
 //! an end nobody asked for reads as sent. A node's seat end maps to the
 //! client's own as the node closed the seat.
@@ -24,7 +25,7 @@ use tokio::time::{Duration, timeout};
 
 use super::super::routed_path_limit_tests::inject_apdu;
 use super::super::seat::seat_end;
-use super::super::{BACnetClient, ReceiveEnd};
+use super::super::{BACnetClient, ReceiveEnd, Station};
 
 const PEER: &[u8] = &[5];
 const APDU_TIMEOUT_MS: u64 = 3_000;
@@ -125,6 +126,77 @@ async fn a_router_stopped_under_its_application_client_reads_as_asked_for() {
     peer.stop().await.unwrap();
 }
 
+/// A client on a router's application port, whose router is dropped, not
+/// stopped, while a request is open: the router is gone, which reads as
+/// asked for too. The open request is cut off and a later one refused as
+/// closed.
+#[tokio::test(start_paused = true)]
+async fn a_router_dropped_under_its_application_client_reads_as_asked_for() {
+    let link = TestTransport::builder()
+        .local_mac(&[1])
+        .start(StartMode::Fresh(16))
+        .build();
+    let sent = link.sent();
+    let started = BACnetRouter::start(vec![RouterPort::new(link, 1)], RouterOptions::new())
+        .await
+        .unwrap();
+    let (router, port, _) = started.into_application_port();
+    let client = Arc::new(
+        BACnetClient::generic_builder()
+            .transport(port)
+            .apdu_timeout_ms(APDU_TIMEOUT_MS)
+            .build()
+            .await
+            .unwrap(),
+    );
+    let ended = client.receive_ended();
+    let routed = |data: u8| {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move {
+            client
+                .confirmed_request(
+                    // The port ignores the router MAC.
+                    &Station::routed(&[0xEE], 1, &[2]),
+                    ConfirmedServiceChoice::WRITE_PROPERTY,
+                    &[data],
+                )
+                .await
+        })
+    };
+    let open = routed(0x01);
+    timeout(AT_ONCE, async {
+        while confirmed_sent(&sent) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the request went out");
+
+    drop(router);
+    let end = timeout(AT_ONCE, ended).await.expect("told at once");
+    assert_eq!(end, ReceiveEnd::LinkStopped);
+    let open = timeout(AT_ONCE, open)
+        .await
+        .expect("ended at once")
+        .unwrap();
+    assert!(
+        matches!(open, Err(Error::RequestCutOff { sent: true })),
+        "{open:?}"
+    );
+    let later = routed(0x02).await.unwrap();
+    assert!(closed(&later), "{later:?}");
+    assert_eq!(confirmed_sent(&sent), 1, "the later request was not sent");
+}
+
+/// How many confirmed requests `log` holds, network messages left out.
+fn confirmed_sent(log: &bacnet_transport::test_transport::SendLog) -> usize {
+    log.unicasts()
+        .iter()
+        .filter(|frame| frame.decode_npdu().message_type.is_none())
+        .filter(|frame| matches!(frame.apdu(), Apdu::ConfirmedRequest(_)))
+        .count()
+}
+
 /// The dispatch task panics as it answers a request it doesn't serve (its
 /// link panics on every unicast): a task's end, which nobody asked for.
 #[tokio::test(start_paused = true)]
@@ -196,6 +268,10 @@ async fn a_segmented_request_part_sent_ends_as_sent() {
 #[test]
 fn a_seat_closed_for_another_reason_is_a_task_s_end() {
     assert_eq!(seat_end(Some(SeatEnd::Stopped)), ReceiveEnd::NodeStopped);
+    assert_eq!(
+        seat_end(Some(SeatEnd::LinkStopped)),
+        ReceiveEnd::LinkStopped
+    );
     assert_eq!(seat_end(Some(SeatEnd::LinkClosed)), ReceiveEnd::LinkClosed);
     assert_eq!(seat_end(Some(SeatEnd::NodeEnded)), ReceiveEnd::TaskEnded);
     assert_eq!(seat_end(None), ReceiveEnd::TaskEnded);

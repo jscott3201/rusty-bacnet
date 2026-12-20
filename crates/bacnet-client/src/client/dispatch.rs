@@ -464,7 +464,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         "Received IAm"
                     );
                     let wants = device_events::heard_i_am(
-                        &device_table.table,
+                        device_table,
                         device_events::IAmSource {
                             mac: source_mac,
                             network: source_network,
@@ -483,11 +483,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     // the purge task checks the path (#2823).
                     if wants.route_check {
                         device_table.route_cue.notify_one();
-                    }
-                    if wants.below_minimum {
-                        device_table
-                            .below_minimum_i_ams
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
                 Err(e) => {

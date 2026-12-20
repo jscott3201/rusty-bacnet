@@ -28,9 +28,6 @@ pub(super) struct IAmWants {
     /// It named a routed row through another station than the row's router,
     /// which wants that path checked (#2823).
     pub(super) route_check: bool,
-    /// Its Max APDU Length Accepted was below the 50 octets every device
-    /// accepts, which wants it counted (#3159).
-    pub(super) below_minimum: bool,
 }
 
 /// Take an I-Am into the discovery table and tell the subscribers what it
@@ -40,12 +37,12 @@ pub(super) struct IAmWants {
 /// dispatch loop's hot path is the replies.
 #[inline(never)]
 pub(super) fn heard_i_am(
-    table: &SyncMutex<DeviceTable>,
+    discovery: &network_number::Discovery,
     from: IAmSource<'_>,
     i_am: &bacnet_services::who_is::IAmRequest,
     (device_tx, collision_tx): TableNotices<'_>,
 ) -> IAmWants {
-    let mut table = table.lock();
+    let mut table = discovery.table.lock();
     // A router relaying back an I-Am from this client's own network names a
     // local device, as a request relayed that way does (#1404): one row, as
     // it is one peer (#1358). The number is
@@ -77,13 +74,11 @@ pub(super) fn heard_i_am(
         source_network,
         source_address,
     };
-    let below_minimum = i_am.max_apdu_length < u32::from(MINIMUM_MESSAGE_SIZE);
-    if below_minimum && !keep_usable_max_apdu(&table, &mut device) {
+    if i_am.max_apdu_length < u32::from(MINIMUM_MESSAGE_SIZE)
+        && !keep_usable_max_apdu(discovery, &table, &mut device)
+    {
         // Another device's row, with a usable value, stays as it is.
-        return IAmWants {
-            below_minimum,
-            ..IAmWants::default()
-        };
+        return IAmWants::default();
     }
     // A relay naming this network lands on a local row by the number alone.
     let relayed_here = source_network.is_none()
@@ -106,7 +101,6 @@ pub(super) fn heard_i_am(
         return IAmWants {
             number: false,
             route_check: true,
-            below_minimum,
         };
     }
     let routed_while_unknown =
@@ -133,7 +127,6 @@ pub(super) fn heard_i_am(
     IAmWants {
         number: routed_while_unknown,
         route_check: false,
-        below_minimum,
     }
 }
 
@@ -154,12 +147,19 @@ pub(super) fn heard_i_am(
 ///   device's requests fail with the typed length error as before. The
 ///   client invents no capability a device never claimed.
 ///
-/// Logged at debug level with the address and instance, so the sender can
-/// be found; the caller counts it
-/// ([`BACnetClient::below_minimum_max_apdu_i_ams`]).
+/// Counted here ([`BACnetClient::below_minimum_max_apdu_i_ams`]), so the
+/// dispatch loop's code is as it was, and logged at debug level with the
+/// address and instance, so the sender can be found.
 #[cold]
 #[inline(never)]
-fn keep_usable_max_apdu(table: &DeviceTable, device: &mut DiscoveredDevice) -> bool {
+fn keep_usable_max_apdu(
+    discovery: &network_number::Discovery,
+    table: &DeviceTable,
+    device: &mut DiscoveredDevice,
+) -> bool {
+    discovery
+        .below_minimum_i_ams
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Some(address) = device.address() else {
         return true;
     };
