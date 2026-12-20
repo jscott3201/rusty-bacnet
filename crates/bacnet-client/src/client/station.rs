@@ -362,7 +362,11 @@ pub trait ToStation: sealed::Sealed + Sync {}
 
 impl<A: sealed::Sealed + Sync + ?Sized> ToStation for A {}
 
-mod sealed {
+#[path = "station_watch.rs"]
+mod watch;
+pub(super) use watch::{confirmed, confirmed_to};
+
+pub(super) mod sealed {
     use super::*;
 
     /// How a request reaches a station in one of its forms.
@@ -388,6 +392,14 @@ mod sealed {
         /// The station as an owned [`Station`], for one that outlives the
         /// call, such as a managed COV subscription's.
         fn station(&self) -> Station;
+
+        /// The MAC on this link, for a form that is only that. Its
+        /// [`confirmed`](Self::confirmed) is the request path's own future,
+        /// so a client that records its requests starts the watch where
+        /// that future would be awaited ([`confirmed!`]).
+        fn on_this_link(&self) -> Option<&[u8]> {
+            None
+        }
     }
 
     impl Sealed for [u8] {
@@ -418,6 +430,10 @@ mod sealed {
         fn station(&self) -> Station {
             Station::local(self)
         }
+
+        fn on_this_link(&self) -> Option<&[u8]> {
+            Some(self)
+        }
     }
 
     /// A MAC by another name: as `[u8]`.
@@ -445,6 +461,10 @@ mod sealed {
 
                 fn station(&self) -> Station {
                     self[..].station()
+                }
+
+                fn on_this_link(&self) -> Option<&[u8]> {
+                    Some(&self[..])
                 }
             }
         )*};
@@ -478,6 +498,10 @@ mod sealed {
 
         fn station(&self) -> Station {
             (**self).station()
+        }
+
+        fn on_this_link(&self) -> Option<&[u8]> {
+            (**self).on_this_link()
         }
     }
 
@@ -528,8 +552,7 @@ mod sealed {
         ) -> Result<Bytes, Error> {
             match self {
                 Station::Local { mac } => {
-                    mac.confirmed(client, service_choice, service_data, attributes)
-                        .await
+                    confirmed!(client, mac, service_choice, service_data, attributes)
                 }
                 Station::Remote {
                     network,
@@ -562,9 +585,7 @@ mod sealed {
                         dest_mac: mac,
                         one_station: *one_station,
                     };
-                    client
-                        .confirmed_request_inner(target, service_choice, service_data, attributes)
-                        .await
+                    confirmed_to!(client, target, service_choice, service_data, attributes)
                 }
                 Station::RoutedViaLocalBroadcast {
                     network,
@@ -577,9 +598,7 @@ mod sealed {
                         dest_mac: mac,
                         one_station: *one_station,
                     };
-                    client
-                        .confirmed_request_inner(target, service_choice, service_data, attributes)
-                        .await
+                    confirmed_to!(client, target, service_choice, service_data, attributes)
                 }
             }
         }
@@ -716,8 +735,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         match self.route_to(network, mac)? {
             Route::Local => {
                 let target = ConfirmedTarget::Local { mac };
-                self.confirmed_request_inner(target, service_choice, service_data, attributes)
-                    .await
+                confirmed_to!(self, target, service_choice, service_data, attributes)
             }
             Route::Via(router) => {
                 send_checks::check_router_named(&router)?;
@@ -727,8 +745,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     dest_mac: mac,
                     one_station,
                 };
-                self.confirmed_request_inner(target, service_choice, service_data, attributes)
-                    .await
+                confirmed_to!(self, target, service_choice, service_data, attributes)
             }
         }
     }

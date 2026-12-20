@@ -44,14 +44,16 @@
 //!
 //! # Cost without a sink
 //!
-//! A confirmed request checks twice whether a sink is installed and an
-//! unconfirmed one once; nothing is timed, built or kept for a request
-//! otherwise.
+//! A confirmed request checks twice whether a sink is installed (where it
+//! is awaited, and as it registers) and an unconfirmed one once; nothing
+//! is timed, built or kept for a request otherwise, and the request path
+//! itself holds only the second check.
 //!
 //! # How a confirmed request is watched
 //!
-//! With a sink, the request path (`confirmed_request_inner`) hands its
-//! request to `watched_request`, which runs the same path again inside a
+//! With a sink, each place that would await the request path
+//! (`confirmed_request_inner`) awaits `watched_request` in its place,
+//! which runs the path inside a
 //! task-local scope (`WATCH`) holding the request's `Notes`. The path's
 //! own steps leave their notes there (the invoke ID at registration, a
 //! retry, a request that never left), each from a branch a client without
@@ -319,7 +321,7 @@ tokio::task_local! {
     /// The notes of the watched request this task is polling; `None`
     /// inside a request that is run for another's watch and makes no
     /// record of its own.
-    static WATCH: Option<Arc<Mutex<Notes>>>;
+    static WATCH: Arc<Mutex<Notes>>;
     /// Set around a request the client makes for itself.
     static ORIGIN: Origin;
 }
@@ -354,11 +356,7 @@ struct Notes {
 
 /// Leave a note with the watch polling this request, if one is.
 fn note(write: impl FnOnce(&mut Notes)) {
-    let _ = WATCH.try_with(|watch| {
-        if let Some(notes) = watch {
-            write(&mut notes.locked());
-        }
-    });
+    let _ = WATCH.try_with(|notes| write(&mut notes.locked()));
 }
 
 /// The request registered its transaction: from here it is being sent.
@@ -604,7 +602,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
     /// Run a confirmed request under a watch that makes its record
     /// ([module docs](self)). Boxed and out of line: the request path a
-    /// client without a sink runs holds none of it.
+    /// client without a sink runs holds none of it. Called, by a client
+    /// with a sink, where the request path would be awaited
+    /// ([`confirmed!`](super::station::confirmed) and the routed forms in
+    /// `station.rs`).
     ///
     /// The copy of a client that runs a request for its node's source
     /// audit, in the node's task, makes no record: the caller's watch
@@ -617,19 +618,23 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &'a [u8],
         attributes: Attributes<'a>,
     ) -> Watched<'a> {
-        let request =
-            self.confirmed_request_inner(target, service_choice, service_data, attributes);
+        // Boxed as it is made: the watch below then reaches the request
+        // path's future only through its vtable, so the path's code stays
+        // the one copy a client without a sink polls (#3165).
+        let request: Watched<'a> = Box::pin(self.confirmed_request_inner(
+            target,
+            service_choice,
+            service_data,
+            attributes,
+        ));
+        // Under a watch already (a request the node's audit hands back to
+        // run in its caller's task), or the copy of a client that runs a
+        // request in the node's task: no watch of its own. The notes of
+        // the first reach the watch above it; the second leaves none.
+        let runs_for_another = (self.pacer.audit.get()).is_some_and(source_audit::Role::is_runner);
         let sink = match &self.outcomes {
-            Some(sink)
-                if !self
-                    .pacer
-                    .audit
-                    .get()
-                    .is_some_and(source_audit::Role::is_runner) =>
-            {
-                sink
-            }
-            _ => return Box::pin(WATCH.scope(None, request)),
+            Some(sink) if !runs_for_another && unwatched() => sink,
+            _ => return request,
         };
         let notes = Arc::new(Mutex::new(Notes::default()));
         let mut watch = Watch {
@@ -642,7 +647,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             started: Instant::now(),
             notes: Arc::clone(&notes),
         };
-        Box::pin(WATCH.scope(Some(notes), async move {
+        Box::pin(WATCH.scope(notes, async move {
             let result = request.await;
             watch.end(Some(&result));
             result

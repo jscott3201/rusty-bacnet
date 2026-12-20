@@ -239,7 +239,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_choice: ConfirmedServiceChoice,
         service_data: &[u8],
     ) -> Result<Bytes, Error> {
-        to.confirmed(self, service_choice, service_data, None).await
+        station::confirmed!(self, to, service_choice, service_data, None)
     }
 
     /// Register a confirmed request with the TSM, its lock held for the
@@ -288,11 +288,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) -> Result<Bytes, Error> {
         // A client that records its requests runs this path under a watch
         // (#3149), which comes back here with the watch in place.
-        if self.outcomes.is_some() && outcome::unwatched() {
-            return self
-                .watched_request(target, service_choice, service_data, attributes)
-                .await;
-        }
         // The target is checked and localized first (`send_target`); the
         // peer's limits still come from the device-table row of the target
         // as named.
