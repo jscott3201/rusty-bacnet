@@ -23,7 +23,9 @@ use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 use super::dispatch_turn::{Turn, TurnOrder};
 use super::lifecycle::Controls;
 use super::network_number::{self, Owner, Received};
+use super::receive_end::{ReceiveEnd, ReceiveEnding};
 use super::*;
+use bacnet_endpoint_core::host::SeatEnd;
 
 /// One turn of the dispatch loop.
 pub(super) type InboundTurn<C> = Turn<ReceivedApdu, ReceivedNetworkControl, C>;
@@ -58,6 +60,14 @@ pub(super) trait Inbound<T: TransportPort + 'static>: Send + 'static {
 
     /// The seat's line back to its node, when the client runs on one.
     fn seat(&self) -> Option<SeatHolds>;
+
+    /// Take what records how the receive side ended, which this records
+    /// as it is dropped, however the dispatch task ends (#3160). Called
+    /// once, before the dispatch task starts.
+    fn ends_with(&mut self, ending: ReceiveEnding);
+
+    /// The dispatch loop found the APDU queue closed, and ends.
+    fn queue_closed(&mut self);
 }
 
 /// A standalone client's own layer and its receivers.
@@ -65,6 +75,26 @@ pub(super) struct Own<T: TransportPort> {
     network: Arc<NetworkLayer<T>>,
     apdu_rx: ApduReceiver,
     controls: Controls,
+    /// Recorded as this is dropped: see the `Drop`.
+    ending: Option<ReceiveEnding>,
+    /// The APDU queue closed.
+    closed: bool,
+}
+
+/// The dispatch task has ended. A stop or drop of the client recorded
+/// itself first; otherwise the end is the link's, when the queue closed,
+/// or the task's own, when it panicked or its runtime shut down (#3160):
+/// the runtime drops a panicked task's future after catching the panic.
+impl<T: TransportPort> Drop for Own<T> {
+    fn drop(&mut self) {
+        if let Some(ending) = self.ending.take() {
+            ending.end(if self.closed {
+                ReceiveEnd::LinkClosed
+            } else {
+                ReceiveEnd::TaskEnded
+            });
+        }
+    }
 }
 
 impl<T: TransportPort + 'static> Own<T> {
@@ -78,6 +108,8 @@ impl<T: TransportPort + 'static> Own<T> {
             network,
             apdu_rx,
             controls,
+            ending: None,
+            closed: false,
         }
     }
 }
@@ -101,6 +133,7 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
             network,
             apdu_rx,
             controls,
+            ..
         } = self;
         order.poll_turn(
             cx,
@@ -126,6 +159,14 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
     #[inline(always)]
     fn seat(&self) -> Option<SeatHolds> {
         None
+    }
+
+    fn ends_with(&mut self, ending: ReceiveEnding) {
+        self.ending = Some(ending);
+    }
+
+    fn queue_closed(&mut self) {
+        self.closed = true;
     }
 }
 
@@ -158,6 +199,8 @@ pub(super) struct Seated<T: TransportPort> {
     /// read: its gate, or for a client outside it, the token the node warns
     /// by.
     _follows: Option<Arc<dyn Any + Send + Sync>>,
+    /// Recorded as the seat closes: see the `Drop`.
+    ending: Option<ReceiveEnding>,
 }
 
 /// How the node's DeviceCommunicationControl reaches a seated client: the
@@ -186,8 +229,22 @@ impl InitiationGate for DccGate {
 /// now, not at their timeouts, and no new one is sent: a confirmed request
 /// finds no coordinator, and the sends that keep no transaction find the
 /// seal. The client's `transport()` is left as it is.
+///
+/// First the client records how its receive side ended (#3160): its own
+/// stop or drop recorded itself already; otherwise the seat says why the
+/// node closed it, and a seat the node left open means the task ended by
+/// itself (a panic, its runtime's shutdown). A node that lost its link ends
+/// the open requests, and refuses later ones, with [`Error::ReceiveEnded`];
+/// one that was stopped, as before.
 impl<T: TransportPort> Drop for Seated<T> {
     fn drop(&mut self) {
+        if let Some(ending) = self.ending.take() {
+            ending.end(match self.holds.ended() {
+                Some(SeatEnd::Stopped) => ReceiveEnd::NodeStopped,
+                Some(SeatEnd::LinkClosed) => ReceiveEnd::LinkClosed,
+                _ => ReceiveEnd::TaskEnded,
+            });
+        }
         if let Some((tsm, discovery)) = self.closing.take() {
             discovery.asking.seal();
             // A blocking lock, where the crate's other drops only try: a
@@ -273,6 +330,13 @@ impl<T: TransportPort + 'static> Inbound<T> for Seated<T> {
     fn seat(&self) -> Option<SeatHolds> {
         Some(self.holds.clone())
     }
+
+    fn ends_with(&mut self, ending: ReceiveEnding) {
+        self.ending = Some(ending);
+    }
+
+    // The seat says why it closed: a stopped node closes it too.
+    fn queue_closed(&mut self) {}
 }
 
 /// What a seated client's request or send fails with once its seat has
@@ -517,6 +581,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             lease_hold: config.requests.apdu_timeout(),
             dcc: (dcc, options.node_dcc_override),
             _follows: None,
+            ending: None,
         };
         // The node's queues count their own control drops, which a seat
         // can't read: its path checks take every router query's answers as

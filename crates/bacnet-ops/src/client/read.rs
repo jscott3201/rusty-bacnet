@@ -175,6 +175,10 @@ pub fn unreachable(error: &Error) -> bool {
 ///   request before an answer came (the client's own stop, its node's, or
 ///   the link's after the request went out). With `sent: true` it **may
 ///   already have left**, and the device may have carried it out.
+/// - [`Error::ReceiveEnded`]: the client's receive side ended without a
+///   stop (#3160), so no answer can come; every later request fails the
+///   same way until the link is opened again with a new client. With
+///   `sent: true` it **may already have left**, as a cut-off one may.
 /// - [`Error::Persistence`]: this side's own stored state failed to load or
 ///   save (#1833). No answer of the device's.
 ///
@@ -201,6 +205,7 @@ pub fn failed_locally(error: &Error) -> bool {
             | Error::RoutedPathCapacityExceeded { .. }
             | Error::InitiationDisabled { .. }
             | Error::RequestCutOff { .. }
+            | Error::ReceiveEnded { .. }
             | Error::Persistence(_)
     )
 }

@@ -21,9 +21,9 @@
 //! - [`EndpointEgress`] and the types around it: the node's bounded send
 //!   path.
 //! - [`LeaseHolds`]: leases held past their transactions' end (#3024).
-//! - [`SeatHolds`], [`SeatNumber`], [`NodeDcc`], [`ServerDcc`],
-//!   [`InitiationGate`], [`NodeDevice`] and [`ClientCopies`]: what a seat
-//!   carries of its node.
+//! - [`SeatHolds`], [`SeatEnd`], [`SeatNumber`], [`NodeDcc`],
+//!   [`ServerDcc`], [`InitiationGate`], [`NodeDevice`] and [`ClientCopies`]:
+//!   what a seat carries of its node.
 
 use std::future::Future;
 use std::net::SocketAddrV4;
@@ -46,7 +46,7 @@ pub use crate::endpoint_ingress::egress::{
 };
 pub use crate::seat::copies::ClientCopies;
 pub use crate::seat::node::{
-    InitiationGate, NodeDcc, NodeDevice, SeatHold, SeatHolds, SeatNumber, ServerDcc,
+    InitiationGate, NodeDcc, NodeDevice, SeatEnd, SeatHold, SeatHolds, SeatNumber, ServerDcc,
 };
 
 /// What a node asks of its ingress beyond the public API of

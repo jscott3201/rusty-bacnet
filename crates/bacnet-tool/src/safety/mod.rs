@@ -484,6 +484,15 @@ impl Outcome {
             Err(error @ Error::RequestCutOff { sent: true }) => {
                 return Self::Failed(error.to_string());
             }
+            // The client's receive side ended by itself (#3160): a write
+            // made after it was refused before it went; one open as it
+            // ended may have gone out, so whether it was applied is unknown.
+            Err(error @ Error::ReceiveEnded { sent: false }) => {
+                return Self::NotSent(error.to_string());
+            }
+            Err(error @ Error::ReceiveEnded { sent: true }) => {
+                return Self::Failed(error.to_string());
+            }
             // The client's or its link's own state refused it before
             // anything of it went out: a link that stopped under a request
             // already sent is a cut-off above, never this (#1833).
@@ -608,6 +617,18 @@ mod tests {
         assert!(matches!(unsent, Outcome::NotSent(_)), "{unsent:?}");
         assert_eq!(unsent.applied(), Some(false));
         let sent = Outcome::of(&Err(Error::RequestCutOff { sent: true }));
+        assert!(matches!(sent, Outcome::Failed(_)), "{sent:?}");
+        assert_eq!(sent.applied(), None);
+    }
+
+    /// A write refused after the client's receive side ended was not
+    /// applied; one open as it ended may have been (#3160).
+    #[test]
+    fn a_write_the_receive_end_refused_or_cut_off() {
+        let unsent = Outcome::of(&Err(Error::ReceiveEnded { sent: false }));
+        assert!(matches!(unsent, Outcome::NotSent(_)), "{unsent:?}");
+        assert_eq!(unsent.applied(), Some(false));
+        let sent = Outcome::of(&Err(Error::ReceiveEnded { sent: true }));
         assert!(matches!(sent, Outcome::Failed(_)), "{sent:?}");
         assert_eq!(sent.applied(), None);
     }

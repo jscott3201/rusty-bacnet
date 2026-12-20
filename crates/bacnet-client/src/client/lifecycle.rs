@@ -1,5 +1,6 @@
 use super::dispatch_context::{DispatchContext, InboundApdu};
 use super::dispatch_turn::{Turn, TurnOrder};
+use super::receive_end::{ReceiveEnd, ReceiveEndCell, ReceiveEnding};
 use super::seat::{Inbound, Own};
 use super::*;
 use bacnet_network::layer::ReceivedNetworkControl;
@@ -105,6 +106,8 @@ pub(super) struct OwnedTasks {
     pub(super) number: Option<OwnedTask>,
     /// Purges devices not heard from; see [`spawn_device_purge`].
     pub(super) purge: OwnedTask,
+    /// How the receive side ended, once it has (#3160).
+    pub(super) receive_end: Arc<ReceiveEndCell>,
 }
 
 impl OwnedTasks {
@@ -188,9 +191,9 @@ impl Controls {
 /// first names them, the order its captures were in when the task was a
 /// block inside `assemble`.
 struct DispatchTask<S> {
-    /// Dropped when the task ends, however it ends (#2612).
-    routing_end: tokio::sync::watch::Sender<()>,
-    /// Where the APDUs and network controls come from.
+    /// Where the APDUs and network controls come from. It holds the
+    /// routing-query end, dropped when the task ends, however it ends
+    /// (#2612), once the receive end is recorded (#3160).
     inbound: S,
     /// Requests' cleanups (`TransactionGuard`).
     cleanup_rx: mpsc::UnboundedReceiver<TransactionCleanup>,
@@ -231,8 +234,6 @@ struct DispatchTask<S> {
     response_warning: Arc<WarnThrottle>,
     /// The receive-side limits this client puts on the wire.
     response_limits: ResponseLimits,
-    /// The device purge, which ends with the loop.
-    device_purge: tokio::task::AbortHandle,
 }
 
 /// Every [`DEVICE_PURGE_INTERVAL`], drop the devices not heard from in
@@ -240,9 +241,9 @@ struct DispatchTask<S> {
 /// lost a claimant. Beside it, polled in the same task, the checks of the
 /// routed paths the dispatch task marked (`route_checks`, #2823): a check's
 /// waits never hold a purge back. A task of its own, so the dispatch loop
-/// doesn't poll this timer on every turn (#1978 item 8); the loop ends it
-/// when it ends itself, and `stop()` and drop abort both, the checks with
-/// it.
+/// doesn't poll this timer on every turn (#1978 item 8); it ends when the
+/// loop does, however the loop ends ([`ReceiveEnding`], #3160), and
+/// `stop()` and drop abort both, the checks with it.
 fn spawn_device_purge<T: TransportPort + 'static>(
     device_table: Arc<network_number::Discovery>,
     device_tx: broadcast::Sender<DeviceEvent>,
@@ -438,9 +439,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             device_collision_tx.clone(),
             route_checks,
         );
-        let device_purge = device_purge_task.abort_handle();
-        let dispatch_task = tokio::spawn(Self::dispatch_task(DispatchTask {
+        // Recorded as the dispatch task's inbound source is dropped, however
+        // the task ends (#3160).
+        let receive_end = Arc::new(ReceiveEndCell::new());
+        inbound.ends_with(ReceiveEnding {
+            cell: Arc::clone(&receive_end),
+            tsm: Arc::clone(&tsm),
+            lease_hold: config.requests.apdu_timeout(),
+            purge: device_purge_task.abort_handle(),
             routing_end,
+        });
+        let dispatch_task = tokio::spawn(Self::dispatch_task(DispatchTask {
             inbound,
             cleanup_rx,
             network_report_tx: network_report_tx_dispatch,
@@ -462,7 +471,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             i_have_tx: i_have_tx_dispatch,
             response_warning,
             response_limits,
-            device_purge,
         }));
 
         // Shared: each paced request's guard keeps the pacer it reports to.
@@ -497,6 +505,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 dispatch: OwnedTask::new(dispatch_task),
                 number: network_number_task.map(OwnedTask::new),
                 purge: OwnedTask::new(device_purge_task),
+                receive_end,
             })),
             seg_ack_senders,
             cleanup_tx,
@@ -531,8 +540,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         mut task: DispatchTask<S>,
     ) -> impl Future<Output = ()> + Send + 'static {
         async move {
-            // Dropped when this task ends, however it ends (#2612).
-            let _routing_end = task.routing_end;
             let mut seg_state: HashMap<SegKey, SegmentedReceiveState> = HashMap::new();
             let mut order = TurnOrder::default();
 
@@ -619,6 +626,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     }
                     Turn::Apdu(received) => {
                         let Some(received) = received else {
+                            task.inbound.queue_closed();
                             break;
                         };
                         let network_dispatch = task.inbound.network();
@@ -689,9 +697,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     }
                 }
             }
-            // The receive queue closed: no device can be heard from again,
-            // so the purge ends with the loop, as it did inside it.
-            task.device_purge.abort();
+            // No device can be heard from again: the inbound source records
+            // how the receive side ended, and ends the purge, as it is
+            // dropped with `task` (#3160).
         }
     }
 
@@ -864,6 +872,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// neither polled nor dropped keeps it until the node stops. A client
     /// with its own link keeps them until that link has stopped.
     pub async fn stop(&self) -> Result<(), Error> {
+        // Asked for: recorded before the dispatch task ends (#3160).
+        if let Some(tasks) = &self.tasks {
+            tasks.receive_end.set(ReceiveEnd::Stopped);
+        }
         let held = self.tsm.lock().stop_client();
         let seated = self.device_table.asking.seated;
         // On a seat the hold is timed, and is arranged here, before this
@@ -911,6 +923,9 @@ impl<T: TransportPort> Drop for BACnetClient<T> {
             .is_some_and(super::source_audit::Role::is_runner)
         {
             return;
+        }
+        if let Some(tasks) = &self.tasks {
+            tasks.receive_end.set(ReceiveEnd::Stopped);
         }
         self.abort_owned_tasks();
         let held = self.tsm.try_lock().map(|mut tsm| {

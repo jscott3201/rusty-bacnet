@@ -123,6 +123,13 @@ pub enum ManagedCovSubscriptionEvent {
         /// Display form of the protocol, reject, abort, transport, or timeout error.
         error: String,
     },
+    /// The client's receive side ended ([`BACnetClient::receive_end`]),
+    /// so no notification or renewal answer can arrive, and the helper
+    /// stopped at once, without a renewal (#3160).
+    ReceiveEnded {
+        /// How it ended.
+        end: super::ReceiveEnd,
+    },
 }
 
 /// Handle for a managed finite COV subscription renewal task.
@@ -279,7 +286,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The helper only renews. To end the subscription, keep a clone of
     /// [`ManagedCovSubscription::station`], call
     /// [`ManagedCovSubscription::stop`], then cancel with
-    /// [`Self::unsubscribe_cov`] to that station.
+    /// [`Self::unsubscribe_cov`] to that station. The helper stops by
+    /// itself once the client's receive side has ended, a stop included
+    /// ([`ManagedCovSubscriptionEvent::ReceiveEnded`], #3160).
     ///
     /// This method takes `Arc<Self>` so the renewal task can keep the client alive.
     /// Call it as `Arc::clone(&client).manage_cov_subscription(...)`.
@@ -352,12 +361,24 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let client = Arc::clone(&self);
         let mut renew_at = TokioInstant::now() + options.renewal_delay(lifetime);
 
+        // Nothing can be heard once the receive side has ended: the helper
+        // stops then, rather than renewing against it (#3160).
+        let ended = self.receive_ended();
         let task = tokio::spawn(async move {
+            tokio::pin!(ended);
             loop {
                 let renew_sleep = sleep_until(renew_at);
                 tokio::pin!(renew_sleep);
                 tokio::select! {
                     _ = &mut stop_rx => break,
+                    end = &mut ended => {
+                        publish_managed_cov_event(
+                            &events_tx_for_task,
+                            &last_event_for_task,
+                            ManagedCovSubscriptionEvent::ReceiveEnded { end },
+                        );
+                        break;
+                    }
                     _ = &mut renew_sleep => {
                         // The permit lives as long as this future: until the
                         // answer, or until a stop drops it mid-wait or
