@@ -64,7 +64,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &[u8],
         attributes: Attributes<'_>,
     ) -> Result<Bytes, Error> {
-        station::confirmed!(self, to, service_choice, service_data, attributes)
+        to.confirmed(self, service_choice, service_data, attributes)
+            .await
     }
 }
 
@@ -81,8 +82,13 @@ impl<T: TransportPort + 'static> WithDataAttributes<'_, T> {
         service_choice: ConfirmedServiceChoice,
         service_data: &[u8],
     ) -> Result<Bytes, Error> {
-        let (client, attributes) = (self.client, Some(&self.attributes));
-        station::confirmed!(client, to, service_choice, service_data, attributes)
+        to.confirmed(
+            self.client,
+            service_choice,
+            service_data,
+            Some(&self.attributes),
+        )
+        .await
     }
 
     /// [`BACnetClient::read_property`] with this view's attributes.

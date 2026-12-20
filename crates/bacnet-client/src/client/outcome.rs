@@ -44,21 +44,25 @@
 //!
 //! # Cost without a sink
 //!
-//! A confirmed request checks twice whether a sink is installed (where it
-//! is awaited, and as it registers) and an unconfirmed one once; nothing
-//! is timed, built or kept for a request otherwise, and the request path
-//! itself holds only the second check.
+//! A confirmed request makes no test of its own for a sink where every
+//! request passes: the two it needs ride on tests the request path made
+//! before there were records. An unconfirmed request checks once. Nothing
+//! is timed, built or kept for a request otherwise.
 //!
 //! # How a confirmed request is watched
 //!
-//! With a sink, each place that would await the request path
-//! (`confirmed_request_inner`) awaits `watched_request` in its place,
-//! which runs the path inside a
-//! task-local scope (`WATCH`) holding the request's `Notes`. The path's
-//! own steps leave their notes there (the invoke ID at registration, a
-//! retry, a request that never left), each from a branch a client without
-//! a sink never takes, and the watch makes the
-//! record from them when the path returns or is dropped.
+//! The request path (`confirmed_request_inner`) asks first whether the
+//! request waits for a turn at its destination. A client with a sink
+//! answers that test too (`RequestPacer::stops_at_entry`), and the branch
+//! behind it starts the request over through `watch_from_here`, which
+//! runs the path inside a task-local scope (`WATCH`) holding the
+//! request's `Notes`; the second time the path finds the watch and goes
+//! on. Such a client's TSM also refuses each registration, as an audited
+//! client's does, so the request registers in the branch every refusal
+//! takes (`on_refused`), which leaves the invoke ID in the notes. The
+//! path's other steps leave theirs (a retry, a request that never left)
+//! from branches that are cold already, and the watch makes the record
+//! when the path returns or is dropped.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -586,7 +590,7 @@ fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>, in_node:
     }
 }
 
-/// The boxed request [`BACnetClient::watched_request`] returns.
+/// The boxed request [`BACnetClient::watch_from_here`] returns.
 pub(super) type Watched<'a> = Pin<Box<dyn Future<Output = Result<Bytes, Error>> + Send + 'a>>;
 
 impl<T: TransportPort + 'static> BACnetClient<T> {
@@ -600,24 +604,32 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         Some(device.object_identifier.instance_number())
     }
 
-    /// Run a confirmed request under a watch that makes its record
-    /// ([module docs](self)). Boxed and out of line: the request path a
-    /// client without a sink runs holds none of it. Called, by a client
-    /// with a sink, where the request path would be awaited
-    /// ([`confirmed!`](super::station::confirmed) and the routed forms in
-    /// `station.rs`).
+    /// The request path's start, for a request that stops there
+    /// ([module docs](self)): the request started over under a watch that
+    /// makes its record, to await in the path's place, or `None` for a
+    /// request that goes on as it is. Boxed and out of line: the request
+    /// path a client without a sink runs holds none of it.
     ///
-    /// The copy of a client that runs a request for its node's source
-    /// audit, in the node's task, makes no record: the caller's watch
-    /// makes the request's one record, in the caller's task.
+    /// `None` for a client with no sink, for a request under a watch
+    /// already (this one, come back; or one the node's audit hands back
+    /// to run in its caller's task, whose notes reach the watch above
+    /// it), and for the copy of a client that runs a request for its
+    /// node's source audit, in the node's task: the caller's watch makes
+    /// that request's one record, in the caller's task.
+    #[cold]
     #[inline(never)]
-    pub(super) fn watched_request<'a>(
+    pub(super) fn watch_from_here<'a>(
         &'a self,
         target: ConfirmedTarget<'a>,
         service_choice: ConfirmedServiceChoice,
         service_data: &'a [u8],
         attributes: Attributes<'a>,
-    ) -> Watched<'a> {
+    ) -> Option<Watched<'a>> {
+        let runs_for_another = (self.pacer.audit.get()).is_some_and(source_audit::Role::is_runner);
+        let sink = match &self.outcomes {
+            Some(sink) if !runs_for_another && unwatched() => sink,
+            _ => return None,
+        };
         // Boxed as it is made: the watch below then reaches the request
         // path's future only through its vtable, so the path's code stays
         // the one copy a client without a sink polls (#3165).
@@ -627,15 +639,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             service_data,
             attributes,
         ));
-        // Under a watch already (a request the node's audit hands back to
-        // run in its caller's task), or the copy of a client that runs a
-        // request in the node's task: no watch of its own. The notes of
-        // the first reach the watch above it; the second leaves none.
-        let runs_for_another = (self.pacer.audit.get()).is_some_and(source_audit::Role::is_runner);
-        let sink = match &self.outcomes {
-            Some(sink) if !runs_for_another && unwatched() => sink,
-            _ => return request,
-        };
         let notes = Arc::new(Mutex::new(Notes::default()));
         let mut watch = Watch {
             client: self,
@@ -647,11 +650,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             started: Instant::now(),
             notes: Arc::clone(&notes),
         };
-        Box::pin(WATCH.scope(notes, async move {
+        Some(Box::pin(WATCH.scope(notes, async move {
             let result = request.await;
             watch.end(Some(&result));
             result
-        }))
+        })))
     }
 
     /// An unconfirmed request's send ended with `sent`: make its record.

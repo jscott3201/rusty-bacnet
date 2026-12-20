@@ -72,7 +72,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) -> Result<S::Answer, Error> {
         let mut buf = BytesMut::new();
         service.encode_into(&mut buf)?;
-        let answer = station::confirmed!(self, to, service.choice(), &buf, None)?;
+        let answer = to.confirmed(self, service.choice(), &buf, None).await?;
         service.answer(answer)
     }
 
@@ -86,7 +86,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) -> Result<S::Answer, Error> {
         let mut buf = BytesMut::new();
         service.encode_into(&mut buf)?;
-        let answer = station::confirmed!(self, to, service.choice(), &buf, attributes)?;
+        let answer = to
+            .confirmed(self, service.choice(), &buf, attributes)
+            .await?;
         service.answer(answer)
     }
 

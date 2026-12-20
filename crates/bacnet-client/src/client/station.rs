@@ -362,11 +362,7 @@ pub trait ToStation: sealed::Sealed + Sync {}
 
 impl<A: sealed::Sealed + Sync + ?Sized> ToStation for A {}
 
-#[path = "station_watch.rs"]
-mod watch;
-pub(super) use watch::{confirmed, confirmed_to};
-
-pub(super) mod sealed {
+mod sealed {
     use super::*;
 
     /// How a request reaches a station in one of its forms.
@@ -392,14 +388,6 @@ pub(super) mod sealed {
         /// The station as an owned [`Station`], for one that outlives the
         /// call, such as a managed COV subscription's.
         fn station(&self) -> Station;
-
-        /// The MAC on this link, for a form that is only that. Its
-        /// [`confirmed`](Self::confirmed) is the request path's own future,
-        /// so a client that records its requests starts the watch where
-        /// that future would be awaited ([`confirmed!`]).
-        fn on_this_link(&self) -> Option<&[u8]> {
-            None
-        }
     }
 
     impl Sealed for [u8] {
@@ -430,10 +418,6 @@ pub(super) mod sealed {
         fn station(&self) -> Station {
             Station::local(self)
         }
-
-        fn on_this_link(&self) -> Option<&[u8]> {
-            Some(self)
-        }
     }
 
     /// A MAC by another name: as `[u8]`.
@@ -461,10 +445,6 @@ pub(super) mod sealed {
 
                 fn station(&self) -> Station {
                     self[..].station()
-                }
-
-                fn on_this_link(&self) -> Option<&[u8]> {
-                    Some(&self[..])
                 }
             }
         )*};
@@ -498,10 +478,6 @@ pub(super) mod sealed {
 
         fn station(&self) -> Station {
             (**self).station()
-        }
-
-        fn on_this_link(&self) -> Option<&[u8]> {
-            (**self).on_this_link()
         }
     }
 
@@ -552,7 +528,8 @@ pub(super) mod sealed {
         ) -> Result<Bytes, Error> {
             match self {
                 Station::Local { mac } => {
-                    confirmed!(client, mac, service_choice, service_data, attributes)
+                    mac.confirmed(client, service_choice, service_data, attributes)
+                        .await
                 }
                 Station::Remote {
                     network,
@@ -585,7 +562,9 @@ pub(super) mod sealed {
                         dest_mac: mac,
                         one_station: *one_station,
                     };
-                    confirmed_to!(client, target, service_choice, service_data, attributes)
+                    client
+                        .confirmed_request_inner(target, service_choice, service_data, attributes)
+                        .await
                 }
                 Station::RoutedViaLocalBroadcast {
                     network,
@@ -598,7 +577,9 @@ pub(super) mod sealed {
                         dest_mac: mac,
                         one_station: *one_station,
                     };
-                    confirmed_to!(client, target, service_choice, service_data, attributes)
+                    client
+                        .confirmed_request_inner(target, service_choice, service_data, attributes)
+                        .await
                 }
             }
         }
@@ -735,7 +716,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         match self.route_to(network, mac)? {
             Route::Local => {
                 let target = ConfirmedTarget::Local { mac };
-                confirmed_to!(self, target, service_choice, service_data, attributes)
+                self.confirmed_request_inner(target, service_choice, service_data, attributes)
+                    .await
             }
             Route::Via(router) => {
                 send_checks::check_router_named(&router)?;
@@ -745,7 +727,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     dest_mac: mac,
                     one_station,
                 };
-                confirmed_to!(self, target, service_choice, service_data, attributes)
+                self.confirmed_request_inner(target, service_choice, service_data, attributes)
+                    .await
             }
         }
     }

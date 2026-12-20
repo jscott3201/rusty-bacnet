@@ -325,6 +325,13 @@ async fn a_request_that_never_left_is_not_sent() {
     assert_eq!(record.outcome, Outcome::NotSent);
     assert_eq!((record.invoke_id, record.round_trip), (None, None));
     assert_eq!(record.destination, device());
+
+    // No one station: refused where the request path checks its target.
+    let nowhere: &[u8] = &[];
+    let result = lab.client.confirmed_request(nowhere, READ, &[1]).await;
+    assert!(result.is_err());
+    let record = lab.only_record();
+    assert_eq!((record.outcome, record.invoke_id), (Outcome::NotSent, None));
 }
 
 /// A request whose future is dropped is cancelled: the record is made at

@@ -239,7 +239,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_choice: ConfirmedServiceChoice,
         service_data: &[u8],
     ) -> Result<Bytes, Error> {
-        station::confirmed!(self, to, service_choice, service_data, None)
+        to.confirmed(self, service_choice, service_data, None).await
     }
 
     /// Register a confirmed request with the TSM, its lock held for the
@@ -286,13 +286,25 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &[u8],
         attributes: Attributes<'_>,
     ) -> Result<Bytes, Error> {
-        // A client that records its requests runs this path under a watch
-        // (#3149), which comes back here with the watch in place.
         // The target is checked and localized first (`send_target`); the
         // peer's limits still come from the device-table row of the target
         // as named.
         let named = target;
-        let (target, routed_forwarded_npci_len) = self.send_target(named)?;
+        let (target, routed_forwarded_npci_len) = match self.send_target(named) {
+            Ok(target) => target,
+            Err(refused) => {
+                // A client that records its requests (#3149) starts over
+                // under a watch, which then sees this refusal.
+                let watched = self.watch_from_here(named, service_choice, service_data, attributes);
+                return match watched {
+                    Some(watched) => {
+                        drop(refused);
+                        watched.await
+                    }
+                    None => Err(refused),
+                };
+            }
+        };
         // Pace before the path lease, so the wait holds up no other request
         // through the same router. The guard lives until this request
         // returns, by any path or by being dropped, and then starts the
@@ -303,12 +315,25 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // waits for nothing, and neither here does one whose node audits
         // its requests: the node takes the turn once it admits the request
         // (#2652).
-        let _pace = if self.pacer.paces_in_request_path() {
-            let key = pacing::PaceKey::of(target);
-            match self.pacer.wait(key, &self.routing_query.ended).await {
-                Some(pace) => pace,
-                // Still waiting for its turn: nothing has gone out.
-                None => return Err(cut_off(false)),
+        //
+        // A client that records its requests (#3149) stops at the same test,
+        // the one test of the two that every request makes: there the
+        // request starts over under a watch, and comes back here with the
+        // watch in place.
+        let _pace = if self.pacer.stops_at_entry() {
+            let watched = self.watch_from_here(named, service_choice, service_data, attributes);
+            if let Some(watched) = watched {
+                return watched.await;
+            }
+            if self.pacer.paces_in_request_path() {
+                let key = pacing::PaceKey::of(target);
+                match self.pacer.wait(key, &self.routing_query.ended).await {
+                    Some(pace) => pace,
+                    // Still waiting for its turn: nothing has gone out.
+                    None => return Err(cut_off(false)),
+                }
+            } else {
+                pacing::PaceGuard::unpaced()
             }
         } else {
             pacing::PaceGuard::unpaced()
@@ -365,7 +390,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             false,
         );
         // A refusal is a closed seat, the node's DeviceCommunicationControl,
-        // or a request the node audits (#2617).
+        // a request the node audits (#2617), or a request whose record is
+        // being made (#3149), which registers there.
         let (invoke_id, registration) = match registered {
             Ok(registered) => registered,
             Err(refused) => match self.on_refused(refused, target, service_choice, false)? {
@@ -386,9 +412,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         };
 
         let owner = registration.owner.clone();
-        if self.outcomes.is_some() {
-            outcome::registered(invoke_id, &owner, false);
-        }
         // The transaction keeps the request's data attributes, so its sends
         // carry them from there (#2723).
         owner.set_data_attributes(attributes);

@@ -199,8 +199,10 @@ impl Tsm {
     }
 
     /// Send every later registration to the client's cold path, which
-    /// hands the request to the node's source Audit (#2617). Transactions
-    /// already open, and the answers to every one, keep the coordinator.
+    /// hands the request to the node's source Audit (#2617), or registers
+    /// it there for a client that records its requests (#3149).
+    /// Transactions already open, and the answers to every one, keep the
+    /// coordinator.
     pub(crate) fn divert_registrations(&mut self) {
         self.diverted = true;
         self.leasing = self.leasable();
@@ -233,7 +235,8 @@ impl Tsm {
 
     /// [`Self::register_coordinated_transaction_with_progress`] through the
     /// coordinator itself, while registrations are diverted: the request a
-    /// node runs for its audited client (#2617). Refused, as every other
+    /// node runs for its audited client (#2617), and each request of a
+    /// client that records its requests (#3149). Refused, as every other
     /// registration is, while the node restricts initiation, once the seat
     /// has closed and once the client stopped.
     pub(crate) fn register_diverted(

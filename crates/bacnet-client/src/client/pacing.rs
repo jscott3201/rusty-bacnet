@@ -116,6 +116,11 @@ pub(crate) struct RequestPacer {
     /// itself and every request passes first, so a client is no larger for
     /// it; the request path reads it only where a registration is refused.
     pub(super) audit: OnceLock<super::source_audit::Role>,
+    /// Whether a request of this client has anything to do as it starts:
+    /// wait for its turn, or be put under the watch that makes its record
+    /// (#3149). One flag, so that a client that does neither makes one
+    /// test there, as it did before there were records.
+    stops_at_entry: bool,
 }
 
 /// Held for the life of a request that went; dropping it, when the request
@@ -211,12 +216,28 @@ impl RequestPacer {
         Self::with_capacity(interval, MAX_PACED_DESTINATIONS)
     }
 
+    /// The pacer of a client that records its requests (#3149): each
+    /// request stops at its start, where the client puts it under a watch.
+    pub(crate) fn recording(mut self, records: bool) -> Self {
+        self.stops_at_entry |= records;
+        self
+    }
+
+    /// Whether a request stops as it starts, for its turn or for the watch
+    /// that makes its record: the one test a request that does neither
+    /// makes of either.
+    #[inline]
+    pub(crate) fn stops_at_entry(&self) -> bool {
+        self.stops_at_entry
+    }
+
     fn with_capacity(interval: Duration, capacity: usize) -> Self {
         Self {
             interval,
             capacity,
             lanes: Mutex::new(Lanes::default()),
             audit: OnceLock::new(),
+            stops_at_entry: !interval.is_zero(),
         }
     }
 

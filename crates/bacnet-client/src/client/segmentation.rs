@@ -102,7 +102,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
         let (seg_ack_tx, mut seg_ack_rx) = mpsc::channel(16);
         // A refusal is a closed seat, the node's DeviceCommunicationControl,
-        // or a request the node audits (#2617).
+        // a request the node audits (#2617), or a request whose record is
+        // being made (#3149), which registers there.
         let (invoke_id, registration) = match self.register_transaction(
             tsm_mac.clone(),
             transaction_peer.canonical,
@@ -121,9 +122,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         };
 
         let owner = registration.owner.clone();
-        if self.outcomes.is_some() {
-            outcome::registered(invoke_id, &owner, true);
-        }
         // The transaction keeps the request's data attributes, so each
         // segment and the wait's sends carry them from there (#2723).
         owner.set_data_attributes(attributes);
