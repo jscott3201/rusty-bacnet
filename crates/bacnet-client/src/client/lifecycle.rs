@@ -706,6 +706,23 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self.group_source_request_drops.load(Ordering::Relaxed)
     }
 
+    /// I-Ams heard since start whose Max APDU Length Accepted is below the
+    /// 50 octets every device must accept (Clause 5.2.1.2 (c) and Clause
+    /// 12.11.18), on the local network or routed (#3159). Such an I-Am does
+    /// not replace a usable value in the device's row: when the row at its
+    /// address holds the same instance with 50 octets or more, the row keeps
+    /// that value and takes the rest of the I-Am, so one wrong or forged
+    /// broadcast no longer stops the requests to a device that works. A
+    /// device never heard with a usable value keeps the claim, and its
+    /// requests fail before anything is sent, with the
+    /// [`Error::InvalidConfig`] that names the limit. Each such I-Am is
+    /// logged at debug level with its address and instance.
+    pub fn below_minimum_max_apdu_i_ams(&self) -> u64 {
+        self.device_table
+            .below_minimum_i_ams
+            .load(Ordering::Relaxed)
+    }
+
     /// Reject-Message-To-Network messages with reason 4 (message too long)
     /// dropped since start because they could answer a frame of an earlier
     /// request on the same router and network rather than the request

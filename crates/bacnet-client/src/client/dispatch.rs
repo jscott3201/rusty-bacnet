@@ -484,6 +484,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     if wants.route_check {
                         device_table.route_cue.notify_one();
                     }
+                    if wants.below_minimum {
+                        device_table
+                            .below_minimum_i_ams
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 Err(e) => {
                     warn_throttled!(decode_warning, error = %e, "Failed to decode IAm");
