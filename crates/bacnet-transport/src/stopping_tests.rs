@@ -135,34 +135,49 @@ async fn an_abort_during_a_cancelled_stop_leaves_the_gate_aborted() {
     assert!(gate.enter().await.is_none());
 }
 
-/// A stop asked for reads so from the moment it begins, as does an abort,
-/// until a new start opens the gate (#3160).
+/// The link reads as closed on purpose from the moment its stop marks it
+/// closed, or an abort comes, until a new start opens the gate (#3160);
+/// entering the stop alone does not.
 #[tokio::test]
-async fn a_stop_reads_as_asked_for_from_its_start() {
+async fn the_link_reads_as_closed_on_purpose_from_the_mark() {
     let mut gate = StopGate::default();
-    assert!(!gate.stop_asked());
-    gate.enter().await.expect("the stop runs").finish();
-    assert!(gate.stop_asked());
+    assert!(!gate.closed_on_purpose());
+    let stopping = gate.enter().await.expect("the stop runs");
+    assert!(
+        !gate.closed_on_purpose(),
+        "not before the stop closes the link"
+    );
+    gate.mark_closed();
+    assert!(gate.closed_on_purpose());
+    stopping.finish();
+    assert!(gate.closed_on_purpose());
     gate.open();
-    assert!(!gate.stop_asked());
+    assert!(!gate.closed_on_purpose());
     gate.abort();
-    assert!(gate.stop_asked(), "an abort asks at once");
+    assert!(gate.closed_on_purpose(), "an abort marks it at once");
 }
 
-/// A stop cancelled during its wait has already closed the link, as every
-/// transport's stop does before it first waits: it still reads as asked
-/// for, though the gate is open for the next stop, and only a start clears
-/// it (#3160).
+/// A stop cancelled after it closed the link still reads as closed on
+/// purpose, though the gate is open for the next stop; one cancelled
+/// before leaves the link running and the mark clear (#3160).
 #[tokio::test]
-async fn a_cancelled_stop_still_reads_as_asked_for() {
+async fn a_cancelled_stop_reads_as_closed_on_purpose_only_once_it_closed_the_link() {
     let mut gate = StopGate::default();
-    let stopping = gate.enter().await.expect("the stop runs");
-    assert!(gate.stop_asked(), "asked for while it runs");
+    drop(gate.enter().await.expect("the stop runs"));
+    assert!(
+        !gate.closed_on_purpose(),
+        "cancelled before it closed the link"
+    );
+    let stopping = gate.enter().await.expect("the next stop runs");
+    gate.mark_closed();
     drop(stopping);
     assert!(!gate.is_stopped(), "the gate is open for the next stop");
-    assert!(gate.stop_asked(), "the cancelled stop was still asked for");
+    assert!(
+        gate.closed_on_purpose(),
+        "cancelled after it closed the link"
+    );
     gate.enter().await.expect("the next stop runs").finish();
-    assert!(gate.stop_asked());
+    assert!(gate.closed_on_purpose());
     gate.open();
-    assert!(!gate.stop_asked(), "a start opens it again");
+    assert!(!gate.closed_on_purpose(), "a start opens it again");
 }

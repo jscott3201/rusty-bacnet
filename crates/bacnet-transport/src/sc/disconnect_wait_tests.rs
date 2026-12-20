@@ -25,7 +25,7 @@ const NODE_VMAC: [u8; 6] = [0x01; 6];
 const ANSWER_AFTER: Duration = Duration::from_millis(500);
 
 /// Read until the Disconnect-Request, past any heartbeat.
-async fn disconnect_request(hub: &crate::sc::LoopbackWebSocket) -> ScMessage {
+pub(super) async fn disconnect_request(hub: &crate::sc::LoopbackWebSocket) -> ScMessage {
     loop {
         let data = tokio::time::timeout(Duration::from_secs(5), hub.recv())
             .await
@@ -38,7 +38,7 @@ async fn disconnect_request(hub: &crate::sc::LoopbackWebSocket) -> ScMessage {
     }
 }
 
-async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
+pub(super) async fn send_ack(hub: &crate::sc::LoopbackWebSocket, message_id: u16) {
     let ack = ScMessage {
         function: ScFunction::DisconnectAck,
         message_id,

@@ -774,6 +774,8 @@ impl TransportPort for BipTransport {
         let Some(stopping) = self.stop_gate.enter().await else {
             return Ok(());
         };
+        // The link closes here, before the first wait (#3160).
+        self.stop_gate.mark_closed();
         self.stop_at_once();
         self.tasks.stop().await;
         self.release_network_port_lease();
@@ -794,9 +796,10 @@ impl TransportPort for BipTransport {
         self.release_network_port_lease();
     }
 
-    /// A stop has begun, or an abort come, since the last start (#3160).
+    /// A stop has closed the link, or an abort come, since the last start
+    /// (#3160).
     fn closed_on_purpose(&self) -> bool {
-        self.stop_gate.stop_asked()
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

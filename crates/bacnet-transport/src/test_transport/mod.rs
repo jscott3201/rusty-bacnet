@@ -22,8 +22,9 @@
 //! takes any `TransportPort` (a real link, a double, another `TestTransport`)
 //! behind an object-safe adapter, so the type stays concrete. The inner
 //! transport answers whatever the test does not set, rule by rule, runs
-//! `start`, `stop` and `abort`, says whether its end was asked for, and
-//! takes the unicasts and broadcasts sent under [`SendMode::Forward`].
+//! `start`, `stop` and `abort`, says whether its link was closed on purpose
+//! where its receive queue is the one handed out, and takes the unicasts
+//! and broadcasts sent under [`SendMode::Forward`].
 //!
 //! Every send runs this pipeline, unless the transport has stopped: from a
 //! stop's return, or an abort, to the next start every send fails at once
@@ -620,6 +621,10 @@ impl TransportPort for TestTransport {
             (Ok(()), Some(hook)) => hook().await,
             (result, _) => result,
         };
+        // Here the link closes, as on a real link: a stop that fails in
+        // `before_stop`, or is cancelled before this, leaves it running
+        // (#3160).
+        self.stop_gate.mark_closed();
         self.shared.stopped.store(true, Ordering::Release);
         self.close_fresh_channel();
         // Stopping releases a Network Port lease the transport holds, as a
@@ -657,16 +662,22 @@ impl TransportPort for TestTransport {
         }
     }
 
-    /// A stop has begun, or an abort come, since the last start, as on a
-    /// real link (#3160), or the inner transport says its own end was asked
-    /// for: one stopped past this one, or a share of something its owner
-    /// stopped, as a wrapper must forward.
+    /// A stop has closed the link, or an abort come, since the last start,
+    /// as on a real link (#3160), or, where the receive queue handed out is
+    /// the inner transport's (`Closed` and `Relay`), the inner transport
+    /// says so: one stopped past this one, or a share of something its
+    /// owner stopped, as a wrapper must forward. In the other modes the
+    /// queue is not the inner one's, so its answer does not count: `Fresh`
+    /// and `Inbound` leave it unstarted, and one it kept from an earlier
+    /// stop would stay.
     fn closed_on_purpose(&self) -> bool {
-        self.stop_gate.stop_asked()
-            || self
-                .inner
-                .as_ref()
-                .is_some_and(|inner| inner.closed_on_purpose())
+        let inner_queue = matches!(self.start, StartMode::Closed | StartMode::Relay(_));
+        self.stop_gate.closed_on_purpose()
+            || (inner_queue
+                && self
+                    .inner
+                    .as_ref()
+                    .is_some_and(|inner| inner.closed_on_purpose()))
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

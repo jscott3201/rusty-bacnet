@@ -380,6 +380,8 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
         let Some(stopping) = self.stop_gate.enter().await else {
             return Ok(());
         };
+        // The link closes here, before the first wait (#3160).
+        self.stop_gate.mark_closed();
         // The node's own close on exit misses a task aborted before it ran.
         if let Some(link) = &self.link {
             link.queues.close();
@@ -430,9 +432,10 @@ impl<S: SerialPort> TransportPort for MstpTransport<S> {
         self.abort_task();
     }
 
-    /// A stop has begun, or an abort come, since the last start (#3160).
+    /// A stop has closed the link, or an abort come, since the last start
+    /// (#3160).
     fn closed_on_purpose(&self) -> bool {
-        self.stop_gate.stop_asked()
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

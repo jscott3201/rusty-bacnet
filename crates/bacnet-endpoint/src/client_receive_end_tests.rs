@@ -74,7 +74,7 @@ fn cut_off(result: &Result<bytes::Bytes, Error>) -> bool {
 async fn until_requests_sent(log: &SendLog, count: usize) {
     timeout(AT_ONCE, async {
         while requests_sent(log) < count {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await

@@ -768,9 +768,10 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         self.abort_and_release();
     }
 
-    /// A stop has begun, or an abort come, since the last start (#3160).
+    /// A stop has sent the hub its Disconnect-Request or closed the link,
+    /// or an abort come, since the start (#3160).
     fn closed_on_purpose(&self) -> bool {
-        self.stop_gate.stop_asked()
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

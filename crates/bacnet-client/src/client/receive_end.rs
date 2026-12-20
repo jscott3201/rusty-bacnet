@@ -193,15 +193,19 @@ impl LoopEnding {
     /// The dispatch loop ended: its receive queue closed, or its client is
     /// gone, whose drop recorded itself first. The link's end, then, asked
     /// for when the link says it was closed on purpose, which is read once,
-    /// here.
+    /// here, before the ending is taken: a transport that panics there
+    /// leaves it for the drop, which records the task's end.
     #[inline(never)]
     pub(super) fn loop_ended<T: TransportPort>(&mut self, transport: &T) {
+        if self.0.is_none() {
+            return;
+        }
+        let end = if transport.closed_on_purpose() {
+            ReceiveEnd::LinkStopped
+        } else {
+            ReceiveEnd::LinkClosed
+        };
         if let Some(ending) = self.0.take() {
-            let end = if transport.closed_on_purpose() {
-                ReceiveEnd::LinkStopped
-            } else {
-                ReceiveEnd::LinkClosed
-            };
             ending.end(end);
         }
     }

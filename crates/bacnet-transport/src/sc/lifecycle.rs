@@ -107,6 +107,9 @@ impl<W: WebSocketPort> ScTransport<W> {
         };
         tokio::join!(direct, hub, restore);
 
+        // The goodbye marked the link closed when it had a hub socket; a
+        // stop with none marks it here, before the receive task goes (#3160).
+        self.stop_gate.mark_closed();
         let (recv_task, restore_task) = self.abort_background_tasks();
         if let Some(task) = recv_task {
             let _ = task.await;
@@ -143,6 +146,13 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// answering close is not awaited. The close also goes out when no
     /// Disconnect-Request does, as mid-reconnect, so the hub learns the
     /// socket is done with.
+    ///
+    /// The link reads as closed on purpose from the Disconnect-Request on
+    /// (#3160): the connection is then Disconnecting, which only a stop
+    /// enters, and the receive task ends at the hub's answer or close
+    /// without a reconnect, so its queue can close while the stop still
+    /// waits, or after the stop is cancelled. With no request, it reads so
+    /// from the close, which ends the socket the receive task reads.
     async fn say_goodbye_to_hub(&self, budget: tokio::time::Instant) {
         let (Some(ws), Some(conn)) = (&self.ws_shared, &self.connection) else {
             return;
@@ -157,6 +167,7 @@ impl<W: WebSocketPort> ScTransport<W> {
             let mut c = conn.lock().await;
             let disconnect_msg = c.build_disconnect_request().ok();
             if disconnect_msg.is_some() {
+                self.stop_gate.mark_closed();
                 self.state_tx.send_replace(c.state);
             }
             (std::sync::Arc::clone(ws), disconnect_msg)
@@ -171,6 +182,7 @@ impl<W: WebSocketPort> ScTransport<W> {
                 let _ = tokio::time::timeout_at(wait, answered).await;
             }
         }
+        self.stop_gate.mark_closed();
         let grace = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);
         let _ = tokio::time::timeout_at(grace, ws.close(Some(super::CLOSE_NORMAL))).await;
     }
@@ -324,6 +336,10 @@ mod close_rule_tests;
 #[cfg(test)]
 #[path = "disconnect_wait_tests.rs"]
 mod disconnect_wait_tests;
+
+#[cfg(test)]
+#[path = "closed_on_purpose_tests.rs"]
+mod closed_on_purpose_tests;
 
 #[cfg(test)]
 #[path = "failed_start_tests.rs"]

@@ -43,11 +43,11 @@ pub(crate) fn start_refused(
 #[derive(Debug, Default)]
 pub(crate) struct StopGate {
     gate: Mutex<Gate>,
-    /// Set as a stop begins or an abort comes, and kept until a start
-    /// opens the gate again, through a cancelled stop too: a transport's
-    /// stop closes the link before its first wait, so one cancelled later
-    /// has closed it all the same (#3160).
-    asked: AtomicBool,
+    /// Set where a stop closes the link ([`Self::mark_closed`]) or as an
+    /// abort comes, and kept until a start opens the gate again, through a
+    /// stop cancelled after it closed the link too (#3160). A stop cancelled
+    /// before that leaves it clear: the link still runs.
+    closed: AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -71,8 +71,9 @@ enum Gate {
 /// The right to run a stop, from [`StopGate::enter`]. Call [`Self::finish`]
 /// once the stop is done. Dropped unfinished (the stop was cancelled), it
 /// opens the gate again, or leaves it aborted when an abort came before or
-/// during the stop, so a waiting or later stop runs what is left. The stop
-/// still reads as asked for ([`StopGate::stop_asked`]).
+/// during the stop, so a waiting or later stop runs what is left. Once the
+/// stop has closed the link ([`StopGate::mark_closed`]), the link reads as
+/// closed on purpose all the same.
 #[derive(Debug)]
 pub(crate) struct Stopping<'a> {
     gate: &'a StopGate,
@@ -94,7 +95,6 @@ impl StopGate {
                 let mut gate = self.lock();
                 match &*gate {
                     Gate::Open | Gate::Aborted => {
-                        self.asked.store(true, Ordering::Release);
                         let aborted = matches!(*gate, Gate::Aborted);
                         let (done, running) = watch::channel(false);
                         *gate = Gate::Stopping { running, aborted };
@@ -116,7 +116,13 @@ impl StopGate {
     /// Open the gate for the stop after a new start.
     pub(crate) fn open(&mut self) {
         *self.gate.get_mut_locked() = Gate::Open;
-        *self.asked.get_mut() = false;
+        *self.closed.get_mut() = false;
+    }
+
+    /// Mark the link closed by its owner's stop: called where the stop
+    /// closes the receive side, before the receive queue closes (#3160).
+    pub(crate) fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 
     /// Mark an abort (#2617): from now on [`Self::is_stopped`] is true,
@@ -124,7 +130,7 @@ impl StopGate {
     /// cancelled the gate stays aborted; a finished stop stays finished.
     pub(crate) fn abort(&self) {
         let mut gate = self.lock();
-        self.asked.store(true, Ordering::Release);
+        self.closed.store(true, Ordering::Release);
         match &mut *gate {
             Gate::Open => *gate = Gate::Aborted,
             Gate::Stopping { aborted, .. } => *aborted = true,
@@ -143,13 +149,14 @@ impl StopGate {
         )
     }
 
-    /// Whether a stop has begun, or an abort come, since the last start:
-    /// the link was closed on purpose
+    /// Whether a stop has closed the link, or an abort come, since the last
+    /// start: the link was closed on purpose
     /// ([`TransportPort::closed_on_purpose`](crate::port::TransportPort::closed_on_purpose),
-    /// #3160). A stop that was cancelled counts too, though the gate is
-    /// open again for the next stop.
-    pub(crate) fn stop_asked(&self) -> bool {
-        self.asked.load(Ordering::Acquire)
+    /// #3160). A stop cancelled after it closed the link counts too, though
+    /// the gate is open again for the next stop; one cancelled before does
+    /// not.
+    pub(crate) fn closed_on_purpose(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
 
     /// Whether a stop has finished, or an abort come, since the last start.
