@@ -322,13 +322,15 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
 }
 
 /// A seated builder's `request_records` installs the sink (#3149): the
-/// client it builds records the request it sends.
+/// client it builds records the requests it sends, unconfirmed and
+/// confirmed.
 #[tokio::test(start_paused = true)]
 async fn a_seated_builders_request_records_installs_the_sink() {
-    use bacnet_client::client::outcome::{Outcome, channel};
+    use bacnet_client::client::outcome::{AckKind, Outcome, channel};
     let wire = Wire::new();
-    let transport = wire.port_with_queue(NODE, 64).build();
-    let mut node = Node::builder(Prebuilt::new(transport))
+    let port = wire.port_with_queue(NODE, 64);
+    let log = port.sent();
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .silent_client()
         .build()
         .await
@@ -345,6 +347,38 @@ async fn a_seated_builders_request_records_installs_the_sink() {
     client.who_is(everyone, None).await.unwrap();
     let made = records.try_recv().expect("the Who-Is's record");
     assert_eq!(made.outcome, Outcome::Sent);
+
+    // A confirmed request of this client, which no node audits, registers
+    // with the node's coordinator where a recording client's registrations
+    // go, and its record has the invoke ID that went out.
+    let (node_mac, peer) = (Wire::mac(NODE), Wire::mac(PEER));
+    let client = Arc::new(client);
+    let writer = Arc::clone(&client);
+    let to = peer.clone();
+    let service = ConfirmedServiceChoice::WRITE_PROPERTY;
+    let write =
+        tokio::spawn(async move { writer.confirmed_request(&to[..], service, &[0x09]).await });
+    let request = |log: &SendLog| {
+        log.frames().into_iter().find_map(|frame| {
+            match decode_apdu(decode_npdu(frame.npdu).ok()?.payload).ok()? {
+                Apdu::ConfirmedRequest(request) => Some(request.invoke_id),
+                _ => None,
+            }
+        })
+    };
+    wait_until_for(WAIT, "the request sent", async || request(&log).is_some()).await;
+    let invoke_id = request(&log).unwrap();
+    let answer = Bytes::from(vec![0x01, 0x00, 0x20, invoke_id, 0x0f]);
+    wire.deliver(&node_mac, wire::frame(&peer, answer, false));
+    assert!(bounded_for(WAIT, write).await.unwrap().is_ok());
+    let made = records.try_recv().expect("the write's record");
+    assert!(records.try_recv().is_err(), "one record");
+    let simple = Outcome::Answered {
+        ack: AckKind::Simple,
+        segmented: false,
+    };
+    assert_eq!((made.outcome, made.invoke_id), (simple, Some(invoke_id)));
+    assert!(made.round_trip.is_some());
     drop(client);
     node.stop().await.unwrap();
 }

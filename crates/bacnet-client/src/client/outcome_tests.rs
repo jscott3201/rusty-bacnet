@@ -703,3 +703,6 @@ async fn a_record_holds_no_octet_of_a_password() {
         assert_eq!(destination, device());
     }
 }
+
+#[path = "outcome_entry_tests.rs"]
+mod entry;

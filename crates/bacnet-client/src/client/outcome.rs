@@ -322,9 +322,10 @@ pub enum AbortedBy {
 }
 
 tokio::task_local! {
-    /// The notes of the watched request this task is polling; `None`
-    /// inside a request that is run for another's watch and makes no
-    /// record of its own.
+    /// The notes of the watched request this task is polling. Not set in
+    /// a task that polls none: a client with no sink, and the node's task
+    /// that runs a request for another's watch, which makes no record of
+    /// its own.
     static WATCH: Arc<Mutex<Notes>>;
     /// Set around a request the client makes for itself.
     static ORIGIN: Origin;
