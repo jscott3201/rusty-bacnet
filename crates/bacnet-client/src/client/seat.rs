@@ -162,9 +162,9 @@ pub(super) struct Seated<T: TransportPort> {
     holds: SeatHolds,
     /// What closes with the seat: see the `Drop`.
     closing: Option<(Arc<SyncMutex<Tsm>>, Arc<network_number::Discovery>)>,
-    /// How long the close keeps the invoke IDs of the requests it ends:
-    /// the client's APDU timeout (#3024).
-    lease_hold: Duration,
+    /// What the close records and how long it keeps the invoke IDs of the
+    /// requests it ends: see [`SeatEnding`].
+    ending: SeatEnding,
     /// The node's DeviceCommunicationControl state, and whether this client
     /// was started outside it ([`ClientOptions::with_node_dcc_override`]).
     dcc: (NodeDcc, bool),
@@ -172,9 +172,20 @@ pub(super) struct Seated<T: TransportPort> {
     /// read: its gate, or for a client outside it, the token the node warns
     /// by.
     _follows: Option<Arc<dyn Any + Send + Sync>>,
-    /// Recorded as the seat closes: see the `Drop`.
-    ending: Option<ReceiveEnding>,
 }
+
+/// What a seat's close does with the client's requests. Until the dispatch
+/// task starts, only how long it keeps their invoke IDs taken: the client's
+/// APDU timeout (#3024). From then on, what records how the receive side
+/// ended, which keeps that hold too (#3160). No larger than the hold alone,
+/// so the seat, which the dispatch task's future holds, keeps its size.
+enum SeatEnding {
+    Hold(Duration),
+    Records(Box<ReceiveEnding>),
+}
+
+// The ending takes the hold's place without growing the seat (#3160).
+const _: () = assert!(std::mem::size_of::<SeatEnding>() == std::mem::size_of::<Duration>());
 
 /// How the node's DeviceCommunicationControl reaches a seated client: the
 /// transaction state stops leasing invoke IDs and withholds retries, and
@@ -211,7 +222,6 @@ impl InitiationGate for DccGate {
 /// one that was stopped, or whose link its owner stopped, as a stop does.
 impl<T: TransportPort> Drop for Seated<T> {
     fn drop(&mut self) {
-        let end = seat_end(self.holds.ended());
         let closing = self.closing.take();
         if let Some((_, discovery)) = &closing {
             discovery.asking.seal();
@@ -226,14 +236,17 @@ impl<T: TransportPort> Drop for Seated<T> {
         // its other roles lease from the same pool until it has stopped:
         // the invoke IDs go back after the hold (#3024), with the TSM's
         // lock let go of.
-        match (self.ending.take(), closing) {
-            (Some(ending), Some(_)) => ending.end_then(end, Tsm::close_coordinated),
-            (Some(ending), None) => ending.end(end),
-            (None, Some((tsm, _))) => {
-                let held = tsm.lock().close_coordinated();
-                held.release_after(self.lease_hold);
+        let ending = std::mem::replace(&mut self.ending, SeatEnding::Hold(Duration::ZERO));
+        match (ending, closing) {
+            (SeatEnding::Records(ending), Some(_)) => {
+                (*ending).end_then(seat_end(self.holds.ended()), Tsm::close_coordinated);
             }
-            (None, None) => {}
+            (SeatEnding::Records(ending), None) => (*ending).end(seat_end(self.holds.ended())),
+            (SeatEnding::Hold(hold), Some((tsm, _))) => {
+                let held = tsm.lock().close_coordinated();
+                held.release_after(hold);
+            }
+            (SeatEnding::Hold(_), None) => {}
         }
     }
 }
@@ -323,7 +336,7 @@ impl<T: TransportPort + 'static> Inbound<T> for Seated<T> {
     /// Kept here: the seat says why it closed, and the end is recorded as
     /// the seat closes.
     fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding {
-        self.ending = Some(ending);
+        self.ending = SeatEnding::Records(Box::new(ending));
         LoopEnding::none()
     }
 }
@@ -567,10 +580,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             number,
             holds,
             closing: None,
-            lease_hold: config.requests.apdu_timeout(),
+            ending: SeatEnding::Hold(config.requests.apdu_timeout()),
             dcc: (dcc, options.node_dcc_override),
             _follows: None,
-            ending: None,
         };
         // The node's queues count their own control drops, which a seat
         // can't read: its path checks take every router query's answers as
