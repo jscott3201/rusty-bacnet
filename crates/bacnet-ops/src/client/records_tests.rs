@@ -197,14 +197,14 @@ async fn the_servers_simple_and_segmented_answers_are_recorded() {
         ack: AckKind::Simple,
         segmented: false,
     };
-    assert_eq!((write.outcome, write.response_octets), (simple, 0));
+    assert_eq!((write.outcome, write.response_data_octets), (simple, 0));
     let read = &made[1].request;
     let segmented = Outcome::Answered {
         ack: AckKind::Complex,
         segmented: true,
     };
     assert_eq!(read.outcome, segmented);
-    assert!(read.response_octets > length, "{read:?}");
+    assert!(read.response_data_octets > length, "{read:?}");
     assert_eq!(read.destination, station_of(&lab_at()));
     stop(client, server).await;
 }

@@ -12557,18 +12557,20 @@ nothing for it.
 | `destination` | One station (its network, 0 for this link, its MAC and the router it went through) or which kind of broadcast |
 | `device_instance` | The Device instance the discovery table has at that address, if any |
 | `service` | The confirmed or unconfirmed service choice |
-| `invoke_id` | The invoke ID on the wire; `None` for an unconfirmed request, one refused before it had an ID, or one a node's source audit ran in the node's own task |
+| `invoke_id` | The invoke ID on the wire; `None` for an unconfirmed request and for one refused before it had an ID |
 | `origin` | `Caller`, or what the client sent for itself: `CovRenewal` for a managed COV subscription's renewals |
-| `request_octets`, `response_octets` | Octets of service data each way (APDU, NPDU and link headers are not counted) |
+| `request_data_octets`, `response_data_octets` | Octets of service data each way: the request's, and the acknowledgement's once reassembled. APDU, NPDU and link headers are not counted |
 | `request_segmented`, `retries` | Whether the request went in segments, and how often the whole request was sent again |
 | `waited` | From the call to the request being ready to send: its turn under pacing and at a routed path |
 | `round_trip` | From there to the end: the send, the retries and the wait for the answer |
-| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` |
+| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` with its `FailureCause` (`RouterRefused`, `WrongAck`, `Stopped`, `InitiationDisabled`, `Link`, `Other`) |
 
 A record holds no octet of a request's or an answer's service data, so no
 password or written value can reach a sink through it. The sink is a small
 synchronous trait, `RequestSink`, called inside the request's own future
-(or where that future is dropped): it must be cheap and must not block.
+(or where that future is dropped): it must be cheap, must not block and must
+not panic. A request future dropped while its thread unwinds from a panic
+makes no record.
 `outcome::channel` makes a sink that queues records for another task and
 counts the ones a full queue dropped:
 
@@ -12589,7 +12591,18 @@ let dropped = counters.counters().dropped;
 A call refused before it names a station (an address of the wrong form, a
 device the table doesn't know) makes no record, and neither does an
 unconfirmed request refused before its send. Network-layer messages and B/IP
-management requests are not application requests and make none.
+management requests are not application requests and make none, and neither
+does the Who-Is the client sends for itself while it checks a route that
+stopped answering.
+
+A request a node's source audit runs in a task of the node's own (an audited
+read or write through `Node`'s client) is recorded by its caller with its
+invoke ID and outcome, but what only the node's task sees is not there:
+`round_trip` is `None` and the whole time is in `waited`, `retries` is 0 and
+`request_segmented` is `false`. One the node refused as it shut down, before
+the request registered, is `NotSent`. In one rare case a record differs from
+what the caller got: a device's Abort that arrives just after the last
+timeout can make the record say `Abort` by the peer.
 
 `bacnet-ops` adds the caller. Its connect builders take `request_records`
 with a `limits::records::CallerSink`, which gets each record as a
@@ -12602,6 +12615,16 @@ A request the client sent for itself carries no account. For a low-level
 client built by hand, `limits::records::caller_records(sink)` makes the sink
 its builder takes.
 
+The limits wait is kept per `charged` call, not per request. A wait taken by
+a call that then makes no record (it was refused before it named a station)
+counts toward that call's next record. When one `charged` call runs requests
+at the same time, the first record to end takes the wait they all took so
+far.
+
+Everything a `charged` future sends is recorded under its account, so
+resolve the device inside it too: `client.device(1234)` may send a Who-Is,
+and outside the call that request's record has no account.
+
 ```rust
 use bacnet_ops::limits::records::{CallerRecord, channel};
 use bacnet_ops::limits::{Account, charged};
@@ -12609,9 +12632,15 @@ use bacnet_ops::limits::{Account, charged};
 let (sink, mut records) = channel::<CallerRecord>(1024);
 let client = Client::bip().request_records(Arc::new(sink)).connect().await?;
 let poller = Arc::new(Account::new(None));
-let objects = charged(poller.clone(), client.device(1234).await?.list_objects()).await?;
-let record = records.recv().await.unwrap();
-assert!(Arc::ptr_eq(record.account.as_ref().unwrap(), &poller));
+let objects = charged(poller.clone(), async {
+    client.device(1234).await?.list_objects().await
+})
+.await?;
+while let Ok(record) = records.try_recv() {
+    // `None` for a request no charged call made, such as a COV renewal.
+    let by_poller = record.account.as_ref().is_some_and(|account| Arc::ptr_eq(account, &poller));
+    println!("{:?} {:?} poller: {by_poller}", record.request.service, record.request.outcome);
+}
 ```
 
 ### List Manipulation

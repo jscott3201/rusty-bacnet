@@ -21,10 +21,13 @@
 //! Synchronously, as the request ends, inside the request's own future and
 //! so in the task of whoever made the request (a caller's task-local state
 //! is in reach), or where that future is dropped, for a request its caller
-//! gave up ([`Outcome::Cancelled`]). The call must be cheap and must not
-//! block: the request returns to its caller only after it. [`channel`]
-//! makes a sink that queues records for another task and counts the ones a
-//! full queue dropped.
+//! gave up ([`Outcome::Cancelled`]). The call must be cheap, must not
+//! block and must not panic: the request returns to its caller only after
+//! it, and a call made where a future is dropped runs inside that drop. A
+//! request future dropped while its thread unwinds from a panic makes no
+//! record, so a sink is never called during an unwind. [`channel`] makes a
+//! sink that queues records for another task and counts the ones a full
+//! queue dropped.
 //!
 //! # What makes no record
 //!
@@ -35,7 +38,9 @@
 //! station) makes none either; one its link refused is
 //! [`Outcome::NotSent`]. Network-layer messages (the question for this
 //! network's number, a routing-table query) and B/IP management requests
-//! are not application requests and make none.
+//! are not application requests and make none. Nor does the Who-Is the
+//! client sends a station for itself while it checks a route that stopped
+//! answering.
 //!
 //! # Cost without a sink
 //!
@@ -56,7 +61,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bacnet_types::enums::{AbortReason, ErrorClass, ErrorCode};
 use bacnet_types::sync::MutexExt;
@@ -66,8 +71,8 @@ use super::*;
 use crate::tsm::TransactionOwner;
 
 /// Takes the record of each request as it ends
-/// ([module docs](self)). Called from the request's own future: keep it
-/// cheap, and never block in it.
+/// ([module docs](self)). Called from the request's own future, or from
+/// its drop: keep it cheap, never block in it, and it must not panic.
 pub trait RequestSink: Send + Sync + 'static {
     /// One request ended as `record` says.
     fn record(&self, record: RequestRecord);
@@ -86,22 +91,25 @@ pub struct RequestRecord {
     /// The service asked for.
     pub service: Service,
     /// The invoke ID the request went out with. `None` for an unconfirmed
-    /// request, for a request refused before it had one, and for a request
-    /// a node's source audit ran in a task of the node's own.
+    /// request and for a request refused before it had one.
     pub invoke_id: Option<u8>,
     /// Who made the request.
     pub origin: Origin,
     /// Octets of service data in the request. Its APDU header (4 octets,
     /// or 6 on each segment; 2 for an unconfirmed request), the NPDU and
     /// the link's framing are not counted.
-    pub request_octets: usize,
+    pub request_data_octets: usize,
     /// Whether the request was too long for one APDU and went in segments.
+    /// Always `false` for a request a node's source audit ran in a task of
+    /// the node's own: its sending is not seen from the caller's task.
     pub request_segmented: bool,
     /// Octets of service data in the acknowledgement, reassembled when it
-    /// came in segments; 0 for any other ending.
-    pub response_octets: usize,
+    /// came in segments; 0 for any other ending. Its APDU headers, the
+    /// NPDU and the link's framing are not counted.
+    pub response_data_octets: usize,
     /// How many times the whole request was sent again after an APDU
-    /// timeout. A segment sent again is not counted.
+    /// timeout. A segment sent again is not counted. Always 0 for a
+    /// request a node's source audit ran in a task of the node's own.
     pub retries: u8,
     /// From the call to the request being ready to send: its turn at the
     /// destination (the client's minimum request interval) and at a routed
@@ -206,7 +214,10 @@ pub enum Outcome {
         /// Which side aborted.
         by: AbortedBy,
     },
-    /// No answer came within the APDU timeout, after the retries.
+    /// No answer came within the APDU timeout, after the retries. A
+    /// device's Abort PDU that arrives after the last timeout, in the
+    /// moment before the record is made, can still be read as
+    /// [`Outcome::Abort`] by the peer: the caller got the timeout.
     Timeout,
     /// Nothing of the request left: it was refused before sending (its
     /// length, its destination, a closed seat, a stop while it waited for
@@ -215,10 +226,36 @@ pub enum Outcome {
     /// The caller dropped the request's future before the request ended.
     /// With an invoke ID in the record, the request may have gone out.
     Cancelled,
-    /// The request went out, or may have, and ended another way: a router
-    /// refused it, the device acknowledged it in the wrong form, or the
-    /// client or its link stopped under it.
-    Failed,
+    /// The request went out, or may have, and ended another way.
+    Failed {
+        /// What ended it.
+        cause: FailureCause,
+    },
+}
+
+/// What ended a request that went out, or may have, with no answer the
+/// other outcomes name ([`Outcome::Failed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FailureCause {
+    /// A router on the way refused it at the network layer
+    /// ([`Error::NetworkRejected`], [`Error::RoutedPathTooLong`]). No
+    /// device answered.
+    RouterRefused,
+    /// The device acknowledged it in a form its service does not take
+    /// ([`Error::UnexpectedAck`]).
+    WrongAck,
+    /// The client, its seat, its node or its link stopped under it
+    /// ([`Error::RequestCutOff`], [`Error::State`]).
+    Stopped,
+    /// DeviceCommunicationControl took effect on this node after part of
+    /// the request had left ([`Error::InitiationDisabled`]).
+    InitiationDisabled,
+    /// The link failed a later send of it with an I/O error
+    /// ([`Error::Transport`]).
+    Link,
+    /// Any other end, such as an answer that did not decode.
+    Other,
 }
 
 /// The form of an acknowledgement.
@@ -274,8 +311,9 @@ struct Notes {
     segmented: bool,
     /// Registered, and then nothing was sent.
     unsent: bool,
-    /// Handed to the node's source audit.
-    diverted: bool,
+    /// Handed to the node's source audit; the cell takes the invoke ID
+    /// the node's run of it registers.
+    diverted: Option<Arc<OnceLock<u8>>>,
     retries: u8,
 }
 
@@ -306,10 +344,11 @@ pub(super) fn unsent() {
     note(|notes| notes.unsent = true);
 }
 
-/// The request went to the node's source audit, which runs it.
+/// The request went to the node's source audit, which runs it and leaves
+/// the invoke ID it registers in `invoke_id`.
 #[inline(never)]
-pub(super) fn diverted() {
-    note(|notes| notes.diverted = true);
+pub(super) fn diverted(invoke_id: &Arc<OnceLock<u8>>) {
+    note(|notes| notes.diverted = Some(Arc::clone(invoke_id)));
 }
 
 /// The whole request went out again.
@@ -382,7 +421,7 @@ struct Watch<'a, T: TransportPort + 'static> {
     sink: &'a Arc<dyn RequestSink>,
     destination: Option<Destination>,
     service: ConfirmedServiceChoice,
-    request_octets: usize,
+    request_data_octets: usize,
     origin: Origin,
     started: Instant,
     notes: Arc<Mutex<Notes>>,
@@ -396,11 +435,17 @@ impl<T: TransportPort + 'static> Watch<'_, T> {
         };
         let now = Instant::now();
         let notes = std::mem::take(&mut *self.notes.locked());
-        let sent = notes.diverted || (notes.registered.is_some() && !notes.unsent);
         let (invoke_id, owner, ready) = match notes.registered {
             Some((invoke_id, owner, at)) => (Some(invoke_id), Some(owner), Some(at)),
-            None => (None, None, None),
+            // Run in the node's task: only the invoke ID comes back, and
+            // without one the node refused it before it registered.
+            None => (
+                notes.diverted.and_then(|cell| cell.get().copied()),
+                None,
+                None,
+            ),
         };
+        let sent = invoke_id.is_some() && !notes.unsent;
         let outcome = match result {
             None => Outcome::Cancelled,
             Some(Ok(data)) => Outcome::Answered {
@@ -421,9 +466,9 @@ impl<T: TransportPort + 'static> Watch<'_, T> {
             service: Service::Confirmed(self.service),
             invoke_id,
             origin: self.origin,
-            request_octets: self.request_octets,
+            request_data_octets: self.request_data_octets,
             request_segmented: notes.segmented,
-            response_octets: match result {
+            response_data_octets: match result {
                 Some(Ok(data)) => data.len(),
                 _ => 0,
             },
@@ -438,12 +483,17 @@ impl<T: TransportPort + 'static> Watch<'_, T> {
 
 impl<T: TransportPort + 'static> Drop for Watch<'_, T> {
     fn drop(&mut self) {
-        self.end(None);
+        // Not during an unwind: a sink that panicked there would abort the
+        // process.
+        if !std::thread::panicking() {
+            self.end(None);
+        }
     }
 }
 
 /// The outcome of a request that failed with `error`. `sent`: it had
-/// registered and was not given up unsent, or the node's audit ran it.
+/// registered, here or in the node's run of it, and was not given up
+/// unsent.
 fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>) -> Outcome {
     let remote = match error {
         Error::Remote(remote) => *remote,
@@ -455,8 +505,20 @@ fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>) -> Outco
         Error::RequestCutOff { sent: false } | Error::InitiationDisabled { sent: false } => {
             return Outcome::NotSent;
         }
-        _ if sent => return Outcome::Failed,
-        _ => return Outcome::NotSent,
+        _ if !sent => return Outcome::NotSent,
+        other => {
+            let cause = match other {
+                Error::NetworkRejected(_) | Error::RoutedPathTooLong { .. } => {
+                    FailureCause::RouterRefused
+                }
+                Error::UnexpectedAck { .. } => FailureCause::WrongAck,
+                Error::RequestCutOff { .. } | Error::State(..) => FailureCause::Stopped,
+                Error::InitiationDisabled { .. } => FailureCause::InitiationDisabled,
+                Error::Transport(_) => FailureCause::Link,
+                _ => FailureCause::Other,
+            };
+            return Outcome::Failed { cause };
+        }
     };
     match remote {
         RemoteError::Error { class, code } => Outcome::Error { class, code },
@@ -531,7 +593,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             sink,
             destination: Some(target.into()),
             service: service_choice,
-            request_octets: service_data.len(),
+            request_data_octets: service_data.len(),
             origin: ORIGIN.try_with(|origin| *origin).unwrap_or(Origin::Caller),
             started: Instant::now(),
             notes: Arc::clone(&notes),
@@ -550,7 +612,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         &self,
         to: SentTo<'_>,
         service: UnconfirmedServiceChoice,
-        request_octets: usize,
+        request_data_octets: usize,
         sent: &Result<(), Error>,
     ) {
         let Some(sink) = &self.outcomes else {
@@ -563,9 +625,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             service: Service::Unconfirmed(service),
             invoke_id: None,
             origin: ORIGIN.try_with(|origin| *origin).unwrap_or(Origin::Caller),
-            request_octets,
+            request_data_octets,
             request_segmented: false,
-            response_octets: 0,
+            response_data_octets: 0,
             retries: 0,
             waited: std::time::Duration::ZERO,
             round_trip: None,

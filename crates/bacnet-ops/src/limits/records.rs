@@ -18,9 +18,20 @@
 //! fallback or each page of a log read, each make a record under the
 //! call's account.
 //!
-//! The sink is called as the request ends and must not block;
-//! [`channel`] makes one that queues the records for another task and
-//! counts those a full queue dropped:
+//! # The limits wait
+//!
+//! The wait is kept per [`charged`](super::charged) call, not per request.
+//! A wait taken by a call that then makes no record (it was refused before
+//! it named a station) counts toward that call's next record. When one
+//! call runs requests at the same time, the first record to end takes the
+//! wait they all took so far, and the others what was taken since.
+//!
+//! # The sink
+//!
+//! The sink is called as the request ends, or where its future is
+//! dropped: it must not block and must not panic. [`channel`] makes one
+//! that queues the records for another task and counts those a full queue
+//! dropped:
 //!
 //! ```
 //! use std::sync::Arc;
@@ -38,8 +49,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use bacnet_client::client::outcome::{
-    AbortedBy, AckKind, ChannelCounters, ChannelSink, Destination, Origin, Outcome, RequestRecord,
-    RequestSink, Service, channel,
+    AbortedBy, AckKind, ChannelCounters, ChannelSink, Destination, FailureCause, Origin, Outcome,
+    RequestRecord, RequestSink, Service, channel,
 };
 
 use super::Account;
@@ -58,14 +69,16 @@ pub struct CallerRecord {
     /// How long the call waited for the request limits (its account's
     /// bucket, the device's gate, the network's rate and the global rate)
     /// since its previous record: this request's wait, for a call that
-    /// sends its requests one after another. `None` without an account,
-    /// where the wait is not kept. The waits inside the low-level client
-    /// are [`RequestRecord::waited`].
+    /// sends its requests one after another ([module docs](self) for a
+    /// call that doesn't, and for a wait no record followed). `None`
+    /// without an account, where the wait is not kept. The waits inside
+    /// the low-level client are [`RequestRecord::waited`].
     pub limits_waited: Option<Duration>,
 }
 
 /// Takes each request's [`CallerRecord`] as the request ends. Called from
-/// the request's own future: keep it cheap, and never block in it.
+/// the request's own future, or from its drop: keep it cheap, never block
+/// in it, and it must not panic.
 pub trait CallerSink: Send + Sync + 'static {
     /// One request ended as `record` says.
     fn record(&self, record: CallerRecord);

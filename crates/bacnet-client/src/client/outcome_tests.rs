@@ -168,17 +168,6 @@ fn device() -> Destination {
     }
 }
 
-/// A client with no sink makes no record and runs its requests unwatched.
-#[tokio::test(start_paused = true)]
-async fn a_client_without_a_sink_watches_nothing() {
-    let transport = TestTransport::builder()
-        .local_mac(CLIENT_MAC)
-        .start(StartMode::Fresh(64))
-        .build();
-    let client = BACnetClient::start(config(0), transport).await.unwrap();
-    assert!(client.outcomes.is_none());
-}
-
 /// An acknowledged request's record: where it went, its service, the
 /// invoke ID on the wire, the octets each way, and how long the answer
 /// took. The Device instance is the discovery table's.
@@ -200,9 +189,9 @@ async fn an_answered_request_makes_one_record() {
         service,
         invoke_id: recorded,
         origin,
-        request_octets,
+        request_data_octets,
         request_segmented,
-        response_octets,
+        response_data_octets,
         retries,
         waited,
         round_trip,
@@ -214,7 +203,7 @@ async fn an_answered_request_makes_one_record() {
     assert_eq!(recorded, Some(invoke_id));
     assert_eq!(origin, Origin::Caller);
     assert!(!origin.is_clients_own());
-    assert_eq!((request_octets, response_octets), (3, 7));
+    assert_eq!((request_data_octets, response_data_octets), (3, 7));
     assert!(!request_segmented);
     assert_eq!(retries, 0);
     assert_eq!(waited, Duration::ZERO);
@@ -231,7 +220,10 @@ async fn an_answered_request_makes_one_record() {
         .await;
     assert!(result.unwrap().is_empty());
     assert_eq!(record.device_instance, Some(4321));
-    assert_eq!((record.request_octets, record.response_octets), (12, 0));
+    assert_eq!(
+        (record.request_data_octets, record.response_data_octets),
+        (12, 0)
+    );
     let simple = Outcome::Answered {
         ack: AckKind::Simple,
         segmented: false,
@@ -263,7 +255,7 @@ async fn the_devices_refusals_are_recorded_as_they_came() {
     };
     assert_eq!(record.outcome, error);
     assert_eq!(record.invoke_id, Some(invoke_id));
-    assert_eq!(record.response_octets, 0);
+    assert_eq!(record.response_data_octets, 0);
 
     let reason = RejectReason::UNRECOGNIZED_SERVICE;
     let (_, record, _) = lab
@@ -346,6 +338,76 @@ async fn a_dropped_request_is_cancelled() {
     assert_eq!(record.round_trip, Some(Duration::from_millis(100)));
 }
 
+/// A request future dropped while its thread unwinds from a panic makes
+/// no record: the sink is not called inside the unwind.
+#[tokio::test(start_paused = true)]
+async fn a_request_dropped_by_a_panic_calls_no_sink() {
+    let mut lab = lab().await;
+    let mut request = Box::pin(lab.client.confirmed_request(DEVICE_MAC, READ, &[1]));
+    let waited = timeout(Duration::from_millis(100), &mut request).await;
+    assert!(waited.is_err(), "nothing answers");
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _held = request;
+        panic!("a caller's panic, with its request in hand");
+    }));
+    assert!(unwound.is_err());
+    assert!(lab.records.try_recv().is_err(), "no record from the unwind");
+    assert_eq!(lab.sink.counters(), ChannelCounters::default());
+}
+
+/// A request that went out and ended with neither an answer nor a
+/// timeout says what ended it: an acknowledgement of the wrong form, and
+/// a link that failed the retry.
+#[tokio::test(start_paused = true)]
+async fn a_failure_names_its_cause() {
+    let mut lab = lab_with(config(1), 16).await;
+    let (result, record, invoke_id) = lab
+        .exchange(READ, &[1], |invoke_id| simple_ack(invoke_id, READ))
+        .await;
+    assert!(
+        matches!(result, Err(Error::UnexpectedAck { .. })),
+        "{result:?}"
+    );
+    let cause = FailureCause::WrongAck;
+    assert_eq!(record.outcome, Outcome::Failed { cause });
+    assert_eq!(record.invoke_id, Some(invoke_id));
+
+    // The first send leaves; the link refuses the retry.
+    let frames = lab.link.sent().len();
+    let client = Arc::clone(&lab.client);
+    let call = tokio::spawn(async move { client.confirmed_request(DEVICE_MAC, READ, &[1]).await });
+    lab.request(frames).await;
+    lab.link.fail_next_send();
+    let result = call.await.unwrap();
+    assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+    let record = lab.only_record();
+    let cause = FailureCause::Link;
+    assert_eq!(record.outcome, Outcome::Failed { cause });
+    assert_eq!(record.retries, 1);
+}
+
+/// A segmented request whose first segment the link refuses is not sent,
+/// as an unsegmented one is not.
+#[tokio::test(start_paused = true)]
+async fn a_segmented_request_refused_at_its_first_segment_is_not_sent() {
+    let segmented = ClientConfig {
+        max_apdu_length: 50,
+        proposed_window_size: 1,
+        ..config(0)
+    };
+    let mut lab = lab_with(segmented, 16).await;
+    lab.link.fail_next_send();
+    let result = lab
+        .client
+        .confirmed_request(DEVICE_MAC, WRITE, &[7; 60])
+        .await;
+    assert!(result.is_err());
+    let record = lab.only_record();
+    assert_eq!(record.outcome, Outcome::NotSent);
+    assert!(record.request_segmented);
+    assert!(record.invoke_id.is_some(), "refused at the send");
+}
+
 /// An acknowledgement that comes in segments is recorded as segmented,
 /// with its reassembled length.
 #[tokio::test(start_paused = true)]
@@ -379,7 +441,7 @@ async fn a_segmented_answer_is_recorded_as_one() {
         segmented: true,
     };
     assert_eq!(record.outcome, segmented);
-    assert_eq!(record.response_octets, 40);
+    assert_eq!(record.response_data_octets, 40);
     assert!(!record.request_segmented);
 }
 
@@ -412,7 +474,7 @@ async fn a_segmented_request_and_the_clients_own_abort() {
     call.await.unwrap().unwrap();
     let record = lab.only_record();
     assert!(record.request_segmented);
-    assert_eq!(record.request_octets, 60);
+    assert_eq!(record.request_data_octets, 60);
     assert_eq!(record.invoke_id, Some(invoke_id));
     let simple = Outcome::Answered {
         ack: AckKind::Simple,
@@ -475,7 +537,7 @@ async fn unconfirmed_requests_are_recorded_at_their_send() {
     let record = lab.only_record();
     assert_eq!(record.destination, device());
     assert_eq!(record.outcome, Outcome::NotSent);
-    assert_eq!(record.request_octets, 2);
+    assert_eq!(record.request_data_octets, 2);
 }
 
 /// A managed COV subscription's first request is its caller's; each
@@ -570,7 +632,7 @@ async fn a_record_holds_no_octet_of_a_password() {
             .await;
         call.await.unwrap().unwrap();
         let record = lab.only_record();
-        assert_eq!(record.request_octets, body.len());
+        assert_eq!(record.request_data_octets, body.len());
         let text = format!("{record:?}");
         assert!(!text.contains(PASSWORD), "{text}");
         // Every field, so that a new one is looked at here: the only
@@ -581,9 +643,9 @@ async fn a_record_holds_no_octet_of_a_password() {
             service: _,
             invoke_id: _,
             origin: _,
-            request_octets: _,
+            request_data_octets: _,
             request_segmented: _,
-            response_octets: _,
+            response_data_octets: _,
             retries: _,
             waited: _,
             round_trip: _,

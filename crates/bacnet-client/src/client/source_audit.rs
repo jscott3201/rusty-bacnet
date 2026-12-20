@@ -305,10 +305,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             Some(Err(error)) => return Box::pin(std::future::ready(Err(error))),
             audited => audited.and_then(Result::ok),
         };
-        if self.outcomes.is_some() {
-            super::outcome::diverted();
-        }
         let (runner, invoke_id) = self.runner();
+        if self.outcomes.is_some() {
+            super::outcome::diverted(&invoke_id);
+        }
         let station = Station::of(named);
         let data = Bytes::copy_from_slice(service_data);
         // The node runs the request in a task of its own, so it owns the

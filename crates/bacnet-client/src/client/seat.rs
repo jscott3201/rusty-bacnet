@@ -418,6 +418,14 @@ impl<T: TransportPort + 'static> ClientBuilder<T> {
 }
 
 impl<T: TransportPort + 'static> SeatedClientBuilder<T> {
+    /// Hand the record of every request, as it ends, to `sink`
+    /// ([`outcome`]), as [`ClientBuilder::request_records`]
+    /// does before the seat is given. Off by default.
+    pub fn request_records(mut self, sink: Arc<dyn super::outcome::RequestSink>) -> Self {
+        self.options = self.options.with_request_records(sink);
+        self
+    }
+
     /// Build and start the client on its seat.
     pub async fn build(self) -> Result<BACnetClient<T>, Error> {
         BACnetClient::start_on_seat(self.config, self.seat, self.options)

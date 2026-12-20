@@ -36,7 +36,11 @@ async fn a_diverted_request_makes_one_record() {
         segmented: false,
     };
     assert_eq!(made.outcome, complex);
-    assert_eq!(made.invoke_id, None, "registered in the node's task");
+    // Registered in the node's task: the invoke ID comes back, and what
+    // the caller's task cannot see reads as nothing.
+    assert_eq!(made.invoke_id, Some(request.invoke_id));
+    assert_eq!((made.round_trip, made.retries), (None, 0));
+    assert!(!made.request_segmented);
 
     // A subscription is not audited: diverted all the same, it runs in
     // its caller's task, under the caller's watch.
@@ -62,5 +66,31 @@ async fn a_diverted_request_makes_one_record() {
     };
     assert_eq!(made.outcome, simple);
     assert!(made.round_trip.is_some());
+    endpoint.stop().await;
+}
+
+/// A diverted request the node refuses as it shuts down, before the
+/// request registered, is not sent: no invoke ID came back.
+#[tokio::test(start_paused = true)]
+async fn a_request_the_stopping_node_refuses_is_not_sent() {
+    let mut endpoint = source(true).await;
+    let (sink, mut records) = channel(8);
+    let options = ClientOptions::default().with_request_records(Arc::new(sink));
+    let client = endpoint.node.client_with(options).unwrap();
+    bacnet_server::test_support::close_notifications(pool(&endpoint.node));
+    let property = PropertyIdentifier::PRESENT_VALUE;
+    let station = direct_read();
+    let read = client.read_property(&station, analog(), property, None);
+    let refused = bounded_for(STEP, read).await;
+    let closed = bacnet_types::error::Lifecycle::Closed;
+    assert!(
+        matches!(&refused, Err(Error::State(state, _)) if *state == closed),
+        "{refused:?}"
+    );
+    let made = records.try_recv().expect("the read's record");
+    assert!(records.try_recv().is_err(), "one record");
+    assert_eq!((made.outcome, made.invoke_id), (Outcome::NotSent, None));
+    assert!(endpoint.sent.try_recv().is_err(), "nothing was sent");
+    drop(client);
     endpoint.stop().await;
 }
