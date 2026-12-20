@@ -176,6 +176,7 @@ async fn an_answered_request_makes_one_record() {
     let mut lab = lab().await;
     let frames = lab.link.sent().len();
     let client = Arc::clone(&lab.client);
+    let began = tokio::time::Instant::now().into_std();
     let call =
         tokio::spawn(async move { client.confirmed_request(DEVICE_MAC, READ, &[1, 2, 3]).await });
     let invoke_id = lab.request(frames).await.invoke_id;
@@ -195,8 +196,14 @@ async fn an_answered_request_makes_one_record() {
         retries,
         waited,
         round_trip,
+        ended_at,
         outcome,
     } = record;
+    // The end on the runtime's clock: the start is the end less the round
+    // trip and the wait.
+    assert_eq!(ended_at, began + Duration::from_millis(30));
+    assert!(ended_at <= tokio::time::Instant::now().into_std());
+    assert_eq!(ended_at - round_trip.unwrap() - waited, began);
     assert_eq!(destination, device());
     assert_eq!(device_instance, None, "no row in the table");
     assert_eq!(service, Service::Confirmed(READ));
@@ -406,6 +413,40 @@ async fn a_segmented_request_refused_at_its_first_segment_is_not_sent() {
     assert_eq!(record.outcome, Outcome::NotSent);
     assert!(record.request_segmented);
     assert!(record.invoke_id.is_some(), "refused at the send");
+}
+
+/// A segmented request cut off while its first segment's send was under
+/// way may have left: the record says it failed for the stop, not that it
+/// was not sent.
+#[tokio::test(start_paused = true)]
+async fn a_first_segment_cut_off_in_its_send_is_not_called_unsent() {
+    let segmented = ClientConfig {
+        max_apdu_length: 50,
+        proposed_window_size: 1,
+        ..config(0)
+    };
+    let mut lab = lab_with(segmented, 16).await;
+    lab.link.block_next_send();
+    let client = Arc::clone(&lab.client);
+    let call =
+        tokio::spawn(async move { client.confirmed_request(DEVICE_MAC, WRITE, &[7; 60]).await });
+    lab.link.wait_blocked().await;
+    let stopper = Arc::clone(&lab.client);
+    let stop = tokio::spawn(async move { stopper.stop().await });
+    let result = timeout(Duration::from_secs(600), call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result, Err(Error::RequestCutOff { sent: true })),
+        "{result:?}"
+    );
+    let record = lab.only_record();
+    let cause = FailureCause::Stopped;
+    assert_eq!(record.outcome, Outcome::Failed { cause });
+    assert!(record.request_segmented);
+    lab.link.release_sends(1);
+    let _ = stop.await;
 }
 
 /// An acknowledgement that comes in segments is recorded as segmented,
@@ -649,6 +690,7 @@ async fn a_record_holds_no_octet_of_a_password() {
             retries: _,
             waited: _,
             round_trip: _,
+            ended_at: _,
             outcome: _,
         } = record;
         assert_eq!(destination, device());

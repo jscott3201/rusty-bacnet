@@ -386,8 +386,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 let sent = match sent {
                     Err(error) if seq > 0 => Err(super::requests::retry_refused(error)),
                     Err(error) => {
-                        // Segment 0 is sent here once: nothing left (#3149).
-                        if self.outcomes.is_some() {
+                        // Segment 0's first sending: nothing left, unless
+                        // the send was cut off part-way (#3149).
+                        if self.outcomes.is_some()
+                            && !matches!(error, Error::RequestCutOff { sent: true })
+                        {
                             super::outcome::unsent();
                         }
                         Err(error)

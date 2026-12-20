@@ -320,3 +320,31 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
     drop(seat);
     node.stop().await.unwrap();
 }
+
+/// A seated builder's `request_records` installs the sink (#3149): the
+/// client it builds records the request it sends.
+#[tokio::test(start_paused = true)]
+async fn a_seated_builders_request_records_installs_the_sink() {
+    use bacnet_client::client::outcome::{Outcome, channel};
+    let wire = Wire::new();
+    let transport = wire.port_with_queue(NODE, 64).build();
+    let mut node = Node::builder(Prebuilt::new(transport))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    node.start().await.unwrap();
+    let (sink, mut records) = channel(4);
+    let client = BACnetClient::generic_builder()
+        .seat(node.client_seat().unwrap())
+        .request_records(Arc::new(sink))
+        .build()
+        .await
+        .unwrap();
+    let everyone = bacnet_client::client::Broadcast::Local;
+    client.who_is(everyone, None).await.unwrap();
+    let made = records.try_recv().expect("the Who-Is's record");
+    assert_eq!(made.outcome, Outcome::Sent);
+    drop(client);
+    node.stop().await.unwrap();
+}

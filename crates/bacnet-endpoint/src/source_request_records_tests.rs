@@ -3,8 +3,9 @@
 //! request makes none of its own, in the node's task or in the caller's.
 use super::*;
 use bacnet_client::client::ClientOptions;
-use bacnet_client::client::outcome::{AckKind, Origin, Outcome, Service, channel};
-use bacnet_encoding::apdu::SimpleAck;
+use bacnet_client::client::outcome::{AbortedBy, AckKind, Origin, Outcome, Service, channel};
+use bacnet_encoding::apdu::{AbortPdu, SimpleAck};
+use bacnet_types::enums::AbortReason;
 
 #[tokio::test(start_paused = true)]
 async fn a_diverted_request_makes_one_record() {
@@ -91,6 +92,42 @@ async fn a_request_the_stopping_node_refuses_is_not_sent() {
     assert!(records.try_recv().is_err(), "one record");
     assert_eq!((made.outcome, made.invoke_id), (Outcome::NotSent, None));
     assert!(endpoint.sent.try_recv().is_err(), "nothing was sent");
+    drop(client);
+    endpoint.stop().await;
+}
+
+/// A device's Abort of a request the node ran in a task of its own: the
+/// caller's record cannot see which side aborted and does not guess, and
+/// an abort with the reason the client's own timeout uses stays an abort.
+#[tokio::test(start_paused = true)]
+async fn an_abort_of_a_node_run_request_names_no_side() {
+    let mut endpoint = source(true).await;
+    let (sink, mut records) = channel(8);
+    let options = ClientOptions::default().with_request_records(Arc::new(sink));
+    let client = Arc::new(endpoint.node.client_with(options).unwrap());
+    for reason in [AbortReason::BUFFER_OVERFLOW, AbortReason::TSM_TIMEOUT] {
+        let reader = Arc::clone(&client);
+        let read = tokio::spawn(async move {
+            let property = PropertyIdentifier::PRESENT_VALUE;
+            reader
+                .read_property(&direct_read(), analog(), property, None)
+                .await
+        });
+        let (_, request) = endpoint.request().await;
+        let abort = Apdu::Abort(AbortPdu {
+            sent_by_server: true,
+            invoke_id: request.invoke_id,
+            abort_reason: reason,
+        });
+        endpoint.deliver_apdu(abort, mac(PEER), None).await;
+        assert!(bounded_for(STEP, read).await.unwrap().is_err());
+        record(endpoint.next().await, SINK);
+        let made = records.try_recv().expect("the read's record");
+        assert!(records.try_recv().is_err(), "one record");
+        let by = AbortedBy::Unknown;
+        assert_eq!(made.outcome, Outcome::Abort { reason, by });
+        assert_eq!(made.invoke_id, Some(request.invoke_id));
+    }
     drop(client);
     endpoint.stop().await;
 }

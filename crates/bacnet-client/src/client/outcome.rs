@@ -99,16 +99,19 @@ pub struct RequestRecord {
     /// or 6 on each segment; 2 for an unconfirmed request), the NPDU and
     /// the link's framing are not counted.
     pub request_data_octets: usize,
-    /// Whether the request was too long for one APDU and went in segments.
-    /// Always `false` for a request a node's source audit ran in a task of
-    /// the node's own: its sending is not seen from the caller's task.
+    /// Whether the request was too long for one APDU and was split into
+    /// segments, whether or not any of them left. Always `false` for a
+    /// request a node's source audit ran in a task of the node's own: its
+    /// sending is not seen from the caller's task
+    /// ([`Outcome`] lists what else that path cannot say).
     pub request_segmented: bool,
     /// Octets of service data in the acknowledgement, reassembled when it
     /// came in segments; 0 for any other ending. Its APDU headers, the
     /// NPDU and the link's framing are not counted.
     pub response_data_octets: usize,
-    /// How many times the whole request was sent again after an APDU
-    /// timeout. A segment sent again is not counted. Always 0 for a
+    /// How many times the whole request was tried again after an APDU
+    /// timeout, counted as the retry starts. A segment sent again is not
+    /// counted. Always 0 for a
     /// request a node's source audit ran in a task of the node's own.
     pub retries: u8,
     /// From the call to the request being ready to send: its turn at the
@@ -122,6 +125,14 @@ pub struct RequestRecord {
     /// source audit ran in a task of the node's own, whose whole time is
     /// in [`waited`](Self::waited).
     pub round_trip: Option<std::time::Duration>,
+    /// When the request ended, read as its record was made, before the
+    /// sink was called: a time to order records by that holds none of a
+    /// queue's delay. The request's call began at `ended_at` less
+    /// [`round_trip`](Self::round_trip), when there is one, less
+    /// [`waited`](Self::waited). It is on the monotonic clock every
+    /// [`std::time::Instant`] in the process shares, read through the
+    /// Tokio runtime, so under a paused test clock it follows that clock.
+    pub ended_at: std::time::Instant,
     /// How it ended.
     pub outcome: Outcome,
 }
@@ -183,6 +194,23 @@ impl Origin {
 }
 
 /// How a request ended.
+///
+/// # A request run in a node's task
+///
+/// A request a node's source audit runs in a task of the node's own is
+/// recorded by its caller from the result and the invoke ID alone, and the
+/// record guesses nothing it cannot see:
+///
+/// - [`Outcome::Answered`]'s `segmented` is always `false`;
+/// - an abort is by [`AbortedBy::Unknown`], and one with the reason the
+///   client's own segment timeout uses is not turned into
+///   [`Outcome::Timeout`];
+/// - a first send the link refused is [`Outcome::Failed`] with
+///   [`FailureCause::Link`], not [`Outcome::NotSent`]: the invoke ID was
+///   taken, and that is all the caller's task knows;
+/// - [`Outcome::Cancelled`] may have no invoke ID yet for a request that
+///   went out, or will: the node's task goes on with it after its caller
+///   is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outcome {
@@ -225,6 +253,8 @@ pub enum Outcome {
     NotSent,
     /// The caller dropped the request's future before the request ended.
     /// With an invoke ID in the record, the request may have gone out.
+    /// Without one it did not, except for a request a node's source audit
+    /// runs in the node's own task, which may have gone out, or still go.
     Cancelled,
     /// The request went out, or may have, and ended another way.
     Failed {
@@ -251,8 +281,10 @@ pub enum FailureCause {
     /// DeviceCommunicationControl took effect on this node after part of
     /// the request had left ([`Error::InitiationDisabled`]).
     InitiationDisabled,
-    /// The link failed a later send of it with an I/O error
-    /// ([`Error::Transport`]).
+    /// The link failed a send of it with an I/O error
+    /// ([`Error::Transport`]): a later send, a retry or a segment after
+    /// the first, or for a request run in a node's task any send, the
+    /// first included.
     Link,
     /// Any other end, such as an answer that did not decode.
     Other,
@@ -278,6 +310,9 @@ pub enum AbortedBy {
     /// This client ended the transaction, such as on a segment it could
     /// not take.
     Client,
+    /// Not known: the request ran in a node's task, where the caller's
+    /// record cannot see which side aborted.
+    Unknown,
 }
 
 tokio::task_local! {
@@ -435,6 +470,8 @@ impl<T: TransportPort + 'static> Watch<'_, T> {
         };
         let now = Instant::now();
         let notes = std::mem::take(&mut *self.notes.locked());
+        // Run in the node's task: no transaction of it is in reach here.
+        let in_node = notes.registered.is_none() && notes.diverted.is_some();
         let (invoke_id, owner, ready) = match notes.registered {
             Some((invoke_id, owner, at)) => (Some(invoke_id), Some(owner), Some(at)),
             // Run in the node's task: only the invoke ID comes back, and
@@ -458,7 +495,7 @@ impl<T: TransportPort + 'static> Watch<'_, T> {
                     .as_ref()
                     .is_some_and(TransactionOwner::answer_segmented),
             },
-            Some(Err(error)) => failure(error, sent, owner.as_ref()),
+            Some(Err(error)) => failure(error, sent, owner.as_ref(), in_node),
         };
         let record = RequestRecord {
             device_instance: self.client.instance_at(&destination),
@@ -475,6 +512,7 @@ impl<T: TransportPort + 'static> Watch<'_, T> {
             retries: notes.retries,
             waited: ready.unwrap_or(now).saturating_duration_since(self.started),
             round_trip: ready.map(|ready| now.saturating_duration_since(ready)),
+            ended_at: now.into_std(),
             outcome,
         };
         self.sink.record(record);
@@ -493,8 +531,8 @@ impl<T: TransportPort + 'static> Drop for Watch<'_, T> {
 
 /// The outcome of a request that failed with `error`. `sent`: it had
 /// registered, here or in the node's run of it, and was not given up
-/// unsent.
-fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>) -> Outcome {
+/// unsent. `in_node`: the node ran it in a task of its own.
+fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>, in_node: bool) -> Outcome {
     let remote = match error {
         Error::Remote(remote) => *remote,
         Error::Structured { class, code, .. } => RemoteError::Error {
@@ -531,6 +569,12 @@ fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>) -> Outco
                 Outcome::Abort {
                     reason,
                     by: AbortedBy::Peer,
+                }
+            } else if in_node {
+                // No mark to read from the node's run: not guessed.
+                Outcome::Abort {
+                    reason,
+                    by: AbortedBy::Unknown,
                 }
             } else if reason == AbortReason::TSM_TIMEOUT {
                 Outcome::Timeout
@@ -631,6 +675,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             retries: 0,
             waited: std::time::Duration::ZERO,
             round_trip: None,
+            ended_at: Instant::now().into_std(),
             outcome: match sent {
                 Ok(()) => Outcome::Sent,
                 Err(_) => Outcome::NotSent,

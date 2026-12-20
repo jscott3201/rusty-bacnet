@@ -60,7 +60,8 @@ use super::account;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct CallerRecord {
-    /// The low-level client's record of the request.
+    /// The low-level client's record of the request, with when it ended
+    /// ([`RequestRecord::ended_at`]).
     pub request: RequestRecord,
     /// The account of the [`charged`](super::charged) call the request
     /// ran in; `None` outside one, and for a request the client made for
