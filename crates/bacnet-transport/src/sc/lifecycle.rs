@@ -87,6 +87,18 @@ impl<W: WebSocketPort> ScTransport<W> {
         let budget = tokio::time::Instant::now() + STOP_SEND_BUDGET;
         self.direct_membership.retire_all();
         self.seal_direct_listener();
+        // A receive task that has ended can't bring the hub link back, and
+        // the direct links' shutdown below can drop the queue's last sender
+        // before the goodbye runs: the link reads as closed on purpose from
+        // here (#3160).
+        if self
+            .recv_task
+            .locked()
+            .as_ref()
+            .is_some_and(JoinHandle::is_finished)
+        {
+            self.stop_gate.mark_closed();
+        }
         let direct = self.direct.clone();
         let direct = async {
             if let Some(shared) = direct {
