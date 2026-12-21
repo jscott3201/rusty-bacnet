@@ -2,6 +2,7 @@
 //! [`WatchSettings`], and the hubs its watches run on, one for each set
 //! of settings in use ([`Pool`](super::settings::Pool)).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
@@ -92,7 +93,7 @@ impl<T: TransportPort + 'static> Client<T> {
     /// refuses are refused when a watch is made.
     pub fn with_watch_settings(&self, settings: WatchSettings) -> Self {
         let mut clone = self.clone();
-        clone.watch_settings = settings;
+        clone.watch_settings = Arc::new(settings);
         clone
     }
 

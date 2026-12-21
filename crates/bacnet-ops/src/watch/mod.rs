@@ -127,7 +127,7 @@ mod stream;
 mod support;
 
 pub use self::control::WatchControl;
-pub use self::point::{Binding, Moved, Point, Watched, Why};
+pub use self::point::{Binding, Moved, Point, PointOptions, Watched, Why};
 pub use self::sample::Via;
 pub(crate) use self::settings::Pool;
 pub use self::settings::WatchSettings;
@@ -240,6 +240,10 @@ mod ack_slices_tests;
 #[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
+mod cap_tests;
+#[cfg(test)]
+mod check_tests;
+#[cfg(test)]
 mod claimants_tests;
 #[cfg(test)]
 mod control_tests;
@@ -250,13 +254,19 @@ mod follow_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
+mod late_check_tests;
+#[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod linger_tests;
 #[cfg(test)]
 mod move_cue_tests;
 #[cfg(test)]
 mod moves_tests;
 #[cfg(test)]
 mod naming_tests;
+#[cfg(test)]
+mod origin_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]

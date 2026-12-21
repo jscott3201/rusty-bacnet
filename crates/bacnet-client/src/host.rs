@@ -17,16 +17,33 @@
 //!   request its Reporter may cover.
 //! - [`AuditedRequest`], [`AuditTarget`] and [`AuditedOutcome`]: that
 //!   request, what it names, and what it came back with.
+//! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
+//!   reads under it, so their request records name them (#3164).
 
+use std::future::Future;
 use std::sync::Arc;
 
 use bacnet_endpoint_core::seat::ClientSeat;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
 
+use crate::client::outcome::Origin;
 pub use crate::client::source_audit::{AuditedRequest, SourceAuditor};
 pub use crate::client::source_audit_targets::{AuditTarget, AuditedOutcome};
 use crate::client::{ClientConfig, ClientOptions};
+
+/// Run `request`, work the stack does for itself, so that the record of
+/// every request the client sends while polling it names `origin`
+/// ([`RequestRecord::origin`](crate::client::outcome::RequestRecord::origin)).
+/// A scope inside another takes its place while it runs. Records are made
+/// only by a client with a sink; without one this only polls `request`.
+///
+/// For the workspace's own crates: an application's requests are its
+/// caller's ([`Origin::Caller`]), told apart by the account it runs them
+/// under.
+pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
+    crate::client::outcome::own(origin, request)
+}
 
 /// Keeps [`NodeClient`] to this crate's own client.
 pub(crate) mod sealed {

@@ -51,6 +51,7 @@ fn via_name(via: Via) -> &'static str {
         Via::First => "read",
         Via::Notification => "cov",
         Via::Poll => "poll",
+        Via::Check => "check",
     }
 }
 
@@ -239,8 +240,9 @@ impl PyWatchUpdate {
     }
 
     /// How the value came: `"read"` (the watch's first read, or the read
-    /// before a retried subscription), `"cov"` (a COV notification) or
-    /// `"poll"`; None before any value.
+    /// before a retried subscription), `"cov"` (a COV notification),
+    /// `"poll"` or `"check"` (a check read of a subscribed point, which
+    /// the Rust watch settings can ask for); None before any value.
     #[getter]
     fn via(&self) -> Option<&'static str> {
         self.via

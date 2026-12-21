@@ -13,7 +13,10 @@
 //!
 //! A request the low-level client makes for itself, such as a managed COV
 //! subscription's renewal, runs in no caller's task: its record says so
-//! ([`Origin::is_clients_own`]) and carries no account. The requests one
+//! ([`Origin::is_clients_own`]) and carries no account. The watch hub's
+//! polls and check reads say so too ([`Origin::WatchPoll`],
+//! [`Origin::WatchCheck`], #3164), under the hub's own account; its first
+//! reads and subscriptions are its account's calls. The requests one
 //! call makes, such as each ReadProperty of a ReadPropertyMultiple
 //! fallback or each page of a log read, each make a record under the
 //! call's account.

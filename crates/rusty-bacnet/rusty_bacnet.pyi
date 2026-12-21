@@ -3913,10 +3913,12 @@ class WatchUpdate:
         ...
 
     @property
-    def via(self) -> Optional[Literal["read", "cov", "poll"]]:
+    def via(self) -> Optional[Literal["read", "cov", "poll", "check"]]:
         """How the value came: ``"read"`` (the watch's first read, or the
         read before a retried subscription), ``"cov"`` (a COV
-        notification) or ``"poll"``; None before any value."""
+        notification), ``"poll"`` or ``"check"`` (a check read of a
+        subscribed point, which the Rust watch settings can ask for); None
+        before any value."""
         ...
 
     @property
