@@ -40,6 +40,7 @@
 mod follow;
 mod identity;
 mod moves;
+mod polls;
 mod slots;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -49,21 +50,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent, Station};
-use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::Instant;
 
 use super::Why;
-use super::hub::{Inner, MISSING, Phase, Source};
+use super::hub::{Inner, Phase, Source};
 use super::jobs::{self, Answer, Outcome, Polled, Skipped, Started};
 use super::options::MissingDevice;
-use super::sample::Via;
 use super::shared::{Arrival, DeviceSlot, FirstSample, Running, Shared};
 use super::support::fills_table;
-use crate::client::batch::Missing;
 use crate::client::{failed_locally, unreachable};
 use crate::device::DeviceAddress;
 use crate::format::PropertyError;
@@ -115,6 +112,9 @@ struct Row {
     /// Polled because the device's subscriptions are capped and points
     /// ranked ahead hold them ([`slots`]): started again once one is its.
     capped: bool,
+    /// When its subscription was made or its last check read came back
+    /// ([`polls`]).
+    checked: Option<Instant>,
 }
 
 enum Op {
@@ -190,6 +190,8 @@ struct Device<T: TransportPort + 'static> {
     retry_at: Option<Instant>,
     /// When its last poll, or a polled point's first read, ended.
     last_polled: Option<Instant>,
+    /// The check reads out with the poll running.
+    checking: Option<polls::Checking>,
 }
 
 /// Run `device`'s points until it has none left.
@@ -210,6 +212,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         backoff: Duration::ZERO,
         retry_at: None,
         last_polled: None,
+        checking: None,
     };
     let mut job: Option<Job> = None;
     let mut tick = tokio::time::interval(TICK);
@@ -288,6 +291,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 maybe_subscribed: false,
                 resubscribe: None,
                 capped: false,
+                checked: None,
             };
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
@@ -442,31 +446,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     Done::Cancelled(holder, answered)
                 }))
             }
-            None => {
-                let now = Instant::now();
-                if self.backing_off()
-                    || self.last_polled.is_some_and(|at| {
-                        now.saturating_duration_since(at) < inner.options.poll_every
-                    })
-                {
-                    return None;
-                }
-                let reads = &inner.options.reads;
-                let due: Vec<_> = self
-                    .rows
-                    .iter()
-                    .filter(|(_, row)| matches!(row.mode, Mode::Polled))
-                    .map(|(process, row)| jobs::poll_row(reads, *process, &row.shared.point, None))
-                    .collect();
-                if due.is_empty() {
-                    return None;
-                }
-                let address = self.address.clone();
-                Some(Box::pin(async move {
-                    let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, due));
-                    Done::Polled(charged(account, poll).await)
-                }))
-            }
+            None => self.poll_job(),
         }
     }
 
@@ -661,6 +641,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.resubscribe = None;
                 row.maybe_subscribed = false;
                 row.capped = false;
+                row.checked = Some(Instant::now());
                 {
                     let mut entry = shared.lock();
                     entry.snapshot.why = None;
@@ -734,67 +715,6 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         } else if read_first {
             self.answered_at(started.instance);
-        }
-    }
-
-    fn polled(&mut self, polled: Polled) {
-        // Rows answered by another device than their points' are none of
-        // theirs: given up, or left for the device there to say.
-        let foreign = self.poll_identity(&polled);
-        let now = Instant::now();
-        self.last_polled = Some(now);
-        let unreachable = polled.unreachable();
-        if unreachable {
-            self.back_off();
-            tracing::info!(
-                "device at {} isn't answering polls; next try in {} s",
-                self.address,
-                self.backoff.as_secs()
-            );
-            self.locate_all();
-        } else {
-            self.backoff = Duration::ZERO;
-            self.retry_at = None;
-        }
-        let state = if unreachable {
-            Phase::Unreachable
-        } else {
-            Phase::Failed
-        };
-        let seq = &self.inner.registry.seq;
-        let Polled {
-            rows,
-            stopped,
-            unread,
-            ..
-        } = polled;
-        let stopped = stopped.map(|error| error.to_string());
-        let failed = |row: &Row, error: String, failure: PropertyError| {
-            let shared = &row.shared;
-            if !unreachable {
-                shared.lock().failure = Some(failure);
-            }
-            shared.set_state(seq, Some(Source::Poll), state, Some(error.clone()));
-            shared.sample(Err(error), Via::Poll);
-        };
-        // A point given up while the poll was out stays so.
-        let live =
-            |row: &&Row| !matches!(row.mode, Mode::Gone) && !foreign.contains(&row.shared.process);
-        for (process, rows) in rows {
-            let Some(row) = self.rows.get(&process).filter(live) else {
-                continue;
-            };
-            match rows {
-                Ok(rows) => row.shared.read(seq, rows, true, None),
-                Err(Missing) => failed(row, MISSING.to_string(), PropertyError::NoValue),
-            }
-        }
-        if let Some(error) = stopped {
-            for process in unread {
-                if let Some(row) = self.rows.get(&process).filter(live) {
-                    failed(row, error.clone(), PropertyError::Other(error.clone()));
-                }
-            }
         }
     }
 

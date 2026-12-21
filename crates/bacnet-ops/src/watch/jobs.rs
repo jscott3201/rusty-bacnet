@@ -31,7 +31,7 @@ use bytes::Bytes;
 use super::hub::Inner;
 use super::hub::first::first_read;
 use super::options::{Fallback, Reads};
-use super::shared::Shared;
+use super::shared::{Shared, by_increment};
 use super::support::{CovSupport, fills_table, refuses_service};
 use super::{Binding, Point, Watched};
 use crate::client::batch::{self, BatchRow, Missing};
@@ -219,7 +219,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // the subscription, before this job is back with the scheduler, and
     // the receiver only takes notifications from where the device is.
     shared.lock().target = Some(target.clone());
-    let first = read(&inner, point, address, before).await;
+    let first = read(&inner, (point, shared.increment), address, before).await;
     let read_at = Some((Instant::now(), SystemTime::now()));
     // The point's device, from what answered at its address, unless an
     // answer named it already or the device refused that read before. A
@@ -321,7 +321,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
 /// anything else goes through [`first_read`] with the hub's [`Reads`].
 async fn read<T: TransportPort + 'static>(
     inner: &Inner<T>,
-    point: &Point,
+    (point, increment): (&Point, Option<f32>),
     address: &DeviceAddress,
     instance: Option<u32>,
 ) -> Result<Vec<RawRow>, Error> {
@@ -329,7 +329,11 @@ async fn read<T: TransportPort + 'static>(
     let reads = &inner.options.reads;
     let mut wanted = wanted(reads, point);
     let mut reader = client.reader(address, instance);
-    let alone = wanted.len() == 1 && reads.first.is_empty() && !reads.name;
+    // Check reads weigh a change by the object's own increment, read once
+    // here, unless the point carries its own (#3137).
+    let increment =
+        inner.options.check_every.is_some() && increment.is_none() && by_increment(point);
+    let alone = wanted.len() == 1 && reads.first.is_empty() && !reads.name && !increment;
     if let Watched::Property { property, index } = point.watched
         && (alone || index.is_some())
     {
@@ -348,6 +352,10 @@ async fn read<T: TransportPort + 'static>(
         };
     }
     wanted.extend(reads.first.iter().map(|p| (*p, None)));
+    let cov_increment = PropertyIdentifier::COV_INCREMENT;
+    if increment && !wanted.iter().any(|(p, _)| *p == cov_increment) {
+        wanted.push((cov_increment, None));
+    }
     let properties: Vec<PropertyIdentifier> = wanted.iter().map(|(p, _)| *p).collect();
     let read = first_read(
         &mut reader,

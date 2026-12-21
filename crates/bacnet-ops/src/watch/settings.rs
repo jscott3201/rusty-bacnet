@@ -119,6 +119,30 @@ pub struct WatchSettings {
     /// then by which was watched first, and a slot let go passes to the next
     /// point in that order. At least 1.
     pub max_subscriptions: Option<usize>,
+    /// How often to read each subscribed point again, beside its
+    /// notifications, to see that its subscription still notifies (#3137);
+    /// `None`, the default, for no check reads. A check read rides in the
+    /// device's next poll, batched with its polled points under the same
+    /// limits (the device's gate and the client's rate), so it comes at
+    /// most every [`poll_every`](Self::poll_every). It is the poll interval
+    /// to an hour.
+    ///
+    /// Without it, a subscribed point that goes quiet is current only as
+    /// far as its device keeps notifying: silence means no change past the
+    /// device's increment, or a device that stopped notifying, which the
+    /// hub finds only when a renewal fails. With it, each check read's
+    /// update moves [`updated`](super::Update::updated) on
+    /// ([`Via::Check`](super::Via::Check)), so a point's age tells how long
+    /// since its value was last known; a value further from the notified
+    /// one than the subscription's increment (the point's own, else the
+    /// object's COV_Increment, else any change; any change for a value
+    /// without an increment, such as a binary or multi-state one) marks the
+    /// subscription silent ([`Why::Silent`](super::Why::Silent)): the point
+    /// is polled and subscribed again after a backoff. A check read that
+    /// gets no value is counted
+    /// ([`check_failures`](super::Update::check_failures)) and changes
+    /// nothing else.
+    pub check_every: Option<Duration>,
 }
 
 impl Default for WatchSettings {
@@ -128,6 +152,7 @@ impl Default for WatchSettings {
             poll_every: MIN_POLL,
             subscribe: true,
             max_subscriptions: None,
+            check_every: None,
         }
     }
 }
@@ -161,13 +186,21 @@ impl WatchSettings {
         self
     }
 
+    /// These settings reading each subscribed point again `every` so long.
+    #[must_use]
+    pub fn with_check_every(mut self, every: Duration) -> Self {
+        self.check_every = Some(every);
+        self
+    }
+
     /// Whether a hub takes these settings: what
     /// [`WatchOptions::validate`] says of the hub's settings they make.
     ///
     /// # Errors
     ///
     /// [`WatchError::Settings`]: a poll interval below 1 s or above an
-    /// hour, or a cap of no subscriptions.
+    /// hour, a cap of no subscriptions, or a check interval below the poll
+    /// interval or above an hour.
     pub fn validate(&self) -> Result<(), WatchError> {
         // The request budget moves only the renewal margin, which stays
         // inside the lifetime whatever it is.
@@ -183,8 +216,8 @@ impl WatchSettings {
     /// met a full table, or whose renewal failed polled for 5 minutes before
     /// it is subscribed again; each point read for its value with its
     /// Status_Flags, Units, name and state texts; every change signalled;
-    /// at most [`MAX_WATCHED`] points, and the cap on a device's
-    /// subscriptions.
+    /// at most [`MAX_WATCHED`] points, the cap on a device's
+    /// subscriptions, and the check reads.
     pub(crate) fn options(&self, request_budget: Duration) -> WatchOptions {
         let poll_every = self.poll_every;
         WatchOptions {
@@ -203,6 +236,7 @@ impl WatchSettings {
             max_points: MAX_WATCHED,
             subscribe: self.subscribe,
             max_subscriptions: self.max_subscriptions,
+            check_every: self.check_every,
             ..WatchOptions::default()
         }
     }

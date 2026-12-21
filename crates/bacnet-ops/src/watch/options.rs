@@ -180,6 +180,14 @@ pub struct WatchOptions {
     /// ranked for the slots by [`PointOptions::priority`](super::PointOptions::priority)
     /// and then by which the hub was asked to watch first. At least 1.
     pub max_subscriptions: Option<usize>,
+    /// How often each subscribed point is read again beside its
+    /// notifications (#3137), to see that its subscription still
+    /// notifies; `None` for no check reads. A check read goes in the
+    /// device's next poll, batched with its polled points under the same
+    /// limits, so it comes at most every
+    /// [`poll_every`](Self::poll_every); [`poll_every`](Self::poll_every) to
+    /// [`MAX_POLL`]. See [`WatchSettings::check_every`](super::WatchSettings::check_every).
+    pub check_every: Option<Duration>,
     /// The hub's own rate, taken by each request it sends but cancels;
     /// `None` for none beyond the client's limits.
     pub bucket: Option<Arc<TokenBucket>>,
@@ -207,6 +215,7 @@ impl Default for WatchOptions {
             max_points: 256,
             subscribe: true,
             max_subscriptions: None,
+            check_every: None,
             bucket: None,
             agent: false,
         }
@@ -216,8 +225,9 @@ impl Default for WatchOptions {
 impl WatchOptions {
     /// Check the settings: polls no faster than the floor and at least
     /// every [`MAX_POLL`], a renewal margin inside the lifetime, backoffs
-    /// that start above zero, room for one point and its rows, and a cap
-    /// on a device's subscriptions, if any, of at least one.
+    /// that start above zero, room for one point and its rows, a cap on a
+    /// device's subscriptions, if any, of at least one, and check reads, if
+    /// any, no more often than polls and at least every [`MAX_POLL`].
     ///
     /// # Errors
     ///
@@ -248,6 +258,14 @@ impl WatchOptions {
         if self.max_subscriptions == Some(0) {
             return Err(refused("max_subscriptions must be at least 1"));
         }
+        if let Some(every) = self.check_every {
+            if every < self.poll_every {
+                return Err(refused("check reads go at most every poll interval"));
+            }
+            if every > MAX_POLL {
+                return Err(numbered("check reads go at least every {} s", MAX_POLL));
+            }
+        }
         if self.coalesce > Duration::from_secs(60) {
             return Err(refused("coalesce must be a minute or less"));
         }
@@ -260,8 +278,10 @@ impl WatchOptions {
         if reads.object.is_empty() {
             return Err(refused("an object watch must read a property"));
         }
-        // The extras: Object_Name, Status_Flags and two state texts.
-        if reads.object.len() + reads.first.len() + 4 > MAX_ROWS {
+        // The extras: Object_Name, Status_Flags, two state texts, and
+        // COV_Increment for check reads.
+        let extras = 4 + usize::from(self.check_every.is_some());
+        if reads.object.len() + reads.first.len() + extras > MAX_ROWS {
             return Err(WatchError::Settings(
                 Refusal::new("a point reads at most {} rows").with_value(MAX_ROWS as u64),
             ));

@@ -29,6 +29,9 @@ use super::{Moved, Point, PointOptions, Watched, Why, dispatch};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
+mod check;
+pub(super) use check::by_increment;
+
 /// One entry's state, shared by its scheduler, its leases and the
 /// dispatcher.
 pub(super) struct Shared {

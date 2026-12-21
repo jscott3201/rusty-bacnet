@@ -277,6 +277,14 @@ pub enum Why {
     /// asked again. Nothing is written to the object's COV_Increment: watch
     /// the point without the increment to subscribe it with the device's.
     IncrementRefused(String),
+    /// A check read (#3137,
+    /// [`check_every`](super::WatchSettings::check_every)) found the value
+    /// further from the last one notified than the subscription's increment
+    /// allows, or any change where no increment applies: the device has
+    /// stopped notifying this subscription. The value read is delivered,
+    /// the point polled, and subscribed again after the backoff a failed
+    /// renewal takes.
+    Silent,
 }
 
 /// What an application asks of one watched point besides the point itself

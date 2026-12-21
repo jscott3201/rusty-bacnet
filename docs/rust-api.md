@@ -14998,31 +14998,38 @@ An `Update` (`#[non_exhaustive]`) carries:
   subscription had no answer), `Full` (its subscription table was full)
   and `Lapsed` (a renewal failed), each asked again after a backoff,
   `Missing` for a remote address with no router known, `Moved { to }` (a
-  pinned point's device answers there now), or `Replaced { watched, found }`
+  pinned point's device answers there now), `Replaced { watched, found }`
   (another device answers at the point's address now; a following point is
-  `Unreachable` for it while the hub looks for its device);
+  `Unreachable` for it while the hub looks for its device), `Capped` (the
+  watch's cap on the device's subscriptions is held by points ranked ahead),
+  `IncrementRefused` (the device refused the subscription carrying the point's
+  own increment) or `Silent` (a check read found the subscription silent);
 - `value` (a `Value`, an object watch's Present_Value, named by the units
   and state texts the first read had) and `error`: `value` alone is
   current; both together, a value read earlier while the latest read
   failed; `error` alone, no value yet or the device answers the property
   with an error; neither, no value yet;
 - `status_flags` (a `StatusFlags`, as read or notified with the value),
-  `via` (`Via::First`, `Notification` or `Poll`) and `updated` (a
+  `via` (`Via::First`, `Notification`, `Poll` or `Check`) and `updated` (a
   `SystemTime`, by the wall clock, which an application shows, logs or
   hands on; `elapsed()` is the value's age);
-- `cov`, a `CovSupport`;
+- `cov`, a `CovSupport`, and `check_failures` and `silences`, the check
+  reads that got no value and those that found the subscription silent;
 - and `mark()`, which of the watch's points it was taken for (see below).
 
 **Settings (#2603).** A watch takes `WatchSettings { lifetime, poll_every,
-subscribe }` (`#[non_exhaustive]`; build one from `WatchSettings::default()`
-with `with_lifetime`, `with_poll_every` and `with_subscribe`): each
+subscribe, max_subscriptions, check_every }` (`#[non_exhaustive]`; build one
+from `WatchSettings::default()` with `with_lifetime`, `with_poll_every`,
+`with_subscribe`, `with_max_subscriptions` and `with_check_every`): each
 subscription's `hub::Lifetime` (1 s to `Lifetime::MAX`, 28,800 s, the
 longest every device must take, Clauses 13.14.1.1.4 and 13.15.1.1.4;
 `Lifetime::new` refuses anything else with `WatchError::Settings`), the
-least time between two polls of a device (1 s to an hour), and whether to
-subscribe at all (`false` polls every point, `Why::PollOnly`). The default
-is five-minute subscriptions, polls at most every 10 s, COV where the
-device takes it. A client's defaults are its connect builder's
+least time between two polls of a device (1 s to an hour), whether to
+subscribe at all (`false` polls every point, `Why::PollOnly`), the most
+points of one device subscribed at once (see "Sharing a device" below) and
+how often to read a subscribed point again (see "What silence means"). The
+default is five-minute subscriptions, polls at most every 10 s, COV where the
+device takes it, no cap and no check reads. A client's defaults are its connect builder's
 (`Client::bip().watch_settings(..)`, refused by `connect` before anything
 is bound when no hub takes them) or a clone's
 (`client.with_watch_settings(..)`, as `with_resolve_wait` is per clone);
@@ -15033,6 +15040,47 @@ two requests with every retry on the low-level client's own timers
 before a five-minute lifetime ends at the default 6 s and three retries), at
 most half the lifetime. A subscription that went unanswered, met a full
 table or failed its renewal is asked for again after 5 minutes.
+
+**Sharing a device (#3138).** A device's subscription table is shared by
+every client that subscribes to it, and the device refuses a subscription
+once it is full (`Why::Full`). A watch that shares a device with another
+client sets `WatchSettings::with_max_subscriptions(n)`, `n` below the table's
+size, so the other client keeps room: the hub subscribes at most `n` points of
+each device, every watch on it together, and polls the rest with
+`Why::Capped`. Which points hold the subscriptions goes by the priority each
+point is given (`watch::PointOptions::with_priority`, higher first; 0 by
+default), then by which point the hub was asked to watch first; when a
+subscribed point is unwatched, or a point of higher priority comes, the slot
+passes to the next point in that order (the point ranked out is cancelled
+first, and polled). Points and their options go to `WatchControl::add_with`.
+The hub never writes a device's COV_Increment: a point whose reports should
+come at a step of the client's own carries `PointOptions::with_cov_increment`,
+and the hub subscribes it by SubscribeCOVProperty with that increment (an
+object watch's Present_Value), where the device keeps it with this one
+subscription. A device that refuses that service polls the point with
+`Why::IncrementRefused` and is not asked again. A point watched already with
+another increment, or with none, refuses one naming a different one
+(`WatchError::Settings`).
+
+**What silence means (#3137).** Without check reads, a subscribed point that
+gets no update is current only as far as its device keeps notifying: silence
+means either no change past the device's increment or a device that stopped
+notifying, which the hub finds out only when a renewal fails. With
+`WatchSettings::with_check_every(every)` (the poll interval to an hour) the hub
+reads each subscribed point again that often, in the device's next poll and
+under the same limits (the device's gate, the client's rate). Each check read
+gives an update via `Via::Check` that moves `updated` on even when the value is
+unchanged, so a subscribed point's age then says how long since its value was
+last known. A check read whose value is further from the notified one than the
+subscription's increment (the point's own, else the object's COV_Increment,
+read once with the first read, else any change; any change for a binary,
+multi-state or other value) means the device stopped notifying: the value read
+is delivered, `silences` counts it, and the point is polled with `Why::Silent`
+and subscribed again after the backoff a failed renewal takes. A check read
+that gets no value is counted in `check_failures` and changes nothing else: the
+point stays subscribed while its notifications come. Each poll and check read
+is recorded with its origin (`Origin::WatchPoll`, `Origin::WatchCheck`) when the
+low-level client has a request-record sink (#3164).
 
 **Hubs.** Watches with equal settings share one of the
 client's pooled hubs: one subscription a point however many of them hold

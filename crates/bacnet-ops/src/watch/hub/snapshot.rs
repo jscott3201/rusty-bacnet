@@ -67,6 +67,16 @@ pub struct Snapshot {
     pub polls: u64,
     /// Renewals the device took.
     pub renewals: u64,
+    /// Check reads of the subscribed point answered with its value (#3137).
+    pub checks: u64,
+    /// Check reads that gave no value of the watched property: no answer,
+    /// an error, or the object left out. Counted only; the point stays as
+    /// it was, its notifications still current.
+    pub check_failures: u64,
+    /// Check reads that found the point's subscription silent: a value
+    /// further from the notified one than the subscription's increment
+    /// ([`Why::Silent`]).
+    pub silences: u64,
     /// Why the point is polled, or was given up, as its start, a failed
     /// renewal or a move found; a poll's error, which goes to
     /// [`note`](Self::note), leaves it. `None` while subscribed, and
@@ -103,6 +113,9 @@ impl Snapshot {
             coalesced: 0,
             polls: 0,
             renewals: 0,
+            checks: 0,
+            check_failures: 0,
+            silences: 0,
             why: None,
             moved: None,
             cov: CovSupport::Unknown,

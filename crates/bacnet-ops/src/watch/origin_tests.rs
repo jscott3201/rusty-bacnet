@@ -51,3 +51,55 @@ async fn a_hub_poll_is_recorded_as_one() {
     drop(lease);
     lab.stop().await;
 }
+
+/// A request of check reads alone says it is the hub's check (#3137).
+#[tokio::test(start_paused = true)]
+async fn a_check_read_is_recorded_as_one() {
+    let (client, mut records) = recorded();
+    let options = WatchOptions {
+        check_every: Some(Duration::from_secs(30)),
+        ..WatchOptions::default()
+    };
+    let lab = Lab::start_with(options, client).await;
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    settle().await;
+    assert_eq!(
+        rpm_origins(&mut records),
+        [Origin::Caller],
+        "the first read"
+    );
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert_eq!(rpm_origins(&mut records), [Origin::WatchCheck], "one check");
+    assert_eq!(lease.snapshot().checks, 1);
+    drop(lease);
+    lab.stop().await;
+}
+
+/// A request that carries a check read beside a polled point is a poll.
+#[tokio::test(start_paused = true)]
+async fn a_poll_carrying_a_check_is_recorded_as_a_poll() {
+    let (client, mut records) = recorded();
+    let options = WatchOptions {
+        check_every: Some(Duration::from_secs(30)),
+        max_subscriptions: Some(1),
+        ..WatchOptions::default()
+    };
+    let lab = Lab::start_with(options, client).await;
+    let subscribed = lab.hub.watch(object(ai(1))).unwrap();
+    let capped = lab.hub.watch(object(ai(2))).unwrap();
+    settle().await;
+    let started = rpm_origins(&mut records);
+    assert_eq!(started, [Origin::Caller, Origin::Caller], "the first reads");
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    assert_eq!(
+        rpm_origins(&mut records),
+        [Origin::WatchPoll; 3],
+        "three polls"
+    );
+    assert_eq!(
+        (subscribed.snapshot().checks, capped.snapshot().polls),
+        (1, 3)
+    );
+    drop((subscribed, capped));
+    lab.stop().await;
+}

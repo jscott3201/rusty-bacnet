@@ -19,6 +19,12 @@ pub enum Via {
     Notification,
     /// A poll.
     Poll,
+    /// A check read of a subscribed point (#3137,
+    /// [`WatchSettings::check_every`](super::WatchSettings::check_every)): the
+    /// value the device holds, read beside its notifications. Its update
+    /// moves [`Update::updated`](super::Update::updated) on even when the
+    /// value is unchanged, as word that the point was current then.
+    Check,
 }
 
 /// One set of values a point got.

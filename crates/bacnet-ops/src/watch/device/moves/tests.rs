@@ -34,6 +34,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         backoff: Duration::ZERO,
         retry_at: None,
         last_polled: None,
+        checking: None,
     }
 }
 
