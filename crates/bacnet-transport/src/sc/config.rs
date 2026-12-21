@@ -41,7 +41,7 @@ impl<W: WebSocketPort> ScTransport<W> {
             hub_limits: Arc::new(HubLimits::new()),
             state_tx,
             recv_task: StdMutex::new(None),
-            stop_gate: crate::stopping::StopGate::default(),
+            stop_gate: Arc::default(),
             abort_mark: Arc::default(),
             connect_timeout_ms: 10_000,
             disconnect_wait: super::CLOSE_GRACE,

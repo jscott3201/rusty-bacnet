@@ -170,8 +170,9 @@ pub struct ScTransport<W: WebSocketPort> {
     state_tx: watch::Sender<ScConnectionState>,
     /// The receive task, which a stop through `&self` takes and joins.
     recv_task: StdMutex<Option<JoinHandle<()>>>,
-    /// One stop at a time (#2617).
-    stop_gate: crate::stopping::StopGate,
+    /// One stop at a time (#2617). Shared with the receive task, which
+    /// forgets a cancelled stop's mark once a reconnect succeeds (#3173).
+    stop_gate: Arc<crate::stopping::StopGate>,
     /// Set by an abort through `&self` (#2617): every later send fails.
     abort_mark: Arc<lifecycle::AbortMark>,
     connect_timeout_ms: u64,
@@ -295,6 +296,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         let mut ws_clone = ws.clone();
         let mut active_hub = active_hub;
         let hub_limits = self.hub_limits.clone();
+        let stop_gate = Arc::clone(&self.stop_gate);
         let advertised_payload = self.advertised_uris.join(" ").into_bytes();
         let direct = self.direct.clone();
         let mut direct_intake = std::mem::take(&mut self.direct_intake);
@@ -705,9 +707,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                 // Cancel before recovery can replace the active socket.
                 drop(primary_attempt);
                 // After recv loop exits (ws closed/error) — attempt reconnection
-                let config = match &reconnect_config {
-                    Some(cfg) => cfg,
-                    None => break 'transport,
+                let Some(config) = &reconnect_config else {
+                    break 'transport;
                 };
 
                 let mut recovery = recovery::Recovery {
@@ -724,21 +725,23 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                     hub_limits: &hub_limits,
                     observer: &observer,
                 };
-                match recovery
+                let Some((ws, hub)) = recovery
                     .reconnect(&ws_clone, active_hub, current_reusable)
                     .await
-                {
-                    Some((ws, hub)) => {
-                        ws_clone = ws;
-                        active_hub = hub;
-                        // Restore ticks are off while the primary is active
-                        // and wait out a reconnect. Restarting them here
-                        // puts the first attempt after reaching the failover
-                        // hub one interval away, not due at once (#1555).
-                        primary_restore_interval.reset();
-                    }
-                    None => break 'transport,
-                }
+                else {
+                    break 'transport;
+                };
+                (ws_clone, active_hub) = (ws, hub);
+                // The link runs again: a stop that closed it and was then
+                // cancelled, as within its close grace, no longer marks it
+                // closed on purpose, so a later failure reads as one. Only
+                // while no stop is under way or done (#3173).
+                stop_gate.reopened();
+                // Restore ticks are off while the primary is active and
+                // wait out a reconnect. Restarting them here puts the first
+                // attempt after reaching the failover hub one interval
+                // away, not due at once (#1555).
+                primary_restore_interval.reset();
             }
         });
 

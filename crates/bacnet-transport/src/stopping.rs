@@ -10,8 +10,8 @@
 //! refused. The transport's background tasks go in a [`Tasks`], which a
 //! stop aborts and joins. Neither holds a lock across an
 //! await: each lock is taken only to read or change what it guards, never on
-//! a send path, and `start`, which has `&mut self`, reaches them through
-//! `get_mut`.
+//! a send path, and `start`, which has `&mut self`, reaches the tasks
+//! through `get_mut`.
 
 use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::sync::MutexExt;
@@ -43,7 +43,8 @@ pub(crate) fn start_refused(
 /// It also records whether the link was closed on purpose (#3160): set
 /// where a stop closes the link ([`Self::mark_closed`]) or as an abort
 /// comes, and kept until a start opens the gate again, through a stop
-/// cancelled after it closed the link too. A stop cancelled before that
+/// cancelled after it closed the link too, unless the link then comes back
+/// by itself ([`Self::reopened`], #3173). A stop cancelled before that
 /// leaves it clear: the link still runs. The record lives in the gate's
 /// states, so the gate is no larger than before it (every transport holds
 /// one, and a node holds its transport by value until it starts).
@@ -131,9 +132,11 @@ impl StopGate {
         }
     }
 
-    /// Open the gate for the stop after a new start.
-    pub(crate) fn open(&mut self) {
-        *self.gate.get_mut_locked() = Gate::default();
+    /// Open the gate for the stop after a new start. A start holds its
+    /// transport exclusively, so no stop runs; the gate is reached through
+    /// `&self` as BACnet/SC's receive task shares it (#3173).
+    pub(crate) fn open(&self) {
+        *self.lock() = Gate::default();
     }
 
     /// Mark the link closed by its owner's stop: called where the stop
@@ -143,6 +146,19 @@ impl StopGate {
         match &mut *gate {
             Gate::Open { closed } | Gate::Stopping { closed, .. } => *closed = true,
             Gate::Aborted | Gate::Stopped => {}
+        }
+    }
+
+    /// The link came back by itself, as a BACnet/SC hub link does when a
+    /// reconnect succeeds (#3173): forget the mark of a stop that closed
+    /// the link and was then cancelled, as the link runs again. Only while
+    /// the gate is open, which is checked under the same lock as the mark
+    /// is cleared: a stop under way or finished, or an abort, keeps its
+    /// mark, so a reconnect that lands between a stop's mark and its abort
+    /// leaves the link reading as closed on purpose.
+    pub(crate) fn reopened(&self) {
+        if let Gate::Open { closed } = &mut *self.lock() {
+            *closed = false;
         }
     }
 
@@ -178,8 +194,8 @@ impl StopGate {
     /// start: the link was closed on purpose
     /// ([`TransportPort::closed_on_purpose`](crate::port::TransportPort::closed_on_purpose),
     /// #3160). A stop cancelled after it closed the link counts too, though
-    /// the gate is open again for the next stop; one cancelled before does
-    /// not.
+    /// the gate is open again for the next stop, until the link comes back
+    /// by itself; one cancelled before does not.
     pub(crate) fn closed_on_purpose(&self) -> bool {
         matches!(
             *self.lock(),
