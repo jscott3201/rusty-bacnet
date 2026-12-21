@@ -610,6 +610,12 @@ mod transport {
             drop(socket);
         }
 
+        /// A stop has closed the link, or an abort come, since the last
+        /// start (#3160).
+        fn closed_on_purpose(&self) -> bool {
+            self.stop_gate.closed_on_purpose()
+        }
+
         async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
             if self.tasks.is_running() {
                 return Err(crate::stopping::start_refused(
@@ -760,6 +766,8 @@ mod transport {
             let Some(stopping) = self.stop_gate.enter().await else {
                 return Ok(());
             };
+            // The link closes here, before the first wait (#3160).
+            self.stop_gate.mark_closed();
             let socket = self.socket.write_locked().take();
             drop(socket);
             self.tasks.stop().await;

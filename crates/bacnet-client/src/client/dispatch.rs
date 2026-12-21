@@ -464,7 +464,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         "Received IAm"
                     );
                     let wants = device_events::heard_i_am(
-                        &device_table.table,
+                        device_table,
                         device_events::IAmSource {
                             mac: source_mac,
                             network: source_network,

@@ -1,5 +1,6 @@
 use super::dispatch_context::{DispatchContext, InboundApdu};
 use super::dispatch_turn::{Turn, TurnOrder};
+use super::receive_end::{LoopEnding, ReceiveEnd, ReceiveEndCell, ReceiveEnding};
 use super::seat::{Inbound, Own};
 use super::*;
 use bacnet_network::layer::ReceivedNetworkControl;
@@ -105,6 +106,8 @@ pub(super) struct OwnedTasks {
     pub(super) number: Option<OwnedTask>,
     /// Purges devices not heard from; see [`spawn_device_purge`].
     pub(super) purge: OwnedTask,
+    /// How the receive side ended, once it has (#3160).
+    pub(super) receive_end: Arc<ReceiveEndCell>,
 }
 
 impl OwnedTasks {
@@ -188,8 +191,12 @@ impl Controls {
 /// first names them, the order its captures were in when the task was a
 /// block inside `assemble`.
 struct DispatchTask<S> {
-    /// Dropped when the task ends, however it ends (#2612).
-    routing_end: tokio::sync::watch::Sender<()>,
+    /// Records the receive side's end for a client with its own link, and
+    /// holds the routing-query end, dropped when the task ends, however it
+    /// ends (#2612), once the receive end is recorded (#3160). One pointer,
+    /// where the routing end was, so the loop's future keeps its shape; a
+    /// seated client's seat records its end instead.
+    ending: LoopEnding,
     /// Where the APDUs and network controls come from.
     inbound: S,
     /// Requests' cleanups (`TransactionGuard`).
@@ -240,9 +247,9 @@ struct DispatchTask<S> {
 /// lost a claimant. Beside it, polled in the same task, the checks of the
 /// routed paths the dispatch task marked (`route_checks`, #2823): a check's
 /// waits never hold a purge back. A task of its own, so the dispatch loop
-/// doesn't poll this timer on every turn (#1978 item 8); the loop ends it
-/// when it ends itself, and `stop()` and drop abort both, the checks with
-/// it.
+/// doesn't poll this timer on every turn (#1978 item 8); it ends when the
+/// loop does, however the loop ends ([`ReceiveEnding`], #3160), and
+/// `stop()` and drop abort both, the checks with it.
 fn spawn_device_purge<T: TransportPort + 'static>(
     device_table: Arc<network_number::Discovery>,
     device_tx: broadcast::Sender<DeviceEvent>,
@@ -438,9 +445,19 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             device_collision_tx.clone(),
             route_checks,
         );
+        // Recorded as the dispatch loop ends, or as a seat closes, however
+        // the task ends (#3160).
+        let receive_end = Arc::new(ReceiveEndCell::new());
+        let ending = inbound.ends_with(ReceiveEnding {
+            cell: Arc::clone(&receive_end),
+            tsm: Arc::clone(&tsm),
+            lease_hold: config.requests.apdu_timeout(),
+            purge: device_purge_task.abort_handle(),
+            routing_end,
+        });
         let device_purge = device_purge_task.abort_handle();
         let dispatch_task = tokio::spawn(Self::dispatch_task(DispatchTask {
-            routing_end,
+            ending,
             inbound,
             cleanup_rx,
             network_report_tx: network_report_tx_dispatch,
@@ -497,6 +514,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 dispatch: OwnedTask::new(dispatch_task),
                 number: network_number_task.map(OwnedTask::new),
                 purge: OwnedTask::new(device_purge_task),
+                receive_end,
             })),
             seg_ack_senders,
             cleanup_tx,
@@ -531,8 +549,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         mut task: DispatchTask<S>,
     ) -> impl Future<Output = ()> + Send + 'static {
         async move {
-            // Dropped when this task ends, however it ends (#2612).
-            let _routing_end = task.routing_end;
+            // Records the end when this task ends, however it ends (#3160).
+            let mut ending = task.ending;
             let mut seg_state: HashMap<SegKey, SegmentedReceiveState> = HashMap::new();
             let mut order = TurnOrder::default();
 
@@ -690,8 +708,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 }
             }
             // The receive queue closed: no device can be heard from again,
-            // so the purge ends with the loop, as it did inside it.
+            // so the purge ends with the loop, as it did inside it. The link
+            // says whether that was asked for (#3160); a seat records its own
+            // end as it is dropped with `task`.
             task.device_purge.abort();
+            ending.loop_ended(task.inbound.network().transport());
         }
     }
 
@@ -704,6 +725,24 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// answered. No built-in transport hands one up; a custom one can.
     pub fn group_source_request_drops(&self) -> u64 {
         self.group_source_request_drops.load(Ordering::Relaxed)
+    }
+
+    /// I-Ams heard since start whose Max APDU Length Accepted is below the
+    /// 50 octets every device must accept (Clause 5.2.1.2 (c) and Clause
+    /// 12.11.18), on the local network or routed (#3159). Such an I-Am
+    /// never takes a usable value from the row at its address: when that
+    /// row holds the same instance with 50 octets or more, the row keeps
+    /// that value and takes the rest of the I-Am, and when it holds another
+    /// instance with such a value, the I-Am changes nothing. So one wrong or
+    /// forged I-Am, direct or relayed, no longer stops the requests to a
+    /// device that works. A device never heard with a usable value keeps
+    /// the claim, and its requests fail before anything is sent, with the
+    /// [`Error::InvalidConfig`] that names the limit. Each such I-Am is
+    /// logged at debug level with its address and instance.
+    pub fn below_minimum_max_apdu_i_ams(&self) -> u64 {
+        self.device_table
+            .below_minimum_i_ams
+            .load(Ordering::Relaxed)
     }
 
     /// Reject-Message-To-Network messages with reason 4 (message too long)
@@ -847,7 +886,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// neither polled nor dropped keeps it until the node stops. A client
     /// with its own link keeps them until that link has stopped.
     pub async fn stop(&self) -> Result<(), Error> {
-        let held = self.tsm.lock().stop_client();
+        // Asked for: recorded before the dispatch task ends, under the
+        // TSM's lock the stop closes it in, so a host the record wakes is
+        // refused (#3160).
+        let held = {
+            let mut tsm = self.tsm.lock();
+            if let Some(tasks) = &self.tasks {
+                tasks.receive_end.set(ReceiveEnd::Stopped);
+            }
+            tsm.stop_client()
+        };
         let seated = self.device_table.asking.seated;
         // On a seat the hold is timed, and is arranged here, before this
         // future first waits: a stop dropped part-way has already left
@@ -894,6 +942,9 @@ impl<T: TransportPort> Drop for BACnetClient<T> {
             .is_some_and(super::source_audit::Role::is_runner)
         {
             return;
+        }
+        if let Some(tasks) = &self.tasks {
+            tasks.receive_end.set(ReceiveEnd::Stopped);
         }
         self.abort_owned_tasks();
         let held = self.tsm.try_lock().map(|mut tsm| {

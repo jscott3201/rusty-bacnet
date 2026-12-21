@@ -229,6 +229,10 @@ pub fn to_py_err(err: Error) -> PyErr {
         // request went out (#1833). The error's own text says whether it
         // went out, so a write's caller learns it may have been applied.
         Error::RequestCutOff { .. } => BacnetError::new_err(err.to_string()),
+        // The client's receive side ended by itself (#3160): no answer can
+        // come until the link is opened again. The text says so, and
+        // whether the request went out.
+        Error::ReceiveEnded { .. } => BacnetError::new_err(err.to_string()),
         _ => BacnetError::new_err(err.to_string()),
     }
 }

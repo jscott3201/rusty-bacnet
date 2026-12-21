@@ -10,7 +10,7 @@ use bacnet_types::error::{self, Error, Refusal};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::seat::SeatSlot;
+use crate::seat::{SeatEnd, SeatSlot};
 
 /// Number controls queued for the endpoint's Number owner, as many as the
 /// layer queues for a control receiver.
@@ -395,7 +395,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         }
 
         if let Some(seats) = &self.seats {
-            seats.close();
+            seats.close(SeatEnd::Stopped);
         }
 
         let result = match self.session_task.as_mut() {
@@ -430,7 +430,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
 impl<T: TransportPort> Drop for EndpointIngress<T> {
     fn drop(&mut self) {
         if let Some(seats) = &self.seats {
-            seats.close();
+            seats.close(SeatEnd::Stopped);
         }
         if let Some(open) = self.egress_open.take() {
             open.store(false, Ordering::Release);
@@ -524,7 +524,17 @@ async fn session_task<T: TransportPort + 'static>(
     // stops. A client that is itself still alive keeps its own reference:
     // the layer stops through it all the same (#2617), and that client's
     // later requests fail with the transport's stopped error.
-    queues.seats.close();
+    // Each seated role learns whether its end was asked for (#3160): a
+    // link whose owner stopped it, or closed what it is a share of, says
+    // so once its receive queue has closed.
+    queues.seats.close(match exit {
+        ClassifierExit::Cancelled => SeatEnd::Stopped,
+        ClassifierExit::InputClosed if network.transport().closed_on_purpose() => {
+            SeatEnd::LinkStopped
+        }
+        ClassifierExit::InputClosed => SeatEnd::LinkClosed,
+        ClassifierExit::PolicyRouteClosed(_) => SeatEnd::NodeEnded,
+    });
     while seat_holds.recv().await.is_some() {}
     network.stop().await?;
     Ok(exit)

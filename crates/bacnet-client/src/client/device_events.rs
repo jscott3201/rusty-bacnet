@@ -1,5 +1,6 @@
 use super::*;
 use crate::discovery::Folded;
+use bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE;
 use bacnet_network::network_number::LocalNetworkNumber;
 use bacnet_types::network_number::NetworkNumber;
 
@@ -36,12 +37,12 @@ pub(super) struct IAmWants {
 /// dispatch loop's hot path is the replies.
 #[inline(never)]
 pub(super) fn heard_i_am(
-    table: &SyncMutex<DeviceTable>,
+    discovery: &network_number::Discovery,
     from: IAmSource<'_>,
     i_am: &bacnet_services::who_is::IAmRequest,
     (device_tx, collision_tx): TableNotices<'_>,
 ) -> IAmWants {
-    let mut table = table.lock();
+    let mut table = discovery.table.lock();
     // A router relaying back an I-Am from this client's own network names a
     // local device, as a request relayed that way does (#1404): one row, as
     // it is one peer (#1358). The number is
@@ -61,7 +62,7 @@ pub(super) fn heard_i_am(
         _ => (MacAddr::from_slice(from.mac), None, None),
     };
     let now = crate::discovery::now();
-    let device = DiscoveredDevice {
+    let mut device = DiscoveredDevice {
         object_identifier: i_am.object_identifier,
         mac_address,
         max_apdu_length: i_am.max_apdu_length,
@@ -73,6 +74,12 @@ pub(super) fn heard_i_am(
         source_network,
         source_address,
     };
+    if i_am.max_apdu_length < u32::from(MINIMUM_MESSAGE_SIZE)
+        && !keep_usable_max_apdu(discovery, &table, &mut device)
+    {
+        // Another device's row, with a usable value, stays as it is.
+        return IAmWants::default();
+    }
     // A relay naming this network lands on a local row by the number alone.
     let relayed_here = source_network.is_none()
         && from
@@ -120,6 +127,85 @@ pub(super) fn heard_i_am(
     IAmWants {
         number: routed_while_unknown,
         route_check: false,
+    }
+}
+
+/// An I-Am whose Max APDU Length Accepted is below the 50 octets every
+/// device must accept (Clause 5.2.1.2 (c), and the floor Clause 12.11.18
+/// puts on the Device object's Max_APDU_Length_Accepted): the claim breaks
+/// the standard, and I-Am has no sender check, so one wrong or forged
+/// broadcast could otherwise stop every request to a device the client was
+/// talking to (#3159). What the row at the I-Am's address holds decides,
+/// for the direct and the relayed forms alike:
+///
+/// - the same instance with a usable value: `device` keeps that value, and
+///   the rest of the row is taken from the I-Am as usual;
+/// - another instance with a usable value: the I-Am changes nothing and
+///   asks for nothing (returns `false`), so it can't displace a working
+///   device by naming another instance at its address;
+/// - no row, or none with a usable value: the claim stands, and the
+///   device's requests fail with the typed length error as before. The
+///   client invents no capability a device never claimed.
+///
+/// Counted here ([`BACnetClient::below_minimum_max_apdu_i_ams`]), so the
+/// dispatch loop's code is as it was, and logged at debug level with the
+/// address and instance, so the sender can be found.
+#[cold]
+#[inline(never)]
+fn keep_usable_max_apdu(
+    discovery: &network_number::Discovery,
+    table: &DeviceTable,
+    device: &mut DiscoveredDevice,
+) -> bool {
+    discovery
+        .below_minimum_i_ams
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Some(address) = device.address() else {
+        return true;
+    };
+    let usable = table
+        .get(address.network_number, &address.mac_address)
+        .filter(|row| row.max_apdu_length >= u32::from(MINIMUM_MESSAGE_SIZE))
+        .map(|row| (row.object_identifier, row.max_apdu_length));
+    let instance = device.object_identifier.instance_number();
+    let station =
+        bacnet_types::mac_text::StationText::new(address.network_number, &address.mac_address);
+    let claimed = device.max_apdu_length;
+    match usable {
+        Some((holder, kept)) if holder == device.object_identifier => {
+            debug!(
+                device = instance,
+                address = %station,
+                claimed,
+                kept,
+                "an I-Am claims a Max APDU Length Accepted below 50 octets; the device's row \
+                 keeps the usable value it holds"
+            );
+            device.max_apdu_length = kept;
+            true
+        }
+        Some((holder, _)) => {
+            debug!(
+                device = instance,
+                address = %station,
+                claimed,
+                holder = holder.instance_number(),
+                "an I-Am claims a Max APDU Length Accepted below 50 octets for another \
+                 instance than the row at its address, which holds a usable value; the row \
+                 stays as it is"
+            );
+            false
+        }
+        None => {
+            debug!(
+                device = instance,
+                address = %station,
+                claimed,
+                "an I-Am claims a Max APDU Length Accepted below 50 octets, and no usable value \
+                 is held at its address; the claim stands"
+            );
+            true
+        }
     }
 }
 
@@ -268,3 +354,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self.device_collision_tx.subscribe()
     }
 }
+
+#[cfg(test)]
+#[path = "i_am_max_apdu_tests.rs"]
+mod i_am_max_apdu_tests;

@@ -141,6 +141,26 @@ impl fmt::Display for CutOff {
     }
 }
 
+/// [`Error::ReceiveEnded`]'s text, which says what to do and whether the
+/// device may have carried the request out.
+struct ReceiveEnd {
+    sent: bool,
+}
+
+impl fmt::Display for ReceiveEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "the client's receive side ended without a stop, so no answer can arrive; open the \
+             link again with a new client: ",
+        )?;
+        if self.sent {
+            f.write_str("the request was open, and the device may have carried it out")
+        } else {
+            f.write_str("the request was not sent")
+        }
+    }
+}
+
 /// [`Error::AmbiguousDevice`]'s addresses, in the CLI's target grammar where
 /// it has a form for one: a routed station as `2:0x05`
 /// ([`StationText`](crate::mac_text::StationText)); on the local network,
@@ -199,8 +219,10 @@ impl fmt::Display for Candidates<'_> {
 ///   acknowledgement of the wrong kind ([`Error::UnexpectedAck`]).
 /// - No answer: [`Error::Timeout`] and `Error::RouterBusyTimeout`; a
 ///   request its client or link stopped under, [`Error::RequestCutOff`];
-///   one DeviceCommunicationControl held back, [`Error::InitiationDisabled`].
-///   The last two say whether the request may have gone out.
+///   one made while, or after, the client's receive side ended by itself,
+///   [`Error::ReceiveEnded`]; one DeviceCommunicationControl held back,
+///   [`Error::InitiationDisabled`]. The last three say whether the request
+///   may have gone out.
 /// - This side's refusal, with nothing sent: [`Error::State`] with its
 ///   [`Lifecycle`], [`Error::InvalidConfig`], [`Error::InvalidArgument`],
 ///   [`Error::Unsupported`] and [`Error::LimitReached`], each with a
@@ -545,6 +567,33 @@ pub enum Error {
         /// for its turn. `true`: the request, or some of its segments, may
         /// have gone out, and the device may have carried it out, so a
         /// write is not to be sent again blindly.
+        sent: bool,
+    },
+
+    /// The client's receive side ended while nobody asked it to (#3160):
+    /// its link's receive queue closed, as when the transport's receive
+    /// task ends after an error or a panic, or the node it runs on lost its
+    /// link that way, or the client's own dispatch task ended. No answer,
+    /// I-Am or notification can arrive from then on, though sends may
+    /// still go out, so the client fails its open requests at once rather
+    /// than at their timeouts, and refuses every later one before it is
+    /// sent. The client does not recover: open the link again with a new
+    /// client (or node). The client says how its receive side ended, and
+    /// can be waited on for it, which a host watching for this uses in
+    /// place of a request's failure. An end an owner asked for (a stop of
+    /// the client, of its node, or of its link) never ends a request with
+    /// this: that is [`Error::RequestCutOff`] or [`Error::State`].
+    #[error("{}", ReceiveEnd { sent: *.sent })]
+    ReceiveEnded {
+        /// `false`: the request was refused before anything was sent.
+        /// `true`: it was open when the receive side ended, so it, or some
+        /// of its segments, may have gone out and the device may have
+        /// carried it out: the outcome of a write is unknown, so read it
+        /// back rather than send it again blindly or take it as not
+        /// applied. A request is open from the moment it is registered,
+        /// whatever of it has left: `true` covers a segmented request whose
+        /// first segment went out and whose later ones did not, and one
+        /// whose first frame was still being sent.
         sent: bool,
     },
 }

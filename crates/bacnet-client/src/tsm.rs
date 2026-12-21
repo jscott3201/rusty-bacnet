@@ -156,6 +156,15 @@ fn remote_failure(
     }
 }
 
+/// [`Error::ReceiveEnded`](bacnet_types::error::Error::ReceiveEnded): the
+/// client's receive side ended without a stop (#3160). Out of line, as only
+/// the cold paths of that end build it.
+#[cold]
+#[inline(never)]
+pub(crate) fn receive_ended(sent: bool) -> bacnet_types::error::Error {
+    bacnet_types::error::Error::ReceiveEnded { sent }
+}
+
 /// The error a [`TsmResponse::Failed`] holds, taken out of its box here
 /// rather than in [`TsmResponse::into_result`], which only hands it off.
 #[cold]
@@ -299,11 +308,12 @@ pub struct Tsm {
     /// The coordinator a new transaction leases from: `coordinator` itself,
     /// except while the node this client is seated on restricts initiation
     /// (DeviceCommunicationControl), while the client's requests are its
-    /// node's to audit (source Audit), once its seat has closed (#2617), and
-    /// once the client stopped (#2637). Registration reads only this, so
+    /// node's to audit (source Audit), once its seat has closed (#2617),
+    /// once the client stopped (#2637), and once its receive side ended
+    /// (#3160). Registration reads only this, so
     /// none costs a request anything it didn't already check; `stopped`,
-    /// `restricted` and `diverted` say, on the cold path of a refused
-    /// registration, which emptied it.
+    /// `receive_end`, `restricted` and `diverted` say, on the cold path of
+    /// a refused registration, which emptied it.
     leasing: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
     /// The node restricts initiation (DeviceCommunicationControl).
     restricted: bool,
@@ -312,6 +322,10 @@ pub struct Tsm {
     /// The client has stopped, or is stopping (#2637): no transaction is
     /// registered again.
     stopped: bool,
+    /// How the client's receive side ended, other than by a stop of the
+    /// client or of its node (#3160): no answer can arrive, so no
+    /// transaction is registered again, and a refusal says why.
+    receive_end: Option<crate::client::ReceiveEnd>,
     /// The task reassembling the segmented requests this client answers,
     /// once the first came (#2646). Only the cold branches of the dispatch,
     /// `stop`, the drop and a closing seat touch it.

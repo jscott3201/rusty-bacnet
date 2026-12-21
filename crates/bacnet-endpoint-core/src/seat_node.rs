@@ -26,6 +26,31 @@ pub(crate) struct SeatedRole {
     pub(super) tasks: Vec<tokio::task::AbortHandle>,
     /// Dead once the role itself is dropped.
     pub(super) alive: Option<Weak<dyn Any + Send + Sync>>,
+    /// Why the endpoint closed the seat, set as it closes (#3160).
+    pub(super) ended: Option<SeatEnd>,
+}
+
+/// Why an endpoint closed its seats (#3160), which a role reads once its
+/// queues have ended ([`SeatHolds::ended`]): whether the endpoint's owner
+/// asked for the end, or the link's receive side ended by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SeatEnd {
+    /// The endpoint was stopped or dropped.
+    Stopped,
+    /// The link's receive queue closed because the link's owner asked for
+    /// it: the link was stopped or aborted under the endpoint, or what it
+    /// is a share of (a router, for its application port) was stopped or
+    /// dropped. The link says so through
+    /// [`TransportPort::closed_on_purpose`](bacnet_transport::port::TransportPort::closed_on_purpose).
+    LinkStopped,
+    /// The link's receive queue closed while nobody asked for it: the
+    /// transport's receive task ended, after an error or a panic. The
+    /// endpoint then stops the link.
+    LinkClosed,
+    /// The node's own dispatch went away while nobody asked for it: the
+    /// queue ingress hands it policy outcomes closed.
+    NodeEnded,
 }
 
 /// A seat's line back to its endpoint: the [`SeatHold`]s of the role's
@@ -59,6 +84,14 @@ impl SeatHolds {
     /// for the dropped one's tasks to finish ending.
     pub fn alive_while(&self, role: Weak<dyn Any + Send + Sync>) {
         self.role().alive = Some(role);
+    }
+
+    /// Why the endpoint closed this seat, once it has: set before the
+    /// seat's queues close and its tasks are aborted, so a role whose
+    /// queues have ended finds it here (#3160). `None` while the seat is
+    /// open, and for a seat the endpoint let go of with its role.
+    pub fn ended(&self) -> Option<SeatEnd> {
+        self.role().ended
     }
 }
 

@@ -326,9 +326,9 @@ async fn a_waiter_given_up_leaves_nothing_behind() {
 }
 
 /// A request waiting for its turn ends at once when the client's tasks end
-/// (#2720), here because its link closed under it, with the error an open
-/// request cut off by a stop gets. It never went, so it claims no turn: the
-/// destination's latest request is still the one sent before.
+/// (#2720), here because its link closed under it, with the error that end
+/// gives a request made after it (#3160). It never went, so it claims no
+/// turn: the destination's latest request is still the one sent before.
 #[tokio::test(start_paused = true)]
 async fn a_waiting_request_ends_when_the_clients_tasks_end_and_claims_no_turn() {
     let (transport, inbound) = TestTransport::inbound(4);
@@ -357,9 +357,9 @@ async fn a_waiting_request_ends_when_the_clients_tasks_end_and_claims_no_turn() 
         drop(inbound);
     };
     let (ended, ()) = tokio::join!(waiting, link_closes);
-    // Cut off while it waited for its turn: nothing of it left (#1833).
+    // Ended while it waited for its turn: nothing of it left (#1833).
     assert!(
-        matches!(&ended, Err(Error::RequestCutOff { sent: false })),
+        matches!(&ended, Err(Error::ReceiveEnded { sent: false })),
         "{ended:?}"
     );
     assert_eq!(Instant::now() - start, Duration::from_millis(1_020));

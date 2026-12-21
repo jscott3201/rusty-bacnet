@@ -209,6 +209,20 @@ impl TransportPort for AnyTransport {
         }
     }
 
+    fn closed_on_purpose(&self) -> bool {
+        match self {
+            Self::Bip(t) => t.closed_on_purpose(),
+            Self::Mstp(t) => t.closed_on_purpose(),
+            #[cfg(feature = "ipv6")]
+            Self::Bip6(t) => t.closed_on_purpose(),
+            #[cfg(all(feature = "ethernet", target_os = "linux"))]
+            Self::Ethernet(t) => t.closed_on_purpose(),
+            #[cfg(feature = "sc-tls")]
+            Self::Sc(t) => t.closed_on_purpose(),
+            Self::Loopback(t) => t.closed_on_purpose(),
+        }
+    }
+
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
         match self {
             Self::Bip(t) => t.send_unicast(npdu, mac).await,

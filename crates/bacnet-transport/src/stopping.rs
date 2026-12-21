@@ -39,31 +39,54 @@ pub(crate) fn start_refused(
 
 /// One stop at a time, and every stop returns once the transport has
 /// stopped (see the module docs).
+///
+/// It also records whether the link was closed on purpose (#3160): set
+/// where a stop closes the link ([`Self::mark_closed`]) or as an abort
+/// comes, and kept until a start opens the gate again, through a stop
+/// cancelled after it closed the link too. A stop cancelled before that
+/// leaves it clear: the link still runs. The record lives in the gate's
+/// states, so the gate is no larger than before it (every transport holds
+/// one, and a node holds its transport by value until it starts).
 #[derive(Debug, Default)]
-pub(crate) struct StopGate(Mutex<Gate>);
+pub(crate) struct StopGate {
+    gate: Mutex<Gate>,
+}
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 enum Gate {
-    /// Nothing has stopped the transport since it was made or last started.
-    #[default]
-    Open,
+    /// No stop has finished, and no abort come, since the transport was
+    /// made or last started. `closed` once a stop closed the link and was
+    /// cancelled after.
+    Open { closed: bool },
     /// Aborted, through `&self` (#2617): the transport reads as stopped,
-    /// but a stop still runs, to join what the abort didn't wait for.
+    /// but a stop still runs, to join what the abort didn't wait for. The
+    /// link reads as closed on purpose.
     Aborted,
     /// A stop is running; it sends `true` as it ends. `aborted` records an
-    /// abort, before the stop or during it, which a cancelled stop keeps.
+    /// abort, before the stop or during it, which a cancelled stop keeps;
+    /// `closed`, that the stop or an abort closed the link.
     Stopping {
         running: watch::Receiver<bool>,
         aborted: bool,
+        closed: bool,
     },
-    /// A stop finished; the next start opens the gate again.
+    /// A stop finished, which closed the link; the next start opens the
+    /// gate again.
     Stopped,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::Open { closed: false }
+    }
 }
 
 /// The right to run a stop, from [`StopGate::enter`]. Call [`Self::finish`]
 /// once the stop is done. Dropped unfinished (the stop was cancelled), it
 /// opens the gate again, or leaves it aborted when an abort came before or
-/// during the stop, so a waiting or later stop runs what is left.
+/// during the stop, so a waiting or later stop runs what is left. Once the
+/// stop has closed the link ([`StopGate::mark_closed`]), the link reads as
+/// closed on purpose all the same.
 #[derive(Debug)]
 pub(crate) struct Stopping<'a> {
     gate: &'a StopGate,
@@ -73,7 +96,7 @@ pub(crate) struct Stopping<'a> {
 
 impl StopGate {
     fn lock(&self) -> MutexGuard<'_, Gate> {
-        self.0.locked()
+        self.gate.locked()
     }
 
     /// The right to stop the transport, or `None` once a stop has finished,
@@ -84,10 +107,15 @@ impl StopGate {
             let mut running = {
                 let mut gate = self.lock();
                 match &*gate {
-                    Gate::Open | Gate::Aborted => {
+                    Gate::Open { .. } | Gate::Aborted => {
                         let aborted = matches!(*gate, Gate::Aborted);
+                        let closed = matches!(*gate, Gate::Aborted | Gate::Open { closed: true });
                         let (done, running) = watch::channel(false);
-                        *gate = Gate::Stopping { running, aborted };
+                        *gate = Gate::Stopping {
+                            running,
+                            aborted,
+                            closed,
+                        };
                         return Some(Stopping {
                             gate: self,
                             done,
@@ -105,7 +133,17 @@ impl StopGate {
 
     /// Open the gate for the stop after a new start.
     pub(crate) fn open(&mut self) {
-        *self.0.get_mut_locked() = Gate::Open;
+        *self.gate.get_mut_locked() = Gate::default();
+    }
+
+    /// Mark the link closed by its owner's stop: called where the stop
+    /// closes the receive side, before the receive queue closes (#3160).
+    pub(crate) fn mark_closed(&self) {
+        let mut gate = self.lock();
+        match &mut *gate {
+            Gate::Open { closed } | Gate::Stopping { closed, .. } => *closed = true,
+            Gate::Aborted | Gate::Stopped => {}
+        }
     }
 
     /// Mark an abort (#2617): from now on [`Self::is_stopped`] is true,
@@ -114,8 +152,13 @@ impl StopGate {
     pub(crate) fn abort(&self) {
         let mut gate = self.lock();
         match &mut *gate {
-            Gate::Open => *gate = Gate::Aborted,
-            Gate::Stopping { aborted, .. } => *aborted = true,
+            Gate::Open { .. } => *gate = Gate::Aborted,
+            Gate::Stopping {
+                aborted, closed, ..
+            } => {
+                *aborted = true;
+                *closed = true;
+            }
             Gate::Aborted | Gate::Stopped => {}
         }
     }
@@ -128,6 +171,22 @@ impl StopGate {
         matches!(
             *self.lock(),
             Gate::Aborted | Gate::Stopping { aborted: true, .. }
+        )
+    }
+
+    /// Whether a stop has closed the link, or an abort come, since the last
+    /// start: the link was closed on purpose
+    /// ([`TransportPort::closed_on_purpose`](crate::port::TransportPort::closed_on_purpose),
+    /// #3160). A stop cancelled after it closed the link counts too, though
+    /// the gate is open again for the next stop; one cancelled before does
+    /// not.
+    pub(crate) fn closed_on_purpose(&self) -> bool {
+        matches!(
+            *self.lock(),
+            Gate::Open { closed: true }
+                | Gate::Stopping { closed: true, .. }
+                | Gate::Aborted
+                | Gate::Stopped
         )
     }
 
@@ -150,13 +209,18 @@ impl Stopping<'_> {
 impl Drop for Stopping<'_> {
     fn drop(&mut self) {
         let mut gate = self.gate.lock();
-        let aborted = matches!(*gate, Gate::Stopping { aborted: true, .. });
+        let (aborted, closed) = match *gate {
+            Gate::Stopping {
+                aborted, closed, ..
+            } => (aborted, closed),
+            _ => (false, false),
+        };
         *gate = if self.finished {
             Gate::Stopped
         } else if aborted {
             Gate::Aborted
         } else {
-            Gate::Open
+            Gate::Open { closed }
         };
         drop(gate);
         // Wakes the stops that wait, which then look at the gate again.

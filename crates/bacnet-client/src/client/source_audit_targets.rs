@@ -265,6 +265,7 @@ pub(super) fn attempted(result: &Result<Bytes, Error>) -> bool {
                 | Error::Segmentation(_)
                 | Error::InitiationDisabled { sent: true }
                 | Error::RequestCutOff { sent: true }
+                | Error::ReceiveEnded { sent: true }
         ),
     }
 }

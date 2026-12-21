@@ -735,6 +735,8 @@ impl TransportPort for Bip6Transport {
         let Some(stopping) = self.stop_gate.enter().await else {
             return Ok(());
         };
+        // The link closes here, before the first wait (#3160).
+        self.stop_gate.mark_closed();
         // Refuse changes first, so none is accepted while the tasks stop
         // and leaves a permit no task will take.
         if let Some(fd) = &self.foreign_device {
@@ -772,6 +774,12 @@ impl TransportPort for Bip6Transport {
         self.resolver.clear();
         self.tasks.abort();
         self.network_port_lease.locked().take();
+    }
+
+    /// A stop has closed the link, or an abort come, since the last start
+    /// (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.closed_on_purpose()
     }
 
     /// A router routes through this port: an NPDU for a VMAC that needs

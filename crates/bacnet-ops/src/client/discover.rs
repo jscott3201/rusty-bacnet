@@ -617,6 +617,16 @@ impl<T: TransportPort + 'static> Client<T> {
         self.low_level().device_events()
     }
 
+    /// I-Ams taken since start that claimed a Max APDU Length Accepted below
+    /// the 50 octets every device accepts. None replaced a usable value a
+    /// device's row held, or displaced a row that held one (#3159,
+    /// [`BACnetClient::below_minimum_max_apdu_i_ams`](bacnet_client::client::BACnetClient::below_minimum_max_apdu_i_ams)).
+    /// A rise means a device on the network is misconfigured, or a station
+    /// is sending I-Ams for others.
+    pub fn below_minimum_max_apdu_i_ams(&self) -> u64 {
+        self.low_level().below_minimum_max_apdu_i_ams()
+    }
+
     /// How this client's link writes addresses.
     pub fn address_style(&self) -> AddressStyle {
         AddressStyle::of(self.low_level().transport())

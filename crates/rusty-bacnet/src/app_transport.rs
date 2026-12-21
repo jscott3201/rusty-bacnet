@@ -149,6 +149,10 @@ impl TransportPort for AppTransport {
         each!(self, t => t.abort());
     }
 
+    fn closed_on_purpose(&self) -> bool {
+        each!(self, t => t.closed_on_purpose())
+    }
+
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
         each!(self, t => t.send_unicast(npdu, mac).await)
     }

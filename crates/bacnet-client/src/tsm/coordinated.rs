@@ -17,6 +17,7 @@ use super::{
     SegmentedResponseAdmission, TransactionOwner, TransactionPhase, TransactionRegistration, Tsm,
     TsmConfig, TsmResponse,
 };
+use crate::client::ReceiveEnd;
 
 /// A segmented ComplexAck segment as it arrived, before admission.
 #[derive(Clone, Copy)]
@@ -59,6 +60,10 @@ pub(crate) enum CoordinatedRegistrationError {
     Diverted,
     /// The client has stopped, or is stopping (#2637).
     Stopped,
+    /// The client's own link was closed on purpose under it (#3160).
+    LinkStopped,
+    /// The client's receive side ended without a stop (#3160).
+    ReceiveEnded,
     Reserve(ReserveError),
     DuplicateInvokeId,
 }
@@ -77,6 +82,8 @@ impl fmt::Display for CoordinatedRegistrationError {
                 formatter.write_str("the node's source Audit carries out this request")
             }
             Self::Stopped => formatter.write_str(STOPPED),
+            Self::LinkStopped => formatter.write_str(LINK_STOPPED),
+            Self::ReceiveEnded => fmt::Display::fmt(&super::receive_ended(false), formatter),
             // A standalone client's share is the whole pool; a node with a
             // server role keeps that role's reserve out of it (#2617).
             Self::Reserve(ReserveError::Exhausted) => formatter
@@ -92,6 +99,11 @@ impl fmt::Display for CoordinatedRegistrationError {
 /// Why a stopped client refuses a confirmed request (#2637): it doesn't
 /// start again, so [`Lifecycle::Closed`](bacnet_types::error::Lifecycle::Closed).
 const STOPPED: &str = "the client stopped: a stopped client does not start again";
+
+/// Why a client whose link was closed on purpose under it refuses a
+/// confirmed request (#3160): as closed as after its own stop.
+const LINK_STOPPED: &str =
+    "the client's link was stopped or closed by its owner: the client does not start again";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CoordinatedCompletion {
@@ -127,6 +139,9 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
             CoordinatedRegistrationError::InitiationRestricted => {
                 return Self::InitiationDisabled { sent: false };
             }
+            CoordinatedRegistrationError::ReceiveEnded => {
+                return super::receive_ended(false);
+            }
             CoordinatedRegistrationError::CoordinatorUnavailable => {
                 "coordinator is unavailable for client transaction"
             }
@@ -134,6 +149,7 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
                 "the node's source Audit carries out this request"
             }
             CoordinatedRegistrationError::Stopped => STOPPED,
+            CoordinatedRegistrationError::LinkStopped => LINK_STOPPED,
             CoordinatedRegistrationError::Reserve(ReserveError::Exhausted) => {
                 "invoke IDs exhausted: none free in the client's share of the pool"
             }
@@ -150,6 +166,7 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
         match error {
             CoordinatedRegistrationError::CoordinatorUnavailable
             | CoordinatedRegistrationError::Stopped
+            | CoordinatedRegistrationError::LinkStopped
             | CoordinatedRegistrationError::Reserve(ReserveError::StatePoisoned) => {
                 Self::State(Lifecycle::Closed, refusal)
             }
@@ -180,6 +197,7 @@ impl Tsm {
             restricted: false,
             diverted: false,
             stopped: false,
+            receive_end: None,
             request_reassembly: None,
             coordinator: Some(coordinator),
         }
@@ -209,20 +227,30 @@ impl Tsm {
     /// The coordinator to lease from, or `None` while anything stops
     /// leasing.
     fn leasable(&self) -> Option<Arc<OutboundTransactionCoordinator>> {
-        if self.restricted || self.diverted || self.stopped {
+        if self.restricted || self.diverted || self.stopped || self.receive_end.is_some() {
             None
         } else {
             self.coordinator.clone()
         }
     }
 
-    /// Why a registration found `leasing` empty: a closed seat, the
-    /// client's stop, the node's DeviceCommunicationControl, or the
-    /// client's diversion to its node's source Audit, in that order. A
-    /// seated client's stop closes its seat as it ends, so from then on it
-    /// is refused as any closed seat is (#2637).
+    /// Why a registration found `leasing` empty: the receive side's end
+    /// (#3160), a closed seat, the client's stop, the node's
+    /// DeviceCommunicationControl, or the client's diversion to its node's
+    /// source Audit, in that order. A seated client's stop closes its seat
+    /// as it ends, so from then on it is refused as any closed seat is
+    /// (#2637); one whose node lost its link closes its seat too, and is
+    /// refused for the receive side's end. A link closed on purpose is
+    /// refused as closed, an end nobody asked for as itself, until the
+    /// client's own stop: from then on every refusal is the stop's.
     #[cold]
     fn refusal(&self) -> CoordinatedRegistrationError {
+        match self.receive_end {
+            Some(_) if self.stopped => {}
+            Some(end) if end.requested() => return CoordinatedRegistrationError::LinkStopped,
+            Some(_) => return CoordinatedRegistrationError::ReceiveEnded,
+            None => {}
+        }
         match (&self.coordinator, self.stopped, self.restricted) {
             (None, _, _) => CoordinatedRegistrationError::CoordinatorUnavailable,
             (Some(_), true, _) => CoordinatedRegistrationError::Stopped,
@@ -235,7 +263,7 @@ impl Tsm {
     /// coordinator itself, while registrations are diverted: the request a
     /// node runs for its audited client (#2617). Refused, as every other
     /// registration is, while the node restricts initiation, once the seat
-    /// has closed and once the client stopped.
+    /// has closed, once the client stopped and once its receive side ended.
     pub(crate) fn register_diverted(
         &mut self,
         destination_mac: MacAddr,
@@ -243,7 +271,8 @@ impl Tsm {
         service_choice: ConfirmedServiceChoice,
         segmented: bool,
     ) -> Result<(u8, TransactionRegistration), CoordinatedRegistrationError> {
-        let coordinator = match (&self.coordinator, self.restricted || self.stopped) {
+        let refused = self.restricted || self.stopped || self.receive_end.is_some();
+        let coordinator = match (&self.coordinator, refused) {
             (Some(coordinator), false) => coordinator,
             _ => return Err(self.refusal()),
         };
@@ -639,6 +668,34 @@ impl Tsm {
             .pending
             .drain()
             .map(|(_, pending)| (pending.lease, pending.owner))
+            .unzip();
+        HeldLeases::of(self.coordinator.as_ref(), tokens, owners)
+    }
+
+    /// The client's receive side ended with `end`, other than by a stop of
+    /// the client or of its node (#3160): no answer can arrive, so every
+    /// open transaction ends now, not at its timeout, and every later
+    /// registration is refused. A link closed on purpose
+    /// ([`ReceiveEnd::LinkStopped`]) ends them as a stop does: cut off, and
+    /// refused as closed. An end nobody asked for ends them with
+    /// [`Error::ReceiveEnded`](bacnet_types::error::Error::ReceiveEnded)
+    /// (`sent: true`) and refuses with it (`sent: false`). The leases are
+    /// held as a stop holds them, as a send of a request may still be under
+    /// way.
+    pub(crate) fn end_receive(&mut self, end: ReceiveEnd) -> HeldLeases {
+        self.receive_end = Some(end);
+        self.leasing = None;
+        if end.requested() {
+            return self.cancel_all_transactions();
+        }
+        let (tokens, owners) = self
+            .pending
+            .drain()
+            .map(|(_, pending)| {
+                let ended = Box::new(super::receive_ended(true));
+                let _ = pending.responder.send(TsmResponse::Failed(ended));
+                (pending.lease, pending.owner)
+            })
             .unzip();
         HeldLeases::of(self.coordinator.as_ref(), tokens, owners)
     }
