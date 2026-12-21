@@ -273,13 +273,23 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             Some(Role::Audited(auditor)) => Ok(Refused::Audited(Arc::clone(auditor))),
             // A client that records its requests registers here, and tells
             // the request's watch (#3149).
+            //
+            // The TSM is asked again, under its lock, whether it still
+            // registers: one the client's stop or its receive side's end
+            // (#3160) closed since the refusal above refuses here, with
+            // the error that refusal would have had.
             None if self.outcomes.is_some() => {
                 let peer = target.transaction_peer();
                 let registered = self
                     .tsm
                     .lock()
                     .register_diverted(peer.tsm_mac, peer.canonical, service_choice, segmented)
-                    .map_err(Error::from)?;
+                    .map_err(|refused| match refused {
+                        CoordinatedRegistrationError::CoordinatorUnavailable => {
+                            super::seat::seat_closed()
+                        }
+                        refused => Error::from(refused),
+                    })?;
                 super::outcome::registered(registered.0, &registered.1.owner, segmented);
                 Ok(Refused::Registered(registered))
             }

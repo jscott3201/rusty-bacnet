@@ -255,7 +255,8 @@ pub enum Outcome {
     Timeout,
     /// Nothing of the request left: it was refused before sending (its
     /// length, its destination, a closed seat, a stop while it waited for
-    /// its turn) or its link refused the send.
+    /// its turn, a receive side that had ended, [`Error::ReceiveEnded`]
+    /// with `sent: false`) or its link refused the send.
     NotSent,
     /// The caller dropped the request's future before the request ended.
     /// With an invoke ID in the record, the request may have gone out.
@@ -284,6 +285,11 @@ pub enum FailureCause {
     /// The client, its seat, its node or its link stopped under it
     /// ([`Error::RequestCutOff`], [`Error::State`]).
     Stopped,
+    /// The client's receive side ended under it while nobody asked
+    /// ([`Error::ReceiveEnded`], #3160): no answer could arrive any more,
+    /// and the request may have been carried out.
+    /// [`BACnetClient::receive_end`] says how the receive side ended.
+    ReceiveEnded,
     /// DeviceCommunicationControl took effect on this node after part of
     /// the request had left ([`Error::InitiationDisabled`]).
     InitiationDisabled,
@@ -543,7 +549,9 @@ fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>, in_node:
             code: *code,
         },
         Error::Timeout(_) | Error::RouterBusyTimeout(_) => return Outcome::Timeout,
-        Error::RequestCutOff { sent: false } | Error::InitiationDisabled { sent: false } => {
+        Error::RequestCutOff { sent: false }
+        | Error::InitiationDisabled { sent: false }
+        | Error::ReceiveEnded { sent: false } => {
             return Outcome::NotSent;
         }
         _ if !sent => return Outcome::NotSent,
@@ -554,6 +562,7 @@ fn failure(error: &Error, sent: bool, owner: Option<&TransactionOwner>, in_node:
                 }
                 Error::UnexpectedAck { .. } => FailureCause::WrongAck,
                 Error::RequestCutOff { .. } | Error::State(..) => FailureCause::Stopped,
+                Error::ReceiveEnded { .. } => FailureCause::ReceiveEnded,
                 Error::InitiationDisabled { .. } => FailureCause::InitiationDisabled,
                 Error::Transport(_) => FailureCause::Link,
                 _ => FailureCause::Other,

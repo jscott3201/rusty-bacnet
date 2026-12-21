@@ -706,3 +706,6 @@ async fn a_record_holds_no_octet_of_a_password() {
 
 #[path = "outcome_entry_tests.rs"]
 mod entry;
+
+#[path = "outcome_receive_end_tests.rs"]
+mod receive_end;

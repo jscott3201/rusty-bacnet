@@ -222,3 +222,50 @@ async fn a_node_on_a_router_its_owner_stops_reads_as_asked_for() {
     assert!(closed(&later), "{later:?}");
     assert_eq!(requests_sent(&sent), 1, "the later request was not sent");
 }
+
+/// A seated client that records its requests (#3149), on a node whose
+/// link closes its receive queue: the open request's record says the
+/// receive side ended under it, and the next request's that it was not
+/// sent.
+#[tokio::test(start_paused = true)]
+async fn a_seated_recording_client_records_its_nodes_lost_link() {
+    use bacnet_client::client::outcome::{FailureCause, Outcome, channel};
+    let (node, link, sent) = node_on_link().await;
+    let (sink, mut records) = channel(4);
+    let client = BACnetClient::generic_builder()
+        .seat(node.client_seat().unwrap())
+        .request_records(Arc::new(sink))
+        .build()
+        .await
+        .unwrap();
+    let client: Client = Arc::new(client);
+    let open = request(&client, 0x01);
+    until_requests_sent(&sent, 1).await;
+
+    drop(link);
+    let result = timeout(AT_ONCE, open).await.unwrap().unwrap();
+    assert!(
+        matches!(result, Err(Error::ReceiveEnded { sent: true })),
+        "{result:?}"
+    );
+    let made = records.try_recv().expect("the open request's record");
+    assert!(records.try_recv().is_err(), "one record");
+    let cause = FailureCause::ReceiveEnded;
+    assert_eq!(made.outcome, Outcome::Failed { cause });
+    assert!(made.invoke_id.is_some());
+
+    let result = timeout(AT_ONCE, request(&client, 0x02))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result, Err(Error::ReceiveEnded { sent: false })),
+        "{result:?}"
+    );
+    let made = records.try_recv().expect("the refused request's record");
+    assert!(records.try_recv().is_err(), "one record");
+    assert_eq!((made.outcome, made.invoke_id), (Outcome::NotSent, None));
+    assert_eq!(requests_sent(&sent), 1, "the refused request sent nothing");
+    drop(client);
+    drop(node);
+}

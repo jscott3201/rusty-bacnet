@@ -12624,7 +12624,7 @@ nothing for it.
 | `waited` | From the call to the request being ready to send: its turn under pacing and at a routed path |
 | `round_trip` | From there to the end: the send, the retries and the wait for the answer |
 | `ended_at` | When the request ended, a monotonic `std::time::Instant` read as the record was made, before any queue. The call began at `ended_at` less `round_trip` (when present) less `waited` |
-| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted, or `Unknown`), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` with its `FailureCause` (`RouterRefused`, `WrongAck`, `Stopped`, `InitiationDisabled`, `Link`, `Other`) |
+| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted, or `Unknown`), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` with its `FailureCause` (`RouterRefused`, `WrongAck`, `Stopped`, `ReceiveEnded`, `InitiationDisabled`, `Link`, `Other`) |
 
 A record holds no octet of a request's or an answer's service data, so no
 password or written value can reach a sink through it. The sink is a small
