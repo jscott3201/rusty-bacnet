@@ -90,6 +90,7 @@ async fn read_rows_are_slices_of_the_answer() {
             object: ai(instance),
             wanted: wanted.clone(),
             one_by_one: wanted.len(),
+            origin: None,
         })
         .collect();
     let client = &lab.client;

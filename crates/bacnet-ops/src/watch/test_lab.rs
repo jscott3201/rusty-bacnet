@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bacnet_client::client::{BACnetClient, ClientConfig};
+use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
 use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, encode_apdu};
 use bacnet_encoding::constructed::decode_cov_subscription;
 use bacnet_encoding::npdu::decode_npdu;
@@ -137,6 +137,9 @@ pub(super) struct Quirks {
     /// client: where the client's buffers lie (#2944). Holding them keeps
     /// their addresses from being reused.
     pub(super) rpm_acks: Mutex<Option<Vec<Bytes>>>,
+    /// The device's UnconfirmedCOVNotifications never arrive: a broken
+    /// notification path (#3137).
+    pub(super) drop_cov: AtomicBool,
 }
 
 /// The MAC of a station on the client's link besides the lab device's,
@@ -149,6 +152,11 @@ const WILDCARD_DEVICE: [u8; 5] = [0x0C, 0x02, 0x3F, 0xFF, 0xFF];
 /// Whether `npdu` acknowledges a SubscribeCOV.
 fn is_cov_ack(npdu: &ReceivedNpdu) -> bool {
     is_ack_of(npdu, 2, SUBSCRIBE_COV)
+}
+
+/// Whether `npdu` is an UnconfirmedCOVNotification.
+fn is_notification(npdu: &ReceivedNpdu) -> bool {
+    decode_npdu(npdu.npdu.clone()).is_ok_and(|decoded| decoded.payload.get(..2) == Some(&[0x10, 2]))
 }
 
 /// Whether `npdu` is an answer of PDU type `kind` (2 simple, 3 complex) to
@@ -240,6 +248,9 @@ pub(super) fn link(
                 acks.push(npdu.npdu.clone());
             }
             async move {
+                if quirks.drop_cov.load(Ordering::Relaxed) && is_notification(&npdu) {
+                    return None;
+                }
                 if quirks.slow_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
@@ -590,6 +601,11 @@ impl Lab {
     /// The lab device holds AI 1-3 (10.0 %), BV 1, and notification
     /// classes 0-3. The client answers in 1 s with no retries.
     pub(super) async fn start(options: WatchOptions) -> Self {
+        Self::start_with(options, ClientOptions::default()).await
+    }
+
+    /// [`start`](Self::start), the low-level client taking `client`.
+    pub(super) async fn start_with(options: WatchOptions, client: ClientOptions) -> Self {
         let identity = DeviceIdentity::new(LAB, 42).unwrap();
         let mut objects: Vec<Box<dyn BACnetObject>> = Vec::new();
         for instance in 1..=3 {
@@ -626,7 +642,9 @@ impl Lab {
             ..ClientConfig::default()
         };
         let (port, link) = link(client_port, Arc::clone(&quirks), Arc::clone(&sent));
-        let low = BACnetClient::start(config, port).await.unwrap();
+        let low = BACnetClient::start_with_options(config, port, client)
+            .await
+            .unwrap();
         low.add_device(LAB, &[2]).await.unwrap();
         let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
         let hub = Hub::new(client.clone(), options).unwrap();

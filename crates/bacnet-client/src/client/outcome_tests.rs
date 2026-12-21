@@ -623,6 +623,28 @@ async fn a_cov_renewal_is_the_clients_own() {
     subscription.stop().await;
 }
 
+/// A request run under `host::with_origin` is recorded with that origin,
+/// and a scope inside another takes its place (#3164).
+#[tokio::test(start_paused = true)]
+async fn a_hosts_origin_names_its_requests() {
+    let mut lab = lab().await;
+    let client = Arc::clone(&lab.client);
+    let service = UnconfirmedServiceChoice::UNCONFIRMED_TEXT_MESSAGE;
+    let poll = crate::host::with_origin(Origin::WatchPoll, async {
+        client.unconfirmed_request(DEVICE_MAC, service, &[1]).await
+    });
+    poll.await.unwrap();
+    assert_eq!(lab.only_record().origin, Origin::WatchPoll);
+    let check = crate::host::with_origin(Origin::WatchCheck, async {
+        client.unconfirmed_request(DEVICE_MAC, service, &[2]).await
+    });
+    crate::host::with_origin(Origin::WatchPoll, check)
+        .await
+        .unwrap();
+    assert_eq!(lab.only_record().origin, Origin::WatchCheck);
+    assert!(Origin::WatchCheck.is_clients_own());
+}
+
 /// A full queue drops the record and counts it, and the request it was
 /// for returns as it would have.
 #[tokio::test(start_paused = true)]

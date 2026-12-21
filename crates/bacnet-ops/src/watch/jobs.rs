@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
 
+use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{
     CovPropertySubscription, ManagedCovSubscription, ManagedCovSubscriptionOptions, Station,
 };
@@ -120,8 +121,14 @@ pub(super) fn wanted(reads: &Reads, point: &Point) -> Vec<(PropertyIdentifier, O
     }
 }
 
-/// `point` as a row of a poll.
-pub(super) fn poll_row(reads: &Reads, process: u32, point: &Point) -> BatchRow<u32> {
+/// `point` as a row of a poll, its requests recorded as made by `origin`
+/// when every row they read names it ([`BatchRow::origin`]).
+pub(super) fn poll_row(
+    reads: &Reads,
+    process: u32,
+    point: &Point,
+    origin: Option<Origin>,
+) -> BatchRow<u32> {
     let wanted = wanted(reads, point);
     let one_by_one = match reads.fallback {
         Fallback::All => wanted.len(),
@@ -132,6 +139,7 @@ pub(super) fn poll_row(reads: &Reads, process: u32, point: &Point) -> BatchRow<u
         object: point.object,
         wanted,
         one_by_one,
+        origin,
     }
 }
 
@@ -439,6 +447,7 @@ fn identity_row() -> BatchRow<u32> {
         object: any,
         wanted: vec![(PropertyIdentifier::OBJECT_IDENTIFIER, None)],
         one_by_one: 0,
+        origin: None,
     }
 }
 

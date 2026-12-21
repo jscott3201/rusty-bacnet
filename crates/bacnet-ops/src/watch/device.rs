@@ -48,7 +48,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent, Station};
+use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::Instant;
@@ -446,14 +448,15 @@ impl<T: TransportPort + 'static> Device<T> {
                     .rows
                     .iter()
                     .filter(|(_, row)| matches!(row.mode, Mode::Polled))
-                    .map(|(process, row)| jobs::poll_row(reads, *process, &row.shared.point))
+                    .map(|(process, row)| jobs::poll_row(reads, *process, &row.shared.point, None))
                     .collect();
                 if due.is_empty() {
                     return None;
                 }
                 let address = self.address.clone();
                 Some(Box::pin(async move {
-                    Done::Polled(charged(account, jobs::poll(inner, address, due)).await)
+                    let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, due));
+                    Done::Polled(charged(account, poll).await)
                 }))
             }
         }
