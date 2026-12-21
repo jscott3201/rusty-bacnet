@@ -2,7 +2,8 @@
 //! start keeps its slot until it ends, a subscription that may linger until
 //! a cancel of it is answered or it lapses, a start that may take a slot
 //! goes after the cancels queued, and while the device backs off its
-//! cancels wait without holding other requests up.
+//! cancels wait without holding other requests up, nor for more than one
+//! unanswered poll after it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -14,11 +15,12 @@ use bacnet_transport::test_transport::TestTransport;
 use tokio::time::Instant;
 
 use super::super::super::hub::WatchOptions;
+use super::super::super::jobs::{CancelEnd, Polled};
 use super::super::super::shared::{DeviceSlot, Running, Shared};
 use super::super::super::test_lab::{LAB, Lab, ai, lab_at, object};
 use super::super::super::{PointOptions, Why};
 use super::super::moves::give_up;
-use super::super::{Device, Holder, Mode, Op, Row};
+use super::super::{Device, Done, Holder, Mode, Op, Row};
 use super::Lingering;
 
 /// A lab whose hub subscribes at most `max` points of a device, or any
@@ -44,6 +46,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         ops: VecDeque::new(),
         backoff: Duration::ZERO,
         retry_at: None,
+        cancel_turn: false,
         last_polled: None,
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
@@ -279,5 +282,59 @@ async fn a_start_drops_its_points_queued_cancel() {
     assert!(device.ops.is_empty(), "its cancel is gone");
     assert_eq!(lab.hub.stats().cancelling, 0);
     drop((job, device));
+    lab.stop().await;
+}
+
+/// As a backoff ends with a cancel waiting, a poll due goes first; that
+/// poll unanswered, the cancel goes as the next ends, while a poll answered
+/// gives the next backoff's poll its turn first again. Only a cancel the
+/// device left unanswered backs it off: one never sent doesn't.
+#[tokio::test(start_paused = true)]
+async fn one_poll_at_most_goes_before_a_waiting_cancel() {
+    let lab = lab(Some(1)).await;
+    let mut device = bare(&lab);
+    add(&mut device, 2, 1, Mode::Polled);
+    cancel(&mut device, 1);
+    device.retry_at = Some(Instant::now());
+    assert!(device.launch().is_some(), "the poll goes first");
+    assert_eq!(device.ops.len(), 1, "the cancel waits");
+    // Unanswered: another backoff, over now, with a poll due.
+    device.checking = None;
+    device.retry_at = Some(Instant::now());
+    assert!(device.launch().is_some(), "the cancel goes");
+    assert!(device.ops.is_empty(), "the cancel went, not a poll");
+
+    cancel(&mut device, 1);
+    assert!(device.launch().is_some(), "the poll goes first");
+    let answered = Polled {
+        rows: Vec::new(),
+        stopped: None,
+        unread: Vec::new(),
+        answered: Some(LAB),
+        table: None,
+    };
+    device.polled(answered);
+    assert_eq!(device.retry_at, None, "the device answers");
+    device.retry_at = Some(Instant::now());
+    device.last_polled = None;
+    assert!(
+        device.launch().is_some(),
+        "the next backoff's poll goes first"
+    );
+    assert_eq!(device.ops.len(), 1, "the cancel waits again");
+
+    let Some(Op::Cancel { holder, .. }) = device.ops.pop_front() else {
+        panic!("the cancel queued");
+    };
+    device.retry_at = None;
+    device.done(Done::Cancelled(1, holder, CancelEnd::Unsent));
+    assert!(!device.backing_off(), "nothing went out to go unanswered");
+    cancel(&mut device, 1);
+    let Some(Op::Cancel { holder, .. }) = device.ops.pop_front() else {
+        panic!("the cancel queued");
+    };
+    device.done(Done::Cancelled(1, holder, CancelEnd::Unanswered));
+    assert!(device.backing_off(), "left unanswered");
+    drop(device);
     lab.stop().await;
 }

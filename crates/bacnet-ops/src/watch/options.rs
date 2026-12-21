@@ -157,8 +157,10 @@ pub struct WatchOptions {
     /// refusal), a renewal failed, or a check read found a subscription
     /// silent, how long the point is polled before it is read and
     /// subscribed again; never sooner than [`poll_floor`](Self::poll_floor).
-    /// A point found silent again with no notification since waits the
-    /// next, longer wait.
+    /// A point found silent again, its device having sent nothing since but
+    /// each subscription's first notification, waits the next wait: longer
+    /// only if this backoff grows, which the default, a fixed 300 seconds,
+    /// doesn't.
     pub retry_cov: Backoff,
     /// What a point does whose device isn't in the discovery table.
     pub missing: MissingDevice,

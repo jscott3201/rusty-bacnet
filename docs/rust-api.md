@@ -15083,11 +15083,14 @@ change; any change of the decoded value for a binary, multi-state or other
 value) is delivered, and the device's next poll reads the point again. If that
 read disagrees too and no notification came in between, the device stopped
 notifying: `silences` counts it, and the point is polled with `Why::Silent` and
-subscribed again after the wait a failed renewal takes (a hub whose `retry_cov`
-grows waits longer each time the point is found silent again with no
-notification in between). A notification of any property of the point counts.
-The first read of each subscription is the new value to judge by, and a
-first read that failed leaves none until a notification comes. A silence is seen
+subscribed again after the wait a failed renewal takes. That wait grows only
+if `retry_cov` does, and its default is a fixed 300 seconds: a hub whose
+`retry_cov` grows waits longer each time the point is found silent again with
+no notification in between but the one a device sends as it takes a
+subscription. A notification of any property of the point counts. The first
+read of each subscription is the new value to judge by, unless a notification
+of that subscription came first, and a first read that failed leaves none
+until a notification comes. A silence is seen
 within one check interval and one poll interval. A notification that crossed
 the first read, or a second read back within the increment, clears it. A check
 read that gets no value is counted in `check_failures` and changes nothing

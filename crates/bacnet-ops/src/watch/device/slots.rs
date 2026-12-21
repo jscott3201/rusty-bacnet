@@ -30,8 +30,9 @@
 //!
 //! While the device backs off its cancels wait, holding no other request
 //! up, and go once the backoff ends and the poll due then, if any, is
-//! answered; once the device has no points left, they are dropped. A
-//! subscription whose cancel went unanswered, or was dropped, counts until
+//! answered, or as the next backoff ends if it wasn't; once the device has
+//! no points left, they are dropped. A subscription whose cancel went
+//! unanswered, never went out, or was dropped, counts until
 //! its lifetime has passed, and a scheduler that ends leaves the ones still
 //! counting to the next one at its address.
 //!
@@ -50,6 +51,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::Source;
+use super::super::jobs::CancelEnd;
 use super::super::shared::Running;
 use super::{Device, Done, Holder, Mode, Op, Row};
 
@@ -272,7 +274,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 "device at {} is backing off with no points left: a cancel is left to lapse",
                 self.address
             );
-            self.done(Done::Cancelled(shared.process, holder, false));
+            self.done(Done::Cancelled(shared.process, holder, CancelEnd::Unsent));
         }
     }
 

@@ -3,9 +3,10 @@
 //! change is weighed by the subscription's increment against what the
 //! device last reported, a notification or a value back between the two
 //! reads clears the suspicion, a failed check is only counted, a start
-//! leaves nothing from before its first read to judge by, a point found
-//! silent again waits longer to subscribe, and checks keep to the device's
-//! gate and the client's rate.
+//! leaves nothing from before its first read to judge by but keeps a
+//! notification that came before it ended, a point found silent again
+//! waits longer to subscribe, and checks keep to the device's gate and the
+//! client's rate.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 use tokio::time::Instant;
 
-use super::hub::{Lease, Reads, Snapshot, Source, WatchOptions};
+use super::hub::{Lease, Phase, Reads, Snapshot, Source, WatchOptions};
 use super::stream_tests::{latest, number, until};
 use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, object, oid, settle};
 use super::{PointOptions, State, Update, Via, Watch, Why};
@@ -78,10 +79,20 @@ fn is_check(update: &Update) -> bool {
 }
 
 /// Wait, a quarter second at a time, until `lease`'s snapshot passes
-/// `test`.
+/// `test`; past a subscription's lifetime and then some, by the paused
+/// clock, fail.
 async fn watching(lease: &Lease, test: fn(&Snapshot) -> bool) {
-    while !test(&lease.snapshot()) {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+    let bound = WatchOptions::default().lifetime.duration() + Duration::from_secs(10);
+    let wait = async {
+        while !test(&lease.snapshot()) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    if tokio::time::timeout(bound, wait).await.is_err() {
+        panic!(
+            "no snapshot passed within {bound:?}: {:?}",
+            lease.snapshot()
+        );
     }
 }
 
@@ -424,18 +435,21 @@ async fn a_clients_watch_takes_checks_from_its_settings() {
 }
 
 /// Change AI 1 to `value` unnotified, then wait for the silence the checks
-/// find and for the subscription after it: how long that wait was.
+/// find and for the subscription after it, the device notifying again but
+/// only as it takes that subscription: how long that wait was.
 async fn silenced(lab: &Lab, watch: &mut Watch, value: f32) -> Duration {
     silently(lab, ai(1), PropertyValue::Real(value)).await;
     until(watch, is_silent).await;
     let at = Instant::now();
+    lab.quirks.drop_cov.store(false, Ordering::Relaxed);
     until(watch, |u| u.state == State::Subscribed).await;
     at.elapsed()
 }
 
-/// A point found silent again, with no notification of it in between,
-/// waits longer each time to be subscribed again, up to the longest wait;
-/// a notification starts it over from the first.
+/// A point found silent again, with no notification of it in between but
+/// the one its device sends as it takes each subscription, waits longer
+/// each time to be subscribed again, up to the longest wait; a
+/// notification of a change starts it over from the first.
 #[tokio::test(start_paused = true)]
 async fn repeated_silences_wait_longer_until_a_notification() {
     let retry_cov = super::hub::Backoff {
@@ -456,7 +470,6 @@ async fn repeated_silences_wait_longer_until_a_notification() {
         let waited = silenced(&lab, &mut watch, value).await;
         assert!(near(waited, wait), "{wait} s: {waited:?}");
     }
-    lab.quirks.drop_cov.store(false, Ordering::Relaxed);
     let pv = PropertyValue::Real(35.0);
     lab.server
         .set_present_value_local(&ai(1), pv)
@@ -503,6 +516,33 @@ async fn a_start_whose_first_read_fails_judges_nothing_from_before() {
     assert_eq!(snapshot.silences, 0, "{snapshot:?}");
     assert_eq!(snapshot.source, Some(Source::Cov), "{snapshot:?}");
     drop(a);
+    settle().await;
+    lab.stop().await;
+}
+
+/// The notification a device sends as it takes a subscription counts
+/// though it comes before the start ends, its acknowledgement late: what
+/// it reported is what the checks judge by, so the device then going
+/// silent is found so within a check interval and a poll interval.
+#[tokio::test(start_paused = true)]
+async fn a_notification_before_its_start_ends_is_judged_by() {
+    let lab = checking().await;
+    lab.quirks.late_cov_ack.store(true, Ordering::Relaxed);
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    watching(&lease, |s| s.notifications > 0).await;
+    assert_eq!(lease.snapshot().state, Phase::Starting, "before the ack");
+    watching(&lease, |s| s.source == Some(Source::Cov)).await;
+    lab.quirks.late_cov_ack.store(false, Ordering::Relaxed);
+    let from = Instant::now();
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    watching(&lease, |s| s.silences == 1).await;
+    let poll = WatchOptions::default().poll_every;
+    let waited = from.elapsed();
+    assert!(
+        waited <= EVERY + poll + Duration::from_secs(1),
+        "{waited:?}"
+    );
+    drop(lease);
     settle().await;
     lab.stop().await;
 }

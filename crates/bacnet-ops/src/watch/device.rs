@@ -31,8 +31,11 @@
 //!
 //! Cancels go while the device answers. One it leaves unanswered puts the
 //! device in its poll backoff, and while it is there the cancels left wait,
-//! holding no other request up, and go once a poll answers, or the backoff
-//! ends with none due. Once the device has no points left they are dropped
+//! holding no other request up. As the backoff ends a poll due goes first;
+//! the cancels go once a poll answers, the backoff ends with none due, or,
+//! that poll left unanswered, the next backoff ends, so a device that
+//! answers no poll still sees them. A cancel the client or its link failed
+//! to send backs nothing off. Once the device has no points left they are dropped
 //! instead, so dropping every point of a silent device costs at most one
 //! cancel's wait; what they would have cancelled lapses with its lifetime,
 //! and counts against a cap on the device's subscriptions until then
@@ -63,7 +66,7 @@ use tokio::time::Instant;
 
 use super::Why;
 use super::hub::{Inner, Phase, Source};
-use super::jobs::{self, Answer, Outcome, Polled, Skipped, Started};
+use super::jobs::{self, Answer, CancelEnd, Outcome, Polled, Skipped, Started};
 use super::options::MissingDevice;
 use super::shared::{Arrival, DeviceSlot, FirstSample, Running, Shared};
 use super::support::fills_table;
@@ -158,9 +161,8 @@ enum Done {
         process: u32,
         started: Box<Started>,
     },
-    /// The cancel of a process's subscription ended; whether the device
-    /// answered it.
-    Cancelled(u32, Holder, bool),
+    /// The cancel of a process's subscription ended, as it did.
+    Cancelled(u32, Holder, CancelEnd),
     Polled(Polled),
     /// Where the instance looked for is said to answer now, if anywhere
     /// else.
@@ -195,6 +197,10 @@ struct Device<T: TransportPort + 'static> {
     /// to poll it again.
     backoff: Duration,
     retry_at: Option<Instant>,
+    /// A poll went first once a backoff ended with a cancel waiting, and
+    /// the device hasn't answered one since: the cancel's turn is next, so
+    /// a device that answers no poll still sees it.
+    cancel_turn: bool,
     /// When its last poll, or a polled point's first read, ended.
     last_polled: Option<Instant>,
     /// The check reads out with the poll running.
@@ -223,6 +229,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         ops: VecDeque::new(),
         backoff: Duration::ZERO,
         retry_at: None,
+        cancel_turn: false,
         last_polled: None,
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
@@ -410,8 +417,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Start the next job, if the device is idle and one is due: a queued
     /// op first, then a poll of its polled points and the check reads due.
     /// While the device backs off its cancels wait and the other ops go;
-    /// once the backoff ends, a poll due goes ahead of them until the device
-    /// answers one. With no points left, the cancels due while it backs off
+    /// once the backoff ends, a poll due goes ahead of them, and after one
+    /// the device left unanswered they go as the next backoff ends. With no
+    /// points left, the cancels due while it backs off
     /// end without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
@@ -423,8 +431,12 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let cancel = |op: &Op| matches!(op, Op::Cancel { .. });
         if !backing_off && self.retry_at.is_some() && self.ops.front().is_some_and(cancel) {
-            // Its backoff is over: a poll due sees first whether it answers.
-            if let Some(job) = self.poll_job() {
+            // Its backoff is over: a poll due sees first whether it
+            // answers; after one it left unanswered, the cancel goes.
+            if !std::mem::take(&mut self.cancel_turn)
+                && let Some(job) = self.poll_job()
+            {
+                self.cancel_turn = true;
                 return Some(job);
             }
         }
@@ -444,6 +456,9 @@ impl<T: TransportPort + 'static> Device<T> {
                     row.shared.learn(known, true);
                 }
                 row.mode = Mode::Starting;
+                // Nothing reported before stands; what its subscription
+                // reports, even before the start ends, does.
+                row.shared.lock().reference.restart();
                 let shared = Arc::clone(&row.shared);
                 let address = self.address.clone();
                 Some(Box::pin(async move {
@@ -475,8 +490,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 let process = shared.process;
                 let point = (shared.point.clone(), shared.sends(), self.address.clone());
                 Some(Box::pin(async move {
-                    let answered = jobs::cancel(inner, process, point, target, managed).await;
-                    Done::Cancelled(process, holder, answered)
+                    let ended = jobs::cancel(inner, process, point, target, managed).await;
+                    Done::Cancelled(process, holder, ended)
                 }))
             }
             None => self.poll_job(),
@@ -486,8 +501,9 @@ impl<T: TransportPort + 'static> Device<T> {
     fn done(&mut self, done: Done) {
         match done {
             Done::Started { process, started } => self.started(process, *started),
-            Done::Cancelled(process, holder, answered) => {
-                self.lingering.cancelled(process, answered);
+            Done::Cancelled(process, holder, ended) => {
+                self.lingering
+                    .cancelled(process, ended == CancelEnd::Answered);
                 self.inner
                     .registry
                     .cancelling
@@ -496,7 +512,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     Holder::Row(row) => self.finish(*row),
                     Holder::Alone(running) => drop(running),
                 }
-                if !answered && !self.backing_off() {
+                if ended == CancelEnd::Unanswered && !self.backing_off() {
                     self.back_off();
                 }
             }
@@ -576,8 +592,7 @@ impl<T: TransportPort + 'static> Device<T> {
         {
             let mut entry = shared.lock();
             entry.snapshot.cov = started.cov;
-            // Whatever it found, nothing the device reported before stands.
-            entry.reference.reset(started.increment);
+            entry.reference.measured(started.increment);
         }
         let Some(first) = started.first else {
             // No route to the device is known.

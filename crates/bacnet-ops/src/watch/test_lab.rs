@@ -2,7 +2,7 @@
 //! client link that records what it sends and can play a misbehaving
 //! device (silent, refusing RPM, failing batches, swallowing subscriptions).
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -78,6 +78,9 @@ pub(super) struct Quirks {
     pub(super) fail_rpm: AtomicBool,
     /// The next RPMs abort as too large to send.
     pub(super) abort_rpm: AtomicU8,
+    /// Every RPM vanishes, while other requests are answered: a device
+    /// that never answers its batched polls.
+    pub(super) swallow_rpm: AtomicBool,
     /// The next SubscribeCOV requests vanish, retries included.
     pub(super) swallow_cov: AtomicU8,
     /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
@@ -149,6 +152,11 @@ pub(super) struct Quirks {
     pub(super) lose_cov_ack: AtomicU8,
     /// The subscriptions the device took and holds (#3138).
     pub(super) held: Mutex<held::Held>,
+    /// Once above zero, the most confirmed requests the lab takes: the
+    /// next panics the task sending it. A hub sending without end keeps
+    /// the paused clock from moving, so a test's bounded waits never fire;
+    /// this stops it, and they do.
+    pub(super) budget: AtomicUsize,
 }
 
 /// The MAC of a station on the client's link besides the lab device's,
@@ -438,9 +446,16 @@ fn forwards(
     if !decoded.is_network_message() && apdu.len() >= 4 && apdu[0] >> 4 == 0 {
         let (invoke, service) = (apdu[2], apdu[3]);
         let station = frame.mac.first().copied().unwrap_or_default();
-        sent.lock()
-            .unwrap()
-            .push((service, Instant::now(), station));
+        let count = {
+            let mut sent = sent.lock().unwrap();
+            sent.push((service, Instant::now(), station));
+            sent.len()
+        };
+        let budget = quirks.budget.load(Ordering::Relaxed);
+        assert!(
+            budget == 0 || count <= budget,
+            "the lab took {budget} requests: the hub sends without end"
+        );
         if frame.mac.as_slice() == [2] && decoded.destination.is_none() {
             let mut held = quirks.held.lock().unwrap();
             held.asked((station, invoke), service, &apdu[4..]);
@@ -532,6 +547,9 @@ fn forwards(
             return false;
         }
         if service == RPM {
+            if quirks.swallow_rpm.load(Ordering::Relaxed) {
+                return false;
+            }
             if quirks.refuse_rpm.load(Ordering::Relaxed) {
                 let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
                 answer(handle, vec![0x60, invoke, reason]);

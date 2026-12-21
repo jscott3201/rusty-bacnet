@@ -4,9 +4,10 @@
 //!
 //! Each point keeps a [`Reference`]: the watched property's value as the
 //! device last reported it, set by the first read and by every
-//! notification and never by a check read, and emptied as each start ends,
-//! so a start whose first read failed leaves nothing for its checks to
-//! disagree with until a notification comes. A check read is judged against
+//! notification and never by a check read, and emptied as each start goes
+//! out, so a start whose first read failed leaves nothing for its checks
+//! to disagree with until a notification comes, and a notification that
+//! comes before the start's end is kept. A check read is judged against
 //! it, so values that wander within the increment over several checks
 //! never add up to a silence. For a Present_Value of a type that reports
 //! by an increment (an analog, integer, loop, pulse converter, lighting
@@ -120,6 +121,13 @@ pub(in crate::watch) struct Reference {
     /// properties it carried. Kept across starts: a notification of an
     /// earlier subscription still shows that the device notifies.
     heard: Option<Instant>,
+    /// Whether a notification came since the start went out: the first,
+    /// which a device sends as it takes a subscription, says nothing of
+    /// whether it notifies changes.
+    greeted: bool,
+    /// When a notification after its start's first was last processed:
+    /// the device notifies changes. Kept across starts.
+    renotified: Option<Instant>,
 }
 
 impl Reference {
@@ -133,11 +141,17 @@ impl Reference {
         self.suspect = false;
     }
 
-    /// A start ended: nothing reported before it stands, and `increment`
-    /// is the object's COV_Increment its first read had, if any.
-    pub(in crate::watch) fn reset(&mut self, increment: Option<f64>) {
+    /// A start goes out: nothing reported before it stands, and its
+    /// subscription has sent nothing yet.
+    pub(in crate::watch) fn restart(&mut self) {
         self.value = None;
         self.suspect = false;
+        self.greeted = false;
+    }
+
+    /// The start ended, its first read having the object's COV_Increment
+    /// `increment`, if any.
+    pub(in crate::watch) fn measured(&mut self, increment: Option<f64>) {
         self.increment = increment;
     }
 
@@ -148,7 +162,11 @@ impl Reference {
             self.value = Some(value.clone());
         }
         self.suspect = false;
-        self.heard = Some(Instant::now());
+        let now = Instant::now();
+        self.heard = Some(now);
+        if std::mem::replace(&mut self.greeted, true) {
+            self.renotified = Some(now);
+        }
     }
 }
 
@@ -171,9 +189,11 @@ impl Shared {
         self.lock().reference.suspect
     }
 
-    /// Whether a notification of the point was processed after `at`.
-    pub(in crate::watch) fn heard_since(&self, at: Instant) -> bool {
-        self.lock().reference.heard.is_some_and(|heard| heard > at)
+    /// Whether a notification of the point after its start's first was
+    /// processed after `at`: the device notified a change since.
+    pub(in crate::watch) fn renotified_since(&self, at: Instant) -> bool {
+        let renotified = self.lock().reference.renotified;
+        renotified.is_some_and(|renotified| renotified > at)
     }
 
     /// Fold a check read asked at `asked`: its rows, or `None` when it gave

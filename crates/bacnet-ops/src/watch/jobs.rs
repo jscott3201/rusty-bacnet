@@ -670,19 +670,32 @@ pub(super) async fn restart_time<T: TransportPort + 'static>(
     }
 }
 
+/// How a [`cancel`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CancelEnd {
+    /// The device answered it, taking it or refusing it: it holds nothing.
+    Answered,
+    /// It went out and the device left it unanswered: the device may hold
+    /// the subscription still, and backs off.
+    Unanswered,
+    /// Nothing went out, the client or its link failing it here: the
+    /// device holds what it held, and said nothing to back off for.
+    Unsent,
+}
+
 /// Cancel `point`'s subscription, held or possibly made: stop renewing it,
 /// then send a subscription of the service it `sends` with neither a
 /// lifetime nor the confirmed flag, which the device takes as a
 /// cancellation, to `target`, the way the subscription went. It takes the device's turn first, so no renewal
 /// is in flight when the renewals stop. Not charged to the hub's bucket.
-/// False when the device didn't answer it.
+/// How it ended.
 pub(super) async fn cancel<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     process: u32,
     (point, sends, address): (Point, Watched, DeviceAddress),
     target: Station,
     managed: Option<ManagedCovSubscription>,
-) -> bool {
+) -> CancelEnd {
     let client = inner.client.low_level();
     let limits = inner.client.limits();
     let cancel = async {
@@ -702,19 +715,25 @@ pub(super) async fn cancel<T: TransportPort + 'static>(
     match tokio::time::timeout(CANCEL_WAIT, cancel).await {
         Ok(Ok(())) => {
             tracing::debug!("watch of {point}: COV subscription cancelled");
-            true
+            CancelEnd::Answered
         }
         Ok(Err(error)) => {
             tracing::debug!(
                 "watch of {point}: the cancel failed ({error}); it ends with its lifetime"
             );
-            !unreachable(&error)
+            if unreachable(&error) {
+                CancelEnd::Unanswered
+            } else if failed_locally(&error) {
+                CancelEnd::Unsent
+            } else {
+                CancelEnd::Answered
+            }
         }
         Err(_) => {
             tracing::debug!(
                 "watch of {point}: the cancel took too long; it ends with its lifetime"
             );
-            false
+            CancelEnd::Unanswered
         }
     }
 }

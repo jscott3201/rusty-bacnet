@@ -1,6 +1,6 @@
 //! How a check read is judged (#3137), on an entry built bare: against the
 //! value the first read or a notification reported, never an earlier
-//! check's, and nothing once a start ends; twice before a silence, any
+//! check's, and nothing once a start goes out; twice before a silence, any
 //! notification in between clearing it; by the point's own increment for
 //! any number; by the object's COV_Increment only when it is one; by the
 //! decoded value, not its octets; and a NaN as a value of its own.
@@ -36,7 +36,8 @@ fn first_read(
     increment: Option<f64>,
 ) -> Shared {
     let shared = Shared::new((point, options), (1, 0), 4, lab_at());
-    shared.lock().reference.reset(increment);
+    shared.lock().reference.restart();
+    shared.lock().reference.measured(increment);
     let seq = AtomicU64::new(0);
     shared.read(
         &seq,
@@ -259,19 +260,31 @@ async fn a_notification_of_any_property_while_a_read_is_out_counts() {
 }
 
 /// A start leaves nothing to disagree with: a suspicion ends, and a read
-/// far from the old value agrees until a notification reports one. That
-/// the device notified is kept.
+/// far from the old value agrees until a notification reports one. A
+/// notification after a start's first shows the device notifies changes,
+/// and that is kept across starts; a start's first shows nothing.
 #[tokio::test(start_paused = true)]
 async fn a_start_leaves_nothing_to_disagree_with() {
     let shared = analog(Some(1.0));
     let before = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
     shared.lock().reference.notified(PV, &[flags()]);
+    assert!(!shared.renotified_since(before), "the start's first");
+    shared.lock().reference.notified(PV, &[flags()]);
+    assert!(shared.renotified_since(before), "a later one");
     assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Suspect);
-    shared.lock().reference.reset(None);
+    shared.lock().reference.restart();
     assert!(!shared.suspect());
-    assert!(shared.heard_since(before), "kept across starts");
-    assert!(!shared.heard_since(Instant::now()));
+    assert!(shared.renotified_since(before), "kept across starts");
+    let restarted = Instant::now();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    shared.lock().reference.notified(PV, &[flags()]);
+    assert!(
+        !shared.renotified_since(restarted),
+        "the next start's first"
+    );
+    // The start ends, its first read having no COV_Increment.
+    shared.lock().reference.measured(None);
     assert_eq!(check(&shared, PV, Some(real(50.0))).await, Verdict::Agrees);
     assert_eq!(check(&shared, PV, Some(real(50.0))).await, Verdict::Agrees);
     shared

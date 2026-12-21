@@ -18,8 +18,9 @@
 //! the subscription silent: silence is seen within one check interval and
 //! one poll interval. That stops its renewals and polls the point with
 //! [`Why::Silent`], subscribed again after `retry_cov`'s first wait, and
-//! after a longer one each time the point is found silent again with no
-//! notification of it in between; the subscription the device may still
+//! after its next each time the point is found silent again with no
+//! notification of it in between but its subscription's first (longer only
+//! if `retry_cov` grows); the subscription the device may still
 //! hold counts against a cap until it lapses, unless the next subscription
 //! takes its place or the point's cancel ends it. A read
 //! that gets no value is counted on the point and changes nothing else,
@@ -129,6 +130,7 @@ impl<T: TransportPort + 'static> Device<T> {
         } else {
             self.backoff = Duration::ZERO;
             self.retry_at = None;
+            self.cancel_turn = false;
         }
         let state = if unreachable {
             Phase::Unreachable
@@ -200,7 +202,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         // Silent again, with no notification since: a longer wait.
         let previous = match row.silenced {
-            Some((at, wait)) if !row.shared.heard_since(at) => wait,
+            Some((at, wait)) if !row.shared.renotified_since(at) => wait,
             _ => Duration::ZERO,
         };
         let wait = retry_cov.next(previous);
