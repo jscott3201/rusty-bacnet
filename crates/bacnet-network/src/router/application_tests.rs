@@ -505,3 +505,42 @@ async fn a_continuing_answer_refreshes_the_plan() {
     assert!(replies.plan_for(STATION_5, &[0x30, 9]).is_none(), "expired");
     router.stop().await.unwrap();
 }
+
+/// The port reads as closed on purpose once its router is stopped by its
+/// owner, but not while the router runs, nor once the router's every link
+/// has closed its receive side, which closes the port's queue too (#3160).
+#[tokio::test]
+async fn the_port_is_closed_on_purpose_only_by_a_stop() {
+    let (mut router, apdus, peers) = start(2).await;
+    let mut port = router.application_port(apdus);
+    let mut frames = port.start().await.unwrap();
+    assert!(!port.closed_on_purpose());
+    drop(peers);
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), frames.recv()).await;
+    assert!(matches!(closed, Ok(None)), "the port's queue closed");
+    assert!(!port.closed_on_purpose(), "every link failed: no stop");
+    router.stop().await.unwrap();
+    assert!(port.closed_on_purpose());
+
+    // A port stopped through itself reads so too.
+    let (mut router, apdus, _peers) = start(2).await;
+    let port = router.application_port(apdus);
+    port.stop().await.unwrap();
+    assert!(port.closed_on_purpose());
+    router.stop().await.unwrap();
+}
+
+/// A test transport in front of the port forwards its answer, as every
+/// wrapper must: a router stopped past the wrapper reads as asked for
+/// through it (#3160).
+#[tokio::test]
+async fn a_wrapper_in_front_of_the_port_forwards_its_answer() {
+    let (mut router, apdus, _peers) = start(2).await;
+    let port = router.application_port(apdus);
+    let wrapper = bacnet_transport::test_transport::TestTransport::builder()
+        .inner(port)
+        .build();
+    assert!(!wrapper.closed_on_purpose());
+    router.stop().await.unwrap();
+    assert!(wrapper.closed_on_purpose(), "the inner port's answer");
+}

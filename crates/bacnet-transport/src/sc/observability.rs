@@ -451,6 +451,32 @@ impl ScObserver {
         self.disconnected(cause);
     }
 
+    /// Mark the live connection Disconnected after a malformed BVLC-Result,
+    /// then report why: the hub's fault, or a local close when it answered
+    /// this node's own Disconnect-Request (the connection was Disconnecting,
+    /// which only a stop enters). Returns true for the latter, as the
+    /// receive task then ends rather than reconnect, as after a sound answer
+    /// (#3160).
+    pub(super) async fn lose_to_malformed_result(
+        &self,
+        conn: &Mutex<ScConnection>,
+        state_tx: &watch::Sender<ScConnectionState>,
+    ) -> bool {
+        let disconnecting = {
+            let mut c = conn.lock().await;
+            let disconnecting = c.state == ScConnectionState::Disconnecting;
+            c.state = ScConnectionState::Disconnected;
+            state_tx.send_replace(c.state);
+            disconnecting
+        };
+        self.disconnected(if disconnecting {
+            ScDisconnectCause::LocalClose
+        } else {
+            ScDisconnectCause::MalformedResult
+        });
+        disconnecting
+    }
+
     pub(super) fn connect_failed(&self, hub: ScActiveHub, error: &Error) {
         let cause = ScDisconnectCause::from_error(error);
         self.records.hub_connect_failed(hub, &cause);

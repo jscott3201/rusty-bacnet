@@ -446,6 +446,28 @@ fn a_cut_off_request_says_whether_it_may_have_been_carried_out() {
     }
 }
 
+/// A request the client's receive side ended under says what to do, and
+/// whether the device may have carried it out (#3160); no peer sent it.
+#[test]
+fn a_request_after_the_receive_end_says_to_open_the_link_again() {
+    let unsent = Error::ReceiveEnded { sent: false };
+    assert_eq!(
+        unsent.to_string(),
+        "the client's receive side ended without a stop, so no answer can arrive; open the link \
+         again with a new client: the request was not sent"
+    );
+    let sent = Error::ReceiveEnded { sent: true };
+    assert_eq!(
+        sent.to_string(),
+        "the client's receive side ended without a stop, so no answer can arrive; open the link \
+         again with a new client: the request was open, and the device may have carried it out"
+    );
+    for ended in [unsent, sent] {
+        assert_eq!(ended.remote(), None);
+        assert_eq!(ended.reject_reason(), None);
+    }
+}
+
 #[test]
 fn send_too_long_keeps_the_observed_lengths_without_becoming_an_apdu_reject() {
     let error = Error::SendTooLong {

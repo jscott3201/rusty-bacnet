@@ -241,8 +241,12 @@ pub(super) struct Discovery {
     pub(super) whole_first_window: SyncMutex<Option<Box<super::first_window::WholeFirstWindow>>>,
     /// Wakes the purge task when the dispatch task has held a routed I-Am
     /// that came through another station than its row's router, so the
-    /// task checks the path (#2823). Last, so nothing before it moves.
+    /// task checks the path (#2823).
     pub(super) route_cue: Notify,
+    /// I-Ams heard with a Max APDU Length Accepted below 50 octets
+    /// ([`BACnetClient::below_minimum_max_apdu_i_ams`], #3159). Last, so
+    /// nothing before it moves.
+    pub(super) below_minimum_i_ams: std::sync::atomic::AtomicU64,
 }
 
 impl Discovery {
@@ -256,6 +260,7 @@ impl Discovery {
             },
             whole_first_window: SyncMutex::new(None),
             route_cue: Notify::new(),
+            below_minimum_i_ams: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }

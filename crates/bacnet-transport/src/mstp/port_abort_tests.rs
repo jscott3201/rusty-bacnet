@@ -57,8 +57,11 @@ async fn abort_releases_the_serial_port_and_leaves_the_task_to_a_stop() {
     assert!(ExclusiveSerial::open(in_use.clone()).is_none());
 
     // Later sends are refused as a stopped transport's are (#2617), and the
-    // aborted task stays for a stop to join.
+    // aborted task stays for a stop to join. The link reads as closed on
+    // purpose (#3160).
+    assert!(!transport.closed_on_purpose());
     transport.abort();
+    assert!(transport.closed_on_purpose());
     assert!(lock(&transport.running).task.is_some());
     let refused = transport.send_broadcast(&[1, 0]).await;
     assert!(

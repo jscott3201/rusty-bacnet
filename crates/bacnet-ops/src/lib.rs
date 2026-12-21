@@ -128,6 +128,12 @@ pub use write::{
 /// needs no direct `bacnet-client` dependency to name one.
 pub use bacnet_client::client::Station;
 
+/// How the low-level client's receive side ended ([`Client::receive_end`],
+/// #3160): a stop the host asked for, or an end that calls for the link to
+/// be opened again. The low-level client's type, re-exported as [`Station`]
+/// is.
+pub use bacnet_client::client::ReceiveEnd;
+
 /// Where a routed path's size limit comes from ([`RoutedPathStatus::source`]):
 /// the default, a limit set by hand, or one learned from a router's too-long
 /// reject. The low-level client's type, re-exported as [`Station`] is.

@@ -258,6 +258,13 @@ impl TransportPort for LoopbackTransport {
         self.stopped.store(true, Ordering::Release);
     }
 
+    /// This side was stopped or aborted (#3160). Its receive queue ends
+    /// only as the peer's side goes, which, with this side running, reads
+    /// as a failure.
+    fn closed_on_purpose(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {
         self.unicast(npdu, mac, &[]).await
     }
@@ -304,6 +311,21 @@ impl TransportPort for LoopbackTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This side's stop or abort closes it on purpose; the peer's doesn't
+    /// (#3160).
+    #[tokio::test]
+    async fn a_stop_of_this_side_is_on_purpose() {
+        let (a, b) = LoopbackTransport::pair(vec![1], vec![2]);
+        assert!(!a.closed_on_purpose());
+        b.stop().await.unwrap();
+        assert!(!a.closed_on_purpose(), "the peer's stop is not this side's");
+        a.stop().await.unwrap();
+        assert!(a.closed_on_purpose());
+        let (c, _d) = LoopbackTransport::pair(vec![1], vec![2]);
+        c.abort();
+        assert!(c.closed_on_purpose());
+    }
 
     #[tokio::test]
     async fn pair_unicast_a_to_b() {

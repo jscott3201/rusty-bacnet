@@ -23,7 +23,9 @@ use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 use super::dispatch_turn::{Turn, TurnOrder};
 use super::lifecycle::Controls;
 use super::network_number::{self, Owner, Received};
+use super::receive_end::{LoopEnding, ReceiveEnd, ReceiveEnding};
 use super::*;
+use bacnet_endpoint_core::host::SeatEnd;
 
 /// One turn of the dispatch loop.
 pub(super) type InboundTurn<C> = Turn<ReceivedApdu, ReceivedNetworkControl, C>;
@@ -58,6 +60,12 @@ pub(super) trait Inbound<T: TransportPort + 'static>: Send + 'static {
 
     /// The seat's line back to its node, when the client runs on one.
     fn seat(&self) -> Option<SeatHolds>;
+
+    /// Take what records how the receive side ended, which a seat records
+    /// as it is dropped, however the dispatch task ends, or hand it back
+    /// for the dispatch loop to keep (#3160). Called once, before the
+    /// dispatch task starts.
+    fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding;
 }
 
 /// A standalone client's own layer and its receivers.
@@ -127,6 +135,12 @@ impl<T: TransportPort + 'static> Inbound<T> for Own<T> {
     fn seat(&self) -> Option<SeatHolds> {
         None
     }
+
+    /// Kept by the dispatch loop, which records the link's end as it ends
+    /// (#3160).
+    fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding {
+        LoopEnding::new(ending)
+    }
 }
 
 /// A node's layer with the seat's hold on it. The layer is the first field,
@@ -148,9 +162,9 @@ pub(super) struct Seated<T: TransportPort> {
     holds: SeatHolds,
     /// What closes with the seat: see the `Drop`.
     closing: Option<(Arc<SyncMutex<Tsm>>, Arc<network_number::Discovery>)>,
-    /// How long the close keeps the invoke IDs of the requests it ends:
-    /// the client's APDU timeout (#3024).
-    lease_hold: Duration,
+    /// What the close records and how long it keeps the invoke IDs of the
+    /// requests it ends: see [`SeatEnding`].
+    ending: SeatEnding,
     /// The node's DeviceCommunicationControl state, and whether this client
     /// was started outside it ([`ClientOptions::with_node_dcc_override`]).
     dcc: (NodeDcc, bool),
@@ -159,6 +173,19 @@ pub(super) struct Seated<T: TransportPort> {
     /// by.
     _follows: Option<Arc<dyn Any + Send + Sync>>,
 }
+
+/// What a seat's close does with the client's requests. Until the dispatch
+/// task starts, only how long it keeps their invoke IDs taken: the client's
+/// APDU timeout (#3024). From then on, what records how the receive side
+/// ended, which keeps that hold too (#3160). No larger than the hold alone,
+/// so the seat, which the dispatch task's future holds, keeps its size.
+enum SeatEnding {
+    Hold(Duration),
+    Records(Box<ReceiveEnding>),
+}
+
+// The ending takes the hold's place without growing the seat (#3160).
+const _: () = assert!(std::mem::size_of::<SeatEnding>() == std::mem::size_of::<Duration>());
 
 /// How the node's DeviceCommunicationControl reaches a seated client: the
 /// transaction state stops leasing invoke IDs and withholds retries, and
@@ -186,22 +213,54 @@ impl InitiationGate for DccGate {
 /// now, not at their timeouts, and no new one is sent: a confirmed request
 /// finds no coordinator, and the sends that keep no transaction find the
 /// seal. The client's `transport()` is left as it is.
+///
+/// First the client records how its receive side ended (#3160): its own
+/// stop or drop recorded itself already; otherwise the seat says why the
+/// node closed it, and a seat the node left open means the task ended by
+/// itself (a panic, its runtime's shutdown). A node whose link failed ends
+/// the open requests, and refuses later ones, with [`Error::ReceiveEnded`];
+/// one that was stopped, or whose link its owner stopped, as a stop does.
 impl<T: TransportPort> Drop for Seated<T> {
     fn drop(&mut self) {
-        if let Some((tsm, discovery)) = self.closing.take() {
+        let closing = self.closing.take();
+        if let Some((_, discovery)) = &closing {
             discovery.asking.seal();
-            // A blocking lock, where the crate's other drops only try: a
-            // close skipped here would leave the client's leases taken and
-            // its coordinator in place. It can't deadlock: an aborted task
-            // is dropped by the runtime, never inside a caller that holds
-            // the guard, and no TSM guard is held across an await.
-            let held = tsm.lock().close_coordinated();
-            // The node's link may still send a frame of a request ended
-            // here, and its other roles lease from the same pool until it
-            // has stopped: the invoke IDs go back after the hold (#3024),
-            // with the TSM's lock let go of.
-            held.release_after(self.lease_hold);
         }
+        // A blocking lock, where the crate's other drops only try: a close
+        // skipped here would leave the client's leases taken and its
+        // coordinator in place. It can't deadlock: an aborted task is
+        // dropped by the runtime, never inside a caller that holds the
+        // guard, and no TSM guard is held across an await. The end is
+        // recorded and the seat closed under one hold of it (#3160). The
+        // node's link may still send a frame of a request ended here, and
+        // its other roles lease from the same pool until it has stopped:
+        // the invoke IDs go back after the hold (#3024), with the TSM's
+        // lock let go of.
+        let ending = std::mem::replace(&mut self.ending, SeatEnding::Hold(Duration::ZERO));
+        match (ending, closing) {
+            (SeatEnding::Records(ending), Some(_)) => {
+                (*ending).end_then(seat_end(self.holds.ended()), Tsm::close_coordinated);
+            }
+            (SeatEnding::Records(ending), None) => (*ending).end(seat_end(self.holds.ended())),
+            (SeatEnding::Hold(hold), Some((tsm, _))) => {
+                let held = tsm.lock().close_coordinated();
+                held.release_after(hold);
+            }
+            (SeatEnding::Hold(_), None) => {}
+        }
+    }
+}
+
+/// The client's receive end for how its node closed its seat: a stop of
+/// the node, or of its link by the link's owner, is asked for, a link
+/// that failed is not, and anything else, the node's own dispatch ending
+/// or no end recorded, is a task's end (#3160).
+pub(super) fn seat_end(ended: Option<SeatEnd>) -> ReceiveEnd {
+    match ended {
+        Some(SeatEnd::Stopped) => ReceiveEnd::NodeStopped,
+        Some(SeatEnd::LinkStopped) => ReceiveEnd::LinkStopped,
+        Some(SeatEnd::LinkClosed) => ReceiveEnd::LinkClosed,
+        _ => ReceiveEnd::TaskEnded,
     }
 }
 
@@ -272,6 +331,13 @@ impl<T: TransportPort + 'static> Inbound<T> for Seated<T> {
 
     fn seat(&self) -> Option<SeatHolds> {
         Some(self.holds.clone())
+    }
+
+    /// Kept here: the seat says why it closed, and the end is recorded as
+    /// the seat closes.
+    fn ends_with(&mut self, ending: ReceiveEnding) -> LoopEnding {
+        self.ending = SeatEnding::Records(Box::new(ending));
+        LoopEnding::none()
     }
 }
 
@@ -522,7 +588,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             number,
             holds,
             closing: None,
-            lease_hold: config.requests.apdu_timeout(),
+            ending: SeatEnding::Hold(config.requests.apdu_timeout()),
             dcc: (dcc, options.node_dcc_override),
             _follows: None,
         };

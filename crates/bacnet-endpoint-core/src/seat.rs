@@ -130,7 +130,7 @@ pub(crate) use copies::{ClientCopies, CopyBudget, ReservedCopy};
 
 #[path = "seat_node.rs"]
 pub(crate) mod node;
-pub(crate) use node::{NodeDcc, SeatHolds, SeatNumber, SeatedRole};
+pub(crate) use node::{NodeDcc, SeatEnd, SeatHolds, SeatNumber, SeatedRole};
 
 /// APDUs a client seat queues by default before ingress drops for it. A
 /// Who-Is can bring hundreds of I-Ams at once, and the seat's queue is the
@@ -501,12 +501,20 @@ impl SeatSlot {
     }
 
     /// Close the seats' queues, abort their roles' tasks and make no more
-    /// seats: the endpoint is stopping.
-    pub(crate) fn close(&self) {
+    /// seats: the endpoint is stopping, for the reason `end` gives, which
+    /// each role finds on its seat as its queues end (#3160). Only the
+    /// first close finds the seats attached, so its reason stands.
+    pub(crate) fn close(&self, end: SeatEnd) {
         let mut state = self.state();
         self.attached.store(false, Ordering::Relaxed);
         for attached in state.seats.iter_mut().filter_map(Option::take) {
-            for task in attached.seated().tasks.drain(..) {
+            // Recorded before the seat's queues close, as `attached` drops.
+            let tasks = {
+                let mut seated = attached.seated();
+                seated.ended = Some(end);
+                std::mem::take(&mut seated.tasks)
+            };
+            for task in tasks {
                 task.abort();
             }
         }

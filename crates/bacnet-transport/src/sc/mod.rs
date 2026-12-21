@@ -387,7 +387,9 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                                     warn!("Malformed wire-level BACnet/SC BVLC-Result: {e}");
                                                 }
                                             }
-                                            observer.lose(&conn, &state_tx, Cause::MalformedResult).await;
+                                            // The answer to this node's own Disconnect-Request
+                                            // ends the task, as a sound one does (#3160).
+                                            if observer.lose_to_malformed_result(&conn, &state_tx).await { break 'transport; }
                                             // The hub's fault: a close with no status (#2520).
                                             if !keeps(active_hub) {
                                                 close_within_grace(&*ws_clone, None).await;
@@ -766,6 +768,12 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
     /// `Connected` after the `LocalClose` this sends.
     fn abort(&self) {
         self.abort_and_release();
+    }
+
+    /// A stop has sent the hub its Disconnect-Request or closed the link,
+    /// or an abort come, since the start (#3160).
+    fn closed_on_purpose(&self) -> bool {
+        self.stop_gate.closed_on_purpose()
     }
 
     async fn send_unicast(&self, npdu: &[u8], mac: &[u8]) -> Result<(), Error> {

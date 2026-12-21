@@ -222,3 +222,8 @@ mod stop_hold_tests;
 #[cfg(test)]
 #[path = "client_drop_hold_tests.rs"]
 mod drop_hold_tests;
+
+/// A seated client is told when its node loses the link (#3160).
+#[cfg(test)]
+#[path = "client_receive_end_tests.rs"]
+mod receive_end_tests;

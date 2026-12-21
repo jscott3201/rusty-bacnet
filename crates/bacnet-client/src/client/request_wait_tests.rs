@@ -140,12 +140,15 @@ async fn the_wait_begins_while_another_thread_holds_the_tsm_lock() {
 /// on (#1833): the link refuses its retry for its state, and the request
 /// ends cut off as one that went out, which the device may have carried
 /// out, not with that refusal, which says nothing was done. A request
-/// after the stop gets the refusal itself: nothing of it left.
+/// after the stop gets the refusal itself: nothing of it left. The test
+/// holds the link's receive queue open, so the client's receive side runs
+/// on: one that ended would end both requests at once (#3160).
 #[tokio::test(start_paused = true)]
 async fn a_retry_its_stopped_link_refuses_ends_the_request_cut_off_as_sent() {
+    let (_inbound, inbound_rx) = tokio::sync::mpsc::channel(4);
     let transport = TestTransport::builder()
         .local_mac(&[0x01])
-        .start(StartMode::Fresh(4))
+        .inbound(inbound_rx)
         .build();
     let sent = transport.handle().sent();
     let config = ClientConfig {

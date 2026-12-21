@@ -496,7 +496,10 @@ broadcaster and a closed client seat are `Closed` too. A request that
 ended because the client or its link stopped under it is no lifecycle
 refusal but its own outcome, `Error::RequestCutOff { sent }`: so is a
 request that went out before its link stopped, whose retry or later segment
-the stopped link then refused. A server answers each of its own refusals
+the stopped link then refused. When the link's receive side ends while
+nobody asked (it failed, rather than being stopped or closed by its owner),
+the request ends with `Error::ReceiveEnded { sent }` instead, at once
+(#3160). A server answers each of its own refusals
 with the Error PDU SERVICES / OTHER, as it answered their text. A send on a
 transport that isn't started, or has stopped, is a lifecycle refusal too: `NotRunning`
 before start and after the stop of a transport that starts again, `Closed`
@@ -10621,6 +10624,61 @@ Each build-time dial is bounded by `.connect_timeout_ms(...)` (default 10 s),
 like the transport's own redials. Use `client.stop().await` to shut down
 the selected transport and its background work.
 
+### When the receive side ends
+
+Every answer, I-Am and notification reaches a client through its receive
+side, which ends with a stop, and can also end without one: the link's
+receive task ends after an error or a panic, a node the client is seated on
+loses its link, or the client's dispatch task ends. Sends may still go out,
+so the client says so rather than leave every device silent (#3160). `client.receive_end()` is
+`None` while the receive side runs and `Some(ReceiveEnd)` once it has ended,
+and `client.receive_ended()` resolves with the same value; it owns what it
+waits on, so a host can spawn it:
+
+```rust,ignore
+use bacnet_client::client::ReceiveEnd;
+
+let ended = client.receive_ended();
+tokio::spawn(async move {
+    let end = ended.await;
+    if !end.requested() {
+        // LinkClosed or TaskEnded: open the link again with a new client.
+    }
+});
+```
+
+`ReceiveEnd::requested()` is `true` when an owner asked for the end:
+`Stopped` (the client's stop or drop), `NodeStopped` (its node's) and
+`LinkStopped` (the client's link, or for a seated client its node's, stopped
+or aborted under it by its owner, or closed with what it is a share of, as a
+router's application port is when its router is stopped or dropped; the
+transport says so through `TransportPort::closed_on_purpose`, which a
+transport wrapping another must forward). Requests then
+end as a stop ends them: one open at that moment is cut off
+(`Error::RequestCutOff { sent: true }`), and a later one is refused as
+closed (`Error::State` with `Lifecycle::Closed`). After an end nobody asked
+for (`LinkClosed`, `TaskEnded`), the requests open at that moment fail at once with
+`Error::ReceiveEnded { sent: true }`, and every later one, a request still
+waiting for its pacing turn included, fails with
+`Error::ReceiveEnded { sent: false }` before anything is sent. The end is
+recorded and the client's transactions closed in one step, so a host that
+acts on it at once is refused. The link is asked only once its receive queue
+has closed, so a link that fails and is stopped by its owner a moment later
+can read as `LinkStopped`. A stop of the client after any end refuses later
+requests as closed, while `receive_end()` keeps the first end.
+
+`sent: true` covers every request registered when the end came, whatever of
+it had left: a segmented request whose first segment went out and whose
+later segments did not, and one whose first frame was still being sent. On a
+write it means the outcome is unknown: read the value back rather than send
+the write again or take it as not applied.
+
+A standalone client still sends unconfirmed requests; a seated client's are
+refused as its closed seat refuses them. The device purge stops, and so does
+a managed COV renewal, with `ManagedCovSubscriptionEvent::ReceiveEnded`,
+after a stop too. The client does not recover. `bacnet_ops::Client` passes
+both calls through.
+
 ### Transport access and BBMD helpers
 
 `client.transport()` borrows the transport a built client owns, whichever
@@ -10628,9 +10686,11 @@ builder made it. The transport lives in the client's network layer for the
 client's whole life, so this is a shared borrow: `&mut self` methods such as
 `start` and the setters stay out of reach, and `client.stop()` stops the
 transport in place. The transport's own `stop()` takes a shared borrow too
-(#2617): called through `transport()` it stops the link under the client,
-whose sends then fail. What you take from it can outlive the borrow, which
-suits a long-lived UI:
+(#2617): called through `transport()` it stops the link under the client
+(for a seated client, its node's shared link), whose sends then fail, and
+whose confirmed requests then end as after its own stop
+(`ReceiveEnd::LinkStopped`, #3160). What you take from it can outlive the
+borrow, which suits a long-lived UI:
 
 ```rust
 // BACnet/SC (sc_builder): an owned watch receiver, an event stream, and
@@ -15812,6 +15872,7 @@ All async operations return `Result<T, bacnet_types::error::Error>`. Key variant
 | `Error::Transport(io_error)` | I/O the operating system reported, with its error as the source: a socket's, a serial port's open, read or write, GPIO, the RS-485 ioctl, entropy (#1833), an SC dial's TLS handshake, and a storage file's, which the stack's file backends return this way. A send this side's link didn't carry before its deadline (an endpoint's deadline-bound send, a server's audit forwarding) is one of kind `TimedOut`, not `Error::Timeout` (#1833). A stopped transport's send is `Error::State` |
 | `Error::AmbiguousDevice { instance, candidates }` | Two or more addresses claim the instance a request named; name one by its address |
 | `Error::RequestCutOff { sent }` | A request ended before an answer came because the client or its link stopped under it (#1833): the client's stop, its endpoint's or node's, or the link stopping after the request went out, refusing its retry or a later segment or dropping a B/IP BVLC management request's wait. `sent: false`: it was still waiting for its turn and nothing left. `sent: true`: it, or some of its segments, may have gone out and been carried out, so don't send a write again blindly. The text says which; an endpoint whose audited request's task its stop ended reports it with `sent: true` too. The source Audit records one with `sent: true`, its outcome unknown (COMMUNICATION, OTHER), and not one with `sent: false` |
+| `Error::ReceiveEnded { sent }` | The client's receive side ended while nobody asked (#3160): its link's receive queue closed, its node lost the link, or its dispatch task ended, so no answer can arrive. `sent: true`: the request was open then (registered, whatever of it had left, a segmented one's first segment included) and may have been carried out: read a write back. `sent: false`: it came later and nothing was sent. The client does not recover: open the link again with a new client. `BACnetClient::receive_end` says how the receive side ended, and `receive_ended` waits for it |
 | `Error::UnknownDevice { device }` | No address claims the instance and none answered a Who-Is, or no router is known for a remote station (`bacnet-ops` handles); `BACnetClient::resolve_device` and the calls that look a device up by its instance refuse an instance the table doesn't hold this way (#1833); a server's audit send to a recipient with no router known fails this way too, and counts as not sent |
 
 ---

@@ -964,6 +964,8 @@ pub mod outcome;
 pub(crate) mod pacing;
 mod property;
 mod read_range;
+mod receive_end;
+pub use receive_end::ReceiveEnd;
 pub(crate) mod request_reassembly;
 mod requests;
 mod response_admission;
