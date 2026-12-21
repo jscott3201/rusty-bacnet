@@ -419,6 +419,27 @@ async fn each_failed_read_counts_as_a_receive_error() {
     assert_eq!(node.counters(), only(|c| c.receive_errors = 1));
 }
 
+/// #3166: a read a signal interrupted took no datagram, so the primary,
+/// each broadcast listener and the group listener read again: nothing stops
+/// or closes, and nothing is counted. On Unix the errno nix hands over
+/// is one such error.
+#[test]
+fn an_interrupted_read_is_read_again_and_not_counted() {
+    let drops = ReceiveDrops::default();
+    let errno = cfg!(unix).then(|| io::Error::from_raw_os_error(libc::EINTR));
+    let interrupted = [Some(io::Error::from(io::ErrorKind::Interrupted)), errno];
+    for error in interrupted.iter().flatten() {
+        for source in [None, Some(0), Some(1), Some(2)] {
+            assert_eq!(
+                receive_failed(source, error, &drops),
+                AfterReceiveError::Continue,
+                "{source:?} reads again after {error}"
+            );
+        }
+    }
+    assert_eq!(drops.snapshot(), only(|_| {}));
+}
+
 /// Through a running transport's sockets: a datagram larger than the
 /// receive buffer and one too short for a header are counted, the next is
 /// handed up, and the totals survive a restart.

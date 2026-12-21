@@ -272,6 +272,10 @@ impl Listeners {
                     })
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                // A read a signal interrupted took nothing, so the socket is
+                // passed over as above: the earliest datagram held goes up,
+                // and a later round reads this socket again (#3166).
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return (*source, Err(error)),
             }
         }
@@ -363,7 +367,7 @@ pub(super) async fn receive_loop(
 /// What the receive loop does after a failed read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AfterReceiveError {
-    /// Read on: the error cost one datagram.
+    /// Read on: the error cost one datagram, or none.
     Continue,
     /// Close the broadcast listener with this index, and read on.
     CloseListener(usize),
@@ -371,16 +375,21 @@ pub(super) enum AfterReceiveError {
     Stop,
 }
 
-/// Count and log a failed read on `source`, and say what follows. An
-/// `InvalidData` error drops one datagram (too large for the buffer, without
-/// usable metadata, or on Windows an error reported for an earlier send; see
-/// udp_metadata.rs) and reading goes on. Any other error closes the socket
-/// it came from.
+/// Count and log a failed read on `source`, and say what follows. A read a
+/// signal interrupted (`Interrupted`) took nothing off the socket: it is
+/// read again, and nothing is counted (#3166). An `InvalidData` error drops
+/// one datagram (too large for the buffer, without usable metadata, or on
+/// Windows an error reported for an earlier send; see udp_metadata.rs) and
+/// reading goes on. Any other error closes the socket it came from.
 pub(super) fn receive_failed(
     source: Source,
     error: &io::Error,
     drops: &ReceiveDrops,
 ) -> AfterReceiveError {
+    if error.kind() == io::ErrorKind::Interrupted {
+        debug!(%error, "UDP receive interrupted; reading again");
+        return AfterReceiveError::Continue;
+    }
     drops.count(DropReason::ReceiveError);
     if error.kind() == io::ErrorKind::InvalidData {
         debug!(%error, "Dropping UDP datagram with invalid destination metadata");

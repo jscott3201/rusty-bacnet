@@ -30,11 +30,13 @@ use crate::warn_throttle::WarnThrottle;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReceiveCounters {
-    /// Failed socket reads. Most drop one datagram and reading goes on: one
-    /// larger than the receive buffer, one without usable address metadata,
-    /// and on Windows the receive errors it reports for an earlier send. Any
-    /// other error closes the socket: a broadcast listener closes alone, and
-    /// on the socket every send leaves from, the transport stops receiving.
+    /// Failed socket reads. A read a signal interrupts is not one: it takes
+    /// no datagram, is read again and is not counted (#3166). Most drop one
+    /// datagram and reading goes on: one larger than the receive buffer, one
+    /// without usable address metadata, and on Windows the receive errors it
+    /// reports for an earlier send. Any other error closes the socket: a
+    /// broadcast listener closes alone, and on the socket every send leaves
+    /// from, the transport stops receiving.
     pub receive_errors: u64,
     /// Datagrams a broadcast listener read but doesn't keep, in per-address
     /// mode ([`set_share_port_by_address`](super::BipTransport::set_share_port_by_address))
