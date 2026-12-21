@@ -90,7 +90,8 @@ impl Default for Gate {
 /// opens the gate again, or leaves it aborted when an abort came before or
 /// during the stop, so a waiting or later stop runs what is left. Once the
 /// stop has closed the link ([`StopGate::mark_closed`]), the link reads as
-/// closed on purpose all the same.
+/// closed on purpose all the same, until it comes back by itself
+/// ([`StopGate::reopened`], #3173).
 #[derive(Debug)]
 pub(crate) struct Stopping<'a> {
     gate: &'a StopGate,

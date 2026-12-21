@@ -167,7 +167,12 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// enters, and the receive task ends at the hub's answer or close
     /// without a reconnect, so its queue can close while the stop still
     /// waits, or after the stop is cancelled. With no request, it reads so
-    /// from the close, which ends the socket the receive task reads.
+    /// from the close that follows at once, which ends the socket the
+    /// receive task reads. Either way the mark is made under the hub
+    /// socket's slot lock, under which a reconnect forgets the mark before
+    /// it publishes a new socket (#3173): the two never cross, so a
+    /// goodbye to the lost socket is forgotten once the link is back, and
+    /// one to the new socket marks after the reconnect.
     async fn say_goodbye_to_hub(&self, budget: tokio::time::Instant) {
         let (Some(ws), Some(conn)) = (&self.ws_shared, &self.connection) else {
             return;
@@ -181,8 +186,8 @@ impl<W: WebSocketPort> ScTransport<W> {
             };
             let mut c = conn.lock().await;
             let disconnect_msg = c.build_disconnect_request().ok();
+            self.stop_gate.mark_closed();
             if disconnect_msg.is_some() {
-                self.stop_gate.mark_closed();
                 self.state_tx.send_replace(c.state);
             }
             (std::sync::Arc::clone(ws), disconnect_msg)
@@ -197,7 +202,6 @@ impl<W: WebSocketPort> ScTransport<W> {
                 let _ = tokio::time::timeout_at(wait, answered).await;
             }
         }
-        self.stop_gate.mark_closed();
         let grace = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);
         let _ = tokio::time::timeout_at(grace, ws.close(Some(super::CLOSE_NORMAL))).await;
     }

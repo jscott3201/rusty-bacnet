@@ -175,8 +175,9 @@ async fn publish_connected_ws<W: WebSocketPort>(
     // The link runs again (#3173): a stop that closed the lost socket no
     // longer marks it closed on purpose, so once that stop is cancelled a
     // later failure reads as one. Cleared before the new socket is in its
-    // slot, under the lock a stop's goodbye marks under, so a goodbye on
-    // the new socket marks after this. A stop past its last mark keeps it.
+    // slot, under the lock a stop's goodbye marks under: a goodbye to the
+    // lost socket marked before this, and one to the new socket marks
+    // after it. A stop past its last mark keeps it.
     // An abort ends this task only at its next wait, so one that came just
     // before can still reach here; if its stop was cancelled meanwhile,
     // while it waited for this task, the gate is open and the mark goes,
