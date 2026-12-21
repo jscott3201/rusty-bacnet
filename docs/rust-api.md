@@ -15052,7 +15052,10 @@ point is given (`watch::PointOptions::with_priority`, higher first; 0 by
 default), then by which point the hub was asked to watch first; when a
 subscribed point is unwatched, or a point of higher priority comes, the slot
 passes to the next point in that order (the point ranked out is cancelled
-first, and polled). Points and their options go to `WatchControl::add_with`.
+first, and polled). A subscription the device may still hold counts against
+`n` until a cancel of it is answered or its lifetime has passed: one asked for
+with no answer, one whose cancel went unanswered, one the hub stopped
+renewing. Points and their options go to `WatchControl::add_with`.
 The hub never writes a device's COV_Increment: a point whose reports should
 come at a step of the client's own carries `PointOptions::with_cov_increment`,
 and the hub subscribes it by SubscribeCOVProperty with that increment (an
@@ -15080,7 +15083,11 @@ change; any change of the decoded value for a binary, multi-state or other
 value) is delivered, and the device's next poll reads the point again. If that
 read disagrees too and no notification came in between, the device stopped
 notifying: `silences` counts it, and the point is polled with `Why::Silent` and
-subscribed again after the backoff a failed renewal takes. A silence is seen
+subscribed again after the wait a failed renewal takes (a hub whose `retry_cov`
+grows waits longer each time the point is found silent again with no
+notification in between). A notification of any property of the point counts.
+The first read of each subscription is the new value to judge by, and a
+first read that failed leaves none until a notification comes. A silence is seen
 within one check interval and one poll interval. A notification that crossed
 the first read, or a second read back within the increment, clears it. A check
 read that gets no value is counted in `check_failures` and changes nothing

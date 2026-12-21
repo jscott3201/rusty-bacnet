@@ -132,7 +132,7 @@
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
@@ -140,8 +140,9 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::Source;
-use super::super::jobs::{self, Answer, Outcome, Polled, Restart, Started};
+use super::super::jobs::{self, Answer, Polled, Restart, Started};
 use super::super::shared::{Alias, Running};
+use super::moves::give_up;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
 use crate::device::{DeviceAddress, QUIET};
 use crate::limits::charged;
@@ -694,7 +695,6 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             };
             row.resubscribe = None;
-            row.maybe_subscribed = false;
             let state = {
                 let mut entry = row.shared.lock();
                 entry.snapshot.why = Some(Why::ForeignSender { sender });
@@ -755,7 +755,7 @@ impl<T: TransportPort + 'static> Device<T> {
         for (process, row) in &mut self.rows {
             if live(row) && row.shared.identity() == Some(watched) {
                 let why = Why::Replaced { watched, found };
-                give_up(row, why, note.clone(), seq, watched);
+                give_up(row, (why, note.clone()), seq, watched, &mut self.lingering);
                 gone.push(*process);
             }
         }
@@ -832,6 +832,10 @@ impl<T: TransportPort + 'static> Device<T> {
         if watched == found || (stale && !(follows && vouched)) {
             return false;
         }
+        // Not the point's, but the device may hold it until it lapses.
+        if super::may_hold(&started.outcome) {
+            self.lingering.lapses(process);
+        }
         if row.removing || row.shared.is_stopped() {
             let row = self.rows.remove(&process).expect("looked up above");
             self.finish(row);
@@ -844,7 +848,6 @@ impl<T: TransportPort + 'static> Device<T> {
             // and the point is unreachable here, replaced as the device's
             // answer says, while the hub looks for its device.
             row.mode = Mode::Held;
-            row.maybe_subscribed |= matches!(started.outcome, Outcome::Asked(Ok(_)));
             self.check(found);
             return true;
         }
@@ -856,7 +859,6 @@ impl<T: TransportPort + 'static> Device<T> {
             return false;
         };
         row.mode = Mode::Held;
-        row.maybe_subscribed |= matches!(started.outcome, Outcome::Asked(Ok(_)));
         true
     }
 
@@ -1007,7 +1009,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             }
             match row.mode {
-                Mode::Cov(..) => row.maybe_subscribed = true,
+                Mode::Cov(..) => self.lingering.lapses(*process),
                 Mode::Polled | Mode::Waiting if row.resubscribe.is_some() => {}
                 _ => continue,
             }
@@ -1025,16 +1027,4 @@ impl<T: TransportPort + 'static> Device<T> {
         self.ids.restarted = Some(now);
         self.ops.extend(again.into_iter().map(Op::Start));
     }
-}
-
-/// Give `row` up `why`, for the device of `instance`: its managed
-/// subscription, dropped, stops renewing, and nothing more is sent for it,
-/// cancels included, so what its address may hold lapses with its
-/// lifetime. It starts again once its address answers for `instance`.
-pub(super) fn give_up(row: &mut Row, why: Why, note: String, seq: &AtomicU64, instance: u32) {
-    row.mode = Mode::Gone;
-    row.moved = Some(instance);
-    row.maybe_subscribed = false;
-    row.resubscribe = None;
-    row.shared.gone(seq, why, note);
 }

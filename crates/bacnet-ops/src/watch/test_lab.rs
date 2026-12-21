@@ -16,7 +16,7 @@ use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra}
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
-use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::who_is::IAmRequest;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -441,11 +441,10 @@ fn forwards(
         sent.lock()
             .unwrap()
             .push((service, Instant::now(), station));
-        quirks
-            .held
-            .lock()
-            .unwrap()
-            .asked(invoke, service, &apdu[4..]);
+        if frame.mac.as_slice() == [2] && decoded.destination.is_none() {
+            let mut held = quirks.held.lock().unwrap();
+            held.asked((station, invoke), service, &apdu[4..]);
+        }
         if frame.mac.as_slice() == [ELSEWHERE] {
             answer_elsewhere(handle, quirks, apdu);
             return false;
@@ -562,7 +561,9 @@ fn forwards(
             );
             return false;
         }
-        if service == SUBSCRIBE_COV && quirks.short_lifetimes.load(Ordering::Relaxed) {
+        // A cancel has no lifetime to refuse.
+        let lasts = || SubscribeCOVRequest::decode(&apdu[4..]).is_ok_and(|r| r.lifetime.is_some());
+        if service == SUBSCRIBE_COV && quirks.short_lifetimes.load(Ordering::Relaxed) && lasts() {
             let class = ErrorClass::SERVICES.to_raw() as u8;
             let code = ErrorCode::VALUE_OUT_OF_RANGE.to_raw() as u8;
             answer(

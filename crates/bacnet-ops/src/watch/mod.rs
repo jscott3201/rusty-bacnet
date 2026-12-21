@@ -258,6 +258,8 @@ mod late_check_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod linger_tests;
+#[cfg(test)]
 mod move_cue_tests;
 #[cfg(test)]
 mod moves_tests;

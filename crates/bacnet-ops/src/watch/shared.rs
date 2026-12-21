@@ -8,7 +8,7 @@
 //! takes no other; the registry's list of watches is a leaf. A watch is
 //! woken only once the entry's lock is let go ([`release`]).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
@@ -627,6 +627,10 @@ pub(super) struct Table {
     /// by the instance given up: one announcing itself anywhere else tells
     /// those schedulers to look for it there (#2603).
     pub(super) replaced: HashMap<u32, BTreeSet<DeviceAddress>>,
+    /// The subscriptions a scheduler that ended may have left on its
+    /// device, by subscriber process, each until it lapses: the next
+    /// scheduler there counts them against a cap (#3138).
+    pub(super) lapsing: HashMap<DeviceAddress, BTreeMap<u32, Instant>>,
     pub(super) next_process: u32,
     /// The next entry's [`Shared::order`].
     pub(super) next_order: u64,
@@ -724,6 +728,7 @@ impl Registry {
                 devices: HashMap::new(),
                 follows: HashMap::new(),
                 replaced: HashMap::new(),
+                lapsing: HashMap::new(),
                 next_process: first_process,
                 next_order: 0,
                 shut: false,

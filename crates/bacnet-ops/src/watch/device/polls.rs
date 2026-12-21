@@ -17,9 +17,11 @@
 //! disagreeing too, with no notification of the point in between, finds
 //! the subscription silent: silence is seen within one check interval and
 //! one poll interval. That stops its renewals and polls the point with
-//! [`Why::Silent`], subscribed again after the backoff a failed renewal
-//! takes; the subscription the device may still hold is left to that
-//! subscription, which takes its place, or to the point's cancel. A read
+//! [`Why::Silent`], subscribed again after `retry_cov`'s first wait, and
+//! after a longer one each time the point is found silent again with no
+//! notification of it in between; the subscription the device may still
+//! hold counts against a cap until it lapses, unless the next subscription
+//! takes its place or the point's cancel ends it. A read
 //! that gets no value is counted on the point and changes nothing else,
 //! but a poll the device left unanswered puts it in its backoff and asks
 //! where it went, whichever rows it carried.
@@ -182,7 +184,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// A check read of `process`, asked at `asked`, came back with `read`.
     fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Instant) {
-        let wait = self.inner.options.retry_cov.first;
+        let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
             return;
@@ -196,6 +198,13 @@ impl<T: TransportPort + 'static> Device<T> {
         if row.shared.check(seq, read, asked) != Verdict::Silent {
             return;
         }
+        // Silent again, with no notification since: a longer wait.
+        let previous = match row.silenced {
+            Some((at, wait)) if !row.shared.heard_since(at) => wait,
+            _ => Duration::ZERO,
+        };
+        let wait = retry_cov.next(previous);
+        row.silenced = Some((now, wait));
         tracing::info!(
             "watch of {}: a check read found its subscription silent; polling, and \
              subscribing again in {} s",
@@ -204,7 +213,7 @@ impl<T: TransportPort + 'static> Device<T> {
         );
         // Its managed subscription, dropped, stops renewing.
         row.mode = Mode::Polled;
-        row.maybe_subscribed = true;
+        self.lingering.lapses(process);
         row.resubscribe = Some((now + wait, wait));
         row.shared.lock().snapshot.why = Some(Why::Silent);
         let note = format!(

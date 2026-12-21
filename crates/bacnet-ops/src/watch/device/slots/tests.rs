@@ -1,21 +1,25 @@
 //! The slot rules on a scheduler built bare beside the lab's hub (#3138): a
-//! start keeps its slot until it ends, a held point while it may be
-//! subscribed, and a start that may take a slot goes after the cancels
-//! queued, waiting out the device's backoff with them.
+//! start keeps its slot until it ends, a subscription that may linger until
+//! a cancel of it is answered or it lapses, a start that may take a slot
+//! goes after the cancels queued, and while the device backs off its
+//! cancels wait without holding other requests up.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use bacnet_client::client::Station;
 use bacnet_transport::test_transport::TestTransport;
 use tokio::time::Instant;
 
-use super::super::super::PointOptions;
 use super::super::super::hub::WatchOptions;
 use super::super::super::shared::{DeviceSlot, Running, Shared};
-use super::super::super::test_lab::{Lab, ai, lab_at, object};
+use super::super::super::test_lab::{LAB, Lab, ai, lab_at, object};
+use super::super::super::{PointOptions, Why};
+use super::super::moves::give_up;
 use super::super::{Device, Holder, Mode, Op, Row};
+use super::Lingering;
 
 /// A lab whose hub subscribes at most `max` points of a device, or any
 /// number with `None`.
@@ -42,6 +46,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         retry_at: None,
         last_polled: None,
         checking: None,
+        lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
     }
 }
 
@@ -60,10 +65,10 @@ fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode)
         target: Some(Station::local(&[2])),
         removing: false,
         moved: None,
-        maybe_subscribed: false,
         resubscribe: None,
         capped: false,
         checked: None,
+        silenced: None,
     };
     device.rows.insert(process, row);
     device.rows.get_mut(&process).unwrap()
@@ -77,28 +82,115 @@ fn cancel(device: &mut Device<TestTransport>, process: u32) {
     device.queue_cancel(&shared, Holder::Alone(running), target, None);
 }
 
-/// A start keeps its slot until it ends, its point removed meanwhile; a
-/// point held while the device says which it is keeps its slot, ahead of
-/// any rank, while its start may have subscribed, and lets it go once it
-/// can't have.
+/// A start keeps its slot until it ends, its point removed meanwhile.
 #[tokio::test(start_paused = true)]
-async fn a_start_and_a_held_subscription_keep_their_slots() {
+async fn a_start_keeps_its_slot() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 1, 0, Mode::Starting).removing = true;
     add(&mut device, 2, 1, Mode::Polled).capped = true;
     assert!(!device.may_subscribe(2), "the start may still subscribe");
+    device.rows.remove(&1);
+    assert!(device.may_subscribe(2));
+    drop(device);
+    lab.stop().await;
+}
 
-    let held = device.rows.get_mut(&1).unwrap();
-    held.mode = Mode::Held;
-    held.removing = false;
-    held.maybe_subscribed = true;
+/// A subscription that may linger holds a slot whatever the ranks: until a
+/// cancel of it is answered, or until a lifetime after the hub stopped
+/// renewing it, never while its cancel holds its managed subscription.
+#[tokio::test(start_paused = true)]
+async fn a_lingering_subscription_holds_its_slot() {
+    let lab = lab(Some(1)).await;
+    let mut device = bare(&lab);
+    add(&mut device, 2, 1, Mode::Polled).capped = true;
     device.rows[&2].shared.raise(9);
-    assert!(device.may_subscribe(1));
-    assert!(!device.may_subscribe(2), "a held subscription outranks any");
+    let lifetime = Duration::from_secs(300);
 
-    device.rows.get_mut(&1).unwrap().maybe_subscribed = false;
-    assert!(device.may_subscribe(2), "held, it asked for nothing");
+    device.lingering.lapses(9);
+    assert!(!device.may_subscribe(2), "an unanswered request's");
+    assert!(device.lingering.uncancelled(9));
+    device.lingering.cancelling(9, false);
+    assert!(!device.lingering.uncancelled(9));
+    device.lingering.cancelled(9, false);
+    assert!(!device.may_subscribe(2), "an unanswered cancel's");
+    device.lingering.cancelling(9, false);
+    device.lingering.cancelled(9, true);
+    assert!(device.may_subscribe(2), "an answered cancel's is gone");
+
+    device.lingering.lapses(9);
+    tokio::time::sleep(lifetime - Duration::from_secs(1)).await;
+    assert!(!device.may_subscribe(2));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(device.may_subscribe(2), "lapsed");
+
+    device.lingering.cancelling(9, true);
+    tokio::time::sleep(lifetime * 2).await;
+    assert!(!device.may_subscribe(2), "renewed while its cancel waits");
+    device.lingering.cancelled(9, false);
+    tokio::time::sleep(lifetime - Duration::from_secs(1)).await;
+    assert!(!device.may_subscribe(2));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    device.rebalance();
+    assert!(device.may_subscribe(2));
+    assert!(device.lingering.held.is_empty(), "forgotten once lapsed");
+
+    // A cancel holding its managed subscription, dropped: it lapses a
+    // lifetime on.
+    device.lingering.cancelling(9, true);
+    device.lingering.lapses(9);
+    tokio::time::sleep(lifetime).await;
+    assert!(device.may_subscribe(2), "lapsed");
+
+    // Given up: it counts, and no cancel of it goes.
+    device.lingering.let_go(9, true);
+    assert!(!device.may_subscribe(2) && !device.lingering.uncancelled(9));
+    drop(device);
+    lab.stop().await;
+}
+
+/// A point given up keeps counting what it may hold, and its removal sends
+/// no cancel of it.
+#[tokio::test(start_paused = true)]
+async fn a_point_given_up_lets_its_subscription_lapse() {
+    let lab = lab(Some(1)).await;
+    let mut device = bare(&lab);
+    add(&mut device, 3, 0, Mode::Polled);
+    device.lingering.lapses(3);
+    let seq = AtomicU64::new(0);
+    let why = (Why::Unconfirmed, "given up".to_string());
+    let row = device.rows.get_mut(&3).unwrap();
+    give_up(row, why, &seq, LAB, &mut device.lingering);
+    assert!(!device.lingering.uncancelled(3));
+    add(&mut device, 4, 1, Mode::Polled).capped = true;
+    assert!(!device.may_subscribe(4), "it counts");
+    device.remove(3);
+    assert!(device.ops.is_empty(), "no cancel");
+    drop(device);
+    lab.stop().await;
+}
+
+/// What a scheduler that ends leaves counts for the next one at the
+/// address, each until it lapses, and no cancel of it goes.
+#[tokio::test(start_paused = true)]
+async fn what_may_linger_outlasts_its_scheduler() {
+    let lab = lab(Some(1)).await;
+    let mut device = bare(&lab);
+    device.lingering.lapses(9);
+    device.lingering.cancelling(8, true);
+    let lifetime = Duration::from_secs(300);
+    let left = std::mem::replace(
+        &mut device.lingering,
+        Lingering::new(lifetime, BTreeMap::new()),
+    );
+    let left = left.left();
+    assert_eq!(left.len(), 2);
+    device.lingering = Lingering::new(lifetime, left);
+    add(&mut device, 2, 1, Mode::Polled).capped = true;
+    assert!(!device.may_subscribe(2));
+    assert!(!device.lingering.uncancelled(9));
+    tokio::time::sleep(lifetime).await;
+    assert!(device.may_subscribe(2));
     drop(device);
     lab.stop().await;
 }
@@ -127,32 +219,65 @@ async fn a_start_that_may_take_a_slot_goes_after_the_cancels() {
     }
 }
 
-/// While the device backs off, a cancel that a start taking a slot waits
-/// for is held, the start with it, until the backoff ends; a cancel no
-/// such start waits for ends unsent, as before.
+/// While the device backs off, its cancels wait and the other ops go; once
+/// the backoff ends, a poll due goes before them until the device answers
+/// one. With no points left, a cancel due in a backoff is dropped, its
+/// subscription counting until it lapses.
 #[tokio::test(start_paused = true)]
-async fn a_cancel_a_slot_waits_for_outlasts_the_backoff() {
+async fn a_cancel_waits_out_the_backoff_holding_nothing_up() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     device.retry_at = Some(Instant::now() + Duration::from_secs(10));
-    add(&mut device, 2, 1, Mode::Queued);
+    add(&mut device, 2, 1, Mode::Polled);
     cancel(&mut device, 1);
-    device.ops.push_back(Op::Start(2));
-    assert!(device.launch().is_none(), "held");
-    assert_eq!(device.ops.len(), 2);
-    assert!(matches!(device.rows[&2].mode, Mode::Queued));
+    device.ops.push_back(Op::Locate(LAB));
+    assert!(device.launch().is_some(), "the locate goes");
+    assert!(matches!(device.ops.front(), Some(Op::Cancel { .. })));
+    assert!(device.launch().is_none(), "the cancel waits; no poll yet");
+    assert_eq!(device.ops.len(), 1);
 
     tokio::time::sleep(Duration::from_secs(11)).await;
-    let job = device.launch();
-    assert!(job.is_some(), "the cancel goes");
-    assert!(matches!(device.ops.front(), Some(Op::Start(2))));
-    drop(job);
+    assert!(device.launch().is_some(), "the poll goes first");
+    assert_eq!(device.ops.len(), 1, "the cancel still waits");
+    device.checking = None;
+    device.last_polled = Some(Instant::now());
+    assert!(
+        device.launch().is_some(),
+        "with no poll due, the cancel goes"
+    );
+    assert!(device.ops.is_empty());
 
-    device.ops.clear();
+    device.rows.clear();
     device.retry_at = Some(Instant::now() + Duration::from_secs(10));
     cancel(&mut device, 1);
+    device.lingering.cancelling(1, true);
     assert!(device.launch().is_none());
-    assert!(device.ops.is_empty(), "dropped: no start waits for it");
+    assert!(device.ops.is_empty(), "dropped: no point is left");
+    assert!(
+        device.lingering.held.contains_key(&1),
+        "it counts until it lapses"
+    );
     drop(device);
+    lab.stop().await;
+}
+
+/// A start drops a cancel of its point's earlier subscription still queued,
+/// which would end the subscription the start makes.
+#[tokio::test(start_paused = true)]
+async fn a_start_drops_its_points_queued_cancel() {
+    let lab = lab(Some(1)).await;
+    let mut device = bare(&lab);
+    device.retry_at = Some(Instant::now() + Duration::from_secs(10));
+    add(&mut device, 1, 0, Mode::Queued);
+    let shared = Arc::clone(&device.rows[&1].shared);
+    let running = Running::new(&device.inner.registry);
+    let target = Station::local(&[2]);
+    device.queue_cancel(&shared, Holder::Alone(running), target, None);
+    device.ops.push_back(Op::Start(1));
+    let job = device.launch();
+    assert!(job.is_some());
+    assert!(device.ops.is_empty(), "its cancel is gone");
+    assert_eq!(lab.hub.stats().cancelling, 0);
+    drop((job, device));
     lab.stop().await;
 }

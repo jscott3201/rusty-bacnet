@@ -15,6 +15,7 @@ use super::super::super::hub::WatchOptions;
 use super::super::super::jobs::Answer;
 use super::super::super::shared::DeviceSlot;
 use super::super::super::test_lab::{ELSEWHERE, LAB, Lab, READ_PROPERTY, lab_at};
+use super::super::slots::Lingering;
 use super::super::{Device, Op};
 use super::{Cue, Moves, WARNED};
 use crate::device::DeviceAddress;
@@ -35,6 +36,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         retry_at: None,
         last_polled: None,
         checking: None,
+        lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
     }
 }
 

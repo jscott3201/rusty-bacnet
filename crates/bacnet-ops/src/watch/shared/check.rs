@@ -4,7 +4,9 @@
 //!
 //! Each point keeps a [`Reference`]: the watched property's value as the
 //! device last reported it, set by the first read and by every
-//! notification and never by a check read. A check read is judged against
+//! notification and never by a check read, and emptied as each start ends,
+//! so a start whose first read failed leaves nothing for its checks to
+//! disagree with until a notification comes. A check read is judged against
 //! it, so values that wander within the increment over several checks
 //! never add up to a silence. For a Present_Value of a type that reports
 //! by an increment (an analog, integer, loop, pulse converter, lighting
@@ -14,15 +16,17 @@
 //! zero or more), else when it is any other value; a point's own increment
 //! weighs any watched value that is a number. Any other value disagrees
 //! when it decodes to another value: the same value encoded another way
-//! agrees.
+//! agrees. A number that is not a number (NaN) agrees with another NaN and
+//! disagrees with any number.
 //!
 //! One disagreeing read marks the point suspect; its value is delivered
 //! as any check read's is. The point's next poll turn reads it again, and
 //! only a second read that still disagrees, with no notification of the
-//! point processed in between, finds the subscription silent. A
-//! notification the device sent with the first read's answer, or on its
-//! next scan, clears the suspicion, as does a confirming read that agrees
-//! or gives no value.
+//! point processed in between, finds the subscription silent. Any
+//! notification of the subscription counts, whichever properties it
+//! carries: one processed after a read was asked keeps that read from
+//! disagreeing, and one processed after the first read clears the
+//! suspicion, as does a confirming read that agrees or gives no value.
 //!
 //! A notification of the watched property that came while a read was out
 //! is newer than the read: the read says nothing then, and leaves the rows
@@ -112,6 +116,10 @@ pub(in crate::watch) struct Reference {
     /// A check read disagreed, and no notification of the point was
     /// processed since it was asked: the next read confirms or clears it.
     suspect: bool,
+    /// When a notification of the point was last processed, whichever
+    /// properties it carried. Kept across starts: a notification of an
+    /// earlier subscription still shows that the device notifies.
+    heard: Option<Instant>,
 }
 
 impl Reference {
@@ -125,8 +133,11 @@ impl Reference {
         self.suspect = false;
     }
 
-    /// The object's COV_Increment the start's first read had, if any.
-    pub(in crate::watch) fn read_increment(&mut self, increment: Option<f64>) {
+    /// A start ended: nothing reported before it stands, and `increment`
+    /// is the object's COV_Increment its first read had, if any.
+    pub(in crate::watch) fn reset(&mut self, increment: Option<f64>) {
+        self.value = None;
+        self.suspect = false;
         self.increment = increment;
     }
 
@@ -137,6 +148,7 @@ impl Reference {
             self.value = Some(value.clone());
         }
         self.suspect = false;
+        self.heard = Some(Instant::now());
     }
 }
 
@@ -157,6 +169,11 @@ impl Shared {
     /// Whether a check read disagreed, and its confirming read is due.
     pub(in crate::watch) fn suspect(&self) -> bool {
         self.lock().reference.suspect
+    }
+
+    /// Whether a notification of the point was processed after `at`.
+    pub(in crate::watch) fn heard_since(&self, at: Instant) -> bool {
+        self.lock().reference.heard.is_some_and(|heard| heard > at)
     }
 
     /// Fold a check read asked at `asked`: its rows, or `None` when it gave
@@ -193,10 +210,13 @@ impl Shared {
         }
         let kept: Vec<RawRow> = rows.iter().filter(|(p, _)| !newer(p)).cloned().collect();
         let reference = &state.reference;
-        let differs = reference
-            .value
-            .as_deref()
-            .is_some_and(|held| self.differs(held, &value, reference.increment));
+        // The subscription notified while the read was out.
+        let heard = reference.heard.is_some_and(|at| at >= asked);
+        let differs = !heard
+            && reference
+                .value
+                .as_deref()
+                .is_some_and(|held| self.differs(held, &value, reference.increment));
         let verdict = match (differs, reference.suspect) {
             (false, _) => Verdict::Agrees,
             (true, false) => Verdict::Suspect,
@@ -237,6 +257,10 @@ impl Shared {
             read.as_deref().and_then(number),
         );
         match (increment, held, read) {
+            // A sensor back from NaN, or gone to it, is a change.
+            (_, Some(held), Some(read)) if held.is_nan() || read.is_nan() => {
+                held.is_nan() != read.is_nan()
+            }
             (Some(increment), Some(held), Some(read)) => (held - read).abs() > increment,
             _ => true,
         }

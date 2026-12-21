@@ -2,8 +2,10 @@
 //! notifying is seen within one check interval and one poll interval, a
 //! change is weighed by the subscription's increment against what the
 //! device last reported, a notification or a value back between the two
-//! reads clears the suspicion, a failed check is only counted, and checks
-//! keep to the device's gate and the client's rate.
+//! reads clears the suspicion, a failed check is only counted, a start
+//! leaves nothing from before its first read to judge by, a point found
+//! silent again waits longer to subscribe, and checks keep to the device's
+//! gate and the client's rate.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -417,6 +419,90 @@ async fn a_clients_watch_takes_checks_from_its_settings() {
     let silent = until(&mut watch, is_silent).await;
     assert_eq!((number(&silent), silent.silences), (Some(36.0), 1));
     drop((watch, device));
+    settle().await;
+    lab.stop().await;
+}
+
+/// Change AI 1 to `value` unnotified, then wait for the silence the checks
+/// find and for the subscription after it: how long that wait was.
+async fn silenced(lab: &Lab, watch: &mut Watch, value: f32) -> Duration {
+    silently(lab, ai(1), PropertyValue::Real(value)).await;
+    until(watch, is_silent).await;
+    let at = Instant::now();
+    until(watch, |u| u.state == State::Subscribed).await;
+    at.elapsed()
+}
+
+/// A point found silent again, with no notification of it in between,
+/// waits longer each time to be subscribed again, up to the longest wait;
+/// a notification starts it over from the first.
+#[tokio::test(start_paused = true)]
+async fn repeated_silences_wait_longer_until_a_notification() {
+    let retry_cov = super::hub::Backoff {
+        first: Duration::from_secs(20),
+        longest: Duration::from_secs(80),
+    };
+    let options = WatchOptions {
+        retry_cov,
+        ..WatchOptions::default()
+    };
+    let lab = checking_with(options).await;
+    let (mut watch, _) = subscribed(&lab, PointOptions::default(), ai(1)).await;
+    let near = |waited: Duration, wait: u64| {
+        let wait = Duration::from_secs(wait);
+        waited >= wait && waited <= wait + Duration::from_secs(1)
+    };
+    for (value, wait) in [(31.0, 20), (32.0, 40), (33.0, 80), (34.0, 80)] {
+        let waited = silenced(&lab, &mut watch, value).await;
+        assert!(near(waited, wait), "{wait} s: {waited:?}");
+    }
+    lab.quirks.drop_cov.store(false, Ordering::Relaxed);
+    let pv = PropertyValue::Real(35.0);
+    lab.server
+        .set_present_value_local(&ai(1), pv)
+        .await
+        .unwrap();
+    until(&mut watch, |u| {
+        u.via == Some(Via::Notification) && number(u) == Some(35.0)
+    })
+    .await;
+    let waited = silenced(&lab, &mut watch, 36.0).await;
+    assert!(near(waited, 20), "started over: {waited:?}");
+    drop(watch);
+    settle().await;
+    lab.stop().await;
+}
+
+/// A start leaves nothing from before its first read to judge its checks
+/// by: a point found suspect, ranked out of a capped device, then
+/// subscribed again with its first read failing and its first notification
+/// lost, isn't found silent by its next check.
+#[tokio::test(start_paused = true)]
+async fn a_start_whose_first_read_fails_judges_nothing_from_before() {
+    let options = WatchOptions {
+        max_subscriptions: Some(1),
+        ..WatchOptions::default()
+    };
+    let lab = checking_with(options).await;
+    let a = lab.hub.watch(object(ai(1))).unwrap();
+    watching(&a, |s| s.source == Some(Source::Cov)).await;
+    silently(&lab, ai(1), PropertyValue::Real(50.0)).await;
+    watching(&a, |s| s.checks == 1).await;
+    // Ranked out at once, before its confirming read; then its slot back,
+    // the first read failing for the whole object.
+    lab.quirks.fail_rpm.store(true, Ordering::Relaxed);
+    let ahead = (object(ai(2)), PointOptions::default().with_priority(5));
+    let b = lab.hub.watch_all(vec![ahead]).unwrap().remove(0);
+    watching(&a, |s| s.why == Some(Why::Capped)).await;
+    watching(&b, |s| s.source == Some(Source::Cov)).await;
+    drop(b);
+    watching(&a, |s| s.source == Some(Source::Cov)).await;
+    lab.quirks.fail_rpm.store(false, Ordering::Relaxed);
+    watching(&a, |s| s.checks == 2).await;
+    let snapshot = a.snapshot();
+    assert_eq!(snapshot.silences, 0, "{snapshot:?}");
+    assert_eq!(snapshot.source, Some(Source::Cov), "{snapshot:?}");
+    drop(a);
     settle().await;
     lab.stop().await;
 }

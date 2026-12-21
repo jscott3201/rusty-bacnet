@@ -154,9 +154,11 @@ pub struct WatchOptions {
     /// How long a device that stopped answering polls waits for the next.
     pub poll_backoff: Backoff,
     /// After a subscription failed for want of an answer (rather than a
-    /// refusal), or a renewal failed, how long the point is polled before
-    /// it is read and subscribed again; never sooner than
-    /// [`poll_floor`](Self::poll_floor).
+    /// refusal), a renewal failed, or a check read found a subscription
+    /// silent, how long the point is polled before it is read and
+    /// subscribed again; never sooner than [`poll_floor`](Self::poll_floor).
+    /// A point found silent again with no notification since waits the
+    /// next, longer wait.
     pub retry_cov: Backoff,
     /// What a point does whose device isn't in the discovery table.
     pub missing: MissingDevice,
@@ -178,7 +180,10 @@ pub struct WatchOptions {
     /// The most points of one device subscribed at once (#3138); `None`
     /// for no cap. The others are polled ([`Why::Capped`](super::Why::Capped)),
     /// ranked for the slots by [`PointOptions::priority`](super::PointOptions::priority)
-    /// and then by which the hub was asked to watch first. At least 1.
+    /// and then by which the hub was asked to watch first. A subscription
+    /// the device may still hold counts until a cancel of it is answered or
+    /// its lifetime has passed: one asked for with no answer, one being
+    /// cancelled, one the hub stopped renewing. At least 1.
     pub max_subscriptions: Option<usize>,
     /// How often each subscribed point is read again beside its
     /// notifications (#3137), to see that its subscription still

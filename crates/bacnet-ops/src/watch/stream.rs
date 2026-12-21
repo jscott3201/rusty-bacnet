@@ -238,10 +238,12 @@ impl Update {
 /// other watch holds stops: a subscribed one is cancelled on the wire with
 /// the request that made it, without a lifetime (SubscribeCOV, or
 /// SubscribeCOVProperty for a property watch), sent through the device's
-/// gate. A device in its backoff, or one that leaves a cancel unanswered,
-/// is sent no further cancels: those subscriptions end with their
-/// lifetimes. A polled point is no longer polled, and nothing is sent for
-/// it. [`WatchControl::close`] does the same and waits for the cancels.
+/// gate. A device that leaves a cancel or a poll unanswered backs off: its
+/// cancels wait until it answers a poll again, or the backoff ends with no
+/// poll due, while other points of it are still watched; once none is,
+/// they are dropped, and those subscriptions end with their lifetimes. A
+/// polled point is no longer polled, and nothing is sent for it.
+/// [`WatchControl::close`] does the same and waits for the cancels.
 ///
 /// **Ending.** The stream ends (`None`, and `None` from then on) once the
 /// watch has no point and no control lives to add one, once it is closed,

@@ -2,7 +2,8 @@
 //! and cancelled: how many it held at once, at most (#3138). A request is
 //! counted when the device's acknowledgement passes the link, before any
 //! quirk drops it, so a subscription the device took but whose answer was
-//! lost counts too.
+//! lost counts too. Only the lab device's own count: requests to another
+//! station, or routed past the lab device, are not its.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -24,19 +25,25 @@ type Key = (u32, ObjectIdentifier, Option<PropertyIdentifier>);
 /// lifetime in seconds (`None` for a cancel).
 type Asked = (Key, Option<u32>);
 
+/// A confirmed request's station and invoke ID.
+type Invoke = (u8, u8);
+
+/// The lab device's station.
+const LAB_STATION: u8 = 2;
+
 #[derive(Default)]
 pub(in crate::watch) struct Held {
-    /// The subscription requests out, by invoke ID.
-    asked: HashMap<u8, Asked>,
+    /// The subscription requests out, by station and invoke ID.
+    asked: HashMap<Invoke, Asked>,
     /// The subscriptions the device holds, each until its lifetime ends.
     live: HashMap<Key, Option<Instant>>,
     most: usize,
 }
 
 impl Held {
-    /// A confirmed request of `service` went to the device as `invoke`,
+    /// A confirmed request of `service` went to the lab device as `invoke`,
     /// with service data `data`.
-    pub(super) fn asked(&mut self, invoke: u8, service: u8, data: &[u8]) {
+    pub(super) fn asked(&mut self, invoke: Invoke, service: u8, data: &[u8]) {
         // Neither the confirmed flag nor a lifetime: a cancel.
         let lasts = |confirmed: Option<bool>, lifetime: Option<u32>| match (confirmed, lifetime) {
             (None, None) => None,
@@ -75,12 +82,15 @@ impl Held {
         let Ok(decoded) = decode_npdu(npdu.npdu.clone()) else {
             return;
         };
+        if npdu.source_mac.as_slice() != [LAB_STATION] || decoded.source.is_some() {
+            return;
+        }
         let apdu = &decoded.payload;
         let simple_ack = apdu.len() >= 3 && apdu[0] >> 4 == 2;
         if !simple_ack || ![SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&apdu[2]) {
             return;
         }
-        let Some((key, lifetime)) = self.asked.remove(&apdu[1]) else {
+        let Some((key, lifetime)) = self.asked.remove(&(LAB_STATION, apdu[1])) else {
             return;
         };
         let now = Instant::now();
