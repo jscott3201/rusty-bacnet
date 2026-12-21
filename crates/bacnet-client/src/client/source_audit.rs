@@ -138,11 +138,14 @@ impl AuditedRequest {
     ///
     /// # Errors
     ///
-    /// [`Error::RequestCutOff`] with `sent: false` when the client's tasks
-    /// end first: its stop, or its node's stop or drop (#2720).
+    /// With `sent: false`, when the client's tasks end first:
+    /// [`Error::ReceiveEnded`] for an end of its receive side nobody asked
+    /// for, as its node's link failing is (#3173), and
+    /// [`Error::RequestCutOff`] for a stop, of the client, of its node or
+    /// of the link, or the node's drop (#2720).
     pub async fn turn_due(&mut self) -> Result<(), Error> {
         match &self.turn {
-            Some(turn) if !turn.due().await => Err(super::requests::cut_off(false)),
+            Some(turn) if !turn.due().await => Err(turn_cut_off(&self.tsm)),
             _ => Ok(()),
         }
     }
@@ -173,7 +176,7 @@ impl AuditedRequest {
         if let Some(turn) = self.turn.take() {
             let Some(pace) = turn.take().await else {
                 return AuditedOutcome {
-                    result: Err(super::requests::cut_off(false)),
+                    result: Err(turn_cut_off(&self.tsm)),
                     invoke_id: None,
                     attempted: false,
                     records: Vec::new(),
@@ -356,13 +359,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .then(|| Turn::new(&self.pacer, PaceKey::of(to), &self.routing_query.ended));
         let Some((operation, targets, decoded)) = audited else {
             // Not the node's to audit: it runs as it is, in the caller's
-            // task, once it has its turn.
+            // task, once it has its turn. Only a paced one holds the TSM,
+            // to name what cut its wait off.
+            let turn = turn.map(|turn| (turn, Arc::clone(&self.tsm)));
             return Box::pin(async move {
                 let _pace = match &turn {
-                    Some(turn) => turn
-                        .take()
-                        .await
-                        .ok_or_else(|| super::requests::cut_off(false))?,
+                    Some((turn, tsm)) => turn.take().await.ok_or_else(|| turn_cut_off(tsm))?,
                     None => PaceGuard::unpaced(),
                 };
                 run.await.0
@@ -448,6 +450,22 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             outcomes: self.outcomes.clone(),
         };
         (runner, invoke_id)
+    }
+}
+
+/// What a diverted request still waiting for its turn at its destination
+/// ends with as the client's tasks end, with nothing of it sent: the end of
+/// the client's receive side when nobody asked for it, as a request on the
+/// client's own request path names it (#3173), and a cut-off for a stop
+/// (#2720). The end is read from the client's TSM, which the request holds
+/// in place of the client, and which records the end before the tasks' end
+/// wakes the wait.
+#[cold]
+#[inline(never)]
+fn turn_cut_off(tsm: &SyncMutex<Tsm>) -> Error {
+    match tsm.lock().unasked_end() {
+        Some(_) => crate::tsm::receive_ended(false),
+        None => super::requests::cut_off(false),
     }
 }
 
