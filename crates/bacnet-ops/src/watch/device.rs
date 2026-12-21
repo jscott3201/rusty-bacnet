@@ -12,7 +12,9 @@
 //!
 //! The device's polled points are read together, `poll_every` after the
 //! last poll ended, and a device that stops answering is polled after a
-//! backoff instead. A first read stands in for a poll.
+//! backoff instead. A first read stands in for a poll. The check reads of
+//! its subscribed points ride in its polls ([`polls`]), and a cap on its
+//! subscriptions ranks its points for them ([`slots`]).
 //!
 //! When a request goes unanswered (a poll, a first read, a subscription;
 //! a point whose renewal failed goes to the next poll), a job asks where
@@ -383,8 +385,9 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Start the next job, if the device is idle and one is due: a queued
-    /// start or cancel first, then a poll of its polled points. A cancel
-    /// due while the device backs off ends without a request.
+    /// start or cancel first, then a poll of its polled points and the
+    /// check reads due. A cancel due while the device backs off ends
+    /// without a request.
     fn launch(&mut self) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
