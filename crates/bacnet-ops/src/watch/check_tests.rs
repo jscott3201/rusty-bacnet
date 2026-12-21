@@ -1,6 +1,8 @@
 //! Check reads of subscribed points (#3137): a device that stops
-//! notifying is seen within one check interval, a change is weighed by the
-//! subscription's increment, a failed check is only counted, and checks
+//! notifying is seen within one check interval and one poll interval, a
+//! change is weighed by the subscription's increment against what the
+//! device last reported, a notification or a value back between the two
+//! reads clears the suspicion, a failed check is only counted, and checks
 //! keep to the device's gate and the client's rate.
 
 use std::sync::atomic::Ordering;
@@ -11,7 +13,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 use tokio::time::Instant;
 
-use super::hub::{Reads, WatchOptions};
+use super::hub::{Lease, Reads, Snapshot, Source, WatchOptions};
 use super::stream_tests::{latest, number, until};
 use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, object, oid, settle};
 use super::{PointOptions, State, Update, Via, Watch, Why};
@@ -69,19 +71,55 @@ fn is_silent(update: &Update) -> bool {
     matches!(update.state, State::Polled { why: Why::Silent })
 }
 
-/// A subscribed point whose device stops notifying is polled within one
-/// check interval, saying so: the value read is delivered by the check
-/// read, the silence counted, and the point subscribed again after the
+fn is_check(update: &Update) -> bool {
+    update.via == Some(Via::Check)
+}
+
+/// Wait, a quarter second at a time, until `lease`'s snapshot passes
+/// `test`.
+async fn watching(lease: &Lease, test: fn(&Snapshot) -> bool) {
+    while !test(&lease.snapshot()) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Give the lab device's AI 1 a COV_Increment of `increment`, written as a
+/// client would.
+async fn increment(lab: &Lab, increment: f32) {
+    let mut buf = BytesMut::new();
+    bacnet_encoding::primitives::encode_app_real(&mut buf, increment);
+    let property = PropertyIdentifier::COV_INCREMENT;
+    let low = lab.client.low_level();
+    low.write_property(&[2u8][..], ai(1), property, None, buf.to_vec(), None)
+        .await
+        .unwrap();
+}
+
+/// A subscribed point whose device stops notifying: the check read that
+/// first finds the change delivers it and the point stays subscribed; the
+/// device's next poll reads it again and, the change still unnotified,
+/// polls it, saying so, within one check interval and one poll interval.
+/// The silence is counted, and the point subscribed again after the
 /// backoff a failed renewal takes.
 #[tokio::test(start_paused = true)]
-async fn a_device_that_stops_notifying_is_seen_within_one_check() {
+async fn a_device_that_stops_notifying_is_seen_within_a_check_and_a_poll() {
     let lab = checking().await;
     let (mut watch, _) = subscribed(&lab, PointOptions::default(), ai(1)).await;
     let from = Instant::now();
     silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    let suspect = until(&mut watch, is_check).await;
+    assert_eq!(suspect.state, State::Subscribed);
+    assert_eq!((number(&suspect), suspect.silences), (Some(36.0), 0));
+    let at = Instant::now();
     let silent = until(&mut watch, is_silent).await;
+    let poll = WatchOptions::default().poll_every;
+    let waited = at.elapsed();
     assert!(
-        from.elapsed() <= EVERY + Duration::from_secs(1),
+        waited >= poll && waited <= poll + Duration::from_secs(1),
+        "{waited:?}"
+    );
+    assert!(
+        from.elapsed() <= EVERY + poll + Duration::from_secs(1),
         "{:?}",
         from.elapsed()
     );
@@ -114,21 +152,92 @@ async fn a_change_past_the_objects_increment_is_a_silence() {
         ..WatchOptions::default()
     };
     let lab = checking_with(options).await;
-    let mut buf = BytesMut::new();
-    bacnet_encoding::primitives::encode_app_real(&mut buf, 1.0);
-    let increment = PropertyIdentifier::COV_INCREMENT;
-    let low = lab.client.low_level();
-    low.write_property(&[2u8][..], ai(1), increment, None, buf.to_vec(), None)
-        .await
-        .unwrap();
+    increment(&lab, 1.0).await;
     let (mut watch, _) = subscribed(&lab, PointOptions::default(), ai(1)).await;
+    let lease = lab.hub.watch(super::test_lab::object(ai(1))).unwrap();
+    let rows = lease.snapshot().rows;
+    let shown = rows
+        .iter()
+        .any(|(p, _)| *p == PropertyIdentifier::COV_INCREMENT);
+    assert!(!shown, "read for the checks alone, not a row: {rows:?}");
     silently(&lab, ai(1), PropertyValue::Real(10.5)).await;
-    let checked = until(&mut watch, |u| u.via == Some(Via::Check)).await;
+    let checked = until(&mut watch, is_check).await;
     assert_eq!(checked.state, State::Subscribed);
     assert_eq!((number(&checked), checked.silences), (Some(10.5), 0));
     silently(&lab, ai(1), PropertyValue::Real(12.0)).await;
     let silent = until(&mut watch, is_silent).await;
     assert_eq!((number(&silent), silent.silences), (Some(12.0), 1));
+    drop((watch, lease));
+    settle().await;
+    lab.stop().await;
+}
+
+/// A value that wanders within the object's COV_Increment of the value the
+/// device last reported, over several checks, is never a silence, though
+/// each check is further from the one before than the increment.
+#[tokio::test(start_paused = true)]
+async fn a_value_wandering_within_the_increment_is_never_silent() {
+    let options = WatchOptions {
+        reads: Reads::value(),
+        ..WatchOptions::default()
+    };
+    let lab = checking_with(options).await;
+    increment(&lab, 1.0).await;
+    let (mut watch, _) = subscribed(&lab, PointOptions::default(), ai(1)).await;
+    // Each value as written, and as an update shows it.
+    for (value, shown) in [(10.9, 10.9), (9.85, 9.85), (10.9, 10.9), (9.85, 9.85)] {
+        silently(&lab, ai(1), PropertyValue::Real(value)).await;
+        let checked = until(&mut watch, |u| is_check(u) && number(u) == Some(shown)).await;
+        assert_eq!((checked.state, checked.silences), (State::Subscribed, 0));
+    }
+    drop(watch);
+    settle().await;
+    lab.stop().await;
+}
+
+/// The device's notification of a change, handled after the check read
+/// that found it: the read that follows agrees, and the point stays
+/// subscribed.
+#[tokio::test(start_paused = true)]
+async fn a_notification_between_the_two_reads_clears_the_suspicion() {
+    let lab = checking().await;
+    let lease = lab.hub.watch(super::test_lab::object(ai(1))).unwrap();
+    watching(&lease, |s| s.source == Some(Source::Cov)).await;
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    watching(&lease, |s| s.checks == 1).await;
+    lab.quirks.drop_cov.store(false, Ordering::Relaxed);
+    lab.notify(lease.shared.process, super::test_lab::LAB, ai(1), 36.0);
+    watching(&lease, |s| s.via == Some(Via::Notification)).await;
+    // No read confirms a suspicion the notification cleared: the next is
+    // the check due, which agrees with the notification.
+    let poll = WatchOptions::default().poll_every;
+    tokio::time::sleep(poll + Duration::from_secs(1)).await;
+    assert_eq!(lease.snapshot().checks, 1);
+    watching(&lease, |s| s.checks == 2).await;
+    tokio::time::sleep(poll + Duration::from_secs(1)).await;
+    let snapshot = lease.snapshot();
+    assert_eq!((snapshot.checks, snapshot.silences), (2, 0), "{snapshot:?}");
+    assert_eq!(snapshot.source, Some(Source::Cov));
+    drop(lease);
+    settle().await;
+    lab.stop().await;
+}
+
+/// A value back within the increment when the device's next poll reads it
+/// again clears the suspicion.
+#[tokio::test(start_paused = true)]
+async fn a_value_back_on_the_confirming_read_clears_the_suspicion() {
+    let lab = checking().await;
+    increment(&lab, 1.0).await;
+    let (mut watch, _) = subscribed(&lab, PointOptions::default(), ai(1)).await;
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    until(&mut watch, is_check).await;
+    silently(&lab, ai(1), PropertyValue::Real(10.5)).await;
+    let back = until(&mut watch, |u| is_check(u) && number(u) == Some(10.5)).await;
+    assert_eq!((&back.state, back.silences), (&State::Subscribed, 0));
+    tokio::time::sleep(WatchOptions::default().poll_every + Duration::from_secs(1)).await;
+    let now = latest(&mut watch).await.unwrap_or(back);
+    assert_eq!((now.state, now.silences), (State::Subscribed, 0));
     drop(watch);
     settle().await;
     lab.stop().await;

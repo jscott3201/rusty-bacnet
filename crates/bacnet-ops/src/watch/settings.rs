@@ -133,15 +133,19 @@ pub struct WatchSettings {
     /// hub finds only when a renewal fails. With it, each check read's
     /// update moves [`updated`](super::Update::updated) on
     /// ([`Via::Check`](super::Via::Check)), so a point's age tells how long
-    /// since its value was last known; a value further from the notified
-    /// one than the subscription's increment (the point's own, else the
-    /// object's COV_Increment, else any change; any change for a value
-    /// without an increment, such as a binary or multi-state one) marks the
-    /// subscription silent ([`Why::Silent`](super::Why::Silent)): the point
-    /// is polled and subscribed again after a backoff. A check read that
-    /// gets no value is counted
-    /// ([`check_failures`](super::Update::check_failures)) and changes
-    /// nothing else.
+    /// since its value was last known. Each read is judged against the
+    /// value the device last reported, by the first read or a notification:
+    /// a value further from it than the subscription's increment (the
+    /// point's own, else the object's COV_Increment, else any change; any
+    /// change for a value without an increment, such as a binary or
+    /// multi-state one) disagrees, and the device's next poll reads the
+    /// point again. That read disagreeing too, with no notification in
+    /// between, marks the subscription silent
+    /// ([`Why::Silent`](super::Why::Silent)): the point is polled and
+    /// subscribed again after a backoff. A silence is seen within one check
+    /// interval and one poll interval. A check read that gets no value is
+    /// counted ([`check_failures`](super::Update::check_failures)) and
+    /// changes nothing else.
     pub check_every: Option<Duration>,
 }
 

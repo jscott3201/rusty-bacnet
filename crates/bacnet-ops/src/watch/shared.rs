@@ -30,7 +30,7 @@ use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
 mod check;
-pub(super) use check::by_increment;
+pub(super) use check::{Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
 /// dispatcher.
@@ -70,6 +70,8 @@ pub(super) struct EntryState {
     /// Bounded by the rows, as only a row's property is merged, and emptied
     /// by each first read's fold.
     notified: HashMap<PropertyIdentifier, Instant>,
+    /// What a check read is judged against (#3137).
+    pub(super) reference: check::Reference,
     last_signal: Option<Instant>,
     /// A change waits for the end of the coalescing window.
     pending: bool,
@@ -152,6 +154,7 @@ impl Shared {
                 at,
                 target: None,
                 notified: HashMap::new(),
+                reference: check::Reference::default(),
                 last_signal: None,
                 pending: false,
                 failure: None,
@@ -481,7 +484,9 @@ impl Shared {
     /// it before its answer to the read, so the read wins. A datagram
     /// reordered past that answer can at worst leave the read's value
     /// shown until the next change. The notes are then dropped: a later
-    /// start's read is newer than all of them.
+    /// start's read is newer than all of them. What it keeps of the watched
+    /// property is what check reads are judged against from then
+    /// ([`check::Reference`], #3137).
     pub(super) fn read(
         &self,
         seq: &AtomicU64,
@@ -501,6 +506,7 @@ impl Shared {
                     .filter(|(p, _)| !state.notified.get(p).is_some_and(|n| *n >= at))
                     .cloned()
                     .collect();
+                state.reference.first(self.point.property().0, &kept);
                 fold(&mut state.snapshot.rows, &kept);
                 state.notified.clear();
             }
@@ -928,6 +934,7 @@ impl Registry {
                 state.failure = None;
             }
         }
+        state.reference.notified(watched, &merged);
         state.snapshot.notifications += 1;
         state.snapshot.updated = Some(now);
         state.wall = Some(SystemTime::now());

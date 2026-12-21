@@ -34,6 +34,8 @@ use tokio::time::Instant;
 
 use super::hub::{Hub, WatchOptions};
 use super::{Point, Watched};
+
+mod held;
 use crate::client::Client;
 use crate::limits::RequestLimits;
 
@@ -142,6 +144,11 @@ pub(super) struct Quirks {
     /// The device's UnconfirmedCOVNotifications never arrive: a broken
     /// notification path (#3137).
     pub(super) drop_cov: AtomicBool,
+    /// The device takes the next SubscribeCOV requests, but its answers are
+    /// lost (#3138).
+    pub(super) lose_cov_ack: AtomicU8,
+    /// The subscriptions the device took and holds (#3138).
+    pub(super) held: Mutex<held::Held>,
 }
 
 /// The MAC of a station on the client's link besides the lab device's,
@@ -249,8 +256,12 @@ pub(super) fn link(
             {
                 acks.push(npdu.npdu.clone());
             }
+            quirks.held.lock().unwrap().answered(&npdu);
             async move {
                 if quirks.drop_cov.load(Ordering::Relaxed) && is_notification(&npdu) {
+                    return None;
+                }
+                if is_cov_ack(&npdu) && take(&quirks.lose_cov_ack) {
                     return None;
                 }
                 if quirks.slow_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
@@ -430,6 +441,11 @@ fn forwards(
         sent.lock()
             .unwrap()
             .push((service, Instant::now(), station));
+        quirks
+            .held
+            .lock()
+            .unwrap()
+            .asked(invoke, service, &apdu[4..]);
         if frame.mac.as_slice() == [ELSEWHERE] {
             answer_elsewhere(handle, quirks, apdu);
             return false;

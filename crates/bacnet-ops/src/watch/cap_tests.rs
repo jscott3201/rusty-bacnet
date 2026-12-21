@@ -1,5 +1,6 @@
 //! A cap on a device's subscriptions, the points' priorities for them, and
-//! a point's own COV increment (#3138).
+//! a point's own COV increment (#3138). The device never holds more of the
+//! hub's subscriptions than the cap, at any moment.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::Ordering;
@@ -50,6 +51,11 @@ async fn states(watch: &mut Watch, states: &mut HashMap<Point, State>) {
     }
 }
 
+/// The most of the hub's subscriptions the lab device held at once.
+fn most(lab: &Lab) -> usize {
+    lab.quirks.held.lock().unwrap().most()
+}
+
 fn is_capped(state: Option<&State>) -> bool {
     matches!(state, Some(State::Polled { why: Why::Capped }))
 }
@@ -71,6 +77,7 @@ async fn a_cap_subscribes_the_first_points_and_polls_the_rest() {
     assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(1), ai(2)]));
     // A capped point's start asks for no subscription it would give back.
     assert_eq!(lab.sent(SUBSCRIBE_COV, start), 2, "{:?}", lab.services());
+    assert_eq!(most(&lab), 2);
     assert!(is_subscribed(seen.get(&points[0])), "{seen:?}");
     assert!(is_subscribed(seen.get(&points[1])), "{seen:?}");
     assert!(is_capped(seen.get(&points[2])), "{seen:?}");
@@ -112,6 +119,7 @@ async fn priority_ranks_ahead_and_ties_go_by_first_watched() {
     assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(2), ai(3)]));
     assert!(is_capped(seen.get(&one)), "{seen:?}");
     assert!(is_subscribed(seen.get(&two)), "{seen:?}");
+    assert_eq!(most(&lab), 2, "the slot's cancel went first");
     drop((watch, other));
     settle().await;
     lab.stop().await;
@@ -131,7 +139,70 @@ async fn a_slot_let_go_passes_to_the_next_point() {
     states(&mut watch, &mut seen).await;
     assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(2), ai(3)]));
     assert!(is_subscribed(seen.get(&points[2])), "{seen:?}");
+    assert_eq!(most(&lab), 2);
     drop(watch);
+    settle().await;
+    lab.stop().await;
+}
+
+/// A point unwatched while its start is subscribing it keeps its slot until
+/// the start ends, and its cancel goes before the next point's start takes
+/// the slot.
+#[tokio::test(start_paused = true)]
+async fn a_point_unwatched_while_it_starts_is_cancelled_before_its_slot_passes() {
+    let lab = capped(1).await;
+    lab.quirks.slow_cov_ack.store(true, Ordering::Relaxed);
+    let points = [ai(1), ai(2)].map(object);
+    let start = Instant::now();
+    let mut watch = lab.hub.stream(points.clone()).unwrap();
+    while lab.sent(SUBSCRIBE_COV, start) == 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(watch.control().remove([&points[0]]).unwrap(), 1);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut seen = HashMap::new();
+    states(&mut watch, &mut seen).await;
+    assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(2)]));
+    assert!(is_subscribed(seen.get(&points[1])), "{seen:?}");
+    assert_eq!(most(&lab), 1, "{:?}", lab.services());
+    drop(watch);
+    settle().await;
+    lab.stop().await;
+}
+
+/// A subscription the device took but whose answer was lost keeps the
+/// point's slot; ranked out, the point is cancelled before the point that
+/// takes the slot subscribes.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_subscription_is_cancelled_before_its_slot_passes() {
+    let lab = capped(1).await;
+    lab.quirks.lose_cov_ack.store(1, Ordering::Relaxed);
+    let [one, two] = [ai(1), ai(2)].map(object);
+    let mut watch = lab.hub.stream([one.clone(), two.clone()]).unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut seen = HashMap::new();
+    states(&mut watch, &mut seen).await;
+    let unanswered = matches!(
+        seen.get(&one),
+        Some(State::Unreachable {
+            why: Why::NoAnswer(_)
+        })
+    );
+    assert!(unanswered, "{seen:?}");
+    assert!(is_capped(seen.get(&two)), "{seen:?}");
+    assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(1)]), "taken");
+
+    let other = lab.hub.stream([]).unwrap();
+    let ahead = PointOptions::default().with_priority(5);
+    other.control().add_with([(two.clone(), ahead)]).unwrap();
+    // Past its next poll, which shows it live again.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    states(&mut watch, &mut seen).await;
+    assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(2)]));
+    assert!(is_capped(seen.get(&one)), "{seen:?}");
+    assert!(is_subscribed(seen.get(&two)), "{seen:?}");
+    assert_eq!(most(&lab), 1, "{:?}", lab.services());
+    drop((watch, other));
     settle().await;
     lab.stop().await;
 }

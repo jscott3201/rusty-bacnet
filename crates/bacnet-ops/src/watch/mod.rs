@@ -254,6 +254,8 @@ mod follow_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
+mod late_check_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod move_cue_tests;

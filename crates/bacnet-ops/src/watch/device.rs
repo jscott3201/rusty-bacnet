@@ -32,7 +32,9 @@
 //! Cancels go while the device answers. One it leaves unanswered puts the
 //! device in its poll backoff, and while it is there the cancels left are
 //! not sent, so dropping every point of a silent device costs at most one
-//! cancel's wait.
+//! cancel's wait. A start that may take one of a capped device's slots is
+//! the exception: the cancels go first, and wait out the backoff with it
+//! ([`slots`]).
 //!
 //! Each point keeps the instance its address named when its watch started,
 //! a following point the instance it follows ([`identity`]): another device
@@ -387,11 +389,16 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Start the next job, if the device is idle and one is due: a queued
     /// start or cancel first, then a poll of its polled points and the
     /// check reads due. A cancel due while the device backs off ends
-    /// without a request.
+    /// without a request, unless a start that may take a capped device's
+    /// slot waits for it ([`slots`]): then both wait for the backoff to end.
     fn launch(&mut self) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
+        let held = self.cancels_first();
         while matches!(self.ops.front(), Some(Op::Cancel { .. })) && self.backing_off() {
+            if held {
+                return None;
+            }
             let Some(Op::Cancel { holder, .. }) = self.ops.pop_front() else {
                 break;
             };
@@ -599,7 +606,11 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut lost = false;
         match first {
             Ok(rows) => {
-                shared.lock().snapshot.note = None;
+                {
+                    let mut entry = shared.lock();
+                    entry.snapshot.note = None;
+                    entry.reference.read_increment(started.increment);
+                }
                 shared.read(seq, rows, false, Some(first_at));
             }
             Err(error) => {

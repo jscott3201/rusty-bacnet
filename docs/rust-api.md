@@ -15071,14 +15071,20 @@ reads each subscribed point again that often, in the device's next poll and
 under the same limits (the device's gate, the client's rate). Each check read
 gives an update via `Via::Check` that moves `updated` on even when the value is
 unchanged, so a subscribed point's age then says how long since its value was
-last known. A check read whose value is further from the notified one than the
-subscription's increment (the point's own, else the object's COV_Increment,
-read once with the first read, else any change; any change for a binary,
-multi-state or other value) means the device stopped notifying: the value read
-is delivered, `silences` counts it, and the point is polled with `Why::Silent`
-and subscribed again after the backoff a failed renewal takes. A check read
-that gets no value is counted in `check_failures` and changes nothing else: the
-point stays subscribed while its notifications come. Each poll and check read
+last known. Each check read is judged against the value the device last
+reported, by the first read or by a notification, never by an earlier check
+read, so a value wandering within the increment never adds up to a silence. A
+read further from that value than the subscription's increment (the point's
+own, else the object's COV_Increment, read once with the first read, else any
+change; any change of the decoded value for a binary, multi-state or other
+value) is delivered, and the device's next poll reads the point again. If that
+read disagrees too and no notification came in between, the device stopped
+notifying: `silences` counts it, and the point is polled with `Why::Silent` and
+subscribed again after the backoff a failed renewal takes. A silence is seen
+within one check interval and one poll interval. A notification that crossed
+the first read, or a second read back within the increment, clears it. A check
+read that gets no value is counted in `check_failures` and changes nothing
+else: the point stays subscribed while its notifications come. Each poll and check read
 is recorded with its origin (`Origin::WatchPoll`, `Origin::WatchCheck`) when the
 low-level client has a request-record sink (#3164).
 

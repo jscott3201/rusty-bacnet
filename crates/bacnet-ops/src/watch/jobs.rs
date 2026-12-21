@@ -31,7 +31,7 @@ use bytes::Bytes;
 use super::hub::Inner;
 use super::hub::first::first_read;
 use super::options::{Fallback, Reads};
-use super::shared::{Shared, by_increment};
+use super::shared::{Shared, by_increment, take_increment};
 use super::support::{CovSupport, fills_table, refuses_service};
 use super::{Binding, Point, Watched};
 use crate::client::batch::{self, BatchRow, Missing};
@@ -66,6 +66,9 @@ pub(super) struct Started {
     pub(super) first: Option<Result<Vec<RawRow>, Error>>,
     /// When the first read ended, for its sample.
     pub(super) read_at: Option<(Instant, SystemTime)>,
+    /// The object's COV_Increment as the first read had it, if it was read
+    /// for the checks ([`take_increment`]).
+    pub(super) increment: Option<f64>,
     /// The subscription, or why there is none.
     pub(super) outcome: Outcome,
     /// What is known of the point's COV now.
@@ -185,6 +188,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
                 instance: Some(instance),
                 first: None,
                 read_at: None,
+                increment: None,
                 outcome: Outcome::NotAsked,
                 cov: client.cov_known(address, sends),
                 skipped,
@@ -210,6 +214,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
             instance: before,
             first: None,
             read_at: None,
+            increment: None,
             outcome: Outcome::NotAsked,
             cov: known,
             skipped: None,
@@ -219,7 +224,10 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // the subscription, before this job is back with the scheduler, and
     // the receiver only takes notifications from where the device is.
     shared.lock().target = Some(target.clone());
-    let first = read(&inner, (point, shared.increment), address, before).await;
+    let (first, increment) = match read(&inner, (point, shared.increment), address, before).await {
+        Ok((rows, increment)) => (Ok(rows), increment),
+        Err(error) => (Err(error), None),
+    };
     let read_at = Some((Instant::now(), SystemTime::now()));
     // The point's device, from what answered at its address, unless an
     // answer named it already or the device refused that read before. A
@@ -267,6 +275,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
             instance: before,
             first: None,
             read_at: None,
+            increment: None,
             outcome: Outcome::NotAsked,
             cov: known,
             skipped,
@@ -310,21 +319,23 @@ pub(super) async fn start<T: TransportPort + 'static>(
         instance,
         first: Some(first),
         read_at,
+        increment,
         outcome,
         cov,
         skipped: None,
     }
 }
 
-/// The first read. A watch of one property alone, or of an array element,
-/// is one ReadProperty, a property the device can't give an error row;
-/// anything else goes through [`first_read`] with the hub's [`Reads`].
+/// The first read, and the object's COV_Increment if it was read for the
+/// checks. A watch of one property alone, or of an array element, is one
+/// ReadProperty, a property the device can't give an error row; anything
+/// else goes through [`first_read`] with the hub's [`Reads`].
 async fn read<T: TransportPort + 'static>(
     inner: &Inner<T>,
     (point, increment): (&Point, Option<f32>),
     address: &DeviceAddress,
     instance: Option<u32>,
-) -> Result<Vec<RawRow>, Error> {
+) -> Result<(Vec<RawRow>, Option<f64>), Error> {
     let client = &inner.client;
     let reads = &inner.options.reads;
     let mut wanted = wanted(reads, point);
@@ -344,16 +355,18 @@ async fn read<T: TransportPort + 'static>(
             .map_err(device_error)
         {
             // The client's own buffer, of this value alone: kept as it is.
-            Ok(data) => Ok(vec![(property, Ok(Bytes::from(data)))]),
+            Ok(data) => Ok((vec![(property, Ok(Bytes::from(data)))], None)),
             // A request never sent fails the first read as it does for a
             // whole object's (`Reader::properties`, #2610), not as a row.
             Err(error) if unreachable(&error) || failed_locally(&error) => Err(error),
-            Err(error) => Ok(vec![(property, Err(PropertyError::from(error)))]),
+            Err(error) => Ok((vec![(property, Err(PropertyError::from(error)))], None)),
         };
     }
     wanted.extend(reads.first.iter().map(|p| (*p, None)));
     let cov_increment = PropertyIdentifier::COV_INCREMENT;
-    if increment && !wanted.iter().any(|(p, _)| *p == cov_increment) {
+    // Read for the checks alone: kept out of the rows.
+    let hidden = increment && !wanted.iter().any(|(p, _)| *p == cov_increment);
+    if hidden {
         wanted.push((cov_increment, None));
     }
     let properties: Vec<PropertyIdentifier> = wanted.iter().map(|(p, _)| *p).collect();
@@ -368,7 +381,16 @@ async fn read<T: TransportPort + 'static>(
     client.settle(&reader);
     // The hub keeps these rows past the read: an RPM answer's values are
     // copied out of it, a ReadProperty value keeps its own buffer.
-    read.map(kept).map_err(device_error)
+    read.map(|rows| {
+        let mut rows = kept(rows);
+        let device = if increment {
+            take_increment(&mut rows, hidden)
+        } else {
+            None
+        };
+        (rows, device)
+    })
+    .map_err(device_error)
 }
 
 /// `rows` with each value in a buffer of its own, for the hub to keep

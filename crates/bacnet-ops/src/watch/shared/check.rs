@@ -1,32 +1,44 @@
 //! A check read of a subscribed point (#3137,
 //! [`WatchOptions::check_every`](super::super::hub::WatchOptions::check_every)):
-//! the value the device holds, set beside what its notifications said.
+//! the value the device holds, set beside what it last reported.
 //!
-//! The read is folded in as any read is, its update via [`Via::Check`] with
-//! the time moved on. It says the subscription is silent when its value of
-//! the watched property is further from the value held than the
-//! subscription lets the device leave unreported. For a Present_Value of a
-//! type that reports by an increment (an analog, integer, loop, pulse
-//! converter, lighting output or staging object) that is the point's own
-//! increment, else the object's COV_Increment as the first read had it,
-//! else any change; for any other value, a binary or multi-state one
-//! included, any change.
+//! Each point keeps a [`Reference`]: the watched property's value as the
+//! device last reported it, set by the first read and by every
+//! notification and never by a check read. A check read is judged against
+//! it, so values that wander within the increment over several checks
+//! never add up to a silence. For a Present_Value of a type that reports
+//! by an increment (an analog, integer, loop, pulse converter, lighting
+//! output or staging object) the read disagrees when it is further from
+//! the reference than the point's own increment, else the object's
+//! COV_Increment as the first read had it (when that is a finite value of
+//! zero or more), else when it is any other value; a point's own increment
+//! weighs any watched value that is a number. Any other value disagrees
+//! when it decodes to another value: the same value encoded another way
+//! agrees.
 //!
-//! A notification that came while the read was out is newer than the
-//! read, and word that the subscription still notifies: the read says
-//! nothing then, and leaves the rows it set alone. A read that gives no
-//! value of the watched property is only counted.
+//! One disagreeing read marks the point suspect; its value is delivered
+//! as any check read's is. The point's next poll turn reads it again, and
+//! only a second read that still disagrees, with no notification of the
+//! point processed in between, finds the subscription silent. A
+//! notification the device sent with the first read's answer, or on its
+//! next scan, clears the suspicion, as does a confirming read that agrees
+//! or gives no value.
+//!
+//! A notification of the watched property that came while a read was out
+//! is newer than the read: the read says nothing then, and leaves the rows
+//! it set alone. A read that gives no value of the watched property is
+//! only counted.
 
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, SystemTime};
 
-use bacnet_encoding::primitives::decode_application_value;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
+use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::{Shared, fold, release};
-use crate::format::RawRow;
+use crate::format::{RawRow, decode_all};
 use crate::watch::Point;
 use crate::watch::sample::Via;
 
@@ -52,35 +64,113 @@ pub(in crate::watch) fn by_increment(point: &Point) -> bool {
         && point.property() == (PropertyIdentifier::PRESENT_VALUE, None)
 }
 
-/// `raw` as a number: an application-tagged REAL, Double, Unsigned or
-/// Signed.
-fn number(raw: &[u8]) -> Option<f64> {
-    match decode_application_value(raw, 0) {
-        Ok((PropertyValue::Real(value), _)) => Some(f64::from(value)),
-        Ok((PropertyValue::Double(value), _)) => Some(value),
+/// `values` as a number: one REAL, Double, Unsigned or Signed.
+fn number(values: &[PropertyValue]) -> Option<f64> {
+    match values {
+        [PropertyValue::Real(value)] => Some(f64::from(*value)),
+        [PropertyValue::Double(value)] => Some(*value),
         #[allow(
             clippy::cast_precision_loss,
             reason = "a difference between two counts this large is past any increment"
         )]
-        Ok((PropertyValue::Unsigned(value), _)) => Some(value as f64),
-        Ok((PropertyValue::Signed(value), _)) => Some(f64::from(value)),
+        [PropertyValue::Unsigned(value)] => Some(*value as f64),
+        [PropertyValue::Signed(value)] => Some(f64::from(*value)),
         _ => None,
     }
 }
 
+/// The object's COV_Increment among a first read's `rows`, if it is a
+/// finite value of zero or more: any other says nothing of what the device
+/// leaves unreported. Its row is taken out when the hub read it for the
+/// checks alone (`hidden`), so neither the rows nor the first sample show
+/// it.
+pub(in crate::watch) fn take_increment(rows: &mut Vec<RawRow>, hidden: bool) -> Option<f64> {
+    let at = rows
+        .iter()
+        .position(|(p, _)| *p == PropertyIdentifier::COV_INCREMENT)?;
+    let raw = rows[at].1.as_deref().ok();
+    let increment = raw
+        .and_then(decode_all)
+        .as_deref()
+        .and_then(number)
+        .filter(|increment| increment.is_finite() && *increment >= 0.0);
+    if hidden {
+        drop(rows.remove(at));
+    }
+    increment
+}
+
+/// What a point's check reads are judged against.
+#[derive(Debug, Default)]
+pub(in crate::watch) struct Reference {
+    /// The watched property's value as the device last reported it: by the
+    /// first read, then by each notification; never by a check read.
+    value: Option<Bytes>,
+    /// The object's COV_Increment as the first read had it, if the hub read
+    /// it ([`take_increment`]).
+    increment: Option<f64>,
+    /// A check read disagreed, and no notification of the point was
+    /// processed since it was asked: the next read confirms or clears it.
+    suspect: bool,
+}
+
+impl Reference {
+    /// A first read's `rows`, without those a newer notification set:
+    /// its value of the `watched` property is the one reported now, and a
+    /// suspicion of the subscription before it is over.
+    pub(super) fn first(&mut self, watched: PropertyIdentifier, rows: &[RawRow]) {
+        if let Some((_, value)) = rows.iter().find(|(p, _)| *p == watched) {
+            self.value = value.as_ref().ok().cloned();
+        }
+        self.suspect = false;
+    }
+
+    /// The object's COV_Increment the start's first read had, if any.
+    pub(in crate::watch) fn read_increment(&mut self, increment: Option<f64>) {
+        self.increment = increment;
+    }
+
+    /// A notification of the point was processed, its values `merged`: the
+    /// subscription notifies.
+    pub(super) fn notified(&mut self, watched: PropertyIdentifier, merged: &[RawRow]) {
+        if let Some((_, Ok(value))) = merged.iter().find(|(p, _)| *p == watched) {
+            self.value = Some(value.clone());
+        }
+        self.suspect = false;
+    }
+}
+
+/// What a check read found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::watch) enum Verdict {
+    /// Nothing against the subscription: the read agreed, gave no value,
+    /// or a notification came while it was out.
+    Agrees,
+    /// The read disagreed, the first to: read again at the next poll turn.
+    Suspect,
+    /// The read that followed a disagreeing one disagreed too, with no
+    /// notification processed since the first was asked.
+    Silent,
+}
+
 impl Shared {
+    /// Whether a check read disagreed, and its confirming read is due.
+    pub(in crate::watch) fn suspect(&self) -> bool {
+        self.lock().reference.suspect
+    }
+
     /// Fold a check read asked at `asked`: its rows, or `None` when it gave
-    /// none. Whether it found the subscription silent.
+    /// none. What it found of the subscription.
     pub(in crate::watch) fn check(
         &self,
         seq: &AtomicU64,
         read: Option<Vec<RawRow>>,
         asked: Instant,
-    ) -> bool {
+    ) -> Verdict {
         let watched = self.point.property().0;
         let mut guard = self.lock();
         if guard.ended() {
-            return false;
+            return Verdict::Agrees;
         }
         let state = &mut *guard;
         let value = read
@@ -90,55 +180,68 @@ impl Shared {
             .cloned();
         let (Some(rows), Some(value)) = (read, value) else {
             state.snapshot.check_failures += 1;
+            state.reference.suspect = false;
             self.changed(state, seq, Duration::ZERO);
             release(guard);
-            return false;
+            return Verdict::Agrees;
         };
         let newer = |property: &PropertyIdentifier| {
             state.notified.get(property).is_some_and(|at| *at >= asked)
         };
         if newer(&watched) {
-            return false;
+            return Verdict::Agrees;
         }
         let kept: Vec<RawRow> = rows.iter().filter(|(p, _)| !newer(p)).cloned().collect();
-        let held = state.snapshot.rows.iter().find(|(p, _)| *p == watched);
-        let silent = match held {
-            Some((_, Ok(held))) => self.differs(&state.snapshot.rows, held, &value),
-            // Nothing held to tell the read from.
-            _ => false,
+        let reference = &state.reference;
+        let differs = reference
+            .value
+            .as_deref()
+            .is_some_and(|held| self.differs(held, &value, reference.increment));
+        let verdict = match (differs, reference.suspect) {
+            (false, _) => Verdict::Agrees,
+            (true, false) => Verdict::Suspect,
+            (true, true) => Verdict::Silent,
         };
+        state.reference.suspect = verdict == Verdict::Suspect;
         fold(&mut state.snapshot.rows, &kept);
         state.snapshot.updated = Some(Instant::now());
         state.wall = Some(SystemTime::now());
         state.snapshot.via = Some(Via::Check);
         state.snapshot.checks += 1;
-        state.snapshot.silences += u64::from(silent);
+        state.snapshot.silences += u64::from(verdict == Verdict::Silent);
         state.failure = None;
         self.changed(state, seq, Duration::ZERO);
         release(guard);
         self.sample(Ok(rows), Via::Check);
-        silent
+        verdict
     }
 
     /// Whether the value `read` is further from the value `held` than the
-    /// subscription leaves unreported, `rows` holding the object's
-    /// COV_Increment if it was read.
-    fn differs(&self, rows: &[RawRow], held: &[u8], read: &[u8]) -> bool {
-        if !by_increment(&self.point) {
-            return held != read;
+    /// subscription leaves unreported, `device` the object's COV_Increment
+    /// as the first read had it. Equal values never are.
+    fn differs(&self, held: &[u8], read: &[u8], device: Option<f64>) -> bool {
+        if held == read {
+            return false;
         }
-        let (Some(held_number), Some(read_number)) = (number(held), number(read)) else {
-            return held != read;
-        };
-        let device = || {
-            let (_, raw) = rows
-                .iter()
-                .find(|(p, _)| *p == PropertyIdentifier::COV_INCREMENT)?;
-            raw.as_deref().ok().and_then(number)
-        };
-        match self.increment.map(f64::from).or_else(device) {
-            Some(increment) => (held_number - read_number).abs() > increment,
-            None => held != read,
+        let (held, read) = (decode_all(held), decode_all(read));
+        if held.is_some() && held == read {
+            // One value, encoded another way.
+            return false;
+        }
+        let increment = self
+            .increment
+            .map(f64::from)
+            .or(device.filter(|_| by_increment(&self.point)));
+        let (held, read) = (
+            held.as_deref().and_then(number),
+            read.as_deref().and_then(number),
+        );
+        match (increment, held, read) {
+            (Some(increment), Some(held), Some(read)) => (held - read).abs() > increment,
+            _ => true,
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

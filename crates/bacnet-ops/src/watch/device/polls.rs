@@ -10,14 +10,19 @@
 //! as [`Origin::WatchCheck`], any other as [`Origin::WatchPoll`].
 //!
 //! A check read's answer goes to its point if the point is still
-//! subscribed when it comes ([`Shared::check`]). One that finds the
-//! subscription silent stops its renewals and polls the point with
+//! subscribed when it comes ([`Shared::check`]); one that comes after the
+//! point was capped, lapsed or removed changes nothing. One that disagrees
+//! with what the device last reported marks the point suspect, and the
+//! device's next poll, not the next check, reads it again. Only that read
+//! disagreeing too, with no notification of the point in between, finds
+//! the subscription silent: silence is seen within one check interval and
+//! one poll interval. That stops its renewals and polls the point with
 //! [`Why::Silent`], subscribed again after the backoff a failed renewal
 //! takes; the subscription the device may still hold is left to that
-//! subscription, which takes its place, or to the point's cancel. One that
-//! gets no value is counted on the point and changes nothing else, but a
-//! poll the device left unanswered puts it in its backoff and asks where
-//! it went, whichever rows it carried.
+//! subscription, which takes its place, or to the point's cancel. A read
+//! that gets no value is counted on the point and changes nothing else,
+//! but a poll the device left unanswered puts it in its backoff and asks
+//! where it went, whichever rows it carried.
 //!
 //! [`WatchOptions::check_every`]: super::super::hub::WatchOptions::check_every
 //! [`Shared::check`]: super::super::shared::Shared::check
@@ -35,6 +40,7 @@ use super::super::Why;
 use super::super::hub::{MISSING, Phase, Source};
 use super::super::jobs::{self, Polled};
 use super::super::sample::Via;
+use super::super::shared::Verdict;
 use super::{Device, Done, Job, Mode, Row};
 use crate::client::batch::Missing;
 use crate::format::{PropertyError, RawRow};
@@ -69,10 +75,12 @@ impl<T: TransportPort + 'static> Device<T> {
             .filter(|(_, row)| matches!(row.mode, Mode::Polled))
             .map(|(process, row)| jobs::poll_row(reads, *process, &row.shared.point, None))
             .collect();
+        // A point whose last check disagreed is read again at once.
         let checked = |row: &Row| {
             let every = options.check_every?;
             let since = now.saturating_duration_since(row.checked?);
-            (matches!(row.mode, Mode::Cov(..)) && since >= every).then_some(())
+            let cov = matches!(row.mode, Mode::Cov(..));
+            (cov && (since >= every || row.shared.suspect())).then_some(())
         };
         let processes: BTreeSet<u32> = self
             .rows
@@ -185,7 +193,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let now = Instant::now();
         row.checked = Some(now);
-        if !row.shared.check(seq, read, asked) {
+        if row.shared.check(seq, read, asked) != Verdict::Silent {
             return;
         }
         tracing::info!(
