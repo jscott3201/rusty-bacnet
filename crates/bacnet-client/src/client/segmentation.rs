@@ -102,7 +102,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
         let (seg_ack_tx, mut seg_ack_rx) = mpsc::channel(16);
         // A refusal is a closed seat, the node's DeviceCommunicationControl,
-        // or a request the node audits (#2617).
+        // a request the node audits (#2617), or a request whose record is
+        // being made (#3149), which registers there.
         let (invoke_id, registration) = match self.register_transaction(
             tsm_mac.clone(),
             transaction_peer.canonical,
@@ -382,6 +383,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 // cuts it off as sent (#1833).
                 let sent = match sent {
                     Err(error) if seq > 0 => Err(super::requests::retry_refused(error)),
+                    Err(error) => {
+                        // Segment 0's first sending: nothing left, unless
+                        // the send was cut off part-way (#3149).
+                        if self.outcomes.is_some()
+                            && !matches!(error, Error::RequestCutOff { sent: true })
+                        {
+                            super::outcome::unsent();
+                        }
+                        Err(error)
+                    }
                     sent => sent,
                 };
                 match sent? {

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 mod ack_form;
+pub(crate) use ack_form::takes_complex as takes_complex_ack;
 mod final_segment;
 #[cfg(test)]
 pub(crate) use final_segment::TerminalResponseAdmission;
@@ -308,16 +309,19 @@ pub struct Tsm {
     /// The coordinator a new transaction leases from: `coordinator` itself,
     /// except while the node this client is seated on restricts initiation
     /// (DeviceCommunicationControl), while the client's requests are its
-    /// node's to audit (source Audit), once its seat has closed (#2617),
-    /// once the client stopped (#2637), and once its receive side ended
-    /// (#3160). Registration reads only this, so
+    /// node's to audit (source Audit) or it records its requests (#3149),
+    /// once its seat has closed (#2617), once the client stopped (#2637),
+    /// and once its receive side ended (#3160). Registration reads only
+    /// this, so
     /// none costs a request anything it didn't already check; `stopped`,
     /// `receive_end`, `restricted` and `diverted` say, on the cold path of
     /// a refused registration, which emptied it.
     leasing: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
     /// The node restricts initiation (DeviceCommunicationControl).
     restricted: bool,
-    /// The client's registrations go to its node's source Audit.
+    /// The client's registrations go to its cold path: to its node's
+    /// source Audit, or, for a client that records its requests (#3149),
+    /// to be registered there, where the request's watch is told.
     diverted: bool,
     /// The client has stopped, or is stopping (#2637): no transaction is
     /// registered again.

@@ -412,3 +412,41 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
+
+/// A seated client that records its requests (#3149), while the node
+/// restricts initiation: the request is refused as any is, with nothing
+/// sent, and its one record says not sent, with no invoke ID.
+#[tokio::test(start_paused = true)]
+async fn disable_initiation_refuses_a_recorded_request_as_not_sent() {
+    use bacnet_client::client::outcome::{Outcome, channel};
+    let (peer, mut requests) = network().await;
+    let (sink, _records) = network().await;
+    let (mut node, controller) = controlled(&sink).await;
+    node.start().await.unwrap();
+    let (made, mut made_records) = channel(4);
+    let options = ClientOptions::default().with_request_records(Arc::new(made));
+    let client = Arc::new(node.client_with(options).unwrap());
+
+    controller.set(true).await;
+    let refused = start_read(
+        &client,
+        peer.local_mac(),
+        PropertyIdentifier::PRESENT_VALUE,
+        None,
+    );
+    assert!(matches!(
+        bounded_for(WAIT, refused).await.unwrap(),
+        Err(Error::InitiationDisabled { sent: false })
+    ));
+    let record = made_records.try_recv().expect("the read's record");
+    assert!(made_records.try_recv().is_err(), "one record");
+    assert_eq!((record.outcome, record.invoke_id), (Outcome::NotSent, None));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(requests.try_recv().is_err(), "the refused read went");
+
+    drop(client);
+    controller.stop().await;
+    node.stop().await.unwrap();
+    peer.stop().await.unwrap();
+    sink.stop().await.unwrap();
+}

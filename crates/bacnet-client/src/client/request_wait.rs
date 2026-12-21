@@ -139,6 +139,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         return Expired::End(Err(Error::Timeout(request_timeout)));
                     };
                     *retries_sent += 1;
+                    if self.outcomes.is_some() {
+                        outcome::retried();
+                    }
                     if !self.routed_path_limits.authorize_attempt(
                         target,
                         tsm_mac,

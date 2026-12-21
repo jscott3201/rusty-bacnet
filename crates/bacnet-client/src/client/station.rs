@@ -844,7 +844,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         self.ask_before(service_choice).await?;
         let priority = NetworkPriority::Normal;
-        match router {
+        let sent = match router {
             Some(router) => {
                 self.network
                     .send_apdu_routed(&buf, network, mac, router, false, priority)
@@ -855,7 +855,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .send_apdu_routed_via_local_broadcast(&buf, network, mac, false, priority)
                     .await
             }
+        };
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::Routed {
+                router,
+                network,
+                mac,
+            };
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
         }
+        sent
     }
 
     /// The checks every address takes before any request state: a MAC that

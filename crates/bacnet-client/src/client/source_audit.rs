@@ -228,9 +228,11 @@ impl<T: TransportPort + 'static> crate::host::NodeClient<T> for BACnetClient<T> 
 impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The TSM refused to register a request to `target`: its seat has
     /// closed, the node's DeviceCommunicationControl restricts initiation,
-    /// or the client's requests are its node's to audit (#2617). Only the
-    /// last goes on: a runner registers through the coordinator here, and
-    /// an audited client's request goes to its node. The others fail as
+    /// the client's requests are its node's to audit (#2617), or the client
+    /// records its requests (#3149). Only the last two go on: a runner
+    /// registers through the coordinator here, an audited client's request
+    /// goes to its node, and a recorded request registers here and tells
+    /// its watch the invoke ID. The others fail as
     /// every seated client's request does, a closed seat as its sends do
     /// and the restriction with [`Error::InitiationDisabled`], with nothing
     /// sent and before an audited request takes a slot or a sequence
@@ -260,9 +262,37 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .register_diverted(peer.tsm_mac, peer.canonical, service_choice, segmented)
                     .map_err(Error::from)?;
                 let _ = invoke_id.set(registered.0);
+                // A request the node left to run in its caller's task is
+                // under the caller's watch (#3149); one in the node's task
+                // is under none, and this tells nothing.
+                if self.outcomes.is_some() {
+                    super::outcome::registered(registered.0, &registered.1.owner, segmented);
+                }
                 Ok(Refused::Registered(registered))
             }
             Some(Role::Audited(auditor)) => Ok(Refused::Audited(Arc::clone(auditor))),
+            // A client that records its requests registers here, and tells
+            // the request's watch (#3149).
+            //
+            // The TSM is asked again, under its lock, whether it still
+            // registers: one the client's stop or its receive side's end
+            // (#3160) closed since the refusal above refuses here, with
+            // the error that refusal would have had.
+            None if self.outcomes.is_some() => {
+                let peer = target.transaction_peer();
+                let registered = self
+                    .tsm
+                    .lock()
+                    .register_diverted(peer.tsm_mac, peer.canonical, service_choice, segmented)
+                    .map_err(|refused| match refused {
+                        CoordinatedRegistrationError::CoordinatorUnavailable => {
+                            super::seat::seat_closed()
+                        }
+                        refused => Error::from(refused),
+                    })?;
+                super::outcome::registered(registered.0, &registered.1.owner, segmented);
+                Ok(Refused::Registered(registered))
+            }
             None => Err(Error::from(CoordinatedRegistrationError::Diverted)),
         }
     }
@@ -306,6 +336,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             audited => audited.and_then(Result::ok),
         };
         let (runner, invoke_id) = self.runner();
+        if self.outcomes.is_some() {
+            super::outcome::diverted(&invoke_id);
+        }
         let station = Station::of(named);
         let data = Bytes::copy_from_slice(service_data);
         // The node runs the request in a task of its own, so it owns the
@@ -410,6 +443,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             routed_path_limits: Arc::clone(&self.routed_path_limits),
             group_source_request_drops: Arc::clone(&self.group_source_request_drops),
             pacer: Arc::new(pacer),
+            // Shared: run in its caller's task, the copy's request leaves
+            // its notes with the caller's watch (#3149).
+            outcomes: self.outcomes.clone(),
         };
         (runner, invoke_id)
     }

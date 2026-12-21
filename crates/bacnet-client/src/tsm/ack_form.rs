@@ -90,6 +90,12 @@ static WRONG: [u8; 256] = {
     table
 };
 
+/// Whether `service` is always acknowledged with a Complex-ACK.
+pub(crate) const fn takes_complex(service: ConfirmedServiceChoice) -> bool {
+    let raw = service.to_raw();
+    raw < 64 && (COMPLEX >> raw) & 1 == 1
+}
+
 /// [`slot`] of a Simple-ACK.
 const SIMPLE_ACK: u8 = 0;
 /// [`slot`] of a Complex-ACK.

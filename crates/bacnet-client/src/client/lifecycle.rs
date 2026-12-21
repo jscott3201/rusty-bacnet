@@ -361,7 +361,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 returns
             });
 
-        let tsm = Arc::new(SyncMutex::new(new_coordinated_tsm(&config, coordinator)));
+        let mut tsm = new_coordinated_tsm(&config, coordinator);
+        if options.request_records.is_some() {
+            // Each registration then reaches the client's cold path, which
+            // registers it and tells the request's watch (#3149).
+            tsm.divert_registrations();
+        }
+        let tsm = Arc::new(SyncMutex::new(tsm));
         let tsm_dispatch = Arc::clone(&tsm);
         let device_table = Arc::new(network_number::Discovery::new(
             numbers,
@@ -483,9 +489,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }));
 
         // Shared: each paced request's guard keeps the pacer it reports to.
-        let pacer = Arc::new(pacing::RequestPacer::new(
-            config.requests.min_request_interval(),
-        ));
+        let pacer = Arc::new(
+            pacing::RequestPacer::new(config.requests.min_request_interval())
+                .recording(options.request_records.is_some()),
+        );
         // On a seat, the node aborts these tasks when it stops, and takes
         // another client as soon as this one, which alone keeps the pacer,
         // is dropped (#2617).
@@ -530,6 +537,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             routed_path_limits,
             group_source_request_drops,
             pacer,
+            outcomes: options.request_records,
         }
     }
 

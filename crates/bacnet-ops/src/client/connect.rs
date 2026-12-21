@@ -109,6 +109,20 @@ macro_rules! common_settings {
                 self
             }
 
+            /// Hand `sink` the record of every request the client sends,
+            /// as it ends, with the caller it was charged to
+            /// ([`limits::records`](crate::limits::records)). Off by
+            /// default.
+            #[must_use]
+            pub fn request_records(
+                mut self,
+                sink: Arc<dyn crate::limits::records::CallerSink>,
+            ) -> Self {
+                let sink = crate::limits::records::caller_records(sink);
+                self.builder = self.builder.request_records(sink);
+                self
+            }
+
             /// Where a handle made from a bare instance that no address
             /// claims asks for its device: this network alone by default
             /// (see [`Client::with_resolve_scope`]).

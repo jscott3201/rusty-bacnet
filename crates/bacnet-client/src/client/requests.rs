@@ -290,7 +290,21 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // peer's limits still come from the device-table row of the target
         // as named.
         let named = target;
-        let (target, routed_forwarded_npci_len) = self.send_target(named)?;
+        let (target, routed_forwarded_npci_len) = match self.send_target(named) {
+            Ok(target) => target,
+            Err(refused) => {
+                // A client that records its requests (#3149) starts over
+                // under a watch, which then sees this refusal.
+                let watched = self.watch_from_here(named, service_choice, service_data, attributes);
+                return match watched {
+                    Some(watched) => {
+                        drop(refused);
+                        watched.await
+                    }
+                    None => Err(refused),
+                };
+            }
+        };
         // Pace before the path lease, so the wait holds up no other request
         // through the same router. The guard lives until this request
         // returns, by any path or by being dropped, and then starts the
@@ -301,12 +315,25 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // waits for nothing, and neither here does one whose node audits
         // its requests: the node takes the turn once it admits the request
         // (#2652).
-        let _pace = if self.pacer.paces_in_request_path() {
-            let key = pacing::PaceKey::of(target);
-            match self.pacer.wait(key, &self.routing_query.ended).await {
-                Some(pace) => pace,
-                // Still waiting for its turn: nothing has gone out.
-                None => return Err(self.turn_cut_off()),
+        //
+        // A client that records its requests (#3149) stops at the same test,
+        // the one test of the two that every request makes: there the
+        // request starts over under a watch, and comes back here with the
+        // watch in place.
+        let _pace = if self.pacer.stops_at_entry() {
+            let watched = self.watch_from_here(named, service_choice, service_data, attributes);
+            if let Some(watched) = watched {
+                return watched.await;
+            }
+            if self.pacer.paces_in_request_path() {
+                let key = pacing::PaceKey::of(target);
+                match self.pacer.wait(key, &self.routing_query.ended).await {
+                    Some(pace) => pace,
+                    // Still waiting for its turn: nothing has gone out.
+                    None => return Err(self.turn_cut_off()),
+                }
+            } else {
+                pacing::PaceGuard::unpaced()
             }
         } else {
             pacing::PaceGuard::unpaced()
@@ -363,7 +390,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             false,
         );
         // A refusal is a closed seat, the node's DeviceCommunicationControl,
-        // or a request the node audits (#2617).
+        // a request the node audits (#2617), or a request whose record is
+        // being made (#3149), which registers there.
         let (invoke_id, registration) = match registered {
             Ok(registered) => registered,
             Err(refused) => match self.on_refused(refused, target, service_choice, false)? {
@@ -631,6 +659,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .lock()
             .cancel_transaction_for_owner(tsm_mac, invoke_id, owner);
         self.enqueue_transaction_cleanup(tsm_mac, invoke_id, owner, false, None);
+        if self.outcomes.is_some() {
+            outcome::unsent();
+        }
     }
 
     /// An answer from the device ([`answered_by_peer`]) starts the age of
@@ -800,9 +831,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         encode_apdu(&mut buf, &pdu)?;
 
         self.ask_before(service_choice).await?;
-        self.network
+        let sent = self
+            .network
             .send_apdu(&buf, destination_mac, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::Local(destination_mac);
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request on the local network.
@@ -821,9 +858,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         encode_apdu(&mut buf, &pdu)?;
 
         self.ask_before(service_choice).await?;
-        self.network
+        let sent = self
+            .network
             .broadcast_apdu(&buf, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::LocalBroadcast;
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request globally (DNET=0xFFFF).
@@ -842,9 +885,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         encode_apdu(&mut buf, &pdu)?;
 
         self.ask_before(service_choice).await?;
-        self.network
+        let sent = self
+            .network
             .broadcast_global_apdu(&buf, false, NetworkPriority::Normal)
-            .await
+            .await;
+        if self.outcomes.is_some() {
+            let to = outcome::SentTo::GlobalBroadcast;
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
+        }
+        sent
     }
 
     /// Broadcast an unconfirmed request to a specific remote network.
@@ -872,15 +921,23 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         if matches!(dest_network, 1..=0xFFFE) {
             self.ask_before(service_choice).await?;
         }
-        if self.network.local_network_number().get() == Some(dest_network) {
-            return self
+        let (to, sent) = if self.network.local_network_number().get() == Some(dest_network) {
+            let sent = self
                 .network
                 .broadcast_apdu(&buf, false, NetworkPriority::Normal)
                 .await;
+            (outcome::SentTo::LocalBroadcast, sent)
+        } else {
+            let sent = self
+                .network
+                .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)
+                .await;
+            (outcome::SentTo::NetworkBroadcast(dest_network), sent)
+        };
+        if self.outcomes.is_some() {
+            self.unconfirmed_ended(to, service_choice, service_data.len(), &sent);
         }
-        self.network
-            .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)
-            .await
+        sent
     }
 }
 
