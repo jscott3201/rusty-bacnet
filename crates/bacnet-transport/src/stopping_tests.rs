@@ -182,12 +182,14 @@ async fn a_cancelled_stop_reads_as_closed_on_purpose_only_once_it_closed_the_lin
     assert!(!gate.closed_on_purpose(), "a start opens it again");
 }
 
-/// The link coming back by itself clears the mark only while the gate is
-/// open (#3173): a cancelled stop's mark goes, but a running stop's, a
-/// finished stop's and an abort's stay, so a link that comes back between
-/// a stop's mark and its abort still reads as closed on purpose.
+/// The link coming back by itself clears the mark until a stop's last mark
+/// (#3173): a cancelled stop's mark goes, and so does one a running stop
+/// made, or carried in from a cancelled one, before its last mark; the
+/// last mark, a finished stop's and an abort's stay, so a link that comes
+/// back between a stop's last mark and the end of its tasks still reads as
+/// closed on purpose.
 #[tokio::test]
-async fn the_link_coming_back_clears_only_an_open_gate_s_mark() {
+async fn the_link_coming_back_clears_the_mark_until_the_last() {
     let gate = StopGate::default();
     let stopping = gate.enter().await.expect("the stop runs");
     gate.mark_closed();
@@ -199,10 +201,29 @@ async fn the_link_coming_back_clears_only_an_open_gate_s_mark() {
     let stopping = gate.enter().await.expect("the next stop runs");
     gate.mark_closed();
     gate.reopened();
-    assert!(gate.closed_on_purpose(), "a running stop keeps its mark");
+    assert!(
+        !gate.closed_on_purpose(),
+        "a running stop's first mark goes"
+    );
+    gate.mark_closed();
+    gate.mark_last();
+    gate.reopened();
+    assert!(gate.closed_on_purpose(), "the last mark stays");
     stopping.finish();
     gate.reopened();
     assert!(gate.closed_on_purpose(), "a finished stop keeps its mark");
+
+    // A mark a cancelled stop left, carried into the next stop, goes too,
+    // so that stop cancelled before it marks leaves the link running.
+    let carried = StopGate::default();
+    let stopping = carried.enter().await.expect("the stop runs");
+    carried.mark_closed();
+    drop(stopping);
+    let stopping = carried.enter().await.expect("the next stop runs");
+    assert!(carried.closed_on_purpose(), "carried into the next stop");
+    carried.reopened();
+    drop(stopping);
+    assert!(!carried.closed_on_purpose(), "the link runs again");
 
     let aborted = StopGate::default();
     let stopping = aborted.enter().await.expect("the stop runs");

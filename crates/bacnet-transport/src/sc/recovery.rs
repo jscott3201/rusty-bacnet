@@ -4,6 +4,7 @@ use super::connector::dial_reconnect_ws;
 use super::observability::ScObserver;
 use super::*;
 use crate::sc_frame::Vmac;
+use crate::stopping::StopGate;
 use bacnet_types::sync::MutexExt;
 
 async fn connect_probe_from(conn: &Arc<Mutex<ScConnection>>) -> Arc<Mutex<ScConnection>> {
@@ -165,11 +166,22 @@ async fn publish_connected_ws<W: WebSocketPort>(
     probe_conn: &Arc<Mutex<ScConnection>>,
     state_tx: &watch::Sender<ScConnectionState>,
     hub_limits: &HubLimits,
+    stop_gate: &StopGate,
 ) -> (Option<Vmac>, Vmac) {
     let restored = probe_conn.lock().await.clone();
     let mut current = active_ws.lock().await;
     let mut c = conn.lock().await;
     *c = restored;
+    // The link runs again (#3173): a stop that closed the lost socket no
+    // longer marks it closed on purpose, so once that stop is cancelled a
+    // later failure reads as one. Cleared before the new socket is in its
+    // slot, under the lock a stop's goodbye marks under, so a goodbye on
+    // the new socket marks after this. A stop past its last mark keeps it.
+    // An abort ends this task only at its next wait, so one that came just
+    // before can still reach here; if its stop was cancelled meanwhile,
+    // while it waited for this task, the gate is open and the mark goes,
+    // though the task ends at its next wait and its queue closes after.
+    stop_gate.reopened();
     // A stop takes the slot only once this task has been joined.
     *current = Some(ws.clone());
     hub_limits.publish(&c);
@@ -251,6 +263,9 @@ pub(super) struct Recovery<'a, W: WebSocketPort> {
     pub connect_timeout_ms: u64,
     pub hub_limits: &'a HubLimits,
     pub observer: &'a ScObserver,
+    /// Told when the link comes back, before the new socket is published
+    /// (#3173).
+    pub stop_gate: &'a StopGate,
 }
 
 impl<W: WebSocketPort> Recovery<'_, W> {
@@ -501,6 +516,7 @@ impl<W: WebSocketPort> Recovery<'_, W> {
             probe,
             self.state_tx,
             self.hub_limits,
+            self.stop_gate,
         )
         .await;
         self.observer

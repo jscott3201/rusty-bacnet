@@ -10,7 +10,8 @@
 use std::time::Duration;
 
 use bacnet_client::client::{
-    BACnetClient, Broadcast, DiscoveredRouter, RoutingTableError, RoutingTableWait, Station,
+    BACnetClient, Broadcast, DiscoveredRouter, ReceiveEnd, RoutingTableError, RoutingTableWait,
+    Station,
 };
 use bacnet_network::layer::{NetworkReport, ReceivedNetworkReport, RoutingTableEntry};
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
@@ -402,9 +403,9 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     );
 
     // A router that is gone gives an error, never an empty table: on this
-    // loopback link its end closing ends the client's receive side too, an
-    // end nobody asked for on the client's side (#3173), unless the send
-    // fails first.
+    // loopback link its end closing closes the client's receive queue too,
+    // an end nobody asked for on the client's side (#3173), unless the send
+    // fails first. A task's end would be a different fault.
     router.stop().await.unwrap();
     let gone = client
         .routing_table(&[ROUTER_MAC], RoutingTableWait::default())
@@ -412,7 +413,9 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     assert!(
         matches!(
             gone,
-            Err(RoutingTableError::ReceiveEnded { .. } | RoutingTableError::Send(_))
+            Err(RoutingTableError::ReceiveEnded {
+                end: ReceiveEnd::LinkClosed
+            } | RoutingTableError::Send(_))
         ),
         "{gone:?}"
     );

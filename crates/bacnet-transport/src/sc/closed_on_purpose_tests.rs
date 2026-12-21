@@ -4,8 +4,9 @@
 //! close while the stop still waits, or after it is cancelled. A stop
 //! cancelled before its goodbye goes out leaves the link running; one
 //! after the hub link ended on its own marks it at once. A stop cancelled
-//! during a reconnect is forgotten once the reconnect succeeds, but a
-//! reconnect that lands between a stop's mark and its abort leaves the
+//! during a reconnect is forgotten once the reconnect succeeds, and so is
+//! one cancelled after a reconnect that succeeded while it ran, but a
+//! reconnect that lands between a stop's last mark and its abort leaves the
 //! mark (#3173). Tokio's paused clock and sockets that record each close.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -202,10 +203,13 @@ async fn a_malformed_answer_to_a_cancelled_stop_s_goodbye_ends_the_link() {
     assert!(transport.closed_on_purpose());
 }
 
-/// A started transport that reconnects, after a 2 s wait and one round per
-/// loss, through a connector that hands the test each socket it dials and
-/// fails every dial past the first; its receive queue; and the dials.
-async fn reconnecting() -> (
+/// A started transport that reconnects, after a wait of `delay_ms` and one
+/// round per loss, through a connector that hands the test each socket it
+/// dials and fails every dial past the first; its receive queue; and the
+/// dials.
+async fn reconnecting(
+    delay_ms: u64,
+) -> (
     ScTransport<Recorder>,
     Probe,
     mpsc::Receiver<ReceivedNpdu>,
@@ -217,8 +221,8 @@ async fn reconnecting() -> (
     let mut transport = ScTransport::new(socket, [0x01; 6])
         .with_device_uuid([1; 16])
         .with_reconnect(ScReconnectConfig {
-            initial_delay_ms: 2_000,
-            max_delay_ms: 2_000,
+            initial_delay_ms: delay_ms,
+            max_delay_ms: delay_ms,
             max_retries: Some(1),
         })
         .with_connector(move || {
@@ -244,7 +248,7 @@ fn connected_to_hub(transport: &ScTransport<Recorder>) -> bool {
 /// real failure after it reads as one, not as closed on purpose.
 #[tokio::test(start_paused = true)]
 async fn a_stop_cancelled_during_a_reconnect_is_forgotten_once_it_reconnects() {
-    let (transport, probe, mut received, mut dialled) = reconnecting().await;
+    let (transport, probe, mut received, mut dialled) = reconnecting(2_000).await;
     // The hub link fails, and the lost socket's close takes its whole grace.
     let Probe {
         hub, hang_close, ..
@@ -287,14 +291,14 @@ async fn a_stop_cancelled_during_a_reconnect_is_forgotten_once_it_reconnects() {
     assert!(!transport.closed_on_purpose(), "the end reads as a failure");
 }
 
-/// A reconnect that succeeds after a stop has marked the link and before
-/// the stop aborts the receive task leaves the mark: the stop's queue
-/// closes with the link reading as closed on purpose. The stop is held
-/// between its mark and its abort, then on the hub socket's slot, so the
-/// queue closes while it still runs.
+/// A reconnect that succeeds after a stop's last mark and before the stop
+/// aborts the receive task leaves the mark: the stop's queue closes with
+/// the link reading as closed on purpose. The stop is held between its
+/// last mark and its abort, then on the hub socket's slot, so the queue
+/// closes while it still runs.
 #[tokio::test(start_paused = true)]
 async fn a_reconnect_between_a_stop_s_mark_and_its_abort_leaves_the_mark() {
-    let (transport, probe, mut received, mut dialled) = reconnecting().await;
+    let (transport, probe, mut received, mut dialled) = reconnecting(2_000).await;
     drop(probe);
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(!connected_to_hub(&transport), "reconnecting");
@@ -322,4 +326,68 @@ async fn a_reconnect_between_a_stop_s_mark_and_its_abort_leaves_the_mark() {
     stopped.unwrap();
     assert!(at_queue_close, "the queue closed with the mark cleared");
     assert!(transport.closed_on_purpose());
+}
+
+/// A reconnect that succeeds while a stop runs, before the stop's last
+/// mark, clears the mark the stop made as it closed the lost socket.
+/// Cancelled then, the stop leaves the link running and not closed on
+/// purpose, and a real failure after it reads as one.
+#[tokio::test(start_paused = true)]
+async fn a_stop_cancelled_after_a_reconnect_during_it_leaves_the_link_running() {
+    let (transport, probe, mut received, mut dialled) = reconnecting(200).await;
+    // The hub link fails, and the lost socket's close takes its whole grace.
+    let Probe {
+        hub, hang_close, ..
+    } = probe;
+    hang_close.store(true, Ordering::Release);
+    drop(hub);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(!connected_to_hub(&transport), "reconnecting");
+    let back = {
+        let stop = transport.stop();
+        tokio::pin!(stop);
+        tokio::select! {
+            biased;
+            _ = &mut stop => panic!("the stop did not wait for the close"),
+            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        assert!(
+            transport.closed_on_purpose(),
+            "the stop closed the lost socket"
+        );
+        let reconnected = async {
+            let back = dialled.recv().await.expect("the reconnect dials");
+            hub_accept(&back.hub, [0x10; 6]).await;
+            let mut states = transport.state_tx.subscribe();
+            let up = states.wait_for(|state| *state == ScConnectionState::Connected);
+            up.await.expect("the transport is there");
+            back
+        };
+        let back = tokio::select! {
+            biased;
+            _ = &mut stop => panic!("the stop did not wait for the close"),
+            back = reconnected => back,
+        };
+        assert!(
+            !transport.closed_on_purpose(),
+            "the reconnect cleared the running stop's mark"
+        );
+        back
+    };
+    assert!(
+        !transport.closed_on_purpose(),
+        "the cancelled stop leaves the link running"
+    );
+    relay(&back.hub).await;
+    let npdu = tokio::time::timeout(Duration::from_secs(1), received.recv())
+        .await
+        .expect("the link receives again")
+        .expect("the queue is open");
+    assert_eq!(&npdu.npdu[..], &[0x01, 0x00]);
+
+    // A real failure: the hub goes, and the one dial left fails.
+    drop(back);
+    let end = tokio::time::timeout(Duration::from_secs(10), received.recv()).await;
+    assert!(end.expect("the queue closes").is_none());
+    assert!(!transport.closed_on_purpose(), "the end reads as a failure");
 }

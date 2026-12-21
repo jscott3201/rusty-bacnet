@@ -724,6 +724,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                     connect_timeout_ms,
                     hub_limits: &hub_limits,
                     observer: &observer,
+                    stop_gate: &stop_gate,
                 };
                 let Some((ws, hub)) = recovery
                     .reconnect(&ws_clone, active_hub, current_reusable)
@@ -732,11 +733,6 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                     break 'transport;
                 };
                 (ws_clone, active_hub) = (ws, hub);
-                // The link runs again: a stop that closed it and was then
-                // cancelled, as within its close grace, no longer marks it
-                // closed on purpose, so a later failure reads as one. Only
-                // while no stop is under way or done (#3173).
-                stop_gate.reopened();
                 // Restore ticks are off while the primary is active and
                 // wait out a reconnect. Restarting them here puts the first
                 // attempt after reaching the failover hub one interval

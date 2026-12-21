@@ -121,7 +121,8 @@ impl<W: WebSocketPort> ScTransport<W> {
 
         // The goodbye marked the link closed when it had a hub socket; a
         // stop with none marks it here, before the receive task goes (#3160).
-        self.stop_gate.mark_closed();
+        // The last mark: a reconnect landing after it keeps it (#3173).
+        self.stop_gate.mark_last();
         #[cfg(test)]
         hold::before_abort(&self.stop_gate).await;
         let (recv_task, restore_task) = self.abort_background_tasks();

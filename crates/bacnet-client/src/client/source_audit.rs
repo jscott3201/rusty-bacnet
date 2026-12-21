@@ -30,6 +30,7 @@ use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::enums::AuditOperation;
 
 use super::pacing::{PaceGuard, PaceKey, Turn};
+use super::receive_end::turn_cut_off;
 use super::segmentation_context::SegmentedRequestLimits;
 use super::source_audit_targets::{self, AuditTarget, AuditedOutcome, Decoded};
 use super::*;
@@ -450,22 +451,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             outcomes: self.outcomes.clone(),
         };
         (runner, invoke_id)
-    }
-}
-
-/// What a diverted request still waiting for its turn at its destination
-/// ends with as the client's tasks end, with nothing of it sent: the end of
-/// the client's receive side when nobody asked for it, as a request on the
-/// client's own request path names it (#3173), and a cut-off for a stop
-/// (#2720). The end is read from the client's TSM, which the request holds
-/// in place of the client, and which records the end before the tasks' end
-/// wakes the wait.
-#[cold]
-#[inline(never)]
-fn turn_cut_off(tsm: &SyncMutex<Tsm>) -> Error {
-    match tsm.lock().unasked_end() {
-        Some(_) => crate::tsm::receive_ended(false),
-        None => super::requests::cut_off(false),
     }
 }
 

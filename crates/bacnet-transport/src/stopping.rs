@@ -44,7 +44,8 @@ pub(crate) fn start_refused(
 /// where a stop closes the link ([`Self::mark_closed`]) or as an abort
 /// comes, and kept until a start opens the gate again, through a stop
 /// cancelled after it closed the link too, unless the link then comes back
-/// by itself ([`Self::reopened`], #3173). A stop cancelled before that
+/// by itself ([`Self::reopened`], #3173), which it can until the stop's last
+/// mark ([`Self::mark_last`]). A stop cancelled before it closed the link
 /// leaves it clear: the link still runs. The record lives in the gate's
 /// states, so the gate is no larger than before it (every transport holds
 /// one, and a node holds its transport by value until it starts).
@@ -65,11 +66,13 @@ enum Gate {
     Aborted,
     /// A stop is running; it sends `true` as it ends. `aborted` records an
     /// abort, before the stop or during it, which a cancelled stop keeps;
-    /// `closed`, that the stop or an abort closed the link.
+    /// `closed`, that the stop or an abort closed the link; `last`, that the
+    /// stop made its last mark, right before it ends the transport's tasks.
     Stopping {
         running: watch::Receiver<bool>,
         aborted: bool,
         closed: bool,
+        last: bool,
     },
     /// A stop finished, which closed the link; the next start opens the
     /// gate again.
@@ -116,6 +119,7 @@ impl StopGate {
                             running,
                             aborted,
                             closed,
+                            last: false,
                         };
                         return Some(Stopping {
                             gate: self,
@@ -149,16 +153,36 @@ impl StopGate {
         }
     }
 
+    /// The stop's last mark, right before it ends the transport's tasks,
+    /// with nothing awaited between (#3173): from here the link coming back
+    /// no longer clears the mark ([`Self::reopened`]).
+    pub(crate) fn mark_last(&self) {
+        let mut gate = self.lock();
+        match &mut *gate {
+            Gate::Open { closed } => *closed = true,
+            Gate::Stopping { closed, last, .. } => (*closed, *last) = (true, true),
+            Gate::Aborted | Gate::Stopped => {}
+        }
+    }
+
     /// The link came back by itself, as a BACnet/SC hub link does when a
-    /// reconnect succeeds (#3173): forget the mark of a stop that closed
-    /// the link and was then cancelled, as the link runs again. Only while
-    /// the gate is open, which is checked under the same lock as the mark
-    /// is cleared: a stop under way or finished, or an abort, keeps its
-    /// mark, so a reconnect that lands between a stop's mark and its abort
-    /// leaves the link reading as closed on purpose.
+    /// reconnect succeeds (#3173): forget the marks made before it, as the
+    /// link runs again; a stop still under way marks again before it ends
+    /// the link's tasks. Checked and cleared under one hold of the lock,
+    /// while the gate is open or a stop runs that has not made its last
+    /// mark: after that mark, a finished stop's, or an abort's, the mark
+    /// stays, so a link that comes back between a stop's last mark and the
+    /// end of its tasks still reads as closed on purpose.
     pub(crate) fn reopened(&self) {
-        if let Gate::Open { closed } = &mut *self.lock() {
-            *closed = false;
+        match &mut *self.lock() {
+            Gate::Open { closed }
+            | Gate::Stopping {
+                closed,
+                aborted: false,
+                last: false,
+                ..
+            } => *closed = false,
+            _ => {}
         }
     }
 
