@@ -260,6 +260,39 @@ async fn failed_reads_and_unusable_metadata_count_as_receive_errors() {
     assert_eq!(node.counters(), only(|c| c.receive_errors = 2));
 }
 
+/// #3166: a read a signal interrupted took no datagram, so the loop reads
+/// again and counts nothing, and the datagram read after a run of them goes
+/// up. On Unix the errno nix hands over is one such error.
+#[tokio::test]
+async fn an_interrupted_read_is_read_again_and_not_counted() {
+    let drops = ReceiveDrops::default();
+    let errno = cfg!(unix).then(|| io::Error::from_raw_os_error(libc::EINTR));
+    let interrupted = [Some(io::Error::from(io::ErrorKind::Interrupted)), errno];
+    for error in interrupted.iter().flatten() {
+        assert!(receive_failed(error, &drops), "the loop reads again");
+    }
+    assert_eq!(drops.snapshot(), Bip6ReceiveCounters::default());
+
+    let mut node = Node::new(false, 8).await;
+    for _ in 0..3 {
+        let error = io::Error::from(io::ErrorKind::Interrupted);
+        assert!(node.receiver.on_read(Err(error), &[]).await);
+    }
+    let frame = encoded(&unicast_to(LOCAL_VMAC)).unwrap();
+    let received = ReceivedDatagram {
+        len: frame.len(),
+        peer: SocketAddr::V6(peer()),
+        destination: IpAddr::V6(local_ip()),
+        arrival_index: Some(1),
+        os_group_delivery: None,
+        arrival_stamp: None,
+    };
+    let read = Ok(Inbound::Datagram(received));
+    assert!(node.receiver.on_read(read, &frame).await);
+    assert_eq!(node.rx.try_recv().unwrap().npdu.as_ref(), NPDU);
+    assert_eq!(node.counters(), Bip6ReceiveCounters::default());
+}
+
 #[tokio::test]
 async fn a_datagram_for_another_link_counts_as_link_mismatch() {
     let node = Node::new(false, 8).await;

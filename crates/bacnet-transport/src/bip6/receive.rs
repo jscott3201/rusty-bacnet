@@ -91,11 +91,17 @@ enum Quota {
     FarAck,
 }
 
-/// Count and log a failed read, and say whether to read on. An
-/// `InvalidData` error drops one datagram (too large for the buffer, without
-/// usable metadata, or on Windows an error reported for an earlier send; see
-/// udp_metadata.rs) and reading goes on. Any other error stops the loop.
+/// Count and log a failed read, and say whether to read on. A read a signal
+/// interrupted (`Interrupted`) took nothing off the socket: it is read
+/// again, and nothing is counted (#3166). An `InvalidData` error drops one
+/// datagram (too large for the buffer, without usable metadata, or on
+/// Windows an error reported for an earlier send; see udp_metadata.rs) and
+/// reading goes on. Any other error stops the loop.
 pub(super) fn receive_failed(error: &io::Error, drops: &ReceiveDrops) -> bool {
+    if error.kind() == io::ErrorKind::Interrupted {
+        debug!(%error, "IPv6 UDP receive interrupted; reading again");
+        return true;
+    }
     drops.count(DropReason::ReceiveError);
     if error.kind() == io::ErrorKind::InvalidData {
         debug!(%error, "Dropping UDP datagram with invalid destination metadata");
