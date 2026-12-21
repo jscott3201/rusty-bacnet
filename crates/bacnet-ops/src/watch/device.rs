@@ -40,6 +40,7 @@
 mod follow;
 mod identity;
 mod moves;
+mod slots;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -111,6 +112,9 @@ struct Row {
     maybe_subscribed: bool,
     /// When to start again, and the wait that led there.
     resubscribe: Option<(Instant, Duration)>,
+    /// Polled because the device's subscriptions are capped and points
+    /// ranked ahead hold them ([`slots`]): started again once one is its.
+    capped: bool,
 }
 
 enum Op {
@@ -218,6 +222,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         }
         device.heard();
         device.reap();
+        device.rebalance();
         if job.is_none() {
             job = device.launch();
         }
@@ -282,6 +287,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 moved: None,
                 maybe_subscribed: false,
                 resubscribe: None,
+                capped: false,
             };
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
@@ -395,6 +401,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 // The device an answer named for the address's other points
                 // is this one's too, unless an answer named one for it.
                 let known = self.known();
+                let slot = self.may_subscribe(process);
                 let row = self.rows.get_mut(&process)?;
                 if known.is_some() {
                     row.shared.learn(known, true);
@@ -403,7 +410,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 let shared = Arc::clone(&row.shared);
                 let address = self.address.clone();
                 Some(Box::pin(async move {
-                    let started = charged(account, jobs::start(inner, shared, address)).await;
+                    let start = jobs::start(inner, shared, address, slot);
+                    let started = charged(account, start).await;
                     Done::Started {
                         process,
                         started: Box::new(started),
@@ -428,7 +436,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 managed,
             }) => {
                 let process = shared.process;
-                let point = (shared.point.clone(), self.address.clone());
+                let point = (shared.point.clone(), shared.sends(), self.address.clone());
                 Some(Box::pin(async move {
                     let answered = jobs::cancel(inner, process, point, target, managed).await;
                     Done::Cancelled(holder, answered)
@@ -634,9 +642,10 @@ impl<T: TransportPort + 'static> Device<T> {
         );
         let full = matches!(&started.outcome, Outcome::Asked(Err(e)) if fills_table(e));
         let poll_only = matches!(started.outcome, Outcome::PollOnly);
+        let capped = matches!(started.outcome, Outcome::Capped);
         let transient = match &started.outcome {
             Outcome::Asked(Err(_)) => unanswered || full,
-            Outcome::Refused | Outcome::PollOnly => false,
+            Outcome::Refused | Outcome::PollOnly | Outcome::Capped => false,
             Outcome::Asked(Ok(_)) | Outcome::NotAsked => true,
         };
         // `None` when nothing was asked: the first read had no answer.
@@ -651,6 +660,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.mode = Mode::Cov(Box::new(managed), events);
                 row.resubscribe = None;
                 row.maybe_subscribed = false;
+                row.capped = false;
                 {
                     let mut entry = shared.lock();
                     entry.snapshot.why = None;
@@ -667,8 +677,10 @@ impl<T: TransportPort + 'static> Device<T> {
             Outcome::Asked(Err(error)) => Some(error.to_string()),
             Outcome::Refused => Some(REFUSED_BEFORE.to_string()),
             Outcome::PollOnly => Some(POLL_ONLY.to_string()),
+            Outcome::Capped => Some(slots::CAPPED.to_string()),
             Outcome::NotAsked => None,
         };
+        row.capped = capped;
         lost |= unanswered;
         // An unanswered subscription may have reached the device.
         row.maybe_subscribed |= unanswered;
@@ -698,12 +710,17 @@ impl<T: TransportPort + 'static> Device<T> {
             // `Refused` only for the device's own no.
             let (why, note) = if poll_only {
                 (Why::PollOnly, error)
+            } else if capped {
+                (Why::Capped, error)
             } else if full {
                 let note = format!("COV table full: {error}");
                 (Why::Full(error), note)
             } else if unanswered {
                 let note = format!("no answer to the subscription: {error}");
                 (Why::NoAnswer(error), note)
+            } else if shared.increment.is_some() {
+                let note = format!("COV with the point's own increment refused: {error}");
+                (Why::IncrementRefused(error), note)
             } else {
                 let note = format!("COV refused: {error}");
                 (Why::Refused(error), note)

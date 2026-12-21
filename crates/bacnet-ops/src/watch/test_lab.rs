@@ -81,6 +81,8 @@ pub(super) struct Quirks {
     /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
     /// service, as by a device without COV.
     pub(super) refuse_cov: AtomicBool,
+    /// Reject SubscribeCOVProperty alone (#3138).
+    pub(super) refuse_cov_property: AtomicBool,
     /// The next SubscribeCOV requests are refused for a full subscription
     /// table.
     pub(super) full_cov: AtomicU8,
@@ -553,9 +555,10 @@ fn forwards(
             );
             return false;
         }
-        if [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&service)
-            && quirks.refuse_cov.load(Ordering::Relaxed)
-        {
+        let refused = quirks.refuse_cov.load(Ordering::Relaxed)
+            || (quirks.refuse_cov_property.load(Ordering::Relaxed)
+                && service == SUBSCRIBE_COV_PROPERTY);
+        if [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&service) && refused {
             let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
             answer(handle, vec![0x60, invoke, reason]);
             return false;

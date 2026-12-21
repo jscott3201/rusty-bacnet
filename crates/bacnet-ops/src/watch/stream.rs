@@ -29,7 +29,7 @@ use super::hub::{self, Hub, Lease, Snapshot, Source};
 use super::sample::Via;
 use super::shared::Shared;
 use super::support::CovSupport;
-use super::{Moved, Point, WatchError, Why};
+use super::{Moved, Point, PointOptions, WatchError, Why};
 use crate::device::DeviceAddress;
 use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, units};
 
@@ -63,6 +63,11 @@ pub enum State {
     ///   subscribed again after a backoff.
     /// - [`Why::Lapsed`]: a renewal failed; subscribed again after a
     ///   backoff.
+    /// - [`Why::Capped`]: the watch's settings cap the device's
+    ///   subscriptions and points ranked ahead hold them; subscribed once
+    ///   one is free for it.
+    /// - [`Why::IncrementRefused`]: the device refused the subscription
+    ///   carrying the point's own COV increment; not asked again.
     Polled {
         /// Why it isn't subscribed.
         why: Why,
@@ -390,7 +395,7 @@ impl<T: TransportPort + 'static> Port for Hub<T> {
         Hub::keyed(self, point)
     }
 
-    fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError> {
+    fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError> {
         Hub::watch_all(self, points)
     }
 }
@@ -416,10 +421,11 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// yet: the scheduler is a task.
     pub fn stream(&self, points: impl IntoIterator<Item = Point>) -> Result<Watch, WatchError> {
         let mut seen = HashSet::new();
-        let named: Vec<Point> = points
+        let named: Vec<(Point, PointOptions)> = points
             .into_iter()
             .map(|point| self.keyed(point))
             .filter(|point| seen.insert(point.clone()))
+            .map(|point| (point, PointOptions::default()))
             .collect();
         let leases = self.watch_all(named)?;
         let port: Arc<dyn Port> = Arc::new(self.clone());

@@ -29,7 +29,7 @@ use bacnet_types::sync::MutexExt;
 use super::hub::{Lease, Phase};
 use super::shared::Shared;
 use super::stream::Mark;
-use super::{Point, WatchError};
+use super::{Point, PointOptions, WatchError};
 
 /// What a watch needs of its hub, whatever its transport: the keyed form
 /// of a point, and leases on new ones.
@@ -37,7 +37,7 @@ pub(super) trait Port: Send + Sync {
     /// `point` as the hub keys it.
     fn keyed(&self, point: Point) -> Point;
     /// A lease on each of `points`, keyed and distinct, or none.
-    fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError>;
+    fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError>;
 }
 
 /// A watch's points and mailbox, shared with its controls.
@@ -362,15 +362,35 @@ impl WatchControl {
     ///
     /// [`MAX_WATCHED`]: super::MAX_WATCHED
     pub fn add(&self, points: impl IntoIterator<Item = Point>) -> Result<usize, WatchError> {
+        let points = points.into_iter().map(|p| (p, PointOptions::default()));
+        self.add_with(points)
+    }
+
+    /// Watch `points` too, as [`add`](Self::add) does, each with what it
+    /// asks besides ([`PointOptions`], #3138): its rank for a slot when the
+    /// watch's settings cap a device's subscriptions, and an increment of
+    /// its own. A point named twice takes the first options given. A point
+    /// another watch on the hub holds joins it: a higher priority raises
+    /// its rank, but an increment it lacks is refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`add`](Self::add), and [`WatchError::Settings`] for an
+    /// increment that isn't finite or is below zero, or one a point watched
+    /// already doesn't have; nothing is watched then, and nothing sent.
+    pub fn add_with(
+        &self,
+        points: impl IntoIterator<Item = (Point, PointOptions)>,
+    ) -> Result<usize, WatchError> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(WatchError::NoRuntime);
         }
         let hub = self.core.hub()?;
         let mut seen = std::collections::HashSet::new();
-        let new: Vec<Point> = points
+        let new: Vec<(Point, PointOptions)> = points
             .into_iter()
-            .map(|point| hub.keyed(point))
-            .filter(|point| !self.core.has_point(point) && seen.insert(point.clone()))
+            .map(|(point, options)| (hub.keyed(point), options))
+            .filter(|(point, _)| !self.core.has_point(point) && seen.insert(point.clone()))
             .collect();
         if new.is_empty() {
             return Ok(0);

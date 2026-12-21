@@ -263,4 +263,81 @@ pub enum Why {
     /// point is [`State::Unreachable`](super::State::Unreachable). Watch
     /// such a device by its address ([`Binding::At`]).
     Unconfirmed,
+    /// The watch subscribes at most
+    /// [`max_subscriptions`](super::WatchSettings::max_subscriptions) points
+    /// of a device, and points the hub ranks ahead of this one hold them
+    /// (#3138): a higher [`PointOptions::priority`], or the same and watched
+    /// first. Polled meanwhile. Not the device's own word, which is
+    /// [`Full`](Self::Full): it takes the first slot that frees up, its
+    /// start read again and subscribed.
+    Capped,
+    /// The device refused the property subscription carrying the point's
+    /// own COV increment ([`PointOptions::cov_increment`]), with its error,
+    /// or refused that service for an earlier point (#3138). Polled; not
+    /// asked again. Nothing is written to the object's COV_Increment: watch
+    /// the point without the increment to subscribe it with the device's.
+    IncrementRefused(String),
+}
+
+/// What an application asks of one watched point besides the point itself
+/// (#3138), given with it to
+/// [`WatchControl::add_with`](super::WatchControl::add_with). The default
+/// asks nothing: priority 0 and no increment of its own.
+///
+/// ```
+/// use bacnet_ops::watch::PointOptions;
+///
+/// let alarm = PointOptions::default().with_priority(10);
+/// let zone = PointOptions::default().with_cov_increment(0.5);
+/// assert_eq!((alarm.priority, zone.cov_increment), (10, Some(0.5)));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub struct PointOptions {
+    /// Its rank for one of its device's subscriptions when the watch's
+    /// settings cap them
+    /// ([`max_subscriptions`](super::WatchSettings::max_subscriptions)):
+    /// higher first, and points of equal priority in the order the hub was
+    /// first asked to watch them. 0, the default, is the lowest. A point two
+    /// watches hold takes the higher priority either gave, for as long as
+    /// it is watched.
+    pub priority: u32,
+    /// An increment of its own: the hub subscribes the point by
+    /// SubscribeCOVProperty with it (an object watch's Present_Value),
+    /// so the device reports changes of at least this much without its
+    /// COV_Increment being written. Where the device refuses that
+    /// subscription the point is polled ([`Why::IncrementRefused`]). A
+    /// finite value, zero or more; `None`, the default, subscribes as
+    /// [`Device::point`](crate::Device::point) says, with the device's own
+    /// increment. A point watched already with another increment, or with
+    /// none, refuses one naming this.
+    pub cov_increment: Option<f32>,
+}
+
+impl PointOptions {
+    /// These options with `priority`.
+    #[must_use]
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// These options with an increment of the point's own.
+    #[must_use]
+    pub fn with_cov_increment(mut self, increment: f32) -> Self {
+        self.cov_increment = Some(increment);
+        self
+    }
+
+    /// Refused unless the increment, if any, is finite and zero or more.
+    pub(super) fn validate(&self) -> Result<(), super::WatchError> {
+        match self.cov_increment {
+            Some(increment) if !increment.is_finite() || increment < 0.0 => Err(
+                super::WatchError::Settings(bacnet_types::error::Refusal::new(
+                    "a point's COV increment is a finite value of zero or more",
+                )),
+            ),
+            _ => Ok(()),
+        }
+    }
 }

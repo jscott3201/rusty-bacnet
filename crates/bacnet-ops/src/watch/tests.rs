@@ -510,8 +510,8 @@ async fn cov_multiple_notifications_are_counted_and_left_alone() {
         false,
     ));
     let shared = Arc::new(super::shared::Shared::new(
-        object(ai(1)),
-        PROCESS_BASE,
+        (object(ai(1)), Default::default()),
+        (PROCESS_BASE, 0),
         4,
         lab_at(),
     ));
@@ -608,8 +608,8 @@ async fn a_notified_value_clears_the_whole_objects_error() {
         false,
     ));
     let shared = Arc::new(super::shared::Shared::new(
-        object(ai(1)),
-        PROCESS_BASE,
+        (object(ai(1)), Default::default()),
+        (PROCESS_BASE, 0),
         4,
         lab_at(),
     ));

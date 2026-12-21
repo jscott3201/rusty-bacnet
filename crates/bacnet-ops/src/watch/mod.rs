@@ -127,7 +127,7 @@ mod stream;
 mod support;
 
 pub use self::control::WatchControl;
-pub use self::point::{Binding, Moved, Point, Watched, Why};
+pub use self::point::{Binding, Moved, Point, PointOptions, Watched, Why};
 pub use self::sample::Via;
 pub(crate) use self::settings::Pool;
 pub use self::settings::WatchSettings;
@@ -239,6 +239,8 @@ impl std::error::Error for WatchError {}
 mod ack_slices_tests;
 #[cfg(test)]
 mod asked_tests;
+#[cfg(test)]
+mod cap_tests;
 #[cfg(test)]
 mod claimants_tests;
 #[cfg(test)]

@@ -175,6 +175,11 @@ pub struct WatchOptions {
     /// polls every point ([`Why::PollOnly`](super::Why::PollOnly)) and
     /// sends no subscription.
     pub subscribe: bool,
+    /// The most points of one device subscribed at once (#3138); `None`
+    /// for no cap. The others are polled ([`Why::Capped`](super::Why::Capped)),
+    /// ranked for the slots by [`PointOptions::priority`](super::PointOptions::priority)
+    /// and then by which the hub was asked to watch first. At least 1.
+    pub max_subscriptions: Option<usize>,
     /// The hub's own rate, taken by each request it sends but cancels;
     /// `None` for none beyond the client's limits.
     pub bucket: Option<Arc<TokenBucket>>,
@@ -201,6 +206,7 @@ impl Default for WatchOptions {
             samples: 32,
             max_points: 256,
             subscribe: true,
+            max_subscriptions: None,
             bucket: None,
             agent: false,
         }
@@ -210,7 +216,8 @@ impl Default for WatchOptions {
 impl WatchOptions {
     /// Check the settings: polls no faster than the floor and at least
     /// every [`MAX_POLL`], a renewal margin inside the lifetime, backoffs
-    /// that start above zero, room for one point and its rows.
+    /// that start above zero, room for one point and its rows, and a cap
+    /// on a device's subscriptions, if any, of at least one.
     ///
     /// # Errors
     ///
@@ -237,6 +244,9 @@ impl WatchOptions {
         }
         if self.max_points == 0 || self.max_points > 0xFFFF {
             return Err(refused("max_points must be 1 to 65535"));
+        }
+        if self.max_subscriptions == Some(0) {
+            return Err(refused("max_subscriptions must be at least 1"));
         }
         if self.coalesce > Duration::from_secs(60) {
             return Err(refused("coalesce must be a minute or less"));

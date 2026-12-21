@@ -9,7 +9,7 @@
 //! woken only once the entry's lock is let go ([`release`]).
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::{Duration, SystemTime};
@@ -25,7 +25,7 @@ use super::hub::{Phase, Snapshot, Source};
 use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
 pub(super) use super::slot::{Alias, DeviceSlot};
-use super::{Moved, Point, Why, dispatch};
+use super::{Moved, Point, PointOptions, Watched, Why, dispatch};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
@@ -34,6 +34,15 @@ use crate::format::{PropertyError, RawRow};
 pub(super) struct Shared {
     pub(super) point: Point,
     pub(super) process: u32,
+    /// Where the hub's first ask to watch the point falls among its
+    /// others: the earlier ranks first for a capped device's
+    /// subscriptions, among points of one priority (#3138).
+    pub(super) order: u64,
+    /// The highest priority a lease gave it ([`PointOptions::priority`]).
+    priority: AtomicU32,
+    /// The increment of its own it is subscribed with, if any
+    /// ([`PointOptions::cov_increment`]).
+    pub(super) increment: Option<f32>,
     state: Mutex<EntryState>,
     /// Carries the hub's counter at each change it signals.
     pub(super) signal: watch::Sender<u64>,
@@ -122,11 +131,19 @@ impl Shared {
     /// The entry of `point`, watched at `at` (its own address, or where its
     /// followed device is): a following point's device is its instance
     /// from the start, unconfirmed until the device names itself so.
-    pub(super) fn new(point: Point, process: u32, samples: usize, at: DeviceAddress) -> Self {
+    pub(super) fn new(
+        (point, options): (Point, PointOptions),
+        (process, order): (u32, u64),
+        samples: usize,
+        at: DeviceAddress,
+    ) -> Self {
         let follows = point.device.instance();
         Self {
             point,
             process,
+            order,
+            priority: AtomicU32::new(options.priority),
+            increment: options.cov_increment,
             state: Mutex::new(EntryState {
                 snapshot: Snapshot::new(),
                 at,
@@ -151,6 +168,29 @@ impl Shared {
 
     pub(super) fn lock(&self) -> MutexGuard<'_, EntryState> {
         self.state.locked()
+    }
+
+    /// The highest priority a lease on it gave.
+    pub(super) fn priority(&self) -> u32 {
+        self.priority.load(Ordering::Relaxed)
+    }
+
+    /// A lease gave `priority`: whether that raised it.
+    pub(super) fn raise(&self, priority: u32) -> bool {
+        self.priority.fetch_max(priority, Ordering::Relaxed) < priority
+    }
+
+    /// What its subscription asks for: the point's own, but a property
+    /// subscription to an object watch's Present_Value when it carries an
+    /// increment of its own (#3138), which only SubscribeCOVProperty takes.
+    pub(super) fn sends(&self) -> Watched {
+        match (self.point.watched, self.increment) {
+            (Watched::Object, Some(_)) => Watched::Property {
+                property: PropertyIdentifier::PRESENT_VALUE,
+                index: None,
+            },
+            (watched, _) => watched,
+        }
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
@@ -579,6 +619,8 @@ pub(super) struct Table {
     /// those schedulers to look for it there (#2603).
     pub(super) replaced: HashMap<u32, BTreeSet<DeviceAddress>>,
     pub(super) next_process: u32,
+    /// The next entry's [`Shared::order`].
+    pub(super) next_order: u64,
     pub(super) shut: bool,
 }
 
@@ -674,6 +716,7 @@ impl Registry {
                 follows: HashMap::new(),
                 replaced: HashMap::new(),
                 next_process: first_process,
+                next_order: 0,
                 shut: false,
             }),
             seq: AtomicU64::new(0),

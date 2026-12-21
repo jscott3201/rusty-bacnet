@@ -109,6 +109,16 @@ pub struct WatchSettings {
     /// polls every point and sends no subscription
     /// ([`Why::PollOnly`](super::Why::PollOnly)).
     pub subscribe: bool,
+    /// The most points of one device the hub subscribes at once, every
+    /// watch on it together (#3138); `None`, the default, for no cap of its
+    /// own. A client that shares a device's subscription table with
+    /// another sets it below the table's size, so it leaves the other
+    /// client room. The points beyond it are polled
+    /// ([`Why::Capped`](super::Why::Capped)); which points hold the
+    /// subscriptions goes by [`PointOptions::priority`](super::PointOptions::priority),
+    /// then by which was watched first, and a slot let go passes to the next
+    /// point in that order. At least 1.
+    pub max_subscriptions: Option<usize>,
 }
 
 impl Default for WatchSettings {
@@ -117,6 +127,7 @@ impl Default for WatchSettings {
             lifetime: Lifetime::DEFAULT,
             poll_every: MIN_POLL,
             subscribe: true,
+            max_subscriptions: None,
         }
     }
 }
@@ -143,13 +154,20 @@ impl WatchSettings {
         self
     }
 
+    /// These settings subscribing at most `max` points of a device at once.
+    #[must_use]
+    pub fn with_max_subscriptions(mut self, max: usize) -> Self {
+        self.max_subscriptions = Some(max);
+        self
+    }
+
     /// Whether a hub takes these settings: what
     /// [`WatchOptions::validate`] says of the hub's settings they make.
     ///
     /// # Errors
     ///
     /// [`WatchError::Settings`]: a poll interval below 1 s or above an
-    /// hour.
+    /// hour, or a cap of no subscriptions.
     pub fn validate(&self) -> Result<(), WatchError> {
         // The request budget moves only the renewal margin, which stays
         // inside the lifetime whatever it is.
@@ -165,7 +183,8 @@ impl WatchSettings {
     /// met a full table, or whose renewal failed polled for 5 minutes before
     /// it is subscribed again; each point read for its value with its
     /// Status_Flags, Units, name and state texts; every change signalled;
-    /// at most [`MAX_WATCHED`] points.
+    /// at most [`MAX_WATCHED`] points, and the cap on a device's
+    /// subscriptions.
     pub(crate) fn options(&self, request_budget: Duration) -> WatchOptions {
         let poll_every = self.poll_every;
         WatchOptions {
@@ -183,6 +202,7 @@ impl WatchSettings {
             coalesce: Duration::ZERO,
             max_points: MAX_WATCHED,
             subscribe: self.subscribe,
+            max_subscriptions: self.max_subscriptions,
             ..WatchOptions::default()
         }
     }

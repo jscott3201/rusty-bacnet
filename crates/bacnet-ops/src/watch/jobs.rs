@@ -102,6 +102,9 @@ pub(super) enum Outcome {
     Refused,
     /// Not asked: the hub's settings poll every point.
     PollOnly,
+    /// Not asked: the device's subscriptions are capped, and points ranked
+    /// ahead of this one hold them (#3138).
+    Capped,
     /// Asked: the subscription, or the device's refusal or silence.
     Asked(Result<ManagedCovSubscription, Error>),
 }
@@ -144,7 +147,9 @@ pub(super) fn poll_row(
 }
 
 /// Note where `shared`'s device is, read the point once, and subscribe
-/// unless the read had no answer or the device refused the service before.
+/// unless the read had no answer, the device refused the service before,
+/// or the point may not take one of the device's capped subscriptions
+/// (`slot` false).
 /// When neither the discovery table nor an earlier read knows the instance
 /// at the address, it is read once by the wildcard instance after the
 /// first read is answered, and remembered for the address (#2603). A
@@ -156,8 +161,12 @@ pub(super) async fn start<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     shared: Arc<Shared>,
     address: DeviceAddress,
+    slot: bool,
 ) -> Started {
-    let (process, point) = (shared.process, &shared.point);
+    let point = &shared.point;
+    // The service its subscription sends, which the client's memory of
+    // the device's COV services is kept by.
+    let sends = &shared.sends();
     let address = &address;
     let client = &inner.client;
     if let Binding::Follows { instance, network } = point.device {
@@ -177,7 +186,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
                 first: None,
                 read_at: None,
                 outcome: Outcome::NotAsked,
-                cov: client.cov_known(address, &point.watched),
+                cov: client.cov_known(address, sends),
                 skipped,
             };
         }
@@ -190,7 +199,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // The point's device from here, so a notification overtaking this
     // start is checked against what the device last said of itself.
     shared.learn(before, said.is_some());
-    let known = client.cov_known(address, &point.watched);
+    let known = client.cov_known(address, sends);
     let target = path_to(client.low_level(), address).await;
     // No route: nothing is sent, and the point waits for one.
     let Ok(target) = target else {
@@ -270,8 +279,10 @@ pub(super) async fn start<T: TransportPort + 'static>(
         (Outcome::PollOnly, None, known)
     } else if known == CovSupport::Refused {
         (Outcome::Refused, None, CovSupport::Refused)
+    } else if !slot {
+        (Outcome::Capped, None, known)
     } else {
-        let outcome = subscribe(&inner, (target.clone(), address), process, point).await;
+        let outcome = subscribe(&inner, (target.clone(), address), &shared).await;
         let (observed, cov) = match &outcome {
             Ok(_) => (Some(true), CovSupport::Accepted),
             // Not the device's last word: it is asked again. A request
@@ -290,7 +301,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     if let Some(accepted) = observed
         && (before.is_none() || instance.is_none() || before == instance)
     {
-        client.cov_observed(address, &point.watched, accepted, before.or(instance));
+        client.cov_observed(address, sends, accepted, before.or(instance));
     }
     Started {
         target: Some(target),
@@ -365,13 +376,15 @@ pub(super) fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
 }
 
 /// Ask for the managed subscription: SubscribeCOV for an object,
-/// SubscribeCOVProperty for one property, unconfirmed and finite.
+/// SubscribeCOVProperty for one property, or for an object's Present_Value
+/// with the point's own increment ([`Shared::sends`]), unconfirmed and
+/// finite.
 async fn subscribe<T: TransportPort + 'static>(
     inner: &Inner<T>,
     (target, address): (Station, &DeviceAddress),
-    process: u32,
-    point: &Point,
+    shared: &Shared,
 ) -> Result<ManagedCovSubscription, Error> {
+    let (process, point) = (shared.process, &shared.point);
     let options = &inner.options;
     let client = inner.client.low_level();
     let limits = inner.client.limits();
@@ -381,7 +394,7 @@ async fn subscribe<T: TransportPort + 'static>(
     // The first request goes under this turn; renewals take the gate
     // themselves.
     let _turn = limits.turn(address).await;
-    match point.watched {
+    match shared.sends() {
         Watched::Object => {
             Arc::clone(client)
                 .manage_cov_subscription(
@@ -402,7 +415,7 @@ async fn subscribe<T: TransportPort + 'static>(
                 monitored_property_array_index: index,
                 confirmed: false,
                 lifetime: options.lifetime.0,
-                cov_increment: None,
+                cov_increment: shared.increment,
             };
             Arc::clone(client)
                 .manage_cov_property_subscription(&target, subscription, managed)
@@ -628,15 +641,15 @@ pub(super) async fn restart_time<T: TransportPort + 'static>(
 }
 
 /// Cancel `point`'s subscription, held or possibly made: stop renewing it,
-/// then send a subscription with neither a lifetime nor the confirmed
-/// flag, which the device takes as a cancellation, to `target`, the way
-/// the subscription went. It takes the device's turn first, so no renewal
+/// then send a subscription of the service it `sends` with neither a
+/// lifetime nor the confirmed flag, which the device takes as a
+/// cancellation, to `target`, the way the subscription went. It takes the device's turn first, so no renewal
 /// is in flight when the renewals stop. Not charged to the hub's bucket.
 /// False when the device didn't answer it.
 pub(super) async fn cancel<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     process: u32,
-    (point, address): (Point, DeviceAddress),
+    (point, sends, address): (Point, Watched, DeviceAddress),
     target: Station,
     managed: Option<ManagedCovSubscription>,
 ) -> bool {
@@ -647,7 +660,7 @@ pub(super) async fn cancel<T: TransportPort + 'static>(
         if let Some(managed) = managed {
             managed.stop().await;
         }
-        match point.watched {
+        match sends {
             Watched::Object => client.unsubscribe_cov(&target, process, point.object).await,
             Watched::Property { property, index } => {
                 client
