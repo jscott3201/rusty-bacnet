@@ -202,7 +202,7 @@ impl Writer {
                 self.write(&sample, polled, out);
                 self.flush(polled, out);
             }
-            (Via::Notification | Via::Poll, _) => {
+            (Via::Notification | Via::Poll | Via::Check, _) => {
                 self.release(polled, out);
                 self.write(&sample, polled, out);
             }
@@ -234,7 +234,7 @@ impl Writer {
         let property = self.point.property;
         let reading = match &sample.values {
             Ok(rows) => match sample.via {
-                Via::Poll => Some(
+                Via::Poll | Via::Check => Some(
                     from_rows(property, rows)
                         .unwrap_or_else(|| Reading::failed(hub::MISSING.into())),
                 ),
@@ -251,7 +251,9 @@ impl Writer {
         reading.at = sample.at.into_std();
         self.newest = self.newest.max(Some(sample.at));
         let source = match sample.via {
-            Via::Notification => "cov",
+            // A check read is of a subscribed point; the TUI's hubs make
+            // none.
+            Via::Notification | Via::Check => "cov",
             Via::Poll => "polled",
             Via::First if polled => "polled",
             Via::First => "cov",

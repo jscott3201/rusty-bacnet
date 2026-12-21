@@ -424,6 +424,7 @@ fn batch_rows(wanted: &[PropertyRef]) -> Vec<BatchRow<usize>> {
                 object: property.object,
                 wanted: vec![(property.property, property.index)],
                 one_by_one: 1,
+                origin: None,
             }),
         }
     }

@@ -2,11 +2,11 @@
 //! client link that records what it sends and can play a misbehaving
 //! device (silent, refusing RPM, failing batches, swallowing subscriptions).
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bacnet_client::client::{BACnetClient, ClientConfig};
+use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
 use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, encode_apdu};
 use bacnet_encoding::constructed::decode_cov_subscription;
 use bacnet_encoding::npdu::decode_npdu;
@@ -16,7 +16,7 @@ use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra}
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
-use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::who_is::IAmRequest;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -34,6 +34,8 @@ use tokio::time::Instant;
 
 use super::hub::{Hub, WatchOptions};
 use super::{Point, Watched};
+
+mod held;
 use crate::client::Client;
 use crate::limits::RequestLimits;
 
@@ -76,11 +78,16 @@ pub(super) struct Quirks {
     pub(super) fail_rpm: AtomicBool,
     /// The next RPMs abort as too large to send.
     pub(super) abort_rpm: AtomicU8,
+    /// Every RPM vanishes, while other requests are answered: a device
+    /// that never answers its batched polls.
+    pub(super) swallow_rpm: AtomicBool,
     /// The next SubscribeCOV requests vanish, retries included.
     pub(super) swallow_cov: AtomicU8,
     /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
     /// service, as by a device without COV.
     pub(super) refuse_cov: AtomicBool,
+    /// Reject SubscribeCOVProperty alone (#3138).
+    pub(super) refuse_cov_property: AtomicBool,
     /// The next SubscribeCOV requests are refused for a full subscription
     /// table.
     pub(super) full_cov: AtomicU8,
@@ -137,6 +144,19 @@ pub(super) struct Quirks {
     /// client: where the client's buffers lie (#2944). Holding them keeps
     /// their addresses from being reused.
     pub(super) rpm_acks: Mutex<Option<Vec<Bytes>>>,
+    /// The device's UnconfirmedCOVNotifications never arrive: a broken
+    /// notification path (#3137).
+    pub(super) drop_cov: AtomicBool,
+    /// The device takes the next SubscribeCOV requests, but its answers are
+    /// lost (#3138).
+    pub(super) lose_cov_ack: AtomicU8,
+    /// The subscriptions the device took and holds (#3138).
+    pub(super) held: Mutex<held::Held>,
+    /// Once above zero, the most confirmed requests the lab takes: the
+    /// next panics the task sending it. A hub sending without end keeps
+    /// the paused clock from moving, so a test's bounded waits never fire;
+    /// this stops it, and they do.
+    pub(super) budget: AtomicUsize,
 }
 
 /// The MAC of a station on the client's link besides the lab device's,
@@ -149,6 +169,11 @@ const WILDCARD_DEVICE: [u8; 5] = [0x0C, 0x02, 0x3F, 0xFF, 0xFF];
 /// Whether `npdu` acknowledges a SubscribeCOV.
 fn is_cov_ack(npdu: &ReceivedNpdu) -> bool {
     is_ack_of(npdu, 2, SUBSCRIBE_COV)
+}
+
+/// Whether `npdu` is an UnconfirmedCOVNotification.
+fn is_notification(npdu: &ReceivedNpdu) -> bool {
+    decode_npdu(npdu.npdu.clone()).is_ok_and(|decoded| decoded.payload.get(..2) == Some(&[0x10, 2]))
 }
 
 /// Whether `npdu` is an answer of PDU type `kind` (2 simple, 3 complex) to
@@ -239,7 +264,14 @@ pub(super) fn link(
             {
                 acks.push(npdu.npdu.clone());
             }
+            quirks.held.lock().unwrap().answered(&npdu);
             async move {
+                if quirks.drop_cov.load(Ordering::Relaxed) && is_notification(&npdu) {
+                    return None;
+                }
+                if is_cov_ack(&npdu) && take(&quirks.lose_cov_ack) {
+                    return None;
+                }
                 if quirks.slow_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
@@ -414,9 +446,20 @@ fn forwards(
     if !decoded.is_network_message() && apdu.len() >= 4 && apdu[0] >> 4 == 0 {
         let (invoke, service) = (apdu[2], apdu[3]);
         let station = frame.mac.first().copied().unwrap_or_default();
-        sent.lock()
-            .unwrap()
-            .push((service, Instant::now(), station));
+        let count = {
+            let mut sent = sent.lock().unwrap();
+            sent.push((service, Instant::now(), station));
+            sent.len()
+        };
+        let budget = quirks.budget.load(Ordering::Relaxed);
+        assert!(
+            budget == 0 || count <= budget,
+            "the lab took {budget} requests: the hub sends without end"
+        );
+        if frame.mac.as_slice() == [2] && decoded.destination.is_none() {
+            let mut held = quirks.held.lock().unwrap();
+            held.asked((station, invoke), service, &apdu[4..]);
+        }
         if frame.mac.as_slice() == [ELSEWHERE] {
             answer_elsewhere(handle, quirks, apdu);
             return false;
@@ -504,6 +547,9 @@ fn forwards(
             return false;
         }
         if service == RPM {
+            if quirks.swallow_rpm.load(Ordering::Relaxed) {
+                return false;
+            }
             if quirks.refuse_rpm.load(Ordering::Relaxed) {
                 let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
                 answer(handle, vec![0x60, invoke, reason]);
@@ -533,7 +579,9 @@ fn forwards(
             );
             return false;
         }
-        if service == SUBSCRIBE_COV && quirks.short_lifetimes.load(Ordering::Relaxed) {
+        // A cancel has no lifetime to refuse.
+        let lasts = || SubscribeCOVRequest::decode(&apdu[4..]).is_ok_and(|r| r.lifetime.is_some());
+        if service == SUBSCRIBE_COV && quirks.short_lifetimes.load(Ordering::Relaxed) && lasts() {
             let class = ErrorClass::SERVICES.to_raw() as u8;
             let code = ErrorCode::VALUE_OUT_OF_RANGE.to_raw() as u8;
             answer(
@@ -542,9 +590,10 @@ fn forwards(
             );
             return false;
         }
-        if [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&service)
-            && quirks.refuse_cov.load(Ordering::Relaxed)
-        {
+        let refused = quirks.refuse_cov.load(Ordering::Relaxed)
+            || (quirks.refuse_cov_property.load(Ordering::Relaxed)
+                && service == SUBSCRIBE_COV_PROPERTY);
+        if [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&service) && refused {
             let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
             answer(handle, vec![0x60, invoke, reason]);
             return false;
@@ -590,6 +639,11 @@ impl Lab {
     /// The lab device holds AI 1-3 (10.0 %), BV 1, and notification
     /// classes 0-3. The client answers in 1 s with no retries.
     pub(super) async fn start(options: WatchOptions) -> Self {
+        Self::start_with(options, ClientOptions::default()).await
+    }
+
+    /// [`start`](Self::start), the low-level client taking `client`.
+    pub(super) async fn start_with(options: WatchOptions, client: ClientOptions) -> Self {
         let identity = DeviceIdentity::new(LAB, 42).unwrap();
         let mut objects: Vec<Box<dyn BACnetObject>> = Vec::new();
         for instance in 1..=3 {
@@ -626,7 +680,9 @@ impl Lab {
             ..ClientConfig::default()
         };
         let (port, link) = link(client_port, Arc::clone(&quirks), Arc::clone(&sent));
-        let low = BACnetClient::start(config, port).await.unwrap();
+        let low = BACnetClient::start_with_options(config, port, client)
+            .await
+            .unwrap();
         low.add_device(LAB, &[2]).await.unwrap();
         let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
         let hub = Hub::new(client.clone(), options).unwrap();

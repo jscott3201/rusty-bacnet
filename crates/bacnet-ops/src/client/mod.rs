@@ -193,8 +193,10 @@ pub struct Client<T: TransportPort + 'static = AnyTransport> {
     resolve_scope: ResolveScope,
     /// The priorities this clone's handles may write and relinquish at.
     write_policy: WritePolicy,
-    /// What this clone's watches take unless told otherwise.
-    pub(crate) watch_settings: WatchSettings,
+    /// What this clone's watches take unless told otherwise. Shared, so a
+    /// client held across an await stays small as the settings grow
+    /// (#3137, #3138): the CLI's `sc-cert` step holds several.
+    pub(crate) watch_settings: Arc<WatchSettings>,
 }
 
 /// What a [`Client`]'s clones share. Each std mutex is held only to look up
@@ -255,7 +257,7 @@ impl<T: TransportPort + 'static> Clone for Client<T> {
             resolve_wait: self.resolve_wait,
             resolve_scope: self.resolve_scope,
             write_policy: self.write_policy,
-            watch_settings: self.watch_settings.clone(),
+            watch_settings: Arc::clone(&self.watch_settings),
         }
     }
 }
@@ -291,7 +293,7 @@ impl<T: TransportPort + 'static> Client<T> {
             resolve_wait: Some(RESOLVE_WAIT),
             resolve_scope: ResolveScope::default(),
             write_policy: WritePolicy::default(),
-            watch_settings: WatchSettings::default(),
+            watch_settings: Arc::default(),
         }
     }
 
@@ -304,7 +306,7 @@ impl<T: TransportPort + 'static> Client<T> {
             resolve_wait: Some(RESOLVE_WAIT),
             resolve_scope: ResolveScope::default(),
             write_policy: WritePolicy::default(),
-            watch_settings: WatchSettings::default(),
+            watch_settings: Arc::default(),
         }
     }
 

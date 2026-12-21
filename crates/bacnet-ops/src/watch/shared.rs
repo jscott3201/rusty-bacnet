@@ -8,8 +8,8 @@
 //! takes no other; the registry's list of watches is a leaf. A watch is
 //! woken only once the entry's lock is let go ([`release`]).
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::{Duration, SystemTime};
@@ -25,15 +25,27 @@ use super::hub::{Phase, Snapshot, Source};
 use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
 pub(super) use super::slot::{Alias, DeviceSlot};
-use super::{Moved, Point, Why, dispatch};
+use super::{Moved, Point, PointOptions, Watched, Why, dispatch};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
+
+mod check;
+pub(super) use check::{Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
 /// dispatcher.
 pub(super) struct Shared {
     pub(super) point: Point,
     pub(super) process: u32,
+    /// Where the hub's first ask to watch the point falls among its
+    /// others: the earlier ranks first for a capped device's
+    /// subscriptions, among points of one priority (#3138).
+    pub(super) order: u64,
+    /// The highest priority a lease gave it ([`PointOptions::priority`]).
+    priority: AtomicU32,
+    /// The increment of its own it is subscribed with, if any
+    /// ([`PointOptions::cov_increment`]).
+    pub(super) increment: Option<f32>,
     state: Mutex<EntryState>,
     /// Carries the hub's counter at each change it signals.
     pub(super) signal: watch::Sender<u64>,
@@ -58,6 +70,8 @@ pub(super) struct EntryState {
     /// Bounded by the rows, as only a row's property is merged, and emptied
     /// by each first read's fold.
     notified: HashMap<PropertyIdentifier, Instant>,
+    /// What a check read is judged against (#3137).
+    pub(super) reference: check::Reference,
     last_signal: Option<Instant>,
     /// A change waits for the end of the coalescing window.
     pending: bool,
@@ -122,16 +136,25 @@ impl Shared {
     /// The entry of `point`, watched at `at` (its own address, or where its
     /// followed device is): a following point's device is its instance
     /// from the start, unconfirmed until the device names itself so.
-    pub(super) fn new(point: Point, process: u32, samples: usize, at: DeviceAddress) -> Self {
+    pub(super) fn new(
+        (point, options): (Point, PointOptions),
+        (process, order): (u32, u64),
+        samples: usize,
+        at: DeviceAddress,
+    ) -> Self {
         let follows = point.device.instance();
         Self {
             point,
             process,
+            order,
+            priority: AtomicU32::new(options.priority),
+            increment: options.cov_increment,
             state: Mutex::new(EntryState {
                 snapshot: Snapshot::new(),
                 at,
                 target: None,
                 notified: HashMap::new(),
+                reference: check::Reference::default(),
                 last_signal: None,
                 pending: false,
                 failure: None,
@@ -151,6 +174,29 @@ impl Shared {
 
     pub(super) fn lock(&self) -> MutexGuard<'_, EntryState> {
         self.state.locked()
+    }
+
+    /// The highest priority a lease on it gave.
+    pub(super) fn priority(&self) -> u32 {
+        self.priority.load(Ordering::Relaxed)
+    }
+
+    /// A lease gave `priority`: whether that raised it.
+    pub(super) fn raise(&self, priority: u32) -> bool {
+        self.priority.fetch_max(priority, Ordering::Relaxed) < priority
+    }
+
+    /// What its subscription asks for: the point's own, but a property
+    /// subscription to an object watch's Present_Value when it carries an
+    /// increment of its own (#3138), which only SubscribeCOVProperty takes.
+    pub(super) fn sends(&self) -> Watched {
+        match (self.point.watched, self.increment) {
+            (Watched::Object, Some(_)) => Watched::Property {
+                property: PropertyIdentifier::PRESENT_VALUE,
+                index: None,
+            },
+            (watched, _) => watched,
+        }
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
@@ -438,7 +484,9 @@ impl Shared {
     /// it before its answer to the read, so the read wins. A datagram
     /// reordered past that answer can at worst leave the read's value
     /// shown until the next change. The notes are then dropped: a later
-    /// start's read is newer than all of them.
+    /// start's read is newer than all of them. What it keeps of the watched
+    /// property is what check reads are judged against from then
+    /// ([`check::Reference`], #3137).
     pub(super) fn read(
         &self,
         seq: &AtomicU64,
@@ -458,6 +506,7 @@ impl Shared {
                     .filter(|(p, _)| !state.notified.get(p).is_some_and(|n| *n >= at))
                     .cloned()
                     .collect();
+                state.reference.first(self.point.property().0, &kept);
                 fold(&mut state.snapshot.rows, &kept);
                 state.notified.clear();
             }
@@ -578,7 +627,13 @@ pub(super) struct Table {
     /// by the instance given up: one announcing itself anywhere else tells
     /// those schedulers to look for it there (#2603).
     pub(super) replaced: HashMap<u32, BTreeSet<DeviceAddress>>,
+    /// The subscriptions a scheduler that ended may have left on its
+    /// device, by subscriber process, each until it lapses: the next
+    /// scheduler there counts them against a cap (#3138).
+    pub(super) lapsing: HashMap<DeviceAddress, BTreeMap<u32, Instant>>,
     pub(super) next_process: u32,
+    /// The next entry's [`Shared::order`].
+    pub(super) next_order: u64,
     pub(super) shut: bool,
 }
 
@@ -673,7 +728,9 @@ impl Registry {
                 devices: HashMap::new(),
                 follows: HashMap::new(),
                 replaced: HashMap::new(),
+                lapsing: HashMap::new(),
                 next_process: first_process,
+                next_order: 0,
                 shut: false,
             }),
             seq: AtomicU64::new(0),
@@ -882,6 +939,7 @@ impl Registry {
                 state.failure = None;
             }
         }
+        state.reference.notified(watched, &merged);
         state.snapshot.notifications += 1;
         state.snapshot.updated = Some(now);
         state.wall = Some(SystemTime::now());

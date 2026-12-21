@@ -50,6 +50,7 @@ use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::error::Refusal;
 use bacnet_types::sync::MutexExt;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -62,7 +63,7 @@ pub use super::options::{
 pub use super::sample::{Sample, Samples};
 pub use super::settings::Lifetime;
 use super::shared::{Arrival, DeviceSlot, Registry, Running, Shared};
-use super::{Binding, Point, WatchError, device, dispatch, shared};
+use super::{Binding, Point, PointOptions, WatchError, device, dispatch, shared};
 use crate::client::Client;
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::limits::Account;
@@ -447,22 +448,30 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// Outside a Tokio runtime, when the point's device has no scheduler
     /// yet: the scheduler is a task.
     pub fn watch(&self, point: Point) -> Result<Lease, WatchError> {
-        let mut leases = self.watch_all(vec![self.keyed(point)])?;
+        let point = (self.keyed(point), PointOptions::default());
+        let mut leases = self.watch_all(vec![point])?;
         Ok(leases.pop().expect("one lease a point"))
     }
 
     /// A lease on each of `points`, keyed ([`keyed`](Self::keyed)) and
-    /// distinct, or none: under one lock of the table, so a call that
-    /// would take the hub past [`WatchOptions::max_points`], or names a
-    /// following point whose device can't be found, takes nothing and
-    /// sends nothing.
-    pub(in crate::watch) fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError> {
+    /// distinct, each with what it asks besides ([`PointOptions`]), or
+    /// none: under one lock of the table, so a call that would take the
+    /// hub past [`WatchOptions::max_points`], names a following point whose
+    /// device can't be found, or names an increment a point watched already
+    /// doesn't have, takes nothing and sends nothing.
+    pub(in crate::watch) fn watch_all(
+        &self,
+        points: Vec<(Point, PointOptions)>,
+    ) -> Result<Vec<Lease>, WatchError> {
         let registry = &self.inner.registry;
         let client = &self.inner.client;
+        for (_, options) in &points {
+            options.validate()?;
+        }
         // Where each followed instance is, before the table's lock: the
         // client's own locks are never taken under it.
         let mut places = HashMap::new();
-        for point in &points {
+        for (point, _) in &points {
             if let Some(key) = self.follow_key(point)
                 && !places.contains_key(&key)
             {
@@ -480,15 +489,26 @@ impl<T: TransportPort + 'static> Hub<T> {
             let max = self.inner.options.max_points;
             let new = points
                 .iter()
-                .filter(|point| !table.entries.contains_key(point))
+                .filter(|(point, _)| !table.entries.contains_key(point))
                 .count();
             if new > 0 && *registry.tasks.borrow() + new > max {
                 return Err(WatchError::Full { max });
             }
+            let other_increment = points.iter().any(|(point, options)| {
+                table.entries.get(point).is_some_and(|slot| {
+                    options.cov_increment.is_some()
+                        && options.cov_increment != slot.shared.increment
+                })
+            });
+            if other_increment {
+                return Err(WatchError::Settings(Refusal::new(
+                    "a point watched already has another COV increment, or none",
+                )));
+            }
             points
                 .into_iter()
                 .map(|point| {
-                    let follows = self.follow_key(&point);
+                    let follows = self.follow_key(&point.0);
                     let place = follows.and_then(|key| places.get(&key).cloned());
                     self.take(&mut table, point, place, &mut fresh)
                 })
@@ -518,14 +538,22 @@ impl<T: TransportPort + 'static> Hub<T> {
     fn take(
         &self,
         table: &mut shared::Table,
-        point: Point,
+        (point, options): (Point, PointOptions),
         place: Option<(Followed, DeviceAddress)>,
         fresh: &mut Vec<(DeviceAddress, Arc<DeviceSlot>)>,
     ) -> Arc<Shared> {
         let registry = &self.inner.registry;
         if let Some(slot) = table.entries.get_mut(&point) {
             slot.leases += 1;
-            return Arc::clone(&slot.shared);
+            let shared = Arc::clone(&slot.shared);
+            // A higher priority may take a capped device's slot: its
+            // scheduler ranks the points again.
+            if shared.raise(options.priority)
+                && let Some(device) = table.devices.get(&shared.at())
+            {
+                device.wake.notify_one();
+            }
+            return shared;
         }
         let follows = self.follow_key(&point);
         let at = match (&point.device, follows) {
@@ -542,9 +570,11 @@ impl<T: TransportPort + 'static> Hub<T> {
             process = next_process(base, process);
         }
         table.next_process = next_process(base, process);
+        let order = table.next_order;
+        table.next_order += 1;
         let shared = Arc::new(Shared::new(
-            point.clone(),
-            process,
+            (point.clone(), options),
+            (process, order),
             self.inner.options.samples,
             at.clone(),
         ));

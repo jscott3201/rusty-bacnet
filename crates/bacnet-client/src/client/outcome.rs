@@ -189,11 +189,22 @@ pub enum Origin {
     /// ([`BACnetClient::manage_cov_subscription`] and its sibling) in the
     /// subscription's own task. No caller's task-local state is there.
     CovRenewal,
+    /// The watch hub of `bacnet-ops`, polling the points a device won't
+    /// subscribe, in the hub's own task (#3164). A request of a poll that
+    /// also carries check reads is a poll.
+    WatchPoll,
+    /// The watch hub of `bacnet-ops`, reading subscribed points again to
+    /// check them against their notifications, in the hub's own task
+    /// (#3137, #3164): a request that carries only check reads.
+    WatchCheck,
 }
 
 impl Origin {
-    /// Whether the client made the request for itself, in a task of its
-    /// own, rather than a caller.
+    /// Whether the stack made the request for itself, in a task of its
+    /// own, rather than a caller: the client renewing a subscription, or
+    /// the watch hub polling or checking points. The hub's requests run
+    /// under its own account in `bacnet-ops`, so a record made there
+    /// carries that account.
     pub fn is_clients_own(self) -> bool {
         !matches!(self, Self::Caller)
     }
@@ -338,8 +349,8 @@ tokio::task_local! {
 }
 
 /// Run `request`, a request the client makes for itself, so its record
-/// says so.
-pub(super) fn own<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
+/// says so. A scope inside another takes its place while it runs.
+pub(crate) fn own<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
     ORIGIN.scope(origin, request)
 }
 

@@ -17,7 +17,9 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{BACnetClient, Station};
+use bacnet_client::host::with_origin;
 use bacnet_services::rpm::ReadAccessResult;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
@@ -57,6 +59,11 @@ pub(crate) struct BatchRow<K> {
     /// costs no request of its own; a batch the device fails with it is
     /// asked again without it ([`Batched::riders_refused`]).
     pub(crate) one_by_one: usize,
+    /// Who a request reading this row is recorded as made by
+    /// ([`with_origin`]): a request whose rows, riders aside, all name one
+    /// origin runs under it; any other runs under the caller's own. `None`
+    /// names none.
+    pub(crate) origin: Option<Origin>,
 }
 
 /// A row the device's ReadPropertyMultiple answer left out: no result for
@@ -298,6 +305,13 @@ fn riding<K>(batch: &[BatchRow<K>]) -> usize {
     batch.iter().take_while(|row| row.one_by_one == 0).count()
 }
 
+/// The origin every row of `batch` names, riders aside ([`BatchRow::origin`]).
+fn origin_of<K>(batch: &[BatchRow<K>]) -> Option<Origin> {
+    let mut real = batch.iter().filter(|row| row.one_by_one > 0);
+    let first = real.next()?.origin?;
+    real.all(|row| row.origin == Some(first)).then_some(first)
+}
+
 /// Why a row read property by property ended before its last property.
 enum End {
     /// The device stopped answering.
@@ -325,9 +339,11 @@ async fn one_by_one<K, T: TransportPort + 'static>(
             return (rows, Some(End::Cancelled));
         }
         let turn = limits.turn(device).await;
-        let read = client
-            .read_property(path, row.object, property, index)
-            .await;
+        let request = client.read_property(path, row.object, property, index);
+        let read = match row.origin {
+            Some(origin) => with_origin(origin, request).await,
+            None => request.await,
+        };
         drop(turn);
         let value = match read {
             // The client's owned value becomes the row's without a copy.
@@ -365,7 +381,11 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
         })
         .collect();
     let turn = limits.turn(device).await;
-    let ack = client.read_property_multiple(path, specs).await;
+    let request = client.read_property_multiple(path, specs);
+    let ack = match origin_of(batch) {
+        Some(origin) => with_origin(origin, request).await,
+        None => request.await,
+    };
     drop(turn);
     let ack = ack?;
     // Each row takes a result not yet taken that names its object,
@@ -430,6 +450,7 @@ mod tests {
             object: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
             wanted: vec![(PropertyIdentifier::PRESENT_VALUE, None); properties],
             one_by_one: 1,
+            origin: None,
         }
     }
 

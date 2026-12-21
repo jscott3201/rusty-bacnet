@@ -29,7 +29,7 @@ use super::hub::{self, Hub, Lease, Snapshot, Source};
 use super::sample::Via;
 use super::shared::Shared;
 use super::support::CovSupport;
-use super::{Moved, Point, WatchError, Why};
+use super::{Moved, Point, PointOptions, WatchError, Why};
 use crate::device::DeviceAddress;
 use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, units};
 
@@ -63,6 +63,13 @@ pub enum State {
     ///   subscribed again after a backoff.
     /// - [`Why::Lapsed`]: a renewal failed; subscribed again after a
     ///   backoff.
+    /// - [`Why::Capped`]: the watch's settings cap the device's
+    ///   subscriptions and points ranked ahead hold them; subscribed once
+    ///   one is free for it.
+    /// - [`Why::IncrementRefused`]: the device refused the subscription
+    ///   carrying the point's own COV increment; not asked again.
+    /// - [`Why::Silent`]: a check read found the subscription silent;
+    ///   subscribed again after a backoff.
     Polled {
         /// Why it isn't subscribed.
         why: Why,
@@ -167,8 +174,8 @@ pub struct Update {
     /// ([`StatusFlags::IN_ALARM`], `FAULT`, `OVERRIDDEN`,
     /// `OUT_OF_SERVICE`).
     pub status_flags: Option<StatusFlags>,
-    /// How the latest values came: the first read, a COV notification or
-    /// a poll.
+    /// How the latest values came: the first read, a COV notification, a
+    /// poll or a check read.
     pub via: Option<Via>,
     /// When the latest values came, by the wall clock: what an application
     /// shows, logs or hands on with the value; `elapsed()` is its age
@@ -176,6 +183,14 @@ pub struct Update {
     pub updated: Option<SystemTime>,
     /// What is known of this point's COV subscription.
     pub cov: CovSupport,
+    /// Check reads that gave no value of the watched property (#3137,
+    /// [`WatchSettings::check_every`](super::WatchSettings::check_every)):
+    /// counted, and an update comes with each, but the point stays as it
+    /// was while its notifications are current.
+    pub check_failures: u64,
+    /// Check reads that found the point's subscription silent
+    /// ([`Why::Silent`]).
+    pub silences: u64,
     /// The point's place in its watch when the update was taken.
     mark: Mark,
 }
@@ -223,10 +238,12 @@ impl Update {
 /// other watch holds stops: a subscribed one is cancelled on the wire with
 /// the request that made it, without a lifetime (SubscribeCOV, or
 /// SubscribeCOVProperty for a property watch), sent through the device's
-/// gate. A device in its backoff, or one that leaves a cancel unanswered,
-/// is sent no further cancels: those subscriptions end with their
-/// lifetimes. A polled point is no longer polled, and nothing is sent for
-/// it. [`WatchControl::close`] does the same and waits for the cancels.
+/// gate. A device that leaves a cancel or a poll unanswered backs off: its
+/// cancels wait until it answers a poll again, or the backoff ends with no
+/// poll due, while other points of it are still watched; once none is,
+/// they are dropped, and those subscriptions end with their lifetimes. A
+/// polled point is no longer polled, and nothing is sent for it.
+/// [`WatchControl::close`] does the same and waits for the cancels.
 ///
 /// **Ending.** The stream ends (`None`, and `None` from then on) once the
 /// watch has no point and no control lives to add one, once it is closed,
@@ -328,7 +345,7 @@ pub(super) fn listen(shared: &Shared, listener: Listener) {
 fn update(shared: &Shared, mark: Mark) -> Update {
     let point = shared.point.clone();
     let (property, _) = point.property();
-    let ((rows, via, state, cov, failure, updated), (at, instance, moved)) = {
+    let ((rows, via, state, cov, failure, updated), (at, instance, moved), checks) = {
         let entry = shared.lock();
         let snapshot = &entry.snapshot;
         (
@@ -341,6 +358,7 @@ fn update(shared: &Shared, mark: Mark) -> Update {
                 entry.wall,
             ),
             (entry.at.clone(), entry.identity, snapshot.moved.clone()),
+            (snapshot.check_failures, snapshot.silences),
         )
     };
     let (value, error) = match rows.iter().find(|(p, _)| *p == property) {
@@ -360,6 +378,8 @@ fn update(shared: &Shared, mark: Mark) -> Update {
         via,
         updated,
         cov,
+        check_failures: checks.0,
+        silences: checks.1,
         mark,
     }
 }
@@ -390,7 +410,7 @@ impl<T: TransportPort + 'static> Port for Hub<T> {
         Hub::keyed(self, point)
     }
 
-    fn watch_all(&self, points: Vec<Point>) -> Result<Vec<Lease>, WatchError> {
+    fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError> {
         Hub::watch_all(self, points)
     }
 }
@@ -416,10 +436,11 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// yet: the scheduler is a task.
     pub fn stream(&self, points: impl IntoIterator<Item = Point>) -> Result<Watch, WatchError> {
         let mut seen = HashSet::new();
-        let named: Vec<Point> = points
+        let named: Vec<(Point, PointOptions)> = points
             .into_iter()
             .map(|point| self.keyed(point))
             .filter(|point| seen.insert(point.clone()))
+            .map(|point| (point, PointOptions::default()))
             .collect();
         let leases = self.watch_all(named)?;
         let port: Arc<dyn Port> = Arc::new(self.clone());

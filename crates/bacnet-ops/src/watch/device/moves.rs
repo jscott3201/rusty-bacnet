@@ -58,6 +58,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
@@ -66,7 +67,8 @@ use super::super::hub::Phase;
 use super::super::jobs::{self, Answer, Skipped};
 use super::super::{Binding, Why};
 use super::follow::follows_to;
-use super::identity::{Pace, give_up};
+use super::identity::Pace;
+use super::slots::Lingering;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::device::DeviceAddress;
 use crate::limits::charged;
@@ -383,7 +385,13 @@ impl<T: TransportPort + 'static> Device<T> {
                  be confirmed there; watch it by its address"
             ),
         };
-        give_up(row, Why::Unconfirmed, note, seq, instance);
+        give_up(
+            row,
+            (Why::Unconfirmed, note),
+            seq,
+            instance,
+            &mut self.lingering,
+        );
     }
 
     /// The device of `instance` answers at `to` now, as answers there and
@@ -417,7 +425,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 }
             } else {
                 let why = Why::Moved { to: to.clone() };
-                give_up(row, why, note.clone(), seq, instance);
+                give_up(row, (why, note.clone()), seq, instance, &mut self.lingering);
                 gone.push(*process);
             }
         }
@@ -435,6 +443,25 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         self.follow_to((instance, keys), going, &to, asked);
     }
+}
+
+/// Give `row` up `why`, with `note`, for the device of `instance`: its
+/// managed subscription, dropped, stops renewing, and nothing more is sent
+/// for it, cancels included, so what its address may hold lapses with its
+/// lifetime, `lingering` until then. It starts again once its address
+/// answers for `instance`.
+pub(super) fn give_up(
+    row: &mut Row,
+    (why, note): (Why, String),
+    seq: &AtomicU64,
+    instance: u32,
+    lingering: &mut Lingering,
+) {
+    lingering.let_go(row.shared.process, matches!(row.mode, Mode::Cov(..)));
+    row.mode = Mode::Gone;
+    row.moved = Some(instance);
+    row.resubscribe = None;
+    row.shared.gone(seq, why, note);
 }
 
 #[cfg(test)]
