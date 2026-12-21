@@ -114,10 +114,22 @@ pub enum RoutingTableError {
     /// kept, a first-answer wait longer than the total, or a router
     /// address that names no one station.
     InvalidArgument(String),
-    /// The client's dispatch task ended while the call waited (the client
-    /// stopped, its link closed or a seat's node stopped). That is not
-    /// silence from the router.
+    /// The client's dispatch task ended while the call waited, at an
+    /// owner's stop: the client's, its node's, or its link's
+    /// ([`ReceiveEnd::requested`]). That is not silence from the router.
+    /// Once the client itself has stopped, the call ends here whatever
+    /// ended the dispatch task first.
     ClientStopped,
+    /// The client's receive side ended while nobody asked (#3173), before
+    /// or during the call, as it fails a confirmed request with
+    /// [`Error::ReceiveEnded`]: the link's receive queue closed, or a
+    /// dispatch task ended. No answer can arrive; open the link again with
+    /// a new client. That is not silence from the router either, and the
+    /// query changes nothing at the router, sent or not.
+    ReceiveEnded {
+        /// How it ended, as [`BACnetClient::receive_end`] reads it.
+        end: ReceiveEnd,
+    },
     /// No unique local next hop advertised the requested router's network.
     RouteUnresolved {
         /// The destination network.
@@ -167,6 +179,11 @@ impl core::fmt::Display for RoutingTableError {
             ),
             Self::InvalidArgument(why) => write!(f, "routing-table query refused: {why}"),
             Self::ClientStopped => f.write_str("the client stopped during the routing-table query"),
+            Self::ReceiveEnded { end } => write!(
+                f,
+                "the client's receive side ended without a stop ({end:?}), so the router's \
+                 answer can't arrive; open the link again with a new client"
+            ),
             Self::DiscoveryIncomplete { network, lost } => write!(
                 f,
                 "lost {lost} reports discovering routers for network {network}. Specify an explicit next hop"
@@ -207,7 +224,8 @@ pub(super) struct RoutingQueries {
     pub(super) outstanding: std::sync::Mutex<Option<QueryTarget>>,
     /// Ends (its sender is dropped) when the dispatch task does, however it
     /// ends: stop, abort, a closed link or a seat's node stopping. A call
-    /// waits on it, so it returns `ClientStopped` at once, and so does a
+    /// waits on it, so it returns at once (`ClientStopped`, or
+    /// `ReceiveEnded` for an end nobody asked for, #3173), and so does a
     /// confirmed request waiting for its pacing turn (#2720). It is never
     /// sent on, so it costs nothing per APDU.
     pub(super) ended: tokio::sync::watch::Receiver<()>,
@@ -277,7 +295,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///   names no one station (empty, a broadcast or group address, or
     ///   malformed for the link); nothing is sent.
     /// - [`RoutingTableError::ClientStopped`] when the client stops
-    ///   mid-call.
+    ///   mid-call, or its node or link is stopped under it, and
+    ///   [`RoutingTableError::ReceiveEnded`] when its receive side ends
+    ///   while nobody asked, as its link failing does; either one before the
+    ///   call, too.
     ///
     /// A routed station can name its next hop, or use the station's cached
     /// route. Without either, a Who-Is-Router-To-Network asks for local
@@ -341,12 +362,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         start.checked_add(wait.quiet).ok_or_else(overflow)?;
         let mut ended = self.routing_query.ended.clone();
         if ended.has_changed().is_err() {
-            return Err(RoutingTableError::ClientStopped);
+            return Err(self.routing_query_ended());
         }
         self.link_open()?;
         let target = tokio::select! {
             result = self.table_query_target(router.station(), wait.first_answer) => result?,
-            _ = ended.changed() => return Err(RoutingTableError::ClientStopped),
+            _ = ended.changed() => return Err(self.routing_query_ended()),
         };
         // Route resolution has its own first-answer window. The collection
         // clocks start here, after a next hop has been selected.
@@ -390,7 +411,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 step = tokio::time::timeout_at(deadline, rx.recv()) => step,
                 // The sender is never used: this resolves only when the
                 // dispatch task has ended.
-                _ = ended.changed() => return Err(RoutingTableError::ClientStopped),
+                _ = ended.changed() => return Err(self.routing_query_ended()),
             };
             let received = match step {
                 Ok(Ok(received)) => received,
@@ -402,7 +423,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     table.truncated = true;
                     continue;
                 }
-                Ok(Err(RecvError::Closed)) => return Err(RoutingTableError::ClientStopped),
+                Ok(Err(RecvError::Closed)) => return Err(self.routing_query_ended()),
                 Err(_) => {
                     if table.acks == 0 {
                         return Err(RoutingTableError::NoAnswer {
@@ -447,6 +468,20 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             }
         }
         Ok(table)
+    }
+
+    /// What a routing-table query ends with once the client's dispatch task
+    /// has ended (#3173): the receive side's end when nobody asked for it,
+    /// as a confirmed request refused then names it, and a stop otherwise.
+    /// The end is recorded, and the TSM closed for it, before the dispatch
+    /// task's end wakes the query (`ReceiveEnding::end_then`).
+    #[cold]
+    #[inline(never)]
+    fn routing_query_ended(&self) -> RoutingTableError {
+        match self.tsm.lock().unasked_end() {
+            Some(end) => RoutingTableError::ReceiveEnded { end },
+            None => RoutingTableError::ClientStopped,
+        }
     }
 }
 

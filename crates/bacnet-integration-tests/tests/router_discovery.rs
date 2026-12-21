@@ -402,7 +402,9 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     );
 
     // A router that is gone gives an error, never an empty table: on this
-    // loopback link its end closing stops the client's dispatch too.
+    // loopback link its end closing ends the client's receive side too, an
+    // end nobody asked for on the client's side (#3173), unless the send
+    // fails first.
     router.stop().await.unwrap();
     let gone = client
         .routing_table(&[ROUTER_MAC], RoutingTableWait::default())
@@ -410,7 +412,7 @@ async fn the_routing_table_of_a_three_port_router_is_read() {
     assert!(
         matches!(
             gone,
-            Err(RoutingTableError::ClientStopped | RoutingTableError::Send(_))
+            Err(RoutingTableError::ReceiveEnded { .. } | RoutingTableError::Send(_))
         ),
         "{gone:?}"
     );

@@ -273,9 +273,10 @@ pub(crate) fn bvlc_exchange_err(err: BvlcExchangeError) -> PyErr {
 
 /// What `routing_table()` raises: silence is `BacnetTimeoutError`, a router's
 /// Reject-Message-To-Network is `BacnetNetworkRejectError` with its `reason`
-/// octet and `network` (its `router` stays `None`), and a failure to send is
-/// what [`to_py_err`] makes of it. A refusal and silence never share a class
-/// (#2612).
+/// octet and `network` (its `router` stays `None`), a stop is
+/// `BacnetStateError` with state "closed", a receive side that ended by
+/// itself `BacnetError`, and a failure to send is what [`to_py_err`] makes
+/// of it. A refusal and silence never share a class (#2612).
 pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -> PyErr {
     use bacnet_client::client::RoutingTableError;
     match err {
@@ -292,13 +293,16 @@ pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -
             py_err
         }
         RoutingTableError::InvalidArgument(why) => pyo3::exceptions::PyValueError::new_err(why),
-        // The client's dispatch ended: its stop, its link closing or its
-        // endpoint's node stopping, before or during the query (#2819). A
+        // The client's dispatch ended at a stop: the client's, its link's
+        // or its endpoint's node's, before or during the query (#2819). A
         // routing-table query changes nothing at the router.
         RoutingTableError::ClientStopped => lifecycle_error(
             bacnet_types::error::Lifecycle::Closed,
             "client stopped during routing_table()",
         ),
+        // The receive side ended by itself, as its link failing ends it
+        // (#3173): raised as a request's `ReceiveEnded` is.
+        RoutingTableError::ReceiveEnded { .. } => BacnetError::new_err(err.to_string()),
         RoutingTableError::Send(error) => to_py_err(error),
         other => BacnetError::new_err(other.to_string()),
     }
