@@ -175,7 +175,8 @@ impl StopGate {
     /// stays, so a link that comes back between a stop's last mark and the
     /// end of its tasks still reads as closed on purpose.
     pub(crate) fn reopened(&self) {
-        match &mut *self.lock() {
+        let mut gate = self.lock();
+        match &mut *gate {
             Gate::Open { closed }
             | Gate::Stopping {
                 closed,
