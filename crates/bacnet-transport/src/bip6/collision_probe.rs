@@ -90,8 +90,9 @@ impl Probe<'_> {
 
     /// Read `socket` into `buf` until `deadline`, and say whether another
     /// node on the link uses this VMAC. A read the selected link doesn't
-    /// take, or one with unusable metadata, is skipped and the window goes
-    /// on, as it does after a claim from off the link.
+    /// take, one with unusable metadata, or one a signal interrupted
+    /// (#3166), is skipped and the window goes on, as it does after a claim
+    /// from off the link.
     pub(super) async fn window(
         &self,
         socket: &impl ProbeSocket,
@@ -106,6 +107,8 @@ impl Probe<'_> {
             let received = match read {
                 Ok(Inbound::Datagram(received)) => received,
                 Ok(Inbound::OffLink) => continue,
+                // It took nothing off the socket: read again.
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                     debug!(error = %e, "Error during VMAC collision check");
                     continue;
@@ -579,6 +582,18 @@ mod tests {
         }
         let quiet = Scripted::new([Read::OffLink]);
         assert!(!window(&quiet, true).await.unwrap(), "the window closes");
+    }
+
+    /// #3166: a read a signal interrupted neither fails a required probe nor
+    /// ends an optional one's window: the claim after a run of them is seen.
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_read_is_read_again() {
+        let interrupted = || Read::Error(io::ErrorKind::Interrupted);
+        for required in [true, false] {
+            let socket = Scripted::new([interrupted(), interrupted(), interrupted(), collision()]);
+            let collided = window(&socket, required).await.unwrap();
+            assert!(collided, "required: {required}");
+        }
     }
 
     /// Another node probing for this VMAC is answered, and the window goes
