@@ -37,10 +37,11 @@ use crate::warn_throttle::WarnThrottle;
 #[non_exhaustive]
 pub struct Bip6ReceiveCounters {
     /// Failed socket reads, and datagrams without usable address metadata.
-    /// Most drop one datagram and reading goes on: one larger than the
-    /// receive buffer, one without usable metadata, and on Windows the
-    /// receive errors it reports for an earlier send. Any other error stops
-    /// the receive loop.
+    /// A read a signal interrupts is not one: it takes no datagram, is read
+    /// again and is not counted (#3166). Most drop one datagram and reading
+    /// goes on: one larger than the receive buffer, one without usable
+    /// metadata, and on Windows the receive errors it reports for an earlier
+    /// send. Any other error stops the receive loop.
     pub receive_errors: u64,
     /// Datagrams the socket read for another link: in normal mode, one that
     /// arrived on another interface or was sent to an address that is

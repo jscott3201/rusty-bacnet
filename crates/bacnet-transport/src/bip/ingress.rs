@@ -272,6 +272,10 @@ impl Listeners {
                     })
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                // A read a signal interrupted took nothing, so the socket is
+                // passed over as above: the earliest datagram held goes up,
+                // and a later round reads this socket again (#3166).
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return (*source, Err(error)),
             }
         }
