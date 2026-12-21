@@ -603,10 +603,12 @@ async fn a_data_less_ack_from_another_source_is_no_report() {
     client.stop().await.unwrap();
 }
 
-/// A link that closes mid-call ends the call at once as `ClientStopped`,
-/// not as silence after the whole wait.
+/// A link that closes mid-call, an end nobody asked for, ends the call at
+/// once with that end (#3173), not as silence after the whole wait, and a
+/// later call says so too, without waiting. Once the client is stopped, the
+/// stop is what a call reads, as a confirmed request's refusal does.
 #[tokio::test(start_paused = true)]
-async fn a_closed_link_ends_the_call_as_client_stopped() {
+async fn a_closed_link_ends_the_call_with_the_receive_end() {
     let (client, inbound, mut outbound) = started().await;
     let started_at = tokio::time::Instant::now();
     let (result, ()) = tokio::join!(
@@ -616,19 +618,59 @@ async fn a_closed_link_ends_the_call_as_client_stopped() {
             drop(inbound);
         }
     );
-    assert!(
-        matches!(result, Err(RoutingTableError::ClientStopped)),
-        "{result:?}"
-    );
+    let link_closed = |result: &Result<RoutingTable, RoutingTableError>| {
+        matches!(
+            result,
+            Err(RoutingTableError::ReceiveEnded {
+                end: ReceiveEnd::LinkClosed
+            })
+        )
+    };
+    assert!(link_closed(&result), "{result:?}");
     assert!(started_at.elapsed() < Duration::from_secs(1));
-    // A later call on the stopped client says so too, without waiting.
-    assert!(matches!(
-        client
-            .routing_table(&ROUTER, RoutingTableWait::default())
-            .await,
-        Err(RoutingTableError::ClientStopped | RoutingTableError::Send(_))
-    ));
+    let later = (client.routing_table(&ROUTER, RoutingTableWait::default())).await;
+    assert!(link_closed(&later), "{later:?}");
     client.stop().await.unwrap();
+    let stopped = (client.routing_table(&ROUTER, RoutingTableWait::default())).await;
+    assert!(
+        matches!(stopped, Err(RoutingTableError::ClientStopped)),
+        "{stopped:?}"
+    );
+}
+
+/// A stop the host asks for mid-call, of the client or of its link, ends
+/// the call at once as `ClientStopped`.
+#[tokio::test(start_paused = true)]
+async fn a_stop_mid_call_ends_it_as_client_stopped() {
+    for link in [false, true] {
+        let transport = TestTransport::builder()
+            .local_mac(&[1])
+            .start(bacnet_transport::test_transport::StartMode::Fresh(16))
+            .build();
+        let sent = transport.sent();
+        let client = BACnetClient::start(ClientConfig::default(), transport)
+            .await
+            .unwrap();
+        let started_at = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(
+            client.routing_table(&ROUTER, RoutingTableWait::default()),
+            async {
+                sent.wait_for_len(1).await;
+                if link {
+                    client.transport().stop().await.unwrap();
+                } else {
+                    client.stop().await.unwrap();
+                }
+            }
+        );
+        assert!(
+            matches!(result, Err(RoutingTableError::ClientStopped)),
+            "link {link}: {result:?}"
+        );
+        assert!(started_at.elapsed() < Duration::from_secs(1));
+        let end = [ReceiveEnd::Stopped, ReceiveEnd::LinkStopped][usize::from(link)];
+        assert_eq!(client.receive_end(), Some(end));
+    }
 }
 
 /// Bounds too large for the clock are an argument error, nothing sent.

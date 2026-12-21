@@ -121,7 +121,10 @@ impl<W: WebSocketPort> ScTransport<W> {
 
         // The goodbye marked the link closed when it had a hub socket; a
         // stop with none marks it here, before the receive task goes (#3160).
-        self.stop_gate.mark_closed();
+        // The last mark: a reconnect landing after it keeps it (#3173).
+        self.stop_gate.mark_last();
+        #[cfg(test)]
+        hold::before_abort(&self.stop_gate).await;
         let (recv_task, restore_task) = self.abort_background_tasks();
         if let Some(task) = recv_task {
             let _ = task.await;
@@ -164,7 +167,12 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// enters, and the receive task ends at the hub's answer or close
     /// without a reconnect, so its queue can close while the stop still
     /// waits, or after the stop is cancelled. With no request, it reads so
-    /// from the close, which ends the socket the receive task reads.
+    /// from the close that follows at once, which ends the socket the
+    /// receive task reads. Either way the mark is made under the hub
+    /// socket's slot lock, under which a reconnect forgets the mark before
+    /// it publishes a new socket (#3173): the two never cross, so a
+    /// goodbye to the lost socket is forgotten once the link is back, and
+    /// one to the new socket marks after the reconnect.
     async fn say_goodbye_to_hub(&self, budget: tokio::time::Instant) {
         let (Some(ws), Some(conn)) = (&self.ws_shared, &self.connection) else {
             return;
@@ -178,8 +186,8 @@ impl<W: WebSocketPort> ScTransport<W> {
             };
             let mut c = conn.lock().await;
             let disconnect_msg = c.build_disconnect_request().ok();
+            self.stop_gate.mark_closed();
             if disconnect_msg.is_some() {
-                self.stop_gate.mark_closed();
                 self.state_tx.send_replace(c.state);
             }
             (std::sync::Arc::clone(ws), disconnect_msg)
@@ -194,7 +202,6 @@ impl<W: WebSocketPort> ScTransport<W> {
                 let _ = tokio::time::timeout_at(wait, answered).await;
             }
         }
-        self.stop_gate.mark_closed();
         let grace = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);
         let _ = tokio::time::timeout_at(grace, ws.close(Some(super::CLOSE_NORMAL))).await;
     }
@@ -322,6 +329,46 @@ impl<T: Send + Sync + 'static> Drop for ReleaseOnAbort<T> {
     fn drop(&mut self) {
         if self.mark.is_set() {
             self.mark.release(&self.slot);
+        }
+    }
+}
+
+/// Where a test holds a stop (#3173): after its last mark, before it aborts
+/// the receive task, so that a reconnect can land between the two. Keyed by
+/// the transport's stop gate, so tests that run side by side don't see each
+/// other's.
+#[cfg(test)]
+pub(super) mod hold {
+    use crate::stopping::StopGate;
+    use bacnet_types::sync::MutexExt;
+    use tokio::sync::oneshot;
+
+    type Hold = (usize, oneshot::Sender<()>, oneshot::Receiver<()>);
+    static HOLDS: std::sync::Mutex<Vec<Hold>> = std::sync::Mutex::new(Vec::new());
+
+    fn key(gate: &StopGate) -> usize {
+        std::ptr::from_ref(gate) as usize
+    }
+
+    /// Hold the next stop of the transport whose gate is `gate` before its
+    /// abort: the receiver resolves once the stop is there, and the stop
+    /// goes on when the sender is used or dropped.
+    pub(in crate::sc) fn arm(gate: &StopGate) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached, reaching) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        HOLDS.locked().push((key(gate), reached, released));
+        (reaching, release)
+    }
+
+    pub(super) async fn before_abort(gate: &StopGate) {
+        let held = {
+            let mut holds = HOLDS.locked();
+            let at = holds.iter().position(|(at, ..)| *at == key(gate));
+            at.map(|at| holds.remove(at))
+        };
+        if let Some((_, reached, released)) = held {
+            let _ = reached.send(());
+            let _ = released.await;
         }
     }
 }

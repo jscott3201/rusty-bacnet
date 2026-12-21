@@ -4,7 +4,8 @@
 //! request open at that moment and one made after it both fail at once
 //! with [`Error::ReceiveEnded`] (paused time, well inside the APDU
 //! timeout), unconfirmed sends still go, the device purge and a managed
-//! COV renewal stop, and a stop the host makes reads as asked for.
+//! COV renewal stop, and a stop the host makes reads as asked for, also by
+//! a request its end woke from a pacing wait that looks after the stop.
 
 use std::sync::Arc;
 
@@ -213,6 +214,42 @@ async fn a_request_waiting_for_its_turn_names_the_receive_end() {
     assert!(
         matches!(waiting, Err(Error::ReceiveEnded { sent: false })),
         "{waiting:?}"
+    );
+    assert_eq!(rig.requests_sent().len(), 1, "the waiting one was not sent");
+}
+
+/// A stop that lands after the link's end, before a request the end woke
+/// from its pacing wait looks, reads as the stop, as a request refused at
+/// that moment does (#3173), though the end stays the link's.
+#[tokio::test(start_paused = true)]
+async fn a_stop_before_a_woken_waiting_request_looks_cuts_it_off() {
+    let mut rig = Rig::paced(60_000).await;
+    let open = request(&rig.client, 0x01);
+    rig.sent.wait_for_len(1).await;
+    let client = Arc::clone(&rig.client);
+    let waiting = client.confirmed_request(PEER, ConfirmedServiceChoice::WRITE_PROPERTY, &[0x02]);
+    tokio::pin!(waiting);
+    assert!(
+        timeout(Duration::from_millis(10), &mut waiting)
+            .await
+            .is_err(),
+        "the second request waits its turn"
+    );
+
+    let ended = rig.client.receive_ended();
+    rig.close_link();
+    assert_eq!(timeout(AT_ONCE, ended).await, Ok(ReceiveEnd::LinkClosed));
+    rig.client.stop().await.unwrap();
+    let waiting = timeout(AT_ONCE, waiting).await.expect("ended at once");
+    assert!(
+        matches!(waiting, Err(Error::RequestCutOff { sent: false })),
+        "{waiting:?}"
+    );
+    assert_eq!(rig.client.receive_end(), Some(ReceiveEnd::LinkClosed));
+    let open = open.await.unwrap();
+    assert!(
+        matches!(open, Err(Error::ReceiveEnded { sent: true })),
+        "{open:?}"
     );
     assert_eq!(rig.requests_sent().len(), 1, "the waiting one was not sent");
 }

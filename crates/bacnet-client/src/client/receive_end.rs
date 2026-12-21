@@ -228,20 +228,25 @@ impl Drop for LoopEnding {
     }
 }
 
-impl<T: TransportPort> BACnetClient<T> {
-    /// What a confirmed request still waiting for its pacing turn ends with
-    /// as the dispatch task ends: nothing of it was sent. An end nobody
-    /// asked for names itself, as a request made after it does; a stop
-    /// cuts the request off (#2720).
-    #[cold]
-    #[inline(never)]
-    pub(super) fn turn_cut_off(&self) -> Error {
-        match self.receive_end() {
-            Some(end) if !end.requested() => crate::tsm::receive_ended(false),
-            _ => super::requests::cut_off(false),
-        }
+/// What a confirmed request still waiting for its pacing turn ends with
+/// as the client's tasks end, with nothing of it sent: on the client's own
+/// request path, and at its destination on a node that audits it. An end
+/// nobody asked for names itself, as a request made after it does (#3173);
+/// a stop cuts the request off (#2720). The end is read from the TSM, as a
+/// registration refused at that moment reads it, not from the end's cell,
+/// where the first end stands: a stop that lands after the link's end, and
+/// before the woken request looks, reads as the stop. The TSM records the
+/// end before the end wakes the wait.
+#[cold]
+#[inline(never)]
+pub(super) fn turn_cut_off(tsm: &SyncMutex<Tsm>) -> Error {
+    match tsm.lock().unasked_end() {
+        Some(_) => crate::tsm::receive_ended(false),
+        None => super::requests::cut_off(false),
     }
+}
 
+impl<T: TransportPort> BACnetClient<T> {
     /// How the client's receive side ended, or `None` while it runs (#3160).
     ///
     /// The client hears every answer, I-Am and notification through its

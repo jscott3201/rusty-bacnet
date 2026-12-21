@@ -195,3 +195,24 @@ fn the_bindings_own_lifecycle_checks_raise_the_state_error() {
         }
     });
 }
+
+/// A routing-table query whose client's receive side ended by itself
+/// (#3173), as its link failing ends it, raises the base exception with the
+/// error's text, as a request's `ReceiveEnded` does: not the state error a
+/// stop raises.
+#[test]
+fn a_routing_table_query_the_receive_end_cut_off_raises_the_base_exception() {
+    use bacnet_client::client::{ReceiveEnd, RoutingTableError};
+    Python::initialize();
+    Python::attach(|py| {
+        let ended = RoutingTableError::ReceiveEnded {
+            end: ReceiveEnd::LinkClosed,
+        };
+        let text = ended.to_string();
+        let raised = routing_table_err(ended);
+        let value = raised.value(py);
+        assert!(value.get_type().is(py.get_type::<BacnetError>()), "{text}");
+        assert_eq!(value.str().unwrap().to_str().unwrap(), text);
+        assert!(text.contains("receive side ended"), "{text}");
+    });
+}

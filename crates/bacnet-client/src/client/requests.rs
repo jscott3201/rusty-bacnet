@@ -330,7 +330,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 match self.pacer.wait(key, &self.routing_query.ended).await {
                     Some(pace) => pace,
                     // Still waiting for its turn: nothing has gone out.
-                    None => return Err(self.turn_cut_off()),
+                    None => return Err(super::receive_end::turn_cut_off(&self.tsm)),
                 }
             } else {
                 pacing::PaceGuard::unpaced()

@@ -315,6 +315,7 @@ async fn skipped_retries_are_gated_but_disconnect_and_exhaustion_always_emit() {
                 connect_timeout_ms: 10,
                 hub_limits: &limits,
                 observer: &super::super::ScObserver::new(),
+                stop_gate: &crate::stopping::StopGate::default(),
             };
             assert!(
                 recovery

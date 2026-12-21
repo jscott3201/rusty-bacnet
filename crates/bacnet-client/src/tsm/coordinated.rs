@@ -261,6 +261,20 @@ impl Tsm {
         }
     }
 
+    /// The receive side's end nobody asked for (#3160), which a waiter the
+    /// end woke names, as a registration refused now would (#3173): a
+    /// routing-table query, and a request still waiting for its turn at its
+    /// destination on a node that audits it. `None` for an end an owner
+    /// asked for, for none, and once the client stopped, whose refusals are
+    /// the stop's from then on ([`Self::refusal`]).
+    #[cold]
+    pub(crate) fn unasked_end(&self) -> Option<ReceiveEnd> {
+        match self.receive_end {
+            Some(end) if !self.stopped && !end.requested() => Some(end),
+            _ => None,
+        }
+    }
+
     /// [`Self::register_coordinated_transaction_with_progress`] through the
     /// coordinator itself, while registrations are diverted: the request a
     /// node runs for its audited client (#2617), and each request of a

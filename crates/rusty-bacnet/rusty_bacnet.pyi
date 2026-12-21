@@ -7879,6 +7879,8 @@ class BACnetClient:
         reasons 1, 2 and 4 are ignored for local queries. Each bound is 0 to
         3600 seconds and ``wait`` may not exceed ``total`` (ValueError
         otherwise). A client stopped mid-call raises RuntimeError. A link
+        that fails mid-call, ending the client's receive side with no stop,
+        raises BacnetError, and so does a call made after that failure. A link
         that can't send the query for its own state or kind, such as a
         BACnet/SC link not connected to its hub, or a router-application
         client's link, which carries APDUs only, raises what that send's
