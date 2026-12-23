@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import legacyRoutes from '../../src/data/legacy-routes.json' with { type: 'json' };
 const base = '/rusty-bacnet/';
 
-test('legacy guides retain every section and raw link without duplicating the guide index', async ({ page, request }) => {
+test('legacy guides retain every section and raw link without duplicating the guide index', { tag: '@one-width' }, async ({ page, request }) => {
   const index = await (await request.get(base + 'llms.txt')).text();
   for (const route of legacyRoutes) {
     expect((await page.goto(base + route.from + '/'))?.status()).toBe(200);
@@ -28,7 +28,7 @@ test('legacy guides retain every section and raw link without duplicating the gu
   }
 });
 
-test('saved source-build fragment reaches the contributor guide without JavaScript', async ({ browser, baseURL }) => {
+test('saved source-build fragment reaches the contributor guide without JavaScript', { tag: '@one-width' }, async ({ browser, baseURL }) => {
   const context = await browser.newContext({ javaScriptEnabled: false, baseURL });
   try {
     const page = await context.newPage();

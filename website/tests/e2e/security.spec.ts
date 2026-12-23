@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { expectSampleNote } from './helpers';
 const base = '/rusty-bacnet/';
 
-test('security page shows the exact policy program and serves its downloads', async ({ page, request }) => {
+test('security page shows the exact policy program and serves its downloads', { tag: '@one-width' }, async ({ page, request }) => {
   const source = await readFile(new URL('../../examples/rust/sc-operator-policy/src/main.rs', import.meta.url), 'utf8');
   const manifest = await readFile(new URL('../../examples/rust/sc-operator-policy/Cargo.toml', import.meta.url), 'utf8');
   await page.goto(base + 'integrate/overview/');
