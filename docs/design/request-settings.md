@@ -1,13 +1,14 @@
 # Design: `LinkSpec`, `RequestSettings` and one builder per role (#2928)
 
-Status: **decided** (2026-12-06), except the one question in §11. The
-maintainer decided on 2026-12-04 that this note is written now and the
-builders are reshaped after #2617 step 5, and on 2026-12-05 that the two
-shared types land first, so the node builder is written once on them.
-Sections 3 to 8 are that PR ("PR 4" in [node-facade.md](node-facade.md)
-§12) in the detail it is built from; §9 outlines the builder reshape that
-follows the facade (PRs 14a and 14b). Line references are to dev at
-`3f9f6326f`; a path beginning `client/` is in `crates/bacnet-client/src/`,
+Status: **decided** (2026-12-06). The maintainer decided on 2026-12-04 that
+this note is written now and the builders are reshaped after #2617 step 5,
+and on 2026-12-05 that the two shared types land first, so the node builder
+is written once on them. Sections 3 to 8 are that PR ("PR 4" in
+[node-facade.md](node-facade.md) §12), which is **built**, as 4a (#3001)
+and 4b (#3012). §9 is the builder reshape that follows the facade (PRs 14a
+and 14b), **not built**; it was rewritten on 2026-12-23 in the detail it is
+built from. Line references are to dev at `3f9f6326f`, and in §9 to
+`d43b24073`; a path beginning `client/` is in `crates/bacnet-client/src/`,
 one beginning `server/` in `crates/bacnet-server/src/`, and one beginning
 `endpoint/` in `crates/bacnet-endpoint/src/`. BACnet references are clause
 numbers in ANSI/ASHRAE 135-2020.
@@ -146,6 +147,15 @@ pub trait LinkSpec: Sealed + Send + Sized {
 
     /// `peer` as a MAC on this link.
     fn peer_mac(peer: &Self::Peer) -> MacAddr;
+
+    /// The kind of data link, when the spec knows it. `None` for a
+    /// transport the caller built.
+    fn data_link(&self) -> Option<DataLink>;
+
+    /// The BACnet/SC port this link will dial for, whose certificates can
+    /// still be changed (#2852). `Some` only for `ScHubLink` and a `Mapped`
+    /// over it.
+    fn sc_port(&self) -> Option<&dyn ScPortBeforeDial>;
 }
 
 /// What a link may know of the node it will serve, as plain facts: the
@@ -159,11 +169,11 @@ impl<'a> LinkNode<'a> {
     pub const fn device(instance: u32) -> Self;
     /// An all-zero UUID is one the identity does not state.
     pub const fn with_device_uuid(self, uuid: [u8; 16]) -> Self;
-    /// The network type and MAC of each Network Port the identity declares.
-    pub const fn with_port_macs(self, ports: &'a [(NetworkType, MacAddr)]) -> Self;
+    /// The VMAC of each BACnet/SC Network Port the node declares.
+    pub const fn with_sc_port_macs(self, macs: &'a [MacAddr]) -> Self;
     pub const fn device_instance(&self) -> Option<u32>;
     pub fn device_uuid(&self) -> Option<[u8; 16]>;
-    pub const fn port_macs(&self) -> &'a [(NetworkType, MacAddr)];
+    pub const fn sc_port_macs(&self) -> &'a [MacAddr];
 }
 
 #[non_exhaustive]
@@ -186,12 +196,11 @@ pub struct LinkHandles {
 // Prebuilt transport, who cannot write a literal of a non_exhaustive type.
 ```
 
-`LinkSpec`, the six specs, `LinkNode`, `OpenLink` and `LinkHandles` are
-built (PR 4a) as `bacnet_transport::link`, and the three endpoint builders
-open their transports through them. Two things this section named wait for
-the PR that first uses them: the re-exports from `bacnet-client`,
-`bacnet-server` and `bacnet-endpoint`, and the `Mapped<L, F>` adapter,
-which is made only by a builder's `map_transport` (5a).
+`LinkSpec`, the six specs, `LinkNode`, `OpenLink` and `LinkHandles` were
+built in PR 4a as `bacnet_transport::link`, and the `Mapped<L, F>` adapter,
+which a builder's `map_transport` makes, in 5a. `data_link` and `sc_port`
+came later, with the BACnet/SC certificate storage. 14a adds one more
+method, `local_receive_apdu_capacity` (§9.3).
 
 **Sealed (decision, lead, 2026-12-06).** Only the specs of
 `bacnet_transport::link` implement `LinkSpec`, and only they make an
@@ -227,7 +236,7 @@ endpoint builder makes today, in the spec:
 |---|---|---|---|
 | `BipLink` | nothing | | the broadcast address and port |
 | `Bip6Link` | `device_instance`: `Some` derives the VMAC from it, `None` takes a random one. The spec has no instance of its own, so a node's VMAC cannot disagree with its identity | | `None` |
-| `ScHubLink`, `ScSocketLink` | `device_uuid`, and `port_macs` of the virtual network type with six octets | a UUID that is stated and differs from the spec's; SC ports declared and none with the spec's VMAC (the two refusals of `check_identity`) | the VMAC |
+| `ScHubLink`, `ScSocketLink` | `device_uuid`, and `sc_port_macs` | a UUID that is stated and differs from the spec's; SC ports declared and none with the spec's VMAC (the two refusals of `check_identity`) | the VMAC |
 | `MstpLink` | nothing | | this station |
 | `Prebuilt` | nothing | | `None` |
 
@@ -253,8 +262,8 @@ do without, and bare-name setters for the rest. Timers are `Duration`.
 |---|---|---|---|---|---|
 | `BipLink` | `(interface: Ipv4Addr, port: u16, broadcast: Ipv4Addr)` | `share_port_by_address`, `share_wildcard_port`, `mode(BipMode)`, `multicast`, `release_previous_bbmd`, `bbmd_resolver` | `BipTransport` | `SocketAddrV4` | none |
 | `Bip6Link` | `(interface: Ipv6Addr, port: u16)` | `share_wildcard_port`, `foreign_device`, `release_previous_bbmd`, `bbmd_resolver` | `Bip6Transport` | `Bip6Vmac` (3 octets) | `ipv6` |
-| `ScHubLink` | `(hubs: ScHubDialer, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat(interval, timeout)`, `reconnect(ScReconnectConfig)`, `npdu_admission_policy` | `ScTransport<TlsWebSocket>` | `Vmac` | `sc-tls` |
-| `ScSocketLink<W>` | `(socket: W, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat`, `connect_timeout`, `reconnect`, `npdu_admission_policy` | `ScTransport<W>` | `Vmac` | none |
+| `ScHubLink` | `(hubs: ScHubDialer, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat(interval, timeout)`, `reconnect(ScReconnectConfig)`, `disconnect_wait`, `npdu_admission_policy` | `ScTransport<TlsWebSocket>` | `Vmac` | `sc-tls` |
+| `ScSocketLink<W>` | `(socket: W, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat`, `connect_timeout`, `reconnect`, `disconnect_wait`, `npdu_admission_policy` | `ScTransport<W>` | `Vmac` | none |
 | `MstpLink<S>` | `(serial: S, station: u8)`, or `from_config(serial, MstpConfig)` for a caller that holds a whole configuration (the endpoint builder), so a field added to `MstpConfig` cannot be left at a default there | `max_master`, `max_info_frames`, `baud_rate`, `extended_frames`, `usage_timeout`, `reply_timeout`, `transmit_latency_pad`, `execution_mode` | `MstpTransport<S>` | `u8` | none |
 | `Prebuilt<T>` | `Prebuilt::new(transport)` | `handles(LinkHandles)` | `T` | `MacAddr` | none |
 
@@ -297,7 +306,7 @@ that apply to it as Breaking notes with a migration line.
 | B/IP client and server builders (`BipLink`) | **Decision (lead, 2026-12-06):** at this cutover `BipLink` refuses `release_previous_bbmd` without a foreign-device mode, as `Bip6Link` does. Today the spec accepts it, because the endpoint builder does, and the transport warns and drops the flag; the flag is lost today anyway. PR 4a leaves `BipLink` as it is so the endpoint builder does not change |
 | B/IPv6 client and server builders (`Bip6Link`) | stricter: `release_previous_bbmd` without `foreign_device` is refused; today it is accepted and dropped with a warning |
 | Every SC builder | stricter: a heartbeat interval or timeout that is not whole milliseconds is refused (only reachable where the builder takes a `Duration`) |
-| `ScServerBuilder` | stricter, all before the dial: the VMAC refusals (zero, broadcast), the heartbeat range check and the dialer's hub URL checks, which today surface only from the dial or from `start()`; the identity check (UUID, SC port VMAC), which it does not make today. Different: the dial goes through `ScHubDialer`, so it has the dialer's connect bound (10 s by default) and the reconnect path uses the dialer's connector, not the builder's own closure |
+| `ScServerBuilder` | stricter, all before the dial: the VMAC refusals (zero, broadcast), the heartbeat range check and the dialer's hub URL checks, which today surface only from the dial or from `start()`. The identity check (UUID, SC port VMAC) it has made itself since #2852, so only the text of the refusal is the spec's. Different: the dial goes through `ScHubDialer`, so it has the dialer's connect bound (10 s by default; today's has none), the reconnect path uses the dialer's connector, and the dialer's failover hub, connect timeout and the link's admission policy can be set on a server for the first time |
 | `ScClientBuilder` | the VMAC refusal has the spec's text, and the order of refusals is the spec's (VMAC, UUID, reconnect, heartbeat, admission policy, identity, then the dialer); stricter: the heartbeat range check and the identity check now come before the dial |
 | MS/TP builders | none: `MstpLink` runs `MstpConfig::validate` and the echo check, which the builders run |
 
@@ -466,8 +475,8 @@ one field, `budgets: ServiceBudgets`, and the builder one setter,
 are public here, unlike `RequestSettings`, because each is already a
 checked type and a server reads them by name on the request path.
 
-It lands in 14a, not in PR 4: nothing in the node facade reads a budget,
-and the type touches 21 call sites in server tests.
+It lands in 14a, not in PR 4: nothing in the node facade reads a budget.
+About 60 lines in 32 files call one of the seven setters today.
 
 ## 6. Conventions
 
@@ -599,37 +608,43 @@ the PR's `-migration.md` fragment:
 | the session's pacing message, `endpoint session min-request-interval .. ms is more than .. ms` | the one message of `RequestSettings` |
 
 The link half (the specs, and the endpoint builders opening through them)
-adds API and breaks nothing. Whether the two halves are one PR is §11.
+adds API and breaks nothing. The two halves were built as two PRs, 4a and
+4b (§11).
 
 ## 9. The builder reshape (#2928's build, PRs 14a and 14b)
 
-Outline only. The reshape is two PRs for the count gate, as the facade is
-([node-facade.md](node-facade.md) §10): the counts harness builds its
-standalone pair with the server's and the client's `bip_builder()`
-(`benchmarks/counts/src/setup.rs:60`, `:73`), and one harness source is
-built against both trees.
+This section is what both PRs are built from. It was rewritten on
+2026-12-23 against dev at `d43b24073`; its line references are to that
+commit, and a decision marked (lead, 2026-12-23) was made in that rewrite.
 
-- **14a** adds `ClientBuilder<L>` and `ServerBuilder<L>`, moves the configs
-  onto them, and keeps every per-link builder and constructor as a thin
-  wrapper that translates its arguments and calls the new builder. The
-  harness is unchanged, so the gate compares the new build path and config
-  layout with dev's. The two default changes land here. So does
-  `bacnet-ops`'s `apdu_timeout(Duration)`
-  (`crates/bacnet-ops/src/client/connect.rs`), which predates PR 4 and cuts
-  its argument to whole milliseconds, so half a millisecond is refused as
-  "APDU timeout 0 ms": it hands the `Duration` over as given once the
-  builders take one, and the fraction is refused as a fraction. Also
-  open for 14a: `Store::save` returns `validate()`'s errors and the 64 KiB
-  refusal without the profile's name, unlike `load`.
-- **14b** moves the harness and every caller to the new builders and
-  deletes the wrappers. The old builders are on dev for one PR and in no
-  release.
+### 9.1 What each PR holds
 
-### 9.1 Client
+The reshape is two PRs for the count gate, as the facade is
+([node-facade.md](node-facade.md) §10): one harness source is built against
+both trees, and the harness makes its standalone pair with the server's and
+the client's `bip_builder()` (`benchmarks/counts/src/setup.rs`) and its node
+with `.server(BACnetServer::generic_builder())`
+(`benchmarks/counts/src/bin/node_counts.rs:175`).
+
+| | 14a | 14b |
+|---|---|---|
+| Builders | `ClientBuilder<L>`, `ServerBuilder<L>` and `ServerBuilder<OnNode>` are added. Every old builder stays, but only translates and calls the new one (§9.6) | the old builders and their constructors are deleted |
+| Configs | every change to `ClientConfig`, `ServerConfig`, `ClientOptions` and `DeviceIdentity` | none |
+| Defaults | the two default changes (§9.5) | none |
+| Callers | only what stops compiling, `bacnet-ops`'s connect builders, and the node | everything else, the counts harness and the docs included |
+| Harness | unchanged | moves to the new builders |
+
+They merge back to back, with no release between them, so the old names are
+in no release beside the new ones. **All config breaks are in 14a.** An
+application that starts from a config and its own transport
+(`BACnetClient::start`, `BACnetServer::start*`) changes once, at 14a, and
+14b does not touch it.
+
+### 9.2 Client
 
 ```rust
-#[must_use]
-pub struct ClientBuilder<L: LinkSpec> { link: L, config: ClientConfig, options: ClientOptions }
+#[must_use = "a builder does nothing until build() or open()"]
+pub struct ClientBuilder<L: LinkSpec> { link: L, settings: Box<ClientSettings> }
 
 impl BACnetClient {
     pub fn builder<L: LinkSpec>(link: L) -> ClientBuilder<L>;
@@ -637,90 +652,599 @@ impl BACnetClient {
 impl<L: LinkSpec> ClientBuilder<L> {
     pub fn requests(self, settings: RequestSettings) -> Self;
     pub fn max_apdu_length(self, len: u16) -> Self;
-    pub fn segmentation(self, segmentation: Segmentation) -> Self;
-    pub fn device_instance(self, instance: u32) -> Self;   // LinkNode, for B/IPv6
     // ... each client setter, once ...
     pub fn map_transport<U, F>(self, wrap: F) -> ClientBuilder<Mapped<L, F>>;
+    /// Check everything, then open the link. Nothing is started.
+    pub async fn open(self) -> Result<OpenedClient<L::Transport>, Error>;
+    /// `open`, then `start`.
     pub async fn build(self) -> Result<BACnetClient<L::Transport>, Error>;
+}
+impl ClientBuilder<Bip6Link> {
+    /// Derive the VMAC from a Device instance. Without it, a random one.
+    pub fn device_instance(self, instance: u32) -> Self;
+}
+
+/// A client whose link is open and which has not started.
+#[must_use = "an opened client does nothing until start()"]
+pub struct OpenedClient<T> { /* transport, handles, settings */ }
+impl<T: TransportPort + 'static> OpenedClient<T> {
+    pub fn link(&self) -> &LinkHandles;
+    pub async fn start(self) -> Result<BACnetClient<T>, Error>;
 }
 ```
 
-- Deleted in 14b: `BipClientBuilder`, `Bip6ClientBuilder` and
-  `ScClientBuilder`, with `bip_builder()`, `bip6_builder()`, `sc_builder()`
-  and `generic_builder()`. `ClientBuilder<T>` over a transport becomes
-  `ClientBuilder<Prebuilt<T>>`.
-- One `build()`. `build_any` and `build_into` become `map_transport`. The SC
-  builder's `*_with_events` terminals go: the events come from
-  `LinkHandles::sc`, which the built client keeps.
-- `ClientConfig` loses `interface`, `port`, `broadcast_address` and the two
-  share flags to `BipLink`.
-- A standalone client's default segment timeout moves from its APDU timeout
-  (6 s) to 5 s, with a migration row; an explicit setting still wins.
-- `bacnet-ops`'s connect builders (`BipConnect` and the others,
-  `crates/bacnet-ops/src/client/connect.rs:176`) wrap `ClientBuilder<L>`
-  and keep their own surface.
+**Setters**, each written once: `requests`, `max_apdu_length`,
+`max_segments`, `segmentation`, `proposed_window_size`,
+`accept_complex_ack_for_simple_services`, `cov_channel_capacity`,
+`event_channel_capacity`, `confirmed_cov_notification_ack_policy`,
+`request_records`, and `network_number` (§9.7). The four timer setters
+(`apdu_timeout_ms`, `apdu_retries`, `apdu_segment_timeout_ms`,
+`min_request_interval_ms`) become `requests`.
 
-### 9.2 Server
+`bacnet-client` and `bacnet-server` re-export `bacnet_transport::link`, as
+`bacnet-endpoint` does, so a builder and its link come from one crate.
+
+`device_instance` exists only for `Bip6Link`, because it does nothing on
+any other link, and a setting that does nothing should not compile. It is
+called before `map_transport`.
+
+**`open` checks, then opens:** the request settings, the options and the
+client's own checks (`validate_request_settings`, `validate_window`), then
+`link.validate(node)`, then `link.open(node)`. The node is
+`LinkNode::silent()`, or `LinkNode::device(instance)` for B/IPv6.
+
+**Every way of finishing the SC builder has one replacement.** The old
+builder has six terminal methods because each combines two choices, the
+transport type and whether the caller gets the events. In the new builder
+the two are separate calls:
+
+| Today | Becomes | Callers to move in 14b |
+|---|---|---|
+| `build_any()` (all four builders) | `.map_transport(AnyTransport::from).build()` | `bacnet-ops` `client/connect.rs:243`, `:288`, `:381` (these move in 14a, below); tests `bacnet-client` `tests/build_any.rs`, `tests/sc_peer_info.rs`, `client/sc_builder_tests.rs`, `client/transport_access_tests.rs`; benchmarks `tests/client_build_any*.rs`, `tests/sc_mtls/node_reconnect.rs:178` |
+| `build_into::<T>()` | `.map_transport(T::from).build()` | Python `client/client_methods/lifecycle.rs:309`, `:331`; its `client/state_tests.rs` |
+| `build_with_events()` | `.open()`, then `link()`, then `start()` | the TUI, `crates/bacnet-cli/src/tui/worker/session.rs:267`; tests `bacnet-endpoint` `tests/node_links.rs:187`, `tests/sc_link.rs:213`, `bacnet-client` `tests/sc_observability.rs:336` |
+| `build_into_with_events::<T>()` | `.map_transport(T::from)`, then as above | Python `lifecycle.rs:381` |
+| `build_any_with_events()` | `.map_transport(AnyTransport::from)`, then as above | one test, `sc_observability.rs:366` |
 
 ```rust
-#[must_use]
-pub struct ServerBuilder<L> { link: L, config: ServerConfig, /* db, bindings, clock */ }
+let opened = BACnetClient::builder(ScHubLink::new(hubs, vmac, uuid))
+    .map_transport(AppTransport::from)
+    .open()
+    .await?;
+// Subscribed before the start, so the first `Connected` is not missed.
+let events = opened.link().sc.as_ref().map(|sc| sc.connection_events());
+let client = opened.start().await?;
+```
+
+**Why `open` and `start` are two calls (lead, 2026-12-23).** The outline
+had the events come from the built client. That loses the first `Connected`
+event, which is sent while the client starts. The TUI and the Python client
+both depend on it (#1908). The node solves this the same way: `build()`
+gives a node whose `link()` can be read before `start()`. The client itself
+keeps no handles: `LinkHandles` is `Clone`, a caller that wants one takes
+it from `OpenedClient`, and `BACnetClient`'s layout does not change.
+
+**`bacnet-ops`.** `BipConnect`, `Bip6Connect`, `ScConnect` and
+`MstpConnect` keep their public surface. Inside, each stops holding a
+low-level builder and holds the link's arguments and its `Kept`, which
+gains a `RequestSettings` and the record sink; `connect()` makes the link
+spec and calls the new builder. This is in 14a, because the
+`common_settings!` macro writes through setters that go. Two defects go
+with it:
+
+- `apdu_timeout(Duration)` cuts its argument to whole milliseconds today
+  (`millis`, `connect.rs:29`), so half a millisecond is refused as "APDU
+  timeout 0 ms". It passes the `Duration` on, and the fraction is refused
+  as a fraction.
+- `Store::save` returns `validate()`'s errors and the 64 KiB refusal
+  without the profile's name, unlike `load`. It names the profile.
+
+### 9.3 Server
+
+```rust
+#[must_use = "a builder does nothing until build()"]
+pub struct ServerBuilder<L> { link: L, settings: Box<ServerSettings> }
+
+/// The link of a server that runs on a node's seat: it has none.
+pub struct OnNode(());
 
 impl BACnetServer {
     pub fn builder<L: LinkSpec>(link: L) -> ServerBuilder<L>;
-    /// The settings of a server on a node's seat: no link, database,
-    /// registered Network Port or storage path to set.
     pub fn on_node() -> ServerBuilder<OnNode>;
 }
 impl<L> ServerBuilder<L> {
     // Every policy, handler and budget setter, once, for every L.
-    pub fn requests(self, settings: RequestSettings) -> Self;
     pub fn budgets(self, budgets: ServiceBudgets) -> Self;
+    pub fn clock(self, clock: impl Into<DeviceClock>) -> Self;
+    pub fn sc_port_persistence(self, storage: Arc<dyn ScPortPersistence>) -> Self;
 }
 impl<L: LinkSpec> ServerBuilder<L> {
+    pub fn requests(self, settings: RequestSettings) -> Self;
     pub fn device(self, identity: DeviceIdentity) -> Self;
     pub fn database(self, db: ObjectDatabase) -> Self;
     pub fn registered_network_port(self, oid: ObjectIdentifier) -> Self;
     pub fn device_storage_path(self, path: impl Into<PathBuf>) -> Self;
+    pub fn map_transport<U, F>(self, wrap: F) -> ServerBuilder<Mapped<L, F>>;
     pub async fn build(self) -> Result<BACnetServer<L::Transport>, StartError>;
 }
 ```
 
-- Deleted in 14b: `BipServerBuilder`, `ScServerBuilder` and
-  `SeatedServerBuilder`, with the server's `bip_builder()`, `sc_builder()`
-  and `generic_builder()`. About 86 of the 106 builder methods are
-  duplicates today; each setting is then written once, and
-  `discovery_policy` cannot be missed on one link.
-- `NodeBuilder::server` takes `ServerBuilder<OnNode>`. The four refusals in
-  `check_server_builder` (a transport, a database, a registered port, a
-  storage path on the builder) become unrepresentable,
-  `NodeBuilderFacts` (`server_seat.rs:382`) shrinks to what is left, and
-  `NodeBuilder::map_transport` no longer has to come before `server(..)`.
-- `ServerConfig` loses its five link fields, gains `requests` and `budgets`,
-  and `event_enrollment_interval_secs` becomes
-  `event_enrollment_interval: Duration`.
+- **What only a server with a link has:** `requests`, `device`, `database`,
+  `registered_network_port`, `device_storage_path`. On a node those are the
+  node's, so on `ServerBuilder<OnNode>` they do not exist. The outline had
+  `requests` on both; a node has one `RequestSettings`, its own (lead,
+  2026-12-23).
+- **What both have:** `device_binding`, `audit_reporters`,
+  `audit_notification_sink`, `enable_fault_detection`,
+  `enable_event_enrollment`, `event_enrollment_interval(Duration)`,
+  `discovery_policy`, `cov_policy`, `request_admission_policy`,
+  `time_sync_policy`, `mutation_policy`, `policy`, the four `dcc_*`
+  setters, `password_throttle`, `reinit_password`, `on_reinitialize`,
+  `clock_zone_writable`, `sc_port_persistence`, `budgets`, `clock`, and two
+  that have a field and no setter today: `on_time_sync` and `object_types`.
+- **A new config field needs a setter.** A new test sets each field through
+  the builder and then destructures `ServerConfig` with no `..`, so a field
+  added later does not compile until the test names it. `discovery_policy`,
+  `audit_reporters` and `registered_network_port` are all missing from
+  `ScServerBuilder` today, and nothing said so.
+- The settings are boxed, as `NodeSettings` is: a builder is moved by each
+  setter, and unboxed moves grew a caller's `poll` frame past what the
+  count rows allow (#2617).
+
+#### The order `build()` works in
+
+One order for every link. Steps 1 to 4 make every check that needs no
+network, and nothing is bound or dialed before step 5. **Every refusal, at
+any step, hands the database back** in its `StartError`, as today.
+
+1. **Settings.** `requests.validate()`, `budgets.validate()`, each policy,
+   the DCC and time synchronization settings, admission, the segment
+   timeout's deadline. A `registered_network_port` is refused unless
+   `link.data_link()` is B/IP or B/IPv6, as the node refuses it. When the
+   link is BACnet/SC the binding table is checked for the broadcast VMAC
+   here; on other links the start's group rule checks it, as today.
+2. **Identity and link.** When `link.sc_port()` is `Some` and the identity
+   states no device UUID, the identity takes the link's, as
+   `ScServerBuilder` does today. Then `link.validate(node)`, with a
+   `LinkNode` holding the Device instance, the UUID and the MACs of the
+   identity's SC ports. A `ServerBuilder<Bip6Link>` so derives its VMAC
+   from its Device instance.
+3. **Database.** `prepare_database` with the link's receive capacity,
+   which the link must now say before it is open (below).
+4. **BACnet/SC ports.** When `link.sc_port()` is `Some`: check the
+   database's SC ports against the link (`db.check_sc_ports`), then restore
+   what the storage holds (§9.4).
+5. **Open.** `link.open(node)`, boxed.
+6. **Start**, with the TLS algorithms the open link reports (§9.4). It
+   checks the receive capacity again against the transport it was given, so
+   a wrapper that takes less than its link is still caught.
+
+`ScServerBuilder` works in this order today. For B/IP and the generic
+builder the change is that the checks of step 3 come before the bind.
+
+**One method is added to `LinkSpec`:** `fn local_receive_apdu_capacity(&self)
+-> u16`. The trait is sealed, so this breaks nobody. B/IP and B/IPv6 return
+their transport's constant, MS/TP `MstpConfig::max_apdu_length()`, SC its
+constant, `Prebuilt` asks its transport, `Mapped` forwards.
+
+### 9.4 BACnet/SC on a server: certificates, storage and the PICS
+
+Two things `ScServerBuilder` does today arrived after the outline of this
+section, and the new builder keeps both. The outline named neither.
+
+**The stored certificate set is in force before the first dial** (#2852).
+The restore itself is one function, `restore_before_dial`
+(`server/server/sc_port_start.rs:429`), but the steps around it (the check
+of the database's SC ports, reading them, the refusals) are written three
+times: in `ScServerBuilder` (`server/server/sc_builder.rs`), in the node
+(`Prepared::restore_sc_port`, `endpoint/node_build.rs`) and in the Python
+crate for its standalone SC server (`crates/rusty-bacnet/src/sc_port.rs:166`).
+
+- 14a makes **one function in `bacnet-server`** that takes the server's
+  config, the database and the link's `&dyn ScPortBeforeDial` and does all
+  of step 4. `ServerBuilder::build` and the node call it.
+- 14b moves Python's standalone SC server onto
+  `builder(ScHubLink).map_transport(AppTransport::from)`, and its own copy
+  goes. That server fills its database after the dial today; it fills it
+  before `build()` instead, and a refusal hands the database back, which it
+  already takes the registrations from (`take_back`).
+
+**Where the storage belongs: on the server builder, for every link and for
+`OnNode` (lead, 2026-12-23).** `sc_port_persistence` stays a field of
+`ServerConfig` and a setter of `ServerBuilder<L>`, next to
+`on_reinitialize`. Reasons:
+
+- The storage has two users: the restore before the dial, and the
+  Network Port object's writes and its activation while the server runs.
+  The second is the server's work. A link spec that held the storage would
+  have to hand it over.
+- Activating a pending set is a ReinitializeDevice, so the storage and that
+  handler are one decision and are set in one place.
+- It is where a node reads both from already (maintainer, 2026-12-14). A
+  node with no `server(..)` has the default server settings, and so no
+  storage.
+
+| Server | Restores before the dial | Why |
+|---|---|---|
+| `builder(ScHubLink)` | yes | the link reports its port through `sc_port()` |
+| `builder(ScHubLink).map_transport(wrap)` | yes | `Mapped` forwards `sc_port()`; this is how an application that wraps its SC link keeps the restore |
+| `on_node()`, the node over either of the above | yes | the node calls the same function with the node's database |
+| `Prebuilt`, `ScSocketLink` | no: a stored set is refused at start | the connection was made before the server existed. The refusal is today's |
+
+**The TLS algorithms the PICS states** (#2871) come from the port's TLS
+configuration. Today `ScServerBuilder` reads them from its own `ScPortTls`
+and sets `BACnetServer::sc_tls`; nothing else sets it. So **a node's server
+over BACnet/SC generates a PICS that names no TLS algorithms**, and a
+`PicsConfig` that contradicts the link is not refused there. 14a closes
+that gap with one source for both:
+
+- `ScLinkMonitor::tls_algorithms(&self) -> Option<ScTlsAlgorithms>`, read
+  from the port configuration bound to the monitor's observer
+  (`bind_port_tls`, which `ScHubDialer::connect` calls after its
+  connectors are made, failover included). `None` on a link with no port
+  TLS configuration, such as `ScSocketLink`.
+- `build()` reads it from `OpenLink::handles` after the open and before the
+  start. The handles are taken before a wrap, so `map_transport` loses
+  nothing.
+- The node reads it from its own handles and gives it to the server with
+  the seat (§9.6).
+
+Reading it once is enough: the algorithms follow from the policies and from
+this end's own key, and neither a restore nor an activation changes the
+key. The node's PICS changes, so 14a has a Fixed fragment for it, and a
+node whose `PicsConfig` names other algorithms is now refused with
+`PicsScTlsMismatch`, as a standalone server is.
+
+### 9.5 Configs and defaults
+
+- `ClientConfig` and `ServerConfig` lose `interface`, `port`,
+  `broadcast_address`, `share_port_by_address` and `share_wildcard_port`.
+  An application that calls `start(config, transport)` with its own
+  `BipTransport` sets them on the transport, where they already take
+  effect.
+- `ServerConfig` gains `requests` and `budgets` (§5), and
+  `event_enrollment_interval_secs` becomes `event_enrollment_interval:
+  Duration`.
 - **The server's request timeout.** `cov_retry_timeout_ms` and
-  `notification_retries` become `requests: RequestSettings`, defaulting to
-  6 s and 3 retries. A standalone server's confirmed notifications then
-  wait 6 s where they waited 3 s, and its Device states the value in use.
-  Migration row: a site that wants 3 s sets it, and its Device then says
-  3000.
+  `notification_retries` become `requests: RequestSettings`, with its
+  defaults of 6 s and 3 retries. A standalone server's confirmed
+  notifications then wait 6 s where they waited 3 s. A site that wants 3 s
+  sets it.
 - **The segment timeout** moves from `DeviceIdentity` into
-  `RequestSettings` with a default of 5 s, so no served Device changes what
-  it states, and the two-holder rule of §8 ends.
-  `DeviceIdentity::with_apdu_segment_timeout_ms` goes.
+  `RequestSettings`, and is 5 s for every holder when not set. No served
+  Device changes what it states; a standalone client's default moves from
+  its APDU timeout (6 s) to 5 s. `DeviceIdentity::apdu_segment_timeout_ms`
+  and `with_apdu_segment_timeout_ms`, `segment_timeout_is_set` and
+  `without_segment_timeout` go, and with them the two-holder rule of §8. A
+  Device that does not segment still states no APDU_Segment_Timeout.
+- **What the Device states is what the server does (lead, 2026-12-23).**
+  The rule a node has today (`node_contradictions`,
+  `server/server/server_seat.rs:622`) becomes the rule for both, for all
+  three values. A Device that declares the object model's defaults is given
+  the values in force; one that declares those values is kept; one that
+  declares others is refused before I/O, naming both.
+  `DeviceRuntime::set_apdu_timing` gains the segment timeout, and
+  `DeviceConfig` a segment timeout beside its other two timers. For a
+  standalone server this refusal is new, for APDU_Timeout and
+  Number_Of_APDU_Retries, where today a Device may state anything.
 - The transports' `with_*_ms` setters and `ScHubDialer::connect_timeout_ms`
-  become `Duration` in the same PR as the builder that calls them.
+  become `Duration`, in 14a, with their unit out of the name (§6).
+- `BipLink` refuses `release_previous_bbmd` without a foreign-device mode
+  (§3.2).
 
-### 9.3 Order
+### 9.6 The node, and the old builders during 14a
 
-Within 14a the client comes first, as its own commit: it is the smaller
-surface and the counted rows run through it. Then the server with
-`ServiceBudgets`. PR 13 (the Python constructors,
-[node-facade.md](node-facade.md) §12) lands before 14a; Python's keywords
-do not change shape with the Rust builders.
+**`NodeBuilder::server` accepts both builders for one PR.** The harness
+passes `BACnetServer::generic_builder()`, and 14a must take it unchanged
+beside `on_node()`. The candidate in the node note,
+`impl Into<ServerBuilder<OnNode>>`, **does not compile**: nothing in the
+call fixes the old builder's transport parameter (E0283). A trait generic
+over the transport does, and was tried with rustc 1.97.0 on a reduced copy
+of the types:
 
-## 10. Tests and counts
+```rust
+/// In `bacnet_server::host`, sealed. Goes in 14b.
+pub trait NodeServer<T>: Sealed {
+    fn into_node_server(self) -> Result<ServerBuilder<OnNode>, Error>;
+}
+impl<T> NodeServer<T> for ServerBuilder<OnNode> { /* itself */ }
+impl<T: TransportPort + 'static> NodeServer<T> for TransportServerBuilder<T> {
+    /* its checks, then its settings */
+}
+
+impl<L: LinkSpec> NodeBuilder<L> {
+    pub fn server(self, builder: impl NodeServer<L::Transport>) -> Self;
+}
+```
+
+- The four refusals (a transport, a database, a registered port, a storage
+  path) and the refusals of a different identity, timeout or retry count
+  move into the old builder's conversion. `NodeBuilder` keeps the `Err` and
+  returns it from `build()`, where these are refused today. In 14b
+  `server` takes `ServerBuilder<OnNode>`, and the trait and the refusals
+  are deleted: none of them can be written any more. The check of the
+  database's Device stays (§9.5).
+- The node stores a `ServerBuilder<OnNode>`, which names no transport, so
+  **`map_transport` may come after `server(..)` from 14a on**.
+  `mapped_after_server` and its test go.
+- `read_only_server()` returns `ServerBuilder<OnNode>` and loses its type
+  parameter. The harness's call (`node_counts.rs:193`) compiles unchanged.
+- `SeatedServerBuilder`, `ServerBuilder::seat` and the host traits
+  `NodeServerBuilder` and `NodeSeatedServerBuilder` are replaced by one
+  sealed host trait on `ServerBuilder<OnNode>` with two methods: the checks
+  before the link starts, and `build_on_seat(NodeParts)`. `NodeParts` holds
+  what the node gives: the seat, the identity, the database, the start
+  gate, the registered port, the ReinitializeDevice observer and the TLS
+  algorithms. A part added later is then a field the compiler asks for, not
+  a setter that can be forgotten.
+- On the client's side `ClientBuilder::seat` and `SeatedClientBuilder` have
+  no caller but tests: a node starts its client with `start_on_seat` and
+  `start_on_audited_seat`. They go in 14a, and those tests use the node.
+
+**The old builders.** The new types take the names `ClientBuilder` and
+`ServerBuilder`, and today's generic builders have them. For the length of
+14a the old two are renamed `TransportClientBuilder<T>` and
+`TransportServerBuilder<T>`, hidden from the docs, and are what
+`generic_builder()` returns. No caller of the constructor notices; the
+places that write the type's name change in 14a (`rusty-bacnet`:
+`sc_port.rs:154`, `reinitialize.rs:405`, `server/settings.rs:182`,
+`server/start_plan.rs:237`, `:260`, `node/class.rs:175`, `:304`,
+`endpoint/server_role.rs:115` where PR 12 has not deleted it;
+`bacnet-endpoint`: `node.rs:288`, `node_builder.rs`, `node_build.rs`,
+`node_server_seat.rs`; `bacnet-ops`: `client/connect.rs:422`).
+
+Each old builder keeps today's setters and signatures over the **same boxed
+settings** the new builder uses, and its link arguments beside them. Its
+terminal methods build the link spec and call the new `build()` or
+`open()`. It makes no check of its own except the conversion above, and
+**its old build path is deleted in 14a, not in 14b**: that is what makes the
+14a count run measure the code that stays.
+
+### 9.7 Settings asked for since: #3153, #3154, #3157
+
+These three may be built before or after 14a. Each gets its final shape on
+a type that the reshape carries over unchanged, and none adds a setter to a
+per-link builder, so nothing is built twice. The builder setters below
+arrive with 14a.
+
+**#3153: any free port when binding by address.** No API is added: it is
+what `share_port_by_address(true)` with port 0 means, in
+`crates/bacnet-transport/src/bip/socket.rs`, where the start refuses it
+today.
+
+- Accepted with an explicit interface address, any of them, not only
+  loopback. An unspecified interface with port 0 is refused as today.
+- Bind the address socket to port 0, read the port it was given, bind the
+  broadcast listeners to that port. When a listener finds the port taken,
+  drop all of them and start over, 8 times at most, then fail with the last
+  error. Only a held port (`listener_error::port_held`) is tried again.
+- A multicast group's own listeners still need a port that is named.
+- `check_bind` follows the same rule. `BipLink`, `ClientConfig` (until 14a)
+  and `BipTransport::set_share_port_by_address` need no change.
+
+**#3154: a clock the application owns.** One type says what clock a
+server's Device has:
+
+```rust
+#[non_exhaustive]
+pub enum DeviceClock {
+    /// The server's own clock, which a peer may set. The default.
+    Own(ClockConfig),
+    /// The application's, read-only to peers.
+    Host(Arc<dyn ClockReader>),
+    /// None: the Device states no time.
+    Absent,
+}
+impl From<ClockConfig> for DeviceClock { /* Own */ }
+```
+
+- `BACnetServer::start_with_clock(config, db, transport, clock: impl
+  Into<DeviceClock>)`. A call that passes a `ClockConfig` compiles
+  unchanged. `start` and `start_clockless` stay, as `Own` with the default
+  and `Absent`.
+- The reader is installed in the start's first phase, before the link
+  starts, so no request is answered and nothing is written without it.
+- **With `Host`, time synchronization is not executed and not listed.**
+  `DeviceExecution::server` lists it today whenever the policy executes it
+  and the database has a clock, while the request itself is refused when
+  the server has no clock of its own. So a database with a reader set by
+  hand and a clockless start lists two services it refuses. The listing
+  must ask whether the server's own clock runs; the call sites are
+  `server_seat.rs:195`, `:259` and `request_services.rs:251`. The time
+  synchronization policy is not consulted with `Host`, and its rustdoc says
+  so: it executes by default, so a refusal could not tell a choice from the
+  default. `clock_zone_writable` is refused at start with `Host` unless the
+  reader takes zone writes.
+- 14a's `ServerBuilder::clock(impl Into<DeviceClock>)` replaces
+  `clock_zone`, for a standalone server and on a node.
+
+**#3157: who asks for the network's number.** An enum in `bacnet-client`,
+on `ClientOptions`:
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NetworkNumberSource {
+    /// Ask when something needs it: today's behaviour.
+    #[default]
+    AskAsNeeded,
+    /// Ask only in `what_is_network_number`.
+    AskOnCall,
+    /// The application's own number. Never asks by itself.
+    Given(u16),
+}
+impl ClientOptions {
+    pub fn with_network_number(self, source: NetworkNumberSource) -> Self;
+}
+```
+
+It so reaches `start_with_options` and `Node::client_with` at once, and
+gets one setter, `network_number`, in 14a.
+
+- `AskOnCall` stops all four paths in `client/client/network_number.rs`:
+  `first_need` (before a Who-Is, and in `discovery.rs:333`), `want`,
+  `owner_need` and `again`. The last matters most: a question the
+  application asked is noted in the shared slot, so a link return would
+  repeat it without the caller. A Who-Is on B/IP then sends exactly one
+  datagram.
+- `Given` takes 1 to 65534 and is refused at start otherwise. It is
+  published as a configured number before the first send, so a number heard
+  from the link does not replace it (Clause 6.4.20). On a node's seat it is
+  refused: a node's number is its registered Network Port's, and the client
+  shares the node's.
+- Answers to other devices' questions do not change. With `Given`, the
+  client answers with its number flagged as configured (Clause 6.4.19).
+- **The records.** A question sent in the caller's task (`first_need`, or
+  the call itself) makes one `RequestRecord`, charged to the same account
+  as the request it goes ahead of, by #3149's rule: service
+  `Service::WhatIsNetworkNumber`, a new variant of a `non_exhaustive` enum,
+  no invoke ID, and as destination `LocalBroadcast` or the station that was
+  asked. `owner_need` and `again` run in the client's own task, where there
+  is no caller to charge, and make none, as now; an application that must
+  account for every frame chooses `AskOnCall` or `Given`, where neither
+  runs. The module docs of `client/outcome.rs` say today that the question
+  never makes a record, and change.
+- The rustdoc says what is lost while the number is unknown: a row of the
+  discovery table that names this network by its number is not matched with
+  the same station's local row.
+
+### 9.8 What an application outside the workspace keeps
+
+A host application builds on this API today. These hold after 14b, and each
+has a test that fails when it stops being true:
+
+1. **It can put its own transport around ours, and nothing goes around it.**
+   `Prebuilt<T>`, `map_transport` on the client, the server and the node,
+   and the `start` functions that take a transport all stay public. Every
+   NPDU that leaves goes through the wrapper's `TransportPort` methods:
+   unicast, broadcast, and the forms with data attributes. The builders
+   keep no second path to the inner transport; `LinkHandles` gives the
+   application, and only it, the link's own management calls.
+2. **Zero retries is a valid setting**, for a client, a node and a server,
+   and a request with zero retries is sent once. No layer sends a write
+   again on its own. `RequestCutOff { sent }`, `ReceiveEnded { sent }` and
+   `InitiationDisabled { sent }` still say whether a request left.
+3. **`bacnet-ops` runs over a client the application built:**
+   `Client::over` and `Client::new` do not change, with the application's
+   `RequestLimits` and its accounts.
+4. **The request records** keep their sink, origins and times. The builder
+   and `ClientOptions::with_request_records` set the same field.
+5. `receive_ended()`, `closed_on_purpose()`, the watch settings, the typed
+   errors, `set_clock_reader` and `write_local` are not touched.
+
+### 9.9 Order
+
+| Step | Must come after | Why |
+|---|---|---|
+| #3153, #3154, #3157 | nothing here | their final shape is in §9.7. Each is smaller before 14a, but does not wait for it or hold it up |
+| #2617 PR 7, then 12, then 13 | each other, in that order | 7 and 12 delete server and client construction paths; 13 rewrites the Python constructors (`client_methods/lifecycle.rs`, `server/start_plan.rs`) that 14b would otherwise move first and 13 then rewrite |
+| #2929 PR 9c, if anything is left of it | nothing here | it settles which `bacnet-server` and `bacnet-objects` items are public. 14a does not need it to compile; it comes first so that an item is not made public by one PR and hidden by the next. #2929 was closed with PR 9b, so check first whether there is a 9c |
+| 14a | 13 and 9c | |
+| 14b | 14a | the next merge after it, with no release between |
+
+**Inside 14a, five commits**, each of which builds and passes its crates'
+tests:
+
+1. `LinkSpec::local_receive_apdu_capacity`, `ScLinkMonitor::tls_algorithms`
+   and the `Duration` setters of the transports.
+2. The client: `ClientBuilder<L>`, `OpenedClient`, the config fields, the
+   segment timeout's default, `bacnet-ops`. First, because it is the
+   smaller surface and the counted rows run through it.
+3. `ServiceBudgets`.
+4. The server: the settings, `build()`'s order, the timers, the one restore
+   function, the TLS algorithms.
+5. The node: `on_node()`, `NodeServer`, `NodeParts`, and the PICS fix.
+
+**14b, in any order:** the counts harness; the callers in §9.2's table and
+every other `bip_builder()`, `bip6_builder()`, `sc_builder()` and
+`generic_builder()` (743 lines in 316 `.rs` files, tests included); then the
+deletions: `BipClientBuilder`, `Bip6ClientBuilder`, `ScClientBuilder`,
+`TransportClientBuilder`, `BipServerBuilder`, `ScServerBuilder`,
+`TransportServerBuilder`, `NodeServer`. `benchmarks/compat/v013_adapter.rs`
+and the harness's `v013_setup.rs` are built against the released v0.13 and
+do not move. The CLI's `sc_client_builder`
+(`crates/bacnet-cli/src/transport.rs:278`) returns
+`ClientBuilder<ScHubLink>`. Pages to change: the root README and those of
+`bacnet-client`, `bacnet-server` and `bacnet-endpoint`; `docs/rust-api.md`,
+`docs/mutation-policy.md`, `docs/dcc-policy.md`, `docs/time-sync-policy.md`;
+the website's `integrate/server.mdx` and `connect/ipv6.mdx`.
+
+### 9.10 Breaks
+
+Rows for the two `-migration.md` fragments. 14a:
+
+| Before | After |
+|---|---|
+| `ClientConfig { interface, port, broadcast_address, share_port_by_address, share_wildcard_port, .. }`, and the same five of `ServerConfig` | the arguments and setters of `BipLink`, or of the `BipTransport` given to `start` |
+| `ServerConfig { cov_retry_timeout_ms: 3000, notification_retries: 3, .. }` | `requests: RequestSettings::new().with_apdu_timeout(Duration::from_secs(3))`; not set, 6 s and 3 |
+| a standalone client with no segment timeout: its APDU timeout | 5 s; `with_segment_timeout` sets another |
+| `DeviceIdentity::with_apdu_segment_timeout_ms(ms)` | `RequestSettings::with_segment_timeout(Duration)`, on the server, the client or the node |
+| a standalone server whose Device declares an APDU_Timeout or Number_Of_APDU_Retries that is not the server's | refused; leave the Device's at the default, or set `requests` to match |
+| `ServerConfig::read_property_multiple_budget` and the six others | `budgets: ServiceBudgets` |
+| `event_enrollment_interval_secs: 10` | `event_enrollment_interval: Duration::from_secs(10)` |
+| `ScTransport::with_*_ms`, `ScHubDialer::connect_timeout_ms` | the same without `_ms`, taking a `Duration` |
+| an SC server's dial had no time limit | 10 s, the dialer's; `connect_timeout` sets another |
+| `release_previous_bbmd` without a foreign-device mode, on any B/IP or B/IPv6 builder | refused |
+| `read_only_server::<T>()` | `read_only_server()` |
+| `ServerBuilder::seat`, `ClientBuilder::seat` | a node |
+| the PICS of a node over BACnet/SC names no TLS algorithms | it names the link's; a contradicting `PicsConfig` is refused |
+
+14b:
+
+| Before | After |
+|---|---|
+| `BACnetClient::bip_builder().interface(i).port(p)` | `BACnetClient::builder(BipLink::new(i, p, broadcast))` |
+| `bip6_builder()`, `sc_builder()` | `builder(Bip6Link::new(..))`, `builder(ScHubLink::new(..))` |
+| `generic_builder().transport(t)` | `builder(Prebuilt::new(t))` |
+| `NodeBuilder::server(BACnetServer::generic_builder()..)` | `.server(BACnetServer::on_node()..)` |
+| `.apdu_timeout_ms(3000).apdu_retries(1)` | `.requests(RequestSettings::new().with_apdu_timeout(Duration::from_secs(3)).with_apdu_retries(1))` |
+| the six ways to finish an SC client | §9.2's table |
+| the seven budget setters | `budgets(ServiceBudgets::default().with_..)` |
+| `clock_zone(config)` | `clock(config)` |
+
+### 9.11 Tests and counts
+
+**14a changes no assertion of an existing test**, except the ones that pin
+a row of §9.10. The old suites run through the old builders and so test the
+new build path. New tests:
+
+- **Restore before the dial**, on the raw handshake (which certificate the
+  hub is shown first): `builder(ScHubLink)`, the same through
+  `map_transport`, and a node. A `Prebuilt` over a connected SC transport
+  with a stored set is refused.
+- **The database comes back** from a refusal at each of the six steps, and
+  no socket was bound or dialed for a refusal in steps 1 to 4.
+- **PICS:** a standalone SC server, the same through `map_transport`, and a
+  node over BACnet/SC each state the link's algorithms; a contradicting
+  `PicsConfig` is refused on each.
+- **The first `Connected`** arrives at a subscriber that read
+  `OpenedClient::link()`, also through `map_transport`.
+- **What the Device states:** the three timers of a standalone server read
+  back over the wire as set, with a stock database and with the
+  application's; a different declaration is refused.
+- **Setters:** the exhaustive destructure of `ServerConfig` (§9.3).
+- **Outside the workspace** (§9.8): an integration test with a wrapper that
+  counts and can refuse each send, on a client, a server and a node; a
+  WriteProperty with zero retries and no answer is seen by it exactly once.
+- **`map_transport` after `server(..)`** builds and serves.
+- **Mutation checks**, reported in the PR: the restore moved after the open;
+  the TLS algorithms not passed to the seat; `Mapped` not forwarding
+  `sc_port()`; `open` calling `start`; the Device given the default timeout
+  in place of the one in force. Each must make a test fail.
+
+**Counts:** `perf-counts.yml` with `rp,wp,rpm,node` and `aim=none`, on both
+PRs. 14a: construction only, but both configs change shape, so a small move
+is possible on every row; it is attributed before anything else changes.
+14b: the harness source is new and is built against 14a and 14b; every row
+is within the floor.
+
+**Gates beyond the usual:** `check-default-features.sh` with `sc-tls` and
+`ipv6` off, since `ServerBuilder` now names their links; the Python suite;
+the docs validation gate for 14b.
+
+## 10. PR 4's tests and counts
+
+The tests and counts of 14a and 14b are in §9.11.
 
 - **`RequestSettings`:** a test per row of §4.2 for the default, each
   refused value and each boundary (1 ms, one hour, an hour and 1 ms,
@@ -758,42 +1282,28 @@ do not change shape with the Rust builders.
 
 ## 11. Open questions
 
-The five questions of the draft are decided (§1). One remains, for the
-lead. The recommended option is first.
-
-**PR 4 as one PR or two.** Its halves are a link half that adds API and a
-request half that touches about 80 files (§8.1).
-
-1. *(Recommended)* Two PRs, link specs first. Each is reviewable alone;
-   they meet only in the three endpoint builder files, and the request
-   half's count run is then not mixed with the link half's.
-2. One PR, as the plan on #2617 has it: one changelog entry, one count
-   run, and a diff near 100 files.
+None. The five questions of the draft are decided (§1). The last one,
+whether PR 4 is one PR or two, was settled by building it as two, the link
+specs first: 4a (#3001) and 4b (#3012).
 
 ### Not verified
 
-- **No count was taken.** Both halves of PR 4 are built; the count
-  expectation in §10 is still a prediction, from the conversions that go,
-  until `perf-counts.yml` runs on the PR.
-- **`binding_reference` for B/IP** returns what the builder passes to
-  `SourceRoutes::new` today (the broadcast address and port); why the route
-  check wants that and not the bound address was not traced. `None` for
-  `Prebuilt` and `Bip6Link` assumes the generic path's check at start is
-  enough for them. No builder calls `binding_reference` yet: the endpoint
-  builders still pass their own fields to the route check, until 5a.
-- **`LinkNode` in a builder above the endpoint crate.** The SC endpoint
-  builder fills it from a `DeviceIdentity` and the specs make its checks
-  (built and tested in PR 4a); a standalone client builder has not used
-  it yet.
-- **The TUI's display of a refused saved profile.** The profile's
-  `validate` refuses a `timeout_ms` out of range as it refuses its pacing
-  field; what the screen shows for such a profile was not looked at.
-- **The counts of §8.1** are greps: a file is counted when it contains the
-  text, tests included, and no literal was read to see whether it names a
-  timer.
-- **The method counts** (86 of 106 server builder methods, 21 budget
-  setters) are #2928's and a grep's; they were not recounted by hand.
-- **The six terminal methods of `ScClientBuilder`** were read from
-  signatures; which of them `bacnet-ops`, the CLI and the Python crate call
-  was not traced, so §9.1's "events come from `LinkHandles::sc`" needs
-  that check before 14a.
+- **§9 was not built.** Its signatures were checked by reading the callers
+  it names. One was compiled on a reduced copy of the types: that
+  `NodeBuilder::server` can take both builders through a trait generic over
+  the transport (§9.6).
+- **What a longer APDU timeout does to a standalone server under load.** A
+  confirmed notification to a silent subscriber holds its slot for up to
+  24 s with the new default, where it held it for 12 s. No test of that was
+  looked for.
+- **`tls_algorithms` over a `Mapped` SC link** is read from the handles
+  taken before the wrap, which share the transport's observer. That the
+  observer has its port configuration by then follows from the order in
+  `ScHubDialer::connect`; it was read, not run.
+- **#3153 on Windows and macOS.** The bind and its retry were planned from
+  the socket options each platform sets today. The issue's wire test on
+  each platform decides.
+- **`binding_reference` for B/IP** returns the broadcast address and port;
+  why the route check wants that and not the bound address was not traced.
+- **The counts in §8.1, §9.6 and §9.9** come from grep and include tests
+  and docs in the source.

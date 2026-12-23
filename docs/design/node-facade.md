@@ -232,10 +232,11 @@ The checks in `check_server_builder` (`session_server_seat.rs:214`) and
 (`crates/bacnet-server/src/server/server_seat.rs:340`) carry over; those
 that need no link move from `start()` to `build()`.
 
-When the server builder is reshaped (#2928, PRs 14a and 14b) the argument
-becomes `ServerBuilder<OnNode>`, from a constructor that cannot set those
-four things, so the four refusals become compile errors and node users
-change one constructor name. A settings type invented now only to avoid
+When the server builder is reshaped (#2928, PRs 14a and 14b,
+[request-settings.md](request-settings.md) §9.6) the argument becomes
+`ServerBuilder<OnNode>`, from a constructor that cannot set those four
+things, so the four refusals become compile errors and node users change
+one constructor name. A settings type invented now only to avoid
 that would be written twice.
 
 ### 4.4 One place for a link's own handles
@@ -292,7 +293,8 @@ builder is typed by the transport it will run on, so one given first is a
 call chain compiling and makes `build()` refuse, naming the order; the
 Python crate already works in that order (`build_session_wrapped`, then
 `with_server`, `crates/rusty-bacnet/src/endpoint/server_role.rs:116`). The
-rule ends with PR 14b: `ServerBuilder<OnNode>` names no transport.
+rule ends with PR 14a: the node then keeps a `ServerBuilder<OnNode>`, which
+names no transport.
 
 **"A node with one role" is a statement about the API** (decision 6). A
 standalone client or server owns its transport and reads its own receive
@@ -580,7 +582,9 @@ builder the harness calls is two PRs (decision of 2026-12-06):
 
 A wrapper is thin when it only translates its arguments and calls the new
 builder: it holds no settings and no checks of its own, so the first PR of
-each pair measures the code that stays.
+each pair measures the code that stays. 14a has one exception, the old
+server builder's conversion for a node
+([request-settings.md](request-settings.md) §9.6), which runs at build.
 
 Expectations, each run with `rp,wp,rpm,node` and `aim=none`:
 
@@ -640,8 +644,8 @@ depend on this note. Each PR is green alone.
 | 7 | a node on the router's one application port; `BACnetNode.router`; `application: bool`; the Python and website changes of §7 (Docs validation gate) | `into_application_ports`, `RouterApplicationPorts`, `application_transactions.rs`, the `Side` split; Python's two `application` strings and `BACnetServer(router=...)` | 5b, 11 |
 | 12 | Python tests, docs and website moved to `BACnetNode` | `BipEndpoint`, `ScEndpoint`, `MstpEndpoint`, `EndpointStatus` and their modules | 7 (both edit the stub and the router tests) |
 | 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods; the enum model | the flat constructors' link keywords and `transport=` | 12 |
-| 14a | #2928: `ClientBuilder<L>`, `ServerBuilder<L>`, `on_node()`, `ServiceBudgets`, the server's timers in `RequestSettings` with the two default changes ([request-settings.md](request-settings.md) §9); the per-link builders as wrappers | the link fields of `ClientConfig` and `ServerConfig`; the server's two timer fields; the seven budget setters | 4, 6 |
-| 14b | callers and the counts harness moved to the new builders | `BipClientBuilder`, `Bip6ClientBuilder`, `ScClientBuilder`, `BipServerBuilder`, `ScServerBuilder`, `SeatedServerBuilder`; every `bip_builder()`, `bip6_builder()`, `sc_builder()` and `generic_builder()` | 14a |
+| 14a | #2928: `ClientBuilder<L>`, `ServerBuilder<L>`, `on_node()`, `ServiceBudgets`, the server's timers in `RequestSettings` with the two default changes, a node's TLS algorithms in its PICS ([request-settings.md](request-settings.md) §9); the per-link builders as wrappers | the link fields of `ClientConfig` and `ServerConfig`; the server's two timer fields; the seven budget fields; the old builders' own build paths; `SeatedServerBuilder`, `SeatedClientBuilder` | 13, 9c (#2929) |
+| 14b | callers and the counts harness moved to the new builders | `BipClientBuilder`, `Bip6ClientBuilder`, `ScClientBuilder`, `BipServerBuilder`, `ScServerBuilder`, the generic builders over a transport; every `bip_builder()`, `bip6_builder()`, `sc_builder()` and `generic_builder()` | 14a |
 
 **What 5a keeps, and for how long.** The harness names `EndpointSession`,
 `BipEndpointBuilder` and `SessionRole`, so 5a keeps the whole old surface
@@ -727,10 +731,11 @@ and this plan keeps that (lead, 2026-12-06 and 2026-12-14).
   wrappers (in particular that a sync `build_session` can forward to the
   builder through a link's `open_now`,
   [request-settings.md](request-settings.md) §3.1).
-- **`NodeBuilder::server` across 14a.** After 5b the harness passes
-  `BACnetServer::generic_builder()` to `server(..)`; 14a must accept that
-  call unchanged beside `on_node()`. The candidate is a parameter of
-  `impl Into<ServerBuilder<OnNode>>` for that one PR; it was not tried.
+- **`NodeBuilder::server` across 14a** was tried on 2026-12-23, on a reduced
+  copy of the types. A parameter of `impl Into<ServerBuilder<OnNode>>` does
+  not compile for the harness's call; a sealed trait generic over the
+  link's transport does
+  ([request-settings.md](request-settings.md) §9.6).
 - **`L::Peer` for source Audit bindings.** The session keeps B/IP bindings
   (socket addresses) apart from other links' (MACs). Whether one builder
   method over an associated peer type can feed both without changing
