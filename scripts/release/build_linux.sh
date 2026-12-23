@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Linux release artifacts for one architecture (#1472):
 #
-#   PYTHONS="3.11 3.12 3.13 3.14" scripts/release/build_linux.sh <x86_64|aarch64>
+#   scripts/release/build_linux.sh <x86_64|aarch64>
 #
 # On the runner it runs itself in the manylinux2014 image pinned in
 # .github/ci-pins.env (CentOS 7: glibc 2.17, GCC 10), with the checkout at
@@ -16,15 +16,15 @@
 #    libpcap.so.1, so no single dynamically linked binary runs on both.
 #    LIBPCAP_VER tells the crate's build script the version, which it would
 #    otherwise load a shared libpcap to ask;
-# 3. builds a wheel for each CPython in PYTHONS into dist/, with the maturin
-#    wheel that maturin-requirements.txt pins by version and sha256:
+# 3. builds the abi3 wheel, one for every CPython it supports, into dist/,
+#    with the maturin wheel that maturin-requirements.txt pins by version and sha256:
 #    --compatibility manylinux2014 tags them manylinux_2_17,
 #    and --auditwheel check fails the build on a symbol or library outside that
 #    policy instead of copying a library into the wheel;
 # 4. builds the CLI with sc-tls and pcap into out/bacnet-linux-<amd64|arm64>.
-# The wheels and the CLI use the `dist` profile (fat LTO, #973; Cargo.toml).
+# The wheel and the CLI use the `dist` profile (fat LTO, #973; Cargo.toml).
 # Then it gives dist/, out/ and target/ back to the runner's user.
-# SOURCE_DATE_EPOCH, when set, pins the wheels' timestamps.
+# SOURCE_DATE_EPOCH, when set, pins the wheel's timestamps.
 set -euo pipefail
 
 fail() { echo "error: build_linux.sh: $*" >&2; exit 1; }
@@ -36,7 +36,6 @@ case $arch in
   *) fail "unknown architecture $arch" ;;
 esac
 target=$arch-unknown-linux-gnu
-pythons=${PYTHONS:?set PYTHONS to the CPython versions to build wheels for}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 pins=$root/.github/ci-pins.env
 
@@ -55,7 +54,7 @@ if [ "${RELEASE_IN_IMAGE:-}" != 1 ]; then
   image=quay.io/pypa/manylinux2014_$arch@sha256:$(pin "MANYLINUX2014_${pin_arch}_SHA256")
   echo "building in $image"
   exec docker run --rm -v "$root:/io" -w /io \
-    -e RELEASE_IN_IMAGE=1 -e PYTHONS -e SOURCE_DATE_EPOCH -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL \
+    -e RELEASE_IN_IMAGE=1 -e SOURCE_DATE_EPOCH -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL \
     -e HOST_IDS="$(id -u):$(id -g)" \
     "$image" bash scripts/release/build_linux.sh "$arch"
 fi
@@ -95,20 +94,13 @@ mkdir -p /tmp/libpcap/lib
 cp /tmp/libpcap/src/libpcap.a /tmp/libpcap/lib/
 echo "::endgroup::"
 
-echo "::group::Wheels (CPython $pythons)"
+echo "::group::Wheel"
 maturin_python=/opt/python/cp312-cp312/bin/python
 "$maturin_python" -m pip install -q --disable-pip-version-check --root-user-action=ignore \
   --require-hashes --only-binary :all: -r scripts/release/maturin-requirements.txt
 "$(dirname "$maturin_python")/maturin" --version
-interpreters=()
-for py in $pythons; do
-  tag=cp${py/./}
-  interpreter=/opt/python/$tag-$tag/bin/python
-  [ -x "$interpreter" ] || fail "the image has no CPython $py ($interpreter)"
-  interpreters+=("$interpreter")
-done
 "$(dirname "$maturin_python")/maturin" build --profile dist --locked --target "$target" \
-  --compatibility manylinux2014 --auditwheel check -i "${interpreters[@]}" \
+  --compatibility manylinux2014 --auditwheel check -i "$maturin_python" \
   -m crates/rusty-bacnet/Cargo.toml --out dist
 echo "::endgroup::"
 

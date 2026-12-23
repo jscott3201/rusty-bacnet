@@ -2423,9 +2423,9 @@ To release:
 | Validate | Runs the release script tests (`scripts/release/test_*.py`, `scripts/test_changelog.py`). Checks, with `release_version.py`, that every publishable crate has the workspace version, except `bacnet-time`, which versions on its own, and, for a tag, that the tag is `v<version>` and the commit is on `dev`'s or `main`'s first-parent history (`git rev-list --first-parent`), so a commit inside a merged PR's branch doesn't qualify. For a tag, checks that no `changelog.d/` fragment is left unassembled. Extracts the notes with `changelog_notes.py` and writes `THIRD-PARTY-NOTICES`. |
 | CI gate | `ci_gate.py` on the release commit (a PR's head on a PR's dry run). On a tag it waits for the CI run the tag's push started; a dry run checks once and only warns. See [CI gate](#ci-gate). |
 | Crates and sdist | `cargo publish --workspace --dry-run --locked`, which packages every publishable crate and builds each against the others as published. Then `cargo package` for the `crates` artifact, and `maturin sdist`. |
-| Build (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x86_64) | The wheels for CPython 3.11 to 3.14 (`PYTHONS`) and the CLI, on each platform's own runner, then the CLI's MCP bundle from that binary (`mcpb.py pack`, no second build). See [Builds](#builds) and [MCP bundles](#mcp-bundles). |
+| Build (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x86_64) | The [abi3 wheel](#one-wheel-per-platform) and the CLI, on each platform's own runner, then the CLI's MCP bundle from that binary (`mcpb.py pack`, no second build). See [Builds](#builds) and [MCP bundles](#mcp-bundles). |
 | Check the artifacts | `check_artifacts.py` over every file, then the `release-assets` artifact: what the publish jobs upload. See below. |
-| Smoke test (Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64, Windows x86_64) | Each platform's wheels and CLI, run on that platform. See [Smoke tests](#smoke-tests). |
+| Smoke test (Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64, Windows x86_64) | Each platform's wheel, on CPython 3.11 to 3.14 (`PYTHONS`), and CLI, run on that platform. See [Smoke tests](#smoke-tests). |
 | Publish plan (dry run) | Dry runs only, read only: `release_api.py plan`, `publish_crates.sh --dry-run`, the draft's bundle check (`mcpb.py adopt` on the unsigned bundles), and, for information, each MCP bundle's signature state and `mcpb verify`'s answer. See [Publish plan](#publish-plan-dry-run). |
 | PyPI trusted publishing | Releases only, in the `release` environment, as soon as Validate passes: exchanges the job's OIDC token for a PyPI upload token, which proves PyPI's trusted publisher matches this workflow. The minted token is masked at once, never printed and discarded. See [Secrets and environment](#secrets-and-environment). |
 | Sign the MCP bundles | Releases only, in the `release` environment, on macOS: when the environment holds a signing certificate, `mcpb sign` on a copy of each bundle; then the `mcpb-bundles` artifact, only the bundles, signed or not. A signing failure publishes the bundle unsigned; the job's time limit or a failed checkout, download or upload fails the job, which holds the release until it is re-run. See [Signing the MCP bundles](#signing-the-mcp-bundles). |
@@ -2435,7 +2435,7 @@ To release:
 | GitHub release | `release_api.py publish`: publishes the staged draft, unchanged. |
 
 **Check the artifacts.** `check_artifacts.py` checks that there is one wheel
-per Python and platform with the right tags, version (the workspace version
+per platform with the right tags, version (the workspace version
 in PEP 440 form) and extension module, and `THIRD-PARTY-NOTICES` in each wheel
 and the sdist. For every binary it checks the architecture and linkage: ELF
 with nothing above glibc 2.17 (`objdump -T`) and no dynamic libpcap; Mach-O
@@ -2469,11 +2469,11 @@ build.
 
 | Artifacts | Runner | Toolchain |
 | --- | --- | --- |
-| Linux x86_64 wheels and `bacnet-linux-amd64` | `ubuntu-24.04` | the manylinux2014 image: CentOS 7, glibc 2.17, GCC 10 |
-| Linux aarch64 wheels and `bacnet-linux-arm64` | `ubuntu-24.04-arm` | the manylinux2014 image for aarch64 |
-| macOS x86_64 wheels and `bacnet-macos-amd64` | `macos-26-intel` | Xcode's clang and linker |
-| macOS arm64 wheels and `bacnet-macos-arm64` | `macos-26` | Xcode's clang and linker |
-| Windows x86_64 wheels and `bacnet-windows-amd64.exe` | `windows-2025` | MSVC, with the image's NASM for AWS-LC |
+| Linux x86_64 wheel and `bacnet-linux-amd64` | `ubuntu-24.04` | the manylinux2014 image: CentOS 7, glibc 2.17, GCC 10 |
+| Linux aarch64 wheel and `bacnet-linux-arm64` | `ubuntu-24.04-arm` | the manylinux2014 image for aarch64 |
+| macOS x86_64 wheel and `bacnet-macos-amd64` | `macos-26-intel` | Xcode's clang and linker |
+| macOS arm64 wheel and `bacnet-macos-arm64` | `macos-26` | Xcode's clang and linker |
+| Windows x86_64 wheel and `bacnet-windows-amd64.exe` | `windows-2025` | MSVC, with the image's NASM for AWS-LC |
 
 Nothing is cross-compiled or emulated. The labels name an image version, not
 `-latest`, so a move to a newer image is a reviewed change. `macos-26-intel`
@@ -2487,7 +2487,7 @@ but its smoke test would then have no runner.
 Every file gets the static checks above, and the smoke tests run every wheel
 and CLI on its own platform: Linux on both architectures, on Ubuntu 24.04 and
 in CentOS 7 (glibc 2.17), macOS on Apple Silicon and Intel, and Windows. The
-Python suite runs against the installed cp312 wheel on both Linux
+Python suite runs against the wheel, installed in CPython 3.12, on both Linux
 architectures; on macOS and Windows, native tests run it against each PR's
 own build. These tests show that the files load and work on those hosts.
 They say nothing about hardware, or about older macOS and Windows versions
@@ -2546,8 +2546,8 @@ Each Smoke test job downloads its platform's `wheels-<platform>` and
 CPython 3.11 to 3.14 with `actions/setup-python`. The jobs are independent:
 one failing doesn't cancel the others.
 
-- **Wheels.** Each wheel, installed with `pip --no-index --no-deps` into a
-  fresh venv of its own CPython, runs
+- **Wheel.** The wheel, installed with `pip --no-index --no-deps` into a
+  fresh venv of each CPython, runs
   [`wheel_smoke.py`](../scripts/release/wheel_smoke.py): the installed version
   is the release's; `list_serial_ports()` returns a list of port names, which
   on macOS goes through IOKit and CoreFoundation, both of which must then be
@@ -2560,7 +2560,7 @@ one failing doesn't cancel the others.
   print `bacnet <version>`, `--help` runs, `mcp serve --stdio` without a
   profile must give the MCP server's own refusal (a build without `mcp`
   gives the rebuild advice instead; `mcp --help` parses either way), and the README quickstart `read` and
-  `--json readm` run against the README server on the cp312 wheel (the website sample tests check that its copy of that server matches the README). On Linux,
+  `--json readm` run against the README server in the CPython 3.12 venv (the website sample tests check that its copy of that server matches the README). On Linux,
   `capture --read` also decodes a one-packet pcap file, through the static
   libpcap and its filter compiler, without needing capture privileges. The
   macOS and Windows builds have no packet capture.
@@ -2579,16 +2579,16 @@ one failing doesn't cancel the others.
   still in use (#3123). A file in the scratch directory still in use when
   it is removed fails the test, beside the failure before it, if any.
 - **Python suite** (Linux): `python scripts/ci/run-python-tests.py
-  crates/rusty-bacnet/tests` against the installed cp312 wheel.
+  crates/rusty-bacnet/tests` against the wheel installed in CPython 3.12.
 - **glibc 2.17** (Linux):
-  [`smoke_glibc217.sh`](../scripts/release/smoke_glibc217.sh) runs the cp312
-  wheel's `wheel_smoke.py` and the CLI's `cli_smoke.sh`, capture included, in
+  [`smoke_glibc217.sh`](../scripts/release/smoke_glibc217.sh) runs the
+  wheel's `wheel_smoke.py` on the image's CPython 3.12 and the CLI's `cli_smoke.sh`, capture included, in
   the manylinux2014 image the artifacts were built in, whose CentOS 7 has
   glibc 2.17: the oldest system the Linux artifacts support.
 
-**Reading a failed smoke test.** Each job is one platform. In **Wheels, each
-CPython**, each wheel's output is a log group named after the wheel, and the
-last one shows which wheel and which check failed: the install, the import,
+**Reading a failed smoke test.** Each job is one platform. In **Wheel, each
+CPython**, each interpreter's output is a log group named after it, and the
+last one shows which CPython and which check failed: the install, the import,
 the version, the serial port listing or the round trip. On macOS, an abort
 with "symbol not found" or "Library not loaded" points at the links that the
 artifact check lists. **CLI** shows `cli_smoke.sh`'s output, with the Python
@@ -2687,15 +2687,16 @@ a malformed signature block fails the job.
     binary's asset name with `.mcpb` for `.exe` (see
     [MCP bundles](#mcp-bundles));
   - `rusty_bacnet-<version>.tar.gz`, the sdist;
-  - twenty wheels, `rusty_bacnet-<version>-cp3XY-cp3XY-<platform>.whl` for
-    CPython 3.11 to 3.14 on five platforms:
+  - five wheels, `rusty_bacnet-<version>-cp311-abi3-<platform>.whl`, each for
+    CPython 3.11 and later, on five platforms:
     `manylinux_2_17_x86_64.manylinux2014_x86_64`,
     `manylinux_2_17_aarch64.manylinux2014_aarch64`, `macosx_10_12_x86_64`,
     `macosx_11_0_arm64` and `win_amd64`;
   - `THIRD-PARTY-NOTICES`.
 
-  That is 0.11.0's asset names (the five CLI binaries on GitHub, the wheels
-  and sdist on PyPI) plus the CPython 3.14 wheels and `THIRD-PARTY-NOTICES`.
+  The CLI binaries keep 0.11.0's names. Until 0.17.0 there was a wheel for
+  each CPython on each platform (see
+  [One wheel per platform](#one-wheel-per-platform)).
 - `mcpb-bundles`: only the MCP bundles, each signed when a signing
   certificate is configured, from a release's signing job. The GitHub draft
   and release jobs take `release-assets` with these bundles in place of its
@@ -2791,8 +2792,8 @@ mounted. In the image it:
   `libpcap.a` in `LIBPCAP_LIBDIR` the linker takes the archive. `LIBPCAP_VER`
   tells the crate's build script the version, which it would otherwise load a
   shared libpcap to ask;
-- builds the wheels with the pinned maturin (see below):
-  `--compatibility manylinux2014` tags them `manylinux_2_17`, and
+- builds the wheel with the pinned maturin (see below):
+  `--compatibility manylinux2014` tags it `manylinux_2_17`, and
   `--auditwheel check` fails the build on a symbol or library outside that
   policy instead of copying a library into the wheel;
 - builds the CLI with `--features sc-tls,pcap,serial,mcp`. MS/TP (`serial`) is
@@ -2804,8 +2805,8 @@ its default builder, which needs no CMake. Its build checks the compiler for
 GCC's `memcmp` bug, which GCC 10.2 doesn't have.
 
 **macOS and Windows** ([`build_native.sh`](../scripts/release/build_native.sh)).
-The job installs the pinned toolchain and the four CPythons, and the script
-builds the wheels with the pinned maturin, in a venv, then the CLI with
+The job installs the pinned toolchain and CPython 3.12, and the script
+builds the wheel with the pinned maturin, in a venv, then the CLI with
 `--features sc-tls,mcp`.
 
 Both scripts install maturin with `pip install --require-hashes --only-binary
@@ -2834,7 +2835,7 @@ x86_64), from `https://pypi.org/pypi/maturin/<version>/json`.
 - **Windows C runtime.** The CLI links it statically
   (`-C target-feature=+crt-static`), so it imports only Windows system DLLs
   and needs no Visual C++ Redistributable, which 0.11.0's did
-  (`VCRUNTIME140.dll`). The wheels link it dynamically, like other extension
+  (`VCRUNTIME140.dll`). The wheel links it dynamically, like other extension
   modules: Python for Windows ships `VCRUNTIME140.dll`, and the Universal CRT
   (`api-ms-win-crt-*`) is part of Windows 10 and later. The artifact check
   enforces both.
@@ -2843,17 +2844,39 @@ x86_64), from `https://pypi.org/pypi/maturin/<version>/json`.
   them for paths and convert them): the release ships no PDB, whose path and
   build ID change with every build, and `-Brepro` puts a hash of the output
   where the timestamps go. PyO3 links
-  each extension module to its `pythonXY.dll` with raw-dylib, so no import
-  library is needed; the artifact check makes sure each `.pyd` imports its
-  own Python's DLL and no other. AWS-LC assembles its x86_64 assembly with the
+  the extension module to the stable ABI's `python3.dll` with raw-dylib, so no
+  import library is needed; the artifact check makes sure the `.pyd` imports
+  that DLL and no CPython version's own. AWS-LC assembles its x86_64 assembly with the
   runner image's NASM.
 
 `SOURCE_DATE_EPOCH`, the commit time, pins the sdist's and the wheels'
 timestamps.
 
+#### One wheel per platform
+
+`crates/rusty-bacnet` turns on pyo3's `abi3-py311` feature, so the extension
+module uses only CPython's stable ABI as of 3.11, the oldest version the
+package supports, and one wheel per platform runs on that version and every
+later one, a new CPython included. Every build of the bindings has the
+feature, so CI tests what the release ships. Until 0.17.0 the release built a
+wheel for each of four CPythons: in December 2026 the three after the first
+took about 28 of the 67 minutes of the Intel macOS build.
+
+- **Limits.** The stable ABI leaves out some of what a class can ask for.
+  `immutable_type`, which stops Python code from setting attributes on a
+  class, needs 3.14 there, so `WritePolicy` doesn't have it; its instances
+  are still frozen. pyo3 refuses such an option when it compiles.
+- **Not covered.** Free-threaded CPython has no abi3 and never had a wheel
+  here.
+- **Raising the minimum.** Change the feature, `requires-python` and the
+  classifiers in `crates/rusty-bacnet/pyproject.toml`, and the first version in
+  `release.yml`'s `PYTHONS`, which the artifact check reads, together.
+- **A new CPython.** The published wheel already installs on it. Add it to
+  `PYTHONS` and to the smoke job's setup steps to test it.
+
 #### Release profile
 
-Both build scripts build the wheels and the CLI with `--profile dist`
+Both build scripts build the wheel and the CLI with `--profile dist`
 (#973), which the root `Cargo.toml` defines as `release` plus
 whole-program LTO (`lto = "fat"`) and one codegen unit. It keeps the
 symbol table (`strip = "debuginfo"`, which is also what `release` does by

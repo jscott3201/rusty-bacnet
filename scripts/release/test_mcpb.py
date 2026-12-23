@@ -382,7 +382,7 @@ class AdoptTests(unittest.TestCase):
             path = self.files.pack(platform=platform)
             (self.release / path.name).write_bytes(path.read_bytes())
             (self.bundles / path.name).write_bytes(path.read_bytes())
-        (self.release / "rusty_bacnet-1.2.0-cp312-cp312-win_amd64.whl").write_bytes(b"wheel")
+        (self.release / "rusty_bacnet-1.2.0-cp311-abi3-win_amd64.whl").write_bytes(b"wheel")
         self.before = {p.name: p.read_bytes() for p in self.release.iterdir()}
         self.mac = "bacnet-macos-arm64.mcpb"
 
@@ -418,7 +418,7 @@ class AdoptTests(unittest.TestCase):
             "added bundle": (lambda: (self.bundles / "bacnet-extra.mcpb").write_bytes(original),
                              "not one of the release's bundles"),
             "missing bundle": (lambda: (self.bundles / self.mac).unlink(), "is missing"),
-            "a wheel": (lambda: (self.bundles / "rusty_bacnet-1.2.0-cp312-cp312-win_amd64.whl").write_bytes(b"other"),
+            "a wheel": (lambda: (self.bundles / "rusty_bacnet-1.2.0-cp311-abi3-win_amd64.whl").write_bytes(b"other"),
                         "only MCP bundles"),
             "a directory": (lambda: (self.bundles / "x.mcpb").mkdir(), "only MCP bundles"),
             "a link": (lambda: (self.bundles / self.mac).unlink() or (self.bundles / self.mac).symlink_to(

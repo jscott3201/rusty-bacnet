@@ -72,8 +72,10 @@ env:
   # The newest glibc any Linux artifact may need: manylinux2014 for the wheels,
   # and RHEL/CentOS 7, Debian 8, Ubuntu 14.04 and later for the CLI.
   GLIBC: "2.17"
-  # The CPython versions with wheels. The build and smoke jobs set up exactly
-  # these with setup-python; change both together.
+  # The CPython versions the smoke tests run each platform's one abi3 wheel on.
+  # The first is the oldest it supports, pyo3's abi3-py311 feature in
+  # crates/rusty-bacnet/Cargo.toml. The smoke job sets up exactly these with
+  # setup-python; change both together.
   PYTHONS: "3.11 3.12 3.13 3.14"
 
 defaults:
@@ -271,8 +273,7 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # The wheels for CPython PYTHONS, the CLI and its MCP bundle, on each
-  # platform's own runner.
+  # The wheel, the CLI and its MCP bundle, on each platform's own runner.
   # Packet capture (pcap) only on Linux, as in 0.11.0. The minimum macOS
   # versions are those of the 0.11.0 wheels and Rust's defaults; the artifact
   # check fails if a binary disagrees with its wheel tag.
@@ -332,30 +333,12 @@ jobs:
       # On Linux too, though only the macOS and Windows builds use it there:
       # Actions has no YAML merge keys to add an `if:` to an alias.
       - *toolchain
-      # Each interpreter's path comes from its step's output; none is put on PATH.
-      - if: runner.os != 'Linux'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        id: py311
-        with:
-          python-version: "3.11"
-          update-environment: false
+      # Its path comes from the step's output; it isn't put on PATH.
       - if: runner.os != 'Linux'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         id: py312
         with:
           python-version: "3.12"
-          update-environment: false
-      - if: runner.os != 'Linux'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        id: py313
-        with:
-          python-version: "3.13"
-          update-environment: false
-      - if: runner.os != 'Linux'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        id: py314
-        with:
-          python-version: "3.14"
           update-environment: false
       - name: Build natively
         if: runner.os != 'Linux'
@@ -363,18 +346,8 @@ jobs:
           TARGET: ${{ matrix.target }}
           CLI: ${{ matrix.cli }}
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
-          PY311: ${{ steps.py311.outputs.python-path }}
           PY312: ${{ steps.py312.outputs.python-path }}
-          PY313: ${{ steps.py313.outputs.python-path }}
-          PY314: ${{ steps.py314.outputs.python-path }}
-        run: |
-          interpreters=()
-          for py in $PYTHONS; do
-            var=PY${py/./}
-            [ -n "${!var:-}" ] || { echo "::error::no CPython $py is set up for this job; add a setup-python step"; exit 1; }
-            interpreters+=("${!var}")
-          done
-          bash scripts/release/build_native.sh "$TARGET" "$CLI" "${interpreters[@]}"
+        run: bash scripts/release/build_native.sh "$TARGET" "$CLI" "$PY312"
       # The MCP bundle for Claude Desktop (#2304): the CLI binary just built,
       # byte for byte, with a manifest that runs `bacnet mcp serve --stdio`.
       # No second build; the artifact check compares the two.
@@ -435,9 +408,8 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           llvm-objdump --version | sed -n 1,2p
-          # shellcheck disable=SC2086 # PYTHONS is a list.
           python3 scripts/release/check_artifacts.py release --release-version "$VERSION" --glibc "$GLIBC" \
-            --python $PYTHONS \
+            --python "${PYTHONS%% *}" \
             --wheel-platform manylinux_2_17_x86_64.manylinux2014_x86_64 \
               manylinux_2_17_aarch64.manylinux2014_aarch64 macosx_10_12_x86_64 macosx_11_0_arm64 win_amd64 \
             --cli bacnet-linux-amd64=linux_x86_64 bacnet-linux-arm64=linux_aarch64 \
@@ -520,10 +492,10 @@ jobs:
         with:
           python-version: "3.14"
           update-environment: false
-      # Each wheel in a fresh venv of its own CPython: import, version, the
+      # The wheel in a fresh venv of each CPython: import, version, the
       # serial port listing (IOKit and CoreFoundation on macOS, SetupAPI on
       # Windows) and a loopback client/server round trip (wheel_smoke.py).
-      - name: Wheels, each CPython
+      - name: Wheel, each CPython
         env:
           PY311: ${{ steps.py311.outputs.python-path }}
           PY312: ${{ steps.py312.outputs.python-path }}
@@ -535,25 +507,25 @@ jobs:
           tmp=$RUNNER_TEMP
           # D:/a/... paths, which both bash and native programs accept.
           if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$tmp"); fi
+          wheels=(assets/rusty_bacnet-*-abi3-*.whl)
+          [ ${#wheels[@]} = 1 ] && [ -f "${wheels[0]}" ] || { echo "::error::expected one abi3 wheel, found: ${wheels[*]}"; exit 1; }
           for py in $PYTHONS; do
             tag=cp${py/./}
             var=PY${py/./}
             interpreter=${!var:-}
             [ -n "$interpreter" ] || { echo "::error::no CPython $py is set up for this job; add a setup-python step"; exit 1; }
             if [ "$RUNNER_OS" = Windows ]; then interpreter=$(cygpath -m "$interpreter"); fi
-            wheels=(assets/rusty_bacnet-*-"$tag-$tag"-*.whl)
-            [ ${#wheels[@]} = 1 ] && [ -f "${wheels[0]}" ] || { echo "::error::expected one $tag wheel, found: ${wheels[*]}"; exit 1; }
             venv=$tmp/venv-$tag
             "$interpreter" -m venv "$venv"
             bin=$venv/bin
             if [ "$RUNNER_OS" = Windows ]; then bin=$venv/Scripts; fi
             "$bin/python" -m pip install -q --disable-pip-version-check --no-index --no-deps "${wheels[0]}"
-            echo "::group::${wheels[0]##*/}"
+            echo "::group::CPython $py: ${wheels[0]##*/}"
             "$bin/python" -I scripts/release/wheel_smoke.py --version "$VERSION"
             echo "::endgroup::"
           done
       # --version, --help and the README quickstart read against a server on
-      # the cp312 wheel, and on Linux an offline packet capture through the
+      # the wheel in CPython 3.12, and on Linux an offline packet capture through the
       # static libpcap. The macOS and Windows builds have no packet capture.
       - name: CLI
         env:
@@ -579,7 +551,7 @@ jobs:
           python=$RUNNER_TEMP/venv-cp312/bin/python
           if [ "$RUNNER_OS" = Windows ]; then python=$(cygpath -m "$RUNNER_TEMP")/venv-cp312/Scripts/python; fi
           "$python" -I scripts/release/mcpb.py smoke "assets/${CLI%.exe}.mcpb"
-      # The Python suite against the installed cp312 wheel. Native tests run it
+      # The Python suite against the wheel installed in CPython 3.12. Native tests run it
       # on macOS and Windows against each PR's own build.
       - name: Python suite
         if: runner.os == 'Linux'

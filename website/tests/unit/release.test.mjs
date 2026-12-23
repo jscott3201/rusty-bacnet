@@ -115,14 +115,22 @@ test('the installation page lists exactly the assets release.yml publishes', asy
   }
   assert.ok(page.includes(`${word(downloads.length)} CLI executables`));
 
-  // The wheels: one per CPython in PYTHONS per platform tag, and the sdist.
+  // The wheels, one per platform tag from 0.17.0 and one per CPython in PYTHONS
+  // before it (the page describes the release it names), and the sdist.
   const rows = Object.fromEntries([...page.matchAll(/^\| [^|`]+ \| `([^`]+)` \| ([^|]+) \|$/gm)].map(match => [match[1], match[2]]));
   assert.deepEqual(Object.keys(rows).sort(), [...wheelPlatforms].sort(), `${install}'s wheel table`);
   for (const tag of wheelPlatforms.filter(tag => tag.startsWith('manylinux_'))) assert.equal(rows[tag], `glibc ${glibc} or newer`, tag);
   for (const [build, version] of Object.entries(macos)) assert.equal(rows[cli[build]], `macOS ${version} or later`, cli[build]);
   assert.ok(page.includes(`CPython **${pythons.slice(0, -1).join(', ')}, and ${pythons.at(-1)}**`), 'the Python versions');
-  assert.ok(page.includes(`(\`cp${pythons[0].replace('.', '')}\` to \`cp${pythons.at(-1).replace('.', '')}\`)`));
-  assert.ok(page.includes(`${word(pythons.length * wheelPlatforms.length)} Python wheels, <code>rusty_bacnet-{release}-cp3XY-cp3XY-PLATFORM.whl</code>`));
+  const oldest = `cp${pythons[0].replace('.', '')}`;
+  if (newer('0.17.0', release)) {
+    assert.ok(page.includes(`(\`${oldest}\` to \`cp${pythons.at(-1).replace('.', '')}\`)`));
+    assert.ok(page.includes(`${word(pythons.length * wheelPlatforms.length)} Python wheels, <code>rusty_bacnet-{release}-cp3XY-cp3XY-PLATFORM.whl</code>`));
+    assert.ok(page.includes('From the next release, each platform has one wheel for CPython 3.11 and later.'));
+  } else {
+    assert.ok(page.includes(`${word(wheelPlatforms.length)} Python wheels, <code>rusty_bacnet-{release}-${oldest}-abi3-PLATFORM.whl</code>`));
+    assert.ok(!page.includes('From the next release, each platform has one wheel'));
+  }
   assert.ok(page.includes('<code>rusty_bacnet-{release}.tar.gz</code>'));
 
   // THIRD-PARTY-NOTICES goes into the release beside them, and release_api.py adds SHA256SUMS.
