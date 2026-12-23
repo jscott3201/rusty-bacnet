@@ -15,7 +15,7 @@
 # sc-tls, which bacnet-cli turns on). test-native-test-group.sh checks this.
 set -euo pipefail
 
-apps=" bacnet-cli bacnet-endpoint bacnet-integration-tests bacnet-mcp bacnet-server bacnet-tool "
+apps=" bacnet-cli bacnet-endpoint bacnet-integration-tests bacnet-mcp bacnet-tool "
 
 group=${1:-} features=${2:-}
 case "$group" in
