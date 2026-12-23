@@ -18,6 +18,7 @@ import inspect
 import pickle
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import rusty_bacnet
 from rusty_bacnet import (
@@ -433,10 +434,12 @@ class PolicyTests(Lab):
         self.assertNotEqual(policy, GUARDED)
         with self.assertRaises(AttributeError):
             policy.refused = ()  # type: ignore[misc]
-        # The class is immutable too: its GUARDED can't be swapped out.
-        with self.assertRaises(TypeError):
-            WritePolicy.GUARDED = ()  # type: ignore[misc]
-        self.assertEqual(WritePolicy.GUARDED, GUARDED)
+        # GUARDED only shows the default. Python code can swap it, since the
+        # wheel for every CPython can't lock the class before 3.14, and that
+        # opens no priority.
+        with mock.patch.object(WritePolicy, "GUARDED", ()):
+            self.assertEqual(WritePolicy().refused, GUARDED)
+            self.assertFalse(WritePolicy().allows(1))
         # A copy is the same policy, never the default (test_value_copy_pickle
         # covers every protocol).
         for copied in (copy.copy(opened), copy.deepcopy(opened), pickle.loads(pickle.dumps(opened))):

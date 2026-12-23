@@ -50,7 +50,6 @@ fn levels(priorities: impl Iterator<Item = Priority>) -> Vec<u8> {
     name = "WritePolicy",
     module = "rusty_bacnet",
     frozen,
-    immutable_type,
     skip_from_py_object
 )]
 #[derive(Clone, Copy)]

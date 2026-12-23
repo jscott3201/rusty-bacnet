@@ -141,7 +141,7 @@ The package minimum is Python 3.11. The release publishes a wheel for each of CP
 | macOS Apple silicon | `macosx_11_0_arm64` | macOS 11.0 or later |
 | Windows x86-64 | `win_amd64` | 64-bit Windows |
 
-Start with one of those interpreters. Free-threaded Python builds, musl-based Linux such as Alpine, and Windows ARM64 have no wheel.
+Start with one of those interpreters. From the next release, each platform has one wheel for CPython 3.11 and later. Free-threaded Python builds, musl-based Linux such as Alpine, and Windows ARM64 have no wheel.
 
 Every wheel, macOS and Windows included, is built with the MS/TP serial transport, and `rusty_bacnet.list_serial_ports()` shows the ports the operating system reports. Release testing does not drive a serial line, so qualify MS/TP hardware separately.
 

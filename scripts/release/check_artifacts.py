@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the release artifacts before anything is published (#943, #944, #1472).
 
-    check_artifacts.py DIR --release-version 0.12.0 --glibc 2.17 --python 3.11 3.12 3.13 3.14 \
+    check_artifacts.py DIR --release-version 0.12.0 --glibc 2.17 --python 3.11 \
         --wheel-platform manylinux_2_17_x86_64.manylinux2014_x86_64 macosx_11_0_arm64 win_amd64 \
         --cli bacnet-linux-amd64=linux_x86_64 bacnet-macos-arm64=macosx_11_0_arm64 \
               bacnet-windows-amd64.exe=win_amd64 \
@@ -10,12 +10,12 @@
 DIR holds the wheels, the sdist and the CLI binaries. A platform is a wheel
 platform tag; a Linux CLI binary's is linux_<arch>, since --glibc sets its
 limit. The script fails unless:
-- there is exactly one sdist, and one wheel for each Python and platform, all
-  with the release version in PEP 440 form (Cargo's 0.12.0-rc.1 is Python's
-  0.12.0rc1);
+- there is exactly one sdist, and one wheel for each platform, for the stable
+  ABI (abi3) of CPython --python and later, all with the release version in
+  PEP 440 form (Cargo's 0.12.0-rc.1 is Python's 0.12.0rc1);
 - with --notices, each wheel has that file in its .dist-info/licenses/ and the
   sdist has it too, byte for byte;
-- each wheel's extension module is named for its own Python and platform;
+- each wheel's extension module is named for the stable ABI;
 - every binary (each wheel's extension module, each CLI binary) is for its
   platform's architecture, and
   - Linux (ELF: `readelf`, `objdump`): needs no glibc symbol version newer than
@@ -30,9 +30,9 @@ limit. The script fails unless:
     dynamic_lookup`): it binds everything else to the library that has it;
   - Windows (PE: `llvm-readobj`): a console program or a DLL as expected, which
     imports kernel32.dll, otherwise only Windows system DLLs, and an extension
-    module also the Universal CRT, VCRUNTIME140.dll, its own Python's
-    pythonXY.dll, and SetupAPI and cfgmgr32 for its serial port listing. A CLI binary imports no CRT DLL: it links the C runtime
-    statically.
+    module also the Universal CRT, VCRUNTIME140.dll, the stable ABI's
+    python3.dll, and SetupAPI and cfgmgr32 for its serial port listing. A CLI
+    binary imports no CRT DLL: it links the C runtime statically.
 
 Tool output that parses to nothing fails: the bind tables must list a
 libSystem bind, an extension module must have Python flat lookups, and every
@@ -137,12 +137,12 @@ def max_glibc(objdump_text):
     return max(found) if found else None
 
 
-def expected_wheel_tags(pythons, platforms):
+def expected_wheel_tags(python, platforms):
     """(python tag, abi tag, platform tag) for each wheel."""
-    return {("cp" + py.replace(".", ""),) * 2 + (plat,) for py in pythons for plat in platforms}
+    return {("cp" + python.replace(".", ""), "abi3", plat) for plat in platforms}
 
 
-def check_wheel_set(names, pythons, platforms, version):
+def check_wheel_set(names, python, platforms, version):
     """Return (errors, wheels) for the file names in the artifact dir."""
     errors = []
     sdists = [m for m in map(SDIST.match, names) if m]
@@ -162,7 +162,7 @@ def check_wheel_set(names, pythons, platforms, version):
         if m["ver"] != version:
             errors.append(f"{name} has version {m['ver']}, the release {version}")
         wheels[(m["py"], m["abi"], m["plat"])] = name
-    want = expected_wheel_tags(pythons, platforms)
+    want = expected_wheel_tags(python, platforms)
     for tag in sorted(want - wheels.keys()):
         errors.append("missing wheel for tag " + "-".join(tag))
     for tag in sorted(wheels.keys() - want):
@@ -170,14 +170,10 @@ def check_wheel_set(names, pythons, platforms, version):
     return errors, {tag: name for tag, name in wheels.items() if tag in want}
 
 
-def extension_suffix(py_tag, platform):
-    """The extension module suffix CPython uses for this Python tag and platform tag."""
-    system, arch, _ = parse_platform(platform)
-    if system == "linux":
-        return f".cpython-{py_tag[2:]}-{arch}-linux-gnu.so"
-    if system == "macos":
-        return f".cpython-{py_tag[2:]}-darwin.so"
-    return f".{py_tag}-{platform}.pyd"
+def extension_name(platform):
+    """The file name of a stable-ABI extension module on this platform tag.
+    Windows has no suffix of its own for one."""
+    return "rusty_bacnet.pyd" if parse_platform(platform)[0] == "windows" else "rusty_bacnet.abi3.so"
 
 
 def run(tool, path, *flags):
@@ -285,7 +281,7 @@ def pe_headers(text):
 
 
 def check_pe(path, label, arch, python_dll=None):
-    """python_dll: the pythonXY.dll an extension module must import; None for a CLI binary."""
+    """python_dll: the Python DLL an extension module must import; None for a CLI binary."""
     errors = []
     info = pe_headers(run("llvm-readobj", path, "--file-headers", "--coff-imports"))
     if info["machine"] != PE_MACHINE[arch]:
@@ -325,15 +321,15 @@ def check_elf(path, label, glibc_limit, arch):
     return errors
 
 
-def check_binary(path, label, platform, glibc_limit, py_tag=None):
-    """Errors for one extension module (py_tag set) or CLI binary on a platform."""
+def check_binary(path, label, platform, glibc_limit, extension=False):
+    """Errors for one extension module or CLI binary on a platform."""
     system, arch, minos = parse_platform(platform)
     if system == "macos":
-        return check_macho(path, label, arch, minos, extension=py_tag is not None)
+        return check_macho(path, label, arch, minos, extension)
     if system == "windows":
-        return check_pe(path, label, arch, f"python{py_tag[2:]}.dll" if py_tag else None)
+        return check_pe(path, label, arch, "python3.dll" if extension else None)
     errors = check_elf(path, label, glibc_limit, arch)
-    if py_tag is None:
+    if not extension:
         needed_libs = needed_libraries(run("readelf", path, "-d"))
         print(f"{label}: loads {', '.join(needed_libs)}")
         if any("pcap" in lib for lib in needed_libs):
@@ -402,7 +398,7 @@ def main(argv=None):
     parser.add_argument("--release-version", required=True, help="the workspace version, e.g. 0.12.0")
     parser.add_argument("--notices", type=Path, help="THIRD-PARTY-NOTICES every wheel and the sdist must carry")
     parser.add_argument("--glibc", required=True, help="highest glibc version allowed, e.g. 2.17")
-    parser.add_argument("--python", nargs="+", required=True, help="CPython versions, e.g. 3.11")
+    parser.add_argument("--python", required=True, help="the oldest CPython the abi3 wheels support, e.g. 3.11")
     parser.add_argument("--wheel-platform", nargs="+", required=True, help="wheel platform tags")
     parser.add_argument("--cli", nargs="+", default=[], help="NAME=PLATFORM for each CLI binary")
     parser.add_argument("--mcpb", nargs="+", default=[], help="BUNDLE=CLI for each MCP bundle")
@@ -424,15 +420,15 @@ def main(argv=None):
     if args.notices:
         errors += check_notices(args.dir, wheels, version, args.notices)
     with tempfile.TemporaryDirectory() as tmp:
-        for (py, _abi, plat), name in sorted(wheels.items()):
+        for (_py, _abi, plat), name in sorted(wheels.items()):
             with zipfile.ZipFile(args.dir / name) as whl:
                 modules = [n for n in whl.namelist() if n.endswith((".so", ".pyd"))]
-                want = extension_suffix(py, plat)
-                if len(modules) != 1 or not modules[0].endswith(want):
-                    errors.append(f"{name}: extension modules {modules}, expected one ending {want}")
+                want = extension_name(plat)
+                if len(modules) != 1 or Path(modules[0]).name != want:
+                    errors.append(f"{name}: extension modules {modules}, expected one {want}")
                     continue
                 extracted = Path(whl.extract(modules[0], Path(tmp, name)))
-            errors += check_binary(extracted, f"{name} ({modules[0]})", plat, limit, py_tag=py)
+            errors += check_binary(extracted, f"{name} ({modules[0]})", plat, limit, extension=True)
     for spec in args.cli:
         cli_name, _, platform = spec.partition("=")
         path = args.dir / cli_name

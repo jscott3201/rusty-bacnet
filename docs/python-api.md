@@ -44,7 +44,8 @@ Install the published 0.16.0 package with:
 pip install "rusty-bacnet==0.16.0"
 ```
 
-Wheels cover CPython 3.11 to 3.14 on Linux (glibc 2.17 or newer; x86_64,
+One wheel per platform covers CPython 3.11 and later (0.16.0 has one per
+version, 3.11 to 3.14). The platforms are Linux (glibc 2.17 or newer; x86_64,
 aarch64), macOS (x86_64 on 10.12 or later, arm64 on 11.0 or later) and Windows
 (x64), each with BACnet/IPv6, BACnet/SC and MS/TP.
 

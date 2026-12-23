@@ -2,14 +2,14 @@
 # Build the macOS or Windows release artifacts on a runner of that platform
 # and architecture (#1472):
 #
-#   scripts/release/build_native.sh <target> <cli asset name> <python>...
+#   scripts/release/build_native.sh <target> <cli asset name> <python>
 #
 # With the runner's own C toolchain and linker (Xcode's on macOS, MSVC on
 # Windows) and the Rust toolchain that rust-toolchain.toml pins, which the job
 # installs first, it builds:
-# 1. a wheel for each <python> (an interpreter's path) into dist/, with the
+# 1. the abi3 wheel, one for every CPython it supports, into dist/, with the
 #    maturin wheel that maturin-requirements.txt pins by version and sha256,
-#    installed into a venv of the first one;
+#    installed into a venv of <python> (an interpreter's path);
 # 2. the CLI with sc-tls into out/<cli asset name>.
 # Both use the `dist` profile (fat LTO, #973; Cargo.toml).
 #
@@ -18,15 +18,14 @@
 # Windows: both link with -DEBUG:NONE (no PDB, whose path and build ID change
 # with every build) and -Brepro (a hash of the output where the timestamps
 # go), and the CLI links the C runtime statically, so it needs no Visual C++
-# Redistributable. The wheels link it dynamically, like Python itself.
-# SOURCE_DATE_EPOCH, when set, pins the wheels' timestamps. Bash on Windows is
+# Redistributable. The wheel links it dynamically, like Python itself.
+# SOURCE_DATE_EPOCH, when set, pins the wheel's timestamps. Bash on Windows is
 # Git Bash.
 set -euo pipefail
 
 fail() { echo "error: build_native.sh: $*" >&2; exit 1; }
-[ $# -ge 3 ] || fail "usage: build_native.sh <target> <cli asset name> <python>..."
-target=$1 cli=$2
-shift 2
+[ $# -eq 3 ] || fail "usage: build_native.sh <target> <cli asset name> <python>"
+target=$1 cli=$2 python=$3
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 # D:/a/... paths on Windows, which both bash and native programs accept.
@@ -52,19 +51,18 @@ cd "$root"
 host=$(rustc -vV | sed -n 's/^host: //p')
 [ "$host" = "$target" ] || fail "build $target on a $target runner, not $host"
 
-interpreters=()
-for python in "$@"; do interpreters+=("$(native_path "$python")"); done
+python=$(native_path "$python")
 tmp=$(native_path "${RUNNER_TEMP:-$(mktemp -d)}")
 venv=$tmp/maturin-venv
-"${interpreters[0]}" -m venv "$venv"
+"$python" -m venv "$venv"
 bin=$venv/bin
 if [ -d "$venv/Scripts" ]; then bin=$venv/Scripts; fi
 "$bin/python" -m pip install -q --disable-pip-version-check --require-hashes --only-binary :all: \
   -r scripts/release/maturin-requirements.txt
 "$bin/maturin" --version
 
-echo "::group::Wheels"
-RUSTFLAGS=$wheel_flags "$bin/maturin" build --profile dist --locked --target "$target" -i "${interpreters[@]}" \
+echo "::group::Wheel"
+RUSTFLAGS=$wheel_flags "$bin/maturin" build --profile dist --locked --target "$target" -i "$python" \
   -m crates/rusty-bacnet/Cargo.toml --out dist
 echo "::endgroup::"
 
