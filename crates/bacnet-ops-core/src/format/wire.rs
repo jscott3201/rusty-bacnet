@@ -134,6 +134,20 @@ mod tests {
         assert_eq!(format_property_value(&val), "bits()");
     }
 
+    /// Bit 0 is an octet's most significant bit (Clause 20.2.10), and the
+    /// unused bits of the last octet are left out.
+    #[test]
+    fn format_bitstring_writes_each_used_bit_from_bit_0() {
+        for (unused_bits, data, text) in [
+            (0, vec![0b1100_0001], "bits(11000001)"),
+            (5, vec![0b1000_0000], "bits(100)"),
+            (6, vec![0b0000_1111, 0b0100_0000], "bits(0000111101)"),
+        ] {
+            let val = PropertyValue::BitString { unused_bits, data };
+            assert_eq!(format_property_value(&val), text);
+        }
+    }
+
     #[test]
     fn format_date_human_readable() {
         use bacnet_types::primitives::Date;

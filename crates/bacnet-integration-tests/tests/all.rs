@@ -24,8 +24,6 @@ mod bip_network_numbers;
 mod bip_router_guide;
 #[path = "bip_router_source.rs"]
 mod bip_router_source;
-#[path = "clause_anchors.rs"]
-mod clause_anchors;
 #[path = "client.rs"]
 mod client;
 #[path = "client_bip_foreign.rs"]

@@ -239,6 +239,22 @@ async fn an_answered_request_makes_one_record() {
     assert_eq!(lab.sink.counters().delivered, 2);
 }
 
+/// An empty answer to a service that only takes a Complex-ACK is one, and
+/// not a Simple-ACK because it carries no data.
+#[tokio::test(start_paused = true)]
+async fn an_empty_answer_to_a_complex_ack_service_is_recorded_as_complex() {
+    let mut lab = lab().await;
+    let (result, record, _) = lab
+        .exchange(READ, &[1], |id| complex_ack(id, READ, &[]))
+        .await;
+    assert!(result.unwrap().is_empty());
+    let complex = Outcome::Answered {
+        ack: AckKind::Complex,
+        segmented: false,
+    };
+    assert_eq!(record.outcome, complex);
+}
+
 /// An Error PDU, a Reject PDU and the device's Abort PDU each end the
 /// request as what they are.
 #[tokio::test(start_paused = true)]

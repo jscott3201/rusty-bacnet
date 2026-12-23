@@ -101,6 +101,18 @@ async fn a_one_station_target_is_sent_to_its_dnet_and_dadr() {
     client.stop().await.unwrap();
 }
 
+/// The mark names one station: a row on the same network or at the same MAC
+/// elsewhere is another device.
+#[tokio::test(start_paused = true)]
+async fn a_one_station_target_takes_no_other_station() {
+    let (client, _sent) = site(&[(5, &[0x05]), (6, &[0xFF]), (5, &[0xFF])]).await;
+    let to = resolve(&client, "5:0xFF:one-station", Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(to.instance, Some(102));
+    client.stop().await.unwrap();
+}
+
 /// A marked station on the client's own network lifts nothing: it is on
 /// this link, so the target is refused whatever the table holds.
 #[test]

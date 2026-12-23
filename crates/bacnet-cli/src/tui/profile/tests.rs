@@ -209,6 +209,8 @@ fn deterministic_invalid_network_and_safety_settings_fail_before_transport_args(
     p.safety.dangerous = false;
     p.bip_mut().min_interval_ms = 3_600_001;
     assert!(p.transport_args().is_err());
+    p.bip_mut().min_interval_ms = 3_600_000;
+    p.transport_args().unwrap();
     p.bip_mut().min_interval_ms = 0;
     // A saved timeout the client would refuse is refused with its field.
     for (timeout_ms, says) in [
