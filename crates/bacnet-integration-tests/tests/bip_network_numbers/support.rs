@@ -258,7 +258,7 @@ pub async fn start(
         observed_bip(inner, gates),
     ))
     .await
-    .map_err(crate::port_retry::bind_error)?;
+    .map_err(super::port_retry::bind_error)?;
     let (ip, port) = decode_bip_mac(server.local_mac()).unwrap();
     Ok((server, SocketAddrV4::new(Ipv4Addr::from(ip), port)))
 }

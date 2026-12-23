@@ -208,6 +208,10 @@ jobs:
         run: cargo machete
       - name: Rustfmt
         run: cargo fmt --all --check
+      # A test file missing from its crate's tests/all.rs would never run
+      # (docs/ci.md, "Test binaries").
+      - name: Every integration test file is in its binary
+        run: python3 scripts/ci/check-test-modules.py
       - name: File-size cap (700 LOC)
         run: bash scripts/ci/check-file-size.sh
       # std locks are taken poisoned or not, through bacnet_types::sync (#2559).

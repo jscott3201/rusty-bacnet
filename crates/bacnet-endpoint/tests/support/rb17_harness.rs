@@ -37,7 +37,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
-use crate::mstp_wire::{
+use super::mstp_wire::{
     FrameType, MstpFrame, decode_frame, encode_frame, reply_to_poll, token_frame,
 };
 

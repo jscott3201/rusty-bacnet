@@ -22,7 +22,7 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 
 | Job | PR to `dev` | PR to `main` | Push to `dev` (merge) | Push to `main`, `v*` tag, weekly, manual |
 | --- | --- | --- | --- | --- |
-| Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
+| Lint: rustfmt, 700-LOC cap, the lock-poison policy, the [test binaries](#test-binaries), no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
 | Clippy and rustdoc, warnings denied, in three jobs side by side (Clippy; Clippy (each published crate); Portable crates and firmware): every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
 | Test: Linux, every feature (`LINUX_FEATURES`); in a second job, `bacnet-cli` with default and with no features, and the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
 | Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests` (the unittest suite, its modules in parallel), on Linux `python -m mypy.stubtest rusty_bacnet` against the hand-written stub with `crates/rusty-bacnet/stubtest-allowlist.txt` (#2930; mypy pinned by sha256 in `crates/rusty-bacnet/stubtest-requirements.txt`), the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
@@ -140,6 +140,24 @@ interpreter with `Python::initialize()` first, since nothing enables pyo3's
 Use cargo-nextest 0.9.145 or later locally. Older releases on macOS could
 mark unrelated passing tests as leaky (#751), and the configuration warns
 about them.
+
+### Test binaries
+
+`bacnet-cli`, `bacnet-endpoint` and `bacnet-integration-tests` build their
+integration tests as one binary each, `tests/all.rs`, with
+`autotests = false` in the manifest. Cargo's default is a binary per file, and
+each of those compiles the async stack it uses again and links all of it. In
+December 2026 these three crates' files took over half the CPU time of the
+workspace's test build; merged, the build does 27% less work and runs the same
+tests. nextest still gives each test a process of its own.
+
+- A new `tests/<name>.rs` goes in the crate's `tests/all.rs`. Lint fails when
+  one is missing ([`check-test-modules.py`](../scripts/ci/check-test-modules.py)).
+- Inside a test file, name a sibling module with `super::`, not `crate::`.
+- To run one file's tests:
+  `cargo nextest run -p bacnet-cli --test all cli_routed::`.
+- A file with its own `required-features` keeps a `[[test]]` of its own, as
+  `bacnet-endpoint`'s `sc_port_store` does.
 
 ### Skipping identical merge runs
 
@@ -2022,6 +2040,7 @@ cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-def
 cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
 cargo nextest run -p rusty-bacnet --locked # the PyO3 crate's Rust tests
 bash scripts/ci/check-file-size.sh
+python3 scripts/ci/check-test-modules.py    # every integration test file is in its binary
 bash scripts/ci/test-check-no-secrets.sh && bash scripts/ci/check-no-secrets.sh
 bash scripts/ci/test-plan-skip.sh          # the merge-run skip (#1466)
 bash scripts/ci/test-prune-caches.sh       # the cache pruning (#1471), against a stub gh
@@ -2257,7 +2276,7 @@ To release:
    ```
 
    Unlike the references, both files are checked on every PR: the workspace
-   test `bacnet-integration-tests::support_tables` regenerates them and
+   test module `support_tables` in `bacnet-integration-tests` regenerates them and
    fails when a committed copy differs. A PR that adds an object type, a
    service to one of the lists the tables read, a Python client method named
    after a service, or a `bacnet-transport` feature runs the command above

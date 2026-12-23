@@ -1,5 +1,5 @@
 //! One real serial/MAC owner; gates observe admission without replacing transport behavior.
-use crate::mstp_wire::{FrameType, MstpFrame, decode_frame, encode_frame};
+use super::mstp_wire::{FrameType, MstpFrame, decode_frame, encode_frame};
 use bacnet_client::client::{BACnetClient, ClientConfig};
 use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{analog::AnalogInputObject, database::ObjectDatabase};

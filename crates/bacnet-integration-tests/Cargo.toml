@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+# The integration tests are one binary, tests/all.rs (docs/ci.md, "Test binaries").
+autotests = false
 
 [features]
 ipv6 = ["bacnet-transport/ipv6"]
@@ -124,6 +126,10 @@ path = "../../website/examples/rust/server-device/src/main.rs"
 [[bin]]
 name = "guide-bip-router"
 path = "../../website/examples/rust/bip-router/src/main.rs"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [lints]
 workspace = true
