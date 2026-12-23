@@ -161,6 +161,19 @@ fn destination_list_eight_entries_round_trip() {
 }
 
 #[test]
+fn destination_list_is_bounded() {
+    let mut one = BytesMut::new();
+    encode_destination(&mut one, &device_destination()).unwrap();
+    let most = one.repeat(MAX_FRAMED_ITEMS);
+    assert_eq!(
+        decode_destination_list(&most).unwrap().len(),
+        MAX_FRAMED_ITEMS
+    );
+    let over = one.repeat(MAX_FRAMED_ITEMS + 1);
+    assert!(decode_destination_list(&over).is_err());
+}
+
+#[test]
 fn destination_list_empty_encodes_to_nothing() {
     let mut buf = BytesMut::new();
     encode_destination_list(&mut buf, &[]).unwrap();

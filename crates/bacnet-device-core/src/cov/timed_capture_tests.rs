@@ -269,6 +269,50 @@ fn a_write_request_captures_each_attempt_as_it_commits() {
     );
 }
 
+/// A write captures the references of the object it wrote. Analog Value 2
+/// is subscribed too and has moved without a capture: a write to Analog
+/// Value 1 doesn't report it.
+#[test]
+fn a_write_captures_only_the_written_objects_references() {
+    let clock = HandClock::showing(1);
+    let mut db = database(Some(&clock), 2);
+    let (table, mut histories, accepted) = admitted(&db, 2);
+    clock.set(Some(frame(8)));
+    set(&mut db, 2, 20.0);
+
+    let mut observer = TimedWriteCapture::new(
+        TimedCapture::all(&table, at(4)),
+        (&mut histories, at(4)),
+        None,
+    );
+    let target = WriteTarget {
+        oid: av(1),
+        property: PV,
+        array_index: None,
+        priority: None,
+        value: &[],
+    };
+    commit_attempt(
+        &mut db,
+        Some(&mut observer),
+        target,
+        PropertyValue::Real(10.0),
+        None,
+        None,
+    )
+    .unwrap();
+    drop(observer);
+
+    // The change of Analog Value 2 is still to be captured, by its own
+    // producer.
+    let queued = TimedCapture::object(&table, av(2), at(5)).run(&db, &mut histories, at(5));
+    assert_eq!(queued, [key(1, 2, PV)]);
+    assert_eq!(
+        seconds_and_values(&deliver(&mut histories, &accepted[0])),
+        [(8, 10.0)]
+    );
+}
+
 #[test]
 fn an_initial_capture_reports_the_current_value_at_the_frame_it_is_given() {
     let clock = HandClock::showing(1);

@@ -331,6 +331,38 @@ fn notification_requires_specific_actual_date_and_time_values() {
     assert!(invalid_time.encode(&mut output).is_err());
     assert_eq!(output.as_ref(), b"prefix");
 
+    // A bad time of change is refused under a good timestamp too, whichever
+    // of its fields is unspecified.
+    let any = bacnet_types::primitives::Time::UNSPECIFIED;
+    invalid_time.timestamp = Some((valid_date, valid_time));
+    for time_of_change in [
+        invalid_actual_time,
+        bacnet_types::primitives::Time {
+            hour: any,
+            ..valid_time
+        },
+        bacnet_types::primitives::Time {
+            minute: any,
+            ..valid_time
+        },
+        bacnet_types::primitives::Time {
+            second: any,
+            ..valid_time
+        },
+        bacnet_types::primitives::Time {
+            hundredths: any,
+            ..valid_time
+        },
+    ] {
+        invalid_time.list_of_cov_notifications[0].list_of_values[0].time_of_change =
+            Some(time_of_change);
+        assert!(
+            invalid_time.encode(&mut output).is_err(),
+            "{time_of_change:?}"
+        );
+        assert_eq!(output.as_ref(), b"prefix");
+    }
+
     let mut encoded = BytesMut::new();
     let mut valid = notification_with(PropertyIdentifier::PRESENT_VALUE);
     valid.timestamp = Some((valid_date, valid_time));

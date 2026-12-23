@@ -11,6 +11,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::site::{ClientLimits, Quirks, Server, Site};
 use super::*;
+use crate::tui::app::Link;
 use crate::tui::app::browser::{ListState, Pane, ViewState};
 use crate::tui::point::{BrowseRead, BrowseResult, ObjectView};
 
@@ -421,4 +422,24 @@ async fn a_size_abort_falls_back_for_that_read_only() {
     let view = open_object(&mut site, "analog-input 2").await;
     assert_eq!(view.via, ReadVia::Rpm);
     site.stop().await;
+}
+
+/// `r` reads only over a live link of a session that may transmit: either
+/// one missing keeps it quiet.
+#[test]
+fn refresh_asks_nothing_without_a_link_or_in_a_passive_session() {
+    let mut app = connected_app();
+    let lab = row(LAB, "10.0.0.100:47808", 999, 0);
+    worker(&mut app, WorkerEvent::Discovered(lab));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        press(&mut app, KeyCode::Char('r'))[..],
+        [Command::Browse { .. }]
+    ));
+
+    app.safety.passive = true;
+    assert!(press(&mut app, KeyCode::Char('r')).is_empty(), "passive");
+    app.safety.passive = false;
+    app.link = Link::Down;
+    assert!(press(&mut app, KeyCode::Char('r')).is_empty(), "no link");
 }
