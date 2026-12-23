@@ -16,7 +16,8 @@ name: CI
 #           Linux, Windows and macOS; the every-feature and PyO3 rustdoc runs
 #           include private items), the no_std crates on bare-metal targets
 #           and on wasm32 (with the std builds of the codec, object and
-#           device-core crates there too) and their alloc tests on the host,
+#           device-core crates there too, and those crates' tests run there)
+#           and their alloc tests on the host,
 #           and the firmware images
 #           (MS/TP and B/IP without an allocator, the APDU stack with one)
 #           linked and checked against their size budgets,
@@ -406,6 +407,20 @@ jobs:
           rustup target add $WASM_TARGETS
           # shellcheck disable=SC2086
           bash scripts/ci/check-wasm.sh $WASM_TARGETS
+      # Clippy runs nothing, so this runs those crates' tests on 32-bit
+      # WebAssembly, under Node's WASI (#2995). About two minutes.
+      - name: Install cargo-nextest
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/install-tools.sh cargo-nextest
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24'
+      - name: Tests (portable crates, wasm32-wasip1)
+        if: ${{ !cancelled() }}
+        run: |
+          rustup target add wasm32-wasip1
+          bash scripts/ci/test-wasm.sh
       # Clippy doesn't link, so this builds the stacks into bare-metal images
       # (firmware/link), one per stack, for each target, and checks their
       # sizes against the budget: MS/TP (extended frames off and on), the

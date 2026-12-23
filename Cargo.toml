@@ -187,7 +187,9 @@ nix = { version = "0.31", default-features = false }
 getrandom = "0.3"
 # 0.9.0 was yanked.
 heapless = "0.9.4"
-proptest = "1"
+# Without its fork and timeout features, which no test uses: they need process
+# spawning, which the WebAssembly test build (scripts/ci/test-wasm.sh) lacks.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Startup code for the firmware link test's images (#1626): Cortex-M and RISC-V.
 cortex-m-rt = "0.7.7"
 riscv-rt = "0.18.0"
