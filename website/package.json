@@ -14,7 +14,8 @@
     "test": "node --test tests/unit/*.test.mjs",
     "test:e2e": "playwright test",
     "check:references": "python3 scripts/reference-python.py --check && node scripts/reference-rust.mjs --check",
-    "verify": "npm run check:references && npm run check && npm test && npm run build && npm run test:e2e",
+    "verify:site": "npm run check:references && npm run check && npm test && npm run build",
+    "verify": "npm run verify:site && npm run test:e2e",
     "prepare:content": "node scripts/prepare.mjs"
   },
   "dependencies": {
