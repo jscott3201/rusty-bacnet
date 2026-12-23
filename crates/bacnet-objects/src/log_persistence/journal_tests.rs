@@ -301,12 +301,11 @@ fn a_power_loss_at_any_step_leaves_a_log_that_was_handed_over() {
     assert!(holes > 0);
 }
 
-/// §6.8 rows 7, 9 and 10: a step fails, the log writes itself as an
+/// Every fourth step from `first` fails, the log writes itself as an
 /// image from memory, and the power goes at any step of that.
-#[test]
-fn a_power_loss_after_a_failed_step_leaves_a_log_that_was_handed_over() {
+fn check_a_power_loss_after_a_failed_step(first: usize) {
     let steps = run(None, None).steps;
-    for fail in 0..steps {
+    for fail in (first..steps).step_by(4) {
         let failed = run(None, Some(fail));
         check(&failed, true, &format!("step {fail} failed"));
         // The log caught up: storage holds what it last handed over.
@@ -323,5 +322,32 @@ fn a_power_loss_after_a_failed_step_leaves_a_log_that_was_handed_over() {
                 &format!("step {fail} failed, stopped before step {crash}"),
             );
         }
+    }
+}
+
+/// §6.8 rows 7, 9 and 10, whichever step fails. A quarter of the steps to a
+/// test, since all of them take over a minute on a slow machine and tests
+/// run beside each other.
+mod a_power_loss_after_a_failed_step_leaves_a_log_that_was_handed_over {
+    use super::check_a_power_loss_after_a_failed_step;
+
+    #[test]
+    fn steps_from_the_first() {
+        check_a_power_loss_after_a_failed_step(0);
+    }
+
+    #[test]
+    fn steps_from_the_second() {
+        check_a_power_loss_after_a_failed_step(1);
+    }
+
+    #[test]
+    fn steps_from_the_third() {
+        check_a_power_loss_after_a_failed_step(2);
+    }
+
+    #[test]
+    fn steps_from_the_fourth() {
+        check_a_power_loss_after_a_failed_step(3);
     }
 }

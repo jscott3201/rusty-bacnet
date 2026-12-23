@@ -83,9 +83,12 @@ CI uses the `ci` profile, and nextest does not run doctests, so a separate
 `cargo test --doc` step covers them. The every-feature tests and doctests are
 one job, Test (Linux, full features); the other feature sets, whose builds it
 can't share, are another, Test (Linux, other feature sets), so neither waits
-for the other. The tests that take 3.5 s or more have a
-`priority` there, so they start first instead of running alone at the end; the
-file says how to refresh that list. The Linux test commands are below, with
+for the other. The `ci` profile lets tests that mostly wait on real timers and
+sockets overlap: it counts in quarters of a core (`test-threads = 16` for four
+cores), and a crate full of waiting tests takes fewer quarters a test than the
+rest. On a machine with another number of cores, set `NEXTEST_TEST_THREADS` to
+four times that with this profile, as the macOS jobs do. Without the profile,
+nextest runs one test per core. The Linux test commands are below, with
 `$LINUX_FEATURES` as set in `ci.yml`: every optional feature that builds on
 Linux, including per-crate ones such as `bacnet-endpoint/sc-tls` and
 `bacnet-cli/pcap`. Then come the `bacnet-cli` tests with default features,
@@ -137,9 +140,9 @@ on the venv from the maturin step. Tests that call into Python start the
 interpreter with `Python::initialize()` first, since nothing enables pyo3's
 `auto-initialize`.
 
-Use cargo-nextest 0.9.145 or later locally. Older releases on macOS could
-mark unrelated passing tests as leaky (#751), and the configuration warns
-about them.
+The configuration needs cargo-nextest 0.9.151 or later and stops an older one:
+before that, a test in a test group could be left out of a run without a
+word when the `ci` profile's thread counts held it back.
 
 ### Test binaries
 

@@ -183,6 +183,8 @@ jobs:
             [[ $value =~ ^[0-9][0-9A-Za-z.]*$ ]] || { echo "::error::no single $name in .github/ci-pins.env"; exit 1; }
             echo "$name=$value" | tee -a "$GITHUB_ENV"
           done
+          # native-tests.yml's line: four of the ci profile's threads to a core.
+          echo "NEXTEST_TEST_THREADS=$((4 * $(getconf _NPROCESSORS_ONLN)))" | tee -a "$GITHUB_ENV"
       # ci.yml's step: the pinned channel, and no other toolchain, which
       # rust-cache would hash into its key.
       - &toolchain-linux

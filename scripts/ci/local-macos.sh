@@ -16,7 +16,7 @@
 # steps and the firmware link test need their targets once: `rustup target add
 # thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
 # thumbv7m-none-eabi riscv32imc-unknown-none-elf wasm32-unknown-unknown`.
-# Tests need cargo-nextest 0.9.145 or later (`cargo install cargo-nextest
+# Tests need cargo-nextest 0.9.151 or later (`cargo install cargo-nextest
 # --locked`). The PyO3 crate's Rust tests link libpython from PYO3_PYTHON,
 # the active venv, or `python` / `python3` on PATH, in that order (#919).
 # .github/workflows/native-tests.yml reads the features= line below, so keep

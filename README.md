@@ -473,7 +473,7 @@ cargo nextest run --workspace --exclude rusty-bacnet --locked
 cargo test --doc --workspace --exclude rusty-bacnet --locked
 ```
 
-nextest (0.9.145 or newer) skips doctests. Report vulnerabilities privately
+nextest (0.9.151 or newer) skips doctests. Report vulnerabilities privately
 under the [security policy](.github/SECURITY.md).
 
 ## License
