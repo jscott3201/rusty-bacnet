@@ -16,7 +16,7 @@ and a read-only Cargo registry under a writable task Cargo home. Set
 
 ```sh
 cargo test --offline --locked -p bacnet-integration-tests --features ethernet \
-  --test ethernet_network_numbers -- --list
+  --test all ethernet_network_numbers:: -- --list
 ```
 
 For each run, create a fresh shared directory such as `/task/wire-01`. Both
@@ -27,7 +27,7 @@ The owner command, from `/src`, is:
 
 ```sh
 cargo test --offline --locked -p bacnet-integration-tests --features ethernet \
-  --test ethernet_network_numbers ethernet_number_full_server_and_client_wire \
+  --test all ethernet_network_numbers::ethernet_number_full_server_and_client_wire \
   -- --ignored --nocapture
 ```
 
@@ -57,7 +57,7 @@ and that all six group-source frames are counted.
 
 ```sh
 cargo test --offline --locked -p bacnet-integration-tests --features ethernet \
-  --test ethernet_network_numbers ethernet_transport \
+  --test all ethernet_network_numbers::ethernet_transport \
   -- --ignored --nocapture --test-threads=1
 ```
 

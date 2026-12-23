@@ -20,7 +20,11 @@ name: Release
 #                     tag's release again.
 #   pull request      a dry run, when a PR changes what the release builds
 #                     with (the paths below), so release changes are tested
-#                     before they merge.
+#                     before they merge. Manifest and lockfile changes don't
+#                     start one: they are in about one PR in five, and each
+#                     dry run took over an hour and up to three of the
+#                     account's five macOS runners from the native tests.
+#   scheduled         the same dry run, weekly on dev, for those.
 #
 # A dry run uses no secret and never deploys to the release environment, so a
 # fork's PR runs it too. Every publish step is safe to re-run: resume a partial
@@ -43,12 +47,15 @@ on:
       - .github/workflows/release.yml
       - .github/ci-pins.env
       - scripts/release/**
-      - Cargo.toml
-      - Cargo.lock
-      - crates/*/Cargo.toml
       - rust-toolchain.toml
       - crates/rusty-bacnet/pyproject.toml
       - scripts/changelog*.py
+      # Only a release's own PR changes it: entries land in changelog.d/.
+      - CHANGELOG.md
+  schedule:
+    # Wednesday, off the hour, on dev: the week's manifest and lockfile
+    # changes, which no longer start a dry run on their own PRs.
+    - cron: "41 4 * * 3"
 
 # Each job asks for what it needs.
 permissions: {}
@@ -578,7 +585,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           openssl version
-          "$RUNNER_TEMP/venv-cp312/bin/python" -m unittest discover -s crates/rusty-bacnet/tests
+          "$RUNNER_TEMP/venv-cp312/bin/python" scripts/ci/run-python-tests.py crates/rusty-bacnet/tests
       - name: Wheel and CLI on glibc 2.17
         if: runner.os == 'Linux'
         env:

@@ -186,7 +186,7 @@ impl Fixture {
     /// listener see it gone, then stops both listeners and binds each address
     /// again to prove it was released. Both are stopped whatever the first
     /// bind returns; the first failed bind goes back to
-    /// [`rerun_on_lost_port`](crate::port_retry::rerun_on_lost_port), since
+    /// [`rerun_on_lost_port`](super::port_retry::rerun_on_lost_port), since
     /// another process can take a port between a stop and its bind (#1070).
     pub async fn shutdown(mut self, bare_drop: bool) -> std::io::Result<()> {
         let client = self.client.take().unwrap();

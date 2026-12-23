@@ -22,10 +22,10 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 
 | Job | PR to `dev` | PR to `main` | Push to `dev` (merge) | Push to `main`, `v*` tag, weekly, manual |
 | --- | --- | --- | --- | --- |
-| Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
-| Clippy and rustdoc, warnings denied: every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
-| Test: Linux, every feature (`LINUX_FEATURES`); also the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
-| Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python -m unittest discover -s crates/rusty-bacnet/tests`, on Linux `python -m mypy.stubtest rusty_bacnet` against the hand-written stub with `crates/rusty-bacnet/stubtest-allowlist.txt` (#2930; mypy pinned by sha256 in `crates/rusty-bacnet/stubtest-requirements.txt`), the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
+| Lint: rustfmt, 700-LOC cap, the lock-poison policy, the [test binaries](#test-binaries), no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
+| Clippy and rustdoc, warnings denied, in three jobs side by side (Clippy; Clippy (each published crate); Portable crates and firmware): every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
+| Test: Linux, every feature (`LINUX_FEATURES`); in a second job, `bacnet-cli` with default and with no features, and the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
+| Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests` (the unittest suite, its modules in parallel), on Linux `python -m mypy.stubtest rusty_bacnet` against the hand-written stub with `crates/rusty-bacnet/stubtest-allowlist.txt` (#2930; mypy pinned by sha256 in `crates/rusty-bacnet/stubtest-requirements.txt`), the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
 | MSRV (`RUST_MSRV` in [`.github/ci-pins.env`](../.github/ci-pins.env)), Linux native (`check-msrv.sh --linux-native`), the `no_std` builds included |  | ✓ |  | ✓ |
 | Cargo Audit + Cargo Deny |  | ✓ |  | ✓ |
 | **CI OK**: fails if any job above failed | ✓ | ✓ | ✓ | ✓ |
@@ -64,8 +64,9 @@ The weekly scheduled run checks the default branch (`dev`) with the Heavy jobs
 too.
 
 Rust caches are keyed per job on the toolchain, `Cargo.lock`, the manifests,
-and, for Clippy and Test, `LINUX_FEATURES` (Clippy also on
-`DEFAULT_FEATURES_TARGETS`, `NO_STD_TARGETS`, `WASM_TARGETS` and `FIRMWARE_TARGETS`). Only a job that succeeded
+and, for Clippy and Test (Linux, full features), `LINUX_FEATURES`. Clippy (each
+published crate), Portable crates and firmware, and Test (Linux, other feature
+sets) keep none (see [Caches](#caches)). Only a job that succeeded
 on `dev` saves its cache, so a failed or cancelled run can't leave a partial
 cache that later runs restore by exact key. The MSRV job's cache comes from the weekly run, the Heavy run on
 `dev`. A new push to a PR cancels its superseded run.
@@ -79,7 +80,10 @@ severity lives in `[workspace.lints]`.
 Tests run with [cargo-nextest](https://nexte.st), which gives each test its
 own process. Its settings live in [`.config/nextest.toml`](../.config/nextest.toml);
 CI uses the `ci` profile, and nextest does not run doctests, so a separate
-`cargo test --doc` step covers them. The tests that take 3.5 s or more have a
+`cargo test --doc` step covers them. The every-feature tests and doctests are
+one job, Test (Linux, full features); the other feature sets, whose builds it
+can't share, are another, Test (Linux, other feature sets), so neither waits
+for the other. The tests that take 3.5 s or more have a
 `priority` there, so they start first instead of running alone at the end; the
 file says how to refresh that list. The Linux test commands are below, with
 `$LINUX_FEATURES` as set in `ci.yml`: every optional feature that builds on
@@ -111,7 +115,12 @@ cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-defa
 ```
 
 The Python job builds the PyO3 extension in debug mode into a fresh venv with
-Ubuntu 24.04's own Python (3.12) and runs the unittest suite. The SC tests
+Ubuntu 24.04's own Python (3.12) and runs the unittest suite through
+[`scripts/ci/run-python-tests.py`](../scripts/ci/run-python-tests.py), which
+runs each test module in a process of its own, two per CPU at a time. The tests
+mostly wait on sockets and timeouts: in December 2026 the suite took about 8
+minutes in one process and about 1.5 in parallel on four CPUs. A module must
+therefore not claim a fixed port or path that another module uses. The SC tests
 generate certificates with the `openssl` CLI. Cargo Deny covers the bindings'
 dependencies too; only `bacnet-benchmarks` is excluded.
 
@@ -131,6 +140,24 @@ interpreter with `Python::initialize()` first, since nothing enables pyo3's
 Use cargo-nextest 0.9.145 or later locally. Older releases on macOS could
 mark unrelated passing tests as leaky (#751), and the configuration warns
 about them.
+
+### Test binaries
+
+`bacnet-cli`, `bacnet-endpoint` and `bacnet-integration-tests` build their
+integration tests as one binary each, `tests/all.rs`, with
+`autotests = false` in the manifest. Cargo's default is a binary per file, and
+each of those compiles the async stack it uses again and links all of it. In
+December 2026 these three crates' files took over half the CPU time of the
+workspace's test build; merged, the build does 27% less work and runs the same
+tests. nextest still gives each test a process of its own.
+
+- A new `tests/<name>.rs` goes in the crate's `tests/all.rs`. Lint fails when
+  one is missing ([`check-test-modules.py`](../scripts/ci/check-test-modules.py)).
+- Inside a test file, name a sibling module with `super::`, not `crate::`.
+- To run one file's tests:
+  `cargo nextest run -p bacnet-cli --test all cli_routed::`.
+- A file with its own `required-features` keeps a `[[test]]` of its own, as
+  `bacnet-endpoint`'s `sc_port_store` does.
 
 ### Skipping identical merge runs
 
@@ -248,12 +275,12 @@ proves all of that; each check covers a part.
 
 | Check | Job | What it shows |
 | --- | --- | --- |
-| `scripts/ci/check-no-std.sh` | Clippy, `NO_STD_TARGETS` | Each crate and feature set compiles clean under clippy on `thumbv6m-none-eabi`, `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, with nothing skipped but `bacnet-objects` and `bacnet-device-core` on `thumbv6m-none-eabi` (they need atomic compare-and-swap, #1615, #2178), and no package in its graph turns `std` on or is `tracing`, `tokio` or `socket2`. Nor does the crate choose atomics for the firmware: its own graph holds no `portable-atomic` or `critical-section`, and no `bytes` with `extra-platforms` |
-| `scripts/ci/check-wasm.sh` | Clippy, `WASM_TARGETS` | The same crates and feature sets compile clean under clippy on `wasm32-unknown-unknown`, and so do the `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`, `bacnet-services`, `bacnet-objects` and `bacnet-device-core`, which no bare-metal build compiles, `bacnet-ops-core` (frame decode, value formatter and grammar; `std` only), and the unpublished `bacnet-mstp-sim` (#2995). No build's graph chooses for the program that links it: no `getrandom` with its `wasm_js` feature (or 0.2's `js`), no `wasm-bindgen` or `js-sys`, and none of the atomics choices above. The script names the crates that don't build there yet (`not_yet`), with the reason: `bacnet-transport` (Tokio's `net`, `socket2`, `getrandom`) and the crates above it. Before it builds anything it fails when `check-no-std.sh` has a line it lacks (features in any order, a trailing comment allowed), so a new portable crate is checked on both, and when a published crate from `cargo metadata` is in neither `checks` nor `not_yet`, or in both |
-| `scripts/ci/check-default-features.sh` | Clippy | Clippy and rustdoc, private items included, for the three crates with `alloc` and without `std`, and without either, and for `bacnet-objects` and `bacnet-device-core` with `alloc`, on Linux, Windows and macOS. For `bacnet-objects` that is with its capability features off, then clippy on all targets with each off alone (#2215); for `bacnet-device-core`, on all targets with `structured-writes` off (#2210), then with `cov-multiple` alone (#2320) |
+| `scripts/ci/check-no-std.sh` | Portable crates and firmware, `NO_STD_TARGETS` | Each crate and feature set compiles clean under clippy on `thumbv6m-none-eabi`, `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`, with nothing skipped but `bacnet-objects` and `bacnet-device-core` on `thumbv6m-none-eabi` (they need atomic compare-and-swap, #1615, #2178), and no package in its graph turns `std` on or is `tracing`, `tokio` or `socket2`. Nor does the crate choose atomics for the firmware: its own graph holds no `portable-atomic` or `critical-section`, and no `bytes` with `extra-platforms` |
+| `scripts/ci/check-wasm.sh` | Portable crates and firmware, `WASM_TARGETS` | The same crates and feature sets compile clean under clippy on `wasm32-unknown-unknown`, and so do the `std` builds of `bacnet-time`, `bacnet-types`, `bacnet-encoding`, `bacnet-services`, `bacnet-objects` and `bacnet-device-core`, which no bare-metal build compiles, `bacnet-ops-core` (frame decode, value formatter and grammar; `std` only), and the unpublished `bacnet-mstp-sim` (#2995). No build's graph chooses for the program that links it: no `getrandom` with its `wasm_js` feature (or 0.2's `js`), no `wasm-bindgen` or `js-sys`, and none of the atomics choices above. The script names the crates that don't build there yet (`not_yet`), with the reason: `bacnet-transport` (Tokio's `net`, `socket2`, `getrandom`) and the crates above it. Before it builds anything it fails when `check-no-std.sh` has a line it lacks (features in any order, a trailing comment allowed), so a new portable crate is checked on both, and when a published crate from `cargo metadata` is in neither `checks` nor `not_yet`, or in both |
+| `scripts/ci/check-default-features.sh` | Clippy (each published crate) | Clippy and rustdoc, private items included, for the three crates with `alloc` and without `std`, and without either, and for `bacnet-objects` and `bacnet-device-core` with `alloc`, on Linux, Windows and macOS. For `bacnet-objects` that is with its capability features off, then clippy on all targets with each off alone (#2215); for `bacnet-device-core`, on all targets with `structured-writes` off (#2210), then with `cov-multiple` alone (#2320) |
 | `cargo clippy -p bacnet-types -p bacnet-encoding -p bacnet-services [-p bacnet-objects -p bacnet-device-core --features alloc,<capabilities>] --no-default-features --all-targets` | Clippy | The tests with `alloc` and without `std` (the three crates, `bacnet-objects` with its capability features on, and `bacnet-device-core` with `structured-writes` and `cov-multiple` on), and the three crates' tests without either, which the Test job runs, are lint-clean too |
-| The `alloc` tests and doctests | Test | The three crates', `bacnet-objects`' and `bacnet-device-core`'s tests and doctests with `alloc` and without `std`: the code a bare-metal build compiles. The tests link `std`; `check-no-std.sh` shows the code needs none. `bacnet-objects`' and `bacnet-device-core`'s tests run twice: with their capability features and `structured-writes` on, then with them all off, as the objects image builds it, in the step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)" (#2215, #2210). The enrollment image's scenario runs once more as that image builds it, with `event-enrollment` on, in the step "firmware-link enrollment scenario (as its image builds it)" (#2319) |
-| The allocation-free tests | Test | The three crates' tests without `alloc` either, including `bacnet-services/tests/no_alloc_subset.rs`, which runs Who-Is, I-Am and ReadProperty through the APDU header under a counting allocator and finds no allocation, and their doctests, whose examples write to sinks (#1779) |
+| The `alloc` tests and doctests | Test (Linux, other feature sets) | The three crates', `bacnet-objects`' and `bacnet-device-core`'s tests and doctests with `alloc` and without `std`: the code a bare-metal build compiles. The tests link `std`; `check-no-std.sh` shows the code needs none. `bacnet-objects`' and `bacnet-device-core`'s tests run twice: with their capability features and `structured-writes` on, then with them all off, as the objects image builds it, in the step "bacnet-objects and bacnet-device-core tests (alloc, capability features and structured-writes off)" (#2215, #2210). The enrollment image's scenario runs once more as that image builds it, with `event-enrollment` on, in the step "firmware-link enrollment scenario (as its image builds it)" (#2319) |
+| The allocation-free tests | Test (Linux, other feature sets) | The three crates' tests without `alloc` either, including `bacnet-services/tests/no_alloc_subset.rs`, which runs Who-Is, I-Am and ReadProperty through the APDU header under a counting allocator and finds no allocation, and their doctests, whose examples write to sinks (#1779) |
 | `scripts/ci/check-msrv.sh` | MSRV | The three crates, `bacnet-objects` and `bacnet-device-core` with `alloc` and without `std` build at the MSRV, in a run of their own, since the hosted crates turn `std` back on in the main run |
 | [Firmware link test](#firmware-link-test) | Clippy, `FIRMWARE_TARGETS` | The MS/TP and B/IP stacks, and an MS/TP device with its application layer, link into bare-metal images with no allocator, and `bacnet-encoding` and `bacnet-services` into one with an allocator, and `bacnet-device-core` over `bacnet-objects` into another, with its COV table into a third, each within its size budget |
 
@@ -682,7 +709,7 @@ targets, so a crate that needs one builds only with a backend such as
   event index links by keeping its lists in order with `Vec::insert` and
   `Vec::remove` (#2920); it adds an entry point, not a routine.
   `scripts/ci/test-firmware-size.py` tests the helper on small ELF files
-  it builds itself, in the Lint job. CI runs the check in the Clippy job,
+  it builds itself, in the Lint job. CI runs the check in the Portable crates and firmware job,
   after the `no_std` check, which already sets up bare-metal targets,
   rather than in a job of its own that would install the toolchain again
   for builds that take seconds.
@@ -1123,9 +1150,10 @@ image.
   components that file lists, makes it the default, and uninstalls the
   image's own toolchains: rust-cache hashes every installed toolchain into its
   key, and the image's `stable` moves with image updates, which would start
-  the jobs cold each time. The Clippy job adds the `x86_64-pc-windows-msvc` and
-  `aarch64-apple-darwin` standard libraries for the per-crate default-features
-  check, the bare-metal targets in `NO_STD_TARGETS` for the `no_std`
+  the jobs cold each time. The Clippy (each published crate) job adds the
+  `x86_64-pc-windows-msvc` and `aarch64-apple-darwin` standard libraries for
+  the per-crate default-features check. The Portable crates and firmware job
+  adds the bare-metal targets in `NO_STD_TARGETS` for the `no_std`
   check and `wasm32-unknown-unknown` in `WASM_TARGETS` for the wasm32 check
   (neither clippy nor rustdoc links, so nothing else is needed), and the
   targets in `FIRMWARE_TARGETS` for the [firmware link test](#firmware-link-test), which
@@ -1222,14 +1250,15 @@ any entry unused for seven days. On 4 October 2026 the caches had reached
   for `dev`'s current head prunes (an older one logs that and stops), and
   keeping two entries per family leaves the current head's in place even then. To see what it would delete, with `gh`
   signed in: `bash scripts/ci/prune-caches.sh --dry-run jscott3201/rusty-bacnet`.
-- **Budget.** One set of Rust caches is about 2.3 GB: the four native jobs'
-  took 1.26 GB on 4 October 2026, and the four Linux jobs' about 1 GB, going
-  by the same jobs' caches on Forgejo (Clippy 320 MB, Test 300 MB, MSRV
-  245 MB, Python 170 MB). setup-node's cache on `dev` adds 110 MB. Keeping
-  two sets makes the steady state about 4.7 GB. A merge that changes
-  `Cargo.lock` or the toolchain saves a third set, which the prune after it
-  removes, so the peak is about 7 GB, plus 110 MB for each PR that changed
-  `website/**` since the last prune. That leaves about 3 GB of headroom.
+- **Budget.** One set of Rust caches was about 4.5 GB in December 2026:
+  native Lint and Python 914 MB on macOS and 850 MB on Windows, native Tests
+  520 and 398 MB, Test (Linux, full features) 772 MB, Clippy 593 MB and Python
+  bindings 582 MB. With two sets and setup-node's 106 MB, the prune left
+  9.2 GB (9,435 MiB) of the 10 GB. So three Linux jobs keep no cache: Clippy
+  (each published crate), Portable crates and firmware, and Test (Linux, other
+  feature sets). From cold they took 7 to 9 minutes, less than Test (Linux,
+  full features) beside them. Before giving another job a cache, make room for
+  two sets of it.
 
 ## Native tests (macOS and Windows)
 
@@ -1263,8 +1292,8 @@ and `ethernet`, including per-crate ones such as `bacnet-endpoint/sc-tls`, and
 needs the Npcap SDK. The Tests jobs run:
 
 ```bash
-cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci
-# stack guard (#953): STACK_GUARD_TESTS again with 1 MiB thread stacks, after
+cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "not ($STACK_GUARD_TESTS)"
+# stack guard (#953): STACK_GUARD_TESTS, only here, with 1 MiB thread stacks, after
 # `ulimit -s 1024` on macOS so the CLI tests' `bacnet` processes get a 1 MiB
 # main thread, as on Windows
 RUST_MIN_STACK=1048576 cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "$STACK_GUARD_TESTS"
@@ -1284,7 +1313,7 @@ cargo nextest run -p bacnet-cli --locked --profile ci   # the CLI's feature-off 
 # versions come from .github/ci-pins.env
 python -m pip install "maturin==$MATURIN_VERSION"
 maturin develop -m crates/rusty-bacnet/Cargo.toml --locked
-python -m unittest discover -s crates/rusty-bacnet/tests
+python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests
 cargo nextest run -p rusty-bacnet --locked --profile ci
 # Linux only (ci.yml's Python bindings job): the hand-written stub against
 # the extension just built (#2930)
@@ -1304,9 +1333,11 @@ Within a job every step runs even when an earlier one failed, so one run
 reports each failure. `STACK_GUARD_TESTS` (in the workflow's `env`)
 selects every server, client, endpoint, integration, CLI and MCP server
 test, the benchmark SC mTLS tests and bacnet-transport's BACnet/SC tests; the guard step
-runs `--no-run` first because rustc reads `RUST_MIN_STACK` too, and adds about
-two minutes to each Tests job. The per-crate default-feature checks
-(`scripts/ci/check-default-features.sh`) aren't here: `ci.yml`'s Clippy job
+runs `--no-run` first because rustc reads `RUST_MIN_STACK` too. The step before
+it leaves those tests out: one that passes with a 1 MiB stack passes with a
+larger one, and running them twice took five to six minutes of each Tests job
+in December 2026. The per-crate default-feature checks
+(`scripts/ci/check-default-features.sh`) aren't here: `ci.yml`'s Clippy (each published crate) job
 runs them for Windows and macOS too, cross-checked (see
 [Local checks](#local-checks)).
 
@@ -1932,7 +1963,7 @@ Clippy runs seven ways:
   bare-metal targets, once per feature set
   (`scripts/ci/check-no-std.sh`). A host build always has `std` and an
   allocator, so only a target without them shows that a crate needs neither.
-  CI's Clippy job passes `NO_STD_TARGETS`: `thumbv6m-none-eabi`,
+  CI's Portable crates and firmware job passes `NO_STD_TARGETS`: `thumbv6m-none-eabi`,
   `thumbv7em-none-eabihf` and `riscv32imac-unknown-none-elf`. On
   `thumbv6m-none-eabi`, the builds that use `bytes` bring in
   `firmware/nostd-harness` for `portable-atomic`'s backend (see
@@ -1964,7 +1995,7 @@ Clippy runs seven ways:
 
 The last catches code that compiles only when another crate's feature unifies
 in. With no arguments it checks the host; given target triples, it checks
-those, side by side in one cargo run per crate. CI's Clippy job passes
+those, side by side in one cargo run per crate. CI's Clippy (each published crate) job passes
 `DEFAULT_FEATURES_TARGETS`: Linux, `x86_64-pc-windows-msvc` and
 `aarch64-apple-darwin`, whose platform `cfg`s compile different code (#981).
 Neither clippy nor rustdoc links, and no C code builds with default features,
@@ -2011,12 +2042,14 @@ cargo nextest run -p bacnet-types -p bacnet-encoding -p bacnet-services --no-def
 cargo test --doc -p bacnet-types -p bacnet-encoding -p bacnet-services --no-default-features --locked
 cargo nextest run -p rusty-bacnet --locked # the PyO3 crate's Rust tests
 bash scripts/ci/check-file-size.sh
+python3 scripts/ci/check-test-modules.py    # every integration test file is in its binary
 bash scripts/ci/test-check-no-secrets.sh && bash scripts/ci/check-no-secrets.sh
 bash scripts/ci/test-plan-skip.sh          # the merge-run skip (#1466)
 bash scripts/ci/test-prune-caches.sh       # the cache pruning (#1471), against a stub gh
 cargo machete                              # unused dependencies; see "Unused dependencies"
 python3 scripts/ci/test-check-msrv.py
 python3 scripts/ci/test-firmware-size.py
+python3 scripts/ci/test-run-python-tests.py
 python3 scripts/ci/check-named-codes.py     # the named_codes! copies match
 python3 scripts/ci/check-lock-poison.py --self-test && python3 scripts/ci/check-lock-poison.py   # std locks taken poisoned or not
 python3 -m unittest discover -s scripts/release
@@ -2158,10 +2191,17 @@ Pages publication remains the manual
 - **Pull request.** A PR to `dev` or `main` that changes what the release
   builds with runs a dry run, so a release change is tested before it merges:
   the workflow itself, `.github/ci-pins.env`, `scripts/release/**`,
-  `Cargo.toml`, `Cargo.lock`, `crates/*/Cargo.toml`, `rust-toolchain.toml`,
-  `crates/rusty-bacnet/pyproject.toml` and `scripts/changelog*.py`. Not
-  `changelog.d/`, which nearly every PR changes. A newer push to the PR
-  cancels the older dry run. The check isn't required for merging.
+  `rust-toolchain.toml`, `crates/rusty-bacnet/pyproject.toml` and
+  `scripts/changelog*.py`; or `CHANGELOG.md`, which only a release's own PR
+  changes. Not `changelog.d/`, which nearly every PR changes, and not the
+  Cargo manifests or `Cargo.lock`: until December 2026 those started a dry run
+  on 40 of 200 PRs, each over an hour long and holding up to three of the
+  account's five macOS runners. For a manifest change that could break a
+  release build (a new native dependency, the `dist` profile, a new published
+  crate), dispatch a dry run on the branch. A newer push to the PR cancels
+  the older dry run. The check isn't required for merging.
+- **Weekly.** A scheduled dry run on `dev`, every Wednesday, covers the
+  manifest and lockfile changes merged since the last one.
 
 A dry run's notes come from the workspace version's `CHANGELOG.md` section if
 it has one, otherwise from the section the waiting `changelog.d/` fragments
@@ -2238,7 +2278,7 @@ To release:
    ```
 
    Unlike the references, both files are checked on every PR: the workspace
-   test `bacnet-integration-tests::support_tables` regenerates them and
+   test module `support_tables` in `bacnet-integration-tests` regenerates them and
    fails when a committed copy differs. A PR that adds an object type, a
    service to one of the lists the tables read, a Python client method named
    after a service, or a `bacnet-transport` feature runs the command above
@@ -2538,7 +2578,7 @@ one failing doesn't cancel the others.
   exiting returns before the process is gone, and its executable is then
   still in use (#3123). A file in the scratch directory still in use when
   it is removed fails the test, beside the failure before it, if any.
-- **Python suite** (Linux): `python -m unittest discover -s
+- **Python suite** (Linux): `python scripts/ci/run-python-tests.py
   crates/rusty-bacnet/tests` against the installed cp312 wheel.
 - **glibc 2.17** (Linux):
   [`smoke_glibc217.sh`](../scripts/release/smoke_glibc217.sh) runs the cp312

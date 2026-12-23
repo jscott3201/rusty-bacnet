@@ -42,7 +42,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # The tests the stack guard step reruns with smaller stacks (#953): every
+  # The tests the stack guard step runs with smaller stacks (#953): every
   # server, client, endpoint, integration, CLI and MCP server (#2656) test,
   # the benchmark SC mTLS tests, and bacnet-transport's BACnet/SC tests
   # (node, TLS dial, direct connection and hub, unit and integration).
@@ -216,11 +216,13 @@ jobs:
       # nextest runs each test in its own process (.config/nextest.toml); it
       # does not run doctests, so cargo test --doc covers those. Every later
       # step runs even when an earlier one failed, to report each failure.
-      - name: Tests
-        run: cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci
+      # The tests STACK_GUARD_TESTS selects run once, in the next step: a test
+      # that passes with a 1 MiB stack passes with a larger one.
+      - name: Tests (default stacks)
+        run: cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "not ($STACK_GUARD_TESTS)"
       # Stack guard (#953). Debug-build futures and test fixtures can grow
       # toward a thread's stack limit, and only Windows, whose main thread gets
-      # 1 MiB, used to show it. This reruns STACK_GUARD_TESTS with 1 MiB thread
+      # 1 MiB, used to show it. This runs STACK_GUARD_TESTS with 1 MiB thread
       # stacks rather than 2 MiB (RUST_MIN_STACK sizes the test threads and
       # tokio's workers), and on macOS gives the `bacnet` processes the CLI
       # tests start a 1 MiB main thread too, as Windows does (ulimit -s). rustc
@@ -326,7 +328,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           openssl version
-          python -m unittest discover -s crates/rusty-bacnet/tests
+          python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests
       # The crate's lib unit tests and integration tests, linked against the
       # setup-python interpreter's libpython (#919), not the venv's.
       - name: PyO3 crate Rust tests

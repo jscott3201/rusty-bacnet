@@ -27,7 +27,7 @@ final-status-level = "leak"
 bip-broadcast-observers = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'binary(bip_network_numbers) | binary(client_bip_network_numbers)'
+filter = 'binary(all) & test(/^(client_)?bip_network_numbers::/)'
 test-group = 'bip-broadcast-observers'
 
 # The MS/TP dedicated-thread smoke tests on the wall clock (rb17's and
@@ -39,7 +39,7 @@ test-group = 'bip-broadcast-observers'
 # starts fewer tests beside them. The other dedicated variants run on the
 # test's paused time and need no override (#2284).
 [[profile.default.overrides]]
-filter = '(binary_id(bacnet-endpoint::rb17_mstp_flows) | binary_id(bacnet-endpoint::rb17_mstp_proof) | binary_id(bacnet-endpoint::rb17_mstp_extended) | binary_id(bacnet-endpoint::mstp_network_numbers)) & test(/_wall_clock$/)'
+filter = 'binary_id(bacnet-endpoint::all) & test(/^(rb17_mstp_(flows|proof|extended)|mstp_network_numbers)::/) & test(/_wall_clock$/)'
 threads-required = 2
 
 # These B/IP broadcast tests skip themselves on a host without a usable

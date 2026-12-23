@@ -49,7 +49,7 @@ use bacnet_server::server::BACnetServer;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::protocol_revision::ProtocolRevision;
 
-use crate::support_tables::{FORBIDDEN_WORDS, site_release};
+use super::support_tables::{FORBIDDEN_WORDS, site_release};
 
 /// Where the generated page goes, relative to the repository root.
 pub const OUTPUT: &str = "website/src/content/docs/project/sample-pics.md";

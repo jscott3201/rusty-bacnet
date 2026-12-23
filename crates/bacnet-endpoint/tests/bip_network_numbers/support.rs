@@ -161,7 +161,7 @@ pub fn observer() -> (UdpSocket, u16) {
 }
 /// Starts a node on `link`, with a Device and the read-only server, and
 /// returns its start error as the I/O error
-/// [`rerun_on_lost_port`](crate::port_retry::rerun_on_lost_port) judges: a
+/// [`rerun_on_lost_port`](super::port_retry::rerun_on_lost_port) judges: a
 /// start on an [`observer`] port can lose it to another process after the
 /// observer's bind (#2425). A start on port 0 cannot, so its callers unwrap.
 pub async fn start(link: BipLink) -> std::io::Result<(Endpoint, SocketAddrV4)> {
@@ -207,7 +207,7 @@ pub async fn start(link: BipLink) -> std::io::Result<(Endpoint, SocketAddrV4)> {
     ));
     bounded_for(STEP, endpoint.start())
         .await
-        .map_err(crate::port_retry::bind_error)?;
+        .map_err(super::port_retry::bind_error)?;
     let local = endpoint.bip_local_address().unwrap();
     Ok((endpoint, local))
 }
@@ -219,7 +219,7 @@ pub fn builder_on(port: u16) -> BipLink {
 }
 /// Stops the endpoint and binds its address, which only succeeds once the
 /// endpoint has closed its wildcard socket. The bind's result goes back to
-/// [`rerun_on_lost_port`](crate::port_retry::rerun_on_lost_port), since another
+/// [`rerun_on_lost_port`](super::port_retry::rerun_on_lost_port), since another
 /// process can take the port between the stop and the bind (#1070).
 pub async fn stopped(mut endpoint: Endpoint, local: SocketAddrV4) -> std::io::Result<()> {
     bounded_for(STEP, endpoint.stop()).await.unwrap();

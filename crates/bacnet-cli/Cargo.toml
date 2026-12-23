@@ -10,6 +10,8 @@ readme = "README.md"
 description = "BACnet command-line tool for device discovery, reading, and writing"
 keywords = ["bacnet", "building-automation", "cli", "hvac"]
 categories = ["command-line-utilities", "network-programming"]
+# The integration tests are one binary, tests/all.rs (docs/ci.md, "Test binaries").
+autotests = false
 
 [[bin]]
 name = "bacnet"
@@ -151,6 +153,10 @@ mcp = ["tui", "dep:bacnet-mcp"]
 # MS/TP over a serial port (`--mstp`, `mstp-ports`). Released in the Linux
 # CLI; built and tested on macOS and Windows as experimental (#969).
 serial = ["bacnet-transport/serial"]
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [lints]
 workspace = true

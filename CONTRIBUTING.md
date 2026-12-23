@@ -60,7 +60,7 @@ BACnet/SC tests also need the `openssl` command:
 python -m venv .venv && source .venv/bin/activate
 python -m pip install "maturin>=1,<2"
 maturin develop --manifest-path crates/rusty-bacnet/Cargo.toml --locked
-python -m unittest discover -s crates/rusty-bacnet/tests
+python scripts/ci/run-python-tests.py crates/rusty-bacnet/tests   # every module, in parallel
 ```
 
 A change to the bindings' Python surface also updates the type stub,
