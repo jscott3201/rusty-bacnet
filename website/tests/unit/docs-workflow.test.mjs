@@ -68,7 +68,7 @@ test('validation uses the event SHA without persisted checkout credentials or re
 
 test('native Ubuntu jobs install the lockfile and Chromium and run the complete verify script between them', () => {
   assert.equal(build.name, 'Build and unit tests');
-  assert.equal(browser.name, 'Browser tests (${{ matrix.shard }} of 4)');
+  assert.equal(browser.name, 'Browser tests (${{ matrix.shard }} of 2)');
   assert.equal(build['timeout-minutes'], 15);
   assert.equal(browser['timeout-minutes'], 25);
   assert.equal(build.if, undefined);

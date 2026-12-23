@@ -32,10 +32,10 @@ concurrency:
   group: docs-pages-${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && 'publish' || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# `npm run verify`, split so the browser tests, about 27 minutes on one runner
-# in December 2026, run on four: Build checks, tests and builds the site, each
-# Browser tests job runs a quarter of the Playwright tests against that build,
-# and Docs validation passes only when all of them did.
+# `npm run verify`, split so the browser tests, 11.5 minutes on one runner in
+# December 2026, run on two: Build checks, tests and builds the site, each
+# Browser tests job runs half of the Playwright tests against that build, and
+# Docs validation passes only when all of them did.
 jobs:
   build:
     name: Build and unit tests
@@ -139,18 +139,18 @@ jobs:
             "$GITHUB_SHA" "$PAGES_ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
 
   browser:
-    name: Browser tests (${{ matrix.shard }} of 4)
+    name: Browser tests (${{ matrix.shard }} of 2)
     needs: build
     if: ${{ needs.build.outputs.browser == 'true' }}
     runs-on: ubuntu-latest
-    # A quarter of the tests took 6 to 8 minutes' worth of the unsplit run.
+    # Half of the tests take about 6 minutes; runners vary by twice that.
     timeout-minutes: 25
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     defaults:
       run:
         working-directory: website
@@ -187,7 +187,7 @@ jobs:
         id: test
         env:
           SHARD: ${{ matrix.shard }}
-        run: npm run test:e2e -- --shard="$SHARD/4"
+        run: npm run test:e2e -- --shard="$SHARD/2"
       - name: Retain browser failure evidence
         id: reports
         if: ${{ failure() }}
