@@ -1305,8 +1305,9 @@ cargo test --doc $GROUP_ARGS --locked
 ```
 
 [`scripts/ci/native-test-group.sh`](../scripts/ci/native-test-group.sh) picks
-each group's packages: `apps` is a list in the script (the endpoint, the
-CLI, the MCP server, `bacnet-tool` and the integration tests) and `crates` is every other workspace member, so a new crate is always tested. Its
+each group's packages: `apps` is a list in the script (the server, the
+endpoint, the CLI, the MCP server, `bacnet-tool` and the integration tests) and
+`crates` is every other workspace member, so a new crate is always tested. Its
 arguments also name every feature each package has in a build of the whole
 workspace, because selecting some packages would drop the features the others
 turn on, and the tests behind them. `ci.yml`'s Lint job checks both

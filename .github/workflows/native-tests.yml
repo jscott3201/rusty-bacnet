@@ -93,9 +93,8 @@ jobs:
       # Report every job even when one fails.
       fail-fast: false
       # Each platform builds and tests the workspace in two halves, of about
-      # equal length: `apps` is the endpoint, CLI, MCP and tool packages with
-      # the integration tests, and `crates` every other one
-      # (scripts/ci/native-test-group.sh).
+      # equal length: `apps` is the server, endpoint, CLI and MCP packages and
+      # `crates` every other one (scripts/ci/native-test-group.sh).
       matrix:
         os: [macos-latest, windows-latest]
         group: [apps, crates]
