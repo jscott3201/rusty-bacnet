@@ -37,6 +37,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The decode tests' frame builders (`decode::testing`).
+bacnet-ops-core = { workspace = true, features = ["test-support"] }
 futures-util.workspace = true
 # The in-process router behind which the handle tests' routed stations sit.
 bacnet-network.workspace = true
