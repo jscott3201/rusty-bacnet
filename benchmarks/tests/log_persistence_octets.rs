@@ -26,8 +26,9 @@
 //!   checkpoint cycle. Where the cycle ends does depend on the writer: a
 //!   checkpoint that comes due gives way to a record already waiting for
 //!   its sync, so under a steady stream of records the journal runs on to
-//!   its hard cap before the checkpoint runs. The total is held under the
-//!   cycle that ends soonest.
+//!   its hard cap before the checkpoint runs. The test therefore pauses
+//!   once a checkpoint is due. The total is held under the cycle that ends
+//!   soonest.
 //!
 //! Allocations are counted on the test's own thread by this binary's
 //! allocator: what the log allocates while the caller holds it, which under
@@ -37,7 +38,8 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use bacnet_benchmarks::logs::{
     CountingStorage, Counts, DurableLog, JournalCounts, audit_filled, audit_record, filled,
@@ -291,6 +293,10 @@ fn taken_sampled_slowly(size: u32) -> Taken {
     })
 }
 
+/// The longest a record waits for a checkpoint that is due. One takes 60 ms
+/// at 1,000 records in an unoptimized build, and more at 10,000.
+const CHECKPOINT_PAUSE: Duration = Duration::from_secs(10);
+
 /// What an Audit Log of `size` records hands storage over one checkpoint
 /// cycle, taking one record at a time.
 ///
@@ -299,10 +305,27 @@ fn taken_sampled_slowly(size: u32) -> Taken {
 /// is taken after the record that follows a checkpoint: the window then
 /// holds its records' transactions and one checkpoint whatever the
 /// writer's scheduling.
-fn audit_taken(size: u32) -> Taken {
+///
+/// A checkpoint gives way to a waiting record, so records without a pause
+/// keep putting it off until the journal is at its 4 MiB hard cap, 37,000
+/// records on. Once a checkpoint is due (`cycle` octets of journal), the
+/// next record therefore waits [`CHECKPOINT_PAUSE`] for it at most.
+fn audit_taken(size: u32, cycle: u64) -> Taken {
     let storage = CountingStorage::memory();
     let (mut log, mut next) = audit_filled(1, size, &storage);
+    let mut emptied = storage.journal_counts();
     let mut add = || {
+        let now = storage.journal_counts();
+        if now.empties != emptied.empties {
+            emptied = now;
+        } else if now.since(&emptied).transaction_octets >= cycle {
+            let pause = Instant::now();
+            while storage.journal_counts().empties == emptied.empties
+                && pause.elapsed() < CHECKPOINT_PAUSE
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
         log.add_record(audit_record(next)).unwrap();
         next += 1;
     };
@@ -421,8 +444,9 @@ const SLOW: Family = Family {
 /// transaction (its entry's kind, number and length, 13 octets, and the
 /// encoded record). Ceiling: 225 octets per record at both sizes, where a
 /// checkpoint runs as soon as it is due, at the image's length; under a
-/// steady stream of records the journal runs to its 4 MiB hard cap first,
-/// and the figure is 114 and 136 (measured). One sync a record. 0.16 wrote
+/// steady stream of records, which the test does not send, the journal runs
+/// to its 4 MiB hard cap first, and the figure was 114 and 136 (measured).
+/// One sync a record. 0.16 wrote
 /// the whole image for every record: 91,052 and 910,052.
 const AUDIT_1_000: AuditParts = AuditParts {
     entry: 92,
@@ -514,7 +538,7 @@ fn a_slow_trend_log_hands_storage_each_record_with_its_marker() {
 
 /// Check an Audit Log at `parts`' size over a checkpoint cycle.
 fn check_audit(parts: &AuditParts) {
-    let taken = audit_taken(parts.size);
+    let taken = audit_taken(parts.size, parts.cycle());
     let per_record = parts.check(&taken);
     eprintln!(
         "Audit Log of {}: {:.3} syncs per record over {} records",

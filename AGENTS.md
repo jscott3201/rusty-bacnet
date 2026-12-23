@@ -33,7 +33,7 @@ The older `_spec/rusty-bacnet-compliance-execution-plan/` documents are historic
   - **Merge evidence:** both checks green on the PR's exact head SHA ([docs/ci.md](docs/ci.md)). A PR that touches `website/**`, the Python stub (`crates/rusty-bacnet/rusty_bacnet.pyi`), a `Cargo.toml` or a firmware budget file also needs `Docs validation` green.
   - **Skipped dev runs:** on a dev merge that could have been a fast-forward, with no cache-key change, a Plan job skips the heavy jobs (#1466).
 - **Checks that run only for `main`:** `Cargo Audit + Deny` and `MSRV` run only on PRs into `main` and on `main` pushes. Run `cargo audit` and `cargo deny check` locally before any release.
-- **Tests:** use cargo-nextest 0.9.145 or later (`cargo nextest run`, configured in `.config/nextest.toml`), plus `cargo test --doc`, since nextest skips doctests. `scripts/ci/local-macos.sh` is optional local verification, not merge evidence.
+- **Tests:** use cargo-nextest 0.9.151 or later (`cargo nextest run`, configured in `.config/nextest.toml`), plus `cargo test --doc`, since nextest skips doctests. `scripts/ci/local-macos.sh` is optional local verification, not merge evidence.
 
 ## Project rules that are easy to miss
 

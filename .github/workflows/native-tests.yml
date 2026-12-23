@@ -188,6 +188,9 @@ jobs:
             [[ $value =~ ^[0-9][0-9A-Za-z.]*$ ]] || { echo "::error::no single $name in .github/ci-pins.env"; exit 1; }
             echo "$name=$value" | tee -a "$GITHUB_ENV"
           done
+          # The ci profile counts four threads to a core (.config/nextest.toml).
+          cores=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}
+          echo "NEXTEST_TEST_THREADS=$((4 * cores))" | tee -a "$GITHUB_ENV"
       # The runner images ship rustup. This installs the channel that
       # rust-toolchain.toml pins, so there is no version to keep in sync here,
       # with the minimal profile plus the components that file lists. The
