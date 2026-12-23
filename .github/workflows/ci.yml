@@ -212,6 +212,10 @@ jobs:
       # (docs/ci.md, "Test binaries").
       - name: Every integration test file is in its binary
         run: python3 scripts/ci/check-test-modules.py
+      # native-tests.yml splits its tests over two jobs per platform; this
+      # checks that the split loses no package and no feature.
+      - name: Native test groups cover the workspace
+        run: bash scripts/ci/test-native-test-group.sh
       - name: File-size cap (700 LOC)
         run: bash scripts/ci/check-file-size.sh
       # std locks are taken poisoned or not, through bacnet_types::sync (#2559).

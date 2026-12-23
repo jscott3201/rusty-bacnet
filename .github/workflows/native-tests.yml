@@ -4,11 +4,12 @@ name: Native tests
 # Windows (x86_64 MSVC), on GitHub-hosted runners (#950). The Linux jobs are in
 # ci.yml. See docs/ci.md.
 #
-# Each platform runs two jobs in parallel: Tests (the workspace test build,
-# the stack guard and the doctests) and Lint and Python (clippy, rustdoc, the
-# CLI's default-feature tests, and the Python bindings with their tests).
-# Native OK waits for all four and passes only when every one succeeded: with
-# ci.yml's CI OK, it is one of the two checks a PR needs to merge.
+# Each platform runs three jobs in parallel: two Tests jobs, each with the
+# test build, the stack guard and the doctests of half the workspace, and Lint
+# and Python (clippy, rustdoc, the CLI's default-feature tests, and the Python
+# bindings with their tests). Native OK waits for all six and passes only when
+# every one succeeded: with ci.yml's CI OK, it is one of the two checks a PR
+# needs to merge.
 #
 # It runs on every PR to dev or main, on pushes to them (merges), whose runs
 # save the caches PRs restore, and by hand. Tag pushes don't run it. On a
@@ -81,7 +82,7 @@ jobs:
         run: bash scripts/ci/plan-skip.sh "Native OK" .github/workflows/native-tests.yml
 
   tests:
-    name: Tests (${{ matrix.name }})
+    name: Tests (${{ matrix.name }}, ${{ matrix.group }})
     # Both native jobs run unless plan skips them; !cancelled() runs them
     # when plan itself was skipped (every other event) or failed.
     needs: plan
@@ -89,9 +90,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
-      # Report both platforms even when one fails.
+      # Report every job even when one fails.
       fail-fast: false
+      # Each platform builds and tests the workspace in two halves, of about
+      # equal length: `apps` is the server, endpoint, CLI and MCP packages and
+      # `crates` every other one (scripts/ci/native-test-group.sh).
       matrix:
+        os: [macos-latest, windows-latest]
+        group: [apps, crates]
         include:
           - os: macos-latest
             name: macOS arm64
@@ -100,6 +106,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      SAVE_CACHE: ${{ matrix.group == 'apps' }}
     steps:
       # CompatTelRunner.exe, the Microsoft Compatibility Appraiser's runner, can
       # take all four of the Windows runner's CPUs for seconds at a time, long
@@ -201,25 +209,39 @@ jobs:
       # Only dev saves the cache, and only from a successful job, so a failed or
       # cancelled first run can't leave a partial cache that later runs restore
       # by exact key. PR runs restore dev's. The key includes the job id, so
-      # each job keeps its own.
+      # each job keeps its own. The two Tests groups share one, saved by `apps`,
+      # which has more dependencies (SAVE_CACHE is false in the other): with a
+      # cache each, the repository's caches would pass GitHub's 10 GB
+      # (docs/ci.md, "Caches").
       - &rust-cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-bin: false
           env-vars: NATIVE_FEATURES
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/dev' && env.SAVE_CACHE != 'false' }}
       - &nextest
         uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
 
+      # This job's packages, each with every feature it has in a build of the
+      # whole workspace. Only package and feature names reach GITHUB_ENV.
+      - name: Test group
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          args=$(bash scripts/ci/native-test-group.sh "$GROUP" "$NATIVE_FEATURES")
+          [[ $args =~ ^[A-Za-z0-9_/,\ -]+$ ]] || { echo "::error::unexpected characters in the test group"; exit 1; }
+          echo "GROUP_ARGS=$args" | tee -a "$GITHUB_ENV"
       # nextest runs each test in its own process (.config/nextest.toml); it
       # does not run doctests, so cargo test --doc covers those. Every later
       # step runs even when an earlier one failed, to report each failure.
       # The tests STACK_GUARD_TESTS selects run once, in the next step: a test
       # that passes with a 1 MiB stack passes with a larger one.
       - name: Tests (default stacks)
-        run: cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "not ($STACK_GUARD_TESTS)"
+        run: |
+          read -ra group <<<"$GROUP_ARGS"
+          cargo nextest run "${group[@]}" --locked --profile ci -E "not ($STACK_GUARD_TESTS)"
       # Stack guard (#953). Debug-build futures and test fixtures can grow
       # toward a thread's stack limit, and only Windows, whose main thread gets
       # 1 MiB, used to show it. This runs STACK_GUARD_TESTS with 1 MiB thread
@@ -231,13 +253,16 @@ jobs:
       - name: Tests with 1 MiB stacks
         if: ${{ !cancelled() }}
         run: |
-          args=(--workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci)
+          read -ra group <<<"$GROUP_ARGS"
+          args=("${group[@]}" --locked --profile ci)
           cargo nextest run "${args[@]}" --no-run
           if [ "$RUNNER_OS" != Windows ]; then ulimit -s 1024; fi
           RUST_MIN_STACK=1048576 cargo nextest run "${args[@]}" -E "$STACK_GUARD_TESTS"
       - name: Doctests
         if: ${{ !cancelled() }}
-        run: cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES"
+        run: |
+          read -ra group <<<"$GROUP_ARGS"
+          cargo test --doc "${group[@]}" --locked
 
   lint:
     name: Lint and Python (${{ matrix.name }})

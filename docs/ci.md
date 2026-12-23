@@ -1258,29 +1258,32 @@ any entry unused for seven days. On 4 October 2026 the caches had reached
   (each published crate), Portable crates and firmware, and Test (Linux, other
   feature sets). From cold they took 7 to 9 minutes, less than Test (Linux,
   full features) beside them. Before giving another job a cache, make room for
-  two sets of it.
+  two sets of it. For the same reason the two native Tests groups of a
+  platform share one cache, which `apps` saves; `crates` builds the few
+  dependencies it lacks.
 
 ## Native tests (macOS and Windows)
 
 [`.github/workflows/native-tests.yml`](../.github/workflows/native-tests.yml)
 runs the tests, clippy and rustdoc natively on GitHub-hosted macOS
 (`macos-latest`, Apple Silicon) and Windows (`windows-latest`, the MSVC
-toolchain) runners (#950). Each platform has two jobs, which run in parallel:
+toolchain) runners (#950). Each platform has three jobs, which run in parallel:
 
-- **Tests (macOS arm64)** and **Tests (Windows x86_64)**: the workspace tests,
-  the stack guard and the doctests, which share one test build;
+- two **Tests** jobs, such as **Tests (macOS arm64, apps)** and **Tests (macOS
+  arm64, crates)**: the tests, the stack guard and the doctests of half the
+  workspace, which share one test build;
 - **Lint and Python (macOS arm64)** and **Lint and Python (Windows x86_64)**:
   clippy, rustdoc, the CLI's default-feature tests, and the Python bindings
   with their Python and Rust tests.
 
-**Native OK** waits for all four and passes only when every one succeeded. It
+**Native OK** waits for all six and passes only when every one succeeded. It
 runs even when a job failed or was cancelled, so it always reports, like
 `ci.yml`'s `CI OK`. With `CI OK`, it is one of the two checks the merge gate
 reads.
 
 **Trigger.** Every PR to `dev` or `main`, every push to them (merges), and a
 manual dispatch. Tag pushes don't run it. A merge to `dev` that could have
-been a fast-forward to a PR head whose run passed `Native OK` skips the four
+been a fast-forward to a PR head whose run passed `Native OK` skips the six
 jobs as `ci.yml` skips its Lean ones
 ([Skipping identical merge runs](#skipping-identical-merge-runs)).
 
@@ -1289,16 +1292,29 @@ jobs as `ci.yml` skips its Lean ones
 workflow reads: every optional feature except the Linux-only `serial-gpio`
 and `ethernet`, including per-crate ones such as `bacnet-endpoint/sc-tls`, and
 `serial` (#958) among them. Windows also leaves out `bacnet-cli/pcap`, which
-needs the Npcap SDK. The Tests jobs run:
+needs the Npcap SDK. The Tests jobs run, with `$GROUP_ARGS` split into words:
 
 ```bash
-cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "not ($STACK_GUARD_TESTS)"
+GROUP_ARGS=$(bash scripts/ci/native-test-group.sh apps "$NATIVE_FEATURES")   # or crates
+cargo nextest run $GROUP_ARGS --locked --profile ci -E "not ($STACK_GUARD_TESTS)"
 # stack guard (#953): STACK_GUARD_TESTS, only here, with 1 MiB thread stacks, after
 # `ulimit -s 1024` on macOS so the CLI tests' `bacnet` processes get a 1 MiB
 # main thread, as on Windows
-RUST_MIN_STACK=1048576 cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES" --profile ci -E "$STACK_GUARD_TESTS"
-cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$NATIVE_FEATURES"
+RUST_MIN_STACK=1048576 cargo nextest run $GROUP_ARGS --locked --profile ci -E "$STACK_GUARD_TESTS"
+cargo test --doc $GROUP_ARGS --locked
 ```
+
+[`scripts/ci/native-test-group.sh`](../scripts/ci/native-test-group.sh) picks
+each group's packages: `apps` is a list in the script (the server, the
+endpoint, the CLI, the MCP server, `bacnet-tool` and the integration tests) and
+`crates` is every other workspace member, so a new crate is always tested. Its
+arguments also name every feature each package has in a build of the whole
+workspace, because selecting some packages would drop the features the others
+turn on, and the tests behind them. `ci.yml`'s Lint job checks both
+([`scripts/ci/test-native-test-group.sh`](../scripts/ci/test-native-test-group.sh)).
+When one group's jobs become much the longer, move a package between them.
+Both need the crates below them, so a half builds in about two thirds of the
+time of the whole, not half.
 
 The Lint and Python jobs run:
 
