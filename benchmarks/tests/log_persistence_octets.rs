@@ -539,14 +539,25 @@ fn a_full_audit_log_hands_storage_each_record_and_an_image_per_checkpoint() {
     check_audit(&AUDIT_10_000);
 }
 
+/// Appends [`commit_append_allocations`] measures, one after another.
+const MEASURED_APPENDS: u32 = 6;
+
 /// What an append that asks for a synchronization allocates on the
-/// caller's thread, in a full log of `size` records of kind `L`.
+/// caller's thread, in a full log of `size` records of kind `L`: the most
+/// of [`MEASURED_APPENDS`] in a row, less the two that may find a buffer
+/// without room.
 ///
 /// The log synchronizes at every record here and its writer is idle
-/// before the append, so the queue the record goes into is empty. With
+/// before each append, so the queue the record goes into is empty. With
 /// records still queued (99 of them, at the default cadence, if the
 /// writer has not run) the same append may also grow the queue's
 /// buffers, by an amount that follows the writer thread's scheduling.
+///
+/// The queue has two sets of buffers, and each pass of the writer swaps
+/// them. How many passes filled the log is scheduling too, so either set
+/// may be one no record has been in yet, and the first append into it
+/// makes its room. That can happen once to each set: two appends at most.
+/// A third that allocates more is the log's doing.
 fn commit_append_allocations<L: DurableLog>(size: u32) -> (u64, u64) {
     let storage = CountingStorage::memory();
     let (mut log, next) = filled::<L>(1, size, &storage);
@@ -556,14 +567,20 @@ fn commit_append_allocations<L: DurableLog>(size: u32) -> (u64, u64) {
     });
     log.append(L::record(next));
     log.settle();
-    let record = L::record(next + 1);
-    let before = storage.journal_counts();
-    let ((), allocated) = allocations(|| log.append(record));
-    log.settle();
-    let taken = storage.journal_counts().since(&before);
-    // The record's transaction, its synchronization and the marker.
-    assert_eq!((taken.journal_syncs, taken.transactions), (1, 2));
-    allocated
+    let mut each: Vec<_> = (1..=MEASURED_APPENDS)
+        .map(|n| {
+            let record = L::record(next + n);
+            let before = storage.journal_counts();
+            let ((), allocated) = allocations(|| log.append(record));
+            log.settle();
+            let taken = storage.journal_counts().since(&before);
+            // The record's transaction, its synchronization and the marker.
+            assert_eq!((taken.journal_syncs, taken.transactions), (1, 2));
+            allocated
+        })
+        .collect();
+    each.sort_unstable();
+    each[each.len() - 3]
 }
 
 #[test]

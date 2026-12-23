@@ -49,6 +49,10 @@ NEXTEST_LINE = re.compile(
 NEXTEST_FAILED = re.compile(r"FAIL|TIMEOUT|^SIG|ABORT")
 NEXTEST_SUMMARY = re.compile(r"^\s*Summary \[[^\]]*\]\s+(.*stress run iterations.*)$")
 
+# The quarters of the workspace that nextest stresses in turn, one a night:
+# scripts/ci/native-test-group.sh's hunt- groups.
+STRESS_GROUPS = ("requests", "links", "commands", "rest")
+
 
 def plain(text):
     return ANSI.sub("", text)
@@ -80,11 +84,18 @@ def fail(message):
 
 
 def settings(_args):
-    """Check PYTHON_ROUNDS, STRESS_DURATION and STRESS_COUNT, then write the
-    step outputs, with each hunt job's timeout sized to fit them."""
+    """Check PYTHON_ROUNDS, STRESS_DURATION, STRESS_COUNT and STRESS_GROUP,
+    then write the step outputs, with each hunt job's timeout sized to fit
+    them."""
     rounds = os.environ.get("PYTHON_ROUNDS", "").strip()
     duration = os.environ.get("STRESS_DURATION", "").strip()
     count = os.environ.get("STRESS_COUNT", "").strip()
+    group = os.environ.get("STRESS_GROUP", "").strip()
+    if group in ("", "tonight"):
+        # Day after day (UTC), so four nights in a row cover every crate.
+        group = STRESS_GROUPS[datetime.now(timezone.utc).toordinal() % len(STRESS_GROUPS)]
+    if group not in STRESS_GROUPS:
+        fail(f"stress_group must be one of {', '.join(STRESS_GROUPS)}, not {group!r}")
     if not re.fullmatch(r"[0-9]+", rounds) or not 1 <= int(rounds) <= 300:
         fail(f"python_rounds must be a whole number from 1 to 300, not {rounds!r}")
     rounds = int(rounds)
@@ -115,8 +126,9 @@ def settings(_args):
         "python_timeout": python_timeout,
         "stress_flag": flag,
         "stress_value": value,
+        "stress_group": group,
         "stress_timeout": stress_timeout,
-        "description": f"Python suite {rounds} times; nextest stress {stress}",
+        "description": f"Python suite {rounds} times; nextest stress of the {group} crates {stress}",
     }
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
         for name, value in outputs.items():
@@ -279,8 +291,9 @@ def nextest(args):
     write_json(out / "status.json", {"job": args.job, "summary": note})
     print(note)
     step_summary(f"**{args.job}:** {note}.")
-    # The stress step's own exit code fails the job.
-    return 0
+    # A failing test fails the job whatever nextest exited with: until 0.9.148
+    # a stress run whose last iteration passed exited 0.
+    return 1 if records else 0
 
 
 # report -----------------------------------------------------------------
