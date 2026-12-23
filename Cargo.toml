@@ -257,6 +257,18 @@ print_stdout = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
 
+# Local builds and tests keep line numbers for backtraces, and none for the
+# dependencies, but no variables or types for a debugger, which are most of
+# what a full build writes and links: the workspace's tests build from scratch
+# in 9 GB and 7.4 minutes instead of 25 GB and 10.7 (four cores, December
+# 2026). CI sets it to 0. For a build to step through, set
+# CARGO_PROFILE_DEV_DEBUG=full (`test` inherits it).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # The firmware link test's images (#1626, #1635), which
 # scripts/ci/check-firmware-link.sh builds for bare-metal targets with
 # `--profile firmware` and checks against firmware/link/size-budget.toml.

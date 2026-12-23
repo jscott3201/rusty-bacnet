@@ -48,9 +48,14 @@ cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$FEATUR
 ```
 
 For a quicker loop, test only the crate you changed and the crates that
-depend on it (`cargo nextest run -p bacnet-server`). On a Mac,
+depend on it (`cargo nextest run -p bacnet-server`). `cargo check --tests`
+finds compile errors in about a third of the time of a test build, and
+`--profile agent` makes nextest print only failures and the summary. On a Mac,
 `bash scripts/ci/local-macos.sh` runs the whole gate. [docs/ci.md](docs/ci.md#local-checks)
 lists every check CI runs, with the commands.
+
+Local builds carry line numbers for backtraces but no variables for a
+debugger. For a build to step through, set `CARGO_PROFILE_DEV_DEBUG=full`.
 
 The Python bindings (`crates/rusty-bacnet`) build with maturin in a virtual
 environment. On Windows, activate it with `.venv\Scripts\activate`; the
