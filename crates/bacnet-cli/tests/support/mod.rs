@@ -37,9 +37,12 @@ pub struct Files(pub PathBuf);
 
 impl Files {
     pub fn new() -> Self {
+        // Each test file has its own copy of this module and so of `NEXT`:
+        // the module's name keeps two copies in one process apart.
         let path = std::env::temp_dir().join(format!(
-            "cli-sc-required-ca-{}-{}",
+            "cli-sc-required-ca-{}-{}-{}",
             std::process::id(),
+            module_path!().replace("::", "-"),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         // Owner-only where the OS has Unix modes.

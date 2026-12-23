@@ -334,6 +334,9 @@ jobs:
           echo "user $(id -un), $(nproc) CPUs, open files: soft $(ulimit -Sn), hard $(ulimit -Hn)"
 
   # Clippy's slowest check, in a job of its own so it runs beside the rest.
+  # This job, portable and test-features keep no Rust cache: the repository's
+  # 10 GB is nearly full, and from cold each still ends before Test does
+  # (docs/ci.md, "Caches").
   clippy-crates:
     name: Clippy (each published crate)
     needs: plan
@@ -343,7 +346,6 @@ jobs:
     env:
       # The per-crate default-features check runs for these targets (#981):
       # Windows and macOS compile different code behind their platform cfgs.
-      # In the cache key, so a change restarts the cache with their dependencies.
       DEFAULT_FEATURES_TARGETS: x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin
     steps:
       - *checkout
@@ -353,11 +355,6 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # one argument per target
           rustup target add $DEFAULT_FEATURES_TARGETS
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          env-vars: DEFAULT_FEATURES_TARGETS
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
       # One cargo run per crate checks the targets side by side, which costs a
       # few seconds more than Linux alone did.
       - name: Clippy and rustdoc (each published crate, default features; no_std types, encoding and services; Linux, Windows, macOS)
@@ -375,22 +372,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Bare-metal targets for the no_std check (#1604), in the cache key too.
+      # Bare-metal targets for the no_std check (#1604).
       NO_STD_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf
-      # WebAssembly targets for the portable crates' check (#2995), in the
-      # cache key too.
+      # WebAssembly targets for the portable crates' check (#2995).
       WASM_TARGETS: wasm32-unknown-unknown
       # Targets the firmware link test builds its images for (#1626), each with
-      # budgets in firmware/link/size-budget.toml; in the cache key too.
+      # budgets in firmware/link/size-budget.toml.
       FIRMWARE_TARGETS: thumbv7m-none-eabi thumbv6m-none-eabi riscv32imc-unknown-none-elf thumbv7em-none-eabihf riscv32imac-unknown-none-elf
     steps:
       - *checkout
       - *toolchain
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          env-vars: NO_STD_TARGETS WASM_TARGETS FIRMWARE_TARGETS
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
       # The no_std crates with each feature set, on targets with no std and no
       # allocator unless a crate asks for alloc. Only their core and alloc
       # libraries are needed: clippy doesn't link. On thumbv6m, the builds
@@ -477,10 +468,6 @@ jobs:
     steps:
       - *checkout
       - *toolchain
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Install cargo-nextest
         run: bash scripts/ci/install-tools.sh cargo-nextest
       # A server without sc-tls refuses certificate File writes (#2852); LINUX_FEATURES compiles those tests out.
