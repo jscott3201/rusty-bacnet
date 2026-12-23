@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks native-test-group.sh: its two groups hold every workspace member but
-# rusty-bacnet once, and each member resolves to the same features in its group
-# as in a whole-workspace run, so splitting the native tests loses none.
+# Checks native-test-group.sh: each set of its groups (the native tests' and
+# the flake hunt's) holds every workspace member but rusty-bacnet once, and
+# each member resolves to the same features in its group as in a
+# whole-workspace run, so splitting the tests loses none.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -13,17 +14,19 @@ resolve() {
 }
 
 whole=$(resolve --workspace --exclude rusty-bacnet --features "$features" | sort)
-split=$(
-  for group in apps crates; do
-    args=$(bash scripts/ci/native-test-group.sh "$group" "$features")
-    read -ra args <<<"$args"
-    resolve "${args[@]}"
-  done | sort
-)
-if ! diff <(echo "$whole") <(echo "$split"); then
-  echo "error: the native test groups (>) don't match the workspace (<)" >&2
-  exit 1
-fi
+for set in "apps crates" "hunt-requests hunt-links hunt-commands hunt-rest"; do
+  split=$(
+    for group in $set; do
+      args=$(bash scripts/ci/native-test-group.sh "$group" "$features")
+      read -ra args <<<"$args"
+      resolve "${args[@]}"
+    done | sort
+  )
+  if ! diff <(echo "$whole") <(echo "$split"); then
+    echo "error: the test groups $set (>) don't match the workspace (<)" >&2
+    exit 1
+  fi
+done
 for args in "" "other $features" "apps"; do
   # shellcheck disable=SC2086
   if bash scripts/ci/native-test-group.sh $args >/dev/null 2>&1; then
@@ -31,4 +34,4 @@ for args in "" "other $features" "apps"; do
     exit 1
   fi
 done
-echo "OK: the native test groups hold all $(wc -l <<<"$whole" | tr -d ' ') packages, with the workspace's features."
+echo "OK: each set of test groups holds all $(wc -l <<<"$whole" | tr -d ' ') packages, with the workspace's features."

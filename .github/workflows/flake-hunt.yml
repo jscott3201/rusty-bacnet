@@ -2,10 +2,10 @@ name: Flake hunt
 
 # Runs tests over and over to catch failures too rare for a PR's single run,
 # such as a deadlock that fails about 3 runs in 1,000: the Python suite N
-# times, and nextest stress runs of the crates where concurrency flakes live,
-# each on Linux x86_64 and macOS arm64. When a hunt job fails, Hunt: report
-# opens the issue "Nightly flake hunt: failures", or comments on it while it
-# is open. See docs/ci.md, "Flake hunt".
+# times, and nextest stress runs of one quarter of the workspace's crates, a
+# different one each night, each on Linux x86_64 and macOS arm64. When a hunt
+# job fails, Hunt: report opens the issue "Nightly flake hunt: failures", or
+# comments on it while it is open. See docs/ci.md, "Flake hunt".
 #
 #   nightly       on dev (the default branch): 20 Python rounds and 20 minutes
 #                 of stress per platform
@@ -39,12 +39,18 @@ on:
         description: nextest --stress-count per platform instead (1 to 1000); empty runs for the duration
         type: string
         default: ""
+      stress_group:
+        description: The crates to stress; tonight is the scheduled run's choice
+        type: choice
+        default: tonight
+        options: [tonight, requests, links, commands, rest]
   pull_request:
     branches: [dev, main]
     types: [opened, synchronize, reopened]
     paths:
       - .github/workflows/flake-hunt.yml
       - scripts/ci/flake-hunt.py
+      - scripts/ci/native-test-group.sh
 
 permissions:
   contents: read
@@ -67,8 +73,6 @@ env:
   # A Python round runs about a minute; one still running after this many
   # seconds is stopped and recorded as a hang.
   ROUND_TIMEOUT_SECONDS: "600"
-  # The stress runs' crates.
-  STRESS_PACKAGES: bacnet-server bacnet-client bacnet-endpoint bacnet-network
 
 defaults:
   run:
@@ -86,6 +90,7 @@ jobs:
       python_timeout: ${{ steps.settings.outputs.python_timeout }}
       stress_flag: ${{ steps.settings.outputs.stress_flag }}
       stress_value: ${{ steps.settings.outputs.stress_value }}
+      stress_group: ${{ steps.settings.outputs.stress_group }}
       stress_timeout: ${{ steps.settings.outputs.stress_timeout }}
       description: ${{ steps.settings.outputs.description }}
     steps:
@@ -101,6 +106,7 @@ jobs:
           PYTHON_ROUNDS: ${{ github.event_name == 'pull_request' && '2' || inputs.python_rounds || '20' }}
           STRESS_DURATION: ${{ github.event_name == 'pull_request' && '2m' || inputs.stress_duration || '20m' }}
           STRESS_COUNT: ${{ github.event_name == 'workflow_dispatch' && inputs.stress_count || '' }}
+          STRESS_GROUP: ${{ github.event_name == 'workflow_dispatch' && inputs.stress_group || 'tonight' }}
         run: python3 scripts/ci/flake-hunt.py settings
 
   # The Python suite, built and run as ci.yml's Python bindings job (Linux)
@@ -130,6 +136,7 @@ jobs:
             cache: lint # native-tests.yml, Lint and Python
     env:
       JOB_LABEL: Python suite (${{ matrix.name }})
+      APT_PACKAGES: python3-venv libpython3-dev
       ROUNDS: ${{ needs.settings.outputs.python_rounds }}
       TIMEOUT_MINUTES: ${{ needs.settings.outputs.python_timeout }}
     steps:
@@ -143,10 +150,9 @@ jobs:
       - &begin
         name: Start the records
         run: python3 scripts/ci/flake-hunt.py begin --job "$JOB_LABEL" --out "$RUNNER_TEMP/flake-hunt"
-      - name: Install apt packages (Linux)
+      - &apt
+        name: Install apt packages (Linux)
         if: runner.os == 'Linux'
-        env:
-          APT_PACKAGES: python3-venv libpython3-dev
         run: |
           missing=()
           for package in $APT_PACKAGES; do
@@ -275,7 +281,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # nextest's stress mode over STRESS_PACKAGES with the features CI tests
+  # nextest's stress mode over the night's crates with the features CI tests
   # them with (ci.yml's LINUX_FEATURES, native-tests.yml's macOS list) and
   # CI's profile, which runs every iteration however many fail. Each failing
   # test is recorded with its iteration.
@@ -298,11 +304,15 @@ jobs:
             cache: tests # native-tests.yml, Tests (macOS arm64)
     env:
       JOB_LABEL: nextest stress (${{ matrix.name }})
+      # The CLI's packet capture links libpcap.
+      APT_PACKAGES: libpcap-dev
       STRESS_FLAG: ${{ needs.settings.outputs.stress_flag }}
       STRESS_VALUE: ${{ needs.settings.outputs.stress_value }}
+      STRESS_GROUP: ${{ needs.settings.outputs.stress_group }}
     steps:
       - *checkout
       - *begin
+      - *apt
       # ci.yml's list, which its Test job's rust-cache key includes.
       - name: Feature set (Linux)
         if: runner.os == 'Linux'
@@ -322,30 +332,25 @@ jobs:
         if: runner.os == 'macOS'
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
-      # Cargo refuses a feature of a crate outside the build, such as
-      # bacnet-cli or bacnet-integration-tests, so this keeps those of the
-      # library crates.
-      - name: The stress run's features
+      # The group's packages, with every feature each has in CI's build of the
+      # whole workspace.
+      - name: The stress run's packages
         run: |
-          features=$(tr , '\n' <<<"${LINUX_FEATURES:-$NATIVE_FEATURES}" \
-            | grep -E '^bacnet-(types|encoding|services|transport|network|endpoint-core|objects|client|server|endpoint)/' \
-            | paste -sd , -)
-          echo "HUNT_FEATURES=$features" | tee -a "$GITHUB_ENV"
+          args=$(bash scripts/ci/native-test-group.sh "hunt-$STRESS_GROUP" "${LINUX_FEATURES:-$NATIVE_FEATURES}")
+          echo "GROUP_ARGS=$args" | tee -a "$GITHUB_ENV"
       - name: Build the tests
         run: |
-          args=(--locked --features "$HUNT_FEATURES" --profile ci)
-          for package in $STRESS_PACKAGES; do args+=(-p "$package"); done
-          cargo nextest run "${args[@]}" --no-run
+          read -ra group <<<"$GROUP_ARGS"
+          cargo nextest run "${group[@]}" --locked --profile ci --no-run
       # --status-level slow leaves out each passing test, so the log shows
       # the iterations, slow tests and failures. nextest finishes the
       # iteration that is running when the duration is up.
       - name: Stress
         id: stress
         run: |
-          args=(--locked --features "$HUNT_FEATURES" --profile ci)
-          for package in $STRESS_PACKAGES; do args+=(-p "$package"); done
+          read -ra group <<<"$GROUP_ARGS"
           set +e
-          cargo nextest run "${args[@]}" --status-level slow "$STRESS_FLAG" "$STRESS_VALUE" 2>&1 \
+          cargo nextest run "${group[@]}" --locked --profile ci --status-level slow "$STRESS_FLAG" "$STRESS_VALUE" 2>&1 \
             | tee "$RUNNER_TEMP/flake-hunt/nextest.log"
           code=${PIPESTATUS[0]}
           echo "$code" >"$RUNNER_TEMP/flake-hunt/nextest.exit"

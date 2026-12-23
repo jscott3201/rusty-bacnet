@@ -1313,7 +1313,8 @@ endpoint, the CLI, the MCP server, `bacnet-tool` and the integration tests) and
 `crates` is every other workspace member, so a new crate is always tested. Its
 arguments also name every feature each package has in a build of the whole
 workspace, because selecting some packages would drop the features the others
-turn on, and the tests behind them. `ci.yml`'s Lint job checks both
+turn on, and the tests behind them. The script also gives the
+[flake hunt](#flake-hunt) its groups. `ci.yml`'s Lint job checks both sets
 ([`scripts/ci/test-native-test-group.sh`](../scripts/ci/test-native-test-group.sh)).
 When one group's jobs become much the longer, move a package between them.
 Both need the crates below them, so a half builds in about two thirds of the
@@ -1484,7 +1485,8 @@ or `Native OK`, and the release's [CI gate](#ci-gate) reads only `ci.yml` and
 
 **When.** Nightly at 07:37 UTC, on the default branch (`dev`); by hand (see
 below); and on a PR to `dev` or `main` that changes the workflow or its
-script, [`scripts/ci/flake-hunt.py`](../scripts/ci/flake-hunt.py), with small
+scripts, [`scripts/ci/flake-hunt.py`](../scripts/ci/flake-hunt.py) and
+[`scripts/ci/native-test-group.sh`](../scripts/ci/native-test-group.sh), with small
 values (2 Python rounds, 2 minutes of stress), so that PR exercises the hunt
 in about 15 minutes. A newer push to the PR cancels its older run; nightly and
 manual runs are never cancelled, and a manual run waits for the one before it.
@@ -1505,15 +1507,21 @@ macOS arm64 (`macos-latest`):
   every thread's Python stack, then the round's processes are killed. Rounds
   stop early, with a warning, when the next could overrun the job's timeout.
 - **Hunt: nextest stress** runs `cargo nextest run --stress-duration 20m`
-  over `bacnet-server`, `bacnet-client`, `bacnet-endpoint` and
-  `bacnet-network`, about 3,500 tests an iteration, with the `ci` profile and
-  CI's features for those crates: `LINUX_FEATURES` from `ci.yml` on Linux and
-  `local-macos.sh`'s list on macOS, less the features of crates outside the
-  build, which cargo refuses. The profile's `fail-fast = false` keeps the run
-  going through failures, and its 2-minute limit per test turns a hang into a
-  `TIMEOUT`. nextest finishes the iteration that is running when the time is
-  up. Each failing test is recorded with its iteration, and
-  `--status-level slow` keeps passing tests out of the log.
+  over a quarter of the workspace, a different one each night, so four nights
+  cover every crate. `native-test-group.sh`'s `hunt-` groups name the
+  quarters: `requests` (the client, server, endpoint and network layer),
+  `links` (the transport, `bacnet-ops`, `bacnet-tool`, the MCP server and the
+  integration tests), `commands` (the CLI and the benchmarks) and `rest`,
+  every other crate. It uses the `ci` profile and the features each crate has
+  in CI's whole-workspace build: `LINUX_FEATURES` from `ci.yml` on Linux and
+  `local-macos.sh`'s list on macOS. The profile's `fail-fast = false` keeps
+  the run going through failures, and its 2-minute limit per test turns a
+  hang into a `TIMEOUT`. nextest finishes the iteration that is running when
+  the time is up. Each failing test is recorded with its iteration, and
+  `--status-level slow` keeps passing tests out of the log. The job fails on
+  any recorded failure, whatever nextest exits with: before 0.9.148 a stress
+  run exited 0 unless its last iteration failed, and six nights from October
+  to November 2026 passed with failing tests in their logs.
 
 With the defaults each hunt job has a 60-minute timeout. Each job restores the
 Rust cache of the CI job that builds the same way (Python bindings, Test,
@@ -1523,18 +1531,21 @@ Lint and Python, Tests) by naming that job in rust-cache's `key`, with
 into its key, so the workflow's `env` must keep matching `ci.yml`'s and
 `native-tests.yml`'s; if it drifts, the jobs only build from cold.
 
-**Bigger runs.** Dispatch it with any of three inputs:
+**Bigger runs.** Dispatch it with any of four inputs:
 
 ```bash
 gh workflow run flake-hunt.yml -R jscott3201/rusty-bacnet --ref dev \
   -f python_rounds=100 -f stress_duration=2h
-gh workflow run flake-hunt.yml -R jscott3201/rusty-bacnet --ref dev -f stress_count=50
+gh workflow run flake-hunt.yml -R jscott3201/rusty-bacnet --ref dev \
+  -f stress_count=50 -f stress_group=links
 ```
 
 - `python_rounds`: 1 to 300 (default 20).
 - `stress_duration`: `<n>s`, `<n>m` or `<n>h`, up to 5 hours (default `20m`).
 - `stress_count`: 1 to 1,000 iterations, which replaces the duration
   (default empty).
+- `stress_group`: `requests`, `links`, `commands` or `rest` (default
+  `tonight`, the one a scheduled run would take that day).
 
 The settings job sizes the timeouts, up to GitHub's 6-hour limit: 20 minutes
 plus 2 a round for the Python jobs, and for the stress jobs 40 minutes plus
@@ -2070,6 +2081,7 @@ cargo machete                              # unused dependencies; see "Unused de
 python3 scripts/ci/test-check-msrv.py
 python3 scripts/ci/test-firmware-size.py
 python3 scripts/ci/test-run-python-tests.py
+python3 scripts/ci/test-flake-hunt.py
 python3 scripts/ci/check-named-codes.py     # the named_codes! copies match
 python3 scripts/ci/check-lock-poison.py --self-test && python3 scripts/ci/check-lock-poison.py   # std locks taken poisoned or not
 python3 -m unittest discover -s scripts/release
