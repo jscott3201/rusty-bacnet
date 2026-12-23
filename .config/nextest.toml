@@ -61,6 +61,19 @@ threads-required = 2
 filter = 'all()'
 threads-required = 4
 
+# For coding agents: prints the failures and the summary, not a line for each of
+# the 19,000 tests that pass. Otherwise as without a profile, one test per core,
+# but every failure is reported in one run.
+[profile.agent]
+fail-fast = false
+status-level = "fail"
+final-status-level = "slow"
+
+# Not the size reports below, either.
+[[profile.agent.overrides]]
+filter = 'all()'
+success-output = "never"
+
 # The B/IP broadcast observers bind an ephemeral port with SO_REUSEADDR so the
 # node under test can share it. On Linux, two such sockets in concurrent test
 # processes can be handed the same port, and each test then reads the other's

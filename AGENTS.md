@@ -33,7 +33,7 @@ The older `_spec/rusty-bacnet-compliance-execution-plan/` documents are historic
   - **Merge evidence:** both checks green on the PR's exact head SHA ([docs/ci.md](docs/ci.md)). A PR that touches `website/**`, the Python stub (`crates/rusty-bacnet/rusty_bacnet.pyi`), a `Cargo.toml` or a firmware budget file also needs `Docs validation` green.
   - **Skipped dev runs:** on a dev merge that could have been a fast-forward, with no cache-key change, a Plan job skips the heavy jobs (#1466).
 - **Checks that run only for `main`:** `Cargo Audit + Deny` and `MSRV` run only on PRs into `main` and on `main` pushes. Run `cargo audit` and `cargo deny check` locally before any release.
-- **Tests:** use cargo-nextest 0.9.151 or later (`cargo nextest run`, configured in `.config/nextest.toml`), plus `cargo test --doc`, since nextest skips doctests. `scripts/ci/local-macos.sh` is optional local verification, not merge evidence.
+- **Tests:** use cargo-nextest 0.9.151 or later (`cargo nextest run --profile agent`, which prints only failures and the summary; configured in `.config/nextest.toml`), plus `cargo test --doc`, since nextest skips doctests. `scripts/ci/local-macos.sh` is optional local verification, not merge evidence.
 
 ## Project rules that are easy to miss
 
@@ -83,11 +83,11 @@ The older `_spec/rusty-bacnet-compliance-execution-plan/` documents are historic
 
 ## Resources on the shared machine
 
-- **Disk.** A full workspace gate builds 30–80 GB of `target/`.
+- **Disk.** A full workspace gate builds 30–80 GB of `target/` with full debug information. The default, line numbers only, takes less: 9 GB instead of 25 for the workspace's tests.
   - Run one full workspace gate at a time, and keep at least 50 GB free.
   - Use `CARGO_INCREMENTAL=0` for gate runs.
   - Never share a target directory across worktrees.
-- **`cargo clean`.** Run it between PRs. The root owns this step: finish validation and review, make sure no Cargo or rustc job is using the target, then clean it before the next PR's build. Keep the registry and download caches, and never clean during another agent's build or tests.
+- **`cargo clean`.** Run it when less than 50 GB is free, not after every PR: the next build then starts cold, 7 to 8 minutes for the workspace's tests on four cores. The root owns this step: finish validation and review, make sure no Cargo or rustc job is using the target, then clean it before the next build. Keep the registry and download caches, and never clean during another agent's build or tests.
 - **Measurements.** Run performance measurements with no competing workload, one benchmark suite at a time. For a change on the request path, run the instruction counts (`perf-counts.yml`, or `scripts/perf/perf_counts.py`; `--aim none` when the change is not an optimization). For a change on a node's path (a `Node`'s ingress, seats or invoke-ID coordinator), add the node rows (`workloads: rp,wp,rpm,node`). The gate judges each row without the system allocator's work (its functions, the copy a moving `realloc` makes and its atomic helpers), which moves by about 200 instructions per request on heap layout alone (#2555); that work is reported in its own column, and allocation calls stay gated. Attribute a failing row (`perf_counts.py attribute`) before acting on it.
 - **Linux-only code** (MS/TP real-time, AF_PACKET Ethernet, kernel RS-485) is checked in local Docker. See `_spec/roadmap-0.15/06-gates-ci-and-commands.md`.
 
