@@ -220,7 +220,7 @@ jobs:
           env-vars: NATIVE_FEATURES
           save-if: ${{ github.ref == 'refs/heads/dev' && env.SAVE_CACHE != 'false' }}
       - &nextest
-        uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
 
