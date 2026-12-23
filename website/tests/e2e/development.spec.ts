@@ -12,7 +12,7 @@ const base = '/rusty-bacnet/';
 
 // Every path on the home page leads to a sidebar page that loads; the five
 // readers the landing serves each have a card.
-test('homepage paths reach a start page for each reader, and the contributor pages', async ({ page }) => {
+test('homepage paths reach a start page for each reader, and the contributor pages', { tag: '@one-width' }, async ({ page }) => {
   const navRoutes = new Set(navigation.flatMap(group => (group.items as NavItem[]).flatMap((item): NavItem[] => item.items ?? [item]).map(item => `${base}${item.slug}/`)));
   await page.goto(base);
   const paths = page.getByRole('region', { name: 'Start where you are.' });
@@ -35,7 +35,7 @@ test('homepage paths reach a start page for each reader, and the contributor pag
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 });
 
-test('search discovers canonical integration Network Port guidance and retains its scope', async ({ page, request }) => {
+test('search discovers canonical integration Network Port guidance and retains its scope', { tag: '@one-width' }, async ({ page, request }) => {
   await page.goto(base);
   await page.getByRole('button', { name: /Search/ }).first().click();
   await page.locator('.pagefind-ui__search-input').fill('Network Port');
@@ -57,7 +57,7 @@ test('search discovers canonical integration Network Port guidance and retains i
   expect(text).toContain('https://jscott3201.github.io/rusty-bacnet/integrate/overview/');
 });
 
-test('choose-your-path routes firmware work to the embedded page', async ({ page, request }) => {
+test('choose-your-path routes firmware work to the embedded page', { tag: '@one-width' }, async ({ page, request }) => {
   await page.goto(base + 'start/choose-your-path/');
   await page.locator('.sl-markdown-content').getByRole('link', { name: 'Run on a microcontroller', exact: true }).click();
   await expect(page).toHaveURL(base + 'start/embedded/');

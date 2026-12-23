@@ -48,6 +48,14 @@ Tests never reuse an existing server. Set `DOCS_TEST_PORT` to an unused port if
 the default `46327` is occupied; do not stop unrelated processes. Playwright owns
 server startup and shutdown.
 
+Tests run at all five widths unless a tag in the spec says the width can't
+change the result (`playwright.config.ts`). `@one-width` tests, which check
+links, exports and exact page text, run at 1440 only. The axe scans
+(`@outer-widths`) run at 1440 and 320; a cheaper test opens every tab at every
+width. Give a new test a tag only if a fault it looks for would also show at
+1440. The screenshots are taken only when `DOCS_SCREENSHOTS` names a
+directory for them.
+
 For local review:
 
 ```sh

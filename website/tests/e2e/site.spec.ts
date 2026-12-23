@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import navigation from '../../src/data/navigation.json' with { type: 'json' };
 import { selectTheme, expectContainedPage } from './helpers';
@@ -71,9 +71,43 @@ test('native search returns a local-lab route under the project prefix', async (
   await expect(page).toHaveURL(/\/rusty-bacnet\/start\/local-lab\//);
 });
 
+// Shows the page's tab at `index`, whose panel must fit the page and leave its
+// overflowing code blocks reachable by keyboard.
+async function showTab(page: Page, index: number) {
+  const tab = page.locator('[role="tab"]').nth(index);
+  // Show the panels that hold a nested tab first, through their own tabs.
+  for (const control of await tab.evaluate(node => {
+    const ids: string[] = [];
+    for (let at = node.parentElement; at; at = at.parentElement) {
+      if (at.getAttribute('role') === 'tabpanel') ids.unshift(at.getAttribute('aria-labelledby') || '');
+    }
+    return ids;
+  })) await page.locator(`[id="${control}"]`).click();
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await expectContainedPage(page);
+  // A block in a newly shown panel gets its tabindex back
+  // (src/scripts/tab-code-focus.js) on the next frame.
+  await expect.poll(() => page.locator('pre:visible').evaluateAll(blocks =>
+    blocks.filter(block => block.scrollWidth > block.clientWidth && !block.hasAttribute('tabindex')).length)).toBe(0);
+  return tab;
+}
+
+test('every tab panel fits the page and leaves its code reachable by keyboard', async ({ page }) => {
+  let shown = 0;
+  for (const route of routes) {
+    await test.step(route || 'home', async () => {
+      await page.goto(base + route);
+      const tabs = await page.locator('[role="tab"]').count();
+      for (let index = 0; index < tabs; index++, shown++) await showTab(page, index);
+    });
+  }
+  expect(shown).toBeGreaterThan(0);
+});
+
 // One test per route, so each scan pair stays well inside the test timeout as
 // the site grows, and the two workers can share the routes.
-test.describe('light and dark themes have no automated WCAG A/AA violations', () => {
+test.describe('light and dark themes have no automated WCAG A/AA violations', { tag: '@outer-widths' }, () => {
   test.describe.configure({ mode: 'parallel' });
   for (const route of routes) {
     test(`on ${base}${route}`, async ({ page }) => {
@@ -85,22 +119,7 @@ test.describe('light and dark themes have no automated WCAG A/AA violations', ()
         const scan = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
         expect(scan.violations, `${route} / ${theme}`).toEqual([]);
         for (let index = 0; index < tabs; index++) {
-          const tab = page.locator('[role="tab"]').nth(index);
-          // Show the panels that hold a nested tab first, through their own tabs.
-          for (const control of await tab.evaluate(node => {
-            const ids: string[] = [];
-            for (let at = node.parentElement; at; at = at.parentElement) {
-              if (at.getAttribute('role') === 'tabpanel') ids.unshift(at.getAttribute('aria-labelledby') || '');
-            }
-            return ids;
-          })) await page.locator(`[id="${control}"]`).click();
-          await tab.click();
-          await expect(tab).toHaveAttribute('aria-selected', 'true');
-          await expectContainedPage(page);
-          // A block in a newly shown panel gets its tabindex back
-          // (src/scripts/tab-code-focus.js) on the next frame.
-          await expect.poll(() => page.locator('pre:visible').evaluateAll(blocks =>
-            blocks.filter(block => block.scrollWidth > block.clientWidth && !block.hasAttribute('tabindex')).length)).toBe(0);
+          const tab = await showTab(page, index);
           const panel = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
           expect(panel.violations, `${route} / ${theme} / tab ${await tab.textContent()}`).toEqual([]);
         }
@@ -109,14 +128,14 @@ test.describe('light and dark themes have no automated WCAG A/AA violations', ()
   }
 });
 
-test('public SVG, raw guide, lab script, and 404 output exist', async ({ request }) => {
+test('public SVG, raw guide, lab script, and 404 output exist', { tag: '@one-width' }, async ({ request }) => {
   for (const asset of ['diagrams/local-lab.svg', 'examples/loopback_lab.py', 'raw/start/local-lab.md', 'llms.txt', '404.html']) {
     const response = await request.get(base + asset);
     expect(response.ok(), asset).toBe(true);
   }
 });
 
-test('local navigation and source links are not accidentally rooted outside the project', async ({ page }) => {
+test('local navigation and source links are not accidentally rooted outside the project', { tag: '@one-width' }, async ({ page }) => {
   for (const route of routes) {
     await page.goto(base + route);
     const bad = await page.locator('a[href^="/"]').evaluateAll(links => links.map(a => a.getAttribute('href') || '').filter(href => !href.startsWith('/rusty-bacnet/')));
@@ -126,7 +145,7 @@ test('local navigation and source links are not accidentally rooted outside the 
 
 // Generated reference pages (DocsMarkdownContent.astro) weigh less in search:
 // a task phrase ranks the guides first, and an API name still finds its page.
-test('search ranks guides above generated reference pages but still finds API names', async ({ page }) => {
+test('search ranks guides above generated reference pages but still finds API names', { tag: '@one-width' }, async ({ page }) => {
   await page.goto(base);
   const ranked = await page.evaluate(async ({ bundle, queries }) => {
     const pagefind = await import(bundle);

@@ -4,7 +4,7 @@ import navigation from '../../src/data/navigation.json' with { type: 'json' };
 const base = '/rusty-bacnet/';
 const tui = navigation.find(group => group.label === 'Terminal UI')!.items;
 
-test('the Terminal UI guide is one sidebar group, chained page to page', async ({ page }) => {
+test('the Terminal UI guide is one sidebar group, chained page to page', { tag: '@one-width' }, async ({ page }) => {
   expect(tui.map(item => item.slug)).toEqual(['tui/overview', 'tui/profiles', 'tui/discovery', 'tui/browser', 'tui/writes',
     'tui/watch', 'tui/network', 'tui/bacnet-sc', 'tui/mstp', 'tui/keys', 'tui/troubleshooting']);
   await page.goto(base + 'start/choose-your-path/');
@@ -19,7 +19,7 @@ test('the Terminal UI guide is one sidebar group, chained page to page', async (
   }
 });
 
-test('screenshots are optimized images with their manifest alt text', async ({ page, request }) => {
+test('screenshots are optimized images with their manifest alt text', { tag: '@one-width' }, async ({ page, request }) => {
   const manifest = JSON.parse(await readFile(new URL('../../src/assets/tui/manifest.json', import.meta.url), 'utf8'));
   await page.goto(base + 'tui/writes/');
   const images = page.locator('main img');
@@ -40,7 +40,7 @@ test('screenshots are optimized images with their manifest alt text', async ({ p
   expect(raw).not.toContain('assets/tui/');
 });
 
-test('the key reference is searchable and the MS/TP page keeps its safety order', async ({ page }) => {
+test('the key reference is searchable and the MS/TP page keeps its safety order', { tag: '@one-width' }, async ({ page }) => {
   await page.goto(base);
   await page.getByRole('button', { name: /Search/ }).first().click();
   await page.locator('.pagefind-ui__search-input').fill('safe join');

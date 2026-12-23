@@ -5,7 +5,7 @@ import { release } from '../../src/lib/site.mjs';
 const base = '/rusty-bacnet/';
 
 test('capture actual production reading and installation states', async ({ page }, info) => {
-  const directory = process.env.DOCS_SCREENSHOTS || info.outputPath('screenshots');
+  const directory = process.env.DOCS_SCREENSHOTS!; // set, or playwright.config.ts leaves this file out
   for (const theme of ['light', 'dark'] as const) {
     await page.goto(base);
     await selectTheme(page, theme);

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { expectSampleNote } from './helpers';
 const base = '/rusty-bacnet/';
 
-test('integration journey exposes the exact runnable shared-endpoint source and downloads', async ({ page, request }) => {
+test('integration journey exposes the exact runnable shared-endpoint source and downloads', { tag: '@one-width' }, async ({ page, request }) => {
   const source = await readFile(new URL('../../examples/rust/shared-endpoint/src/main.rs', import.meta.url), 'utf8');
   const manifest = await readFile(new URL('../../examples/rust/shared-endpoint/Cargo.toml', import.meta.url), 'utf8');
   await page.goto(base + 'integrate/overview/');
