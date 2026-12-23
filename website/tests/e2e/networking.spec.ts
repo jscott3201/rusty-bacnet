@@ -8,7 +8,7 @@ const pages = [
   ['Connect over BACnet/IPv6', 'connect/ipv6/', false],
 ] as const;
 
-test('the overview links each networking page, which keeps dev additions in its own section', async ({ page, request }) => {
+test('the overview links each networking page, which keeps dev additions in its own section', { tag: '@one-width' }, async ({ page, request }) => {
   for (const [title, path, hasDev] of pages) {
     await page.goto(base + 'connect/overview/');
     await page.locator('main').getByRole('link', { name: title, exact: true }).first().click();

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import support from '../../src/data/support.json' with { type: 'json' };
 const base = '/rusty-bacnet/';
 
-test('the capability tables render a row per generated entry and export as Markdown', async ({ page, request }) => {
+test('the capability tables render a row per generated entry and export as Markdown', { tag: '@one-width' }, async ({ page, request }) => {
   await page.goto(base + 'project/support/');
   await page.locator('main').getByRole('link', { name: 'capability tables', exact: true }).first().click();
   await expect(page).toHaveURL(base + 'project/conformance/');
