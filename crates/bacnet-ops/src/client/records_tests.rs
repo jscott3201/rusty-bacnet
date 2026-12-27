@@ -5,10 +5,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bacnet_client::client::{ClientConfig, ClientOptions};
+use bacnet_client::client::{ClientConfig, ClientOptions, NetworkNumberSource};
 use bacnet_transport::loopback::LoopbackTransport;
+use bacnet_transport::test_transport::{SendMode, StartMode, TestTransport};
 use bacnet_types::enums::{
     ConfirmedServiceChoice, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, RejectReason,
+    UnconfirmedServiceChoice,
 };
 use bacnet_types::request_settings::RequestSettings;
 use tokio::sync::mpsc;
@@ -114,6 +116,73 @@ async fn a_charged_calls_records_carry_its_account_and_its_wait() {
     assert_eq!(sink.counters().delivered, 3);
     drop(device);
     stop(client, server).await;
+}
+
+/// The question for the network's number that the client sends ahead of its
+/// first Who-Is (#3157) is the call's that sent the Who-Is: its record comes
+/// first, under the call's account. It took no turn at the limits, so it
+/// shows no wait, and the Who-Is's record has the one its turn took, as
+/// where the client leaves the asking to the application and the Who-Is's
+/// record is the only one.
+#[tokio::test(start_paused = true)]
+async fn the_question_before_a_who_is_is_charged_to_the_call_and_leaves_it_its_wait() {
+    let who_is = Service::Unconfirmed(UnconfirmedServiceChoice::WHO_IS);
+    let tenth = Duration::from_millis(100);
+    for (source, expected) in [
+        (
+            NetworkNumberSource::AskAsNeeded,
+            &[
+                (Service::WhatIsNetworkNumber, Duration::ZERO),
+                (who_is, tenth),
+            ][..],
+        ),
+        (NetworkNumberSource::AskOnCall, &[(who_is, tenth)][..]),
+    ] {
+        let (options, _sink, mut records) = recorded();
+        let options = options.with_network_number(source);
+        // A link that takes the network number controls.
+        let numbered = |port: LoopbackTransport| {
+            TestTransport::builder()
+                .inner(port)
+                .unicast(SendMode::Forward)
+                .broadcast(SendMode::Forward)
+                .start(StartMode::Relay(256))
+                .number_controls()
+                .build()
+        };
+        // Ten requests a second: the read goes at once, the Who-Is waits.
+        let limits = RequestLimits::new(10);
+        let (client, server) = lab_with(numbered, config(1476), limits, options).await;
+        let device = lab_device(&client).await;
+        let ai = oid(ObjectType::ANALOG_INPUT, 1);
+        let pv = [PropertyIdentifier::PRESENT_VALUE];
+        let account = Arc::new(Account::new(None));
+        charged(Arc::clone(&account), async {
+            device.read_object(ai, Wanted::List(&pv)).await.unwrap();
+            let soon = Discover::local().wait(Duration::from_millis(10));
+            client.discover(soon).await.unwrap();
+        })
+        .await;
+        let made = all(&mut records);
+        for record in &made {
+            let charged_to = record.account.as_ref().expect("the call's account");
+            assert!(Arc::ptr_eq(charged_to, &account), "{record:?}");
+        }
+        let discovery: Vec<_> = made[1..]
+            .iter()
+            .map(|record| {
+                assert_eq!(record.request.destination, Destination::LocalBroadcast);
+                assert_eq!(record.request.outcome, Outcome::Sent);
+                (record.request.service, record.limits_waited.unwrap())
+            })
+            .collect();
+        assert_eq!(discovery, expected, "{source:?}");
+        // The question takes no turn of its own.
+        assert_eq!(account.requests(), 2, "{source:?}");
+        assert_eq!(account.throttled(), tenth, "{source:?}");
+        drop(device);
+        stop(client, server).await;
+    }
 }
 
 /// A device that rejects ReadPropertyMultiple is read by ReadProperty: the

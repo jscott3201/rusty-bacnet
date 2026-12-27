@@ -1087,11 +1087,29 @@ gets one setter, `network_number`, in 14a.
   application asked is noted in the shared slot, so a link return would
   repeat it without the caller. A Who-Is on B/IP then sends exactly one
   datagram.
+- **A fifth place asks, in `bacnet-network`** (found while building it,
+  2026-12-27): the `NumberOwner` that a standalone client, a server and a
+  node each run asks when an announcement nobody asked for names another
+  number than the one held (#2826). It gets one setting,
+  `NumberOwner::asking_on_announcements(bool)`, on by default; a standalone
+  client turns it off with `AskOnCall`. The announcement still reaches
+  `network_reports()`, so the application can ask when it hears one.
+- **On a node's seat** `AskOnCall` stops the client's own questions. The
+  node's owner, which serves its server too, still asks after an
+  announcement, unless the node's registered Network Port has a configured
+  number. That number is how an application on a node keeps the question off
+  the link; the node gets no setting of its own.
 - `Given` takes 1 to 65534 and is refused at start otherwise. It is
   published as a configured number before the first send, so a number heard
-  from the link does not replace it (Clause 6.4.20). On a node's seat it is
-  refused: a node's number is its registered Network Port's, and the client
-  shares the node's.
+  from the link does not replace it (Clause 6.4.20). A wrong number sends
+  the requests for the network of that number to the local link; a
+  contradicting configured announcement is logged as a warning, at most once
+  every ten seconds, and comes through `network_reports()`.
+- `Given` is refused on a node's seat: a node's number is its registered
+  Network Port's, and the client shares the node's. On a router's
+  application port it is refused too: the port is on every one of the
+  router's networks (`attached_networks()`), and a request to the one given
+  would go out with no DNET, which the port refuses.
 - Answers to other devices' questions do not change. With `Given`, the
   client answers with its number flagged as configured (Clause 6.4.19).
 - **The records.** A question sent in the caller's task (`first_need`, or
@@ -1099,11 +1117,24 @@ gets one setter, `network_number`, in 14a.
   as the request it goes ahead of, by #3149's rule: service
   `Service::WhatIsNetworkNumber`, a new variant of a `non_exhaustive` enum,
   no invoke ID, and as destination `LocalBroadcast` or the station that was
-  asked. `owner_need` and `again` run in the client's own task, where there
-  is no caller to charge, and make none, as now; an application that must
-  account for every frame chooses `AskOnCall` or `Given`, where neither
-  runs. The module docs of `client/outcome.rs` say today that the question
-  never makes a record, and change.
+  asked. `owner_need`, `again` and the question after an announcement run in
+  the client's own task, where there is no caller to charge, and make none,
+  as now; an application that must account for every question chooses
+  `AskOnCall` or `Given`, where none of them runs. The module docs of
+  `client/outcome.rs` say today that the question never makes a record, and
+  change.
+- **What a record says of its send.** One that the link refused is
+  `NotSent`; a closed seat or a dropped future makes none; callers that share
+  a question have one record, from the caller that sent it. The question
+  takes no turn at the limits, so in `bacnet-ops` its record shows a wait of
+  zero (`limits_waited`) and the call's wait stays for the Who-Is's record.
+- **That is every question, not every frame.** Whatever the setting, the
+  client's own tasks still send, with no record: one
+  Who-Is-Router-To-Network after the answers to a question agreed on a new
+  number (never with `Given`, and with `AskOnCall` only after a call), the
+  checks of a routed path (#2823: a Who-Is and a router query), and the
+  answers that other devices' messages call for. The rustdoc names them;
+  their behaviour does not change.
 - The rustdoc says what is lost while the number is unknown: a row of the
   discovery table that names this network by its number is not matched with
   the same station's local row.

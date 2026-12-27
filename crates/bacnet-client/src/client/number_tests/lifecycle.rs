@@ -80,6 +80,7 @@ async fn client_number_worker_queue_is_bounded_and_closes_on_abort() {
         ),
         reports: client.network_report_tx.clone(),
         control_drops: None,
+        source: Default::default(),
     };
     let (tx, task) = network_number::spawn(&client.network, owner);
     tx.try_send(network_number::Received::now(NumberControl::NumberIs {

@@ -10,7 +10,7 @@ use super::local_routes::{
     PEER, REMOTE_NETWORK, ROUTER, THIS_NETWORK, i_am, relayed_from, send_to_client,
 };
 use super::*;
-use crate::client::{BACnetClient, Broadcast, ClientConfig};
+use crate::client::{BACnetClient, Broadcast, ClientConfig, ClientOptions};
 use crate::discovery::RoutedDeviceConfig;
 use bacnet_encoding::apdu::{Apdu, ComplexAck, SimpleAck};
 use bacnet_npdu::NetworkMessageType;
@@ -44,6 +44,15 @@ pub(super) async fn open_site(numbers: bool) -> Site {
 
 /// [`open_site`] with the client's `config`.
 pub(super) async fn open_site_with(numbers: bool, config: ClientConfig) -> Site {
+    open_site_from(numbers, config, ClientOptions::default()).await
+}
+
+/// [`open_site_with`], with the client's `options` too.
+pub(super) async fn open_site_from(
+    numbers: bool,
+    config: ClientConfig,
+    options: ClientOptions,
+) -> Site {
     let (inbound, receiver) = mpsc::channel(64);
     let (back, returns) = watch::channel(0);
     let mut transport = TestTransport::builder()
@@ -56,7 +65,9 @@ pub(super) async fn open_site_with(numbers: bool, config: ClientConfig) -> Site 
     let handle = transport.handle();
     let transport = transport.build();
     let sent = transport.sent();
-    let client = BACnetClient::start(config, transport).await.unwrap();
+    let client = BACnetClient::start_with_options(config, transport, options)
+        .await
+        .unwrap();
     Site {
         client,
         inbound,
@@ -94,19 +105,19 @@ impl Site {
     }
 
     /// The link is back.
-    fn link_returns(&self) {
+    pub(super) fn link_returns(&self) {
         self.back.send_modify(|count| *count += 1);
     }
 
     /// Give the client's tasks a turn, then the frames it has sent.
-    async fn settled(&self) -> Vec<SentFrame> {
+    pub(super) async fn settled(&self) -> Vec<SentFrame> {
         tokio::time::sleep(Duration::from_secs(1)).await;
         self.sent.frames()
     }
 
     /// Register Device `instance` as routed through `ROUTER` at `mac` on
     /// `network`.
-    async fn add_routed(&self, instance: u32, network: u16, mac: &[u8]) {
+    pub(super) async fn add_routed(&self, instance: u32, network: u16, mac: &[u8]) {
         let config = RoutedDeviceConfig {
             instance,
             router_mac: ROUTER.to_vec(),
@@ -139,7 +150,7 @@ pub(super) fn assert_ask(frame: &SentFrame) {
 }
 
 /// `frame` carries a Who-Is.
-fn assert_who_is(frame: &SentFrame) {
+pub(super) fn assert_who_is(frame: &SentFrame) {
     let Apdu::UnconfirmedRequest(request) = frame.apdu() else {
         panic!("an unconfirmed request: {frame:?}");
     };
@@ -400,6 +411,11 @@ pub(super) struct Gated {
 }
 
 pub(super) async fn gated() -> Gated {
+    gated_with(ClientOptions::default()).await
+}
+
+/// [`gated`], with the client's `options`.
+pub(super) async fn gated_with(options: ClientOptions) -> Gated {
     let (inbound, receiver) = mpsc::channel(64);
     let (back, returns) = watch::channel(0);
     let entered = Arc::new(Semaphore::new(0));
@@ -422,7 +438,7 @@ pub(super) async fn gated() -> Gated {
         })
         .build();
     let sent = transport.sent();
-    let client = BACnetClient::start(ClientConfig::default(), transport)
+    let client = BACnetClient::start_with_options(ClientConfig::default(), transport, options)
         .await
         .unwrap();
     Gated {
