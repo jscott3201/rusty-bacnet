@@ -19,6 +19,7 @@ use bacnet_types::constructed::BACnetCOVSubscription;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bacnet_types::request_settings::RequestSettings;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::hub::{Hub, WatchOptions};
@@ -28,6 +29,7 @@ pub(super) mod altered;
 mod held;
 mod link;
 mod quirks;
+mod rest;
 mod silent;
 mod turns;
 mod unasked;
@@ -71,6 +73,8 @@ pub(super) struct Lab {
     sent: Arc<Mutex<Vec<(u8, Instant, u8)>>>,
     /// Frames from the lab device's MAC, as another device there sends.
     link: TestTransportHandle,
+    /// What holds the device's database while it rests ([`rest`]).
+    rest: Option<JoinHandle<()>>,
 }
 
 pub(super) fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
@@ -174,6 +178,7 @@ impl Lab {
             quirks,
             sent,
             link,
+            rest: None,
         }
     }
 
@@ -238,6 +243,13 @@ impl Lab {
             .collect()
     }
 
+    /// From here the device does nothing between the requests to it
+    /// ([`rest`]), for a test that lasts hours of paused time. One that
+    /// calls the server itself notifies [`Quirks::called`] first.
+    pub(super) fn rest(&mut self) {
+        self.rest = Some(rest::rest(self.server.database(), &self.quirks));
+    }
+
     /// Change what the device leaves unanswered from here.
     pub(super) fn silent(&self, change: impl FnOnce(&mut silent::Silent)) {
         change(&mut self.quirks.silent.lock().unwrap());
@@ -288,6 +300,10 @@ impl Lab {
     pub(super) async fn stop(self) {
         assert!(self.hub.shutdown(Duration::from_secs(30)).await);
         drop(self.hub);
+        if let Some(rest) = self.rest {
+            rest.abort();
+            let _ = rest.await;
+        }
         let Some(low) = self.client.into_low_level() else {
             panic!("the hub let go of the client");
         };

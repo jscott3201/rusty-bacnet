@@ -17,7 +17,7 @@ const SEEDS: Range<u64> = 0..60;
 
 /// Those of the first 600 that found a poll between two lost starts to make
 /// the second as long as the first.
-const FOUND: [u64; 3] = [124, 130, 453];
+const FOUND: [Run; 3] = [(124, 0), (130, 0), (453, 0)];
 
 /// How long until the points that answer have their first values.
 fn within(
@@ -66,7 +66,7 @@ fn within(
     within
 }
 
-async fn run(seed: u64) {
+async fn run((seed, _): Run) {
     // Not the runs the same seeds make elsewhere.
     let mut rng = Rng(seed ^ 0xF125_7000_0000);
     let requests = REQUESTS[rng.below(REQUESTS.len())];
@@ -86,7 +86,8 @@ async fn run(seed: u64) {
         ..values()
     };
     let points = u32::try_from(inputs).unwrap();
-    let case = Case::start(points, options, requests).await;
+    let mut case = Case::start(points, options, requests).await;
+    case.lab.rest();
     let manner = Manner {
         name: match rng.chance(75) {
             true => Name::Answered,
@@ -152,5 +153,5 @@ async fn run(seed: u64) {
 
 #[test]
 fn points_behind_silent_ones_have_their_first_values_soon() {
-    passes(FOUND.into_iter().chain(SEEDS), run);
+    passes(runs(&FOUND, SEEDS, 0), run);
 }
