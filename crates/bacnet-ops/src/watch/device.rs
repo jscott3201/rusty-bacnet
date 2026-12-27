@@ -608,6 +608,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if started.nameless {
             self.line.nameless();
         }
+        // Whatever becomes of the point.
+        self.line.placed |= started.target.is_some();
         let silence = self.first_unanswered(process, &mut started);
         if self.started_elsewhere(process, &started) {
             return;
@@ -638,7 +640,6 @@ impl<T: TransportPort + 'static> Device<T> {
         // earlier attempt's subscription needs.
         if let Some(target) = &started.target {
             row.target = Some(target.clone());
-            self.line.placed = true;
         }
         {
             let mut entry = shared.lock();

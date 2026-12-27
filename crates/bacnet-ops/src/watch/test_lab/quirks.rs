@@ -89,7 +89,9 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) deny_missing: AtomicBool,
     /// The instance a device at [`ELSEWHERE`](super::ELSEWHERE) names itself when its Device
     /// object is read by the wildcard instance, as one a device is said to
-    /// have moved to; `None`, or any other request there: no answer.
+    /// have moved to; `None`, or any other request there: no answer. So does
+    /// the one at [`routed_at`](super::routed_at), which refuses that
+    /// otherwise.
     pub(in crate::watch) elsewhere: Mutex<Option<u32>>,
     /// How a ReadProperty of the lab device's own Device object's
     /// Object_Identifier, by its instance, is answered in place of its

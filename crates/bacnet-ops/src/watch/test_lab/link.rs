@@ -249,19 +249,18 @@ fn answer_own(handle: &TestTransportHandle, invoke: u8, own: Result<u32, ErrorCo
     answer(handle, vec![0x50, invoke, read, 0x91, class, 0x91, code]);
 }
 
-/// Answer a request to [`ELSEWHERE`] as [`Quirks::elsewhere`] says.
-fn answer_elsewhere(handle: &TestTransportHandle, quirks: &Quirks, apdu: &[u8]) {
+/// The answer to a request to [`ELSEWHERE`] or [`routed_at`] that asks which
+/// instance the device is, as [`Quirks::elsewhere`] says.
+fn elsewhere(quirks: &Quirks, apdu: &[u8]) -> Option<Vec<u8>> {
     let wildcard = apdu.windows(5).any(|bytes| bytes == WILDCARD_DEVICE);
-    let Some(named) = *quirks.elsewhere.lock().unwrap() else {
-        return;
-    };
+    let named = (*quirks.elsewhere.lock().unwrap())?;
     if apdu[3] != READ_PROPERTY || !wildcard {
-        return;
+        return None;
     }
     let device = oid(ObjectType::DEVICE, named);
     let mut value = BytesMut::new();
     bacnet_encoding::primitives::encode_app_object_id(&mut value, &device);
-    let mut ack = BytesMut::from(&[1, 0, 0x30, apdu[2], READ_PROPERTY][..]);
+    let mut ack = BytesMut::from(&[0x30, apdu[2], READ_PROPERTY][..]);
     ReadPropertyACK {
         object_identifier: device,
         property_identifier: PropertyIdentifier::OBJECT_IDENTIFIER,
@@ -270,7 +269,7 @@ fn answer_elsewhere(handle: &TestTransportHandle, quirks: &Quirks, apdu: &[u8]) 
     }
     .encode(&mut ack)
     .unwrap();
-    inject_from(handle, ack.to_vec(), ELSEWHERE);
+    Some(ack.to_vec())
 }
 
 /// The value the quirks answer `request` with in place of the device: its
@@ -341,7 +340,9 @@ fn forwards(
             held.asked((station, invoke), service, &apdu[4..]);
         }
         if frame.mac.as_slice() == [ELSEWHERE] {
-            answer_elsewhere(handle, quirks, apdu);
+            if let Some(ack) = elsewhere(quirks, apdu) {
+                inject_from(handle, [vec![1, 0], ack].concat(), ELSEWHERE);
+            }
             return false;
         }
         if quirks.muted.load(Ordering::Relaxed)
@@ -357,8 +358,8 @@ fn forwards(
         if decoded.destination.is_some() {
             // The lab device routes nothing. For the station behind it, an
             // RPM gets AI 1's Present_Value (10.0) as if from the station,
-            // any other read the station's refusal of the object, and a
-            // subscription no answer.
+            // any other read the station's refusal of the object, but its
+            // own name if it has one, and a subscription no answer.
             match service {
                 RPM => answer_routed(
                     handle,
@@ -371,7 +372,9 @@ fn forwards(
                 _ => {
                     let class = ErrorClass::OBJECT.to_raw() as u8;
                     let code = ErrorCode::UNKNOWN_OBJECT.to_raw() as u8;
-                    answer_routed(handle, vec![0x50, invoke, service, 0x91, class, 0x91, code]);
+                    let refusal = || vec![0x50, invoke, service, 0x91, class, 0x91, code];
+                    let named = elsewhere(quirks, apdu);
+                    answer_routed(handle, named.unwrap_or_else(refusal));
                 }
             }
             return false;

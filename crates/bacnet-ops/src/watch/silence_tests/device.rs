@@ -8,9 +8,9 @@ use std::time::Duration;
 use bacnet_client::client::outcome::Origin;
 use tokio::time::Instant;
 
-use super::super::Why;
-use super::super::hub::{Backoff, Lease, MissingDevice, Samples, WatchOptions};
-use super::super::test_lab::{LAB, RP, RPM, ai, lab_at, settle};
+use super::super::hub::{Backoff, Lease, MissingDevice, Phase, Samples, WatchOptions};
+use super::super::test_lab::{LAB, RP, RPM, ai, lab_at, object, routed_at, settle};
+use super::super::{Binding, Point, Why};
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
 };
@@ -327,6 +327,65 @@ async fn a_device_that_is_back_is_polled_at_once() {
         wait(within, "read again", || leases.iter().all(read)).await;
         assert!(leases.iter().all(is_live));
         drop(leases);
+        case.lab.stop().await;
+    }
+}
+
+/// The first start at an address behind a router is of a point that follows
+/// a device: the one there refuses to say which it is, or names itself
+/// another, so the point is not started. That was a way to the device all
+/// the same: once it goes, a point there is unreachable, and neither missing
+/// nor given up.
+#[tokio::test(start_paused = true)]
+async fn a_way_that_started_no_point_was_one() {
+    let refused = Why::Unconfirmed;
+    let another = Why::Replaced {
+        watched: 2002,
+        found: 2003,
+    };
+    for (missing, named, why) in [
+        (MissingDevice::Poll, None, &refused),
+        (MissingDevice::Poll, Some(2003), &another),
+        (MissingDevice::Fail, None, &refused),
+        (MissingDevice::Fail, Some(2003), &another),
+    ] {
+        let options = WatchOptions {
+            missing,
+            ..polling()
+        };
+        let case = Case::start(2, options, (1, 0)).await;
+        // Device 2002, by the table.
+        case.lab.route().await;
+        *case.lab.quirks.elsewhere.lock().unwrap() = named;
+        let follows = Binding::Follows {
+            instance: 2002,
+            network: Some(9),
+        };
+        let held = case.lab.hub.watch(Point {
+            device: follows,
+            ..object(ai(1))
+        });
+        let held = held.unwrap();
+        tokio::time::sleep(3 * EVERY).await;
+        assert_eq!(held.snapshot().why.as_ref(), Some(why));
+        case.lab.client.low_level().clear_devices().await;
+        let pinned = case.lab.hub.watch(Point {
+            device: Binding::At(routed_at()),
+            ..object(ai(2))
+        });
+        let pinned = pinned.unwrap();
+        settle().await;
+        for _ in 0..240 {
+            let snapshot = pinned.snapshot();
+            assert_eq!(snapshot.state, Phase::Unreachable, "{snapshot:?}");
+            assert!(
+                matches!(snapshot.why, Some(Why::NoAnswer(_))),
+                "{snapshot:?}"
+            );
+            tokio::time::sleep(TICK).await;
+        }
+        drop((held, pinned));
+        settle().await;
         case.lab.stop().await;
     }
 }
