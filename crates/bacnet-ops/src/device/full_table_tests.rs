@@ -12,8 +12,8 @@ use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType};
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::first_contact_tests::lab_with;
-use super::test_bus::{Bus, N, at, name_of, requests, settle, stop, who_is};
+use super::first_contact_tests::{lab_with, writes};
+use super::test_bus::{Bus, N, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
 use super::*;
 use crate::Scope;
 use crate::client::{RESOLVE_WAIT, ResolveScope};
@@ -36,21 +36,22 @@ pub(super) async fn fill(bus: &Bus, low: &BACnetClient<TestTransport>) {
     }
 }
 
-/// Take the rows the table keeps for answers too: the client looks for 256
-/// instances, and station 3 answers each from four forged addresses. Then
-/// let the time those lookups count for pass, so the next is noted.
-pub(super) async fn fill_reserve(bus: &Bus, low: &BACnetClient<TestTransport>) {
-    let mut n = 0u32;
+/// Take the rows the table keeps for answers too, all but `left`: the
+/// client looks for 256 instances, and station 3 answers each from four
+/// forged addresses. Then let the time those lookups count for pass, so the
+/// next is noted.
+pub(super) async fn fill_reserve(bus: &Bus, low: &BACnetClient<TestTransport>, left: usize) {
+    let mut free = 1_024 - left;
     for instance in 300_000..300_256 {
         let range = DeviceInstanceRange::single(instance).unwrap();
         low.who_is(Broadcast::Local, Some(range)).await.unwrap();
-        for _ in 0..4 {
-            n += 1;
-            bus.i_am_from(3, Some((8, &n.to_be_bytes())), instance);
+        for _ in 0..free.min(4) {
+            free -= 1;
+            bus.i_am_from(3, Some((8, &(free as u32).to_be_bytes())), instance);
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    assert_eq!(low.discovered_devices().await.len(), 5_120);
+    assert_eq!(low.discovered_devices().await.len(), 5_120 - left);
     tokio::time::sleep(Duration::from_secs(30)).await;
 }
 
@@ -154,7 +155,7 @@ async fn a_dropped_answer_fails_the_placement_that_asked_and_no_later_one() {
             !sent
                 .unicasts()
                 .iter()
-                .any(|frame| frame.mac.as_slice() == super::test_bus::mac(3)),
+                .any(|frame| frame.mac.as_slice() == mac(3)),
             "nothing asked"
         );
 
@@ -223,7 +224,7 @@ async fn a_watch_by_instance_reads_with_the_table_full_while_a_row_is_left() {
         }
         fill(&bus, client.low_level()).await;
         if !left {
-            fill_reserve(&bus, client.low_level()).await;
+            fill_reserve(&bus, client.low_level(), 0).await;
         }
         let update = watched(&client).await;
         assert_eq!(update.value.is_some(), left, "{update:?}");
@@ -235,6 +236,83 @@ async fn a_watch_by_instance_reads_with_the_table_full_while_a_row_is_left() {
         }
         assert_eq!(requests(&sent, READ, 3), 0);
         settle().await;
+        stop(servers).await;
+    }
+}
+
+/// A watch on an instance whose place the application registered by hand
+/// asks nothing first, so a full table loses it no answer: it reads there.
+#[tokio::test(start_paused = true)]
+async fn a_watch_on_a_registered_place_reads_with_the_table_full() {
+    let (bus, client, sent, servers) = lab_with(true, false).await;
+    let low = client.low_level();
+    low.add_device(N, &mac(2)).await.unwrap();
+    fill(&bus, low).await;
+    let update = watched(&client).await;
+    assert!(update.value.is_some(), "{update:?}");
+    assert_eq!(who_is(&sent), 0);
+    settle().await;
+    stop(servers).await;
+}
+
+/// The table has one row left when an impostor at station 3 claims N alone
+/// and a handle is placed there, provisionally for the resolve wait. Another
+/// lookup's answer takes that row, and the claim of the device at station 2,
+/// a second late, is dropped with no event (#2833). It contests the place as
+/// a claim the table took would (#2824): a write asks again and writes
+/// nothing, also once the window is over, and so does a new handle. An
+/// answer dropped for another instance contests nothing.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_claim_contests_a_place_a_lone_claim_gave() {
+    for next in [
+        "write",
+        "write after the window",
+        "new handle",
+        "another's drop",
+    ] {
+        let (bus, client, sent, servers) = lab_with(true, true).await;
+        bus.i_am(3, N);
+        bus.silence(2);
+        let low = client.low_level();
+        fill(&bus, low).await;
+        fill_reserve(&bus, low, 1).await;
+        let device = client.device(N).await.unwrap();
+        assert_eq!(device.address(), at(3));
+
+        let other = DeviceInstanceRange::single(N + 1).unwrap();
+        low.who_is(Broadcast::Local, Some(other)).await.unwrap();
+        bus.i_am_from(3, Some((9, &[1])), N + 1);
+        settle().await;
+        assert_eq!(low.discovered_devices().await.len(), 5_120);
+        // The client has seen every change of the table's so far, and the
+        // drop is none.
+        client.sweep();
+        let dropped = if next == "another's drop" { N + 1 } else { N };
+        bus.i_am(2, dropped);
+        settle().await;
+        assert!(low.get_device_at(0, at(2).mac()).await.is_none());
+
+        if next == "write after the window" {
+            past_provisional().await;
+            // The table's next change has the client judge the place.
+            bus.i_am(3, N);
+            settle().await;
+            client.sweep();
+        }
+        let refused = match next {
+            "new handle" => client.device(N).await.map(drop),
+            _ => device.write("ai:1 oos", "true", None).await.map(drop),
+        };
+        if next == "another's drop" {
+            refused.unwrap();
+            assert_eq!(writes(&sent), 1);
+        } else {
+            assert!(
+                matches!(refused, Err(OpsError::TableFull { instance: N })),
+                "{next}: {refused:?}"
+            );
+            assert_eq!(writes(&sent), 0, "{next}");
+        }
         stop(servers).await;
     }
 }

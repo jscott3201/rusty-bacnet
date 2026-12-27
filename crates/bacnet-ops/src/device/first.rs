@@ -121,7 +121,7 @@ impl<T: TransportPort + 'static> Client<T> {
     /// `since`, stays provisional (#2824): for one on a lone claim not
     /// registered by hand, from `since` until the resolve wait after now,
     /// as a device slower than the settle time may claim the instance
-    /// elsewhere yet.
+    /// elsewhere yet, seen or dropped by a full discovery table (#2833).
     pub(super) async fn provisional(
         &self,
         instance: u32,
@@ -427,16 +427,19 @@ impl<T: TransportPort + 'static> Client<T> {
         }
         let (network, instance) = key;
         let claims = self.claims_and(instance, network, Some(here)).await;
-        if !self.any_registered(&claims, instance).await
-            && let Err(error) = self
+        if !self.any_registered(&claims, instance).await {
+            let looked = self
                 .look_once((key, key.0), &claims, (&mut turn, since))
-                .await
-        {
-            tracing::warn!("looking for device {instance} before watching it at {here}: {error}");
-            return Settled::Unsent;
-        }
-        if device_table_full_for(self.low_level(), instance, asked_at(&turn, since)) {
-            return Settled::TableFull;
+                .await;
+            if let Err(error) = looked {
+                tracing::warn!(
+                    "looking for device {instance} before watching it at {here}: {error}"
+                );
+                return Settled::Unsent;
+            }
+            if device_table_full_for(self.low_level(), instance, asked_at(&turn, since)) {
+                return Settled::TableFull;
+            }
         }
         let settled = if self.claims_and(instance, network, Some(here)).await == [here.clone()] {
             Settled::Open

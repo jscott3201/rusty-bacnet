@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use bacnet_client::client::DeviceEventKind;
+use bacnet_client::host::device_answer_dropped;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
 // The discovery table's clock, which is Tokio's: a paused test clock moves it.
@@ -66,7 +67,8 @@ pub(crate) struct Place {
     /// began until the resolve wait after the placement. Another address
     /// claiming the instance within that time clears `confirmed`, as the
     /// device may only have been slow to answer, so the next handle or
-    /// write asks again ([`Client::sweep`]).
+    /// write asks again ([`Client::sweep`]); so does a claim the full
+    /// discovery table dropped (#2833).
     pub(super) provisional: Option<(Instant, Instant)>,
 }
 
@@ -96,8 +98,9 @@ pub(crate) type FollowKey = (Option<u16>, u32);
 pub(crate) type Follows = HashMap<FollowKey, Weak<Mutex<Place>>>;
 
 /// The most entries the client keeps in its follow table, and in its
-/// memory of instances read by the wildcard: as many as the low-level
-/// client's discovery table holds rows. When every entry is in use, making
+/// memory of instances read by the wildcard: as many as the rows the
+/// low-level client's discovery table holds for devices nobody asked for
+/// (it keeps 1,024 more, #2833). When every entry is in use, making
 /// room drops an arbitrary one, live or not: a remembered instance is read
 /// again, and the handles of a dropped follow entry keep working and keep
 /// sharing their place, but handles made after it share another.
@@ -240,6 +243,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return Ok(here);
         };
         self.client.sweep();
+        self.client.judge(*instance, at, &[], false);
         if !lock(at).confirmed {
             // A lone claim's placement another address contested within the
             // resolve wait (#2824): placed again first, as a new handle is,
@@ -364,6 +368,7 @@ impl<T: TransportPort + 'static> Client<T> {
             return Joining::Ask(None);
         };
         let instance = key.1;
+        self.judge(instance, &followed, &[], false);
         let (here, confirmed) = {
             let place = lock(&followed);
             (self.localized(place.at.clone()), place.confirmed)
@@ -929,37 +934,55 @@ impl<T: TransportPort + 'static> Client<T> {
 }
 
 impl<T: TransportPort + 'static> Client<T> {
-    /// Clear the confirmation of each live place a lone claim's placement
-    /// gave ([`Place::provisional`]) whose instance another address
-    /// `announced` within its window (#2824): its next handle or write asks
-    /// again. A burst of the table's changes missed (`missed`) clears those
-    /// whose window is still open. A window that is over, every I-Am within
-    /// it seen by now, ends: the place is the handles' own rules' to judge.
+    /// [`judge`](Self::judge) every live place.
     fn contest(&self, announced: &[(DeviceAddress, u32, Instant)], missed: bool) {
         let places: Vec<(u32, Followed)> = lock(&self.shared.follows)
             .iter()
             .filter_map(|(key, place)| Some((key.1, place.upgrade()?)))
             .collect();
-        let now = now();
         for (instance, place) in places {
-            let mut place = lock(&place);
-            let Some((from, until)) = place.provisional else {
-                continue;
-            };
-            let here = self.localized(place.at.clone());
-            let claimed = announced.iter().any(|(at, claimed, when)| {
-                *claimed == instance && *at != here && (from..=until).contains(when)
-            });
-            if claimed || (missed && now <= until) {
-                tracing::debug!(
-                    "device {instance}, placed at {here} on its one claim, may be claimed \
-                     elsewhere too: its next handle or write asks again"
-                );
-                place.confirmed = false;
-                place.provisional = None;
-            } else if now > until {
-                place.provisional = None;
-            }
+            self.judge(instance, &place, announced, missed);
+        }
+    }
+
+    /// Clear the confirmation of `instance`'s `place` when a lone claim's
+    /// placement gave it ([`Place::provisional`]) and another address
+    /// `announced` the instance within its window (#2824): its next handle
+    /// or write asks again. A burst of the table's changes missed (`missed`)
+    /// clears it while the window is still open, and so does an I-Am for the
+    /// instance the full discovery table dropped (#2833), of which no event
+    /// tells: its address isn't known, and only the last one's time is, so
+    /// one after the window counts too until the window is seen to be over.
+    /// A window that is over, every I-Am within it seen by now, ends: the
+    /// place is the handles' own rules' to judge.
+    fn judge(
+        &self,
+        instance: u32,
+        place: &Followed,
+        announced: &[(DeviceAddress, u32, Instant)],
+        missed: bool,
+    ) {
+        let now = now();
+        let mut place = lock(place);
+        let Some((from, until)) = place.provisional else {
+            return;
+        };
+        let here = self.localized(place.at.clone());
+        let claimed = announced.iter().any(|(at, claimed, when)| {
+            *claimed == instance && *at != here && (from..=until).contains(when)
+        });
+        if claimed
+            || (missed && now <= until)
+            || device_answer_dropped(self.low_level(), instance, from)
+        {
+            tracing::debug!(
+                "device {instance}, placed at {here} on its one claim, may be claimed \
+                 elsewhere too: its next handle or write asks again"
+            );
+            place.confirmed = false;
+            place.provisional = None;
+        } else if now > until {
+            place.provisional = None;
         }
     }
 }

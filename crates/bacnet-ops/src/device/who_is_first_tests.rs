@@ -320,7 +320,7 @@ async fn a_full_discovery_table_places_nothing() {
     settle().await;
     let low = client.low_level();
     fill(&bus, low).await;
-    fill_reserve(&bus, low).await;
+    fill_reserve(&bus, low, 0).await;
     let error = client.device(N).await.unwrap_err();
     assert!(
         matches!(error, OpsError::TableFull { instance: N }),
