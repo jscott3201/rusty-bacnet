@@ -876,7 +876,7 @@ Properties:
 - `follows: bool`: True when the watch follows its device's instance from address to address (a handle made from an instance), False when it watches one address.
 - `points: tuple[tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]], ...]`: The points watched, in the order named, added ones last, each once, as `(object, property, array_index)`: Present\_Value for a point named by its object alone.
 - `lifetime_ms: int`: Each subscription's lifetime, in milliseconds (whole seconds).
-- `poll_interval_ms: int`: The least time between two polls of the device, in milliseconds.
+- `poll_interval_ms: int`: The time from the start of one poll of the device to the start of the next, in milliseconds.
 - `subscribe: bool`: Whether points are subscribed for COV where the device takes it; False polls every point.
 - `folded: int`: Changes folded into a later update of the same point because the watch hadn't handed the earlier one out yet, as of the last update handed out.
 - `closed: bool`: True once the watch has ended: closed, or its client stopped.

@@ -9,7 +9,8 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation, Unconfir
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 
-use super::{Lab, inject, oid};
+use super::link::inject;
+use super::{Lab, oid};
 
 impl Lab {
     /// An I-Am for device `instance` from the lab device's MAC: another

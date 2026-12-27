@@ -459,8 +459,8 @@ pub(crate) enum Command {
         #[arg(long, value_name = "SECS", default_value_t = 300,
               value_parser = clap::value_parser!(u32).range(10..=28_800))]
         cov_lifetime: u32,
-        /// Least time between two polls of a watched point a device won't
-        /// report by COV, in seconds.
+        /// Time from the start of one poll to the start of the next, for
+        /// the watched points a device won't report by COV, in seconds.
         #[arg(long, value_name = "SECS", default_value_t = 10,
               value_parser = clap::value_parser!(u64).range(1..=3_600))]
         poll_interval: u64,

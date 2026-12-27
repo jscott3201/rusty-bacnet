@@ -1,5 +1,6 @@
 //! Check reads of subscribed points (#3137): a device that stops
-//! notifying is seen within one check interval and one poll interval, a
+//! notifying is seen within one check interval and, as its answers take no
+//! time here, one poll interval (`suspect_tests.rs` has answers that do), a
 //! change is weighed by the subscription's increment against what the
 //! device last reported, a notification or a value back between the two
 //! reads clears the suspicion, a failed check is only counted, a start

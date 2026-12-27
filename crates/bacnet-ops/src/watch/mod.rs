@@ -276,6 +276,8 @@ mod ranges_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
+mod schedule_tests;
+#[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]
 mod settings_tests;
@@ -283,6 +285,8 @@ mod settings_tests;
 mod state_tests;
 #[cfg(test)]
 mod stream_tests;
+#[cfg(test)]
+mod suspect_tests;
 #[cfg(test)]
 mod takeover_tests;
 #[cfg(test)]

@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bacnet_client::client::{ClientOptions, Station};
+use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
 use super::Watched;
@@ -115,7 +116,7 @@ async fn a_long_unit_changes_no_points_state() {
     assert_eq!(lab.sent(RPM, from) + lab.sent(SUBSCRIBE_COV, from), 0);
     tokio::time::sleep(Duration::from_millis(2_500)).await;
     let polls = lab.sent(RPM, end);
-    assert!((2..=3).contains(&polls), "{polls} polls after the unit");
+    assert!((3..=4).contains(&polls), "{polls} polls after the unit");
     let now = [&polled, &subscribed].map(|lease| state(&lease.snapshot()));
     assert_eq!(now, shown);
     drop((polled, subscribed, device));
@@ -166,8 +167,10 @@ async fn a_cancel_that_never_got_its_turn_starts_no_backoff() {
 /// whose turn comes after 29 s has the whole second one for its answer.
 #[tokio::test(start_paused = true)]
 async fn a_cancel_waits_for_its_turn_and_then_as_long_for_its_answer() {
-    let options = ClientOptions::default();
-    let lab = Lab::start_patient(polled_every_second(), options, Duration::from_secs(90)).await;
+    let patient = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(90))
+        .with_apdu_retries(0);
+    let lab = Lab::start_asking(polled_every_second(), ClientOptions::default(), patient).await;
     lab.quirks.muted.store(true, Ordering::Relaxed);
     for (turn, end, took, sent) in [
         (45, CancelEnd::Unsent, 30, 0),

@@ -90,7 +90,7 @@ macro_rules! common_settings {
 
             /// The settings the client's watches take
             /// ([`Client::watch`]): [`WatchSettings::default`] unless set
-            /// (five-minute subscriptions, polls at most every 10 s, COV
+            /// (five-minute subscriptions, polls every 10 s, COV
             /// where the device takes it). [`Client::watch_with`] takes
             /// others for one watch. Settings no hub takes are refused by
             /// `connect`, before anything is bound.
