@@ -3,7 +3,7 @@
 A raw B/IP peer stands in for a router to network 9 whose route goes just
 after it delivered a write. Its reject names the network and no message, so
 ``reached_device`` is ``False`` only when nothing else the client sent there
-can have drawn it.
+can have drawn it, and never on an endpoint, whose server sends there too.
 """
 import asyncio
 import unittest
@@ -54,10 +54,11 @@ class RouterRefusalClaimTests(unittest.IsolatedAsyncioTestCase):
             self.acknowledged += 1
         return [REJECT] if kind in (0, 2) else None
 
-    async def refused(self):
+    async def refused(self, client=None):
+        client = client or self.client
         with self.assertRaises(rb.BacnetNetworkRejectError) as caught:
             await asyncio.wait_for(
-                self.client.write_property(self.target, AO_1, PV, rb.PropertyValue.real(1.0)), 10)
+                client.write_property(self.target, AO_1, PV, rb.PropertyValue.real(1.0)), 10)
         error = caught.exception
         self.assertEqual((error.reason, error.network), (1, 9))
         return error
@@ -77,6 +78,13 @@ class RouterRefusalClaimTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_write_after_an_unconfirmed_request_may_have(self):
         await self.client.who_is(scope=9)
         self.assertIsNone((await self.refused()).reached_device)
+
+    async def test_a_lone_write_on_an_endpoint_may_have(self):
+        async with rb.BipEndpoint(3244, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1") as endpoint:
+            error = await self.refused(await endpoint.client())
+        self.assertIsNone(error.reached_device)
+        self.assertTrue(str(error).endswith("may have reached the device"))
 
 
 if __name__ == "__main__":

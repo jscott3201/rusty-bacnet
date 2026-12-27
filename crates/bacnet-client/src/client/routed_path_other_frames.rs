@@ -13,7 +13,21 @@
 //! A frame counts from before its send begins until *the window* of
 //! [`super::frames`] (the APDU timeout times the attempts) after the send
 //! ended. A send its caller dropped counts the same way, from the drop: the
-//! frame may have gone. What is noted, and for which router:
+//! frame may have gone.
+//!
+//! A send can end while its frame still waits in the transport. The frame's
+//! note can then run out before it leaves, and a refusal of it finds nothing
+//! in doubt; so can the note of a refused request's own frame, the last row
+//! below. Two transports keep frames that long:
+//!
+//! - A B/IP foreign device holds its broadcasts until its first registration
+//!   attempt is over, by the BBMD's answer or after 3 s at most without one.
+//!   It makes no attempt, and holds them, for as long as its BBMD's host name
+//!   can't be resolved.
+//! - An MS/TP port queues a frame for up to 5 s until it holds the token,
+//!   which matters only when the timeout times the attempts is shorter.
+//!
+//! What is noted, and for which router:
 //!
 //! | The frame | Noted for |
 //! | --- | --- |
@@ -41,10 +55,15 @@
 //! - A global broadcast: a router sends it on to each network it has, and
 //!   refuses it for none (Clause 6.3.2).
 //!
-//! The server role of a node sends its replies and notifications through the
-//! same link. They are not noted, so they still sit outside: a refusal of
-//! one can end the client's request to that network and say that the device
-//! never got it.
+//! Not noted either:
+//!
+//! - The replies and notifications of a node's server, which go through the
+//!   same link: the client can't see them. A client beside a server therefore
+//!   never says that the device did not get its request, whatever is noted.
+//! - What a caller sends itself, through
+//!   [`BACnetClient::transport`](crate::client::BACnetClient::transport). A
+//!   refusal of it can end the client's request to that network and say that
+//!   the device never got it.
 //!
 //! The notes are apart from the paths' entries: other traffic makes no entry
 //! and keeps none from being reclaimed, and nothing here changes what a path
@@ -54,8 +73,8 @@
 //! takes the place of the oldest, whose frames then count for every path
 //! until their window is over: forgetting them would let a request claim too
 //! much. The clock is read when a noted frame's send ends, and for a refusal
-//! that a note may matter to. A request that is answered reads none for
-//! them and takes no lock here.
+//! that a note may matter to. A request answered on its first frame, and not
+//! in segments, reads none for them and takes no lock here.
 
 use std::sync::{Mutex as StdMutex, MutexGuard as StdMutexGuard};
 use std::time::Duration;

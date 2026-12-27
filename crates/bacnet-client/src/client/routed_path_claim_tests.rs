@@ -11,9 +11,12 @@
 use std::sync::Arc;
 
 use bacnet_encoding::apdu::{self, Apdu, ComplexAck, ConfirmedRequest, SegmentAck};
-use bacnet_encoding::npdu::decode_npdu;
+use bacnet_encoding::npdu::{NpduAddress, decode_npdu};
+use bacnet_network::response_route::ResponseRoute;
+use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
 use bacnet_transport::port::ReceivedNpdu;
-use bacnet_transport::test_transport::TestTransport;
+use bacnet_transport::test_transport::{SendMode, TestTransport};
+use bacnet_types::MacAddr;
 use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
 use bacnet_types::error::{Error, NetworkReject};
 use bytes::{Bytes, BytesMut};
@@ -22,6 +25,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep};
 
 use crate::client::cov_notification_tests::cov_notification;
+use crate::client::dispatch_context::ReplyLink;
+use crate::client::inbound_replies::InboundReply;
 use crate::client::routed_path_answered_tests::{DADR, LARGE, Path, ROUTER, SMALL, too_long};
 use crate::client::routed_path_limit_tests::{DNET, SentFrame, inject_apdu};
 use crate::client::routed_path_limits::MAX_ROUTED_PATH_ENTRIES;
@@ -517,6 +522,57 @@ async fn a_send_dropped_halfway_counts_from_its_drop() {
     assert!(!path.refused_at_once().await.single_frame, "just dropped");
     sleep(DEFAULTS.window()).await;
     assert!(path.refused_at_once().await.single_frame);
+    path.stop().await;
+}
+
+/// The route of a confirmed request that a router delivered to its own
+/// application, that router stopped since: a reply may take no other, so its
+/// send fails.
+async fn route_through_a_stopped_router() -> ResponseRoute {
+    let (inbound, inbound_rx) = mpsc::channel(1);
+    let link = TestTransport::builder()
+        .local_mac(&[1])
+        .inbound(inbound_rx)
+        .broadcast(SendMode::Ignore)
+        .build();
+    let ports = vec![RouterPort::new(link, 1)];
+    let mut started = BACnetRouter::start(ports, RouterOptions::new())
+        .await
+        .unwrap();
+    inject_apdu(&inbound, &[7], None, request_in(COV, false)).await;
+    let request = started.apdus.recv().await.unwrap();
+    started.router.stop().await.unwrap();
+    request.response_route()
+}
+
+/// A reply that may take only the route its request came by is noted before
+/// its send, as every other reply is, so it counts even when that send
+/// fails.
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_must_take_its_original_route_counts() {
+    let route = route_through_a_stopped_router().await;
+    assert!(route.requires_original_route());
+    let mut path = Path::at(DEFAULTS, None).await;
+    assert!(path.refused_at_once().await.single_frame);
+
+    let paths = &path.client.routed_path_limits;
+    let link = ReplyLink {
+        network: &path.client.network,
+        paths,
+    };
+    let to = Some(NpduAddress {
+        network: DNET,
+        mac_address: MacAddr::from_slice(&[33]),
+    });
+    let reply = InboundReply::new(route, None);
+    let ack = [0x20, 77, COV.to_raw()];
+    BACnetClient::send_received_reply_apdu(&link, &ack, &ROUTER, &to, reply)
+        .await
+        .unwrap_err();
+    assert!(paths.other_frame_in_doubt(&ROUTER, DNET));
+    assert!(!paths.other_frame_in_doubt(&OTHER_ROUTER, DNET));
+    assert!(path.outbound.try_recv().is_err(), "it took another route");
+    assert!(!path.refused_at_once().await.single_frame);
     path.stop().await;
 }
 
