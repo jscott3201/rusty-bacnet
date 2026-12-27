@@ -88,7 +88,7 @@ impl Default for WatchOptions {
 /// with Status_Flags, named, with its units and state texts), polls down
 /// to a second apart, a silent device probed after 2 s doubling to a
 /// minute, a failed subscription tried again after 30 s doubling to five
-/// minutes, and a row whose device isn't in the table given up.
+/// minutes, and a row whose device was never in the table given up.
 pub(crate) fn hub_options(options: &WatchOptions) -> hub::WatchOptions {
     let lifetime = Lifetime::new(options.lifetime).unwrap_or(Lifetime::DEFAULT);
     hub::WatchOptions {
