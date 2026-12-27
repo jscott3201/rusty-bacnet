@@ -783,17 +783,29 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Who-Is for one instance is noted in the discovery table, before its
     /// answer can come (#2833). Every form an unconfirmed request is sent in
     /// comes through here right before its send.
-    pub(super) async fn ask_before(
+    ///
+    /// Not an async fn: that would hold `service_data` twice across the
+    /// question, 32 bytes more in the future of every caller, and the CLI
+    /// bounds its commands' futures (#2656).
+    pub(super) fn ask_before(
         &self,
         service_choice: UnconfirmedServiceChoice,
         service_data: &[u8],
-    ) -> Result<(), Error> {
-        if service_choice == UnconfirmedServiceChoice::WHO_IS {
-            self.ask_first_need().await;
-            self.seat_open()?;
-            self.note_who_is(service_data);
+    ) -> impl Future<Output = Result<(), Error>> + use<'_, T> {
+        let who_is = service_choice == UnconfirmedServiceChoice::WHO_IS;
+        let alone = who_is
+            .then(|| discovery::instance_alone(service_data))
+            .flatten();
+        async move {
+            if who_is {
+                self.ask_first_need().await;
+                self.seat_open()?;
+                if let Some(instance) = alone {
+                    self.device_table.lock().asked_for(instance);
+                }
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Ask this network's number if the client asks by itself and nothing

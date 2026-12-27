@@ -4,6 +4,14 @@ use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
 use std::time::Instant;
 
+/// The instance a Who-Is with `service_data` asks for alone: the discovery
+/// table keeps room for the answers (#2833). `None` for one for a range or
+/// for every device, and for data that isn't a Who-Is's.
+pub(super) fn instance_alone(service_data: &[u8]) -> Option<u32> {
+    let range = WhoIsRequest::decode(service_data).ok()?.range?;
+    (range.low() == range.high()).then(|| range.low())
+}
+
 impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The station the discovery table holds for `device_instance`, for any
     /// typed call: [`Station::Local`] at the row's MAC, or
@@ -93,17 +101,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         range: Option<DeviceInstanceRange>,
     ) -> Result<(), Error> {
         self.tell(to, WhoIsRequest { range }).await
-    }
-
-    /// A Who-Is with `service_data` is about to be sent: when it asks for
-    /// one instance alone, the discovery table keeps room for the answers
-    /// (#2833). Data that isn't a Who-Is's notes nothing.
-    pub(super) fn note_who_is(&self, service_data: &[u8]) {
-        if let Ok(WhoIsRequest { range: Some(range) }) = WhoIsRequest::decode(service_data)
-            && range.low() == range.high()
-        {
-            self.device_table.lock().asked_for(range.low());
-        }
     }
 
     /// Send a Who-Has to `scope` to find an object by identifier or name,
