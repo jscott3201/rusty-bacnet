@@ -181,19 +181,22 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
     /// The number of the network this client is on, once every answer to
     /// one of its What-Is-Network-Number questions named it
-    /// ([`Self::what_is_network_number`] asks, and the client asks by
-    /// itself before its first Who-Is, when it first stores a routed
+    /// ([`Self::what_is_network_number`] asks, and by default the client
+    /// asks by itself before its first Who-Is, when it first stores a routed
     /// device, #2572, and when an announcement it did not ask for names
-    /// another number, #2826). The answers count for a window after the
+    /// another number, #2826; [`NetworkNumberSource`] says how to leave the
+    /// asking to the application). The answers count for a window after the
     /// question: the APDU timeout or the ten seconds a node that is not a
     /// router may hold its answer, whichever is longer, and two more; a
     /// new number is taken one router check later, an APDU timeout, and
     /// only when no router on this link answers that it routes there:
     /// about 18 s after the question at the default APDU timeout.
     /// `None` until then, and always on a link that takes no network number
-    /// controls. A routed address naming this network is a station on this
-    /// one. A client on an endpoint's seat holds the number its node holds,
-    /// which the node learns by the same rule (#2839).
+    /// controls. A number the application gave
+    /// ([`NetworkNumberSource::Given`]) is here from the start, on any link,
+    /// and nothing heard changes it. A routed address naming this network is
+    /// a station on this one. A client on an endpoint's seat holds the number
+    /// its node holds, which the node learns by the same rule (#2839).
     pub fn network_number(&self) -> Option<u16> {
         self.network.local_network_number().get()
     }
@@ -241,7 +244,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// as the one the client otherwise asks on first need (#2572), so a
     /// later Who-Is doesn't ask again, and the answers that agree within
     /// the window it opens teach the client its number (#2826,
-    /// [`Self::network_number`]).
+    /// [`Self::network_number`]), unless the application gave it.
+    ///
+    /// With [`NetworkNumberSource::AskOnCall`] and
+    /// [`NetworkNumberSource::Given`] this call is the only thing that sends
+    /// the question. On a client with a record sink each one sent makes a
+    /// record ([`outcome::Service::WhatIsNetworkNumber`], #3157).
     pub async fn what_is_network_number(
         &self,
         destination_mac: Option<&[u8]>,
@@ -255,7 +263,35 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // Noted in the layer's slot: its answers count, and it is the
         // client's question too, so a later Who-Is or routed row doesn't
         // ask again (#2572).
-        self.network.local_network_number().asking(ask).await
+        let sent = self.network.local_network_number().asking(ask).await;
+        if self.outcomes.is_some()
+            && let Some(to) = self.number_asked_of(destination_mac)
+        {
+            self.number_question_ended(to, &sent);
+        }
+        sent
+    }
+
+    /// Where a question for the network's number went, for its record: a
+    /// MAC the link broadcasts to is sent to as its local broadcast. `None`
+    /// for an empty MAC, which names no station: no record, as for any
+    /// other request to one.
+    fn number_asked_of<'a>(
+        &self,
+        destination_mac: Option<&'a [u8]>,
+    ) -> Option<outcome::SentTo<'a>> {
+        let Some(mac) = destination_mac else {
+            return Some(outcome::SentTo::LocalBroadcast);
+        };
+        if mac.is_empty() {
+            return None;
+        }
+        let broadcasts = self.network.transport().local_broadcast_destinations();
+        Some(if broadcasts.contains(mac) {
+            outcome::SentTo::LocalBroadcast
+        } else {
+            outcome::SentTo::Local(mac)
+        })
     }
 
     /// Broadcast a Who-Is-Router-To-Network for `network` (or every

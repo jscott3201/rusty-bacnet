@@ -1320,7 +1320,8 @@ it unproven: before any success, after a refusal, while a registration had
 gone unanswered for 3 seconds, or refused by that NAK. MS/TP, Ethernet and
 B/IPv6 outside foreign mode return `None`. The standalone client, once it
 has asked its network's number, asks again then while it is still unknown
-(#2572). Wrappers and `AnyTransport` delegate all three methods: a wrapper
+(#2572), unless its options leave the asking to the application (#3157).
+Wrappers and `AnyTransport` delegate all three methods: a wrapper
 around an MS/TP or BACnet/SC transport that doesn't loses its real limit,
 and one around a transport with returns loses those too. A custom transport
 that carries more than 1,497 octets must override `max_npdu()`, or a router
@@ -12028,6 +12029,50 @@ MS/TP a question counts as asked once it is queued for the token; one that
 ages out of the queue before the token comes is not sent again, as MS/TP
 reports no link returns.
 
+An application that must account for what its calls send, or that may send
+only what an operator approved, says who gives the client the number (#3157),
+with `ClientOptions::with_network_number`:
+
+| `NetworkNumberSource` | When the question goes | The number |
+|---|---|---|
+| `AskAsNeeded`, the default | On first need, on a link return after a question, and when an unasked announcement names another number | Learned from the answers |
+| `AskOnCall` | Only when the application calls `what_is_network_number` | Learned from the answers to that call |
+| `Given(n)` | Only when the application calls it, and the answers change nothing | `n`, 1 to 65534, held as configured from before the first send |
+
+```rust
+let options = ClientOptions::default()
+    .with_network_number(NetworkNumberSource::AskOnCall);
+let client = BACnetClient::start_with_options(config, transport, options).await?;
+client.who_is(Broadcast::Local, None).await?;   // one frame
+client.what_is_network_number(None).await?;     // the question, when you say so
+```
+
+With the last two a Who-Is is one frame. What changes otherwise:
+
+- **While the number is unknown**, a routed I-Am or `add_routed_device` that
+  names this network by its number is not matched with the same station's
+  local row, so a device a router relays back stays ambiguous until the
+  application asks and is answered.
+- **With `AskOnCall`** an unasked Network-Number-Is sends nothing. It still
+  comes through `network_reports()`, so the application can ask when it hears
+  one.
+- **`Given`** answers other devices' questions with its number, flagged as
+  configured, on a link that takes the Number controls. It is refused at
+  start with `Error::InvalidConfig` when no network can have the number, on a
+  node's seat (configure the node's registered Network Port instead), and on a
+  router's application port, which is on every one of the router's networks.
+- **On a node** `AskOnCall` stops the client's own questions. The node's one
+  owner of the number still asks after an announcement of another number,
+  unless the node's registered Network Port has a configured number: that is
+  the way to keep the question off the link there.
+
+The client's own tasks still send a few frames whatever the source: one
+Who-Is-Router-To-Network that checks a number the answers agreed on (never
+with `Given`), the Who-Is and router query that check a routed path another
+router now claims (#2823, below), and the answers other devices' messages
+call for. `start_with_options` and a node's `client_with` take the setting;
+the client builders have no setter for it.
+
 A router answers the question at once. Where only nodes that are not
 routers hold the number, the answer can take up to ten seconds: each holds
 it for a random wait, and one answers for all (#2597, see
@@ -12632,15 +12677,15 @@ nothing for it.
 |---|---|
 | `destination` | One station (its network, 0 for this link, its MAC and the router it went through) or which kind of broadcast |
 | `device_instance` | The Device instance the discovery table has at that address, if any |
-| `service` | The confirmed or unconfirmed service choice |
-| `invoke_id` | The invoke ID on the wire; `None` for an unconfirmed request and for one refused before it had an ID |
+| `service` | The confirmed or unconfirmed service choice, or `WhatIsNetworkNumber`, the question for this network's number (#3157) |
+| `invoke_id` | The invoke ID on the wire; `None` for an unconfirmed request, for the network-number question and for a request refused before it had an ID |
 | `origin` | `Caller`, or what the client sent for itself: `CovRenewal` for a managed COV subscription's renewals |
 | `request_data_octets`, `response_data_octets` | Octets of service data each way: the request's, and the acknowledgement's once reassembled. APDU, NPDU and link headers are not counted |
 | `request_segmented`, `retries` | Whether the request was split into segments, and how often the whole request was tried again |
 | `waited` | From the call to the request being ready to send: its turn under pacing and at a routed path |
 | `round_trip` | From there to the end: the send, the retries and the wait for the answer |
 | `ended_at` | When the request ended, a monotonic `std::time::Instant` read as the record was made, before any queue. The call began at `ended_at` less `round_trip` (when present) less `waited` |
-| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted, or `Unknown`), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` with its `FailureCause` (`RouterRefused`, `WrongAck`, `Stopped`, `ReceiveEnded`, `InitiationDisabled`, `Link`, `Other`) |
+| `outcome` | `Answered` (Simple-ACK or Complex-ACK, segmented or not), `Sent` (unconfirmed, or the network-number question), `Error` (class and code), `Reject`, `Abort` (reason, and whether the device or this client aborted, or `Unknown`), `Timeout`, `NotSent`, `Cancelled` (the caller dropped the request's future) or `Failed` with its `FailureCause` (`RouterRefused`, `WrongAck`, `Stopped`, `ReceiveEnded`, `InitiationDisabled`, `Link`, `Other`) |
 
 A record holds no octet of a request's or an answer's service data, so no
 password or written value can reach a sink through it. The sink is a small
@@ -12672,6 +12717,17 @@ management requests are not application requests and make none, and neither
 does the Who-Is the client sends for itself while it checks a route that
 stopped answering.
 
+The one network-layer message with a record is the question for this
+network's number (#3157), as it goes ahead of a caller's request: each
+What-Is-Network-Number sent in a caller's task makes one, before the record of
+the Who-Is it precedes, with `Service::WhatIsNetworkNumber` and
+`LocalBroadcast` or the station `what_is_network_number` was given. Callers
+that need the number at once share one question and one record. The questions
+the client's own tasks send, after a routed device's I-Am, a link return or an
+unasked announcement, have no caller and make none; with
+`NetworkNumberSource::AskOnCall` or `Given`
+([Discovery](#discovery-1)) there are none of those.
+
 A request a node's source audit runs in a task of the node's own (an audited
 read or write through `Node`'s client) is recorded by its caller with its
 invoke ID and outcome, but what only the node's task sees is not there:
@@ -12700,7 +12756,10 @@ The limits wait is kept per `charged` call, not per request. A wait taken by
 a call that then makes no record (it was refused before it named a station)
 counts toward that call's next record. When one `charged` call runs requests
 at the same time, the first record to end takes the wait they all took so
-far.
+far. The question for the network's number that goes ahead of a call's Who-Is
+is charged to that call and ends first, so its record takes the call's wait
+and the Who-Is's own shows none; it takes no turn of its own at the limits and
+isn't counted in the account's `requests()`.
 
 Everything a `charged` future sends is recorded under its account, so
 resolve the device inside it too: `client.device(1234)` may send a Who-Is,
@@ -16396,7 +16455,7 @@ Routed controls, malformed payloads and unicast Network-Number-Is are ignored. A
 
 The full server publishes the number its owner holds on `NetworkLayer::local_network_number` (a `bacnet_network::network_number::LocalNetworkNumber` handle), where event routing, writes in other devices and Audit delivery read it without the database lock (#1298, #1358). With a registered Network Port the port stays the one authority: startup copies the port's number there once the bind is published, and the worker copies the port's state after each control under the same database write lock that changed it, so the handle never holds a number the port does not. Without a registered port, the handle holds the number the worker learned. A later announcement that replaces the number takes effect for the next notification or write sent. Nothing withdraws a known number, since no announcement can, so it stays until a new runtime starts again from the configured number or unknown. The standalone client publishes its learned number on its own layer the same way, where its routed requests and network broadcasts read it (#1358); neither exposes its layer. Every sender that reads the number sends a destination naming it as local traffic, with no DNET, and keys a confirmed request to the MAC it went to, since the answer comes from there with no SNET. `NetworkLayer`'s own send methods frame the destination they are given and never rewrite it, so answers to a request, and COV notifications to a subscriber, keep the route the request arrived by. The shared endpoint node's owner publishes on its own layer in the same way, a registered port's number from startup, and the endpoint's requester and source Audit routes read it (#1403); its answers also keep their route.
 
-Standalone clients start UNKNOWN on transports that opt into local nonrouter Number controls. They reply using the same validation and precedence rules, without a Device object, registered Network Port, configured-number setter or persistence, and learn only from the answers to their own question, when every answer in the window after it names one number, and for a network they reach through a router only once no router on the link answers that it routes there; a Network-Number-Is they did not ask for that names another number is a paced cue to ask, not a number (#2826; the client's Discovery section has the rule). The full server and the shared endpoint learn by the same rule through the same owner (#2839). Unlike the other two owners, a standalone client also asks unprompted (#2572): one local-broadcast What-Is-Network-Number on first need (before its first Who-Is, or when it first stores a routed row while the number is unknown; never at start), and, once it has asked, one more each time `TransportPort::link_returns` reports the link back while the number is still unknown; a known number is not asked for again, and a change of a known number is logged as a warning. Learning a number folds the client's discovery table to it, as the client's Discovery section describes. One 256-entry serial worker owns this state; full or closed admission drops only Number controls. A held Number send leaves routed reason-4 Reject correlation and independent APDU dispatch available. Stop aborts and joins both the Number worker and dispatch before transport cleanup, retaining their joins across a canceled stop waiter. Drop aborts both. Already transmitted bytes cannot be retracted. Controlled-client tests qualify the shared intake/lifecycle behavior; Linux NORMAL-B/IP loopback and Ethernet virtual-link tests independently observe actual reply frames. Constrained-TLS SC tests observe Hub broadcast VMAC and exact Number bytes, including replies to direct-peer queries, while ordinary confirmed client requests complete. SC stop/drop retires client connections; the external DirectListener must separately be stopped and joined before its bind is released. Pending-send/queue cancellation remains covered by the generic controlled-client tests, rather than inferred from wire silence. Rust standalone-client B/IPv6 tests independently capture normal selected-link OriginalBroadcast and configured-foreign DBTN with exact source, destination, interface and Number bytes. Positive reply fences cover UNKNOWN, precedence and invalid/admission refusal; stop and eventual Drop release the socket, and reconstruction starts UNKNOWN. These external ignored Linux tests require the integration `ipv6` feature and isolated observer; ordinary hosted CI does not execute them. They add no Python foreign-device API, configured-client authority or physical-LAN claim. Separate isolated Linux standalone-client BBMD/foreign tests capture own Original-Broadcast versus forwarding traffic and exact DBTN to the configured BBMD. Positive Number fences cover UNKNOWN, BDT/FDT admission/refusal, the refusal of another sender's Forwarded-NPDU in foreign mode, precedence and representative invalid/routed controls; registration NAKs retain DBTN attempts and the timer retries registration. An ordinary client ReadProperty completes during live Number controls, and awaited stop permits exclusive socket rebind before client Drop. No configured client number, new registration policy or complete Annex J claim is added. MS/TP LoopbackSerial tests also cover the standalone client in both execution modes, with the same frame decoding and fences as the full server and shared endpoint below; its own ReadProperty to the peer completes while a Number send is held.
+Standalone clients start UNKNOWN on transports that opt into local nonrouter Number controls. They reply using the same validation and precedence rules, without a Device object, registered Network Port or persistence, and learn only from the answers to their own question, when every answer in the window after it names one number, and for a network they reach through a router only once no router on the link answers that it routes there; a Network-Number-Is they did not ask for that names another number is a paced cue to ask, not a number (#2826; the client's Discovery section has the rule). The full server and the shared endpoint learn by the same rule through the same owner (#2839). Unlike the other two owners, a standalone client also asks unprompted (#2572): one local-broadcast What-Is-Network-Number on first need (before its first Who-Is, or when it first stores a routed row while the number is unknown; never at start), and, once it has asked, one more each time `TransportPort::link_returns` reports the link back while the number is still unknown; a known number is not asked for again, and a change of a known number is logged as a warning. `ClientOptions::with_network_number` leaves the asking to the application, or gives the client its number, which it then holds as configured (#3157). Learning a number folds the client's discovery table to it, as the client's Discovery section describes. One 256-entry serial worker owns this state; full or closed admission drops only Number controls. A held Number send leaves routed reason-4 Reject correlation and independent APDU dispatch available. Stop aborts and joins both the Number worker and dispatch before transport cleanup, retaining their joins across a canceled stop waiter. Drop aborts both. Already transmitted bytes cannot be retracted. Controlled-client tests qualify the shared intake/lifecycle behavior; Linux NORMAL-B/IP loopback and Ethernet virtual-link tests independently observe actual reply frames. Constrained-TLS SC tests observe Hub broadcast VMAC and exact Number bytes, including replies to direct-peer queries, while ordinary confirmed client requests complete. SC stop/drop retires client connections; the external DirectListener must separately be stopped and joined before its bind is released. Pending-send/queue cancellation remains covered by the generic controlled-client tests, rather than inferred from wire silence. Rust standalone-client B/IPv6 tests independently capture normal selected-link OriginalBroadcast and configured-foreign DBTN with exact source, destination, interface and Number bytes. Positive reply fences cover UNKNOWN, precedence and invalid/admission refusal; stop and eventual Drop release the socket, and reconstruction starts UNKNOWN. These external ignored Linux tests require the integration `ipv6` feature and isolated observer; ordinary hosted CI does not execute them. They add no Python foreign-device API, configured-client authority or physical-LAN claim. Separate isolated Linux standalone-client BBMD/foreign tests capture own Original-Broadcast versus forwarding traffic and exact DBTN to the configured BBMD. Positive Number fences cover UNKNOWN, BDT/FDT admission/refusal, the refusal of another sender's Forwarded-NPDU in foreign mode, precedence and representative invalid/routed controls; registration NAKs retain DBTN attempts and the timer retries registration. An ordinary client ReadProperty completes during live Number controls, and awaited stop permits exclusive socket rebind before client Drop. No new registration policy or complete Annex J claim is added. MS/TP LoopbackSerial tests also cover the standalone client in both execution modes, with the same frame decoding and fences as the full server and shared endpoint below; its own ReadProperty to the peer completes while a Number send is held.
 
 The pre-1.0 Rust helper moved directly from `bacnet_objects::network_port::NetworkNumber` to `bacnet_types::network_number::NetworkNumber`, with no compatibility alias. Its default is UNKNOWN; `configured(number)` returns `None` for reserved 65535. Pure observation reports configured conflicts to the caller for logging. Shared nonrouter packet parsing and reply encoding live in `bacnet_network::network_number`, with the bounds of the wait before an answer (`ANSWER_DELAY_MIN`, `ANSWER_DELAY_MAX`); `NumberControl::WhatIs` says whether the question came as a broadcast. Registered database authority remains in the server/object adapter.
 
@@ -16736,6 +16795,8 @@ assert!(client.who_is(Broadcast::Global, None).await.is_err());
   standalone client does.
 - The node has the one owner of the local network number: the client asks
   What-Is-Network-Number on first need and never answers one.
+  `NetworkNumberSource::AskOnCall` stops the client's own questions, not the
+  node's after an announcement, and `Given` is refused (#3157).
 - The node is one device: a DeviceCommunicationControl the node's server
   accepts binds this client too, and a segmented answer no request
   of the node's holds comes to it ([below](#full-server-on-an-endpoint)).

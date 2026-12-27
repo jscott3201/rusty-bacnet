@@ -21,13 +21,25 @@
 //! fallback or each page of a log read, each make a record under the
 //! call's account.
 //!
+//! So does the question for the network's number
+//! ([`Service::WhatIsNetworkNumber`], #3157), which a client that asks as
+//! needed sends ahead of its first Who-Is: whichever call sends that Who-Is
+//! is charged for both records. The question takes no turn of its own at
+//! the limits and is not among the account's
+//! [`requests`](super::Account::requests). A low-level client started with
+//! another [`NetworkNumberSource`](bacnet_client::client::NetworkNumberSource)
+//! never sends it by itself.
+//!
 //! # The limits wait
 //!
 //! The wait is kept per [`charged`](super::charged) call, not per request.
 //! A wait taken by a call that then makes no record (it was refused before
 //! it named a station) counts toward that call's next record. When one
 //! call runs requests at the same time, the first record to end takes the
-//! wait they all took so far, and the others what was taken since.
+//! wait they all took so far, and the others what was taken since. The
+//! question for the network's number ends before the Who-Is it goes ahead
+//! of, so its record takes the wait the call had for that Who-Is, whose own
+//! record then shows none.
 //!
 //! # The sink
 //!
@@ -74,7 +86,9 @@ pub struct CallerRecord {
     /// bucket, the device's gate, the network's rate and the global rate)
     /// since its previous record: this request's wait, for a call that
     /// sends its requests one after another ([module docs](self) for a
-    /// call that doesn't, and for a wait no record followed). `None`
+    /// call that doesn't, for a wait no record followed, and for the
+    /// question for the network's number, which takes the wait of the Who-Is
+    /// it goes ahead of). `None`
     /// without an account, where the wait is not kept. The waits inside
     /// the low-level client are [`RequestRecord::waited`].
     pub limits_waited: Option<Duration>,

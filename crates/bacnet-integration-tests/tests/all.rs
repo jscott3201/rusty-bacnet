@@ -30,6 +30,8 @@ mod client;
 mod client_bip_foreign;
 #[path = "client_bip_network_numbers.rs"]
 mod client_bip_network_numbers;
+#[path = "client_bip_who_is_datagrams.rs"]
+mod client_bip_who_is_datagrams;
 #[path = "client_ipv6_network_numbers.rs"]
 mod client_ipv6_network_numbers;
 #[path = "client_network_numbers.rs"]
