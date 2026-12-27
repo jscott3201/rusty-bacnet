@@ -281,16 +281,19 @@ impl Shared {
         if leaves {
             return;
         }
-        let snapshot = &mut entry.snapshot;
-        let new_source = source.is_some() && snapshot.source != source;
-        if !new_source && snapshot.state == state && snapshot.note == note {
+        if matches!(state, Phase::Gone | Phase::Stopped) {
+            // Nothing settles a claim for it any more.
+            entry.held = None;
+        }
+        let new_source = source.is_some() && entry.snapshot.source != source;
+        if !new_source && entry.snapshot.state == state && *entry.own_note() == note {
             return;
         }
         if source.is_some() {
-            snapshot.source = source;
+            entry.snapshot.source = source;
         }
-        snapshot.state = state;
-        snapshot.note = note;
+        entry.snapshot.state = state;
+        *entry.own_note() = note;
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
     }
