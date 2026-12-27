@@ -627,6 +627,17 @@ impl<T: TransportPort + 'static> Client<T> {
         self.low_level().below_minimum_max_apdu_i_ams()
     }
 
+    /// I-Ams dropped since start because the discovery table, full at 4,096
+    /// addresses, had no room for the address they came from (#3253,
+    /// [`BACnetClient::device_table_drops`](bacnet_client::client::BACnetClient::device_table_drops)).
+    /// It counts messages, not devices, and only grows. If it moved between
+    /// just before a [`discover`](Self::discover) and its end, the scan
+    /// missed something; if it didn't, a device may still have been missed,
+    /// as its answer can be lost on the way.
+    pub fn device_table_drops(&self) -> u64 {
+        self.low_level().device_table_drops()
+    }
+
     /// How this client's link writes addresses.
     pub fn address_style(&self) -> AddressStyle {
         AddressStyle::of(self.low_level().transport())

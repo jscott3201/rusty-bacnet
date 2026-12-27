@@ -42,7 +42,7 @@ fn localized_snapshot_chooses_the_same_station_as_the_fold_without_mutating_rows
         let mac = [5];
         let local = local_at(100, &mac);
         if placeholder {
-            table.upsert_placeholder(local);
+            table.register_placeholder(local);
         } else {
             table.upsert(local);
         }
@@ -213,7 +213,7 @@ fn routing_fields_naming_no_station_are_not_stored() {
         make_routed_device(7, 100, &[]),
     ] {
         assert!(device.address().is_none(), "{device:?}");
-        assert_eq!(table.heard(device).change, Change::Dropped);
+        assert_eq!(table.heard(device).change, Change::NoAddress);
     }
     assert!(table.is_empty());
     assert!(table.find(7).unwrap().is_none());
@@ -226,7 +226,7 @@ fn routing_fields_naming_no_station_are_not_stored() {
 fn segmentation_provenance_tracks_row_lifecycle() {
     let mut table = DeviceTable::new();
     let provenance = |table: &DeviceTable| table.peer(0, &MAC).map(|(_, s)| s);
-    table.upsert_placeholder(make_device(1));
+    table.register_placeholder(make_device(1));
     assert_eq!(provenance(&table), Some(PeerSegmentation::Placeholder));
 
     // I-Am refresh of the same address (the dispatch path).
@@ -242,7 +242,7 @@ fn segmentation_provenance_tracks_row_lifecycle() {
     let now = Instant::now();
     let mut stale = make_device(1);
     stale.last_seen = now;
-    table.upsert_placeholder(stale);
+    table.register_placeholder(stale);
     table.purge_stale_at(now + Duration::from_secs(120), Duration::from_secs(60));
     assert_eq!(provenance(&table), None);
 
@@ -358,7 +358,7 @@ fn the_cap_counts_one_row_per_address() {
     assert_eq!(table.claiming(0).count(), 2);
 
     let extra = mac(MAX_DEVICE_TABLE_ENTRIES);
-    assert_eq!(table.heard(local_at(9_999, &extra)).change, Change::Dropped);
+    assert_eq!(table.heard(local_at(9_999, &extra)).change, Change::NoRoom);
     assert!(table.get(0, &extra).is_none());
     assert!(table.find(9_999).unwrap().is_none());
 

@@ -12026,6 +12026,21 @@ claiming one instance each keep a row, reachable by its address, while
 with `Error::AmbiguousDevice`, which lists both. `device_collision_events()`
 reports each change to such a contest, the end included.
 
+The table holds 4,096 addresses. While it is full
+(`BACnetClient::device_table_full`), `add_device` and `add_routed_device` for
+an address it doesn't hold return `Error::LimitReached` and change nothing
+(#3248); one for an address it holds refreshes the row as ever. They don't
+take the 1,024 rows kept above those for a device asked for by its instance
+(#2833). A request by address needs no row when its `Station` is `Local`,
+`Routed` or `RoutedViaLocalBroadcast`; `Station::Remote` takes its router
+from the row, and without one is refused as `Error::UnknownDevice`.
+`BACnetClient::device_table_drops()`, and the same on `bacnet_ops::Client`,
+counts the I-Ams dropped for want of room since the client started (#3253),
+each message once. Compare it from before a Who-Is with after the wait: if it
+moved, the scan missed something, though the table may have room again by
+then. If it didn't, a device may still have been missed, as its answer can be
+lost on the way.
+
 An I-Am that a router relays back from the client's own network, with that
 network's number as its SNET, names a local device: once the client has
 learned the number, it lands on the device's local row (#1358), and
@@ -14793,13 +14808,18 @@ for 30 seconds after each such Who-Is, at most four new addresses for each,
 and 256 instances at once. When none of those is left for the answers once
 the Who-Is settles, a placement fails as `OpsError::TableFull`, asking
 nothing, as the device's own answer may have been dropped. Name the device by
-its address then; one behind a router serves only while the table holds a row
-for it. An answer dropped while a handle's place is still provisional clears
-its confirmation as a second claim does. A placement costs about half a
-second on this network (about 3 s for a routed target) and a read a claim,
-about the resolve wait when nothing claims the instance, and the client's
-timeout and retries (about 24 s at the default timers) for a claim that
-doesn't answer.
+its address then: one on this network needs no row, for a handle or a watch.
+One behind a router serves only while the table holds a row for it, which
+names the router. Without one, `client.device(address)` fails as
+`OpsError::NoRoomForRoute { address }` when the table dropped an I-Am during
+the lookup, and so does a request through a handle pinned to the address once
+its row has gone and the table is full, or through one following an instance
+there when the rows kept for its answer are taken too (#3248). An answer
+dropped while a handle's place is still provisional clears its confirmation as
+a second claim does. A placement costs about half a second on this network (about 3 s for a
+routed target) and a read a claim, about the resolve wait when nothing claims
+the instance, and the client's timeout and retries (about 24 s at the default
+timers) for a claim that doesn't answer.
 A device's answer is remembered for its address and spares its read the
 next time, nothing more: once the last handle following the instance is
 dropped, the next is placed again, Who-Is included. An I-Am, even one
@@ -14895,7 +14915,9 @@ the resolve wait, one Who-Is to its network that only an I-Am from the
 station's own address answers, as a slave proxy sends for its MS/TP slave
 (Clause 16.10.2). The client remembers a station found the second way and
 asks its network first next time; `Client::unanswered_recently(&address)`
-says whether neither form drew an answer within `bacnet_ops::device::MISS_MEMORY`.
+says whether neither form drew an answer within `bacnet_ops::device::MISS_MEMORY`
+(one the full discovery table may have dropped counts only while the table
+stays full, #3248; `Client::answer_dropped_recently` tells it apart).
 Nothing goes further, and never to every network. Each of the two Who-Is
 waits the resolve wait, so a silent remote address takes up to twice it
 (6 s with the default `RESOLVE_WAIT`), plus any wait for the Who-Is rate

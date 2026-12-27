@@ -18,7 +18,7 @@ use super::first_contact_tests::{lab_with, writes};
 use super::test_bus::{Bus, N, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
 use super::*;
 use crate::Scope;
-use crate::client::{RESOLVE_WAIT, ResolveScope};
+use crate::client::{Discover, RESOLVE_WAIT, ResolveScope};
 use crate::device::{Look, place_instance};
 use crate::limits::RequestLimits;
 use crate::watch::{Binding, Point, State, Update, Watched};
@@ -192,11 +192,17 @@ async fn a_wait_past_thirty_seconds_fails_with_the_table_full() {
 
 /// The first update that says how a watch following the instance goes.
 async fn watched(client: &Client<TestTransport>) -> Update {
+    let device = Binding::Follows {
+        instance: N,
+        network: None,
+    };
+    watched_on(client, device).await
+}
+
+/// The first update that says how a watch of a point on `device` goes.
+pub(super) async fn watched_on(client: &Client<TestTransport>, device: Binding) -> Update {
     let point = Point {
-        device: Binding::Follows {
-            instance: N,
-            network: None,
-        },
+        device,
         object: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
         watched: Watched::Object,
     };
@@ -404,5 +410,22 @@ async fn a_claim_dropped_before_the_placement_contests_nothing() {
     assert_eq!(client.device(N).await.unwrap().address(), at(3));
     assert_eq!(writes(&sent), 1);
     assert_eq!((who_is(&sent), requests(&sent, READ, 3)), (2, 1));
+    stop(servers).await;
+}
+
+/// A scan that found less than answered it says so by the count (#3253):
+/// the device's answer to it finds no room, and moves the count once.
+#[tokio::test(start_paused = true)]
+async fn a_scan_with_the_table_full_moves_the_count() {
+    let (bus, client, _, servers) = lab_with(true, false).await;
+    let found = client.discover(Discover::local()).await.unwrap();
+    assert_eq!(found.len(), 1);
+    client.low_level().clear_devices().await;
+    fill(&bus, client.low_level()).await;
+    let before = client.device_table_drops();
+    let found = client.discover(Discover::local()).await.unwrap();
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(client.device_table_drops(), before + 1);
+    assert_eq!(client.low_level().device_table_drops(), before + 1);
     stop(servers).await;
 }

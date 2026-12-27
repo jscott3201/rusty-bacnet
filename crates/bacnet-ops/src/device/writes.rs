@@ -147,7 +147,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let read = self
             .rows_at(&at, object, Wanted::List(&PRIORITY_PROPERTIES))
             .await
-            .map_err(|error| OpsError::at(&at, error))
+            .map_err(|error| self.failed_at(&at, error))
             .and_then(|(rows, _)| PriorityView::from_rows(object, &rows, &at));
         read.map_err(|error| match error {
             // The device took the NULL as a write to a property that isn't
@@ -294,7 +294,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         result
             .map(|()| address.clone())
-            .map_err(|error| OpsError::at(&address, error))
+            .map_err(|error| self.failed_at(&address, error))
     }
 
     /// One WriteProperty of `order` to `at`, in the device's turn, encoded

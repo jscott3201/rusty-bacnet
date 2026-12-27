@@ -549,12 +549,13 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// With nothing sent: a device that can't be placed, an instance two
     /// addresses claim, or a routed address with no route
-    /// ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]). And a
-    /// device that doesn't answer the summary or the Object_List, or
-    /// refuses the list; a list read element by element that fails at one
-    /// element is [`OpsError::ObjectList`], which names the element. A
-    /// device that goes silent after that is not an error: see
-    /// [`Inventory::stopped`].
+    /// ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`], and
+    /// [`OpsError::NoRoomForRoute`] when the full discovery table is why
+    /// there is no route). And a device that doesn't answer the summary or
+    /// the Object_List, or refuses the list; a list read element by element
+    /// that fails at one element is [`OpsError::ObjectList`], which names
+    /// the element. A device that goes silent after that is not an error:
+    /// see [`Inventory::stopped`].
     pub async fn inventory(&self, options: &InventoryOptions) -> Result<Inventory, OpsError> {
         let instance = self.resolve_instance().await?;
         // Which element of a list read element by element failed, for the
@@ -645,10 +646,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Whatever is decided before a request is sent, with nothing sent: text
     /// that names no object ([`OpsError::Parse`]), a device that can't be
     /// placed, an instance two addresses claim, or a routed address with no
-    /// route ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]). And a
-    /// request the client or the link failed itself before any record was
-    /// read ([`OpsError::Client`]); after that it ends with the records,
-    /// the error in [`PointRecords::stopped`].
+    /// route ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`], and
+    /// [`OpsError::NoRoomForRoute`] when the full discovery table is why
+    /// there is none). And a request the client or the link failed itself
+    /// before any record was read ([`OpsError::Client`]); after that it
+    /// ends with the records, the error in [`PointRecords::stopped`].
     pub async fn point_records<O: IntoObject>(
         &self,
         objects: impl IntoIterator<Item = O>,
@@ -686,7 +688,7 @@ impl<T: TransportPort + 'static> Device<T> {
         Ok(PointRecords {
             unread: objects[read.points.len()..].to_vec(),
             points: read.points,
-            stopped: read.stopped.map(|error| OpsError::at(&address, error)),
+            stopped: read.stopped.map(|error| self.failed_at(&address, error)),
         })
     }
 
@@ -729,7 +731,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let sizing = self.sizing(at);
         let read = read_objects(&mut reader, objects, options, None, sizing).await;
         client.settle(&reader);
-        let read = read.map_err(|error| OpsError::at(at, error))?;
+        let read = read.map_err(|error| self.failed_at(at, error))?;
         client.settle_rpm_limit(at, instance, read.sizing.properties);
         Ok(read)
     }
