@@ -307,6 +307,10 @@ Failures are data here, not exceptions:
 
 - A property the device refuses, or one of an object it doesn't have, has
   its `Reading.error` set and the other readings stand.
+- A property or array element the device's answer leaves out has a
+  `BacnetError` saying "no value" as its `Reading.error`, never another
+  one's value. So has each of several elements of one array when the device
+  answers them without their indexes, since they can't be told apart.
 - A device that stops answering part way ends the read with what was read
   before it, and `Readings.stopped` holds the `BacnetTimeoutError` or
   `BacnetTransportError` a single read would have raised.

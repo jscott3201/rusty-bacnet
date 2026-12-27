@@ -261,3 +261,38 @@ async fn a_first_read_skips_only_what_a_notification_set() {
     shared.read(&seq, read, false, Some(tied));
     assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
 }
+
+/// A property a first read's answer left out is weighed as one it read
+/// (#3158): having no value replaces an older notification's, and not one
+/// that came at the instant the read ended or just after it.
+#[tokio::test(start_paused = true)]
+async fn a_first_read_s_gap_replaces_only_an_older_notification() {
+    use crate::format::PropertyError;
+    use bacnet_types::enums::PropertyIdentifier;
+    let (pv, flags) = (
+        PropertyIdentifier::PRESENT_VALUE,
+        PropertyIdentifier::STATUS_FLAGS,
+    );
+    let notified = bytes::Bytes::from_static(&[0x44, 0x42, 0xC6, 0, 0]);
+    let a_moment = Duration::from_millis(1);
+    let start = Instant::now() + a_moment;
+    let cases = [
+        (start - a_moment, Err(PropertyError::NoValue)),
+        (start, Ok(notified.clone())),
+        (start + a_moment, Ok(notified.clone())),
+    ];
+    for (at, value) in cases {
+        let point = (object(ai(1)), Default::default());
+        let shared = super::shared::Shared::new(point, (1, 0), 4, lab_at());
+        let seq = std::sync::atomic::AtomicU64::new(0);
+        {
+            let mut state = shared.lock();
+            super::shared::fold(&mut state.snapshot.rows, &[(pv, Ok(notified.clone()))]);
+            state.mark_notified(pv, at);
+        }
+        let gap = |property| (property, Err(PropertyError::NoValue));
+        shared.read(&seq, vec![gap(pv), gap(flags)], false, Some(start));
+        let rows = shared.snapshot().rows;
+        assert_eq!(rows, [(pv, value), gap(flags)], "notified {at:?}");
+    }
+}

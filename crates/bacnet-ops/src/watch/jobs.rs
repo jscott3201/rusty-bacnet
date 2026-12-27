@@ -387,6 +387,13 @@ async fn read<T: TransportPort + 'static>(
     // copied out of it, a ReadProperty value keeps its own buffer.
     read.map(|rows| {
         let mut rows = kept(rows);
+        // A property the answer left out has no value: a point started
+        // again must not show the one it had before as just read (#3158).
+        for property in properties {
+            if !rows.iter().any(|(p, _)| *p == property) {
+                rows.push((property, Err(PropertyError::NoValue)));
+            }
+        }
         let device = if increment {
             take_increment(&mut rows, hidden)
         } else {
@@ -462,7 +469,8 @@ async fn subscribe<T: TransportPort + 'static>(
 #[derive(Debug)]
 pub(super) struct Polled {
     /// The rows read, in the order asked for: each its properties as read,
-    /// or missing from the device's answer.
+    /// one the device's answer left out having no value, or missing from
+    /// the answer altogether.
     pub(super) rows: Vec<(u32, Result<Vec<RawRow>, Missing>)>,
     /// Why the rows in `unread` weren't read: the device stopped answering,
     /// or it couldn't be reached at all (no row for it, or no route).

@@ -14861,8 +14861,8 @@ and ReadProperty throughout once the device has refused RPM. `Readings {
 readings, via, stopped }` holds one `Reading { object, property, index,
 value: Result<Value, PropertyError> }` a property, in the order asked for. A
 property the device refuses, one of an object it doesn't have, an element
-past an array's end and an object its answer leaves out are errors in their
-own rows. `stopped` is set when the device stopped answering part way
+past an array's end and a property, element or object its answer leaves out
+are errors in their own rows, never another's value. `stopped` is set when the device stopped answering part way
 (`unreachable()`), or the client or its link failed a later request; `readings` then keeps what was read before it, an
 object's properties read before it included. `via` is `ReadVia::Mixed` when
 some objects went by RPM and others by ReadProperty (a batch failed whole, a

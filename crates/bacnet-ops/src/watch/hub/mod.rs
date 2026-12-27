@@ -84,8 +84,12 @@ pub const POINT_PROPERTIES: [PropertyIdentifier; 10] = [
 ];
 
 /// Why a polled point has no reading: the device's ReadPropertyMultiple
-/// answer left its object out, or its rows don't hold the watched
-/// property.
+/// answer holds nothing for what the point reads. It left the object or
+/// the array element out, or sent a value without the array index that
+/// would tell which element it is. When the answer holds part of what the
+/// point reads, its Status_Flags without the watched property for one, the
+/// part left out is an error row instead
+/// ([`PropertyError::NoValue`](crate::format::PropertyError::NoValue)).
 pub const MISSING: &str = "missing from the device's answer";
 
 /// Subscriber process identifiers start here, clear of the small numbers

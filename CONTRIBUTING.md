@@ -17,7 +17,9 @@ Issues, pull requests and CI all live on
   [help wanted](https://github.com/jscott3201/rusty-bacnet/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22)
   labels are good places to start. The maintainer plans releases in a private
   tracker that syncs with these issues, so status and comments stay current
-  here; GitHub milestones are no longer used.
+  here. An issue's
+  [milestone](https://github.com/jscott3201/rusty-bacnet/milestones) names the
+  release it is planned for.
 - **Security vulnerabilities:** report them privately, as the
   [security policy](.github/SECURITY.md) describes, not in a public issue.
 

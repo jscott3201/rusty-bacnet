@@ -4,18 +4,17 @@ Rusty BACnet is a BACnet protocol stack (ASHRAE 135-2020) in Rust, with Python (
 
 ## Start here
 
-1. **Read the local handoff.** It lives at `_spec/roadmap-0.15/README.md` (gitignored, local-only). It holds:
-   - project state and release history (0.16.0 shipped 2026-12-05); the merge log, audit records and hand-offs since then are in `_spec/roadmap-1.0/README.md`;
-   - pending and taken decisions;
-   - gates, gotchas, working patterns and the release process.
+1. **Read the two Linear documents.** Start at the team document "How agents work in rusty-bacnet", then read the current release's plan. The local `_spec/` folders (gitignored, local-only) hold research, tools, records and hand-offs, and the two documents win where they differ:
+   - `_spec/roadmap-1.0/README.md`: the merge log, audit records and hand-offs since 0.16.0 (shipped 2026-12-05);
+   - `_spec/roadmap-0.15/README.md`: the release history before that, gates, gotchas and the release process. It is no longer the starting point.
 2. **Refresh live state before acting on any snapshot:** `git fetch`, `gh run list --branch dev`, `gh issue list --state open`.
 3. **Confirm this session's permissions with the maintainer** (jscott3201). Merge permission is per session. It never authorizes tagging or publishing a release.
 
 **Planning and tracking** moved to Linear on 2026-12-16 (team `rusty-bacnet`, identifier `RB`); the GitHub Project board is closed.
 
 - GitHub Issues stay the public tracker and sync both ways with Linear. The issues open on that day kept their numbers (`RB-2852` is `#2852`); later ones differ, so write `RB-123` for Linear and `#123` for GitHub.
-- Status, project, milestone and estimate live in Linear only, and the Linear milestones are the release bar. GitHub milestones are no longer kept current.
-- Only the lead session writes to Linear. An implementer or reviewer works from the issue text in its brief.
+- Status, project and estimate live in Linear only, and the Linear milestones are the release bar. GitHub milestones are kept under the same names. The sync doesn't carry a milestone, so set it by hand on both sides.
+- Two roles write to Linear since 2026-12-22: the design lead (planning: scope, milestones, priority, design notes) and the builder, the lead session on the maintainer's machine (status, branches, pull requests, findings). An implementer or reviewer doesn't: it works from the issue text in its brief.
 - "Fixes RB-123" or "Fixes #123" in a PR body closes the issue on merge; "Part of" only links. Check a body for stray closing words before opening the PR.
 
 The older `_spec/rusty-bacnet-compliance-execution-plan/` documents are historical evidence, not current instructions.

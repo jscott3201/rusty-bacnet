@@ -77,11 +77,20 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// A property the device refuses, or one of an object it doesn't have,
     /// is an error in its own row, and so is one its answer leaves out
-    /// ([`PropertyError::NoValue`]). A device that stops answering ends the
-    /// read with what was read before it, an object's properties read
-    /// before it included, and [`Readings::stopped`] says so. A following
-    /// handle whose read stopped before anything was read looks for its
-    /// device as any other read does, and reads again where it moved to.
+    /// ([`PropertyError::NoValue`]). A value is given only for the object,
+    /// property and array element it answers, in whatever order the device
+    /// answers. A value sent without an array index is the whole property.
+    /// It is taken as an element asked for only when all of these hold: the
+    /// request names that property of that object once, a reference to the
+    /// whole property counting too; the answer holds nothing else for it;
+    /// and the value is a single one, for element 0 an Unsigned. Otherwise
+    /// nothing says which element it is, and that element has no value.
+    ///
+    /// A device that stops answering ends the read with what was read
+    /// before it, an object's properties read before it included, and
+    /// [`Readings::stopped`] says so. A following handle whose read stopped
+    /// before anything was read looks for its device as any other read
+    /// does, and reads again where it moved to.
     ///
     /// # Errors
     ///
@@ -124,7 +133,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let via = read.via();
         let stopped = read.stopped.map(|error| OpsError::at(&address, error));
         Ok(Readings {
-            readings: readings(raw_readings(&rows, read.rows, read.partial)),
+            readings: readings(raw_readings(&rows, read.rows)),
             via,
             stopped,
         })
@@ -432,34 +441,26 @@ fn batch_rows(wanted: &[PropertyRef]) -> Vec<BatchRow<usize>> {
 }
 
 /// The rows a batch read as raw readings, each property with the element
-/// it asked for. An answer's properties are matched to the ones asked for
-/// in order, by property; one the answer left out reads as
-/// [`PropertyError::NoValue`], and so does each property of a row it left
-/// out. The last row read only in part (`partial`) gives the properties it
-/// read and no others.
+/// it asked for: a row's entries line up with what it asked
+/// ([`Batched::rows`]), so one cut short gives the properties read before
+/// that and no others. Each property of a row the answer left out is
+/// [`PropertyError::NoValue`].
 fn raw_readings(
     asked: &[BatchRow<usize>],
     read: Vec<(usize, Result<Vec<RawRow>, Missing>)>,
-    partial: bool,
 ) -> Vec<RawReading> {
     let mut out = Vec::new();
-    let last = read.len().checked_sub(1);
-    for (at, (row, (_, answer))) in asked.iter().zip(read).enumerate() {
-        let partial = partial && Some(at) == last;
-        let mut answer: Vec<Option<RawRow>> = answer
-            .map(|rows| rows.into_iter().map(Some).collect())
-            .unwrap_or_default();
-        for &(property, index) in &row.wanted {
-            let found = answer
-                .iter_mut()
-                .find(|slot| slot.as_ref().is_some_and(|(p, _)| *p == property))
-                .and_then(Option::take);
-            match found {
-                Some((_, value)) => out.push((row.object, index, (property, value))),
-                // Not read before the device stopped answering.
-                None if partial => break,
-                None => out.push((row.object, index, (property, Err(PropertyError::NoValue)))),
-            }
+    for (row, (_, answer)) in asked.iter().zip(read) {
+        let wanted = row.wanted.iter();
+        match answer {
+            Ok(rows) => out.extend(
+                wanted
+                    .zip(rows)
+                    .map(|(&(_, index), read)| (row.object, index, read)),
+            ),
+            Err(Missing) => out.extend(wanted.map(|&(property, index)| {
+                (row.object, index, (property, Err(PropertyError::NoValue)))
+            })),
         }
     }
     out
