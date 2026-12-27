@@ -276,6 +276,8 @@ mod ranges_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
+mod schedule_tests;
+#[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]
 mod settings_tests;

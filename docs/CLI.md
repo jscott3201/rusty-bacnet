@@ -1058,10 +1058,11 @@ subscriptions the session holds. A renewal that fails turns the row to
 polling and it subscribes again later, waiting longer each time it fails.
 Routed rows subscribe too (#1790). A device that refuses COV is polled instead: one
 ReadPropertyMultiple per device for up to 16 rows (asked again a row at a
-time when the answer would be too large), a point at most every
-`--poll-interval` seconds (default 10) counted from the end of its last
-poll, and within the shared `--max-rate`; a device that stops answering is
-polled again after a wait that doubles up to a minute. The watch list keeps
+time when the answer would be too large), a point every
+`--poll-interval` seconds (default 10) counted from the start of a poll,
+skipping one due while the last still runs, and within the shared
+`--max-rate`; a device that stops answering is polled again after a wait
+that doubles up to a minute. The watch list keeps
 at most one of its own requests outstanding per device. The browser keeps
 its own one-per-device limit, so a device you browse while watching can
 have one of each, and the renewals are sent by the client outside both

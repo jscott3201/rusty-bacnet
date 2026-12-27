@@ -1,13 +1,14 @@
 //! The device's polls, and the check reads of its subscribed points that
 //! ride in them (#3137).
 //!
-//! A poll reads every polled point of the device together, `poll_every`
-//! after the last poll ended, or after the backoff of a device that
-//! stopped answering. With [`WatchOptions::check_every`] set, a subscribed
-//! point whose last check (or subscription) is that long ago is read in
-//! the same poll, under the same limits: the device's gate, the client's
-//! rate and the hub's account. A request of check reads alone is recorded
-//! as [`Origin::WatchCheck`], any other as [`Origin::WatchPoll`].
+//! A poll reads every polled point of the device together, one `poll_every`
+//! after the last poll was due ([`schedule`]), or after the backoff of a
+//! device that stopped answering. With [`WatchOptions::check_every`] set, a
+//! subscribed point whose last check was due (or its subscription made)
+//! that long ago is read in the same poll, under the same limits: the
+//! device's gate, the client's rate and the hub's account. A request of
+//! check reads alone is recorded as [`Origin::WatchCheck`], any other as
+//! [`Origin::WatchPoll`].
 //!
 //! A check read's answer goes to its point if the point is still
 //! subscribed when it comes ([`Shared::check`]); one that comes after the
@@ -27,6 +28,7 @@
 //! but a poll the device left unanswered puts it in its backoff and asks
 //! where it went, whichever rows it carried.
 //!
+//! [`schedule`]: super::schedule
 //! [`WatchOptions::check_every`]: super::super::hub::WatchOptions::check_every
 //! [`Shared::check`]: super::super::shared::Shared::check
 
@@ -49,10 +51,18 @@ use crate::client::batch::Missing;
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
 
-/// The check reads out with a poll: when it was asked, and whose.
+/// The check reads out with a poll, and whose they are.
 pub(super) struct Checking {
-    at: Instant,
+    asked: Asked,
     processes: BTreeSet<u32>,
+}
+
+/// When a poll went.
+#[derive(Clone, Copy)]
+struct Asked {
+    /// The instant it was due at.
+    due: Instant,
+    at: Instant,
 }
 
 impl<T: TransportPort + 'static> Device<T> {
@@ -62,11 +72,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let now = Instant::now();
         let options = &inner.options;
-        if self.backing_off()
-            || self
-                .last_polled
-                .is_some_and(|at| now.saturating_duration_since(at) < options.poll_every)
-        {
+        if self.backing_off() || !self.schedule.is_due(now) {
             return None;
         }
         let reads = &options.reads;
@@ -96,9 +102,16 @@ impl<T: TransportPort + 'static> Device<T> {
             })
             .collect();
         if due.is_empty() {
+            self.schedule.idle();
             return None;
         }
-        self.checking = (!processes.is_empty()).then_some(Checking { at: now, processes });
+        // Still set, a backoff that is over: no poll was answered since.
+        let silent = self.retry_at.is_some();
+        let asked = Asked {
+            due: self.schedule.started(now, options.poll_every, silent),
+            at: now,
+        };
+        self.checking = (!processes.is_empty()).then_some(Checking { asked, processes });
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
         Some(Box::pin(async move {
@@ -111,13 +124,14 @@ impl<T: TransportPort + 'static> Device<T> {
         let checking = self.checking.take();
         let checks = |process: &u32| {
             let checking = checking.as_ref()?;
-            checking.processes.contains(process).then_some(checking.at)
+            let checked = checking.processes.contains(process);
+            checked.then_some(checking.asked)
         };
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
         let foreign = self.poll_identity(&polled);
-        let now = Instant::now();
-        self.last_polled = Some(now);
+        let every = self.inner.options.poll_every;
+        self.schedule.ended(Instant::now(), every);
         let unreachable = polled.unreachable();
         if unreachable {
             self.back_off();
@@ -156,7 +170,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // A point given up while the poll was out stays so.
         let live =
             |row: &&Row| !matches!(row.mode, Mode::Gone) && !foreign.contains(&row.shared.process);
-        let mut answers: Vec<(u32, Option<Vec<RawRow>>, Instant)> = Vec::new();
+        let mut answers: Vec<(u32, Option<Vec<RawRow>>, Asked)> = Vec::new();
         for (process, rows) in rows {
             let Some(row) = self.rows.get(&process).filter(live) else {
                 continue;
@@ -184,8 +198,8 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// A check read of `process`, asked at `asked`, came back with `read`.
-    fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Instant) {
+    /// A check read of `process`, `asked` with a poll, came back with `read`.
+    fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Asked) {
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
@@ -195,11 +209,13 @@ impl<T: TransportPort + 'static> Device<T> {
         if !matches!(row.mode, Mode::Cov(..)) || row.removing {
             return;
         }
-        let now = Instant::now();
-        row.checked = Some(now);
-        if row.shared.check(seq, read, asked) != Verdict::Silent {
+        // Counted from when it was due, as the polls are: a check as often
+        // as the polls rides in each, however long they take.
+        row.checked = Some(asked.due);
+        if row.shared.check(seq, read, asked.at) != Verdict::Silent {
             return;
         }
+        let now = Instant::now();
         // Silent again, with no notification since: a longer wait.
         let previous = match row.silenced {
             Some((at, wait)) if !row.shared.renotified_since(at) => wait,

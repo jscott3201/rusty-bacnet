@@ -73,7 +73,7 @@ impl Lifetime {
     }
 }
 
-/// What a watch sets: each subscription's lifetime, the least time between
+/// What a watch sets: each subscription's lifetime, the time between
 /// two polls of a device, and whether points are subscribed at all.
 ///
 /// The default is a client's own unless its builder set others
@@ -102,8 +102,10 @@ impl Lifetime {
 pub struct WatchSettings {
     /// Each COV subscription's lifetime, renewed before it ends.
     pub lifetime: Lifetime,
-    /// The least time between two polls of a device, all its polled
-    /// points read together: 1 s to an hour.
+    /// The time from the start of one poll of a device to the start of the
+    /// next, all its polled points read together: 1 s to an hour. A poll
+    /// still running when the next is due skips it. One held up goes as
+    /// soon as it can, and the next is due when it was.
     pub poll_every: Duration,
     /// Subscribe each point for COV where its device takes it; `false`
     /// polls every point and sends no subscription
@@ -169,7 +171,7 @@ impl WatchSettings {
         self
     }
 
-    /// These settings with polls at most every `every`.
+    /// These settings with polls every `every`.
     #[must_use]
     pub fn with_poll_every(mut self, every: Duration) -> Self {
         self.poll_every = every;

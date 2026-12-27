@@ -145,8 +145,11 @@ pub struct WatchOptions {
     /// for the device's gate and the renewal's own request with retries
     /// (see [`renewal_margin`](super::hub::renewal_margin)).
     pub renewal_margin: Duration,
-    /// Least time between two polls of a device, all its polled points
-    /// read together; at least [`poll_floor`](Self::poll_floor).
+    /// The time from the start of one poll of a device to the start of the
+    /// next, all its polled points read together; at least
+    /// [`poll_floor`](Self::poll_floor). A poll still running when the next
+    /// is due skips it. One held up goes as soon as it can, and the next is
+    /// due when it was.
     pub poll_every: Duration,
     /// The shortest [`poll_every`](Self::poll_every) taken; at least
     /// [`POLL_FLOOR`].

@@ -23,6 +23,7 @@ use bacnet_types::enums::{
     EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation, UnconfirmedServiceChoice,
 };
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::request_settings::RequestSettings;
 use bytes::BytesMut;
 use tokio::time::Instant;
 
@@ -103,6 +104,19 @@ impl Lab {
 
     /// [`start`](Self::start), the low-level client taking `client`.
     pub(super) async fn start_with(options: WatchOptions, client: ClientOptions) -> Self {
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0);
+        Self::start_asking(options, client, requests).await
+    }
+
+    /// [`start_with`](Self::start_with), the client sending its requests as
+    /// `requests` say.
+    pub(super) async fn start_asking(
+        options: WatchOptions,
+        client: ClientOptions,
+        requests: RequestSettings,
+    ) -> Self {
         let identity = DeviceIdentity::new(LAB, 42).unwrap();
         let mut objects: Vec<Box<dyn BACnetObject>> = Vec::new();
         for instance in 1..=3 {
@@ -133,9 +147,7 @@ impl Lab {
         let quirks = Arc::new(Quirks::default());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let config = ClientConfig {
-            requests: bacnet_types::request_settings::RequestSettings::new()
-                .with_apdu_timeout(Duration::from_secs(1))
-                .with_apdu_retries(0),
+            requests,
             ..ClientConfig::default()
         };
         let (port, link) = link(client_port, Arc::clone(&quirks), Arc::clone(&sent));

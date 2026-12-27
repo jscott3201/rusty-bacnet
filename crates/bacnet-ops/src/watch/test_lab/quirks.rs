@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bacnet_types::enums::ErrorCode;
 use bytes::Bytes;
@@ -46,6 +47,8 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) short_lifetimes: AtomicBool,
     /// The device's answers to RPM take half a second.
     pub(in crate::watch) slow_rpm_ack: AtomicBool,
+    /// How long the device takes to answer an RPM.
+    pub(in crate::watch) rpm_takes: Mutex<Duration>,
     /// The device's acknowledgements of SubscribeCOV take half a second.
     pub(in crate::watch) slow_cov_ack: AtomicBool,
     /// The device's acknowledgements of SubscribeCOV come half a second

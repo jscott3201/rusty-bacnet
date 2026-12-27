@@ -134,6 +134,10 @@ pub(super) fn link(
                 if quirks.slow_rpm_ack.load(Ordering::Relaxed) && is_ack_of(&npdu, 3, RPM) {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                 }
+                let takes = *quirks.rpm_takes.lock().unwrap();
+                if !takes.is_zero() && is_ack_of(&npdu, 3, RPM) {
+                    tokio::time::sleep(takes).await;
+                }
                 if quirks.late_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
                     if let Some(sender) = late.inbound() {
                         tokio::spawn(async move {

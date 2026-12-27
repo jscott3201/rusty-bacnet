@@ -10,9 +10,9 @@
 //! points left the task ends, deciding so under the table's lock so no
 //! arrival is stranded.
 //!
-//! The device's polled points are read together, `poll_every` after the
-//! last poll ended, and a device that stops answering is polled after a
-//! backoff instead. A first read stands in for a poll. The check reads of
+//! The device's polled points are read together, every `poll_every` from
+//! one poll's start to the next ([`schedule`]), and a device that stops
+//! answering is polled after a backoff instead. The check reads of
 //! its subscribed points ride in its polls ([`polls`]), and a cap on its
 //! subscriptions ranks its points for them ([`slots`]).
 //!
@@ -50,6 +50,7 @@ mod follow;
 mod identity;
 mod moves;
 mod polls;
+mod schedule;
 mod slots;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -118,7 +119,7 @@ struct Row {
     /// Polled because the device's subscriptions are capped and points
     /// ranked ahead hold them ([`slots`]): started again once one is its.
     capped: bool,
-    /// When its subscription was made or its last check read came back
+    /// When its subscription was made or its last check read was due
     /// ([`polls`]).
     checked: Option<Instant>,
     /// When a check read last found its subscription silent, and the wait
@@ -201,8 +202,8 @@ struct Device<T: TransportPort + 'static> {
     /// the device hasn't answered one since: the cancel's turn is next, so
     /// a device that answers no poll still sees it.
     cancel_turn: bool,
-    /// When its last poll, or a polled point's first read, ended.
-    last_polled: Option<Instant>,
+    /// When its polls are due.
+    schedule: schedule::Schedule,
     /// The check reads out with the poll running.
     checking: Option<polls::Checking>,
     /// The subscriptions the device may hold that no subscribed point
@@ -230,7 +231,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         backoff: Duration::ZERO,
         retry_at: None,
         cancel_turn: false,
-        last_polled: None,
+        schedule: schedule::Schedule::default(),
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
     };
@@ -729,7 +730,8 @@ impl<T: TransportPort + 'static> Device<T> {
         row.mode = Mode::Polled;
         if read_first {
             // The first read stands in for a poll.
-            self.last_polled.get_or_insert_with(Instant::now);
+            let every = self.inner.options.poll_every;
+            self.schedule.read_first(Instant::now(), every);
         }
         // Transient failures retry; a refusal stops retries without
         // forgetting a subscription an earlier attempt may have made.

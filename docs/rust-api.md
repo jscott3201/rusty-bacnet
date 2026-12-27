@@ -15024,7 +15024,8 @@ from `WatchSettings::default()` with `with_lifetime`, `with_poll_every`,
 subscription's `hub::Lifetime` (1 s to `Lifetime::MAX`, 28,800 s, the
 longest every device must take, Clauses 13.14.1.1.4 and 13.15.1.1.4;
 `Lifetime::new` refuses anything else with `WatchError::Settings`), the
-least time between two polls of a device (1 s to an hour), whether to
+time from the start of one poll of a device to the start of the next (1 s to
+an hour; a poll still running when the next is due skips it, #3188), whether to
 subscribe at all (`false` polls every point, `Why::PollOnly`), the most
 points of one device subscribed at once (see "Sharing a device" below) and
 how often to read a subscribed point again (see "What silence means"). The
