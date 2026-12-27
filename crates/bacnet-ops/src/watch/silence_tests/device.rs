@@ -9,7 +9,7 @@ use bacnet_client::client::outcome::Origin;
 use tokio::time::Instant;
 
 use super::super::Why;
-use super::super::hub::{Lease, MissingDevice, WatchOptions};
+use super::super::hub::{Lease, MissingDevice, Samples, WatchOptions};
 use super::super::test_lab::{LAB, RP, RPM, ai, lab_at, settle};
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
@@ -25,7 +25,8 @@ fn together(leases: &[Lease]) -> bool {
 /// A device that answers nothing any more, or never did, is found so after
 /// one budget and one timeout for each probe, counted from when the request
 /// goes, and all of its points are unreachable together. Then one probe
-/// goes after each wait, twice as long as the last up to a minute.
+/// goes after each wait, twice as long as the last up to a minute, and each
+/// one unanswered gives every point a sample that says so.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_takes_every_point_at_once() {
     for requests in REQUESTS {
@@ -38,6 +39,7 @@ async fn a_silent_device_takes_every_point_at_once() {
             case.lab.quirks.muted.store(!answered, Ordering::Relaxed);
             let mut from = Instant::now();
             let leases = case.watch(7);
+            let mut samples: Vec<_> = leases.iter().map(Lease::samples).collect();
             if answered {
                 tokio::time::sleep(EVERY * 3 / 2).await;
                 case.lab.quirks.muted.store(true, Ordering::Relaxed);
@@ -67,6 +69,15 @@ async fn a_silent_device_takes_every_point_at_once() {
 
             // One probe after each wait, and nothing else: no poll, no start.
             let from = Instant::now();
+            let mut failed = |after: Instant| -> Vec<usize> {
+                let count = |samples: &mut Samples| {
+                    std::iter::from_fn(|| samples.try_next())
+                        .filter(|sample| sample.at >= after && sample.values.is_err())
+                        .count()
+                };
+                samples.iter_mut().map(count).collect()
+            };
+            failed(from);
             tokio::time::sleep(Duration::from_secs(600)).await;
             assert_eq!(case.lab.sent(RPM, from), 0);
             let probes = case.reads();
@@ -74,8 +85,13 @@ async fn a_silent_device_takes_every_point_at_once() {
                 .iter()
                 .filter(|read| read.origin == Origin::WatchPoll);
             // Waits of 10, 20, 40 s and then a minute.
-            assert!((10..=12).contains(&probes.count()), "{requests:?}");
+            let probes = probes.count();
+            assert!((10..=12).contains(&probes), "{requests:?}");
             assert!(together(&leases));
+            // The last probe may be out still.
+            for failed in failed(from) {
+                assert!(failed == probes || failed + 1 == probes, "{failed}");
+            }
 
             // Polled at once when it answers, and started where it wasn't.
             case.lab.quirks.muted.store(false, Ordering::Relaxed);

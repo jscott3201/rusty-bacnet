@@ -275,13 +275,14 @@ fn requests_in(
 
 /// Between `from`, when device 100 fell silent, and `to`, 300 s later, it is
 /// sent one small read after each wait, once each (#3188): 2 s doubling to a
-/// minute, each taking its 2 s timeout more. Looked at once the question is
-/// over that its answer to the hub's Who-Is cues, which has retries.
+/// minute, each taking its 2 s timeout more. Looked at from 40 s on, once
+/// the question is over that its answer to the hub's Who-Is cues, which has
+/// retries.
 fn probed_alone(site: &Site, from: tokio::time::Instant, to: tokio::time::Instant) {
-    let from = from + Duration::from_secs(20);
+    let from = from + Duration::from_secs(40);
     let probes = requests_in(site, 100, Some(READ_PROPERTY), from, to);
     assert_eq!(probes, requests_in(site, 100, None, from, to), "no poll");
-    assert!((5..=6).contains(&probes), "{probes} probes");
+    assert_eq!(probes, 5);
 }
 
 /// Four devices without COV: every row is polled by RPM, and over 30 s the

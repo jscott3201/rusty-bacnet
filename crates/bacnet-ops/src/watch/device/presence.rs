@@ -578,16 +578,17 @@ impl Row {
     }
 
     /// The device is silent, as `error` says: a polled point and one
-    /// waiting for its start are unreachable. The reason either had stays.
-    /// A silent object keeps its state and note too, and a subscribed point
-    /// everything.
+    /// waiting for its start are unreachable, and each gets a sample that
+    /// says so, with every probe unanswered as with a poll. The reason
+    /// either had stays. A silent object keeps its state and note too, and a
+    /// subscribed point everything.
     fn unreached(&mut self, seq: &std::sync::atomic::AtomicU64, error: &str) {
         let shared = &self.shared;
-        let polled = match self.mode {
-            Mode::Polled if !self.alone.is_silent() => true,
-            Mode::Queued => false,
+        match self.mode {
+            Mode::Polled if !self.alone.is_silent() => {}
+            Mode::Queued => {}
             _ => return,
-        };
+        }
         self.alone.proven();
         {
             let mut entry = shared.lock();
@@ -596,8 +597,6 @@ impl Row {
         }
         let note = Some(error.to_string());
         shared.set_state(seq, Some(Source::Poll), Phase::Unreachable, note);
-        if polled {
-            shared.sample(Err(error.to_string()), Via::Poll);
-        }
+        shared.sample(Err(error.to_string()), Via::Poll);
     }
 }
