@@ -163,8 +163,8 @@ async fn a_silent_object_starts_again_once_it_answers() {
     }
 }
 
-/// 20 of 60 points are silent. At most one start goes unanswered between
-/// two polls, and once all are known no healthy point waits longer than its
+/// 20 of 60 points are silent. No more starts go unanswered between two
+/// polls than are over before the next, one at least, and once all are known no healthy point waits longer than its
 /// interval and one timeout, each poll is as large as one of the healthy
 /// points alone, and one silent point is asked after it, each in turn.
 #[tokio::test(start_paused = true)]
@@ -186,11 +186,14 @@ async fn many_silent_objects_are_asked_one_after_each_poll() {
                 })
         })
         .await;
-        // One start between two polls that both took their budget.
+        // One start between two polls that both took their budget, or as
+        // many short ones as fit.
         let each = case.budget + 2 * case.one + EVERY;
         assert!(found <= 21 * each, "{requests:?} {found:?}");
         let polls = leases[0].snapshot().polls;
-        assert!(polls >= 19, "a poll between two lost starts: {polls}");
+        let fit = EVERY.as_nanos() / (case.budget + case.one).as_nanos();
+        let fewest = 20 / u64::try_from(fit).unwrap().max(1) - 1;
+        assert!(polls >= fewest, "polls between lost starts: {polls}");
 
         tokio::time::sleep(2 * EVERY).await;
         let from = Instant::now();

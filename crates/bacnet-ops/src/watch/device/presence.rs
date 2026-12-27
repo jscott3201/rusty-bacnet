@@ -60,9 +60,14 @@
 //! alone once an hour, then makes the device silent for one wait, until the
 //! next probe goes to a point.
 //!
-//! **Starts and cancels** wait for the next poll once one of them went
-//! unanswered, or the device came back ([`Line::held`]), so requests to
-//! silent objects never hold up the healthy points one after another.
+//! **Starts and cancels** wait for the next poll once a cancel went
+//! unanswered, or the device came back ([`Line::held`]). Once a start did,
+//! they wait only if another as long would not be over by then
+//! ([`Device::starts_wait`]). So requests to silent objects never hold up
+//! the healthy points one after another; and where the polls are far apart,
+//! or no point is polled yet, the healthy ones behind them start soon: the
+//! start right after a lost one isn't sent with all the client's attempts
+//! either ([`Line::start_goes`]).
 //!
 //! [`WatchOptions::silent_after`]: super::super::hub::WatchOptions::silent_after
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
@@ -86,7 +91,7 @@ use super::identity::Checked;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::MAX_BATCH;
 use crate::client::batch::isolate::{self, Ask, Goes, Probed, Probes, Question};
-use crate::client::tries::Tries;
+use crate::client::tries::{Attempts, Tries};
 use crate::client::{REMEMBERED_FOR, failed_locally, unreachable};
 use crate::device::confirm::named;
 use crate::format::PropertyError;
@@ -168,6 +173,17 @@ struct Target {
     ask: Ask<u32>,
 }
 
+/// A start left unanswered.
+#[derive(Debug, Clone, Copy)]
+struct LostStart {
+    /// How long it took: the next goes only if one as long would be over
+    /// before the next poll.
+    took: Duration,
+    /// A probe after it was answered: the device is there, and so quick to
+    /// say so that the next start needs no more attempts than its requests.
+    there: bool,
+}
+
 /// A device's presence, and what waits for it.
 #[derive(Debug, Default)]
 pub(super) struct Line {
@@ -196,6 +212,8 @@ pub(super) struct Line {
     cancel_turn: bool,
     /// No start or cancel goes before the next poll.
     held: bool,
+    /// The last start, if it went unanswered and no poll went since.
+    lost_start: Option<LostStart>,
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
@@ -240,14 +258,28 @@ impl Line {
         self.held = true;
     }
 
-    /// Whether starts and cancels wait for the next poll.
-    pub(super) fn held(&self) -> bool {
-        self.held
+    /// A start goes: how often its first read is sent. All the client's
+    /// settings allow, but right after one that went unanswered on a device
+    /// that is there, as often as the device's requests have to be: the
+    /// next points may never answer either, and each is asked alone too
+    /// before it counts as silent.
+    pub(super) fn start_goes(&mut self) -> Attempts {
+        match self.lost_start.take() {
+            Some(LostStart { there: true, .. }) => Attempts::Most(self.tries.needed()),
+            _ => Attempts::Budget,
+        }
+    }
+
+    /// The start that went took `took` and was left unanswered, the device
+    /// being `there` as a probe told: the next may be too.
+    pub(super) fn start_lost(&mut self, took: Duration, there: bool) {
+        self.lost_start = Some(LostStart { took, there });
     }
 
     /// A poll goes, or there is nothing to poll now.
     pub(super) fn polls(&mut self) {
         self.held = false;
+        self.lost_start = None;
         self.gap = true;
     }
 
@@ -465,11 +497,23 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The start of `process` ended with its first read unanswered, whose
-    /// `silence` that was found. On a silent device it waits for the device
-    /// at the head of the starts queued; otherwise no other goes before the
-    /// next poll.
-    pub(super) fn start_unanswered(&mut self, process: u32, silence: Silence) {
+    /// Whether starts and cancels wait for the next poll: it tells whether
+    /// the device is there, or one like the start that went unanswered last
+    /// would hold it up. With nothing to poll there is none to wait for.
+    pub(super) fn starts_wait(&self) -> bool {
+        let now = Instant::now();
+        let late = |lost: LostStart| {
+            let next = self.schedule.next(now);
+            self.reads_any() && next.is_none_or(|due| now + lost.took > due)
+        };
+        let held = self.line.held || self.line.lost_start.is_some_and(late);
+        held && !self.rows.is_empty()
+    }
+
+    /// The start of `process`, which took `took`, ended with its first read
+    /// unanswered, whose `silence` that was found. On a silent device it
+    /// waits for the device at the head of the starts queued.
+    pub(super) fn start_unanswered(&mut self, process: u32, silence: Silence, took: Duration) {
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };
@@ -485,7 +529,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.locate_all();
             }
         }
-        self.line.hold();
+        self.line.start_lost(took, silence == Silence::Object);
     }
 
     /// A point arrives: on a silent device it is unreachable from the start,

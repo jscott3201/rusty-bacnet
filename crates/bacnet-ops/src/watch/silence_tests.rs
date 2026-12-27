@@ -27,6 +27,7 @@ mod object;
 mod probes;
 mod random;
 mod size;
+mod starts;
 
 /// The APDU timeouts, in seconds, and the retries each claim is tested
 /// with: the lab's, a short pair without retries, and the client's

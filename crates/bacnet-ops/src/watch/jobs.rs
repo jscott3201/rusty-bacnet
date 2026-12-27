@@ -91,6 +91,8 @@ pub(super) struct Started {
 
 /// What a start may ask of its device beside its own requests.
 pub(super) struct Asking {
+    /// How often the first read is sent at most.
+    pub(super) attempts: Attempts,
     /// The point may take one of the device's capped subscriptions.
     pub(super) slot: bool,
     /// The device may be asked which instance it is, no answer or table
@@ -267,7 +269,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
             error
         })
     };
-    let mut first = match tries.send(Attempts::Budget, read).await {
+    let mut first = match tries.send(asking.attempts, read).await {
         Ok(rows) => Ok(rows),
         Err(error) if unreachable(&error) => {
             let (point, failed) = ((&*shared, address), (error, whole));

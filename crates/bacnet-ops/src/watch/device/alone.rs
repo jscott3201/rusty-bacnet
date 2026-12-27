@@ -342,7 +342,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Whether the polls have any point to read, or to check.
-    fn reads_any(&self) -> bool {
+    pub(super) fn reads_any(&self) -> bool {
         let checks = self.inner.options.check_every.is_some();
         self.rows.values().any(|row| match row.mode {
             Mode::Polled => row.alone.joins(),

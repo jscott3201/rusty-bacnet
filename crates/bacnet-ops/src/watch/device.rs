@@ -174,6 +174,8 @@ enum Done {
     Started {
         process: u32,
         started: Box<Started>,
+        /// How long it took.
+        took: Duration,
     },
     /// The cancel of a process's subscription ended, as it did.
     Cancelled(u32, Holder, CancelEnd),
@@ -439,8 +441,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// that answers, the probes that settle a doubt go first ([`presence`]),
     /// then a queued op, then a poll of its polled points and the check
     /// reads due, and last a point asked alone ([`alone`]); once a start or
-    /// a cancel went unanswered, the others wait for the next poll. On a
-    /// silent device the ops go but starts and cancels, then its probe once
+    /// a cancel went unanswered, the others may have to wait for the next
+    /// poll ([`Device::starts_wait`]). On a silent device the ops go but starts and cancels, then its probe once
     /// the wait is over, or, the one before that unanswered, a cancel; with
     /// no points left the cancels end without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
@@ -464,7 +466,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return Some(job);
         }
         loop {
-            let held = self.line.held() && !self.rows.is_empty();
+            let held = self.starts_wait();
             if let Some(op) = self.take_op(|op| !held || !waits(op)) {
                 return self.run(op);
             }
@@ -472,7 +474,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 return Some(job);
             }
             // Nothing to poll at this instant: what waited for it goes.
-            if !held || self.line.held() {
+            if !held || self.starts_wait() {
                 return self.gap_job();
             }
         }
@@ -501,6 +503,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 let row = self.rows.get_mut(&process)?;
                 row.alone.restart();
                 let asking = Asking {
+                    attempts: self.line.start_goes(),
                     slot,
                     name,
                     probes,
@@ -515,12 +518,14 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.shared.lock().reference.restart();
                 let shared = Arc::clone(&row.shared);
                 let address = self.address.clone();
+                let from = Instant::now();
                 Some(Box::pin(async move {
                     let start = jobs::start(inner, shared, address, asking);
                     let started = charged(account, start).await;
                     Done::Started {
                         process,
                         started: Box::new(started),
+                        took: from.elapsed(),
                     }
                 }))
             }
@@ -552,7 +557,11 @@ impl<T: TransportPort + 'static> Device<T> {
     fn done(&mut self, done: Done) {
         self.heard_from(&done);
         match done {
-            Done::Started { process, started } => self.started(process, *started),
+            Done::Started {
+                process,
+                started,
+                took,
+            } => self.started(process, *started, took),
             Done::Cancelled(process, holder, ended) => {
                 self.lingering
                     .cancelled(process, ended == CancelEnd::Answered);
@@ -604,7 +613,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    fn started(&mut self, process: u32, mut started: Started) {
+    fn started(&mut self, process: u32, mut started: Started, took: Duration) {
         if started.nameless {
             self.line.nameless();
         }
@@ -785,12 +794,11 @@ impl<T: TransportPort + 'static> Device<T> {
             shared.set_state(seq, Some(Source::Poll), state, Some(note));
         }
         if let Some(silence) = silence {
-            self.start_unanswered(process, silence);
+            self.start_unanswered(process, silence, took);
         } else if lost {
-            // The first read was answered, and its subscription not: no
-            // other start goes before the next poll, which tells more.
+            // The first read was answered, and its subscription not.
             self.line.doubt();
-            self.line.hold();
+            self.line.start_lost(took, false);
             if let Some(instance) = shared.identity() {
                 self.locate(instance);
             }
