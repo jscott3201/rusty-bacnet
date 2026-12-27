@@ -21,6 +21,7 @@ use crate::tui::worker::watch::WatchOptions;
 
 const LAB: u32 = 100;
 const LAB_MAC: [u8; 6] = [10, 0, 0, 100, 0xBA, 0xC0];
+const READ_PROPERTY: u8 = 12;
 const SUBSCRIBE_COV: u8 = 5;
 const SUBSCRIBE_COV_PROPERTY: u8 = 28;
 
@@ -272,6 +273,17 @@ fn requests_in(
         .count()
 }
 
+/// Between `from`, when device 100 fell silent, and `to`, 300 s later, it is
+/// sent one small read after each wait, once each (#3188): 2 s doubling to a
+/// minute, each taking its 2 s timeout more. Looked at once the question is
+/// over that its answer to the hub's Who-Is cues, which has retries.
+fn probed_alone(site: &Site, from: tokio::time::Instant, to: tokio::time::Instant) {
+    let from = from + Duration::from_secs(20);
+    let probes = requests_in(site, 100, Some(READ_PROPERTY), from, to);
+    assert_eq!(probes, requests_in(site, 100, None, from, to), "no poll");
+    assert!((5..=6).contains(&probes), "{probes} probes");
+}
+
 /// Four devices without COV: every row is polled by RPM, and over 30 s the
 /// requests stay within the cap of 2 a second, which binds: each device on
 /// its own would be polled about once a second.
@@ -333,7 +345,6 @@ async fn devices_without_cov_are_polled_within_the_rate_cap() {
 /// initial subscription adds its own first reads at the separate backoff.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_is_polled_with_a_growing_wait() {
-    const RPM: u8 = 14;
     let silent = Quirks {
         silent: true,
         ..Quirks::default()
@@ -349,15 +360,7 @@ async fn a_silent_device_is_polled_with_a_growing_wait() {
     let from = tokio::time::Instant::now();
     site.run_for(Duration::from_secs(300)).await;
     let to = tokio::time::Instant::now();
-    // Each poll is sent four times (three retries) before it times out.
-    let reads = requests_in(&site, 100, Some(RPM), from, to) / 4;
-    // Preserve the ten-poll ceiling, allowing the three first reads from
-    // subscription retries: waits 30, 60 and 120 s, each ending 8 s later.
-    // The next 240 s wait cannot finish within this 300 s observation.
-    assert!(
-        (4..=10 + 3).contains(&reads),
-        "{reads} read transactions in 300 s"
-    );
+    probed_alone(&site, from, to);
     let row = &site.app.watch.rows()[0];
     assert!(row.value.as_ref().unwrap().is_err(), "{:?}", row.value);
     site.stop().await;

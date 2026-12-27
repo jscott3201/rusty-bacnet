@@ -86,7 +86,7 @@ impl Default for WatchOptions {
 
 /// The hub's settings for the watch list: what a row shows (its value
 /// with Status_Flags, named, with its units and state texts), polls down
-/// to a second apart, a silent device polled again after 2 s doubling to a
+/// to a second apart, a silent device probed after 2 s doubling to a
 /// minute, a failed subscription tried again after 30 s doubling to five
 /// minutes, and a row whose device isn't in the table given up.
 pub(crate) fn hub_options(options: &WatchOptions) -> hub::WatchOptions {

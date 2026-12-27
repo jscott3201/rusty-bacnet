@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | In doubt | at the start, nothing answered yet; and on the first request left unanswered | after a request left unanswered, the probes at once, one after another: any answer ends the doubt, and [`WatchOptions::silent_after`] unanswered in a row make the device silent |
 //! | Answering | on any answer, an Error, a Reject or an Abort included; a router's refusal is none | everything |
-//! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`]; no poll, no start and no point asked alone; a cancel only as the module above says |
+//! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`]; no poll, no start and no point asked alone; a cancel only as the module above says; a question that an announcement at the address cues still goes, as that is a sign of life |
 //!
 //! What follows an unanswered request is part of the job that sent it when
 //! that is a poll, a start or a point asked alone, so the answer is known as
