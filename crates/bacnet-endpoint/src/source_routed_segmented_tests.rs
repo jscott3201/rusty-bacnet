@@ -4,9 +4,8 @@
 //! it: a refusal frees both, and the turn ends with the request, not with
 //! its caller.
 //!
-//! After a routed request of several segments the node holds that path
-//! for the APDU timeout times (retries + 1), so these nodes time out in
-//! 3 s, keeping that hold shorter than the waits measured here.
+//! These nodes time out in 3 s and don't retry, which is shorter than the
+//! waits measured here.
 use super::*;
 
 /// How far apart the node sends requests to one station.

@@ -69,8 +69,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// File then empty; and [`ScPortFault::MayBeEmpty`] when either request
     /// ends any other way, the File's state then not known: no answer, as a
     /// timeout, an Abort, or a failure here before the request went. A
-    /// following handle sends only where it holds the device, as a write
-    /// does.
+    /// request held back from the ones kept [`together`](Self::together)
+    /// never went, so the File's state is known: [`OpsError::Together`] for
+    /// File_Size 0, the File as it was, and `Emptied` for the certificate's
+    /// write. A following handle sends only where it holds the device, as a
+    /// write does.
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
     pub async fn stage_sc_certificate(
@@ -135,6 +138,8 @@ impl<T: TransportPort + 'static> Device<T> {
         match self.change_sent(&at, sent.await).await {
             Ok(()) => {}
             Err(refused) if answered(&refused) => return Err(refused),
+            // Held back here with nothing sent (#3231): the File is as it was.
+            Err(held @ OpsError::Together(_)) => return Err(held),
             Err(source) => return Err(may_be_empty(false, source)),
         }
         let AtomicWriteFileRequest { access, .. } = request;
@@ -144,7 +149,8 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         match self.change_sent(&at, sent.await).await {
             Ok(_) => {}
-            Err(source) if answered(&source) => {
+            // Refused, or held back here (#3231): it changed nothing.
+            Err(source) if answered(&source) || matches!(source, OpsError::Together(_)) => {
                 let source = Box::new(source);
                 return Err(OpsError::ScPort(ScPortFault::Emptied {
                     slot,

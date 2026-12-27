@@ -160,8 +160,8 @@ pub(super) async fn rescue<T: TransportPort + 'static>(
             // was left unanswered.
             reader.rpm &= !whole;
             let wanted = first.properties();
-            let texts = async { Ok(state_texts(&mut reader, shared.point.object, &wanted).await) };
-            rows.extend(probes.tries.send(way.needed(), texts).await?);
+            let texts = state_texts(&mut reader, shared.point.object, &wanted);
+            rows.extend(probes.tries.within(way.needed(), texts).await);
         }
         Ok(Rescued {
             first: Ok(rows),

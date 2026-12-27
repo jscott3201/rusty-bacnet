@@ -367,6 +367,29 @@ fn static_refusals_take_no_reject_reason() {
     }
 }
 
+/// A request held back from the ones kept together (#3231) displays as its
+/// reason alone, which leads with nothing having been sent, and is no
+/// peer's answer and no syntax fault.
+#[test]
+fn a_held_back_request_says_nothing_was_sent() {
+    for (held, text) in [
+        (
+            TogetherError::TimeOver,
+            "not sent: the requests kept together are past their longest time",
+        ),
+        (
+            TogetherError::GateHeld,
+            "not sent: other requests kept together hold this device",
+        ),
+    ] {
+        let error = Error::from(held);
+        assert!(matches!(error, Error::Together(why) if why == held));
+        assert_eq!(error.to_string(), text);
+        assert!(core::error::Error::source(&error).is_none());
+        assert!(error.remote().is_none() && error.reject_reason().is_none());
+    }
+}
+
 #[test]
 fn range_error_display() {
     let err = Error::from(RangeError::new("instance number {} exceeds max 4194303").with_value(5));
@@ -590,7 +613,7 @@ fn network_reject_display_names_router_network_and_reason() {
     ];
     for (router, link, reason, text) in cases {
         let reject = NetworkReject::new(router, link, 7, reason);
-        let later = "; an earlier attempt may have reached the device";
+        let later = "; the request may have reached the device";
         assert_eq!(reject.what().to_string(), text);
         assert_eq!(reject.to_string(), format!("{text}{later}"));
         assert_eq!(

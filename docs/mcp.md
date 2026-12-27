@@ -15,7 +15,7 @@ page. Experimental in 0.16.
 | Piece | Where | What it does |
 |---|---|---|
 | `bacnet-mcp` | `crates/bacnet-mcp` | `McpServer<T>`: the tool surface, prompts, policy, untrusted-text envelope, signed cursors. Out of `default-members`; publishable, because the CLI depends on it. Default feature `stdio`. |
-| Client extensions | `bacnet-ops` | `RequestLimits::with_network_rates`, `turn` and `slot`, gates keyed by `DeviceAddress` (#2560); per-caller `Account` and `TokenBucket` through `limits::charged`; `Client::who_is`, `discover_routers`, `devices`, `device` (a `Device` handle, #2560), `address_style`; `Device::read_trend` charged per request; `alarm_summary` and `enrollment_summary`; `point_records`, the inventory's records of the objects named, in its batches, and `point_batch`, how many one request reads: the inventory's and the 223 export's pages, a batch a call (#2436, #2785) |
+| Client extensions | `bacnet-ops` | `RequestLimits::with_network_rates`, `turn` and `slot`, gates keyed by `DeviceAddress` (#2560), requests to one device kept together (#3231); per-caller `Account` and `TokenBucket` through `limits::charged`; `Client::who_is`, `discover_routers`, `devices`, `device` (a `Device` handle, #2560), `address_style`; `Device::read_trend` charged per request; `alarm_summary` and `enrollment_summary`; `point_records`, the inventory's records of the objects named, in its batches, and `point_batch`, how many one request reads: the inventory's and the 223 export's pages, a batch a call (#2436, #2785) |
 | Decoder | `bacnet_ops::decode`, `bacnet_ops::decode::tree` | The capture screen's frame summary and field tree, moved from the CLI for `bacnet_decode`: any tapped link (B/IP, B/IPv6, BACnet/SC, MS/TP), or a bare NPDU or APDU; a field quoting a character string is marked as device text |
 | Watch hub | `bacnet-ops::watch` | `Hub`: one managed COV subscription or poller per point, shared by every listener, holding the latest values (phase 2); `Client::device_events` |
 | `bacnet mcp` | `crates/bacnet-cli/src/mcp.rs` | `serve --stdio [--profile NAME] [--passive]`, `connect [--profile NAME]` (#2185) and `authorize --profile NAME`, behind the CLI feature `mcp` (which brings `tui`, for the profiles; the release binaries include it from 0.15.0, and a source build enables it with `--features mcp`). Classified `Read` in `bacnet_tool::class`. |
@@ -894,10 +894,12 @@ Nothing that needs traffic is offered.
   the link's own form, or `0x` and hex where the transport doesn't name
   its link, #2926, `refused_by` for a farther router that sent it,
   `network`, `reason` in kebab case, `reason_number`, and `reached_device`,
-  `no` when the request sent one frame and `unknown` once a retry or a
-  segment went first, #2724), `timeout` (with `router_busy`, the router and
-  network, when a router said it was busy before the request timed out)
-  and `failed` did. An unknown tool or arguments outside the schema are
+  `no` when the reject was for the request's one frame and `unknown` once a
+  retry or a segment went first, or while the reject may have been for an
+  earlier request, #2724, #3240; after one got no answer, requests that
+  follow each other to a network its router refuses all say `unknown`),
+  `timeout` (with `router_busy`, the router and network, when a router said
+  it was busy before the request timed out) and `failed` did. An unknown tool or arguments outside the schema are
   JSON-RPC errors (-32602), and so is a tool this configuration doesn't
   list (a passive server's read tools). A test checks every tool's
   results, success and error, against its output schema. A cancelled call

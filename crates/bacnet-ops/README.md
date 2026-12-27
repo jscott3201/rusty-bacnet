@@ -15,8 +15,9 @@ targets, values and devices the same way and obey the same request limits.
 - `format` and `label`: property values as display text, and how objects,
   properties and command priorities are named.
 - `limits`: a global request-rate cap, one outstanding confirmed request
-  per device, optional rates per network, and per-caller accounts with
-  their own token buckets.
+  per device, optional rates per network, per-caller accounts with
+  their own token buckets, and requests to one device kept together
+  (`Device::together`).
 - `client`: `Client`, the read operations over a `BACnetClient`:
   properties (by ReadPropertyMultiple, falling back to ReadProperty),
   the object list, a device summary, trend log pages, alarms and the

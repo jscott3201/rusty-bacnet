@@ -405,7 +405,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &[u8],
         limits: &mut SegmentedRequestLimits<'_>,
     ) -> Diverted {
-        drop(limits.routed_path_lease.take());
+        // Matched out of the `Option`, so that the lease's own drop glue has a
+        // caller besides the `Option`'s. With that one caller the compiler
+        // folded the two into one function, and every confirmed request then
+        // called it to drop its `None` (16 to 20 instructions each, #3240).
+        if let Some(lease) = limits.routed_path_lease.take() {
+            drop(lease);
+        }
         self.audited_request(
             auditor,
             *limits.named,

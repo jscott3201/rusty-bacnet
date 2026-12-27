@@ -442,7 +442,7 @@ async fn send<R>(
     origin: Option<Origin>,
     request: impl Future<Output = Result<R, Error>>,
 ) -> Result<R, Error> {
-    let _turn = limits.turn(device).await;
+    let _turn = limits.turn(device).await?;
     let request = async {
         match origin {
             Some(origin) => with_origin(origin, request).await,

@@ -52,7 +52,7 @@ fn hold_the_gate(lab: &Lab, hold: Duration) -> tokio::task::JoinHandle<()> {
         // queues behind it, and the write's own turn behind this.
         tokio::time::sleep(Duration::from_millis(100)).await;
         let at = bacnet_ops::DeviceAddress::local(&super::LAB_MAC).unwrap();
-        let turn = limits.turn(&at).await;
+        let turn = limits.turn(&at).await.unwrap();
         tokio::time::sleep(hold).await;
         drop(turn);
     })

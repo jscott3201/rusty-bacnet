@@ -231,8 +231,8 @@ fn a_step_that_left_something_unknown_fails() {
     assert!(printed(done("stage", Outcome::Ack, json!({ "octets": 900 }))).is_ok());
 }
 
-/// A high-level error as the audit log's outcome: the device's policy, and
-/// its other refusals.
+/// A high-level error as the audit log's outcome: the device's policy, its
+/// other refusals, and a request held back here, which wasn't sent (#3231).
 #[test]
 fn an_error_is_recorded_as_its_outcome() {
     use bacnet_types::error::Error as LowLevel;
@@ -245,4 +245,6 @@ fn an_error_is_recorded_as_its_outcome() {
         code: ErrorCode::WRITE_ACCESS_DENIED,
     };
     assert_eq!(outcome(&refused), Outcome::Refused(other));
+    let held = OpsError::Together(bacnet_types::error::TogetherError::TimeOver);
+    assert_eq!(outcome(&held), Outcome::NotSent(held.to_string()));
 }

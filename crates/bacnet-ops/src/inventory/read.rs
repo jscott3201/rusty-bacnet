@@ -468,7 +468,10 @@ async fn summary<T: TransportPort + 'static>(
     let wanted = Wanted::List(&DEVICE_PROPERTIES);
     let (rows, via) = match reader.properties(object, wanted).await {
         Err(Halt::Device(error))
-            if reader.rpm && !unreachable(&error) && rpm_failure(&error) == RpmFailure::Other =>
+            if reader.rpm
+                && !unreachable(&error)
+                && !matches!(error, Error::Together(_))
+                && rpm_failure(&error) == RpmFailure::Other =>
         {
             tracing::debug!(
                 "{object}: the RPM failed as a whole ({error}); reading one property at a time"

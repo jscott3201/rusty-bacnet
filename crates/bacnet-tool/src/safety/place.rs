@@ -36,7 +36,9 @@ const FIND_FOR: Duration = Duration::from_secs(3);
 pub enum Unsent {
     /// The client has no way there: a routed address the discovery table
     /// has no row for (so no router), or a device a Who-Is found no row
-    /// for.
+    /// for. Or [`Error::Together`]: the question of which device is there,
+    /// or the change's turn, was held back from requests kept together
+    /// (#3231).
     Client(Error),
     /// Another device is at the address now: the discovery table's row
     /// there, or the device's own answer to a read of its Device object's
@@ -110,8 +112,10 @@ pub enum Unsent {
         why: String,
     },
     /// A revert of an entry kept without an address whose device couldn't
-    /// be placed, nothing asked: the Who-Is for it couldn't be sent, or the
-    /// discovery table was full once it settled (#2824).
+    /// be placed: the Who-Is for it couldn't be sent, or the discovery table
+    /// was full once it settled (#2824), nothing asked then; or a question
+    /// of which device answers at a claim was held back from requests kept
+    /// together ([`OpsError::Together`], #3231).
     Unplaced(OpsError),
 }
 
@@ -188,6 +192,7 @@ impl From<Error> for Unsent {
 
 /// What the devices at addresses with no row said they are, in one call
 /// of the desk: a revert of several entries at one such address asks once.
+/// A question held back (#3231) got no answer, so the next entry asks.
 #[derive(Debug, Default)]
 pub(super) struct Asked(Vec<(DeviceAddress, Result<u32, String>)>);
 
@@ -205,7 +210,7 @@ impl Asked {
         let answer = match self.0.iter().find(|(at, _)| *at == key) {
             Some((_, answer)) => answer.clone(),
             None => {
-                let answer = ask(client, rate, address).await;
+                let answer = ask(client, rate, address).await?;
                 self.0.push((key, answer.clone()));
                 answer
             }
@@ -229,12 +234,18 @@ impl Asked {
 }
 
 /// Ask the device at `address` which it is, by the wildcard instance (the
-/// read the device handles use, #2560): one unicast, no Who-Is.
+/// read the device handles use, #2560): one unicast, no Who-Is. What it
+/// said, or why it said nothing usable.
+///
+/// # Errors
+///
+/// [`Error::Together`] when the question was held back (#3231): it wasn't
+/// asked.
 async fn ask<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
     address: &DeviceAddress,
-) -> Result<u32, String> {
+) -> Result<Result<u32, String>, Error> {
     let never = AtomicBool::new(false);
     let mut reader = Reader {
         client,
@@ -244,10 +255,12 @@ async fn ask<T: TransportPort + 'static>(
         cancel: &never,
         rpm: true,
     };
-    reader.instance().await.map_err(|halt| match halt {
-        Halt::Device(error) => error.to_string(),
-        Halt::Cancelled => "the read was cancelled".into(),
-    })
+    match reader.instance().await {
+        Ok(found) => Ok(Ok(found)),
+        Err(Halt::Device(held @ Error::Together(_))) => Err(held),
+        Err(Halt::Device(error)) => Ok(Err(error.to_string())),
+        Err(Halt::Cancelled) => Ok(Err("the read was cancelled".into())),
+    }
 }
 
 /// The turn at the gate of `address`, the one its reads take too (#2560),
@@ -267,7 +280,8 @@ async fn ask<T: TransportPort + 'static>(
 /// [`Unsent::OtherDevice`] when the row at the address, or the device's
 /// answer, names another instance; [`Unsent::Unidentified`] when a local
 /// address with no row doesn't answer that; and [`Unsent::Client`] with
-/// [`Error::UnknownDevice`] for a routed address the table has no row for.
+/// [`Error::UnknownDevice`] for a routed address the table has no row for,
+/// or with [`Error::Together`] when the question or the turn was held back.
 /// The caller reports the change as not sent.
 pub async fn turn<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
@@ -345,7 +359,8 @@ async fn claimed<T: TransportPort + 'static>(
 /// Who-Is when `look` is false, [`Unsent::Contested`] for an entry without
 /// an address whose instance two or more addresses may be,
 /// [`Unsent::Unconfirmed`] for one whose one claim didn't answer as it,
-/// [`Unsent::Withheld`] for an address `gate` refused, and
+/// [`Unsent::Withheld`] for an address `gate` refused,
+/// [`Unsent::Unplaced`] when the Who-Is or a question couldn't be sent, and
 /// [`Unsent::Client`] when a Who-Is found nothing.
 ///
 /// [`Caller::may_look`]: super::desk::Caller::may_look
@@ -386,9 +401,9 @@ pub async fn revert_address<T: TransportPort + 'static>(
                     device: format!("device {instance}"),
                 })
             }
-            Err(error @ (OpsError::Client(_) | OpsError::TableFull { .. })) => {
-                Err(Unsent::Unplaced(error))
-            }
+            Err(
+                error @ (OpsError::Client(_) | OpsError::TableFull { .. } | OpsError::Together(_)),
+            ) => Err(Unsent::Unplaced(error)),
             Err(_) => Err(Unsent::Client(Error::UnknownDevice {
                 device: instance.to_string(),
             })),

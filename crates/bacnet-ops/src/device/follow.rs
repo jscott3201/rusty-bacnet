@@ -31,7 +31,7 @@ use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
 // The discovery table's clock, which is Tokio's: a paused test clock moves it.
 use bacnet_transport::runtime_clock::now;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, TogetherError};
 use tokio::sync::broadcast::error::TryRecvError;
 
 use super::confirm::{Answer, left_silence, silence};
@@ -179,7 +179,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// When the device here isn't the instance:
     /// [`Error::UnknownDevice`] with no other address claiming it, or one
     /// that doesn't answer as it, and [`Error::AmbiguousDevice`] with two
-    /// or more. Nothing but those asks is sent then.
+    /// or more. Nothing but those asks is sent then. [`Error::Together`]
+    /// when either ask was held back (#3231): which device is here isn't
+    /// known, and no other's value may be read as this one's.
     pub(crate) async fn target(&self) -> Result<DeviceAddress, Error> {
         let here = self.address();
         let Pin::Follows {
@@ -190,13 +192,13 @@ impl<T: TransportPort + 'static> Device<T> {
         else {
             return Ok(here);
         };
-        if self.client.holds(&here, *instance).await || self.client.stays(&here, *instance).await {
+        if self.client.holds(&here, *instance).await || self.client.stays(&here, *instance).await? {
             return Ok(here);
         }
         let key = self.client.key(*network, *instance);
         match self.client.elsewhere(*instance, key.0, &here).await {
             Elsewhere::Moved(to) | Elsewhere::Shared { to, .. } => {
-                match self.client.answers_as(&to, *instance).await {
+                match self.client.answers_as(&to, *instance).await? {
                     true => Ok(self.client.move_to(key, followed, &here, to)),
                     false => Err(unknown(*instance, *network)),
                 }
@@ -224,7 +226,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// is silent or another device. Nothing but the ask is sent then. For a
     /// place placed again, as a new handle's placement fails
     /// ([`OpsError::Ambiguous`] when another address answers as the
-    /// instance too).
+    /// instance too). [`OpsError::Together`] when the ask was held back
+    /// (#3231): a write never goes unasked where the table has another
+    /// device.
     pub(crate) async fn write_target(&self) -> Result<DeviceAddress, OpsError> {
         let here = self.address();
         let Pin::Follows {
@@ -247,7 +251,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return Ok(here);
         }
         let answer = self.client.which_at(&here, *instance, left_silence).await;
-        if stays_on(answer, *instance) {
+        if stays_on(answer, *instance)? {
             return Ok(here);
         }
         Err(self.not_confirmed(here, Some(answer)).await)
@@ -374,7 +378,7 @@ impl<T: TransportPort + 'static> Client<T> {
             return Joining::Join(followed);
         }
         match self.which_at(&here, instance, left_silence).await {
-            Answer::Unclear | Answer::Failed => Joining::Join(followed),
+            Answer::Unclear | Answer::Failed | Answer::Together(_) => Joining::Join(followed),
             answer if answer.confirms(instance) => Joining::Join(followed),
             answer => Joining::Ask(Some((here, Some(answer)))),
         }
@@ -512,8 +516,19 @@ impl<T: TransportPort + 'static> Client<T> {
     /// the wildcard for the first time). The second only counts for a place
     /// a handle moves to once its own place was asked and didn't answer as
     /// the instance (#2795): its callers ask that first.
-    pub(crate) async fn answers_as(&self, address: &DeviceAddress, instance: u32) -> bool {
-        self.which_at(address, instance, silence).await.instance() == Some(instance)
+    ///
+    /// # Errors
+    ///
+    /// When the question was held back (#3231): it isn't known.
+    async fn answers_as(
+        &self,
+        address: &DeviceAddress,
+        instance: u32,
+    ) -> Result<bool, TogetherError> {
+        match self.which_at(address, instance, silence).await {
+            Answer::Together(held) => Err(held),
+            answer => Ok(answer.confirms(instance)),
+        }
     }
 
     /// Whether a handle following `instance` stays at `here`, the device
@@ -521,7 +536,15 @@ impl<T: TransportPort + 'static> Client<T> {
     /// as the instance, or says nothing of which it is (another error, a
     /// Reject or an Abort), or the client failed the ask, a router's reject
     /// included. Only silence or another device moves a handle (#2795).
-    pub(crate) async fn stays(&self, here: &DeviceAddress, instance: u32) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// When the question was held back (#3231): it isn't known.
+    pub(crate) async fn stays(
+        &self,
+        here: &DeviceAddress,
+        instance: u32,
+    ) -> Result<bool, TogetherError> {
         stays_on(self.which_at(here, instance, left_silence).await, instance)
     }
 
@@ -543,6 +566,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// # Errors
     ///
     /// [`Error::AmbiguousDevice`] when two or more other addresses claim it.
+    /// With no route to `from`, so with nothing of the read sent,
+    /// [`Error::Together`] when a question was held back (#3231); a read
+    /// that went out keeps its own error then.
     pub(crate) async fn relocate(
         &self,
         key: FollowKey,
@@ -564,6 +590,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 // Another device answers there, or none, asked: look
                 // elsewhere.
                 Ok(_) | Err(OpsError::UnknownDevice { asked: Some(_), .. }) => {}
+                Err(OpsError::Together(held)) => return Err(held.into()),
                 // Nothing asked (a clone that sends no Who-Is), or the
                 // client failed: no word of the device's.
                 Err(_) => return Ok(None),
@@ -572,23 +599,34 @@ impl<T: TransportPort + 'static> Client<T> {
         let Some(to) = self.candidate(key, followed, from, wait).await? else {
             return Ok(None);
         };
-        if !routeless && self.stays(from, key.1).await {
-            tracing::debug!(
-                "device {} is said to answer at {to}, and still answers at {from}; the handle \
-                 stays",
-                key.1
-            );
-            return Ok(None);
+        if !routeless {
+            match self.stays(from, key.1).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::debug!(
+                        "device {} is said to answer at {to}, and still answers at {from}; the \
+                         handle stays",
+                        key.1
+                    );
+                    return Ok(None);
+                }
+                // Held back: the read keeps the error it ended with.
+                Err(_) => return Ok(None),
+            }
         }
-        if !self.answers_as(&to, key.1).await {
-            tracing::debug!(
-                "device {} is said to answer at {to}, which doesn't answer as it; the handle \
-                 stays at {from}",
-                key.1
-            );
-            return Ok(None);
+        match self.answers_as(&to, key.1).await {
+            Ok(true) => Ok(Some(self.move_to(key, followed, from, to))),
+            Ok(false) => {
+                tracing::debug!(
+                    "device {} is said to answer at {to}, which doesn't answer as it; the handle \
+                     stays at {from}",
+                    key.1
+                );
+                Ok(None)
+            }
+            Err(held) if routeless => Err(held.into()),
+            Err(_) => Ok(None),
         }
-        Ok(Some(self.move_to(key, followed, from, to)))
     }
 
     /// Where `key`'s instance may be now, for a following handle whose
@@ -663,16 +701,19 @@ impl<T: TransportPort + 'static> Client<T> {
     /// handles sharing `followed` last reached it, never on every network,
     /// unless they sent one less than [`QUIET`] ago: who answers it decides
     /// their next timeout. A Who-Is that can't be sent is one asked all the
-    /// same.
+    /// same, but for one held back from requests kept together (#3231): the
+    /// next timeout asks then.
     async fn ask(&self, key: FollowKey, followed: &Followed) {
         let (_, instance) = key;
         let Ok(range) = DeviceInstanceRange::single(instance) else {
             return;
         };
         let asked = now();
+        let before;
         {
             let mut place = lock(followed);
-            let recent = place.asked.is_some_and(|last| {
+            before = place.asked;
+            let recent = before.is_some_and(|last| {
                 asked
                     .checked_duration_since(last)
                     .is_none_or(|since| since < QUIET)
@@ -688,6 +729,9 @@ impl<T: TransportPort + 'static> Client<T> {
         let scope = Scope::from(ResolveScope::on(seen));
         if let Err(error) = self.who_is(&scope, Some(range)).await {
             tracing::debug!("asking where device {instance} went: {error}");
+            if matches!(error, OpsError::Together(_)) {
+                lock(followed).asked = before;
+            }
         }
     }
 
@@ -911,11 +955,18 @@ impl<T: TransportPort + 'static> Client<T> {
 /// which it is ([`Client::stays`]): as the instance, or with no word of
 /// which it is (another error, a Reject or an Abort, or the client's own
 /// failure). Only silence or another device moves a handle (#2795).
-pub(super) fn stays_on(answer: Answer, instance: u32) -> bool {
+///
+/// # Errors
+///
+/// When the question was held back (#3231). It wasn't asked, so the caller
+/// sends nothing on: the table may have another device there, and the
+/// requests that held the question back may be done before the next one.
+pub(super) fn stays_on(answer: Answer, instance: u32) -> Result<bool, TogetherError> {
     match answer {
-        Answer::Is(found) | Answer::Has(found) => found == instance,
-        Answer::Unclear | Answer::Failed => true,
-        Answer::Not | Answer::Silent => false,
+        Answer::Is(found) | Answer::Has(found) => Ok(found == instance),
+        Answer::Unclear | Answer::Failed => Ok(true),
+        Answer::Not | Answer::Silent => Ok(false),
+        Answer::Together(held) => Err(held),
     }
 }
 

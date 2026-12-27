@@ -2666,7 +2666,10 @@ CLI's `sc-cert` command.
     staged again. That covers no answer, a failure before the request
     went, and every Abort: the client aborts a segmented reply itself
     after the device has done the request, so an Abort never says the
-    request was not carried out.
+    request was not carried out. A write held back from requests kept
+    together (#3231) never went, so the File's state is known: as it was
+    for File_Size 0 (`OpsError::Together`), empty for the certificate
+    (`Emptied`).
     There is one stager per File: two stages to one File at once can
     interleave, and nothing on the client orders them. It needs
     `sc-tls`, so no build has a weaker check.

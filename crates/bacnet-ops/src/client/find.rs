@@ -287,7 +287,7 @@ impl<T: TransportPort + 'static> Client<T> {
         // Who-Is's does; a global one takes the global slot alone.
         self.limits()
             .slot(request.scope.network(client.network_number()))
-            .await;
+            .await?;
         let heard = replies(
             client,
             &request.scope,

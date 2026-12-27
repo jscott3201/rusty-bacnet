@@ -38,7 +38,7 @@ async fn spacing(limits: &RequestLimits) -> u128 {
         let mut mac = [0; 6];
         mac[2..].copy_from_slice(&device.to_be_bytes());
         let at = bacnet_ops::DeviceAddress::local(&mac).unwrap();
-        drop(limits.turn(&at).await);
+        drop(limits.turn(&at).await.unwrap());
     }
     let spent = Instant::now() - start;
     tokio::time::sleep(Duration::from_secs(1)).await;

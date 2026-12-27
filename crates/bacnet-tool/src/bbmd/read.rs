@@ -33,7 +33,9 @@ pub async fn read_bdt<T: TransportPort + 'static>(client: &Client<T>, bbmd: Sock
     let Some(bip) = bip(client) else {
         return Outcome::Unreachable(NOT_BIP.into());
     };
-    client.limits().slot(Some(0)).await;
+    if let Err(refused) = client.limits().slot(Some(0)).await {
+        return Outcome::Unreachable(refused.to_string());
+    }
     settle(bip.read_bdt(&mac(bbmd)).await, |e| BdtRow::from(e))
 }
 
@@ -45,7 +47,9 @@ pub async fn read_fdt<T: TransportPort + 'static>(
     let Some(bip) = bip(client) else {
         return Outcome::Unreachable(NOT_BIP.into());
     };
-    client.limits().slot(Some(0)).await;
+    if let Err(refused) = client.limits().slot(Some(0)).await {
+        return Outcome::Unreachable(refused.to_string());
+    }
     settle(bip.read_fdt(&mac(bbmd)).await, |e| FdtRow::from(e))
 }
 

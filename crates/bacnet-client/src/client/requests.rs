@@ -487,7 +487,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             self.note_answer(sized_by, &response);
         }
         if let Some(lease) = path_lease.as_ref() {
-            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), &mut response);
+            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), false, &mut response);
         }
         guard.mark_completed();
         response.and_then(Self::confirmed_response_result)

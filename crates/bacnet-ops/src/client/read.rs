@@ -171,6 +171,8 @@ pub fn unreachable(error: &Error) -> bool {
 ///   [`Error::LimitReached`] (a client out of invoke IDs). Each is the
 ///   client's or the link's own refusal: a stopped local link is not a
 ///   device that stopped answering, so [`unreachable()`] doesn't count it.
+/// - [`Error::Together`]: the request was held back from the ones kept
+///   [`together`](crate::Device::together) (#3231). Nothing of it was sent.
 /// - [`Error::RequestCutOff`]: the client or its link stopped under the
 ///   request before an answer came (the client's own stop, its node's, or
 ///   the link's after the request went out). With `sent: true` it **may
@@ -201,6 +203,7 @@ pub fn failed_locally(error: &Error) -> bool {
             | Error::InvalidArgument(_)
             | Error::Unsupported(_)
             | Error::LimitReached(_)
+            | Error::Together(_)
             | Error::Encode(_)
             | Error::UnknownDevice { .. }
             | Error::UnsupportedTransport { .. }
@@ -280,7 +283,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Halt::Cancelled);
         }
-        let turn = self.rate.turn(&self.gate()).await;
+        let turn = self
+            .rate
+            .turn(&self.gate())
+            .await
+            .map_err(|refused| Halt::Device(refused.into()))?;
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Halt::Cancelled);
         }
@@ -567,8 +574,12 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 };
                 return Ok((read, None));
             }
-            // Element 0 would only time out too.
-            Err(Halt::Device(error)) if unreachable(&error) => return Err(Halt::Device(error)),
+            // Element 0 would only fail the same way.
+            Err(Halt::Device(error))
+                if unreachable(&error) || matches!(error, Error::Together(_)) =>
+            {
+                return Err(Halt::Device(error));
+            }
             Err(Halt::Device(error)) => error,
             Err(Halt::Cancelled) => return Err(Halt::Cancelled),
         };
@@ -581,6 +592,8 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 Some([PropertyValue::Unsigned(n)]) => u32::try_from(*n).unwrap_or(u32::MAX),
                 _ => return Err(Halt::Device(whole)),
             },
+            // Held back here (#3231), not the device's word on its list.
+            Err(Halt::Device(held @ Error::Together(_))) => return Err(Halt::Device(held)),
             Err(Halt::Device(_)) => return Err(Halt::Device(whole)),
             Err(Halt::Cancelled) => return Err(Halt::Cancelled),
         };

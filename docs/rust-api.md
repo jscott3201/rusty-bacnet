@@ -525,9 +525,11 @@ once (#2724): `NetworkReject` holds the router's MAC (`router`, a
 `bacnet_npdu::Mac`), the client's `link`, the `network`, the `reason` (a
 `bacnet_npdu::RejectMessageReason`), `refused_by` (the network and MAC of a
 farther router that sent it, when the reject came through the first one) and
-`single_frame`: `true` when the request had sent one frame, so the device
-never received it; `false` after a retry or a segment, when an earlier
-attempt may have reached the device and a write may have taken effect. Its
+`single_frame`: `true` when the reject was for the one frame the request had
+sent, so the device never received it. `false` when the device may have it
+and a write may have taken effect: after a retry or a segment, and after one
+frame while the reject may have been for an earlier request through the same
+router to the same network, since a reject names no request (#3240). Its
 text names the router in the link's own form (`10.0.0.1:47808`, `mstp:5`,
 `bip6:0x0004D2`, hex on BACnet/SC), the network, the reason by name and
 number, and which of those holds, such as "Reject-Message-To-Network from
@@ -11010,12 +11012,11 @@ a station whose longer MAC leaves less than the minimum is still refused as
 `Error::RoutedPathTooLong` when it is made.
 
 Both methods are synchronous and apply at once (#2683). They send nothing and
-wait neither for a request on the path nor out the hold a request with no
-answer leaves (the APDU timeout times the attempts, #2651). A request waiting
-out the hold still waits it out, then goes sized to the new limit; a reason-4
-reject that lands in the hold is still discarded. A request sized before the
-change keeps its size, and a reject for it teaches the path nothing. Requests
-to one path still go one at a time. A request takes its turn only as it is
+don't wait for a request on the path. A request waiting its turn there goes
+out sized to the new limit; one sized before the change keeps its size, and a
+reject for it teaches the path nothing. Confirmed requests to one path go one
+at a time, and the next goes out the moment the one before it ended, whether
+it was answered or not (#3240). A request takes its turn only as it is
 polled (#2759): one left unpolled while it waits its turn, parked in a
 `select!` arm or a `buffer_unordered` stream while the caller awaits
 something else, holds the path for nobody and is passed over until it is
@@ -11102,13 +11103,10 @@ matching Reject-Message-To-Network reason 4 completes only the active owner as
 request has sent as an exclusive upper bound: a reject may answer any of its
 frames, such as a full segment sent before a smaller final one (#2651).
 Learned negative evidence lasts for the client lifetime
-and has no widening TTL. Both configuration methods wait for an active owner,
-and for a request queued on the path, which holds it while it waits out a
-hold; they don't wait out a hold themselves (#2667). A change made while the
-path is held after a request with no answer applies at once and leaves the
-hold in place, so the next request still waits it out, at the new limit; a
-reason 4 that lands in the hold finds no active request and is discarded, as
-any reject there is, so it can't move the new limit. Configuring replaces the
+and has no widening TTL. Both configuration methods apply at once, ahead of
+the requests waiting for the path (#2683). A reason 4 that comes while no
+request is active on the path is discarded, as any reject is then, so it
+can't move the new limit. Configuring replaces the
 prior value and deliberately resets learned evidence, while clearing removes
 configured and learned evidence; clearing a path the client holds nothing for
 reserves no entry, so it can't fail for capacity. Active Clause 19.4
@@ -11116,38 +11114,57 @@ path probing and cache persistence across process restarts are not provided.
 
 The client retains at most 256 routed-path entries. At capacity it
 deterministically reclaims the least-recently-used entry only when it has no
-configured or learned evidence and its gate has neither an owner nor waiters.
+configured or learned evidence, its gate has neither an owner nor waiters,
+and no ended request's frame may still draw a reject on it (below).
 Configured and learned safety evidence is never silently evicted. If no entry
 is safely reclaimable, the operation returns
 `Error::RoutedPathCapacityExceeded { capacity: 256 }` before TSM registration
 or frame emission.
 
-A reason 4 names only its reason and the network, not the request or the
-frame it refuses, so the client takes care that a late one is not pinned on
-the wrong request (#2651):
+A reject names only its reason and the network, not the request or the frame
+it refuses, so the client takes care that a late one is not pinned on the
+wrong request (#2651, #3240). A request frees its path the moment it ends,
+however it ends. If a frame of it may still draw a reject, the path remembers
+its largest frame for the window, the APDU timeout times the attempts (24 s at
+the defaults), and the next requests go out in the meantime:
 
-- A request the device answered (an acknowledgment, or the device's own
-  Error, Reject or Abort) frees its path as soon as it completes, however
-  many frames it sent. A request answered after one frame leaves nothing
-  behind. One answered after several, a retry or segments, leaves its
-  largest frame on record for the APDU timeout times the attempt count.
-  An answer shows its frames crossed the path, so a reason 4 for one of
-  them means the path has shrunk since. Within that time a reason 4 fails a
-  later request on the path only if that request has sent a frame at least
-  as large: whichever frame the reject was for, that request's own cannot
-  pass. Clause 19.4 attributes a reason 4 on the same grounds, keeping
-  other traffic to the network no larger than the message it tests. A
-  smaller request keeps waiting for its own answer, retry or timeout, and
-  the reject is counted in `BACnetClient::too_long_reject_drops()`. After
-  the path shrinks, such a request that really is too long therefore ends
-  by its own timeout rather than as `RoutedPathTooLong`.
-- A request with no answer (a timeout, a send failure or the caller's
-  cancel) holds its path for the APDU timeout times the attempt count. So
-  does one a reason 4 ended after several frames: the router's refusal is
-  no answer, and another of its frames may draw one too. A reason 4 for a
-  request's only frame, on a path with no answered frames on record, frees
-  the path at once: among this client's confirmed requests on the path,
-  that frame is the only one it can be for.
+| The request | Remembered | A reason 4 in the window | Another reason in the window |
+| --- | --- | --- | --- |
+| was answered after one frame, or refused for its one frame | nothing | is the next request's own | is the next request's own |
+| was answered after several, a retry or segments | its largest frame | judged by size | ends nothing |
+| timed out | its largest frame | judged by size | is the next request's own |
+| was dropped by its caller, cut off by a stop or DeviceCommunicationControl, failed on a send, or was refused after several frames | its largest frame | judged by size | ends nothing for one APDU timeout, then is the next request's own |
+
+- An answer is an acknowledgment, or the device's own Error, Reject or Abort.
+- Judged by size: a reason 4 fails a request only if that request has sent a
+  frame at least as large as the remembered one. Whichever frame the reject
+  was for, that request's own cannot pass. Clause 19.4 attributes a reason 4
+  on the same grounds, keeping other traffic to the network no larger than
+  the message it tests. A smaller request keeps waiting for its own answer,
+  retry or timeout, and the reject is counted in
+  `BACnetClient::too_long_reject_drops()`. A smaller request that really is
+  too long therefore ends by its own timeout in the window rather than as
+  `RoutedPathTooLong`.
+- A reject of another reason says nothing of size, so time decides. After a
+  timeout the ended request's last frame had been out for a whole APDU
+  timeout with no reject, so the next one is taken at once: when a router
+  loses its route, each request is told so and none waits. When the segment
+  timeout is set shorter than the APDU timeout, every segmented request that
+  times out counts as cut off instead.
+- A caller that gives its requests less time than the APDU timeout therefore
+  hears no such reject once it has given one up, for as long as its requests
+  follow each other: every request it drops has them ignored for another APDU
+  timeout, so it sees only its own deadline, not that the router has no
+  route. The same goes for segmented requests that follow each other when the
+  segment timeout times the attempts is shorter than the APDU timeout. A
+  request that runs for longer than the APDU timeout hears the reject at a
+  retry.
+- While the path remembers a frame, a request a reject ends always says that
+  the device may have it (`single_frame` is `false`), and its own frame is
+  remembered in turn. Requests that follow each other to a network its router
+  refuses therefore keep saying so, until none has gone there for a window.
+- No later request, reject or change of the limit takes a remembered frame
+  back before its time.
 - A reason 4 never teaches a path a limit below 228 octets of NPDU, the
   smallest size every router must forward between any two data links (Table
   6-1). A conforming router never refuses a frame that small as too long, so
@@ -11209,9 +11226,9 @@ link) is dropped before its reason is read, reason 4 included: anyone could
 send one naming any network to every client at once. A reject for any other
 reason is tied to the active request by the same rules, the router and
 network of the path and the ingress sequence (assigned when the network layer
-decodes the frame), without the size rules; while an answered request's
-frames may still draw a reject none is taken, since nothing says which frame
-it is for (#2724). What it does depends on its reason:
+decodes the frame), without the size rules; for as long as the table above
+says, none is taken while it may be for an ended request's frame (#2724,
+#3240). What it does depends on its reason:
 
 | Reason | The request |
 | --- | --- |
@@ -11220,9 +11237,8 @@ it is for (#2724). What it does depends on its reason:
 | 3 an unknown network message type | runs on: the reason answers a network message, never a request |
 | 4 too long | `Error::RoutedPathTooLong`, as above |
 
-A request refused after one frame frees its path at once; after several (a
-retry, or segments) the path is held for the APDU timeout times the attempt
-count, as for a reason 4. A reject changes no route: the next request to the
+A refused request frees its path at once, as every request does. A reject
+changes no route: the next request to the
 network goes through the same router, the one its discovery-table row names,
 and fails at once the same way while that router has no route; once the
 router has one again, the next request goes through. A `bacnet_ops` handle
@@ -14905,7 +14921,9 @@ object again, or saying more remain with no new object), and
 `Client(Error)` for any other low-level error, unchanged, and for writes
 `Denied(WriteDenied)`, `ReadBack { written, source }` and
 `NoPriorityArray { device, object, relinquished }` ([writes and
-priorities](#writes-and-priorities)).
+priorities](#writes-and-priorities)). `Together(TogetherError)` is a
+request held back from the ones [kept together](#requests-kept-together),
+with nothing sent.
 `error.unreachable()`, `error.timed_out()` and `error.remote()` answer the
 usual questions. Its text is the low-level error's, and its `source()` that
 error's own source, so a printed chain names each cause once.
@@ -15557,6 +15575,82 @@ makes, which the tool's planner shares.
 | `parse::parse_value_with_priority` and `parse_value_for_with_priority` returning `Option<u8>` | `Option<Priority>` |
 | `bacnet_tool::safety::Effect` with `held_by: Option<u8>` | `bacnet_ops::write::Effect` (re-exported there) with `held_by: Option<Priority>`, and `Effect::Unknown` |
 
+### Requests kept together
+
+A read, a write that depends on it and a read back make sense only with
+nothing of the client's own between them, and shouldn't wait behind every
+poll. `device.together(options, future)` (#3231) keeps the requests `future`
+makes to the device together:
+
+```rust
+use bacnet_ops::limits::TogetherOptions;
+use bacnet_ops::{Device, OpsError, Priority};
+
+async fn raise(device: &Device) -> Result<f64, OpsError> {
+    device
+        .together(TogetherOptions::default(), async {
+            let now = device.read("av:1 pv").await?.as_f64().unwrap_or(20.0);
+            let raised = format!("{:.1}", now + 1.0);
+            device.write("av:1 pv", raised, Some(Priority::MANUAL_OPERATOR)).await?;
+            Ok(device.read("av:1 pv").await?.as_f64().unwrap_or(now))
+        })
+        .await
+}
+```
+
+- **What takes part.** Every `Device`, `Client` and `raw::Reader` request
+  the future makes, as with `limits::charged`; a task it spawns doesn't. The
+  requests go one at a time, joined ones too, each charged and recorded as
+  if alone.
+- **The device.** Its gate is held from the first request to the end of the
+  future, dropped or done, so no poll, subscription, renewal, cancel or
+  other read of this client goes between. The request that is out when the
+  unit comes ends first, and a renewal that waited already goes first.
+- **The rates.** Each request takes the next place that hasn't begun, under
+  its network's rate and the global one, and the places booked behind it
+  move back by one: the rates hold. No place is kept while an answer is
+  awaited. Before other requests come, in this order, the later requests of
+  a unit and the first request of one.
+- **The longest time.** `TogetherOptions::longest`, by default four times the
+  client's APDU timeout with its retries, counts from when the unit has the
+  gate. After it the gate is free, whether or not the future is polled, and
+  the future's next request fails. One that is out by then isn't cut off. The
+  call needs a Tokio runtime, whose task ends the longest time.
+- **A future nobody polls.** As with any request, one of the future's that is
+  out keeps its device's gate until the future is polled on or dropped. So
+  does a request to another device that waits for its turn there, once that
+  gate is handed to it. Don't keep the future without polling it.
+- **Other devices.** A request to another device goes in its ordinary turn,
+  but fails rather than wait for a device that another unit holds or waits
+  for, so units never wait for each other. A `together` inside another for
+  the same device belongs to the outer one; requests to the outer one's device
+  go on after the inner one's longest time. The gate of an inner one's other
+  device is free at that one's end or longest time, and no later than the outer
+  one's longest time if the outer one already had its gate.
+- **The error.** `OpsError::Together(TogetherError)`, `TimeOver` or
+  `GateHeld`, says that nothing was sent, for a write too. It is
+  `failed_locally()`, never `unreachable()`: no handle moves and no watch
+  changes its state for it. It speaks of the one request refused: a write that
+  went, whose read back was refused, is an `OpsError::ReadBack`, whose
+  `written` says so. Calls that return the low-level `Error` give it as
+  `Error::Together(TogetherError)`, and a question of which device answers at
+  an address as `Answer::Together`.
+
+The device still takes the requests one by one, so another client's write can
+come between them, and nothing is undone when a later one fails. Keep the
+future short and let it wait for nothing but its own requests: the device's
+polls wait for its end. A point's renewal that waits for longer than the
+subscription's renewal margin comes late.
+
+A front end with no `Client` calls `RequestLimits::together(&address, longest,
+future)`, which its `turn`s and `slot`s take part in. Those two and `acquire`
+return a `Result` for it; outside such a call they never fail.
+
+| Was | Now |
+|---|---|
+| `limits.turn(&device).await`, a `Turn` | `limits.turn(&device).await?`, a `Result<Turn, TogetherError>` |
+| `limits.slot(network).await` and `limits.acquire().await` | the same with `?`, a `Result<(), TogetherError>` |
+
 ### Inventory
 
 `Device::inventory(&InventoryOptions)` lists a device's objects as
@@ -15997,6 +16091,7 @@ All async operations return `Result<T, bacnet_types::error::Error>`. Key variant
 | `Error::InvalidArgument(Refusal)` | A value refused at the call that hands it over, even one the component would keep, or text parsed once, before anything was sent, such as a MAC of the wrong form for the link |
 | `Error::Unsupported(Refusal)` | Not offered on this platform, in this build, or by this kind of component |
 | `Error::LimitReached(Refusal)` | A resource cap reached: a full table, a counter run out, a one-holder resource another holds |
+| `Error::Together(TogetherError)` | A request held back from the ones its caller [keeps together](#requests-kept-together) at one device (#3231), `TimeOver` or `GateHeld`: nothing of it was sent. `bacnet-ops` counts it as failed locally |
 | `Error::SendTooLong { length, limit }` | A send refused for its length before anything was written: an NPDU too long for B/IP, MS/TP or Ethernet, and BACnet/SC's NPDU and frame bounds (#1833). A router answers it with reject reason 4; the high-level client asks again with smaller requests |
 | `Error::Persistence(PersistenceError)` | Persisted state that couldn't be loaded or saved (#1833): `kind()` is `Truncated`, `NotThisFormat`, `TooLarge` or `Damaged` for stored octets no save wrote, `UnknownVersion`, `UnknownKind` or `OtherObject` for a sound snapshot this object must not take, `RefusedOnEncode` for one refused as it is encoded (nothing written), and `BackendFailed` for storage that failed with no OS error behind it (a save that failed or panicked, a slot that changed while it was read). `is_damage()` is true for the first four only: a backend keeping two copies passes over that one for the other. The type is opaque; a storage backend of the application's own builds one with `PersistenceError::new(kind, detail)`. With `std`, `Error::with_context` puts context in front and keeps the kind: the Tags file backend names its path this way. `bacnet-ops` counts it as failed locally; a server answers it SERVICES / OTHER |
 | `Error::Transport(io_error)` | I/O the operating system reported, with its error as the source: a socket's, a serial port's open, read or write, GPIO, the RS-485 ioctl, entropy (#1833), an SC dial's TLS handshake, and a storage file's, which the stack's file backends return this way. A send this side's link didn't carry before its deadline (an endpoint's deadline-bound send, a server's audit forwarding) is one of kind `TimedOut`, not `Error::Timeout` (#1833). A stopped transport's send is `Error::State` |

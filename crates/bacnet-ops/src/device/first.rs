@@ -60,6 +60,9 @@ pub(crate) enum Settled {
 
 impl<T: TransportPort + 'static> Client<T> {
     /// The turn of one resolution of `key`'s instance; the others wait.
+    /// One among requests kept together (#3231) doesn't: the resolution
+    /// that runs may itself wait for the device they hold. It goes beside
+    /// it, as if alone.
     pub(super) async fn resolving(&self, key: FollowKey) -> Turn {
         let gate = {
             let mut gates = lock(&self.shared.resolving);
@@ -73,6 +76,12 @@ impl<T: TransportPort + 'static> Client<T> {
                 }
             }
         };
+        if crate::limits::kept_together() {
+            if let Ok(turn) = gate.try_lock_owned() {
+                return turn;
+            }
+            return Arc::new(tokio::sync::Mutex::new(None)).lock_owned().await;
+        }
         gate.lock_owned().await
     }
 

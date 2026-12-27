@@ -994,9 +994,7 @@ mod transport_access;
 mod write_group;
 use requests::answered_by_peer;
 pub(crate) use routed_path_limits::check_routed_unicast;
-use routed_path_limits::{
-    RoutedPathLease, RoutedPathLimits, forwarded_npci_len, routed_path_quarantine_horizon,
-};
+use routed_path_limits::{RoutedPathLease, RoutedPathLimits, forwarded_npci_len};
 pub(crate) use transaction_peer::TransactionPeer;
 
 pub use bacnet_network::layer::RoutingTableEntry;
@@ -1099,6 +1097,10 @@ mod routed_path_floor_tests;
 mod routed_path_limit_tests;
 #[cfg(test)]
 mod routed_path_listing_tests;
+#[cfg(test)]
+mod routed_path_no_hold_tests;
+#[cfg(test)]
+mod routed_path_record_tests;
 #[cfg(test)]
 mod routed_reply_tests;
 #[cfg(all(test, feature = "sc-tls"))]
