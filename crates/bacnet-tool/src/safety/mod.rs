@@ -636,6 +636,18 @@ mod tests {
         assert_eq!(sent.applied(), None);
     }
 
+    /// A write held back from the requests kept together at one device
+    /// never went out, so it was not applied (#3231).
+    #[test]
+    fn a_write_held_back_was_not_sent() {
+        use bacnet_types::error::TogetherError;
+        for held in [TogetherError::TimeOver, TogetherError::GateHeld] {
+            let outcome = Outcome::of(&Err(held.into()));
+            assert!(matches!(outcome, Outcome::NotSent(_)), "{outcome:?}");
+            assert_eq!(outcome.applied(), Some(false));
+        }
+    }
+
     /// A write its link refused for its state (stopped, say) never went
     /// out, so it was not applied: one already sent when the link stopped
     /// is a cut-off instead (#1833).

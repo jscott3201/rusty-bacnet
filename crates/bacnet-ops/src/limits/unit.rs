@@ -368,7 +368,7 @@ impl Unit {
     /// Ready once the claim with `number` holds its gate, or is gone. The
     /// number keeps a task whose claim another replaced from polling that
     /// one, whose own task then wouldn't be woken.
-    fn poll_gate(self: &Arc<Self>, number: u64, cx: &mut Context<'_>) -> Poll<()> {
+    pub(super) fn poll_gate(self: &Arc<Self>, number: u64, cx: &mut Context<'_>) -> Poll<()> {
         let around = self.around_until();
         let mut state = self.state.locked();
         let Some(kept) = state.kept.as_mut().filter(|kept| kept.number == number) else {

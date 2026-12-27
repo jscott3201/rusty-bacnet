@@ -181,6 +181,9 @@ async fn a_unit_dropped_as_it_gets_the_gate_leaves_nothing_behind() {
         }
         drop(unit);
         nothing_left(&limits, &device);
+        tokio::task::yield_now().await;
+        let tasks = tokio::runtime::Handle::current().metrics();
+        assert_eq!(tasks.num_alive_tasks(), 0, "its tasks end with it");
         ask(&limits, &log, &device, "poll", ms(10)).await.unwrap();
         tokio::time::sleep(2 * SECOND).await;
         assert_eq!(log.names(), ["poll"]);
@@ -339,7 +342,8 @@ fn a_unit_outside_a_runtime_panics() {
 }
 
 /// A unit whose device answers elsewhere, its first request dropped at the
-/// old gate, waits at the new one and is woken as it gets that.
+/// old gate, waits at the new one and is woken as it gets that, also when
+/// the old claim's task, on another thread, still polls once after that.
 #[tokio::test(start_paused = true)]
 async fn a_claim_that_replaced_another_is_woken() {
     let limits = Arc::new(RequestLimits::new(0));
@@ -355,7 +359,14 @@ async fn a_claim_that_replaced_another_is_woken() {
         let first = ask(&limits, &log, &old, "old", ms(10));
         assert!(tokio::time::timeout(ms(10), first).await.is_err());
         *place.locked() = new.clone();
-        ask(&limits, &log, &new, "new", ms(10)).await.unwrap();
+        let old_task = async {
+            tokio::time::sleep(ms(10)).await;
+            let mut cx = Context::from_waker(Waker::noop());
+            let unit = unit::current().unwrap();
+            assert!(unit.poll_gate(1, &mut cx).is_ready(), "its claim is gone");
+        };
+        let (asked, ()) = tokio::join!(ask(&limits, &log, &new, "new", ms(10)), old_task);
+        asked.unwrap();
     });
     let ends = async {
         tokio::time::sleep(ms(50)).await;
