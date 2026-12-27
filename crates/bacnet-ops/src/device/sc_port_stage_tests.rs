@@ -218,7 +218,7 @@ async fn no_answer_to_the_certificate_leaves_the_file_unknown() {
 /// Inside [`Device::together`](crate::Device::together) (#3231) with its
 /// longest time over: File_Size 0 held back leaves the File as it was, and
 /// the error says that nothing was sent; the certificate's write held back
-/// after it leaves the File empty for all the caller knows.
+/// after it never went, so the File is empty, and the error says that.
 #[tokio::test(start_paused = true)]
 async fn a_stage_held_back_says_whether_the_file_was_emptied() {
     let bus = Bus::new();
@@ -247,12 +247,7 @@ async fn a_stage_held_back_says_whether_the_file_was_emptied() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let stage = device.stage_sc_certificate(&files, SLOT, &pem);
     let error = device.together(options, stage).await.unwrap_err();
-    let OpsError::ScPort(ScPortFault::MayBeEmpty {
-        emptied: true,
-        source,
-        ..
-    }) = &error
-    else {
+    let OpsError::ScPort(ScPortFault::Emptied { source, .. }) = &error else {
         panic!("{error:?}");
     };
     assert!(

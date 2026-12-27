@@ -63,7 +63,8 @@ pub enum Answer {
     Silent,
     /// The question wasn't sent: it was held back from the requests its
     /// caller keeps [`together`](super::Device::together) (#3231), so
-    /// nothing is known of the device, and [`placed`] says so.
+    /// nothing is known of the device. A placement ([`placed`]), and a read
+    /// or a write that asked first, ends with it: nothing more is sent.
     Together(TogetherError),
 }
 

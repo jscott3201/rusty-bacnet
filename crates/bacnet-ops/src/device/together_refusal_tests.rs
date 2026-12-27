@@ -3,6 +3,7 @@
 //! never that the device is unknown, unconfirmed or claimed twice.
 
 use bacnet_types::enums::ConfirmedServiceChoice;
+use bacnet_types::error::Error;
 
 use super::confirm::Answer;
 use super::test_bus::{Bus, N, at, client, name_of, requests, server, settle, stop, who_is};
@@ -103,8 +104,68 @@ async fn a_placement_held_back_leaves_no_doubt_about_the_device() {
     }
 }
 
-/// A Who-Is held back isn't one nobody answered: a front end's placement
-/// that would have looked for the instance says so.
+/// A following handle whose address the table has another device at asks
+/// that device before a read or a write. Held back by requests others keep
+/// together there, the question ends the call: nothing is read or written
+/// unasked, though those may be done before the next request. Asked once
+/// they are, the device says that it is another one.
+#[tokio::test(start_paused = true)]
+async fn a_request_whose_question_was_held_back_never_goes() {
+    const WRITE: ConfirmedServiceChoice = ConfirmedServiceChoice::WRITE_PROPERTY;
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let mut first = server(bus.port(2), N, "A").await;
+    bus.i_am(2, N);
+    settle().await;
+    let device = client.device(N).await.unwrap();
+    first.stop().await.unwrap();
+    let servers = vec![
+        server(bus.port(2), N + 1, "other").await,
+        server(bus.port(3), N + 2, "own").await,
+    ];
+    bus.i_am(2, N + 1);
+    settle().await;
+    let (there, own) = (
+        client.device(at(2)).await.unwrap(),
+        client.device(at(3)).await.unwrap(),
+    );
+    let holding = there.together(longest(60_000), async {
+        name_of(&there).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    });
+    let asking = own.together(longest(60_000), async {
+        name_of(&own).await.unwrap();
+        settle().await;
+        let asked = requests(&sent, READ, 2);
+        // Where the next read and write would go: nowhere, not `at(2)`.
+        let why = TogetherError::GateHeld;
+        let to = device.target().await;
+        assert!(
+            matches!(&to, Err(Error::Together(held)) if *held == why),
+            "{to:?}"
+        );
+        let to = device.write_target().await.unwrap_err();
+        assert!(held(&to, why), "{to:?}");
+        let error = name_of(&device).await.unwrap_err();
+        assert!(held(&error, why), "{error:?}");
+        let error = device.write("ai:1 oos", "true", None).await.unwrap_err();
+        assert!(held(&error, why), "{error:?}");
+        assert_eq!(requests(&sent, READ, 2), asked);
+    });
+    tokio::join!(holding, asking);
+    let error = device.write("ai:1 oos", "true", None).await.unwrap_err();
+    let other = Some(Answer::Is(N + 1));
+    assert!(
+        matches!(&error, OpsError::NotConfirmed { answer, .. } if *answer == other),
+        "{error:?}"
+    );
+    assert_eq!(requests(&sent, WRITE, 2), 0);
+    stop(servers).await;
+}
+
+/// The look for a device, held back, finds none missing: neither the
+/// Who-Is of a new handle by instance, nor the question of a handle at an
+/// address nobody asked before.
 #[tokio::test(start_paused = true)]
 async fn a_look_held_back_finds_no_device_missing() {
     let bus = Bus::new();
@@ -117,8 +178,8 @@ async fn a_look_held_back_finds_no_device_missing() {
         let before = who_is(&sent);
         let error = client.device(N + 1).await.err().unwrap();
         assert!(held(&error, TogetherError::TimeOver), "{error:?}");
-        let error = client.device(at(9)).await.unwrap();
-        let error = name_of(&error).await.unwrap_err();
+        let nowhere = client.device(at(9)).await.unwrap();
+        let error = nowhere.resolve_instance().await.unwrap_err();
         assert!(held(&error, TogetherError::TimeOver), "{error:?}");
         assert_eq!(who_is(&sent), before);
     });

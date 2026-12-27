@@ -180,7 +180,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// [`Error::UnknownDevice`] with no other address claiming it, or one
     /// that doesn't answer as it, and [`Error::AmbiguousDevice`] with two
     /// or more. Nothing but those asks is sent then. [`Error::Together`]
-    /// when the ask of the other address was held back (#3231).
+    /// when either ask was held back (#3231): which device is here isn't
+    /// known, and no other's value may be read as this one's.
     pub(crate) async fn target(&self) -> Result<DeviceAddress, Error> {
         let here = self.address();
         let Pin::Follows {
@@ -191,7 +192,7 @@ impl<T: TransportPort + 'static> Device<T> {
         else {
             return Ok(here);
         };
-        if self.client.holds(&here, *instance).await || self.client.stays(&here, *instance).await {
+        if self.client.holds(&here, *instance).await || self.client.stays(&here, *instance).await? {
             return Ok(here);
         }
         let key = self.client.key(*network, *instance);
@@ -225,7 +226,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// is silent or another device. Nothing but the ask is sent then. For a
     /// place placed again, as a new handle's placement fails
     /// ([`OpsError::Ambiguous`] when another address answers as the
-    /// instance too).
+    /// instance too). [`OpsError::Together`] when the ask was held back
+    /// (#3231): a write never goes unasked where the table has another
+    /// device.
     pub(crate) async fn write_target(&self) -> Result<DeviceAddress, OpsError> {
         let here = self.address();
         let Pin::Follows {
@@ -248,7 +251,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return Ok(here);
         }
         let answer = self.client.which_at(&here, *instance, left_silence).await;
-        if stays_on(answer, *instance) {
+        if stays_on(answer, *instance)? {
             return Ok(here);
         }
         Err(self.not_confirmed(here, Some(answer)).await)
@@ -533,7 +536,15 @@ impl<T: TransportPort + 'static> Client<T> {
     /// as the instance, or says nothing of which it is (another error, a
     /// Reject or an Abort), or the client failed the ask, a router's reject
     /// included. Only silence or another device moves a handle (#2795).
-    pub(crate) async fn stays(&self, here: &DeviceAddress, instance: u32) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// When the question was held back (#3231): it isn't known.
+    pub(crate) async fn stays(
+        &self,
+        here: &DeviceAddress,
+        instance: u32,
+    ) -> Result<bool, TogetherError> {
         stays_on(self.which_at(here, instance, left_silence).await, instance)
     }
 
@@ -588,13 +599,20 @@ impl<T: TransportPort + 'static> Client<T> {
         let Some(to) = self.candidate(key, followed, from, wait).await? else {
             return Ok(None);
         };
-        if !routeless && self.stays(from, key.1).await {
-            tracing::debug!(
-                "device {} is said to answer at {to}, and still answers at {from}; the handle \
-                 stays",
-                key.1
-            );
-            return Ok(None);
+        if !routeless {
+            match self.stays(from, key.1).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::debug!(
+                        "device {} is said to answer at {to}, and still answers at {from}; the \
+                         handle stays",
+                        key.1
+                    );
+                    return Ok(None);
+                }
+                // Held back: the read keeps the error it ended with.
+                Err(_) => return Ok(None),
+            }
         }
         match self.answers_as(&to, key.1).await {
             Ok(true) => Ok(Some(self.move_to(key, followed, from, to))),
@@ -950,11 +968,18 @@ impl<T: TransportPort + 'static> Client<T> {
 /// which it is ([`Client::stays`]): as the instance, or with no word of
 /// which it is (another error, a Reject or an Abort, or the client's own
 /// failure). Only silence or another device moves a handle (#2795).
-pub(super) fn stays_on(answer: Answer, instance: u32) -> bool {
+///
+/// # Errors
+///
+/// When the question was held back (#3231). It wasn't asked, so the caller
+/// sends nothing on: the table may have another device there, and the
+/// requests that held the question back may be done before the next one.
+pub(super) fn stays_on(answer: Answer, instance: u32) -> Result<bool, TogetherError> {
     match answer {
-        Answer::Is(found) | Answer::Has(found) => found == instance,
-        Answer::Unclear | Answer::Failed | Answer::Together(_) => true,
-        Answer::Not | Answer::Silent => false,
+        Answer::Is(found) | Answer::Has(found) => Ok(found == instance),
+        Answer::Unclear | Answer::Failed => Ok(true),
+        Answer::Not | Answer::Silent => Ok(false),
+        Answer::Together(held) => Err(held),
     }
 }
 
