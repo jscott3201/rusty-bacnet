@@ -147,7 +147,11 @@ pub enum OpsError {
     /// other instances were looked for, or none was sent. The device's own
     /// answer may have been dropped unheard, so the claims the table holds
     /// may leave it out. Nothing but the Who-Is was sent. Name the device by
-    /// its address, or make room in the table.
+    /// its address, or make room in the table. An address behind a router
+    /// serves only while the table holds a row for it: with none, the
+    /// station is looked for by a Who-Is that names no instance, whose
+    /// answer finds no room either, so it fails as
+    /// [`UnknownDevice`](Self::UnknownDevice).
     TableFull {
         /// The Device instance named.
         instance: u32,
@@ -524,7 +528,8 @@ impl fmt::Display for OpsError {
                 "device {instance} isn't placed: the discovery table is full (4,096 \
                  addresses, and no room left for answers to this lookup), so the device's \
                  own answer to the Who-Is for it may have been dropped unheard; nothing was \
-                 asked: name the device by its address"
+                 asked: name the device by its address (one behind a router serves only \
+                 while the table holds it)"
             ),
             Self::Unreachable { source, .. } => write!(f, "{source}"),
             Self::Refused {

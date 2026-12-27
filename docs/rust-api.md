@@ -14711,11 +14711,14 @@ address, so a Who-Is for a range of instances finds no new device, but keeps
 for 30 seconds after each such Who-Is, at most four new addresses for each,
 and 256 instances at once. When none of those is left for the answers once
 the Who-Is settles, a placement fails as `OpsError::TableFull`, asking
-nothing, as the device's own answer may have been dropped. A placement costs
-about half a second on this network (about 3 s for a routed target) and a
-read a claim, about the resolve wait when nothing claims the instance, and
-the client's timeout and retries (about 24 s at the default timers) for a
-claim that doesn't answer.
+nothing, as the device's own answer may have been dropped. Name the device by
+its address then; one behind a router serves only while the table holds a row
+for it. An answer dropped while a handle's place is still provisional clears
+its confirmation as a second claim does. A placement costs about half a
+second on this network (about 3 s for a routed target) and a read a claim,
+about the resolve wait when nothing claims the instance, and the client's
+timeout and retries (about 24 s at the default timers) for a claim that
+doesn't answer.
 A device's answer is remembered for its address and spares its read the
 next time, nothing more: once the last handle following the instance is
 dropped, the next is placed again, Who-Is included. An I-Am, even one

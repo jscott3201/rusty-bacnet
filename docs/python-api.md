@@ -212,7 +212,12 @@ when the call is made. On await:
   `"no-device-object"`, `"refused"` or `"failed"`); so does a first
   placement while handles follow the instance elsewhere, with `candidate`
   the address that confirmed it (read through those handles, which moves
-  them, or drop them), and one settled with the discovery table full;
+  them, or drop them), and one settled with the discovery table full (4,096
+  addresses) and no room left there for answers to its Who-Is, which has
+  room for four new addresses for 30 seconds (1,024 rows for all such
+  lookups). A device that doesn't answer is an instance none answered for,
+  the table full or not, and so is a routed address the full table doesn't
+  hold;
 - an instance two or more addresses claim, when none of them answers as it
   or two or more might be it, raises `BacnetAmbiguousDeviceError`, a
   `BacnetLookupError`. Each of its `candidates` is a target: `await
