@@ -1139,6 +1139,10 @@ whose soft limit on open files was 1024. On the hosted runner they run as
   diagnosed failures when a host starts before injected activity becomes
   readable; clean and settled operation must pass the strict checks. These
   simulations do not qualify physical serial hardware or USB timing.
+- The watch hub in `bacnet-ops` is tested against a device that misbehaves at
+  random, for hours of paused time a run (#3188). CI makes only the runs that
+  once found a fault and a few more. To make others locally, run
+  `WATCH_SEEDS=0..200 cargo nextest run -p bacnet-ops -E 'test(silence_tests::random)'`.
 - The BACnet/SC hub capacity test needs about 2,100 descriptors and raises its
   own soft limit to that, which needs no privilege below the hard limit. The
   step above logs both limits.
