@@ -7,16 +7,21 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bacnet_encoding::apdu::{Apdu, ComplexAck};
 use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::error::Error;
+use bytes::Bytes;
 use tokio::sync::mpsc;
-use tokio::time::{Duration, Instant, sleep};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
-use super::routed_path_answered_tests::{LARGE, Path, ROUTER, SMALL, WINDOW, timed_out, too_long};
-use super::routed_path_limit_tests::{DNET, SentFrame};
+use super::routed_path_answered_tests::{
+    DADR, LARGE, Path, ROUTER, SMALL, WINDOW, timed_out, too_long,
+};
+use super::routed_path_limit_tests::{DNET, SentFrame, inject_apdu};
 use super::routed_path_limits::frames::clock_reads;
 use super::routed_path_no_hold_tests::{DEFAULTS, NO_ROUTE, ONE_TRY, Timing, refused, taken};
-use super::{BACnetClient, ClientConfig, RequestSettings};
+use super::{BACnetClient, ClientConfig, RequestSettings, Station};
 
 impl Path {
     /// A path limited to 1497 octets on a link whose send number `failing`,
@@ -113,6 +118,139 @@ async fn a_failed_send_leaves_its_frame_on_record() {
         assert_eq!(path.refused_now().await, window_over, "{timing:?}");
         path.stop().await;
     }
+}
+
+/// The same for a segment, the first or a later one: a send that ran out
+/// of time, however long it took, is no wait for an answer that did.
+#[tokio::test(start_paused = true)]
+async fn a_failed_send_of_a_segment_leaves_its_frame_on_record() {
+    let out_of_time: fn() -> Error = || Error::Timeout(Duration::from_secs(60));
+    for timing in [DEFAULTS, ONE_TRY] {
+        for failing in [1, 2] {
+            let mut path = Path::with_failing_send(timing, failing, out_of_time).await;
+            let task = path.request(3_000, 0x41);
+            let first = path.next_frame().await;
+            assert!(first.segmented && first.more_follows);
+            if failing == 2 {
+                path.segment_ack(first.invoke_id, 0).await;
+                assert_eq!(path.next_frame().await.sequence_number, Some(1));
+            }
+            let result = task.await.unwrap();
+            assert!(
+                matches!(result, Err(Error::Timeout(_))),
+                "ended by its failed send: {result:?}"
+            );
+            let ended = Instant::now();
+            path.next_ignores_refusals().await;
+            sleep(timing.timeout - ended.elapsed() - Duration::from_millis(1)).await;
+            path.next_ignores_refusals().await;
+            assert_eq!(path.refused_now().await, timing.retries == 0, "{timing:?}");
+            path.stop().await;
+        }
+    }
+}
+
+/// A segmented request the device answers sent several frames with no
+/// retry. For the window the refusals with no size end no other request,
+/// and a reason 4 no smaller one. Once it is over a refusal is the next
+/// request's own.
+#[tokio::test(start_paused = true)]
+async fn a_segmented_request_with_an_answer_leaves_its_frames_on_record() {
+    for timing in [DEFAULTS, ONE_TRY] {
+        let mut path = Path::at(timing, Some(300)).await;
+        let task = path.request(600, 0x41);
+        let first = path.next_frame().await;
+        assert!(first.segmented && first.more_follows);
+        path.finish_segmented(first, 289).await;
+        assert!(task.await.unwrap().unwrap().is_empty());
+        let ended = Instant::now();
+        path.next_ignores_refusals().await;
+        sleep(timing.window() - ended.elapsed() - Duration::from_millis(1)).await;
+        path.next_ignores_refusals().await;
+        assert!(path.refused_now().await, "after the window, {timing:?}");
+        path.stop().await;
+    }
+}
+
+/// A request whose segmented answer stopped arriving ran out of time four
+/// segment timeouts after the last segment. It timed out like one with no
+/// answer: the next request goes at once, and a refusal is its own, though
+/// for the window it may have reached its device.
+#[tokio::test(start_paused = true)]
+async fn a_request_whose_segmented_answer_stalled_timed_out_like_any_other() {
+    for timing in [DEFAULTS, ONE_TRY] {
+        let mut path = Path::at(timing, None).await;
+        let client = Arc::clone(&path.client);
+        let task = tokio::spawn(async move {
+            client
+                .confirmed_request(
+                    &Station::routed(&ROUTER, DNET, &DADR),
+                    ConfirmedServiceChoice::READ_PROPERTY,
+                    &[0x0C, 0x00, 0x00, 0x00, 0x00, 0x19, 0x55],
+                )
+                .await
+        });
+        let request = path.next_frame().await;
+        inject_apdu(
+            &path.inbound,
+            &ROUTER,
+            Some((DNET, &DADR)),
+            Apdu::ComplexAck(ComplexAck {
+                segmented: true,
+                more_follows: true,
+                invoke_id: request.invoke_id,
+                sequence_number: Some(0),
+                proposed_window_size: Some(1),
+                service_choice: ConfirmedServiceChoice::READ_PROPERTY,
+                service_ack: Bytes::from_static(&[0x0C; 16]),
+            }),
+        )
+        .await;
+        let answered = Instant::now();
+        // The client's SegmentACK, and then silence.
+        path.outbound.recv().await.unwrap();
+        assert!(timed_out(task.await.unwrap()));
+        assert_eq!(answered.elapsed(), 4 * timing.timeout);
+        assert!(!path.refused_at_once().await.single_frame);
+        path.stop().await;
+    }
+}
+
+/// A caller that gives its requests less time than the APDU timeout, gave
+/// one up and sends the next ones back to back never hears that the router
+/// has no route: each request it drops has the refusals with no size
+/// ignored for another APDU timeout. A request that runs for longer hears
+/// it at its retry. This pins what the rules lead to today, not what serves
+/// such a caller best.
+#[tokio::test(start_paused = true)]
+async fn a_caller_with_a_deadline_under_the_apdu_timeout_never_hears_a_refusal() {
+    let deadline = Duration::from_secs(5);
+    let mut path = Path::at(DEFAULTS, None).await;
+    // Silence first, so the caller drops this one with a frame out.
+    path.dropped(1).await;
+    for _ in 0..8 {
+        let started = Instant::now();
+        let client = Arc::clone(&path.client);
+        let call = tokio::spawn(async move {
+            let to = Station::routed(&ROUTER, DNET, &DADR);
+            let write = ConfirmedServiceChoice::WRITE_PROPERTY;
+            timeout(deadline, client.confirmed_request(&to, write, &[0x42])).await
+        });
+        path.next_frame().await;
+        path.refuse(NO_ROUTE).await;
+        assert!(call.await.unwrap().is_err(), "the deadline ended it");
+        assert_eq!(started.elapsed(), deadline);
+    }
+
+    let started = Instant::now();
+    let task = path.request(1, 0x43);
+    for _ in 0..2 {
+        path.next_frame().await;
+        path.refuse(NO_ROUTE).await;
+    }
+    assert!(!refused(task.await.unwrap()).single_frame);
+    assert_eq!(started.elapsed(), DEFAULTS.timeout);
+    path.stop().await;
 }
 
 /// A segmented request that ran out of time on a segment timer shorter

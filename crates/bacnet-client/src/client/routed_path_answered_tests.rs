@@ -28,7 +28,7 @@ use super::routed_path_limit_tests::{
 use super::{BACnetClient, ClientConfig};
 
 pub(super) const ROUTER: [u8; 1] = [2];
-const DADR: [u8; 1] = [3];
+pub(super) const DADR: [u8; 1] = [3];
 /// One APDU timeout at the default.
 const TIMEOUT: Duration = Duration::from_secs(6);
 /// How long an ended request's frames may draw a reject, at the defaults:

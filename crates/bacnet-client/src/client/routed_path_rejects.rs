@@ -371,9 +371,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// request cut off mid-reassembly by its timeout or its caller; a
     /// timeout marks the path timed out and, after the router said it was
     /// busy, becomes [`Error::RouterBusyTimeout`], naming that router. Any
-    /// other end leaves the path's mark as it is, a request cut off.
-    /// `segmented`: the request went in segments, so the abort a timeout
-    /// ends it with may be its segment timer's.
+    /// other end, a failed send among them, leaves the path's mark as it is,
+    /// a request cut off. `segmented`: the request went in segments, so the
+    /// abort a timeout ends it with may be its segment timer's.
     pub(in crate::client) fn settle_routed(
         &self,
         lease: &RoutedPathLease,
@@ -391,17 +391,20 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             {
                 self.enqueue_transaction_cleanup(tsm_mac, invoke_id, owner, false, None);
             }
-            Err(Error::Timeout(waited)) => {
-                // Only a segmented request's wait ends with this error. On
-                // any other it is a send's that timed out: a failed send.
-                let waited = if segmented { *waited } else { Duration::ZERO };
-                if let Some(busy) = lease.time_out(waited) {
+            Err(Error::Timeout(_)) => {
+                // A send that ran out of time, a segment's or another's: the
+                // wait for an answer ends with the abort below. The frame
+                // may have gone just now, however long the send took, so the
+                // request was cut off.
+                if let Some(busy) = lease.time_out(Duration::ZERO) {
                     *response = Err(Error::RouterBusyTimeout(Box::new(busy)));
                 }
             }
             Err(Error::Remote(RemoteError::Abort { reason }))
                 if *reason == AbortReason::TSM_TIMEOUT =>
             {
+                // Which timer ran out isn't told. A segmented request's is
+                // taken to be the segment timer, which may be the shorter.
                 let requests = &self.config.requests;
                 let waited = if segmented {
                     requests.segment_timeout()
