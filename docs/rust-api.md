@@ -1612,8 +1612,23 @@ answer itself in a forward that names the device as its origin
 broadcast inside a forward is still handed up as its origin's, unchecked);
 and an NPDU the network-layer
 channel couldn't take because it was full or, once the network layer stopped
-reading, closed. Each drop counts once, and the totals survive a restart. A
-header that fails to decode and a malformed BVLC response, which used to log a
+reading, closed. Each drop counts once, and the totals survive a restart.
+
+A failed socket read ends the receive side only when it has to (#3161), on
+B/IP and B/IPv6 alike. An error about one datagram, mostly one sent earlier
+whose port was closed or whose host was out of reach, is counted and the
+socket read on at once, however many come. An error that can pass, such as a
+shortage of buffers or an interface that is down, or one this stack doesn't
+know, is read past after a pause of 100 ms. When such errors go on for 10
+seconds, with no datagram between them and no second without one, the socket
+closes, as it does at once after an error that says it is unusable. A
+per-address broadcast listener closes alone; when the socket every send
+leaves from closes, the transport stops receiving, and a client over it says
+so ([When the receive side ends](#when-the-receive-side-ends)). On each
+socket, both kinds of error that are read past warn at most once every 10
+seconds each, with the number since the last warning.
+
+A header that fails to decode and a malformed BVLC response, which used to log a
 warning for each datagram, now log at debug, so a flood of them can't flood
 the log; the counters carry the signal. A full channel still warns, at most
 once every 10 seconds, with the number of NPDUs dropped since the last
@@ -1768,7 +1783,8 @@ Address-Resolution and Virtual-Address-Resolution answers stay outside both
 
 Every other datagram the receive path drops is counted in
 `receive_counters()`, a `Bip6ReceiveCounters` snapshot with one field per
-reason (#1643): failed socket reads; a datagram for another link or address
+reason (#1643): failed socket reads, which end the receive side by the same
+rule as on B/IP (#3161); a datagram for another link or address
 than the selected one; a header that is too short, not B/IPv6 or of the wrong
 Length; an unknown function; a payload that doesn't fit its function; a
 destination VMAC that isn't this node's; a function that doesn't fit the
@@ -10631,7 +10647,8 @@ the selected transport and its background work.
 
 Every answer, I-Am and notification reaches a client through its receive
 side, which ends with a stop, and can also end without one: the link's
-receive task ends after an error or a panic, a node the client is seated on
+receive task ends after an error or a panic (a B/IP or B/IPv6 socket's error
+only once it can't be read past, #3161), a node the client is seated on
 loses its link, or the client's dispatch task ends. Sends may still go out,
 so the client says so rather than leave every device silent (#3160). `client.receive_end()` is
 `None` while the receive side runs and `Some(ReceiveEnd)` once it has ended,

@@ -10,6 +10,8 @@ use super::rate_limit::MANAGEMENT_RATE_PER_SOURCE_IP;
 use super::receive_counters::ReceiveDrops;
 use super::*;
 use crate::udp_metadata::ReceivedDatagram;
+use crate::udp_metadata::read_script::numbers;
+use crate::udp_receive_errors::ReadErrors;
 use crate::warn_throttle::WARNING_INTERVAL;
 use std::io;
 use tokio::time::{Duration, timeout};
@@ -382,24 +384,18 @@ async fn the_channel_full_warning_goes_out_at_most_once_per_interval() {
 #[tokio::test]
 async fn each_failed_read_counts_as_a_receive_error() {
     let drops = ReceiveDrops::default();
+    let failed = |source, error: &io::Error| {
+        receive_failed(source, error, &mut ReadErrors::default(), &drops)
+    };
     let invalid = io::Error::new(io::ErrorKind::InvalidData, "truncated");
-    let fatal = io::Error::other("socket closed");
+    let unusable = io::Error::from_raw_os_error(numbers::UNUSABLE);
+    assert_eq!(failed(None, &invalid), AfterReceiveError::Continue);
+    assert_eq!(failed(Some(1), &invalid), AfterReceiveError::Continue);
     assert_eq!(
-        receive_failed(None, &invalid, &drops),
-        AfterReceiveError::Continue
-    );
-    assert_eq!(
-        receive_failed(Some(1), &invalid, &drops),
-        AfterReceiveError::Continue
-    );
-    assert_eq!(
-        receive_failed(Some(1), &fatal, &drops),
+        failed(Some(1), &unusable),
         AfterReceiveError::CloseListener(1)
     );
-    assert_eq!(
-        receive_failed(None, &fatal, &drops),
-        AfterReceiveError::Stop
-    );
+    assert_eq!(failed(None, &unusable), AfterReceiveError::Stop);
     assert_eq!(drops.snapshot(), only(|c| c.receive_errors = 4));
 
     // An IPv4 socket that reported a non-IPv4 peer.
@@ -431,7 +427,7 @@ fn an_interrupted_read_is_read_again_and_not_counted() {
     for error in interrupted.iter().flatten() {
         for source in [None, Some(0), Some(1), Some(2)] {
             assert_eq!(
-                receive_failed(source, error, &drops),
+                receive_failed(source, error, &mut ReadErrors::default(), &drops),
                 AfterReceiveError::Continue,
                 "{source:?} reads again after {error}"
             );

@@ -9,6 +9,7 @@ use bacnet_bip_codec::BvllError;
 use bacnet_bip_core::node::Discard;
 use tracing::{debug, warn};
 
+use crate::udp_receive_errors::ReadErrorCount;
 use crate::warn_throttle::WarnThrottle;
 
 /// Datagrams a B/IP transport's receive path dropped since the transport was
@@ -31,12 +32,23 @@ use crate::warn_throttle::WarnThrottle;
 #[non_exhaustive]
 pub struct ReceiveCounters {
     /// Failed socket reads. A read a signal interrupts is not one: it takes
-    /// no datagram, is read again and is not counted (#3166). Most drop one
-    /// datagram and reading goes on: one larger than the receive buffer, one
-    /// without usable address metadata, and on Windows the receive errors it
-    /// reports for an earlier send. Any other error closes the socket: a
-    /// broadcast listener closes alone, and on the socket every send leaves
-    /// from, the transport stops receiving.
+    /// no datagram, is read again and is not counted (#3166).
+    ///
+    /// Reading goes on after most of them (#3161):
+    /// - at once after a datagram dropped because it is larger than the
+    ///   receive buffer or has no usable address metadata;
+    /// - at once after an error about one datagram, mostly one sent earlier,
+    ///   whose port was closed or whose host or network was out of reach,
+    ///   however many come;
+    /// - after a pause of 100 ms for an error that can pass, such as a
+    ///   shortage of buffers or an interface that is down, and for any error
+    ///   not known to be of another kind.
+    ///
+    /// Errors of that last kind for 10 seconds in a row, with no datagram
+    /// between them and no second without one, close the socket, and an error
+    /// that says the socket is unusable closes it at once. A broadcast
+    /// listener closes alone. When the socket every send leaves from closes,
+    /// the transport stops receiving.
     pub receive_errors: u64,
     /// Datagrams a broadcast listener read but doesn't keep, in per-address
     /// mode ([`set_share_port_by_address`](super::BipTransport::set_share_port_by_address))
@@ -200,11 +212,11 @@ impl DropReason {
 
 /// The receive path's drop counts, one per [`DropReason`], which the
 /// transport keeps across restarts and lends to each receive loop, and the
-/// throttles on its two repeating warnings: a full channel, and a failed
-/// Forwarded-NPDU send.
+/// throttles on its repeating warnings: a full channel, a failed
+/// Forwarded-NPDU send, and the failed reads that reading goes on after.
 #[derive(Debug, Default)]
 pub(super) struct ReceiveDrops {
-    receive_errors: AtomicU64,
+    pub(super) receive_errors: ReadErrorCount,
     listener_mismatch: AtomicU64,
     too_short: AtomicU64,
     not_bip: AtomicU64,
@@ -227,7 +239,7 @@ pub(super) struct ReceiveDrops {
 impl ReceiveDrops {
     fn counter(&self, reason: DropReason) -> &AtomicU64 {
         match reason {
-            DropReason::ReceiveError => &self.receive_errors,
+            DropReason::ReceiveError => &self.receive_errors.count,
             DropReason::ListenerMismatch => &self.listener_mismatch,
             DropReason::TooShort => &self.too_short,
             DropReason::NotBip => &self.not_bip,
@@ -296,7 +308,7 @@ impl ReceiveDrops {
     pub(super) fn snapshot(&self) -> ReceiveCounters {
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         ReceiveCounters {
-            receive_errors: get(&self.receive_errors),
+            receive_errors: get(&self.receive_errors.count),
             listener_mismatch: get(&self.listener_mismatch),
             too_short: get(&self.too_short),
             not_bip: get(&self.not_bip),

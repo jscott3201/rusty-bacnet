@@ -928,6 +928,8 @@ mod rate_limit_tests;
 #[cfg(test)]
 mod receive_counters_tests;
 #[cfg(test)]
+mod receive_error_tests;
+#[cfg(test)]
 mod response_amplification_tests;
 #[cfg(test)]
 mod send_budget_tests;

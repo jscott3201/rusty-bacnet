@@ -16,6 +16,7 @@ use tracing::{debug, warn};
 use crate::npdu_channel::{self, Refused};
 use crate::port::ReceivedNpdu;
 use crate::udp_metadata::ReceivedDatagram;
+use crate::udp_receive_errors::{AfterError, ReadErrors, ReadSocket};
 
 use super::frame::encoded;
 use super::ingress::{
@@ -91,24 +92,25 @@ enum Quota {
     FarAck,
 }
 
-/// Count and log a failed read, and say whether to read on. A read a signal
-/// interrupted (`Interrupted`) took nothing off the socket: it is read
-/// again, and nothing is counted (#3166). An `InvalidData` error drops one
-/// datagram (too large for the buffer, without usable metadata, or on
-/// Windows an error reported for an earlier send; see udp_metadata.rs) and
-/// reading goes on. Any other error stops the loop.
-pub(super) fn receive_failed(error: &io::Error, drops: &ReceiveDrops) -> bool {
-    if error.kind() == io::ErrorKind::Interrupted {
-        debug!(%error, "IPv6 UDP receive interrupted; reading again");
-        return true;
+/// Count and log a failed read, whose earlier ones are in `errors`, and say
+/// whether to read on. Which errors read on is the rule both UDP transports
+/// follow (udp_receive_errors.rs, #3161).
+pub(super) fn receive_failed(
+    error: &io::Error,
+    errors: &mut ReadErrors,
+    drops: &ReceiveDrops,
+) -> bool {
+    let socket = ReadSocket {
+        name: "B/IPv6",
+        place: 0,
+    };
+    match errors.failed(error, socket, &drops.receive_errors) {
+        AfterError::ReadOn => true,
+        AfterError::Close => {
+            warn!(%error, "B/IPv6 socket failed; the transport stops receiving");
+            false
+        }
     }
-    drops.count(DropReason::ReceiveError);
-    if error.kind() == io::ErrorKind::InvalidData {
-        debug!(%error, "Dropping UDP datagram with invalid destination metadata");
-        return true;
-    }
-    warn!(%error, "IPv6 UDP recv error");
-    false
 }
 
 impl Receiver {
@@ -130,34 +132,42 @@ impl Receiver {
         }
     }
 
-    /// Receive until the socket fails.
+    /// Receive until the socket fails for good (udp_receive_errors.rs).
     pub(super) async fn run(self) {
         let mut recv_buf = vec![0u8; 2048];
+        let mut errors = ReadErrors::default();
         loop {
-            let read = self.socket.recv_from(&mut recv_buf).await;
-            if !self.on_read(read, &recv_buf).await {
-                break;
+            if errors.pausing() {
+                errors.pause().await;
+            }
+            match self.socket.recv_from(&mut recv_buf).await {
+                Ok(read) => {
+                    errors.datagram_read();
+                    self.on_read(read, &recv_buf).await;
+                }
+                Err(error) => {
+                    if !receive_failed(&error, &mut errors, &self.drops) {
+                        break;
+                    }
+                }
             }
         }
     }
 
-    /// Act on one read of the socket, whose datagram is at the start of
-    /// `buf`: handle it and send the reply it calls for, or count what was
-    /// dropped. Returns whether to read on.
-    pub(super) async fn on_read(&self, read: io::Result<Inbound>, buf: &[u8]) -> bool {
+    /// Act on what one read of the socket took, whose datagram is at the
+    /// start of `buf`: handle it and send the reply it calls for, or count
+    /// what was dropped.
+    pub(super) async fn on_read(&self, read: Inbound, buf: &[u8]) {
         match read {
-            Ok(Inbound::Datagram(received)) => {
+            Inbound::Datagram(received) => {
                 if let Some(reply) = self.handle_datagram(&buf[..received.len], &received).await {
                     self.send(reply).await;
                 }
-                true
             }
-            Ok(Inbound::OffLink) => {
+            Inbound::OffLink => {
                 self.drops.count(DropReason::LinkMismatch);
                 debug!("Dropping a datagram outside the selected IPv6 link or address");
-                true
             }
-            Err(error) => receive_failed(&error, &self.drops),
         }
     }
 
