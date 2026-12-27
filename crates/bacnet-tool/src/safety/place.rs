@@ -402,7 +402,10 @@ pub async fn revert_address<T: TransportPort + 'static>(
                 })
             }
             Err(
-                error @ (OpsError::Client(_) | OpsError::TableFull { .. } | OpsError::Together(_)),
+                error @ (OpsError::Client(_)
+                | OpsError::TableFull { .. }
+                | OpsError::NoRoomForRoute { .. }
+                | OpsError::Together(_)),
             ) => Err(Unsent::Unplaced(error)),
             Err(_) => Err(Unsent::Client(Error::UnknownDevice {
                 device: instance.to_string(),

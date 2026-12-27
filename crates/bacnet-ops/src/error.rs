@@ -3,8 +3,9 @@
 //!
 //! The low-level client's errors are sorted by what a caller does next:
 //! fix the text it gave ([`OpsError::Parse`]), name the device another way
-//! ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]), try again later
-//! ([`OpsError::Unreachable`]), or take the device's answer
+//! ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]), make room in the
+//! discovery table ([`OpsError::TableFull`], [`OpsError::NoRoomForRoute`]),
+//! try again later ([`OpsError::Unreachable`]), or take the device's answer
 //! ([`OpsError::Refused`]). Every other client error passes through as
 //! [`OpsError::Client`] unchanged, so the typed errors of `bacnet-types`
 //! (#1833) reach the caller as they are. A device that breaks the rules of
@@ -149,13 +150,33 @@ pub enum OpsError {
     /// answer may have been dropped unheard, so the claims the table holds
     /// may leave it out. Nothing but the Who-Is was sent. Name the device by
     /// its address, or make room in the table. An address behind a router
-    /// serves only while the table holds a row for it: with none, the
-    /// station is looked for by a Who-Is that names no instance, whose
-    /// answer finds no room either, so it fails as
-    /// [`UnknownDevice`](Self::UnknownDevice).
+    /// serves only while the table holds a row for it, which names the
+    /// router: with none, the station is looked for by a Who-Is that names
+    /// no instance, whose answer finds no room either
+    /// ([`NoRoomForRoute`](Self::NoRoomForRoute)).
     TableFull {
         /// The Device instance named.
         instance: u32,
+    },
+    /// No route to the station at a remote `address`, for want of room in
+    /// the client's discovery table (4,096 addresses, #3248): only the
+    /// station's row there names its router, and the table has none for it.
+    /// Either a lookup by the address got no answer the client kept, and the
+    /// table dropped an I-Am meanwhile, the station's own or another's, so
+    /// the station may be there or silent; or a request through a handle
+    /// pinned to the address found its row gone and the table full; or one
+    /// through a handle following an instance looked for its device there
+    /// again, and the rows kept for its answer were taken too. Nothing of
+    /// the request that failed so was sent but a lookup's Who-Is. Requests
+    /// before it in the same call may have gone: this can end a read part
+    /// way, or be the source of a [`ReadBack`](Self::ReadBack) or a
+    /// [`ScPortFault::VerdictUnread`], whose write went through. Make room
+    /// in the table, or name the router too, in a request of the low-level
+    /// client's ([`Station::routed`](crate::Station::routed)). A Who-Is
+    /// that couldn't be sent is not this error, but the link's own.
+    NoRoomForRoute {
+        /// The station's address.
+        address: DeviceAddress,
     },
     /// The device, or the way to it, didn't answer: the request timed out
     /// (the client's own timeout, or the transaction state machine giving
@@ -531,6 +552,12 @@ impl fmt::Display for OpsError {
                  own answer to the Who-Is for it may have been dropped unheard; nothing was \
                  asked: name the device by its address (one behind a router serves only \
                  while the table holds it)"
+            ),
+            Self::NoRoomForRoute { address } => write!(
+                f,
+                "no route to {address}: the discovery table is full, or was while the station \
+                 was looked for (4,096 addresses), so an I-Am from it may have been dropped, \
+                 and only its row there says which router serves it"
             ),
             Self::Unreachable { source, .. } => write!(f, "{source}"),
             Self::Refused {

@@ -18,9 +18,11 @@
 //! one to its network. A station that answers neither raises
 //! `BacnetLookupError`, which says to pass `router=`, and the client doesn't
 //! ask for it again for [`MISS_MEMORY`] unless an I-Am from it arrives;
-//! bacnet-ops keeps that memory ([`OpsClient::unanswered_recently`]). A
-//! station on this client's own network, once it knows the number, is sent
-//! to directly either way.
+//! bacnet-ops keeps that memory ([`OpsClient::unanswered_recently`]). The
+//! full discovery table has no room for the station's answer, so when it
+//! dropped an I-Am during the lookup the error says that instead (#3248);
+//! one named with its router needs no row. A station on this client's own
+//! network, once it knows the number, is sent to directly either way.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -98,11 +100,14 @@ impl Routed {
     /// one to its network (`device()`'s rule, up to two resolve waits);
     /// with none after that, BacnetLookupError, and a call soon after
     /// raises at once instead of asking again (bacnet-ops remembers the
-    /// miss). `lookups` keeps one lookup per station in flight. A station
-    /// marked one station at a form bacnet-ops refuses as an address (the
-    /// one octet `0xFF`, two octets starting `0x00` or `0xFF`) has no
-    /// address it takes, so with no router it is reached through its row
-    /// alone.
+    /// miss). When the full discovery table dropped an I-Am during the
+    /// lookup, the BacnetLookupError names the table (#3248). A Who-Is that
+    /// couldn't be sent raises the link's own error, and is no miss.
+    /// `lookups` keeps one lookup per station in flight; calls that joined
+    /// one that ended so ask again. A station marked one station at a form
+    /// bacnet-ops refuses as an address (the one octet `0xFF`, two octets
+    /// starting `0x00` or `0xFF`) has no address it takes, so with no router
+    /// it is reached through its row alone.
     pub(super) async fn path(
         self,
         client: &OpsClient,
@@ -151,7 +156,8 @@ impl Routed {
             // flight wait for what it finds instead of asking again.
             loop {
                 if client.unanswered_recently(&at) {
-                    return Err(no_route(&at, self.network, Asked::Recently));
+                    let dropped = client.answer_dropped_recently(&at);
+                    return Err(no_route(&at, self.network, Asked::Recently { dropped }));
                 }
                 match lookups.turn(&key) {
                     Turn::Wait(mut answer) => {
@@ -184,7 +190,14 @@ impl Routed {
                             asking.finish(Found::Missed(asked));
                             return Err(no_route(&at, self.network, asked));
                         }
-                        // The waiters ask again for themselves.
+                        // No room for the station's row, which is its route
+                        // (#3248).
+                        Err(OpsError::NoRoomForRoute { .. }) => {
+                            asking.finish(Found::Missed(Asked::Dropped));
+                            return Err(no_route(&at, self.network, Asked::Dropped));
+                        }
+                        // A Who-Is that couldn't be sent, say, is no miss:
+                        // the waiters ask again for themselves.
                         Err(error) => return Err(crate::high_level::ops_err(error, style)),
                     },
                 }
@@ -288,8 +301,13 @@ impl StationLookups {
 enum Asked {
     /// Just now, with no answer.
     Now,
-    /// Within [`MISS_MEMORY`], with no answer: not again yet.
-    Recently,
+    /// Just now, and the discovery table dropped an I-Am for want of room
+    /// meanwhile, maybe its answer.
+    Dropped,
+    /// Within [`MISS_MEMORY`], with no answer: not again yet. `dropped`
+    /// when that lookup ended as [`Dropped`](Self::Dropped); the table is
+    /// still full then, or the station would be asked again.
+    Recently { dropped: bool },
     /// Not at all: this client asks no network (no resolve wait).
     Never,
 }
@@ -304,7 +322,18 @@ fn no_route(at: &DeviceAddress, network: u16, asked: Asked) -> PyErr {
              the client won't ask that station again for {seconds} s unless an I-Am from it \
              arrives"
         ),
-        Asked::Recently => format!(
+        Asked::Dropped => format!(
+            "the discovery table is full, or was during the lookup (4,096 addresses), so its \
+             answer to a Who-Is may have been dropped, and the client won't ask that station \
+             again for {seconds} s while the table stays full; named with its router, it needs \
+             no room there"
+        ),
+        Asked::Recently { dropped: true } => format!(
+            "it was asked for in the last {seconds} s, and its answer may have been dropped, as \
+             the discovery table is full (4,096 addresses); named with its router, it needs no \
+             room there"
+        ),
+        Asked::Recently { dropped: false } => format!(
             "it answered neither a Who-Is addressed to it nor one to network {network} in \
              the last {seconds} s, and no I-Am from it has arrived since"
         ),
@@ -315,8 +344,8 @@ fn no_route(at: &DeviceAddress, network: u16, asked: Asked) -> PyErr {
     crate::errors::lookup_error(
         format!(
             "no route to station {at}: {why}. A station that no I-Am comes for, such as an \
-             MS/TP slave with no slave proxy, needs its router named: RoutedTarget(..., router=...), with the \
-             routers on this link from discover_routers()"
+             MS/TP slave with no slave proxy, needs its router named: RoutedTarget(..., \
+             router=...), with the routers on this link from discover_routers()"
         ),
         crate::errors::Lookup::unknown(at.to_string()),
     )

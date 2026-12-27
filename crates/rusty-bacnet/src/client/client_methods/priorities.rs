@@ -47,10 +47,11 @@ impl BACnetClient {
     /// claims and none answered for, or a routed address with no router
     /// known, BacnetLookupError, and so does an instance whose one claim's
     /// device didn't answer as it, asked, one placed while handles follow
-    /// it elsewhere, and one settled with the discovery table full; an
-    /// instance two or more
-    /// addresses claim, when none confirms it or two or more might be it,
-    /// BacnetAmbiguousDeviceError, whose `candidates` are each a target.
+    /// it elsewhere, one settled with the discovery table full, and a
+    /// routed address the full table holds no row for (#3248); an instance
+    /// two or more addresses claim, when none confirms it or two or more
+    /// might be it, BacnetAmbiguousDeviceError, whose `candidates` are each
+    /// a target.
     #[pyo3(signature = (target))]
     fn device<'py>(
         &self,

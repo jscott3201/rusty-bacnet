@@ -168,7 +168,7 @@ fn every_other_address_is_another_claimant() {
 fn a_placeholder_is_a_claim_like_any_other() {
     let now = Instant::now();
     let mut table = DeviceTable::new();
-    table.upsert_placeholder(local_device(1001, &[0x01], now));
+    table.register_placeholder(local_device(1001, &[0x01], now));
     let elsewhere = local_device(1001, &[0x02], now + Duration::from_secs(10));
     assert_eq!(table.heard(elsewhere).contested, [1001]);
     assert_eq!(candidates(&table, 1001).len(), 2);
@@ -195,7 +195,7 @@ fn a_partial_incoming_row_changes_nothing() {
 
     let mut partial = local_device(1001, &[0x01], now + Duration::from_secs(10));
     partial.source_address = Some(MacAddr::from_slice(&[0x03]));
-    assert_eq!(table.heard(partial).change, Change::Dropped);
+    assert_eq!(table.heard(partial).change, Change::NoAddress);
 
     assert_eq!(table.len(), 1);
     assert_same_device(table.find(1001).unwrap().unwrap(), &retained);

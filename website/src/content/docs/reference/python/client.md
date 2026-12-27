@@ -484,8 +484,9 @@ and none answered for, or a routed address with no router known,
 `BacnetLookupError`, and so does an instance whose one claim's
 device didn't answer as it, asked (its `at` the address asked),
 one placed while handles follow it elsewhere (`candidate` the
-address that confirmed it), and one settled with the discovery
-table full;
+address that confirmed it), one settled with the discovery table
+full, and a routed address the full table holds no row for, as that
+row would name its router (#3248; a local address needs none);
 an instance two or more addresses claim, when none confirms it or
 two or more might be it, `BacnetAmbiguousDeviceError`, whose
 `candidates` are each a target.
@@ -1235,6 +1236,12 @@ finds the instance that was there (#2560). A row added so is the
 application's own word: `device(instance)` places a handle there
 without a Who-Is or a question to the device (#2824), so add only an
 address known to be the device's.
+
+Raises BacnetError and changes nothing when the table is full, at
+4,096 addresses, and holds no row for `address` (#3248); an
+address it holds is refreshed. Room comes back as rows age out, or
+with `clear_devices()`. A call to the device needs no row: pass
+its address.
 
 ### BACnetClient.subscribe_cov
 

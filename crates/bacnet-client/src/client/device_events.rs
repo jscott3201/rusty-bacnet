@@ -74,9 +74,8 @@ pub(super) fn heard_i_am(
         source_network,
         source_address,
     };
-    if i_am.max_apdu_length < u32::from(MINIMUM_MESSAGE_SIZE)
-        && !keep_usable_max_apdu(discovery, &table, &mut device)
-    {
+    let below_minimum = i_am.max_apdu_length < u32::from(MINIMUM_MESSAGE_SIZE);
+    if below_minimum && !keep_usable_max_apdu(discovery, &table, &mut device) {
         // Another device's row, with a usable value, stays as it is.
         return IAmWants::default();
     }
@@ -103,8 +102,16 @@ pub(super) fn heard_i_am(
             route_check: true,
         };
     }
-    let routed_while_unknown =
-        this_network.is_none() && source_network.is_some() && heard.change != Change::Dropped;
+    // The one place that counts an I-Am for want of room, both forms above
+    // and an answer the reserve had no row for alike (#3253). One counted for
+    // its Max APDU already isn't counted here too.
+    if heard.change == Change::NoRoom && !below_minimum {
+        discovery
+            .no_room_i_ams
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let stored = !matches!(heard.change, Change::NoRoom | Change::NoAddress);
+    let routed_while_unknown = this_network.is_none() && source_network.is_some() && stored;
     // The device that left the address, then the one now there.
     if let Some(old) = heard.replaced {
         let _ = device_tx.send(DeviceEvent {
@@ -115,7 +122,7 @@ pub(super) fn heard_i_am(
     let kind = match heard.change {
         Change::Inserted | Change::Replaced => Some(DeviceEventKind::Discovered),
         Change::Updated => Some(DeviceEventKind::Updated),
-        Change::Dropped | Change::Held => None,
+        Change::NoRoom | Change::NoAddress | Change::Held => None,
     };
     if let Some(kind) = kind {
         let _ = device_tx.send(DeviceEvent { kind, device });
@@ -358,3 +365,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 #[cfg(test)]
 #[path = "i_am_max_apdu_tests.rs"]
 mod i_am_max_apdu_tests;
+
+#[cfg(test)]
+#[path = "device_table_drops_tests.rs"]
+mod device_table_drops_tests;
