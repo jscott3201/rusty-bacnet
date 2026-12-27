@@ -3,7 +3,9 @@
 //! untyped error they replace did, whose text led with its prefix.
 
 use super::*;
-use bacnet_types::error::{Lifecycle, PersistenceError, PersistenceErrorKind, Refusal};
+use bacnet_types::error::{
+    Lifecycle, PersistenceError, PersistenceErrorKind, Refusal, TogetherError,
+};
 
 /// Every lifecycle state raises `BacnetStateError` (also a `BacnetError`
 /// and a `RuntimeError`) with its text and the state's name in `state`;
@@ -65,6 +67,8 @@ fn local_refusals_raise_their_class_with_their_text() {
             Error::LimitReached(
                 Refusal::new("A router needs 1 to {} ports, not {}").with_values(255, 256),
             ),
+            // Held back from requests kept together (#3231), unsent.
+            Error::Together(TogetherError::TimeOver),
             // Persisted state (#1833), damaged or a backend's failure: the
             // base class too, as the untyped text it replaces was.
             Error::from(

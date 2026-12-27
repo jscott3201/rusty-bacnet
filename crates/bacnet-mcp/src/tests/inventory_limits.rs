@@ -198,7 +198,7 @@ async fn a_stuck_first_object_is_named() {
     let holder = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(2_500)).await;
         let at = bacnet_ops::DeviceAddress::local(&super::LAB_MAC).unwrap();
-        let turn = limits.turn(&at).await;
+        let turn = limits.turn(&at).await.unwrap();
         tokio::time::sleep(Duration::from_secs(300)).await;
         drop(turn);
     });
@@ -350,7 +350,7 @@ async fn a_later_batch_of_several_is_let_go_and_the_next_asks_fewer() {
     let holder = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(150)).await;
         let at = bacnet_ops::DeviceAddress::local(&super::LAB_MAC).unwrap();
-        let turn = limits.turn(&at).await;
+        let turn = limits.turn(&at).await.unwrap();
         tokio::time::sleep(Duration::from_secs(300)).await;
         drop(turn);
     });

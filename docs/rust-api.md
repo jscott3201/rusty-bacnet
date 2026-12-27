@@ -14921,7 +14921,9 @@ object again, or saying more remain with no new object), and
 `Client(Error)` for any other low-level error, unchanged, and for writes
 `Denied(WriteDenied)`, `ReadBack { written, source }` and
 `NoPriorityArray { device, object, relinquished }` ([writes and
-priorities](#writes-and-priorities)).
+priorities](#writes-and-priorities)). `Together(TogetherError)` is a
+request held back from the ones [kept together](#requests-kept-together),
+with nothing sent.
 `error.unreachable()`, `error.timed_out()` and `error.remote()` answer the
 usual questions. Its text is the low-level error's, and its `source()` that
 error's own source, so a printed chain names each cause once.
@@ -15511,6 +15513,82 @@ makes, which the tool's planner shares.
 | `parse::parse_value_with_priority` and `parse_value_for_with_priority` returning `Option<u8>` | `Option<Priority>` |
 | `bacnet_tool::safety::Effect` with `held_by: Option<u8>` | `bacnet_ops::write::Effect` (re-exported there) with `held_by: Option<Priority>`, and `Effect::Unknown` |
 
+### Requests kept together
+
+A read, a write that depends on it and a read back make sense only with
+nothing of the client's own between them, and shouldn't wait behind every
+poll. `device.together(options, future)` (#3231) keeps the requests `future`
+makes to the device together:
+
+```rust
+use bacnet_ops::limits::TogetherOptions;
+use bacnet_ops::{Device, OpsError, Priority};
+
+async fn raise(device: &Device) -> Result<f64, OpsError> {
+    device
+        .together(TogetherOptions::default(), async {
+            let now = device.read("av:1 pv").await?.as_f64().unwrap_or(20.0);
+            let raised = format!("{:.1}", now + 1.0);
+            device.write("av:1 pv", raised, Some(Priority::MANUAL_OPERATOR)).await?;
+            Ok(device.read("av:1 pv").await?.as_f64().unwrap_or(now))
+        })
+        .await
+}
+```
+
+- **What takes part.** Every `Device`, `Client` and `raw::Reader` request
+  the future makes, as with `limits::charged`; a task it spawns doesn't. The
+  requests go one at a time, joined ones too, each charged and recorded as
+  if alone.
+- **The device.** Its gate is held from the first request to the end of the
+  future, dropped or done, so no poll, subscription, renewal, cancel or
+  other read of this client goes between. The request that is out when the
+  unit comes ends first, and a renewal that waited already goes first.
+- **The rates.** Each request takes the next place that hasn't begun, under
+  its network's rate and the global one, and the places booked behind it
+  move back by one: the rates hold. No place is kept while an answer is
+  awaited. Before other requests come, in this order, the later requests of
+  a unit and the first request of one.
+- **The longest time.** `TogetherOptions::longest`, by default four times the
+  client's APDU timeout with its retries, counts from when the unit has the
+  gate. After it the gate is free, whether or not the future is polled, and
+  the future's next request fails. One that is out by then isn't cut off. The
+  call needs a Tokio runtime, whose task ends the longest time.
+- **A future nobody polls.** As with any request, one of the future's that is
+  out keeps its device's gate until the future is polled on or dropped. So
+  does a request to another device that waits for its turn there, once that
+  gate is handed to it. Don't keep the future without polling it.
+- **Other devices.** A request to another device goes in its ordinary turn,
+  but fails rather than wait for a device that another unit holds or waits
+  for, so units never wait for each other. A `together` inside another for
+  the same device belongs to the outer one; requests to the outer one's device
+  go on after the inner one's longest time. The gate of an inner one's other
+  device is free at that one's end or longest time, and no later than the outer
+  one's longest time if the outer one already had its gate.
+- **The error.** `OpsError::Together(TogetherError)`, `TimeOver` or
+  `GateHeld`, says that nothing was sent, for a write too. It is
+  `failed_locally()`, never `unreachable()`: no handle moves and no watch
+  changes its state for it. It speaks of the one request refused: a write that
+  went, whose read back was refused, is an `OpsError::ReadBack`, whose
+  `written` says so. Calls that return the low-level `Error` give it as
+  `Error::Together(TogetherError)`, and a question of which device answers at
+  an address as `Answer::Together`.
+
+The device still takes the requests one by one, so another client's write can
+come between them, and nothing is undone when a later one fails. Keep the
+future short and let it wait for nothing but its own requests: the device's
+polls wait for its end. A point's renewal that waits for longer than the
+subscription's renewal margin comes late.
+
+A front end with no `Client` calls `RequestLimits::together(&address, longest,
+future)`, which its `turn`s and `slot`s take part in. Those two and `acquire`
+return a `Result` for it; outside such a call they never fail.
+
+| Was | Now |
+|---|---|
+| `limits.turn(&device).await`, a `Turn` | `limits.turn(&device).await?`, a `Result<Turn, TogetherError>` |
+| `limits.slot(network).await` and `limits.acquire().await` | the same with `?`, a `Result<(), TogetherError>` |
+
 ### Inventory
 
 `Device::inventory(&InventoryOptions)` lists a device's objects as
@@ -15951,6 +16029,7 @@ All async operations return `Result<T, bacnet_types::error::Error>`. Key variant
 | `Error::InvalidArgument(Refusal)` | A value refused at the call that hands it over, even one the component would keep, or text parsed once, before anything was sent, such as a MAC of the wrong form for the link |
 | `Error::Unsupported(Refusal)` | Not offered on this platform, in this build, or by this kind of component |
 | `Error::LimitReached(Refusal)` | A resource cap reached: a full table, a counter run out, a one-holder resource another holds |
+| `Error::Together(TogetherError)` | A request held back from the ones its caller [keeps together](#requests-kept-together) at one device (#3231), `TimeOver` or `GateHeld`: nothing of it was sent. `bacnet-ops` counts it as failed locally |
 | `Error::SendTooLong { length, limit }` | A send refused for its length before anything was written: an NPDU too long for B/IP, MS/TP or Ethernet, and BACnet/SC's NPDU and frame bounds (#1833). A router answers it with reject reason 4; the high-level client asks again with smaller requests |
 | `Error::Persistence(PersistenceError)` | Persisted state that couldn't be loaded or saved (#1833): `kind()` is `Truncated`, `NotThisFormat`, `TooLarge` or `Damaged` for stored octets no save wrote, `UnknownVersion`, `UnknownKind` or `OtherObject` for a sound snapshot this object must not take, `RefusedOnEncode` for one refused as it is encoded (nothing written), and `BackendFailed` for storage that failed with no OS error behind it (a save that failed or panicked, a slot that changed while it was read). `is_damage()` is true for the first four only: a backend keeping two copies passes over that one for the other. The type is opaque; a storage backend of the application's own builds one with `PersistenceError::new(kind, detail)`. With `std`, `Error::with_context` puts context in front and keeps the kind: the Tags file backend names its path this way. `bacnet-ops` counts it as failed locally; a server answers it SERVICES / OTHER |
 | `Error::Transport(io_error)` | I/O the operating system reported, with its error as the source: a socket's, a serial port's open, read or write, GPIO, the RS-485 ioctl, entropy (#1833), an SC dial's TLS handshake, and a storage file's, which the stack's file backends return this way. A send this side's link didn't carry before its deadline (an endpoint's deadline-bound send, a server's audit forwarding) is one of kind `TimedOut`, not `Error::Timeout` (#1833). A stopped transport's send is `Error::State` |

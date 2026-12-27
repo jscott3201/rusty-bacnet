@@ -517,7 +517,7 @@ impl<T: TransportPort + 'static> Client<T> {
         // is paced; a global one takes the global slot alone.
         self.limits()
             .slot(scope.network(self.low_level().network_number()))
-            .await;
+            .await?;
         let sent = scope.send(self.low_level(), station, range).await;
         // An unconfirmed send that fails never left: the caller isn't
         // charged for it.
@@ -548,7 +548,7 @@ impl<T: TransportPort + 'static> Client<T> {
             wait,
             deadline,
         } = request;
-        self.limits().slot(Some(0)).await;
+        self.limits().slot(Some(0)).await?;
         let wait = match deadline {
             Some(deadline) => {
                 wait.min(deadline.saturating_duration_since(tokio::time::Instant::now()))

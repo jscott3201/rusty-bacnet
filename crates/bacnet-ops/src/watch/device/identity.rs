@@ -556,7 +556,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 }
                 self.ids.sender = None;
             }
-            Answer::Failed => self.ids.sender = None,
+            Answer::Failed | Answer::Together(_) => self.ids.sender = None,
             Answer::Silent => {
                 self.ids.sender = None;
                 if !self.backing_off() {
@@ -601,7 +601,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.refute(claim);
                 self.ids.sender = None;
             }
-            Answer::Silent | Answer::Failed => self.ids.sender = None,
+            Answer::Silent | Answer::Failed | Answer::Together(_) => self.ids.sender = None,
         }
         self.release_held();
         self.undoubt();
@@ -665,7 +665,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     until,
                 }));
             }
-            Answer::Silent | Answer::Failed => {}
+            Answer::Silent | Answer::Failed | Answer::Together(_) => {}
             Answer::Is(_) | Answer::Has(_) | Answer::Unclear => self.poll_instead(device, sender),
         }
     }

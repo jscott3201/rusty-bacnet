@@ -336,7 +336,10 @@ async fn one_by_one<K, T: TransportPort + 'static>(
         if stop.load(Ordering::Relaxed) {
             return (rows, Some(End::Cancelled));
         }
-        let turn = limits.turn(device).await;
+        let turn = match limits.turn(device).await {
+            Ok(turn) => turn,
+            Err(refused) => return (rows, Some(End::Failed(refused.into()))),
+        };
         let request = client.read_property(path, row.object, property, index);
         let read = match row.origin {
             Some(origin) => with_origin(origin, request).await,
@@ -378,7 +381,7 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
                 .collect(),
         })
         .collect();
-    let turn = limits.turn(device).await;
+    let turn = limits.turn(device).await?;
     let request = client.read_property_multiple(path, specs);
     let ack = match origin_of(batch) {
         Some(origin) => with_origin(origin, request).await,

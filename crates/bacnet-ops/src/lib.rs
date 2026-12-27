@@ -16,7 +16,8 @@
 //!   formatter shows it and the value grammar reads it back
 //!   (`"x\" -> \"safe"`);
 //! - [`limits`]: the global request-rate cap, the one-request-per-device
-//!   gate, rates per network and per-caller accounts;
+//!   gate, rates per network, per-caller accounts, and requests to one
+//!   device kept together;
 //! - [`client`](mod@client): [`Client`], the high-level client: its connect
 //!   builders ([`Client::bip`] and the others), and discovery over those
 //!   limits: devices ([`Discover`]) and the devices that hold an object

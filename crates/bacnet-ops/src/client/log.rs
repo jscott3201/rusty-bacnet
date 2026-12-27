@@ -74,10 +74,11 @@ pub(crate) struct PagedLog<'a, T: TransportPort + 'static> {
 }
 
 impl<T: TransportPort + 'static> PagedLog<'_, T> {
-    async fn charge(&self) {
+    async fn charge(&self) -> Result<(), Error> {
         if !self.first.swap(false, Ordering::Relaxed) {
-            self.limits.slot(Some(self.network)).await;
+            self.limits.slot(Some(self.network)).await?;
         }
+        Ok(())
     }
 }
 
@@ -88,7 +89,7 @@ impl<T: TransportPort + 'static> LogRequester for PagedLog<'_, T> {
         log: ObjectIdentifier,
         property: PropertyIdentifier,
     ) -> Result<u64, Error> {
-        self.charge().await;
+        self.charge().await?;
         let ack = self
             .client
             .read_property(&self.path, log, property, None)
@@ -101,7 +102,7 @@ impl<T: TransportPort + 'static> LogRequester for PagedLog<'_, T> {
         _mac: &[u8],
         request: &ReadRangeRequest,
     ) -> Result<ReadRangeReply, Error> {
-        self.charge().await;
+        self.charge().await?;
         self.client
             .read_range_with(&self.path, request, ReadRangeValidation::Lenient)
             .await

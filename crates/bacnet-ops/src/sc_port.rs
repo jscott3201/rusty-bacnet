@@ -356,9 +356,10 @@ pub enum ScPortFault {
         source: Box<OpsError>,
     },
     /// The device took File_Size 0, and then refused the certificate's
-    /// write with its Error or Reject: the File is empty, and the
-    /// port's validation fails until it holds a certificate again. Nothing
-    /// is in force until an activation.
+    /// write with its Error or Reject, or that write was held back from the
+    /// requests kept [`together`](crate::Device::together) and never went:
+    /// the File is empty, and the port's validation fails until it holds a
+    /// certificate again. Nothing is in force until an activation.
     Emptied {
         /// The slot.
         slot: CertificateSlot,

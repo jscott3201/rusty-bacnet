@@ -493,6 +493,9 @@ impl Outcome {
             Err(error @ Error::ReceiveEnded { sent: true }) => {
                 return Self::Failed(error.to_string());
             }
+            // Held back from the requests kept together at one device,
+            // before anything of it went out (#3231).
+            Err(error @ Error::Together(_)) => return Self::NotSent(error.to_string()),
             // The client's or its link's own state refused it before
             // anything of it went out: a link that stopped under a request
             // already sent is a cut-off above, never this (#1833).
@@ -631,6 +634,18 @@ mod tests {
         let sent = Outcome::of(&Err(Error::ReceiveEnded { sent: true }));
         assert!(matches!(sent, Outcome::Failed(_)), "{sent:?}");
         assert_eq!(sent.applied(), None);
+    }
+
+    /// A write held back from the requests kept together at one device
+    /// never went out, so it was not applied (#3231).
+    #[test]
+    fn a_write_held_back_was_not_sent() {
+        use bacnet_types::error::TogetherError;
+        for held in [TogetherError::TimeOver, TogetherError::GateHeld] {
+            let outcome = Outcome::of(&Err(held.into()));
+            assert!(matches!(outcome, Outcome::NotSent(_)), "{outcome:?}");
+            assert_eq!(outcome.applied(), Some(false));
+        }
     }
 
     /// A write its link refused for its state (stopped, say) never went
