@@ -61,10 +61,9 @@ impl BACnetClient {
     /// the standard asks; one that could carry no request at all (under 66
     /// on B/IP, 61 on MS/TP) raises ValueError, as do a bad router or
     /// network; an `int` outside 0 to 65535 raises OverflowError, a `bool`
-    /// TypeError. The change applies at once (#2683): it waits neither for
-    /// a request on the path nor out the hold a request with no answer
-    /// leaves; a request waiting out the hold goes sized to the new limit
-    /// when it ends. Nothing goes through the path. Raises RuntimeError
+    /// TypeError. The change applies at once (#2683): it doesn't wait for a
+    /// request on the path; one waiting its turn there goes out sized to
+    /// the new limit. Nothing goes through the path. Raises RuntimeError
     /// before start and after stop.
     fn configure_routed_path_max_npdu<'py>(
         &self,

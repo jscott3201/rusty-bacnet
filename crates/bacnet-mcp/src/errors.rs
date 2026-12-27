@@ -40,9 +40,9 @@ pub(crate) enum ToolError {
         busy: Option<NetworkReject>,
     },
     /// A router on the way refused the request to `device` at the network
-    /// layer (#2724). The device never received it when the request sent
-    /// one frame; after a retry or a segment, an earlier attempt may have
-    /// reached it.
+    /// layer (#2724). The device never received it when the reject was for
+    /// the one frame the request sent; after a retry or a segment, or when
+    /// the reject may have been for an earlier request (#3240), it may have.
     NetworkReject { device: u32, reject: NetworkReject },
     /// The policy refused the call. Nothing was sent, but, for a device
     /// named by its instance, the question of which device answers at each
@@ -527,15 +527,16 @@ mod tests {
         };
         let tool = ToolError::device(9, &sorted(reject));
         assert_eq!(tool, ToolError::NetworkReject { device: 9, reject });
-        // After a retry, an earlier attempt may have reached the device.
+        // Not known to be for the request's one frame: it may have
+        // reached the device.
         assert_eq!(
             tool.json(),
             json!({ "error": "network-reject", "device": 9, "router": "10.0.0.1:47808",
                     "refused_by": null, "network": 7, "reason": "not-directly-connected",
                     "reason_number": 1, "reached_device": "unknown",
                     "message": "Reject-Message-To-Network from router 10.0.0.1:47808: no \
-                                route to network 7 (not-directly-connected, reason 1); an \
-                                earlier attempt may have reached the device" })
+                                route to network 7 (not-directly-connected, reason 1); the \
+                                request may have reached the device" })
         );
         assert!(
             tool.summary()

@@ -19,9 +19,12 @@
 //!   path (its ingress sequence is assigned at that decode), so a reject
 //!   decoded before the request went out is never its own;
 //! - the request has sent a frame;
-//! - no answered generation's frames may still draw a reject: a reason 4 is
-//!   then judged by size, and any other reason is dropped, since nothing
-//!   says which frame it was for.
+//! - it isn't one that may be for an earlier request on the path. Such a
+//!   request ended, but a frame of it may still draw a reject, which
+//!   nothing tells from the next request's own: a reason 4 is then judged
+//!   by size, and any other reason by how long ago the earlier request
+//!   ended and how. [`frames`] lists every way a request can end, what the
+//!   path remembers of it and for how long (#3240).
 //!
 //! What a reason does with a reject taken that way:
 //!
@@ -32,11 +35,13 @@
 //! | 3 unknown message type | runs on: the reason answers a network message, never an APDU |
 //! | 4 too long | as before ([`Error::RoutedPathTooLong`], learned limits, #2651, #2665) |
 //!
-//! A request ended this way after one frame frees its path at once, and
-//! the device never received it; after several (a retry or segments) the
-//! path is held for the horizon, as for a reason 4, since an earlier frame
-//! may still draw a reject that the next request couldn't tell from its
-//! own, and an earlier attempt may have reached the device.
+//! However a request ends, the next one on its path goes out at once. A
+//! request ended by a reject says whether the device can have received it
+//! ([`NetworkReject::single_frame`]). It can't have when the request sent
+//! one frame and the reject was that frame's. It may have after several (a
+//! retry or segments), since an earlier one may have crossed the path, and
+//! after one while the reject may have been for an earlier request's
+//! frame: nobody is to repeat a write for a reject that wasn't its own.
 //!
 //! What stays possible: any station that can send through the router can
 //! address a reject to this station (DNET this client's network, DADR its
@@ -46,8 +51,7 @@
 //! a forged Abort for its invoke ID does as much. It reaches one client at
 //! a time, can't end a request to another network or through another
 //! router, a local request, or one not yet sent, and changes no route or
-//! limit. A request it ends after several frames holds its path for the
-//! horizon, as a timeout would.
+//! limit.
 //!
 //! A request by local broadcast ([`Station::routed_via_local_broadcast`])
 //! takes no path, so no reject is tied to it: any router on the link may
@@ -105,9 +109,10 @@ struct Reject<'a> {
 }
 
 impl Reject<'_> {
-    /// The reject as reported, from the path's router, for a request that
-    /// sent `frames` frames.
-    fn report(&self, router: &MacAddr, frames: u32) -> NetworkReject {
+    /// The reject as reported, from the path's router. `one_frame`: it was
+    /// for the one frame its request had sent, so the device never received
+    /// the request.
+    fn report(&self, router: &MacAddr, one_frame: bool) -> NetworkReject {
         // The path's key holds a MAC that fits, so this never falls back.
         let router = Mac::from_slice(router).unwrap_or_default();
         let mut reject =
@@ -117,7 +122,7 @@ impl Reject<'_> {
         {
             reject = reject.relayed_from(source.network, mac);
         }
-        if frames == 1 {
+        if one_frame {
             reject = reject.after_one_frame();
         }
         reject
@@ -188,14 +193,14 @@ impl RoutedPathLimits {
     /// one.
     fn refused(&self, tsm: &Arc<SyncMutex<Tsm>>, reject: &Reject<'_>) {
         let control = reject.control;
-        let Some((active, frames)) = self.claim_refused(
+        let Some((active, one_frame)) = self.claim_refused(
             &control.source_mac,
             reject.message.network,
             control.ingress_sequence,
         ) else {
             return;
         };
-        let refusal = reject.report(&active.path.immediate_router_mac, frames);
+        let refusal = reject.report(&active.path.immediate_router_mac, one_frame);
         tracing::debug!(%refusal, "Routed request ended by its router's reject");
         let _ = tsm.lock().complete_network_refusal_for_owner(
             &active.tsm_mac,
@@ -207,7 +212,9 @@ impl RoutedPathLimits {
 
     /// Keep a busy reject the active request on its path can be tied to,
     /// by the rules [`Self::claim_refused`] keeps, to name the router if
-    /// the request runs out of retries. The request goes on as it was.
+    /// the request runs out of retries. The request goes on as it was, and
+    /// if it then times out, whether the device received it is unknown, as
+    /// after any timeout: the note never says that it did not.
     fn busy(&self, reject: &Reject<'_>) {
         let control = reject.control;
         let key = RoutedPathKey::new(&control.source_mac, reject.message.network);
@@ -215,16 +222,15 @@ impl RoutedPathLimits {
         let Some(entry) = claimable(&mut state, &key, control.ingress_sequence) else {
             return;
         };
-        let Some(active) = entry
-            .active
-            .as_ref()
-            .filter(|_| entry.answered_now().is_none())
-        else {
+        if entry.ignores_sizeless() {
+            return;
+        }
+        let Some(active) = entry.active.as_ref() else {
             return;
         };
         let note = BusyNote {
             owner: active.owner.clone(),
-            reject: reject.report(&key.immediate_router_mac, entry.generation_attempts),
+            reject: reject.report(&key.immediate_router_mac, false),
         };
         entry.busy = Some(Box::new(note));
         drop(state);
@@ -241,7 +247,7 @@ impl RoutedPathLimits {
     /// [`changed`](RoutedPathEntry::changed) number it was sized under
     /// ([`RoutedPathEntry::sized_under`]). A reject the network layer
     /// decoded before the request was installed is not its own. One that
-    /// could be for an earlier answered generation's larger frame is
+    /// could be for an earlier request's larger frame ([`frames`]) is
     /// dropped and counted, and the request runs on to its own answer,
     /// retry or timeout. So is one claimed by a request whose largest frame is
     /// within [`DEFAULT_ROUTED_PATH_MAX_NPDU`] (counted apart): no
@@ -261,9 +267,8 @@ impl RoutedPathLimits {
         let state = &mut *guard;
         let entry = claimable(state, &key, ingress_sequence)?;
         let largest = entry.generation_largest_npdu;
-        // This check stays before the arms below: they clear the answered
-        // record and mark a one-frame generation refused, which a dropped
-        // reject must not do.
+        // This check stays before the ones below: they mark a one-frame
+        // generation refused, which a dropped reject must not do.
         if largest <= DEFAULT_ROUTED_PATH_MAX_NPDU {
             state.below_minimum_drops = state.below_minimum_drops.saturating_add(1);
             let entry = state
@@ -292,14 +297,14 @@ impl RoutedPathLimits {
             .entries
             .get_mut(&key)
             .expect("claimable found the entry under this lock");
-        match entry.answered_now() {
-            Some(answered) if largest < answered.largest_npdu => {
-                state.dropped_rejects = state.dropped_rejects.saturating_add(1);
-                return None;
-            }
-            Some(_) => {}
-            None => entry.refuse_generation(),
+        let earlier = (entry.in_doubt()).map_or(0, |in_doubt| in_doubt.largest_npdu);
+        if largest < earlier {
+            state.dropped_rejects = state.dropped_rejects.saturating_add(1);
+            return None;
         }
+        // An earlier frame within the minimum draws no reason 4, so with
+        // none above it the reject is this generation's own.
+        entry.refuse_generation(earlier > DEFAULT_ROUTED_PATH_MAX_NPDU);
         let sized_under = entry.sized_under;
         entry
             .active
@@ -309,42 +314,49 @@ impl RoutedPathLimits {
 
     /// Take the active request a reject that ends one at once ([`Action::Fail`])
     /// from `router_mac` for `dnet` is for, under the rules [`claimable`]
-    /// keeps. While an answered generation's frames may still draw a
-    /// reject, none is taken: nothing says it isn't for one of them, and,
-    /// unlike a size, a reason for one frame says nothing of another to
-    /// the same network. The request then runs on to its own answer,
-    /// retry or timeout.
+    /// keeps, with whether the reject was for the one frame it has sent.
+    /// While the path ignores the reasons that carry no size
+    /// ([`InDoubt::sizeless`]), none is taken: nothing says it isn't for an
+    /// earlier request's frame, and, unlike a size, a reason for one frame
+    /// says nothing of another to the same network. The request then runs
+    /// on to its own answer, retry or timeout.
     pub(super) fn claim_refused(
         &self,
         router_mac: &[u8],
         dnet: u16,
         ingress_sequence: u64,
-    ) -> Option<(ActiveRoutedSend, u32)> {
+    ) -> Option<(ActiveRoutedSend, bool)> {
         let key = RoutedPathKey::new(router_mac, dnet);
         let mut state = self.state();
         let entry = claimable(&mut state, &key, ingress_sequence)?;
-        if entry.answered_now().is_some() {
+        let in_doubt = entry.in_doubt();
+        if in_doubt.is_some_and(|in_doubt| in_doubt.sizeless) {
             drop(state);
             tracing::debug!(
                 router_mac = ?router_mac,
                 dnet,
                 "Kept a routed request going past a network reject that may be for an \
-                 answered request's frame"
+                 earlier request's frame"
             );
             return None;
         }
-        let frames = entry.generation_attempts;
-        entry.refuse_generation();
-        entry.active.take().map(|active| (active, frames))
+        let one_frame = entry.refuse_generation(in_doubt.is_some());
+        entry.active.take().map(|active| (active, one_frame))
     }
 }
 
 impl RoutedPathLease {
-    /// The busy reject the request now active on this path drew, taken from
-    /// the path: `None` when it drew none.
-    fn take_busy(&self) -> Option<NetworkReject> {
+    /// Mark the current generation timed out, its last frame out for
+    /// `waited` or longer, and take the busy reject it drew from the path:
+    /// `None` when it drew none. One that waited less than the APDU timeout
+    /// ended sooner than a refusal is waited for, and counts as cut off
+    /// ([`GenerationEnd::Open`]).
+    fn time_out(&self, waited: Duration) -> Option<NetworkReject> {
         let mut state = self.limits.state();
         let entry = state.entries.get_mut(&self.key)?;
+        if waited >= self.limits.apdu_timeout {
+            entry.generation_end = GenerationEnd::TimedOut;
+        }
         let note = entry.busy.take()?;
         let active = entry.active.as_ref()?;
         active.owner.same_as(&note.owner).then_some(note.reject)
@@ -357,12 +369,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// router's refusal has the dispatch task drop any reassembly of an
     /// answer that was arriving, and sends the device nothing, as for a
     /// request cut off mid-reassembly by its timeout or its caller; a
-    /// timeout after the router said it was busy becomes
-    /// [`Error::RouterBusyTimeout`], naming that router.
+    /// timeout marks the path timed out and, after the router said it was
+    /// busy, becomes [`Error::RouterBusyTimeout`], naming that router. Any
+    /// other end leaves the path's mark as it is, a request cut off.
+    /// `segmented`: the request went in segments, so the abort a timeout
+    /// ends it with may be its segment timer's.
     pub(in crate::client) fn settle_routed(
         &self,
         lease: &RoutedPathLease,
         transaction: (&MacAddr, u8, &TransactionOwner),
+        segmented: bool,
         response: &mut Result<TsmResponse, Error>,
     ) {
         let (tsm_mac, invoke_id, owner) = transaction;
@@ -375,15 +391,24 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             {
                 self.enqueue_transaction_cleanup(tsm_mac, invoke_id, owner, false, None);
             }
-            Err(Error::Timeout(_)) => {
-                if let Some(busy) = lease.take_busy() {
+            Err(Error::Timeout(waited)) => {
+                // Only a segmented request's wait ends with this error. On
+                // any other it is a send's that timed out: a failed send.
+                let waited = if segmented { *waited } else { Duration::ZERO };
+                if let Some(busy) = lease.time_out(waited) {
                     *response = Err(Error::RouterBusyTimeout(Box::new(busy)));
                 }
             }
             Err(Error::Remote(RemoteError::Abort { reason }))
                 if *reason == AbortReason::TSM_TIMEOUT =>
             {
-                if let Some(busy) = lease.take_busy() {
+                let requests = &self.config.requests;
+                let waited = if segmented {
+                    requests.segment_timeout()
+                } else {
+                    requests.apdu_timeout()
+                };
+                if let Some(busy) = lease.time_out(waited) {
                     *response = Err(Error::RouterBusyTimeout(Box::new(busy)));
                 }
             }
@@ -394,24 +419,26 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 }
 
 impl RoutedPathEntry {
-    /// [`Self::answered`] while it can still matter; the clock is read only
-    /// for a path with answered frames on record.
-    fn answered_now(&self) -> Option<AnsweredFrames> {
-        match self.answered {
-            Some(_) => self.answered_at(TokioInstant::now()),
-            None => None,
-        }
+    /// Whether a refusal that carries no size may be for an ended
+    /// request's frame, so that none is taken now.
+    fn ignores_sizeless(&self) -> bool {
+        self.in_doubt().is_some_and(|in_doubt| in_doubt.sizeless)
     }
 
-    /// A router refused the generation and no answered frames are pending:
-    /// forget the stale answered record, and when the generation sent one
-    /// frame, the refusal was that frame's own, so nothing of it is in
-    /// flight and the path needs no hold.
-    fn refuse_generation(&mut self) {
-        self.answered = None;
-        if self.generation_attempts == 1 {
-            self.generation_end = GenerationEnd::Refused;
+    /// A router's refusal was taken for the generation. Returns whether it
+    /// was for the one frame the generation sent: not after several, and not
+    /// while it may have been for an ended request's frame, `in_doubt`. Then
+    /// the generation's own may still draw one.
+    fn refuse_generation(&mut self, in_doubt: bool) -> bool {
+        if self.generation_attempts != 1 {
+            return false;
         }
+        self.generation_end = if in_doubt {
+            GenerationEnd::RefusedInDoubt
+        } else {
+            GenerationEnd::Refused
+        };
+        !in_doubt
     }
 }
 

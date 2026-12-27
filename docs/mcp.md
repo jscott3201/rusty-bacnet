@@ -890,8 +890,9 @@ Nothing that needs traffic is offered.
   the link's own form, or `0x` and hex where the transport doesn't name
   its link, #2926, `refused_by` for a farther router that sent it,
   `network`, `reason` in kebab case, `reason_number`, and `reached_device`,
-  `no` when the request sent one frame and `unknown` once a retry or a
-  segment went first, #2724), `timeout` (with `router_busy`, the router and
+  `no` when the reject was for the request's one frame and `unknown` once a
+  retry or a segment went first, or while the reject may have been for an
+  earlier request, #2724, #3240), `timeout` (with `router_busy`, the router and
   network, when a router said it was busy before the request timed out)
   and `failed` did. An unknown tool or arguments outside the schema are
   JSON-RPC errors (-32602), and so is a tool this configuration doesn't

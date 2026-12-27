@@ -1,0 +1,209 @@
+//! What a routed path remembers of an ended request (#3240), for the ends
+//! `routed_path_no_hold_tests` leaves out: a send that failed, a segment
+//! timer shorter than the APDU timeout, a reason 4 that may have been an
+//! earlier request's; how long a full table keeps it; and that a request
+//! answered on its first frame reads no clock. All on paused time.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::error::Error;
+use tokio::sync::mpsc;
+use tokio::time::{Duration, Instant, sleep};
+
+use super::routed_path_answered_tests::{LARGE, Path, ROUTER, SMALL, WINDOW, timed_out, too_long};
+use super::routed_path_limit_tests::{DNET, SentFrame};
+use super::routed_path_limits::frames::clock_reads;
+use super::routed_path_no_hold_tests::{DEFAULTS, NO_ROUTE, ONE_TRY, Timing, refused, taken};
+use super::{BACnetClient, ClientConfig, RequestSettings};
+
+impl Path {
+    /// A path limited to 1497 octets on a link whose send number `failing`,
+    /// from 1, reaches the wire and fails with `error` all the same.
+    async fn with_failing_send(timing: Timing, failing: usize, error: fn() -> Error) -> Self {
+        let (inbound, inbound_rx) = mpsc::channel(64);
+        let (outbound_tx, outbound) = mpsc::unbounded_channel();
+        let sends = AtomicUsize::new(0);
+        let transport = TestTransport::builder()
+            .local_mac(&[1])
+            .inbound(inbound_rx)
+            .egress_limit(1486)
+            .on_send(move |frame| {
+                let _ = outbound_tx.send(SentFrame {
+                    npdu: frame.npdu,
+                    destination: frame.mac,
+                });
+                let failed = sends.fetch_add(1, Ordering::Relaxed) + 1 == failing;
+                async move { if failed { Err(error()) } else { Ok(()) } }
+            })
+            .build();
+        let client = BACnetClient::start(timing.config(), transport)
+            .await
+            .unwrap();
+        client
+            .configure_routed_path_max_npdu(&ROUTER, DNET, 1497)
+            .unwrap();
+        Self {
+            client: Arc::new(client),
+            inbound,
+            outbound,
+        }
+    }
+
+    /// A smaller request sent now goes out at once, and neither a refusal
+    /// for having no route nor a reason 4 ends it before its answer.
+    async fn next_ignores_refusals(&mut self) {
+        let from = Instant::now();
+        let drops = self.client.too_long_reject_drops();
+        let task = self.request(SMALL, 0x42);
+        let frame = self.next_frame().await;
+        assert_eq!(from.elapsed(), Duration::ZERO, "the next goes at once");
+        self.refuse(NO_ROUTE).await;
+        self.reject().await;
+        taken().await;
+        assert!(!task.is_finished(), "ended by an earlier frame's refusal");
+        assert_eq!(self.client.too_long_reject_drops(), drops + 1);
+        self.ack(frame.invoke_id).await;
+        assert!(task.await.unwrap().unwrap().is_empty());
+    }
+
+    /// The refusal of a request sent now, after its one frame.
+    async fn refused_now(&mut self) -> bool {
+        let task = self.request(1, 0x43);
+        self.next_frame().await;
+        self.refuse(NO_ROUTE).await;
+        refused(task.await.unwrap()).single_frame
+    }
+}
+
+/// A send that fails may have put its frame on the wire, the first one or
+/// a retry: the next request goes at once, and for one APDU timeout the
+/// refusals that may be for that frame end nothing. After that they do, and
+/// for the rest of the window a refused request may have reached its
+/// device. A link whose send fails by running out of time is no request
+/// that timed out: its frame has only just gone.
+#[tokio::test(start_paused = true)]
+async fn a_failed_send_leaves_its_frame_on_record() {
+    let failed: fn() -> Error = || Error::Transport(std::io::Error::other("send failed"));
+    let out_of_time: fn() -> Error = || Error::Timeout(Duration::from_secs(60));
+    for (timing, failing, error) in [
+        (DEFAULTS, 1, failed),
+        (DEFAULTS, 2, failed),
+        (DEFAULTS, 2, out_of_time),
+        (ONE_TRY, 1, failed),
+    ] {
+        let mut path = Path::with_failing_send(timing, failing, error).await;
+        let task = path.request(LARGE, 0x41);
+        for _ in 0..failing {
+            path.next_frame().await;
+        }
+        let result = task.await.unwrap();
+        assert!(
+            result.is_err() && !timed_out(result),
+            "ended by its failed send"
+        );
+        let ended = Instant::now();
+        path.next_ignores_refusals().await;
+        sleep(timing.timeout - ended.elapsed() - Duration::from_millis(1)).await;
+        path.next_ignores_refusals().await;
+
+        // The timeout is over, and with no retries the window with it.
+        let window_over = timing.retries == 0;
+        assert_eq!(path.refused_now().await, window_over, "{timing:?}");
+        path.stop().await;
+    }
+}
+
+/// A segmented request that ran out of time on a segment timer shorter
+/// than the APDU timeout had its last frame out for less than that: until
+/// one APDU timeout after its end a refusal may be for that frame.
+#[tokio::test(start_paused = true)]
+async fn a_short_segment_timeout_ends_a_request_sooner_than_a_refusal_is_waited_for() {
+    let config = ClientConfig {
+        requests: RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(3))
+            .with_segment_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
+        ..ClientConfig::default()
+    };
+    let mut path = Path::new(config, Some(300)).await;
+    let started = Instant::now();
+    let task = path.request(600, 0x41);
+    assert!(path.next_frame().await.segmented);
+    assert!(timed_out(task.await.unwrap()));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    path.next_ignores_refusals().await;
+    path.stop().await;
+}
+
+/// At the default, the segment timeout is the APDU timeout, and a segmented
+/// request with no answer to its first segment timed out like any other:
+/// the next refusal is taken at once.
+#[tokio::test(start_paused = true)]
+async fn a_segmented_request_with_no_answer_timed_out_like_any_other() {
+    for timing in [DEFAULTS, ONE_TRY] {
+        let mut path = Path::at(timing, Some(300)).await;
+        let task = path.request(600, 0x41);
+        for _ in 0..=timing.retries {
+            assert!(path.next_frame().await.segmented);
+        }
+        assert!(timed_out(task.await.unwrap()));
+        assert!(!path.refused_at_once().await.single_frame);
+        path.stop().await;
+    }
+}
+
+/// A request as large as an unanswered one takes a reason 4 that may have
+/// been that one's, so its own frame may still draw another: it keeps a
+/// smaller request from ending after the unanswered request's window has
+/// passed. When every earlier frame is within the 228-octet floor, the
+/// reason 4 can only be its own, and nothing is remembered.
+#[tokio::test(start_paused = true)]
+async fn a_reason_4_that_may_be_an_earlier_requests_leaves_its_frame_on_record() {
+    for (earlier, in_doubt) in [(LARGE, true), (1, false)] {
+        let mut path = Path::at(DEFAULTS, Some(1497)).await;
+        path.unanswered(DEFAULTS, earlier).await;
+        sleep(WINDOW - Duration::from_millis(10)).await;
+        let task = path.request(LARGE, 0x42);
+        path.next_frame().await;
+        path.reject().await;
+        assert!(too_long(task.await.unwrap()));
+
+        // The unanswered request's window is over.
+        sleep(Duration::from_millis(20)).await;
+        let task = path.request(SMALL, 0x43);
+        let frame = path.next_frame().await;
+        path.reject().await;
+        taken().await;
+        assert_eq!(task.is_finished(), !in_doubt, "after {earlier} octets");
+        if in_doubt {
+            path.ack(frame.invoke_id).await;
+            assert!(task.await.unwrap().unwrap().is_empty());
+        } else {
+            assert!(too_long(task.await.unwrap()));
+        }
+        path.stop().await;
+    }
+}
+
+/// A request the device answers on its first frame reads no clock for its
+/// path, not even while the path remembers an earlier request's frames.
+/// One answered on its retry reads it once, to remember its own.
+#[tokio::test(start_paused = true)]
+async fn a_request_answered_on_its_first_frame_reads_no_clock() {
+    let mut path = Path::at(DEFAULTS, None).await;
+    let before = clock_reads();
+    for _ in 0..3 {
+        path.next_goes_out_after(1, Duration::ZERO, 217).await;
+    }
+    assert_eq!(clock_reads(), before, "on a path with nothing remembered");
+
+    path.answered_on_retry(1).await;
+    assert_eq!(clock_reads(), before + 1);
+    for _ in 0..3 {
+        path.next_goes_out_after(1, Duration::ZERO, 217).await;
+    }
+    assert_eq!(clock_reads(), before + 1, "while the path remembers one");
+    path.stop().await;
+}

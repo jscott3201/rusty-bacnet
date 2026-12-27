@@ -75,7 +75,7 @@ fn a_network_reject_is_unreachable_never_refused_or_timed_out() {
     assert_eq!(
         text,
         "Reject-Message-To-Network from router mstp:2: no route to network 7 \
-         (not-directly-connected, reason 1); an earlier attempt may have reached the device"
+         (not-directly-connected, reason 1); the request may have reached the device"
     );
 }
 
