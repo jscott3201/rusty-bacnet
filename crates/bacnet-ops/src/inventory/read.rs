@@ -16,7 +16,8 @@ use super::{Inventory, InventoryOptions, PointRecord, properties};
 use crate::client::batch::{self, BatchRow, MAX_BATCH, MAX_BATCH_PROPERTIES};
 use crate::client::read::ListStop;
 use crate::client::{
-    DEVICE_PROPERTIES, DeviceSummary, Halt, Reader, RpmFailure, Wanted, rpm_failure, unreachable,
+    DEVICE_PROPERTIES, DeviceSummary, Halt, Reader, RpmFailure, Wanted, failed_locally,
+    rpm_failure, unreachable,
 };
 use crate::error::OpsError;
 use crate::format::{PropertyError, RawRow};
@@ -474,7 +475,10 @@ async fn summary<T: TransportPort + 'static>(
     let wanted = Wanted::List(&DEVICE_PROPERTIES);
     let (rows, via) = match reader.properties(object, wanted).await {
         Err(Halt::Device(error))
-            if reader.rpm && !unreachable(&error) && rpm_failure(&error) == RpmFailure::Other =>
+            if reader.rpm
+                && !unreachable(&error)
+                && !failed_locally(&error)
+                && rpm_failure(&error) == RpmFailure::Other =>
         {
             tracing::debug!(
                 "{object}: the RPM failed as a whole ({error}); reading one property at a time"

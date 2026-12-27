@@ -266,7 +266,7 @@ async fn a_row_that_changes_during_the_wait_refuses_the_write() {
         .prepare(&lab.client, &lab.rate, &Armed, &specs, false, false)
         .await
         .unwrap();
-    let held = lab.rate.turn(&at(&A)).await;
+    let held = lab.rate.turn(&at(&A)).await.unwrap();
     let client = &lab.client;
     let release = async move {
         tokio::time::sleep(Duration::from_secs(1)).await;

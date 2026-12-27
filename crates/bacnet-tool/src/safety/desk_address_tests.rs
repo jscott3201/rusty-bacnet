@@ -388,7 +388,7 @@ async fn a_write_waits_at_its_addresss_gate() {
         )
         .await
         .unwrap();
-    let held = lab.rate.turn(&at(&A)).await;
+    let held = lab.rate.turn(&at(&A)).await.unwrap();
     let sent = lab.sent.clone();
     let release = async move {
         tokio::time::sleep(Duration::from_secs(1)).await;

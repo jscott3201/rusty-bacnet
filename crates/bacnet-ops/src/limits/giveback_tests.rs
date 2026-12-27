@@ -22,7 +22,7 @@ fn booked<T>(mut wait: Wait<'_, T>) -> Wait<'_, T> {
 /// `count` waits under the global cap alone, each booked.
 fn global_waits(limits: &RequestLimits, count: usize) -> Vec<Wait<'_>> {
     (0..count)
-        .map(|_| booked(Box::pin(limits.acquire())))
+        .map(|_| booked(Box::pin(async { limits.acquire().await.unwrap() })))
         .collect()
 }
 
@@ -31,7 +31,7 @@ fn network_waits(limits: &RequestLimits, network: u16, count: u32) -> Vec<Wait<'
     (0..count)
         .map(|device| {
             booked(Box::pin(async move {
-                drop(limits.turn(&at(network, device)).await)
+                drop(limits.turn(&at(network, device)).await.unwrap())
             }))
         })
         .collect()
@@ -40,14 +40,14 @@ fn network_waits(limits: &RequestLimits, network: u16, count: u32) -> Vec<Wait<'
 /// How long one more request under the global cap waits from now.
 async fn next_global(limits: &RequestLimits) -> Duration {
     let start = Instant::now();
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     Instant::now() - start
 }
 
 /// How long one more request to `network` waits from now.
 async fn next_on(limits: &RequestLimits, network: u16) -> Duration {
     let start = Instant::now();
-    drop(limits.turn(&at(network, 99)).await);
+    drop(limits.turn(&at(network, 99)).await.unwrap());
     Instant::now() - start
 }
 
@@ -56,7 +56,7 @@ async fn next_on(limits: &RequestLimits, network: u16) -> Duration {
 #[tokio::test(start_paused = true)]
 async fn dropped_waits_give_their_slots_back() {
     let limits = RequestLimits::new(10);
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     let mut waits: Vec<Option<Wait<'_>>> = global_waits(&limits, 5).into_iter().map(Some).collect();
     for i in [2, 0, 4, 1, 3] {
         drop(waits[i].take());
@@ -71,11 +71,11 @@ async fn dropped_waits_give_their_slots_back() {
 async fn a_slot_given_back_between_live_waits_is_taken_first() {
     let limits = RequestLimits::new(10);
     let start = Instant::now();
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     let mut waits: Vec<Wait<'_, Duration>> = (0..3)
         .map(|_| {
             booked(Box::pin(async {
-                limits.acquire().await;
+                limits.acquire().await.unwrap();
                 Instant::now() - start
             }) as Wait<'_, Duration>)
         })
@@ -93,7 +93,7 @@ async fn a_slot_given_back_between_live_waits_is_taken_first() {
 #[tokio::test(start_paused = true)]
 async fn dropped_waits_give_back_their_network_slots() {
     let limits = RequestLimits::new(0).with_network_rates(20, [(2001, 2)]);
-    drop(limits.turn(&at(2001, 50)).await);
+    drop(limits.turn(&at(2001, 50)).await.unwrap());
     drop(network_waits(&limits, 2001, 4));
     assert_eq!(next_on(&limits, 2001).await, Duration::from_millis(500));
 }
@@ -110,7 +110,7 @@ async fn waits_under_an_overlay_give_their_slots_back() {
         rates: vec![(2001, 1)],
     };
     limits.set_overlay(Some(&overlay));
-    drop(limits.turn(&at(2001, 50)).await);
+    drop(limits.turn(&at(2001, 50)).await.unwrap());
     drop(network_waits(&limits, 2001, 3));
     assert_eq!(next_on(&limits, 2001).await, Duration::from_secs(1));
 
@@ -119,7 +119,7 @@ async fn waits_under_an_overlay_give_their_slots_back() {
         ..overlay
     }));
     tokio::time::sleep(Duration::from_secs(2)).await;
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     let waits = global_waits(&limits, 4);
     limits.set_overlay(None);
     drop(waits);
@@ -135,7 +135,7 @@ async fn waits_under_an_overlay_give_their_slots_back() {
 #[tokio::test(start_paused = true)]
 async fn a_wait_dropped_after_its_instant_frees_nothing() {
     let limits = RequestLimits::new(10);
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     let wait = booked(Box::pin(limits.acquire()));
     tokio::time::advance(Duration::from_millis(150)).await;
     drop(wait);
@@ -146,9 +146,9 @@ async fn a_wait_dropped_after_its_instant_frees_nothing() {
 #[tokio::test(start_paused = true)]
 async fn the_meter_leaves_out_slots_given_back() {
     let limits = RequestLimits::new(10);
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     drop(global_waits(&limits, 3));
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(limits.recent(), 2);
 }
@@ -171,9 +171,9 @@ async fn a_request_withdrawn_after_its_token_gives_it_back() {
 
     let limits = RequestLimits::new(0);
     let (bucket, account) = fresh();
-    let busy = limits.turn(&at(0, 1)).await;
+    let busy = limits.turn(&at(0, 1)).await.unwrap();
     let wait = booked(Box::pin(charged(Arc::clone(&account), async {
-        drop(limits.turn(&at(0, 1)).await);
+        drop(limits.turn(&at(0, 1)).await.unwrap());
     })));
     drop(wait);
     drop(busy);
@@ -181,8 +181,10 @@ async fn a_request_withdrawn_after_its_token_gives_it_back() {
 
     let limits = RequestLimits::new(1);
     let (bucket, account) = fresh();
-    limits.acquire().await;
-    let wait = booked(Box::pin(charged(account, limits.slot(None))));
+    limits.acquire().await.unwrap();
+    let wait = booked(Box::pin(charged(account, async {
+        limits.slot(None).await.unwrap();
+    })));
     drop(wait);
     assert!(at_once(&bucket), "given back while waiting for a slot");
 }
@@ -194,7 +196,7 @@ async fn a_request_withdrawn_after_its_token_gives_it_back() {
 async fn waiting_until_free_counts_a_slot_given_back() {
     let limits = RequestLimits::new(10);
     let start = Instant::now();
-    limits.acquire().await;
+    limits.acquire().await.unwrap();
     let mut waits = global_waits(&limits, 3);
     drop(waits.remove(1));
     limits.wait_free().await;

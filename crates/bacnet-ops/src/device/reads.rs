@@ -287,7 +287,7 @@ impl<T: TransportPort + 'static> Device<T> {
         sent!(self, |at| {
             let limits = self.client.limits();
             let path = path_to(self.client.low_level(), at).await?;
-            let _turn = limits.turn(at).await;
+            let _turn = limits.turn(at).await?;
             let requester = PagedLog {
                 client: self.client.low_level(),
                 limits,
@@ -303,7 +303,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The station `at` names, and the device's turn there.
     pub(super) async fn turn_at(&self, at: &DeviceAddress) -> Result<(Station, Turn), Error> {
         let path = path_to(self.client.low_level(), at).await?;
-        Ok((path, self.client.limits().turn(at).await))
+        Ok((path, self.client.limits().turn(at).await?))
     }
 
     /// One GetEventInformation answer: the objects with an event state

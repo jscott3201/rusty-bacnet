@@ -183,6 +183,7 @@ mod reads;
 mod resolve;
 mod route;
 mod sc_port;
+mod together;
 mod watching;
 mod writes;
 
@@ -485,6 +486,9 @@ mod sc_port_stage_tests;
 
 #[cfg(test)]
 pub(crate) mod test_bus;
+
+#[cfg(test)]
+mod together_tests;
 
 #[cfg(test)]
 mod write_follow_tests;

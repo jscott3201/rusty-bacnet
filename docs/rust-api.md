@@ -14905,7 +14905,9 @@ object again, or saying more remain with no new object), and
 `Client(Error)` for any other low-level error, unchanged, and for writes
 `Denied(WriteDenied)`, `ReadBack { written, source }` and
 `NoPriorityArray { device, object, relinquished }` ([writes and
-priorities](#writes-and-priorities)).
+priorities](#writes-and-priorities)). `Together(TogetherError)` is a
+request held back from the ones [kept together](#requests-kept-together),
+with nothing sent.
 `error.unreachable()`, `error.timed_out()` and `error.remote()` answer the
 usual questions. Its text is the low-level error's, and its `source()` that
 error's own source, so a printed chain names each cause once.
@@ -15490,6 +15492,71 @@ makes, which the tool's planner shares.
 | `label::PRIORITIES` | `Priority::COUNT` |
 | `parse::parse_value_with_priority` and `parse_value_for_with_priority` returning `Option<u8>` | `Option<Priority>` |
 | `bacnet_tool::safety::Effect` with `held_by: Option<u8>` | `bacnet_ops::write::Effect` (re-exported there) with `held_by: Option<Priority>`, and `Effect::Unknown` |
+
+### Requests kept together
+
+A read, a write that depends on it and a read back make sense only with
+nothing of the client's own between them, and shouldn't wait behind every
+poll. `device.together(options, future)` (#3231) keeps the requests `future`
+makes to the device together:
+
+```rust
+use bacnet_ops::limits::TogetherOptions;
+use bacnet_ops::{Device, OpsError, Priority};
+
+async fn raise(device: &Device) -> Result<f64, OpsError> {
+    device
+        .together(TogetherOptions::default(), async {
+            let now = device.read("av:1 pv").await?.as_f64().unwrap_or(20.0);
+            let raised = format!("{:.1}", now + 1.0);
+            device.write("av:1 pv", raised, Some(Priority::MANUAL_OPERATOR)).await?;
+            Ok(device.read("av:1 pv").await?.as_f64().unwrap_or(now))
+        })
+        .await
+}
+```
+
+- **What takes part.** Every `Device`, `Client` and `raw::Reader` request
+  the future makes, as with `limits::charged`; a task it spawns doesn't. The
+  requests go one at a time, joined ones too, each charged and recorded as
+  if alone.
+- **The device.** Its gate is held from the first request to the end of the
+  future, dropped or done, so no poll, subscription, renewal, cancel or
+  other read of this client goes between. The request that is out when the
+  unit comes ends first, and a renewal that waited already goes first.
+- **The rates.** Each request takes the next place that hasn't begun, under
+  its network's rate and the global one, and the places booked behind it
+  move back by one: the rates hold. No place is kept while an answer is
+  awaited. Before other requests come, in this order, the later requests of
+  a unit and the first request of one.
+- **The longest time.** `TogetherOptions::longest`, by default four times the
+  client's APDU timeout with its retries, counts from when the unit has the
+  gate. After it the gate is free, and the next request in the future fails.
+  One that is out by then isn't cut off.
+- **Other devices.** A request to another device goes in its ordinary turn,
+  but fails rather than wait for a device that another unit holds or waits
+  for, so units never wait for each other. A `together` inside another for
+  the same device belongs to the outer one.
+- **The error.** `OpsError::Together(TogetherError)`, `TimeOver` or
+  `GateHeld`, says that nothing was sent, for a write too. It is
+  `failed_locally()`, never `unreachable()`: no handle moves and no watch
+  changes its state for it. Errors of the low-level client's type carry it as
+  `Error::LimitReached`; `TogetherError::of(&error)` finds it.
+
+The device still takes the requests one by one, so another client's write can
+come between them, and nothing is undone when a later one fails. Keep the
+future short and let it wait for nothing but its own requests: the device's
+polls wait for its end. A point's renewal that waits for longer than the
+subscription's renewal margin comes late.
+
+A front end with no `Client` calls `RequestLimits::together(&address, longest,
+future)`, which its `turn`s and `slot`s take part in. Those two and `acquire`
+return a `Result` for it; outside such a call they never fail.
+
+| Was | Now |
+|---|---|
+| `limits.turn(&device).await`, a `Turn` | `limits.turn(&device).await?`, a `Result<Turn, TogetherError>` |
+| `limits.slot(network).await` and `limits.acquire().await` | the same with `?`, a `Result<(), TogetherError>` |
 
 ### Inventory
 

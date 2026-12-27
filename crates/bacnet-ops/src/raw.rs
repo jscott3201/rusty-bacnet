@@ -51,7 +51,9 @@ use crate::limits::{RequestLimits, Turn};
 ///
 /// A routed address `client`'s discovery table has no row for has no path
 /// ([`Error::UnknownDevice`]): it fails at once, taking no turn, slot or
-/// charge.
+/// charge. A turn the limits refuse, inside
+/// [`Device::together`](crate::Device::together) alone, is an
+/// [`Error::LimitReached`] ([`TogetherError`](crate::limits::TogetherError)).
 pub async fn turn<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     limits: &RequestLimits,
@@ -59,7 +61,7 @@ pub async fn turn<T: TransportPort + 'static>(
 ) -> Result<Turn, Error> {
     path_to(client, device).await?;
     let gate = device.clone().localized(client.network_number());
-    Ok(limits.turn(&gate).await)
+    Ok(limits.turn(&gate).await?)
 }
 
 /// Send one Who-Is to `scope` over `client`, for the devices in `range`

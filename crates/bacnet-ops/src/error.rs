@@ -18,7 +18,10 @@
 //! no Priority_Array is [`OpsError::NoPriorityArray`]. With `sc-tls`, TLS
 //! material a BACnet/SC configuration refused is `OpsError::Tls`, so `?` on
 //! `ScNodeTlsConfig::from_pem_files` keeps its typed error (#2600).
-//! [`OpsError::written`] says whether a write went through first.
+//! [`OpsError::written`] says whether a write went through first. A
+//! request the limits held back from the requests kept together
+//! ([`Device::together`](crate::Device::together)) is
+//! [`OpsError::Together`], with nothing sent.
 
 use std::fmt;
 
@@ -33,6 +36,7 @@ use crate::client::{
 use crate::device::{Answer, DeviceAddress};
 use crate::format::PropertyError;
 use crate::label::kebab;
+use crate::limits::TogetherError;
 use crate::sc_port::ScPortFault;
 use crate::watch::WatchError;
 use crate::write::{WriteDenied, Written};
@@ -232,6 +236,14 @@ pub enum OpsError {
     /// such a port, the input is not a certificate, or a step after an
     /// acknowledged one failed, which the fault says (#2852).
     ScPort(ScPortFault),
+    /// A request inside [`Device::together`](crate::Device::together) that
+    /// wasn't sent, which the [`TogetherError`] says why: the longest time
+    /// the device may be held is over, or the request was for another
+    /// device, which other requests kept together hold. Nothing of it was
+    /// sent, for a write too, and the device isn't at fault: it is
+    /// [`failed_locally`](Self::failed_locally), never
+    /// [`unreachable`](Self::unreachable).
+    Together(TogetherError),
 }
 
 impl OpsError {
@@ -344,6 +356,7 @@ impl OpsError {
     /// answering.
     pub fn failed_locally(&self) -> bool {
         match self {
+            Self::Together(_) => true,
             Self::Client(error) => is_failed_locally(error),
             Self::ObjectList { source, .. } => source.failed_locally(),
             Self::ScPort(fault) => fault.source().is_some_and(Self::failed_locally),
@@ -394,7 +407,8 @@ impl OpsError {
 impl From<Error> for OpsError {
     /// A client error that names no device a request went to: the device
     /// lookups' errors as [`UnknownDevice`](Self::UnknownDevice) and
-    /// [`Ambiguous`](Self::Ambiguous), anything else as
+    /// [`Ambiguous`](Self::Ambiguous), a [`TogetherError`] as
+    /// [`Together`](Self::Together), anything else as
     /// [`Client`](Self::Client). The [`Device`](crate::Device) methods sort
     /// a request's error by its device instead.
     fn from(error: Error) -> Self {
@@ -413,7 +427,10 @@ impl From<Error> for OpsError {
                     .filter_map(|c| DeviceAddress::new(c.network_number, &c.mac_address).ok())
                     .collect(),
             },
-            error => Self::Client(error),
+            error => match TogetherError::of(&error) {
+                Some(held) => Self::Together(held),
+                None => Self::Client(error),
+            },
         }
     }
 }
@@ -523,6 +540,7 @@ impl fmt::Display for OpsError {
             } => write!(f, "Object_List element {index} of {total}: {source}"),
             Self::Watch(error) => write!(f, "{error}"),
             Self::ScPort(fault) => write!(f, "{fault}"),
+            Self::Together(error) => write!(f, "{error}"),
             #[cfg(feature = "sc-tls")]
             Self::Tls(error) => write!(f, "{error}"),
             Self::Client(error) => write!(f, "{error}"),
@@ -585,6 +603,12 @@ impl From<crate::ScTlsConfigError> for OpsError {
     /// `OpsError` with its typed error.
     fn from(error: crate::ScTlsConfigError) -> Self {
         Self::Tls(error)
+    }
+}
+
+impl From<TogetherError> for OpsError {
+    fn from(error: TogetherError) -> Self {
+        Self::Together(error)
     }
 }
 

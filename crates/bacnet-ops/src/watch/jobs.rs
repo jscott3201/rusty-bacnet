@@ -42,7 +42,8 @@ use crate::device::{DeviceAddress, Settled, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::reading::owned_octets;
 
-/// How long one cancel may take before it is given up.
+/// How long one cancel may wait for its device's turn, and then how long it
+/// may take, before it is given up.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 
 /// How a point's start went.
@@ -423,7 +424,7 @@ async fn subscribe<T: TransportPort + 'static>(
         .with_renewal_gate(limits.gate(address));
     // The first request goes under this turn; renewals take the gate
     // themselves.
-    let _turn = limits.turn(address).await;
+    let _turn = limits.turn(address).await?;
     match shared.sends() {
         Watched::Object => {
             Arc::clone(client)
@@ -698,8 +699,16 @@ pub(super) async fn cancel<T: TransportPort + 'static>(
 ) -> CancelEnd {
     let client = inner.client.low_level();
     let limits = inner.client.limits();
+    // A turn that doesn't come is no silence of the device's: requests kept
+    // together may hold it for longer than this waits (#3231).
+    let turn = tokio::time::timeout(CANCEL_WAIT, limits.turn(&address)).await;
+    let Ok(Ok(_turn)) = turn else {
+        tracing::debug!(
+            "watch of {point}: the cancel didn't get its turn; it ends with its lifetime"
+        );
+        return CancelEnd::Unsent;
+    };
     let cancel = async {
-        let _turn = limits.turn(&address).await;
         if let Some(managed) = managed {
             managed.stop().await;
         }

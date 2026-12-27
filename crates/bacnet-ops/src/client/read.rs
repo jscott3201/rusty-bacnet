@@ -168,7 +168,8 @@ pub fn unreachable(error: &Error) -> bool {
 ///   [`Error::InvalidConfig`], [`Error::InvalidArgument`] (a MAC of the
 ///   wrong form for the link, or a router's application given a station
 ///   that names no network), [`Error::Unsupported`] and
-///   [`Error::LimitReached`] (a client out of invoke IDs). Each is the
+///   [`Error::LimitReached`] (a client out of invoke IDs, or a request kept
+///   [`together`](crate::Device::together) with others). Each is the
 ///   client's or the link's own refusal: a stopped local link is not a
 ///   device that stopped answering, so [`unreachable()`] doesn't count it.
 /// - [`Error::RequestCutOff`]: the client or its link stopped under the
@@ -280,7 +281,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Halt::Cancelled);
         }
-        let turn = self.rate.turn(&self.gate()).await;
+        let turn = self
+            .rate
+            .turn(&self.gate())
+            .await
+            .map_err(|refused| Halt::Device(refused.into()))?;
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Halt::Cancelled);
         }
@@ -567,8 +572,10 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 };
                 return Ok((read, None));
             }
-            // Element 0 would only time out too.
-            Err(Halt::Device(error)) if unreachable(&error) => return Err(Halt::Device(error)),
+            // Element 0 would only fail the same way.
+            Err(Halt::Device(error)) if unreachable(&error) || failed_locally(&error) => {
+                return Err(Halt::Device(error));
+            }
             Err(Halt::Device(error)) => error,
             Err(Halt::Cancelled) => return Err(Halt::Cancelled),
         };

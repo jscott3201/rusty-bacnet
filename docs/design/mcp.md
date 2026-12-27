@@ -194,6 +194,8 @@ as `BACnet error: property / unknown-property`. `PropertyError`'s own `Display`
 stays `CLASS:CODE`, the form the one-shot commands print.
 
 Each request waits for its device's gate and a slot under the global cap.
+Requests kept together (`Device::together`, #3231) hold the gate from the
+first to the last and go ahead of the ones that wait; no tool uses that yet.
 A call is cancelled by dropping its future: a turn's wait is cancel-safe.
 A trend page may take several requests under one turn; since phase 1 each
 takes a rate slot of its own, so a page is charged what it sends.

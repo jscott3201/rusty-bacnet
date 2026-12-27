@@ -626,7 +626,7 @@ async fn a_later_batch_well_past_the_budget_is_let_go() {
     let holder = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(450)).await;
         let at = bacnet_ops::DeviceAddress::local(&super::LAB_MAC).unwrap();
-        let turn = limits.turn(&at).await;
+        let turn = limits.turn(&at).await.unwrap();
         tokio::time::sleep(Duration::from_secs(300)).await;
         drop(turn);
     });
