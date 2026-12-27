@@ -445,7 +445,7 @@ advertises `resources.subscribe` for every version.
   device has one scheduler, which sends one request at a time. The last listener
   leaving cancels the subscription; a listener joining as the last leaves
   gets a fresh entry with its own subscriber process identifier. A point
-  whose device isn't in the discovery table yet says so and is looked up
+  whose device was never in the discovery table says so and is looked up
   again after the poll backoff (10 s, doubling up to a minute), then read
   and subscribed once it appears. An object
   watch keeps the point properties: a notification can refresh a row but

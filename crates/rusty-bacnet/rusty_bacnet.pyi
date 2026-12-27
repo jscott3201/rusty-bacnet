@@ -3975,7 +3975,8 @@ class WatchReason:
         each subscribed again after a backoff; ``"unanswered"`` (the device
         answers, but not for this point, which is unreachable and asked for
         alone, less often the longer it lasts, until it answers);
-        ``"missing"`` (no router to a remote device's network is known); ``"moved"`` (the device
+        ``"missing"`` (no router to a remote device's network is known, nor
+        ever was as the point was watched); ``"moved"`` (the device
         answers at ``to`` now) or ``"replaced"`` (device ``found`` answers
         at the address now, not ``watched``), either of which gives up a
         point of a watch of one address (a following watch is unreachable

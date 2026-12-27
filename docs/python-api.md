@@ -656,7 +656,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `"unanswered"` | | The device answers, but not for this point: `"unreachable"`, and asked for alone, less often the longer it lasts, until it answers |
 | `"full"` | `.error` | The device's subscription table was full; asked again after a backoff |
 | `"lapsed"` | `.error` (or None) | A renewal failed; asked again after a backoff |
-| `"missing"` | | No router to the device's remote network is known |
+| `"missing"` | | No router to the device's remote network is known, nor ever was as the point was watched; a device that was reached before keeps its points' reasons |
 | `"foreign-sender"` | `.sender` | Its notifications name device `sender`, which can't be told from another device at the address; polled |
 | `"moved"` | `.to` | The device answers at `to` now: a watch of one address gives the point up |
 | `"replaced"` | `.watched`, `.found` | Device `found` answers at the address now, not `watched`: a watch of one address gives the point up; a following watch is `"unreachable"` while it looks for its device |

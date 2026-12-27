@@ -15078,7 +15078,7 @@ another increment, or with none, refuses one naming a different one
 mean three things: the device is gone, one of its objects never answers, or
 the request is too large for it. The hub finds out which before it changes
 any state. It sends a probe, one small ReadProperty of something the device
-has answered before, once and without retries.
+has answered before, once and without retries (but see "Slower devices").
 
 - **No probe answered.** After `WatchSettings::with_silent_after(n)` probes
   unanswered in a row, each of something else than the one before, the device
@@ -15089,13 +15089,17 @@ has answered before, once and without retries.
   A subscribed point stays `Subscribed` until its renewal fails, as its
   notifications may still come. With the client's default timeout and retries (6
   s, three), a device that is gone is reported 30 s after the request. A link
-  that loses answers wants a larger `n`; each probe takes one timeout more.
+  that loses answers wants a larger `n`; each probe takes one timeout more. A
+  device behind a router is silent too while no router to its network is known
+  any more, whatever `watch::hub::WatchOptions::missing` says: that setting is
+  for a point whose device no way was ever known to.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
   ReadProperty after a poll, after a wait that grows the same way, and starts
   again once it answers. A property that never answers, on an object that does,
-  has no value and is asked for once an hour.
+  has no value and is asked for once an hour. When nothing answers after such
+  a verdict, the hub probes once more first, as the device may be gone by then.
 - **Every point answered alone.** Twice in a row, and the size of the request
   was the fault: the client halves the most properties it asks that address for
   at a time, tests the larger size once an hour, and keeps what it learned for
@@ -15105,6 +15109,23 @@ One poll sends at most four such requests that go unanswered, so an object
 that never answers doesn't hold up the others for long. The points it didn't
 come to keep their state and go first in the next poll. `Device::read_many`
 doesn't do any of this.
+
+**Slower devices.** These times hold for a device that answers within one APDU
+timeout; for one, no other point waits longer than the poll interval and one
+timeout for an ask of a silent point. A slower device is read with the client's
+retries, so the hub gives its probes and its asks of one point as many attempts
+as the last request the device answered needed. One that takes a timeout and a
+half has two: it is reported one timeout later when it is gone, and found again
+as any other. The next answer in time sets that back to one.
+
+Every fourth of those in a row left unanswered goes with more, so one that got
+slow during its silence is found too. For a silent device that is every attempt
+the client's settings allow. For a silent point it is as many as end one timeout
+after the next poll is due, because the other points wait for it, and never
+fewer than the device needed last. At the defaults, with 10 s between polls, a
+point that alone takes two attempts is found again, and one that takes three
+isn't while other points are polled. A longer poll interval leaves room for
+more, and with no other point to poll or to check it has them all.
 
 **What silence means (#3137).** Without check reads, a subscribed point that
 gets no update is current only as far as its device keeps notifying: silence
