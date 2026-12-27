@@ -22,6 +22,8 @@ pub(in crate::watch) struct Silent {
     pub(in crate::watch) objects: Vec<ObjectIdentifier>,
     /// Every read that names this property of this object.
     pub(in crate::watch) property: Option<(ObjectIdentifier, PropertyIdentifier)>,
+    /// Every read that names this property, of whichever object.
+    pub(in crate::watch) every: Option<PropertyIdentifier>,
     /// Every read of its Device object by the wildcard instance.
     pub(in crate::watch) wildcard: bool,
     /// Every ReadProperty of it so, though not a ReadPropertyMultiple.
@@ -88,9 +90,12 @@ impl Silent {
             let property = self
                 .property
                 .is_some_and(|(of, property)| read && of == *object && asked.contains(&property));
+            let every = self
+                .every
+                .is_some_and(|every| read && asked.contains(&every));
             let wildcard = object.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE;
             let ignored = (read && self.wildcard) || (service == RP && self.wildcard_alone);
-            property || self.objects.contains(object) || (ignored && wildcard)
+            property || every || self.objects.contains(object) || (ignored && wildcard)
         });
         let above = service == RPM && self.above.is_some_and(|most| data.len() > most);
         let next = match self.next.checked_sub(1) {

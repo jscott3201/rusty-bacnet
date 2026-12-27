@@ -18,6 +18,7 @@ use super::hub::{Lease, Phase, Reads, WatchOptions};
 use super::origin_tests::Records;
 use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 
+mod alone;
 mod back;
 mod device;
 mod held_back;

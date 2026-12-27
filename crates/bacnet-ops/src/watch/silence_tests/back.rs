@@ -553,6 +553,8 @@ async fn a_way_that_goes_leaves_its_points_unreachable() {
             case.lab.client.low_level().clear_devices().await;
             let within = if polled { EVERY } else { Duration::ZERO };
             tokio::time::sleep(within).await;
+            // By the poll itself, before a start looks for the way too.
+            assert_eq!(is_unreachable(&lease), polled);
             let later = case.lab.hub.watch(point(2)).unwrap();
             settle().await;
             for _ in 0..600 {
