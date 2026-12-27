@@ -9,12 +9,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
-use super::super::hub::{Lease, Phase, Source, WatchOptions};
+use super::super::hub::{Hub, Lease, Phase, Source, WatchOptions};
 use super::super::test_lab::{LAB, ai, settle};
 use super::{Case, EVERY, REQUESTS, TICK, values};
+
+mod wide;
 
 /// The seeds of the runs, a third of them in each of the tests: any few, and
 /// [`FOUND`].
@@ -72,8 +75,11 @@ impl Rng {
 #[derive(Debug, Clone, Copy)]
 struct Manner {
     name: Name,
-    /// It answers every request this late, within the client's budget.
+    /// It answers this late, within the client's budget: every request, or
+    /// those with more than `above` octets, or all but the `question`.
     late: Duration,
+    above: Option<usize>,
+    question: bool,
 }
 
 /// What it says when asked which instance it is, by the wildcard instance.
@@ -104,7 +110,12 @@ impl Manner {
         };
         let slow = may_be_slow && rng.chance(25);
         let late = if slow { one * 3 / 2 } else { Duration::ZERO };
-        Self { name, late }
+        Self {
+            name,
+            late,
+            above: None,
+            question: false,
+        }
     }
 
     /// How long until each of `points` is read again once the device answers
@@ -152,7 +163,11 @@ impl Manner {
         (silent.wildcard_alone, silent.wildcard) = ignored;
         let mut late = quirks.late.lock().unwrap();
         *late = Default::default();
-        late.all = self.late;
+        match self.above {
+            Some(above) => late.above = Some((above, self.late)),
+            None => late.all = self.late,
+        }
+        late.question = self.question.then_some(Duration::ZERO);
     }
 }
 
@@ -275,6 +290,7 @@ impl Fault {
 
 /// What a run's hub sends and wakes for, counted since the last look.
 struct Meter {
+    hub: Hub<TestTransport>,
     at: Instant,
     tried: usize,
     turns: usize,
@@ -291,8 +307,8 @@ impl Meter {
         case.lab.services().len() + case.lab.quirks.unsent.load(Ordering::Relaxed)
     }
 
-    fn turns(case: &Case) -> usize {
-        case.lab.hub.inner.registry.turns.so_far()
+    fn turns(&self) -> usize {
+        self.hub.inner.registry.turns.so_far()
     }
 
     /// The most requests a hub sends in `run`. Each left unanswered takes
@@ -311,19 +327,21 @@ impl Meter {
     /// time since the last look explains. The next stretch lasts `next` at
     /// most: a hub that asks or wakes without end stops there.
     fn look(&mut self, case: &Case, next: Duration, what: &str) {
-        let (tried, turns) = (Self::tried(case), Self::turns(case));
+        let (tried, turns) = (Self::tried(case), self.turns());
         let run = self.at.elapsed();
         let asked = tried - self.tried;
         assert!(
             asked <= self.most(run),
             "{what}: {asked} requests in {run:?}"
         );
-        // One turn a tick, and for each request one as its job goes, one as
+        // One turn a tick, one for each instant of a poll, which may have
+        // nothing to read, and for each request one as its job goes, one as
         // it ends, and one for the frames or the instants that cued it.
         let ticks = usize::try_from(run.as_millis() / TICK.as_millis()).unwrap() + 1;
+        let polls = usize::try_from(run.as_millis() / self.every.as_millis()).unwrap() + 1;
         let woke = turns - self.turns;
         assert!(
-            woke <= ticks + 3 * asked + 50,
+            woke <= ticks + polls + 3 * asked + 50,
             "{what}: {woke} turns, {ticks} ticks, {asked} asked"
         );
         (self.at, self.tried, self.turns) = (Instant::now(), tried, turns);
@@ -333,7 +351,7 @@ impl Meter {
             + 100
             + 10 * (ticks + self.most(next))
             + 5 * usize::try_from(next.as_millis() / TICK.as_millis()).unwrap();
-        case.lab.hub.inner.registry.turns.stop_after(most);
+        self.hub.inner.registry.turns.stop_after(most);
     }
 }
 
@@ -369,6 +387,7 @@ async fn run(seed: u64) {
     let manner = Manner::draw(&mut rng, case.one, rpm && tries > 1);
     manner.set(&case);
     let mut meter = Meter {
+        hub: case.lab.hub.clone(),
         at: Instant::now(),
         tried: 0,
         turns: 0,
@@ -461,6 +480,7 @@ async fn run(seed: u64) {
         meter.look(&case, MINUTE, &what);
     }
     drop(leases);
+    drop(meter);
     // Its cancels are answered in time for the hub's end.
     *case.lab.quirks.late.lock().unwrap() = Default::default();
     settle().await;
@@ -474,7 +494,11 @@ async fn run(seed: u64) {
 /// it stays so; and neither the requests nor the turns of the scheduler are
 /// ever more than the time explains. This runs the seeds of one `third`.
 fn all_come_back(third: usize) {
-    let seeds = FOUND.into_iter().chain(SEEDS).skip(third).step_by(3);
+    passes(FOUND.into_iter().chain(SEEDS).skip(third).step_by(3), run);
+}
+
+/// `run` passes with each of `seeds`, each on a paused clock of its own.
+fn passes<R: Future<Output = ()>>(seeds: impl Iterator<Item = u64>, run: impl Fn(u64) -> R) {
     let failed: Vec<u64> = seeds
         .filter(|seed| {
             let runtime = tokio::runtime::Builder::new_current_thread()
