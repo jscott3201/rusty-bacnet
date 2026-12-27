@@ -14814,9 +14814,9 @@ names the router. Without one, `client.device(address)` fails as
 `OpsError::NoRoomForRoute { address }` when the table dropped an I-Am during
 the lookup, and so does a request through a handle pinned to the address once
 its row has gone and the table is full, or through one following an instance
-there when the rows kept for its answer are taken too (#3248). An answer dropped while a
-handle's place is still provisional clears its confirmation as a second claim
-does. A placement costs about half a second on this network (about 3 s for a
+there when the rows kept for its answer are taken too (#3248). An answer
+dropped while a handle's place is still provisional clears its confirmation as
+a second claim does. A placement costs about half a second on this network (about 3 s for a
 routed target) and a read a claim, about the resolve wait when nothing claims
 the instance, and the client's timeout and retries (about 24 s at the default
 timers) for a claim that doesn't answer.

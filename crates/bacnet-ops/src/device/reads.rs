@@ -131,7 +131,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         }
         let via = read.via();
-        let stopped = read.stopped.map(|error| OpsError::at(&address, error));
+        let stopped = read.stopped.map(|error| self.failed_at(&address, error));
         Ok(Readings {
             readings: readings(raw_readings(&rows, read.rows)),
             via,

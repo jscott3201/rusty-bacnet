@@ -128,6 +128,9 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
         await self.client.clear_devices()
         await self.fill()
 
+        async def first_point():
+            return await anext(await handle.points(["ai:1"]))
+
         target = rb.RoutedTarget(5, self.STATION)
         ways = {
             "device()": lambda: self.client.device("5:0x0a"),
@@ -137,6 +140,9 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
             "RoutedTarget, not asked again": lambda: self.client.read_property_multiple(
                 target, [(AI_1, [(P.PRESENT_VALUE, None)])]),
             "a handle's read": lambda: handle.read("ai:1"),
+            "a handle's bulk read": lambda: handle.read_many(["ai:1 pv"]),
+            "a handle's inventory": lambda: handle.inventory(),
+            "a handle's points": first_point,
             "a handle's write": lambda: handle.write("av:1", "present-value", 1.0),
         }
         for name, call in ways.items():

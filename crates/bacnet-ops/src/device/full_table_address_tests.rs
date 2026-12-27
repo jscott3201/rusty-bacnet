@@ -19,6 +19,7 @@ use super::full_table_tests::{fill, fill_reserve, watched_on};
 use super::routed_tests::Routed;
 use super::test_bus::{Bus, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
 use super::*;
+use crate::inventory::InventoryOptions;
 use crate::watch::{Binding, State};
 
 /// Station 5 of network 2, behind the router.
@@ -215,17 +216,20 @@ async fn a_who_is_that_cannot_be_sent_keeps_the_links_error() {
 
 /// A handle pinned to a station whose row went has no route to it. With
 /// room in the table it says that the client doesn't know the station; with
-/// the table full, that this is why, for a read and a write alike. Nothing
+/// the table full, that this is why, for each read and a write alike. Nothing
 /// is sent. A handle following an instance finds its device as ever, as the
 /// table keeps room for that answer, and doesn't blame the table when the
 /// device is gone.
 #[tokio::test(start_paused = true)]
 async fn a_pinned_handle_whose_row_went_names_the_full_table() {
     let mut lab = Routed::new(|near| near.port(1)).await;
-    lab.discover().await;
+    let found = lab.discover().await;
     let on_two = lab.servers.remove(0);
     let (client, low) = (&lab.client, lab.client.low_level());
     let pinned = client.device(FAR).await.unwrap();
+    let found = found.iter().find(|one| one.address == far()).unwrap();
+    // This one knows its instance without asking.
+    let listed = client.device(found).await.unwrap();
     let following = client.device("2:1001").await.unwrap();
     assert!(!pinned.follows() && following.follows());
     past_provisional().await;
@@ -238,8 +242,12 @@ async fn a_pinned_handle_whose_row_went_names_the_full_table() {
     );
     fill(&lab.near, low).await;
     lab.sent.clear();
+    let options = InventoryOptions::new();
     assert_full(name_of(&pinned).await);
     assert_full(pinned.write("ai:1 oos", "true", None).await);
+    assert_full(pinned.read_many(["ai:1 pv"]).await);
+    assert_full(listed.point_records(["ai:1"], &options).await);
+    assert_full(listed.inventory(&options).await);
     assert!(lab.sent.is_empty());
 
     assert_eq!(name_of(&following).await.unwrap(), "on two");

@@ -686,7 +686,7 @@ impl<T: TransportPort + 'static> Device<T> {
         Ok(PointRecords {
             unread: objects[read.points.len()..].to_vec(),
             points: read.points,
-            stopped: read.stopped.map(|error| OpsError::at(&address, error)),
+            stopped: read.stopped.map(|error| self.failed_at(&address, error)),
         })
     }
 
@@ -729,7 +729,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let sizing = self.sizing(at);
         let read = read_objects(&mut reader, objects, options, None, sizing).await;
         client.settle(&reader);
-        let read = read.map_err(|error| OpsError::at(at, error))?;
+        let read = read.map_err(|error| self.failed_at(at, error))?;
         client.settle_rpm_limit(at, instance, read.sizing.properties);
         Ok(read)
     }
