@@ -4,7 +4,7 @@
 //! an old one as just read, and the question of which device answers and
 //! the watch of a Device object keep to their own results.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bacnet_encoding::primitives::encode_property_value;
@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::hub::*;
 use super::test_lab::altered::Alter;
 use super::test_lab::{LAB, Lab, RP, RPM, ai, lab_at, object, oid, settle};
-use super::{Point, Watched, Why};
+use super::{Point, Via, Watched, Why};
 use crate::format::{PropertyError, RawRow};
 
 const PV: PropertyIdentifier = PropertyIdentifier::PRESENT_VALUE;
@@ -252,11 +252,43 @@ async fn a_check_read_that_leaves_the_value_out_is_only_counted() {
     lab.stop().await;
 }
 
-/// A point started again (its device's subscription table was full) whose
-/// first read leaves the watched value out: the value it had before isn't
-/// shown as the one just read.
+/// An object's COV_Increment, read with the first read for the checks alone
+/// and left out of the answer: its missing value is no more a row of the
+/// point than the value would be.
 #[tokio::test(start_paused = true)]
-async fn a_later_start_that_leaves_the_value_out_keeps_no_old_one() {
+async fn an_increment_read_for_the_checks_and_left_out_is_no_row() {
+    const INCREMENT: PropertyIdentifier = PropertyIdentifier::COV_INCREMENT;
+    /// The answers that held the increment before it was taken out.
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    let options = WatchOptions {
+        reads: Reads::value(),
+        check_every: Some(Duration::from_secs(30)),
+        ..WatchOptions::default()
+    };
+    let lab = Lab::start(options).await;
+    alter(&lab, |results| {
+        let mut elements = results.iter().flat_map(|r| &r.list_of_results);
+        if elements.any(|element| element.property_identifier == INCREMENT) {
+            HELD.fetch_add(1, Ordering::Relaxed);
+        }
+        leave_out(results, INCREMENT);
+    });
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    settle().await;
+    let snapshot = lease.snapshot();
+    assert_eq!(HELD.load(Ordering::Relaxed), 1, "asked for once");
+    assert!(row(&snapshot, PV).is_ok(), "{snapshot:?}");
+    let shown = snapshot.rows.iter().any(|(p, _)| *p == INCREMENT);
+    assert!(!shown, "{snapshot:?}");
+    drop(lease);
+    settle().await;
+    lab.stop().await;
+}
+
+/// AI 1, polled for a full subscription table, before and after it starts
+/// again: its Present_Value is 36 by then, and `altered` changes the answer
+/// of the first read.
+async fn started_again(altered: Alter) -> [Snapshot; 2] {
     let options = WatchOptions {
         poll_every: Duration::from_secs(60),
         retry_cov: Backoff::fixed(Duration::from_secs(30)),
@@ -268,19 +300,97 @@ async fn a_later_start_that_leaves_the_value_out_keeps_no_old_one() {
     settle().await;
     let before = lease.snapshot();
     assert!(matches!(before.why, Some(Why::Full(_))), "{before:?}");
-    assert!(row(&before, PV).is_ok());
+    assert!(row(&before, PV).is_ok() && row(&before, FLAGS).is_ok());
+    set(&lab, 36.0).await;
     lab.quirks.refuse_cov.store(true, Ordering::Relaxed);
-    alter(&lab, |results| leave_out(results, PV));
+    alter(&lab, altered);
     tokio::time::sleep(Duration::from_secs(31)).await;
-    let snapshot = lease.snapshot();
-    assert!(
-        snapshot.updated > before.updated,
-        "read again: {snapshot:?}"
-    );
-    assert_eq!((snapshot.via, snapshot.polls), (Some(super::Via::First), 0));
-    assert_eq!(row(&snapshot, PV), Err(PropertyError::NoValue));
-    assert_eq!(row(&snapshot, FLAGS), row(&before, FLAGS));
+    let after = lease.snapshot();
+    assert!(after.updated > before.updated, "read again: {after:?}");
+    assert_eq!((after.via, after.polls), (Some(Via::First), 0));
     drop(lease);
+    lab.stop().await;
+    [before, after]
+}
+
+async fn set(lab: &Lab, value: f32) {
+    lab.server
+        .set_present_value_local(&ai(1), PropertyValue::Real(value))
+        .await
+        .unwrap();
+}
+
+fn real(value: f32) -> Result<Bytes, PropertyError> {
+    Ok(encoded(&PropertyValue::Real(value)))
+}
+
+/// A point started again whose first read leaves the watched value out: the
+/// value it had before isn't shown as the one just read.
+#[tokio::test(start_paused = true)]
+async fn a_later_start_that_leaves_the_value_out_keeps_no_old_one() {
+    let [before, after] = started_again(|results| leave_out(results, PV)).await;
+    assert_eq!(row(&after, PV), Err(PropertyError::NoValue));
+    assert_eq!(row(&after, FLAGS), row(&before, FLAGS));
+}
+
+/// The other way round: the Status_Flags it had before don't stand beside
+/// the value just read.
+#[tokio::test(start_paused = true)]
+async fn a_later_start_that_leaves_the_flags_out_keeps_no_old_ones() {
+    let [before, after] = started_again(|results| leave_out(results, FLAGS)).await;
+    assert_ne!(row(&before, PV), real(36.0));
+    assert_eq!(row(&after, PV), real(36.0));
+    assert_eq!(row(&after, FLAGS), Err(PropertyError::NoValue));
+}
+
+/// A first read that leaves the watched value out doesn't keep its point
+/// from being subscribed: it has no value until its first notification, and
+/// then that one's.
+#[tokio::test(start_paused = true)]
+async fn a_point_whose_first_read_lacks_its_value_is_subscribed() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    lab.quirks.drop_cov.store(true, Ordering::Relaxed);
+    alter(&lab, |results| leave_out(results, PV));
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    settle().await;
+    let snapshot = lease.snapshot();
+    let subscribed = (Some(Source::Cov), Phase::Live);
+    assert_eq!((snapshot.source, snapshot.state), subscribed);
+    assert_eq!(snapshot.notifications, 0, "{snapshot:?}");
+    assert_eq!(row(&snapshot, PV), Err(PropertyError::NoValue));
+    lab.quirks.drop_cov.store(false, Ordering::Relaxed);
+    set(&lab, 36.0).await;
+    settle().await;
+    let snapshot = lease.snapshot();
+    assert_eq!((snapshot.source, snapshot.state), subscribed);
+    assert_eq!(snapshot.notifications, 1, "{snapshot:?}");
+    assert_eq!(row(&snapshot, PV), real(36.0));
+    drop(lease);
+    settle().await;
+    lab.stop().await;
+}
+
+/// A notification that reaches the hub before the first read is folded, its
+/// subscription's acknowledgement coming late, is newer than the read: the
+/// value that read left out doesn't take the notified one's place.
+#[tokio::test(start_paused = true)]
+async fn a_value_left_out_gives_way_to_a_newer_notification() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    lab.quirks.late_cov_ack.store(true, Ordering::Relaxed);
+    alter(&lab, |results| leave_out(results, PV));
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    set(&lab, 99.0).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let early = lease.snapshot();
+    assert_eq!(early.state, Phase::Starting, "the first read waits");
+    assert_eq!(row(&early, PV), real(99.0));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let snapshot = lease.snapshot();
+    assert_eq!(snapshot.state, Phase::Live);
+    assert_eq!(row(&snapshot, PV), real(99.0));
+    drop(lease);
+    settle().await;
     lab.stop().await;
 }
 

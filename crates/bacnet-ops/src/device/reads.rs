@@ -79,10 +79,12 @@ impl<T: TransportPort + 'static> Device<T> {
     /// is an error in its own row, and so is one its answer leaves out
     /// ([`PropertyError::NoValue`]). A value is given only for the object,
     /// property and array element it answers, in whatever order the device
-    /// answers. One sent without its array index is the element asked for
-    /// only when that is the one element asked for of its property and the
-    /// value is a single one: of several elements answered so, none can be
-    /// told from another, and each has no value.
+    /// answers. A value sent without an array index is the whole property.
+    /// It is taken as an element asked for only when all of these hold: the
+    /// request names that property of that object once, a reference to the
+    /// whole property counting too; the answer holds nothing else for it;
+    /// and the value is a single one, for element 0 an Unsigned. Otherwise
+    /// nothing says which element it is, and that element has no value.
     ///
     /// A device that stops answering ends the read with what was read
     /// before it, an object's properties read before it included, and

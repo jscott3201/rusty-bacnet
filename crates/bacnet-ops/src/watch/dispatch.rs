@@ -186,8 +186,9 @@ pub(super) fn belongs(
 /// (what is kept is limited in [`merge`]); for a property watch, its
 /// property, at its element when it watches one. A value that names no
 /// element is taken as that element only when it can be that element alone
-/// ([`is_element`]), as some devices send it; a whole array without an
-/// index is dropped, keeping the previous value.
+/// ([`is_element`]), as some devices send it: a single value, which for an
+/// array's size (index 0) must be an Unsigned. Any other value without an
+/// index, such as a whole array, is dropped, keeping the previous value.
 fn watched_value(point: &Point, value: &BACnetPropertyValue) -> bool {
     match point.watched {
         Watched::Object => true,
