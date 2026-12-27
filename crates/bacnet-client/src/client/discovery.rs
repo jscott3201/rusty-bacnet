@@ -2,6 +2,16 @@ use super::*;
 use bacnet_services::who_am_i::WhoAmIRequest;
 use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
+use std::ops::RangeInclusive;
+use std::time::Instant;
+
+/// The instance a Who-Is with `service_data` asks for alone: the discovery
+/// table keeps room for the answers (#2833). `None` for one for a range or
+/// for every device, and for data that isn't a Who-Is's.
+pub(super) fn instance_alone(service_data: &[u8]) -> Option<u32> {
+    let range = WhoIsRequest::decode(service_data).ok()?.range?;
+    (range.low() == range.high()).then(|| range.low())
+}
 
 impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The station the discovery table holds for `device_instance`, for any
@@ -61,11 +71,18 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// limits, low no greater than high, so the request can't carry one
     /// alone (Clause 16.10, #1483).
     ///
+    /// With the discovery table full ([`Self::device_table_full`]), a
+    /// Who-Is for a range of instances, or for every device, finds no
+    /// device the table holds no row for. One for a single instance still
+    /// does: the table keeps room for its answers for 30 seconds (#2833).
+    ///
     /// The client's first Who-Is, of any scope, goes right after one
     /// What-Is-Network-Number while the client doesn't know its network's
     /// number (#2572): the answer lets a device a router relays back from
     /// this network be one device. A question that fails to send doesn't
-    /// hold the Who-Is back.
+    /// hold the Who-Is back. A client whose options leave the asking to the
+    /// application, or give the number, sends the Who-Is alone
+    /// ([`ClientOptions::with_network_number`], #3157).
     pub async fn who_is(
         &self,
         scope: Broadcast,
@@ -175,10 +192,31 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
     /// Whether the discovered devices table is full (4,096 addresses): an
     /// I-Am from an address it holds no row for is dropped, unheard, until
-    /// a row goes, so a device answering a Who-Is now may go unseen. A
-    /// lookup that must hear every claim checks this after its Who-Is.
+    /// rows go.
+    ///
+    /// - A Who-Is for a range of instances, or for every device, finds no
+    ///   new device then, so a caller that must hear every answer checks
+    ///   this after its Who-Is.
+    /// - A device this client asked for by its instance, alone in a Who-Is,
+    ///   may still get a row (#2833): 1,024 more are kept for those answers,
+    ///   which count for 30 seconds after the Who-Is, at most four addresses
+    ///   for each Who-Is and 256 instances at once.
     pub fn device_table_full(&self) -> bool {
         self.device_table.lock().is_full()
+    }
+
+    /// See [`device_table_full_for`](crate::host::device_table_full_for).
+    pub(crate) fn device_table_full_for(&self, instance: u32, since: Instant) -> bool {
+        self.device_table.lock().is_full_for(instance, since)
+    }
+
+    /// See [`device_answer_dropped`](crate::host::device_answer_dropped).
+    pub(crate) fn device_answer_dropped(
+        &self,
+        instance: u32,
+        within: &RangeInclusive<Instant>,
+    ) -> bool {
+        self.device_table.lock().answer_dropped(instance, within)
     }
 
     /// Clear the discovered devices table.
@@ -272,7 +310,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// One registered before the number was learned became that local row
     /// when it was (#2572). Like the other manual registrations, this sends
     /// no device or collision notices. A routed device registered while the
-    /// number is unknown has the client ask for it first, once (#2572).
+    /// number is unknown has the client ask for it, once (#2572), unless its
+    /// options leave the asking to the application
+    /// ([`ClientOptions::with_network_number`], #3157).
     ///
     /// As with [`Self::add_device`], the row is the application's own word:
     /// `bacnet-ops` places a handle made from its instance there without a
@@ -330,7 +370,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // A routed row stored while the number is unknown may be a local
         // device's twin: ask, once (#2572).
         if this_network.is_none() {
-            self.device_table.asking.first_need(&self.network).await;
+            self.ask_first_need().await;
         }
         Ok(())
     }

@@ -117,8 +117,9 @@ pub(super) enum Skipped {
     /// The Who-Is for the instance, sent before its place is first watched
     /// (#2824), couldn't be sent: nothing confirmed the place.
     Unsent,
-    /// The discovery table was full once that Who-Is settled: the device's
-    /// own claim may have been dropped (#2824).
+    /// The discovery table was full once that Who-Is settled, with no row
+    /// left for an answer to it: the device's own claim may have been
+    /// dropped (#2824).
     TableFull,
 }
 

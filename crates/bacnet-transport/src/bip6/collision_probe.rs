@@ -26,6 +26,7 @@ use super::resolve_counters::ResolutionCounts;
 use super::socket::{Bip6Socket, Inbound};
 use super::vmac::generate_random_vmac;
 use super::{Bip6Vmac, Bvll6, MAX_VMAC_RETRIES};
+use crate::udp_receive_errors::costs_one_datagram;
 
 /// How long one probe window stays open for an answer.
 pub(super) const PROBE_WINDOW: Duration = Duration::from_millis(200);
@@ -90,26 +91,31 @@ impl Probe<'_> {
 
     /// Read `socket` into `buf` until `deadline`, and say whether another
     /// node on the link uses this VMAC. A read the selected link doesn't
-    /// take, one with unusable metadata, or one a signal interrupted
-    /// (#3166), is skipped and the window goes on, as it does after a claim
-    /// from off the link.
+    /// take, and a failed one that cost one datagram at most
+    /// ([`costs_one_datagram`]), is skipped and the window goes on, as it
+    /// does after a claim from off the link. However many reads there are,
+    /// the first to end after the deadline is the last.
     pub(super) async fn window(
         &self,
         socket: &impl ProbeSocket,
         buf: &mut [u8],
         deadline: Instant,
     ) -> Result<bool, Error> {
-        loop {
+        let mut over = false;
+        while !over {
             let Ok(read) = tokio::time::timeout_at(deadline, socket.recv_from(buf)).await else {
-                // The window closed with no collision.
-                return Ok(false);
+                break;
             };
+            // The timeout looks at the clock only when a read has to wait.
+            // While there is always something to read, none does, also when
+            // the task's budget runs out: the read that spends the last of
+            // it is ready, and Tokio then polls neither the next read nor
+            // the timer until the budget is back.
+            over = Instant::now() >= deadline;
             let received = match read {
                 Ok(Inbound::Datagram(received)) => received,
                 Ok(Inbound::OffLink) => continue,
-                // It took nothing off the socket: read again.
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                Err(e) if costs_one_datagram(&e) => {
                     debug!(error = %e, "Error during VMAC collision check");
                     continue;
                 }
@@ -176,6 +182,8 @@ impl Probe<'_> {
                 }
             }
         }
+        // The window closed with no collision.
+        Ok(false)
     }
 }
 
@@ -288,10 +296,12 @@ impl Claim<'_> {
 mod tests {
     use super::*;
     use crate::bip6::BACNET_IPV6_MULTICAST_SITE_LOCAL;
-    use crate::udp_metadata::ReceivedDatagram;
+    use crate::udp_metadata::read_script::{ReadScript, numbers};
+    use crate::udp_metadata::{DestinationReceiver, IpVersion, ReceivedDatagram};
     use std::collections::VecDeque;
     use std::net::SocketAddrV6;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     const VMAC: Bip6Vmac = Bip6Vmac::new([0x00, 0x07, 0x10]);
     const OTHER_VMAC: Bip6Vmac = Bip6Vmac::new([0x00, 0x07, 0x11]);
@@ -337,16 +347,49 @@ mod tests {
         /// An answer from [`peer`] for the VMAC the last probe asked for.
         Answer,
         Error(io::ErrorKind),
+        /// The operating system's error with this number.
+        Os(i32),
     }
 
     /// A socket whose reads are scripted, and which records what it sends.
-    /// Once the script runs out, a read waits for ever.
+    /// Once the script runs out, a read waits for ever, or is another of a
+    /// `flood`.
     #[derive(Default)]
     struct Scripted {
         reads: Mutex<VecDeque<Read>>,
+        flood: Option<Flood>,
         sent: Mutex<Vec<(Bvll6<'static>, SocketAddr)>>,
         /// The Address-Resolutions sent: each one's VMAC.
         probes: Mutex<Vec<Bip6Vmac>>,
+    }
+
+    /// Reads without end, for a window with a deadline a moment after this
+    /// is made.
+    struct Flood {
+        read: fn() -> Read,
+        deadline: Instant,
+        /// How many reads began after the deadline.
+        late: AtomicUsize,
+    }
+
+    impl Flood {
+        fn of(read: fn() -> Read) -> Self {
+            Self {
+                read,
+                deadline: Instant::now() + Duration::from_millis(5),
+                late: AtomicUsize::new(0),
+            }
+        }
+
+        /// The next one. One may begin after the deadline, if it passed
+        /// since the window looked; a second panics.
+        fn next(&self) -> Read {
+            if Instant::now() >= self.deadline {
+                let late = self.late.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(late, 0, "the deadline doesn't end this window");
+            }
+            (self.read)()
+        }
     }
 
     impl Scripted {
@@ -361,7 +404,7 @@ mod tests {
     impl ProbeSocket for Scripted {
         async fn recv_from(&self, buf: &mut [u8]) -> io::Result<Inbound> {
             let next = self.reads.lock().unwrap().pop_front();
-            let next = match next {
+            let next = match next.or_else(|| Some(self.flood.as_ref()?.next())) {
                 Some(Read::Datagram(message, destination)) => {
                     Some(Read::From(peer(), message, destination))
                 }
@@ -392,6 +435,7 @@ mod tests {
                     }))
                 }
                 Some(Read::Error(kind)) => Err(io::Error::from(kind)),
+                Some(Read::Os(number)) => Err(io::Error::from_raw_os_error(number)),
                 None => std::future::pending().await,
             }
         }
@@ -442,10 +486,18 @@ mod tests {
         required: bool,
         counts: &ResolutionCounts,
     ) -> Result<bool, Error> {
+        window_until(socket, required, counts, Instant::now() + PROBE_WINDOW).await
+    }
+
+    async fn window_until(
+        socket: &impl ProbeSocket,
+        required: bool,
+        counts: &ResolutionCounts,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
         let ips = [local_ip()];
         let on_link = on_link();
         let mut buf = [0u8; 64];
-        let deadline = Instant::now() + PROBE_WINDOW;
         let probe = Probe {
             vmac: VMAC,
             local_ip: local_ip(),
@@ -596,6 +648,24 @@ mod tests {
         }
     }
 
+    /// #3161: an error about an earlier datagram, which another station can
+    /// cause, neither fails a required probe nor ends an optional one's
+    /// window; and a run of them doesn't hold the window open past its end.
+    #[tokio::test(start_paused = true)]
+    async fn an_error_about_one_datagram_is_read_past() {
+        let reported = || Read::Os(numbers::ONE_DATAGRAM);
+        for required in [true, false] {
+            let socket = Scripted::new([reported(), reported(), collision()]);
+            let collided = window(&socket, required).await.unwrap();
+            assert!(collided, "required: {required}");
+
+            let socket = Scripted::new([reported(), collision()]);
+            let counts = ResolutionCounts::default();
+            let collided = window_until(&socket, required, &counts, Instant::now()).await;
+            assert!(!collided.unwrap(), "the window was over");
+        }
+    }
+
     /// Another node probing for this VMAC is answered, and the window goes
     /// on; a probe from this VMAC elsewhere is answered and is a collision.
     #[tokio::test(start_paused = true)]
@@ -617,15 +687,141 @@ mod tests {
         assert_eq!(socket.sent.lock().unwrap().len(), 1);
     }
 
+    /// A real socket, read as in production, which always has something to
+    /// read: before each read it sends itself a datagram that doesn't
+    /// decode. Reads that fail are scripted (udp_read_script.rs).
+    struct Flooded {
+        udp: tokio::net::UdpSocket,
+        receiver: DestinationReceiver,
+        script: Arc<ReadScript>,
+        flood: Flood,
+    }
+
+    impl Flooded {
+        async fn open() -> Self {
+            let loopback = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+            let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None);
+            let socket = socket.unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let receiver = DestinationReceiver::configure(&socket, IpVersion::V4).unwrap();
+            socket.bind(&loopback.into()).unwrap();
+            let udp = tokio::net::UdpSocket::from_std(socket.into()).unwrap();
+            // A backlog, since loopback may take a moment to deliver what a
+            // read sends. The socket is then known to be writable, which
+            // `try_send_to` in a read needs, and readable, before the flood
+            // below sets the deadline.
+            for _ in 0..64 {
+                udp.send_to(&[0], udp.local_addr().unwrap()).await.unwrap();
+            }
+            udp.readable().await.unwrap();
+            Self {
+                udp,
+                receiver,
+                script: ReadScript::opened().remove(0),
+                flood: Flood::of(|| Read::OffLink),
+            }
+        }
+    }
+
+    impl ProbeSocket for Flooded {
+        async fn recv_from(&self, buf: &mut [u8]) -> io::Result<Inbound> {
+            self.flood.next();
+            // It fails only when the buffer is full of earlier ones.
+            let _ = self.udp.try_send_to(&[0], self.udp.local_addr()?);
+            let received = self.receiver.recv_from(&self.udp, buf).await?;
+            Ok(Inbound::Datagram(received))
+        }
+
+        async fn send_to(&self, _: &[u8], _: SocketAddr) -> io::Result<usize> {
+            unreachable!("nothing to answer")
+        }
+    }
+
+    /// The window of `socket`, which `flood` floods, ends at its deadline,
+    /// and finds no collision.
+    async fn ends_on_time(socket: &impl ProbeSocket, flood: &Flood, counts: &ResolutionCounts) {
+        let collided = window_until(socket, true, counts, flood.deadline).await;
+        assert!(!collided.unwrap());
+        assert!(Instant::now() >= flood.deadline, "the window ended early");
+    }
+
+    // Reads without end don't hold a window open, whatever they are. On the
+    // real sockets, where each read takes from the task's budget, Tokio's
+    // timeout alone doesn't end it either.
+
+    /// Run a window over nothing but `read`, scripted, and return the counts.
+    async fn flooded_with(read: fn() -> Read) -> (u64, u64) {
+        let counts = ResolutionCounts::default();
+        let socket = Scripted {
+            flood: Some(Flood::of(read)),
+            ..Scripted::default()
+        };
+        ends_on_time(&socket, socket.flood.as_ref().unwrap(), &counts).await;
+        probe_counts(&counts)
+    }
+
+    #[tokio::test]
+    async fn a_flood_from_off_the_link_does_not_hold_the_window_open() {
+        assert_eq!(flooded_with(|| Read::OffLink).await, (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_claims_from_off_the_link_does_not_hold_the_window_open() {
+        let (collisions, off_link) = flooded_with(routed_collision).await;
+        assert_eq!(collisions, 0);
+        assert!(off_link > 0, "the claims were read");
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_other_messages_does_not_hold_the_window_open() {
+        let another = || {
+            let ack = Bvll6::AddressResolutionAck {
+                source: OTHER_VMAC,
+                destination: VMAC,
+            };
+            Read::Datagram(ack, local_ip())
+        };
+        assert_eq!(flooded_with(another).await, (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_flood_on_a_real_socket_does_not_hold_the_window_open() {
+        let undecodable = Flooded::open().await;
+        let counts = ResolutionCounts::default();
+        ends_on_time(&undecodable, &undecodable.flood, &counts).await;
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_errors_on_a_real_socket_does_not_hold_the_window_open() {
+        let failing = Flooded::open().await;
+        let reported = Some(numbers::ONE_DATAGRAM);
+        failing.script.set(std::iter::repeat(reported));
+        let counts = ResolutionCounts::default();
+        ends_on_time(&failing, &failing.flood, &counts).await;
+        assert!(!failing.script.reads().is_empty(), "the errors were read");
+    }
+
+    /// A read made in time is judged however late the task runs: the
+    /// deadline ends the window after it.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_read_counts_after_the_deadline() {
+        let socket = Scripted::new([collision()]);
+        let counts = ResolutionCounts::default();
+        let collided = window_until(&socket, true, &counts, Instant::now()).await;
+        assert!(collided.unwrap());
+    }
+
     /// Any other failed read fails the start when the probe is required,
     /// and otherwise just ends the window.
     #[tokio::test(start_paused = true)]
     async fn a_failed_read_ends_the_window() {
-        let failed = || Scripted::new([Read::Error(io::ErrorKind::ConnectionReset), collision()]);
-        assert!(matches!(
-            window(&failed(), true).await,
-            Err(Error::Transport(_))
-        ));
-        assert!(!window(&failed(), false).await.unwrap());
+        for number in [numbers::PASSING, numbers::UNUSABLE] {
+            let failed = || Scripted::new([Read::Os(number), collision()]);
+            assert!(matches!(
+                window(&failed(), true).await,
+                Err(Error::Transport(_))
+            ));
+            assert!(!window(&failed(), false).await.unwrap());
+        }
     }
 }

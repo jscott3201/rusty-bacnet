@@ -9,6 +9,15 @@
 //! and its [`Outcome`]. That includes the requests the client makes for
 //! itself, such as a managed COV subscription's renewals ([`Origin`]).
 //!
+//! The question for this network's number is recorded too, though it is a
+//! network-layer message and no service ([`Service::WhatIsNetworkNumber`],
+//! #3157): one record for each question sent in a caller's task, by
+//! [`BACnetClient::what_is_network_number`], or ahead of the client's first
+//! Who-Is or as [`BACnetClient::add_routed_device`] first needs the number.
+//! It comes before the record of the request the question goes ahead of. Of
+//! callers that need the number at once, the one that sends the question
+//! makes the record.
+//!
 //! # What a record never holds
 //!
 //! No octet of a request's or an answer's service data, so nothing a
@@ -36,11 +45,19 @@
 //! ([`Error::UnknownDevice`]). No request existed. An unconfirmed request
 //! refused before its send (a closed seat, a station that is no one
 //! station) makes none either; one its link refused is
-//! [`Outcome::NotSent`]. Network-layer messages (the question for this
-//! network's number, a routing-table query) and B/IP management requests
-//! are not application requests and make none. Nor does the Who-Is the
-//! client sends a station for itself while it checks a route that stopped
-//! answering.
+//! [`Outcome::NotSent`]. The same holds for the question for this network's
+//! number. Every other network-layer message (a router or routing-table
+//! query) and B/IP management requests are not application requests and
+//! make none.
+//!
+//! Nor does what the client's own tasks send with no caller to charge: the
+//! question for the network's number after a routed device's I-Am, a link
+//! return or an unasked announcement, the router query that checks an
+//! answered number, and the Who-Is and router query that check a routed
+//! path. An application that must account for each question chooses
+//! [`NetworkNumberSource::AskOnCall`] or [`NetworkNumberSource::Given`],
+//! where those tasks send none; [`NetworkNumberSource`] lists the frames
+//! that stay.
 //!
 //! # Cost without a sink
 //!
@@ -97,13 +114,15 @@ pub struct RequestRecord {
     /// The service asked for.
     pub service: Service,
     /// The invoke ID the request went out with. `None` for an unconfirmed
-    /// request and for a request refused before it had one.
+    /// request, for the question for the network's number and for a request
+    /// refused before it had one.
     pub invoke_id: Option<u8>,
     /// Who made the request.
     pub origin: Origin,
     /// Octets of service data in the request. Its APDU header (4 octets,
     /// or 6 on each segment; 2 for an unconfirmed request), the NPDU and
-    /// the link's framing are not counted.
+    /// the link's framing are not counted. 0 for the question for the
+    /// network's number, which carries none.
     pub request_data_octets: usize,
     /// Whether the request was too long for one APDU and was split into
     /// segments, whether or not any of them left. Always `false` for a
@@ -123,13 +142,14 @@ pub struct RequestRecord {
     /// From the call to the request being ready to send: its turn at the
     /// destination (the client's minimum request interval) and at a routed
     /// path. For a request that never got that far, the time to its
-    /// refusal. Zero for an unconfirmed request.
+    /// refusal. Zero for an unconfirmed request and for the question for the
+    /// network's number.
     pub waited: std::time::Duration,
     /// From the request being ready to send to its end: the send, any
     /// retries and the wait for the answer. `None` for an unconfirmed
-    /// request, for one that never got that far, and for one a node's
-    /// source audit ran in a task of the node's own, whose whole time is
-    /// in [`waited`](Self::waited).
+    /// request and for the question for the network's number, for one that
+    /// never got that far, and for one a node's source audit ran in a task
+    /// of the node's own, whose whole time is in [`waited`](Self::waited).
     pub round_trip: Option<std::time::Duration>,
     /// When the request ended, read as its record was made, before the
     /// sink was called: a time to order records by that holds none of a
@@ -177,6 +197,12 @@ pub enum Service {
     Confirmed(ConfirmedServiceChoice),
     /// An unconfirmed service.
     Unconfirmed(UnconfirmedServiceChoice),
+    /// No service but a network-layer message: What-Is-Network-Number, the
+    /// question for this network's number (Clause 6.4.19), sent in a
+    /// caller's task. Its destination is [`Destination::LocalBroadcast`],
+    /// or the station [`BACnetClient::what_is_network_number`] was given.
+    /// [`NetworkNumberSource`] says when the client sends it by itself.
+    WhatIsNetworkNumber,
 }
 
 /// Who made a request.
@@ -238,7 +264,8 @@ pub enum Outcome {
         /// Whether the acknowledgement came in segments.
         segmented: bool,
     },
-    /// An unconfirmed request left; no answer is waited for.
+    /// An unconfirmed request, or the question for the network's number,
+    /// left; no answer is waited for.
     Sent,
     /// The device answered with an Error PDU.
     Error {
@@ -688,6 +715,26 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         request_data_octets: usize,
         sent: &Result<(), Error>,
     ) {
+        self.sent_once(to, Service::Unconfirmed(service), request_data_octets, sent);
+    }
+
+    /// The send of a question for the network's number ended with `sent`,
+    /// in its caller's task: make its record (#3157). Called only by a
+    /// client with a sink.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn number_question_ended(&self, to: SentTo<'_>, sent: &Result<(), Error>) {
+        self.sent_once(to, Service::WhatIsNetworkNumber, 0, sent);
+    }
+
+    /// The record of what is sent once with no answer waited for.
+    fn sent_once(
+        &self,
+        to: SentTo<'_>,
+        service: Service,
+        request_data_octets: usize,
+        sent: &Result<(), Error>,
+    ) {
         let Some(sink) = &self.outcomes else {
             return;
         };
@@ -695,7 +742,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         sink.record(RequestRecord {
             device_instance: self.instance_at(&destination),
             destination,
-            service: Service::Unconfirmed(service),
+            service,
             invoke_id: None,
             origin: ORIGIN.try_with(|origin| *origin).unwrap_or(Origin::Caller),
             request_data_octets,

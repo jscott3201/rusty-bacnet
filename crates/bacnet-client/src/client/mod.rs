@@ -228,6 +228,8 @@ pub struct ClientOptions {
     node_dcc_override: bool,
     /// See [`Self::with_request_records`].
     request_records: Option<Arc<dyn outcome::RequestSink>>,
+    /// See [`Self::with_network_number`].
+    network_number: NetworkNumberSource,
 }
 
 impl Default for ClientConfig {
@@ -257,6 +259,7 @@ impl Default for ClientOptions {
                 cov_notifications::default_confirmed_cov_notification_ack_policy(),
             node_dcc_override: false,
             request_records: None,
+            network_number: NetworkNumberSource::default(),
         }
     }
 }
@@ -959,6 +962,8 @@ pub(crate) mod first_window;
 mod i_have;
 mod lifecycle;
 mod messages;
+mod network_number_source;
+pub use network_number_source::NetworkNumberSource;
 mod network_reports;
 mod object_mgmt;
 pub mod outcome;
@@ -1057,6 +1062,8 @@ mod cov_tests;
 mod device_events_tests;
 #[cfg(test)]
 mod device_identity_tests;
+#[cfg(test)]
+mod discovery_reserve_tests;
 #[cfg(test)]
 mod dispatch_turn_tests;
 #[cfg(test)]

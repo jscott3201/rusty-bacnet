@@ -842,7 +842,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 "a directed Who-Is needs a unicast router on this link",
             ));
         }
-        self.ask_before(service_choice).await?;
+        self.ask_before(service_choice, service_data).await?;
         let priority = NetworkPriority::Normal;
         let sent = match router {
             Some(router) => {

@@ -197,6 +197,44 @@ async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
     endpoint.stop().await;
 }
 
+/// How an application on a node keeps the question off the link altogether
+/// (#3157): the node's registered Network Port has a configured number, and
+/// the client leaves the asking to the application. A Who-Is is then one
+/// frame, and an announcement of another number draws none.
+#[tokio::test(start_paused = true)]
+async fn a_configured_port_and_an_on_call_client_ask_nothing() {
+    use bacnet_client::client::{Broadcast, ClientOptions, NetworkNumberSource};
+    let port = oid(ObjectType::NETWORK_PORT, 2);
+    let identity = crate::DeviceIdentity::new(123, 42)
+        .unwrap()
+        .with_bip_port(2, THIS_NETWORK.into(), *host(SELF).ip(), PORT)
+        .unwrap();
+    let db = identity.build_database().unwrap();
+    let mut endpoint = Endpoint::built(false, |node| {
+        node.device(identity)
+            .database(db)
+            .registered_network_port(port)
+            .server(crate::read_only_server())
+    })
+    .await;
+    endpoint.start(false).await;
+    let options = ClientOptions::default().with_network_number(NetworkNumberSource::AskOnCall);
+    let client = endpoint.node.client_with(options).unwrap();
+    assert_eq!(client.network_number(), Some(THIS_NETWORK));
+    client.who_is(Broadcast::Local, None).await.unwrap();
+    let frames = endpoint.asked();
+    assert_eq!(frames.len(), 1, "the Who-Is alone: {frames:?}");
+    assert_ne!(frames[0], WHAT_IS);
+    for _ in 0..3 {
+        endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
+        tokio::time::sleep(PAST_ANY_HOLD).await;
+    }
+    assert_eq!(endpoint.asked(), Vec::<Vec<u8>>::new());
+    assert_eq!(client.network_number(), Some(THIS_NETWORK));
+    drop(client);
+    endpoint.stop().await;
+}
+
 /// The router answered the node's question, and a station names another
 /// number, one no router routes to, right at the window's close: just
 /// before it, the two answers disagree and decide nothing; just after it,

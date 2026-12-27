@@ -343,6 +343,13 @@ impl<T: TransportPort + 'static> Client<T> {
     /// A first placement by instance gives its Who-Is's answers `wait`
     /// where it goes beyond this network or a claim is routed, and a
     /// handle placed on a lone claim stays provisional that long (#2824).
+    ///
+    /// With the discovery table full (4,096 addresses), an answer later than
+    /// 30 seconds after the Who-Is takes no row there (#2833), so a
+    /// placement still waiting then fails as
+    /// [`OpsError::TableFull`](crate::OpsError::TableFull) however long
+    /// `wait` is.
+    ///
     /// `None` sends no Who-Is: such a handle fails at once with
     /// [`OpsError::UnknownDevice`](crate::OpsError::UnknownDevice), as does a routed address the discovery
     /// table holds no router for, and a following one goes by the

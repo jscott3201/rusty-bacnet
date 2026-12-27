@@ -87,6 +87,13 @@ impl PassiveBip {
     }
     /// Receive one datagram and its UDP peer into `buffer`, ignoring traffic for
     /// other selected interfaces. Supply 65,535 bytes to avoid UDP truncation.
+    ///
+    /// An error is the operating system's, as it reported it, with one
+    /// exception: an `InvalidData` error without an OS error number says that
+    /// a datagram was read and dropped, because it was cut short or has no
+    /// usable address metadata. On Windows the system reports the one cut
+    /// short itself, with `WSAEMSGSIZE` (10040). Receiving can go on after
+    /// either.
     pub async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddrV4)> {
         loop {
             let datagram = self.receiver.recv_from(&self.socket, buffer).await?;
