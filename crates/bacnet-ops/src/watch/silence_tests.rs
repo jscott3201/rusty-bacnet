@@ -24,6 +24,7 @@ mod device;
 mod gateway;
 mod held_back;
 mod object;
+mod probes;
 mod random;
 mod size;
 

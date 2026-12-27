@@ -3,9 +3,9 @@
 //! A request left unanswered says nothing of why: the device may be gone,
 //! one of its objects may never answer, or the request may be too large for
 //! it. So a **probe** follows it: one small read of something else, sent as
-//! often as the last request the device answered had to be ([`Tries`]), which
-//! is once for nearly every device. What the hub knows of the device
-//! meanwhile is its [`Presence`]:
+//! often as the device's requests have to be ([`Tries`]), which is once for
+//! nearly every device. What the hub knows of the device meanwhile is its
+//! [`Presence`]:
 //!
 //! | State | Entered | What goes to the device |
 //! |---|---|---|
@@ -39,10 +39,24 @@
 //! hides a device that is there ([`Device::probes`]). A point known to be a
 //! silent object is asked only while the device is silent and everything
 //! else was asked: when it is all that still answers, nothing else would
-//! find that out. The probes that go with every attempt the client's
-//! settings allow, for a device that got slow in its silence, take all of
-//! these in turn, as that slowness left every one of them unanswered
-//! ([`Device::silent_probe`]).
+//! find that out.
+//!
+//! **Every second probe of a silent device** is the question which instance
+//! it is, however long ago it was asked last: a device that is back without
+//! most of its objects still answers that, and would otherwise be asked for
+//! those first ([`Device::silent_probe`]). The probes between them go to its
+//! points, by the order above. Those that go with every attempt the client's
+//! settings allow, for a device that got slow in its silence, take the
+//! points in turn, as that slowness left every one of them unanswered, and
+//! every other one of those is the question too. A device known to leave the
+//! question unanswered is asked it only in its turn among the points.
+//!
+//! One that names itself in its polls and ignores the question asked alone
+//! isn't known for that: each poll's answer counts for the question, so it
+//! is the first probe the next time too. Where one probe is enough
+//! ([`WatchOptions::silent_after`]), a property that never answers, asked for
+//! alone once an hour, then makes the device silent for one wait, until the
+//! next probe goes to a point.
 //!
 //! **Starts and cancels** wait for the next poll once one of them went
 //! unanswered, or the device came back ([`Line::held`]), so requests to
@@ -119,7 +133,7 @@ pub(super) enum Silence {
 }
 
 /// Every so manieth ask in a row goes with more attempts than the device's
-/// last answer needed.
+/// requests need.
 const IN_FULL: u32 = 4;
 
 /// Whether an ask of something goes so, `unanswered` in a row having been
@@ -127,6 +141,15 @@ const IN_FULL: u32 = 4;
 /// got slow in its silence is found by that.
 pub(super) fn in_full(unanswered: u32) -> bool {
     unanswered % IN_FULL == IN_FULL - 1
+}
+
+/// Whether a silent device's next probe is the question which instance it
+/// is, `unanswered` in a row having been left unanswered: every second is.
+/// Those [`in_full`] are all among them, so every other one of those goes to
+/// a point instead.
+fn asks_name(unanswered: u32) -> bool {
+    let full_for_a_point = unanswered % (2 * IN_FULL) == IN_FULL - 1;
+    unanswered % 2 == 1 && !full_for_a_point
 }
 
 /// What a probe may ask for.
@@ -565,20 +588,34 @@ impl<T: TransportPort + 'static> Device<T> {
     /// each [`IN_FULL`]th in a row with every attempt the client's settings
     /// allow. Those take the targets in turn, whether doubtful or not, so
     /// none that never answers has them all.
+    ///
+    /// Every second probe is the question which instance the device is
+    /// ([`asks_name`]), as however many of its objects are gone, it may
+    /// answer that; and the others go to the points. For a device known to
+    /// leave it unanswered the question is one target among them.
     fn silent_probe(&self) -> Probes<u32> {
         let before = self.line.unanswered;
-        if !in_full(before) {
-            return self.probes(1);
-        }
+        let in_full = in_full(before);
         let mut targets = self.targets();
-        // The same order each time: nothing answers meanwhile.
-        targets.sort_by_key(|target| target.rank);
-        let turn = usize::try_from(before / IN_FULL).unwrap_or(0) % targets.len();
+        let mut turn = before / IN_FULL;
+        if self.line.may_name() {
+            let name = asks_name(before);
+            targets.retain(|target| (target.ask.key == IDENTITY_ROW) == name);
+            turn /= 2;
+        }
+        if in_full {
+            // The same order each time: nothing answers meanwhile.
+            targets.sort_by_key(|target| target.rank);
+        } else {
+            targets.sort_by_key(|target| (target.doubtful, target.rank));
+            turn = 0;
+        }
+        let turn = usize::try_from(turn).unwrap_or(0) % targets.len();
         Probes {
             targets: vec![targets.swap_remove(turn).ask],
             doubtful: Vec::new(),
             count: 1,
-            in_full: true,
+            in_full,
             tries: self.line.tries.clone(),
         }
     }

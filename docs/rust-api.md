@@ -15105,6 +15105,8 @@ has answered before, once and without retries (but see "Slower devices").
   they had, and nothing changes them while the silence lasts. One probe goes
   after each wait, which starts at the poll interval and doubles to a minute (or
   the interval, if longer), and the first answer has the device polled at once.
+  Every second probe asks the device which instance it is, so one that is back
+  without many of its objects is found soon.
   A subscribed point stays `Subscribed` until its renewal fails, as its
   notifications may still come. With the client's default timeout and retries (6
   s, three), a device that is gone is reported 30 s after the request. A link

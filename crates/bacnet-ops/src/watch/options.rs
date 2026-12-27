@@ -171,7 +171,8 @@ pub struct WatchOptions {
     /// unanswered, before it counts as silent (#3188): 1 to
     /// [`MAX_SILENT_AFTER`]. Any answer to one shows that the device is
     /// there, and that the request or its object is at fault. A silent device
-    /// is probed once after each wait of [`poll_backoff`](Self::poll_backoff).
+    /// is probed once after each wait of [`poll_backoff`](Self::poll_backoff),
+    /// every second time with the question which instance it is.
     /// More than 1 suits a link that loses answers: each probe unanswered
     /// takes one APDU timeout more until a device that is gone is reported.
     ///
