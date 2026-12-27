@@ -88,8 +88,8 @@ pub enum NetworkNumberSource {
     /// out of reach: the requests to its devices go to the local link
     /// instead, where a station with the same MAC may answer them. Nothing
     /// heard corrects that. An announcement of another number, flagged as
-    /// configured, is logged at debug level, at most once every ten
-    /// seconds, and [`BACnetClient::network_reports`] shows each number the
+    /// configured, is logged as a warning, at most once every ten seconds,
+    /// and [`BACnetClient::network_reports`] shows each number the
     /// link announces, so an application can compare.
     ///
     /// Refused at start with [`Error::InvalidConfig`]: a number outside

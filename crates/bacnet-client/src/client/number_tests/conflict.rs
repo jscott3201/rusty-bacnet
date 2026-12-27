@@ -82,8 +82,8 @@ impl Subscriber for Conflicts {
     fn exit(&self, _: &span::Id) {}
 }
 
-/// A router that announces another number as configured is logged at debug,
-/// as for a registered Network Port, with both numbers. A stream of such
+/// A router that announces another number as configured is logged as a
+/// warning, with both numbers. A stream of such
 /// announcements logs once an interval, each time with how many there were
 /// since. Every one comes through the network reports, none changes the
 /// number, and none is answered. An announcement of the given number is no
@@ -121,8 +121,8 @@ async fn a_number_that_contradicts_the_given_one_is_logged_at_a_bounded_rate() {
         );
         sleep(second).await;
     }
-    let mut expected = vec![(Level::DEBUG, 1)];
-    expected.extend([(Level::DEBUG, interval); 5]);
+    let mut expected = vec![(Level::WARN, 1)];
+    expected.extend([(Level::WARN, interval); 5]);
     assert_eq!(conflicts.take(), expected);
 
     // A burst inside one interval logs nothing more.

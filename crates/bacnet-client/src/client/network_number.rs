@@ -351,9 +351,9 @@ impl NumberStore for Folding<'_> {
     /// Apply an announcement by Clause 6.4.20's precedence. A number that
     /// changes is published and folds the discovery table, in one locked
     /// call (#2572). A given number stays, and another one announced as
-    /// configured is logged at debug, as a registered Network Port's is,
-    /// but at most once an interval: any station can send a stream of them
-    /// (#3157).
+    /// configured is a warning, since a wrong number puts a whole network
+    /// out of reach, at most once an interval: any station can send a
+    /// stream of them (#3157).
     async fn apply(&mut self, announcement: Option<(u16, u8)>) -> Option<NetworkNumber> {
         let Some((number, flag)) = announcement else {
             return Some(self.state);
@@ -362,7 +362,7 @@ impl NumberStore for Folding<'_> {
         let observed = self.state.observe(number, flag);
         if observed == Observation::ConfiguredConflict {
             if let Some(occurrences) = self.conflicts.note() {
-                debug!(
+                warn!(
                     occurrences,
                     given = before,
                     announced = number,

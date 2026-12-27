@@ -1103,7 +1103,7 @@ gets one setter, `network_number`, in 14a.
   published as a configured number before the first send, so a number heard
   from the link does not replace it (Clause 6.4.20). A wrong number sends
   the requests for the network of that number to the local link; a
-  contradicting configured announcement is logged at debug, at most once
+  contradicting configured announcement is logged as a warning, at most once
   every ten seconds, and comes through `network_reports()`.
 - `Given` is refused on a node's seat: a node's number is its registered
   Network Port's, and the client shares the node's. On a router's

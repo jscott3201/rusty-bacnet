@@ -12060,7 +12060,7 @@ With the last two a Who-Is is one frame. What changes otherwise:
   configured, on a link that takes the Number controls. A wrong number sends
   the requests for the real network of that number to the local link, and
   nothing heard corrects it: another number announced as configured is logged
-  at debug level, at most once every ten seconds, and `network_reports()`
+  as a warning, at most once every ten seconds, and `network_reports()`
   shows what the link announces. `Given` is refused at
   start with `Error::InvalidConfig` when no network can have the number, on a
   node's seat (configure the node's registered Network Port instead), and on a
