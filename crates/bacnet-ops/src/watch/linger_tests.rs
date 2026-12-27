@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::hub::{Backoff, Lease, Snapshot, Source, WatchOptions};
+use super::hub::{Backoff, Lease, Phase, Snapshot, Source, WatchOptions};
 use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, object, settle};
 use super::{PointOptions, Why};
 
@@ -273,12 +273,12 @@ async fn what_may_linger_counts_for_the_next_scheduler() {
 }
 
 /// A cancel that waits for a silent device holds no probe up: that goes
-/// first as the wait ends, and counts for the subscribed point's check due
-/// too, and, that probe unanswered, the cancel goes as the next wait ends.
-/// Unanswered too, its subscription counts until it lapses, and only then
-/// does the polled point subscribe.
+/// first as the wait ends, and, that probe unanswered, the cancel goes as
+/// the next wait ends. Unanswered too, its subscription counts until it
+/// lapses, and only then does the polled point subscribe. The subscribed
+/// point's checks wait for the device, so none counts as failed.
 #[tokio::test(start_paused = true)]
-async fn probes_go_and_checks_count_while_a_cancel_waits() {
+async fn probes_go_while_a_cancel_waits() {
     let options = WatchOptions {
         check_every: Some(EVERY),
         ..WatchOptions::default()
@@ -304,7 +304,8 @@ async fn probes_go_and_checks_count_while_a_cancel_waits() {
     assert_eq!(lab.sent(SUBSCRIBE_COV, dropped), 1, "the cancel, once");
     let cancel = first_sent(&lab, SUBSCRIBE_COV, dropped).unwrap();
     assert!(first_sent(&lab, RP, dropped).is_some_and(|probe| probe < cancel));
-    assert!(b.snapshot().check_failures >= 1, "{:?}", b.snapshot());
+    let cut = b.snapshot();
+    assert_eq!((cut.state, cut.check_failures), (Phase::Unreachable, 0));
     lab.quirks.muted.store(false, Ordering::Relaxed);
     watching(&c, subscribed).await;
     let lifetime = WatchOptions::default().lifetime.duration();

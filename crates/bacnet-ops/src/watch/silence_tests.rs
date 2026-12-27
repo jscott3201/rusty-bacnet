@@ -28,6 +28,7 @@ mod probes;
 mod random;
 mod size;
 mod starts;
+mod subscribed;
 
 /// The APDU timeouts, in seconds, and the retries each claim is tested
 /// with: the lab's, a short pair without retries, and the client's
@@ -245,6 +246,13 @@ fn asks_between(case: &Case, polls: &[Instant]) -> (usize, usize) {
 fn unanswered(lease: &Lease) -> bool {
     let snapshot = lease.snapshot();
     (snapshot.state, snapshot.why) == (Phase::Unreachable, Some(Why::Unanswered))
+}
+
+/// Every point is unreachable: all, or none, at any one look.
+fn together(leases: &[Lease]) -> bool {
+    let gone = leases.iter().filter(|lease| is_unreachable(lease)).count();
+    assert!(gone == 0 || gone == leases.len(), "{gone} of them");
+    gone > 0
 }
 
 fn is_live(lease: &Lease) -> bool {

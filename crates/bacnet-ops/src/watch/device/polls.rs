@@ -30,6 +30,10 @@
 //! takes its place or the point's cancel ends it. A read
 //! that gets no value is counted on the point and changes nothing else.
 //!
+//! The first poll after the device was silent also reads the subscribed
+//! points it cut off, whether or not checks go ([`Row::cut_off`]), as polls
+//! ([`Origin::WatchPoll`]).
+//!
 //! A request of a poll that goes unanswered is looked into before the poll
 //! ends (#3188, [`isolate`]): the device may be silent ([`presence`]), one of
 //! its objects may be ([`alone`]), or the request may be too large. A point
@@ -112,27 +116,29 @@ impl<T: TransportPort + 'static> Device<T> {
         // The polled points first, so a request of the checks at the end
         // holds checks alone more often.
         let mut due = self.together();
-        let checked = |row: &Row| {
-            let every = options.check_every?;
+        let check_due = |row: &Row| {
             // A point whose last check disagreed is read again without
             // waiting for its next, but not before a notification of what
             // that read found has had a poll interval to come.
-            let due = match row.suspected.filter(|_| row.shared.suspect()) {
-                Some(back) => back + options.poll_every,
-                None => row.checked? + every,
-            };
-            let joins = matches!(row.mode, Mode::Cov(..)) && row.alone.joins();
-            (joins && due <= now).then_some(())
+            match row.suspected.filter(|_| row.shared.suspect()) {
+                Some(back) => Some(back + options.poll_every),
+                None => Some(row.checked? + options.check_every?),
+            }
         };
-        let processes: BTreeSet<u32> = self
-            .rows
-            .iter()
-            .filter(|(_, row)| checked(row).is_some())
-            .map(|(process, row)| {
-                let check = Some(Origin::WatchCheck);
-                let check = jobs::poll_row(reads, *process, &row.shared.point, check);
-                due.push(row.alone.heard(check));
-                *process
+        let subscribed = self.rows.iter();
+        let subscribed =
+            subscribed.filter(|(_, row)| matches!(row.mode, Mode::Cov(..)) && row.alone.joins());
+        let processes: BTreeSet<u32> = subscribed
+            .filter_map(|(process, row)| {
+                // Cut off, it is read as the polled points are.
+                let origin = match row.cut_off() {
+                    true => None,
+                    false if check_due(row)? <= now => Some(Origin::WatchCheck),
+                    false => return None,
+                };
+                let read = jobs::poll_row(reads, *process, &row.shared.point, origin);
+                due.push(row.alone.heard(read));
+                Some(*process)
             })
             .collect();
         if due.is_empty() {
@@ -238,7 +244,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 rows
             });
             if let Some(asked) = checks(&process) {
-                answers.push((process, rows.ok(), asked));
+                // One left out of the answer was read all the same.
+                answers.push((process, Some(rows.unwrap_or_default()), asked));
                 continue;
             }
             match rows {
@@ -286,22 +293,9 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The silent device left a probe unanswered: the check reads due by now
-    /// have failed, as they would have in a poll.
-    pub(super) fn checks_missed(&mut self) {
-        let Some(every) = self.inner.options.check_every else {
-            return;
-        };
-        let now = Instant::now();
-        let due = |row: &Row| row.checked.is_some_and(|checked| checked + every <= now);
-        let due = self.rows.iter().filter(|(_, row)| due(row));
-        let due: Vec<u32> = due.map(|(process, _)| *process).collect();
-        for process in due {
-            self.checked_read(process, None, Asked { due: now, at: now });
-        }
-    }
-
-    /// A check read of `process`, `asked` with a poll, came back with `read`.
+    /// A check read of `process`, `asked` with a poll, came back with `read`,
+    /// `None` when it went unanswered; or, the point cut off, its first read
+    /// since.
     pub(super) fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Asked) {
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
@@ -315,6 +309,13 @@ impl<T: TransportPort + 'static> Device<T> {
         // Counted from when it was due, as the polls are: a check as often
         // as the polls rides in each, however long they take.
         row.checked = Some(asked.due);
+        if row.cut_off()
+            && let Some(rows) = read
+        {
+            row.alone.cut = false;
+            row.suspected = None;
+            return row.shared.back(seq, rows, asked.at);
+        }
         let verdict = row.shared.check(seq, read, asked.at);
         let now = Instant::now();
         row.suspected = (verdict == Verdict::Suspect).then_some(now);

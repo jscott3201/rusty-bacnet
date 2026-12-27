@@ -1,0 +1,122 @@
+//! A subscribed point whose device turned silent (#3188). No notification
+//! can be expected then, so the point is unreachable with the device's
+//! others, though its subscription stands and is renewed as before: it is
+//! **cut off**. A notification with its value makes it live, and so does the
+//! first read once the device answers again, whatever is subscribed: neither
+//! needs a new subscription.
+
+use std::sync::atomic::AtomicU64;
+use std::time::{Duration, SystemTime};
+
+use tokio::time::Instant;
+
+use super::{EntryState, Shared, fold, release};
+use crate::format::RawRow;
+use crate::watch::Why;
+use crate::watch::hub::{MISSING, Phase, Source};
+use crate::watch::sample::Via;
+
+impl EntryState {
+    /// Whether the point is subscribed, and cut off.
+    fn cut_off(&self) -> bool {
+        let snapshot = &self.snapshot;
+        (snapshot.state, snapshot.source) == (Phase::Unreachable, Some(Source::Cov))
+    }
+
+    /// A point cut off has its value again: it is live. Whether it was cut
+    /// off.
+    pub(super) fn restored(&mut self) -> bool {
+        let was = self.cut_off();
+        if was {
+            self.snapshot.state = Phase::Live;
+            self.snapshot.why = None;
+            // Under a claim of another device's, the note is the claim's.
+            match &mut self.held {
+                Some(held) => *held = None,
+                None => self.snapshot.note = None,
+            }
+        }
+        was
+    }
+}
+
+impl Shared {
+    /// Whether the point is subscribed, and cut off.
+    pub(in crate::watch) fn cut_off(&self) -> bool {
+        self.lock().cut_off()
+    }
+
+    /// The device of the subscribed point turned silent, as `error` says.
+    /// One sample says so too.
+    pub(in crate::watch) fn cut(&self, seq: &AtomicU64, error: &str) {
+        let mut entry = self.lock();
+        if entry.ended() || entry.snapshot.state == Phase::Unreachable {
+            return;
+        }
+        let snapshot = &mut entry.snapshot;
+        snapshot.state = Phase::Unreachable;
+        snapshot
+            .why
+            .get_or_insert_with(|| Why::NoAnswer(error.to_string()));
+        snapshot.note = Some(error.to_string());
+        self.changed(&mut entry, seq, Duration::ZERO);
+        release(entry);
+        self.sample(Err(error.to_string()), Via::Check);
+    }
+
+    /// The device answers again, but not for the point cut off, as `note`
+    /// says: that is why from now on.
+    pub(in crate::watch) fn still_cut_off(&self, seq: &AtomicU64, note: String) {
+        let mut entry = self.lock();
+        if !entry.cut_off() || entry.snapshot.why == Some(Why::Unanswered) {
+            return;
+        }
+        entry.snapshot.why = Some(Why::Unanswered);
+        entry.snapshot.note = Some(note);
+        self.changed(&mut entry, seq, Duration::ZERO);
+        release(entry);
+    }
+
+    /// The device answered a read of the point cut off, asked at `asked`,
+    /// with `rows`, none if its answer left the point out: it is live, and
+    /// the next check read is judged by this value, as by a first read's. A
+    /// change its subscription didn't report meanwhile says nothing against
+    /// that. Counted as a check read.
+    pub(in crate::watch) fn back(&self, seq: &AtomicU64, rows: Vec<RawRow>, asked: Instant) {
+        let watched = self.point.property().0;
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        if !state.restored() {
+            return;
+        }
+        let newer = |(property, _): &&RawRow| {
+            let notified = state.notified.get(property);
+            !notified.is_some_and(|at| *at >= asked)
+        };
+        let kept: Vec<RawRow> = rows.iter().filter(newer).cloned().collect();
+        state.reference.first(watched, &kept);
+        fold(&mut state.snapshot.rows, &kept);
+        let value = |(property, value): &RawRow| *property == watched && value.is_ok();
+        match rows.iter().any(value) {
+            true => state.snapshot.checks += 1,
+            false => state.snapshot.check_failures += 1,
+        }
+        if !rows.is_empty() {
+            state.snapshot.updated = Some(Instant::now());
+            state.wall = Some(SystemTime::now());
+            state.snapshot.via = Some(Via::Check);
+            state.failure = None;
+        }
+        self.changed(state, seq, Duration::ZERO);
+        release(guard);
+        let read = if rows.is_empty() {
+            Err(MISSING.to_string())
+        } else {
+            Ok(rows)
+        };
+        self.sample(read, Via::Check);
+    }
+}
+
+#[cfg(test)]
+mod tests;

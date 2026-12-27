@@ -19,14 +19,17 @@
 //! probes are a job of their own ([`Line::owed`]), which goes before
 //! anything else.
 //!
-//! As the device turns silent every polled point is unreachable, and so is
-//! every point waiting for its start, all at once ([`Device::went_silent`]).
-//! They keep the reason they had. A subscribed point stays as it is until
-//! its renewal fails: its notifications may still come, and only its check
-//! reads due go on counting as failed, one with each probe unanswered.
-//! Nothing else changes any of them while the device is silent, however
-//! long that lasts. The first answer has it polled at once
-//! ([`Device::came_back`]), and the starts waiting go after that poll.
+//! As the device turns silent every point is unreachable, all at once
+//! ([`Device::went_silent`]), whether polled, waiting for its start or
+//! subscribed. Those that have a reason keep it. Nothing changes any of them
+//! while the device is silent, however long that lasts, but what becomes of
+//! a subscription: it stands, and is renewed as before. A notification makes
+//! its point live, and a renewal that fails has it polled, for that reason,
+//! once the device is. No check read goes, so none counts as failed. The
+//! first answer has the device polled at once ([`Device::came_back`]), the
+//! subscribed points still cut off ([`Row::cut_off`]) read in the same
+//! batches: that makes them live with no new subscription. The starts
+//! waiting go after that poll.
 //!
 //! **Every second probe is the question which instance the device is**: its
 //! Device object's Object_Identifier by the wildcard instance, which needs
@@ -447,9 +450,10 @@ impl<T: TransportPort + 'static> Device<T> {
         self.rows.values().any(Row::watched)
     }
 
-    /// The silent device answered: it is polled at once, and the starts
-    /// waiting go after that. The points whose renewals failed meanwhile are
-    /// polled with the others, as its silence is why.
+    /// The silent device answered: it is polled at once, its subscribed
+    /// points cut off too, and the starts waiting go after that. The points
+    /// whose renewals failed meanwhile are polled with the others, as its
+    /// silence is why.
     fn came_back(&mut self) {
         tracing::info!("device at {} answers again", self.address);
         self.line.wait = Duration::ZERO;
@@ -461,14 +465,17 @@ impl<T: TransportPort + 'static> Device<T> {
         self.schedule.idle();
         for row in self.rows.values_mut() {
             row.alone.proven();
+            row.alone.cut = row.cut_off();
         }
     }
 
     /// The device answers nothing, its last probe ending with `error`: every
-    /// polled point and every point waiting for its start is unreachable, it
-    /// is probed again after a wait, and the hub asks where it went.
+    /// point is unreachable, it is probed again after a wait, and the hub
+    /// asks where it went. A subscribed point a notification made live since
+    /// the device is silent stays so.
     pub(super) fn went_silent(&mut self, error: &str) {
         let backoff = self.inner.options.poll_backoff;
+        let turns = !self.line.is_silent();
         let now = Instant::now();
         self.line.silence(backoff, now);
         let left = self.line.until.map_or(Duration::ZERO, |until| until - now);
@@ -477,8 +484,13 @@ impl<T: TransportPort + 'static> Device<T> {
             self.address,
             left.as_secs()
         );
+        let seq = &self.inner.registry.seq;
         for row in self.rows.values_mut().filter(|row| !row.removing) {
-            row.unreached(&self.inner.registry.seq, error);
+            if turns && matches!(row.mode, Mode::Cov(..)) {
+                row.alone.cut = true;
+                row.shared.cut(seq, error);
+            }
+            row.unreached(seq, error);
         }
         self.locate_all();
     }
@@ -766,7 +778,6 @@ impl<T: TransportPort + 'static> Device<T> {
             Some(true) => {}
             Some(false) => {
                 self.line.unanswered += u32::from(self.line.is_silent());
-                self.checks_missed();
                 self.went_silent(&error);
             }
             // The client's own failure is no word of the device's: tried
@@ -796,11 +807,16 @@ impl Row {
         read && !self.removing
     }
 
+    /// Whether the point is subscribed and was cut off as its device turned
+    /// silent, and neither read nor notified since.
+    pub(super) fn cut_off(&self) -> bool {
+        self.alone.cut && matches!(self.mode, Mode::Cov(..)) && self.shared.cut_off()
+    }
+
     /// The device is silent, as `error` says: a polled point and one
     /// waiting for its start are unreachable, and each gets a sample that
     /// says so, with every probe unanswered as with a poll. The reason
-    /// either had stays. A silent object keeps its state and note too, and a
-    /// subscribed point everything.
+    /// either had stays. A silent object keeps its state and note too.
     pub(super) fn unreached(&mut self, seq: &std::sync::atomic::AtomicU64, error: &str) {
         let shared = &self.shared;
         match self.mode {

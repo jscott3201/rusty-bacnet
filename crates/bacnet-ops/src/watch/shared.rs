@@ -30,6 +30,7 @@ use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
 mod check;
+mod outage;
 pub(super) use check::{Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
@@ -949,7 +950,14 @@ impl Registry {
         state.snapshot.updated = Some(now);
         state.wall = Some(SystemTime::now());
         state.snapshot.via = Some(Via::Notification);
-        let due = shared.changed(&mut state, &self.seq, self.coalesce);
+        // Its value is current again, which listeners are told at once, as of
+        // any change of state.
+        let valued = merged.iter().any(|(property, _)| *property == watched);
+        let window = match valued && state.restored() {
+            true => Duration::ZERO,
+            false => self.coalesce,
+        };
+        let due = shared.changed(&mut state, &self.seq, window);
         release(state);
         if !merged.is_empty() {
             shared.sample(Ok(merged), Via::Notification);

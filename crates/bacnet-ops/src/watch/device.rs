@@ -442,9 +442,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// then a queued op, then a poll of its polled points and the check
     /// reads due, and last a point asked alone ([`alone`]); once a start or
     /// a cancel went unanswered, the others may have to wait for the next
-    /// poll ([`Device::starts_wait`]). On a silent device the ops go but starts and cancels, then its probe once
-    /// the wait is over, or, the one before that unanswered, a cancel; with
-    /// no points left the cancels end without a request ([`slots`]).
+    /// poll ([`Device::starts_wait`]). On a silent device the ops go but
+    /// starts and cancels, then its probe once the wait is over, or, the one
+    /// before that unanswered, a cancel; with no points left the cancels end
+    /// without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
         self.cancels_first();
         if self.line.is_silent() && self.rows.is_empty() {

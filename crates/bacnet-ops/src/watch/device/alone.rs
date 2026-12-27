@@ -17,7 +17,9 @@
 //! counted ([`Update::check_failures`]), and are sent alone no more often
 //! than [`WatchOptions::check_every`]. One answered puts it back among the
 //! others, with no new subscription. Only its renewal, unanswered, ends its
-//! subscription.
+//! subscription. One cut off when its device turned silent
+//! ([`Row::cut_off`]) is unreachable for [`Why::Unanswered`] until it is read
+//! or notified, and asked as a polled one is, whether checks go or not.
 //!
 //! A property that never answers, of an object whose watched property does,
 //! is left out of the reads for [`REMEMBERED_FOR`] and has no value
@@ -112,6 +114,9 @@ pub(super) struct Alone {
     /// The last poll ended before it came to the point: it goes first in
     /// the next.
     pub(super) first: bool,
+    /// The device turned silent while the point was subscribed
+    /// ([`Row::cut_off`]).
+    pub(super) cut: bool,
     /// The properties it reads that never answer.
     mute: Vec<Mute>,
 }
@@ -253,7 +258,8 @@ impl<T: TransportPort + 'static> Device<T> {
             else {
                 return None;
             };
-            let due = matches!(row.mode, Mode::Polled) && asked + wait <= now;
+            let unreachable = matches!(row.mode, Mode::Polled) || row.cut_off();
+            let due = unreachable && asked + wait <= now;
             due.then_some((asked, row))
         });
         let (_, row) = found.min_by_key(|(asked, _)| *asked)?;
@@ -319,6 +325,7 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             let due = match row.mode {
                 Mode::Polled => asked + wait,
+                Mode::Cov(..) if row.cut_off() => asked + wait,
                 Mode::Cov(..) => (asked + wait).max(row.checked? + check_every?),
                 _ => return None,
             };
@@ -379,7 +386,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let checks = self.inner.options.check_every.is_some();
         self.rows.values().any(|row| match row.mode {
             Mode::Polled => row.alone.joins(),
-            Mode::Cov(..) => checks && row.alone.joins(),
+            Mode::Cov(..) => (checks || row.cut_off()) && row.alone.joins(),
             _ => false,
         })
     }
@@ -563,7 +570,8 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// The object of `process` left the device's requests for it unanswered,
     /// by `error`, though the device is there: it is asked alone from now
-    /// on, and, unless it is subscribed, unreachable for that.
+    /// on, and, unless it is subscribed and wasn't cut off, unreachable for
+    /// that.
     pub(super) fn object_silent(&mut self, process: u32, error: &str) {
         let wait = self.inner.options.poll_backoff.next(Duration::ZERO);
         let seq = &self.inner.registry.seq;
@@ -578,8 +586,9 @@ impl<T: TransportPort + 'static> Device<T> {
             wait,
             unanswered: 0,
         };
+        let note = format!("the device answers, but not for this point: {error}");
         if matches!(row.mode, Mode::Cov(..)) {
-            return;
+            return row.shared.still_cut_off(seq, note);
         }
         tracing::info!(
             "watch of {}: the device answers, but not for this point; asked alone from now on",
@@ -589,7 +598,6 @@ impl<T: TransportPort + 'static> Device<T> {
         row.resubscribe = None;
         row.capped = false;
         row.shared.lock().snapshot.why = Some(Why::Unanswered);
-        let note = format!("the device answers, but not for this point: {error}");
         let shared = &row.shared;
         shared.set_state(seq, Some(Source::Poll), Phase::Unreachable, Some(note));
     }
@@ -612,6 +620,8 @@ impl<T: TransportPort + 'static> Device<T> {
             *unanswered += 1;
         }
         if matches!(row.mode, Mode::Cov(..)) {
+            let note = format!("the device answers, but not for this point: {UNANSWERED}");
+            row.shared.still_cut_off(&self.inner.registry.seq, note);
             self.checked_read(process, None, polls::Asked { due: at, at });
         } else {
             let error = Err(UNANSWERED.to_string());

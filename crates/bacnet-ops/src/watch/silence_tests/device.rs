@@ -12,15 +12,9 @@ use super::super::hub::{Backoff, Lease, MissingDevice, Phase, Samples, WatchOpti
 use super::super::test_lab::{LAB, RP, RPM, ai, lab_at, object, routed_at, settle};
 use super::super::{Binding, Point, Why};
 use super::{
-    Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
+    Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, together,
+    unanswered, wait,
 };
-
-/// Every point is unreachable: all, or none, at any one look.
-fn together(leases: &[Lease]) -> bool {
-    let gone = leases.iter().filter(|lease| is_unreachable(lease)).count();
-    assert!(gone == 0 || gone == leases.len(), "{gone} of them");
-    gone > 0
-}
 
 /// A device that answers nothing any more, or never did, is found so after
 /// one budget and one timeout for each probe, counted from when the request
