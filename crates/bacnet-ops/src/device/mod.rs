@@ -104,7 +104,10 @@
 //!   asks, and how a clone that sends no Who-Is decides instead);
 //! - after the read found no route to a routed address, a Who-Is for the
 //!   instance addressed to the station, then one to its network, drew no
-//!   answer as the instance (one sends the read there again).
+//!   answer as the instance (one sends the read there again). With the
+//!   discovery table full, the room kept for that answer too, and an I-Am
+//!   dropped meanwhile, that isn't known: the read fails as
+//!   [`OpsError::NoRoomForRoute`], and the next asks again (#2833).
 //!
 //! Two or more other claims fail a timed-out request as ambiguous, and
 //! otherwise its error stays as it was. Handles following one instance on

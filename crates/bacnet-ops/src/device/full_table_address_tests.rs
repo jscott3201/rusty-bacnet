@@ -340,3 +340,49 @@ async fn a_following_handle_whose_devices_answer_found_no_room_says_so() {
     );
     lab.stop().await;
 }
+
+/// The device really moved, to a station the table holds a row for, and
+/// another device's I-Am is dropped while the handle asks for its old one
+/// (#2833): that may have been its answer, so the read fails as for want of
+/// room, once both Who-Is were given their time, and the handle stays. The
+/// first read during which nothing is dropped finds the old station silent
+/// and moves, the table as full as before.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_moved_is_followed_once_no_answer_is_dropped() {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    lab.discover().await;
+    let following = lab.client.device("3:1001").await.unwrap();
+    let (six, eight) = (following.address(), DeviceAddress::new(3, &mac(8)).unwrap());
+    let old = lab.servers.remove(1);
+    stop(vec![old]).await;
+    lab.servers
+        .push(server(lab.three.port(8), N, "moved").await);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let low = lab.client.low_level();
+    low.clear_devices().await;
+    lab.near.i_am_from(254, Some((3, &mac(8))), N);
+    settle().await;
+    fill(&lab.near, low).await;
+    fill_reserve(&lab.near, low, 0).await;
+
+    for _ in 0..2 {
+        let other = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            lab.near.i_am_from(3, Some((9, &[1])), 3_999_999);
+        };
+        let from = tokio::time::Instant::now();
+        let (read, ()) = tokio::join!(name_of(&following), other);
+        let error = read.unwrap_err();
+        assert!(
+            matches!(&error, OpsError::NoRoomForRoute { address } if *address == six),
+            "{error:?}"
+        );
+        let took = from.elapsed().as_secs();
+        assert!((3..=6).contains(&took), "{took} s");
+        assert_eq!(following.address(), six);
+    }
+    assert_eq!(name_of(&following).await.unwrap(), "moved");
+    assert_eq!(following.address(), eight);
+    assert!(low.device_table_full());
+    lab.stop().await;
+}
