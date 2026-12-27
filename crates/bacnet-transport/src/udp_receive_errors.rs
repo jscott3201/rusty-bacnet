@@ -19,10 +19,11 @@
 //! takes one report off it. `WSARecvFrom`'s manual names neither
 //! `WSAEHOSTUNREACH` nor `WSAENETUNREACH` for a datagram socket, but they say
 //! what their Unix counterparts do, and as passing errors they would let a
-//! router that reports devices out of reach end the link. Another station can cause these at will, so they
-//! have no pause, which would let it slow the link, and no limit, which would
-//! let it end the link. They leave a run of passing errors as it is, neither
-//! ending it nor drawing it out, so that station has no hand in that either.
+//! router that reports devices out of reach end the link. Another station can
+//! cause these at will, so they have no pause, which would let it slow the
+//! link, and no limit, which would let it end the link. They leave a run of
+//! passing errors as it is, neither ending it nor drawing it out, so that
+//! station has no hand in that either.
 //!
 //! **Passing.** A shortage of memory or an interface that is down says
 //! nothing about the socket and usually goes away by itself. The read fails
@@ -347,8 +348,8 @@ impl ReadErrors {
         self.0 = None;
     }
 
-    /// Count and log a failed read of `socket`, and say what follows. Closing the socket is the caller's to log: only
-    /// it knows what ends with it.
+    /// Count and log a failed read of `socket`, and say what follows. Closing
+    /// the socket is the caller's to log: only it knows what ends with it.
     #[cold]
     #[inline(never)]
     pub(crate) fn failed(
