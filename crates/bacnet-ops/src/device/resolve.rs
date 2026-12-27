@@ -429,10 +429,11 @@ impl<T: TransportPort + 'static> Client<T> {
         let since = runtime_clock::now();
         self.who_is(asked, range).await?;
         let mut deadline = tokio::time::Instant::now() + wait;
-        let mut first: Option<DiscoveredDevice> = None;
+        // Boxed, so that a lookup's future, which this is held in, stays small.
+        let mut first: Option<Box<DiscoveredDevice>> = None;
         loop {
             let row = match tokio::time::timeout_at(deadline, events.recv()).await {
-                Err(_) | Ok(Err(RecvError::Closed)) => return Ok(first),
+                Err(_) | Ok(Err(RecvError::Closed)) => return Ok(first.map(|row| *row)),
                 Ok(Ok(event)) if event.kind != DeviceEventKind::Lost && wanted(&event.device) => {
                     event.device
                 }
@@ -442,7 +443,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 // question answers nothing.
                 Ok(Err(RecvError::Lagged(_))) => {
                     if first.is_some() {
-                        return Ok(first);
+                        return Ok(first.map(|row| *row));
                     }
                     let table = self.low_level().discovered_devices().await;
                     let mut answers = table.into_iter().filter(|row| announced(row, since));
@@ -456,10 +457,10 @@ impl<T: TransportPort + 'static> Client<T> {
                 None if settle.is_zero() => return Ok(Some(row)),
                 None => {
                     deadline = deadline.min(tokio::time::Instant::now() + settle);
-                    first = Some(row);
+                    first = Some(Box::new(row));
                 }
                 Some(seen) if DeviceAddress::of(seen) != DeviceAddress::of(&row) => {
-                    return Ok(first);
+                    return Ok(first.map(|row| *row));
                 }
                 Some(_) => {}
             }
