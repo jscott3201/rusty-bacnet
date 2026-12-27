@@ -639,7 +639,7 @@ flag for the other transport (say `--port` on an SC profile) is an error.
 | `--log-file <FILE>` | | Append log lines to this file as well as the in-app log pane |
 | `--max-rate <N>` | `20` | Confirmed requests a second across the browser and the watch list; 0 for no cap |
 | `--cov-lifetime <SECS>` | `300` | Lifetime of the watch list's COV subscriptions, 10 to 28800 |
-| `--poll-interval <SECS>` | `10` | Least time between two polls of a watched point, 1 to 3600 |
+| `--poll-interval <SECS>` | `10` | Time from the start of one poll of the watched points to the start of the next, 1 to 3600 |
 | `--capture-ring <N>` | `50000` | Frames the Capture screen keeps, 1 to 1000000, at about 0.5 to 1 KB each; the oldest go first |
 | `--capture-device <DEVICE>` | | Also capture B/IP datagrams on the `-p` port from this network device with libpcap (the `pcap` feature; capture rights needed) |
 
