@@ -381,8 +381,8 @@ async fn an_object_error_is_not_retried_without_the_name() {
 }
 
 /// A device that doesn't answer isn't asked again without the name: one
-/// RPM, sent with its retries (four times), then the first poll's first
-/// send. A retry without the name would add four more before the poll.
+/// RPM, sent with its retries (four times), then the probe that finds it
+/// silent, sent once.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_is_not_retried_without_the_name() {
     let mut site = lab(Quirks {
@@ -396,7 +396,7 @@ async fn a_silent_device_is_not_retried_without_the_name() {
         matches!(&source, Source::Polled(reason) if reason.contains("no answer")),
         "{source:?}"
     );
-    assert_eq!(reads(&site), [14; 5]);
+    assert_eq!(reads(&site), [14, 14, 14, 14, 12]);
     site.stop().await;
 }
 

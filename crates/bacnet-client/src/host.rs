@@ -19,14 +19,19 @@
 //!   request, what it names, and what it came back with.
 //! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
 //!   reads under it, so their request records name them (#3164).
+//! - [`with_attempts`]: the watch hub's probes and its asks of one object
+//!   run under it, so each ends after an APDU timeout or two, and the hub
+//!   learns how often a device had to be asked (#3188).
 //! - [`device_table_full_for`] and [`device_answer_dropped`]: how
 //!   `bacnet-ops`'s placement of a device by its instance tells an answer
 //!   the full discovery table dropped from a device that didn't answer, and
 //!   learns of one dropped after it placed the device (#2833).
 
 use std::future::Future;
+use std::num::NonZeroU8;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 use std::time::Instant;
 
 use bacnet_endpoint_core::seat::ClientSeat;
@@ -49,6 +54,30 @@ use crate::client::{BACnetClient, ClientConfig, ClientOptions};
 /// under.
 pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
     crate::client::outcome::own(origin, request)
+}
+
+/// Run `requests` with `most` attempts each, or as many as the client's
+/// [`RequestSettings`](crate::client::RequestSettings) allow if that is
+/// `None` or more: a confirmed request the client sends while polling them,
+/// sent so often, is not sent again when its timer runs out, and ends as a
+/// timeout then (#3188). `resent` is set to 0 here, and then to how often
+/// the last request that was sent again was, so it says how many attempts
+/// one request that was answered took: one more than that.
+///
+/// The timer runs from the moment the frame is out, so a wait before that
+/// (for the client's pacing, or for the path to a network behind a router)
+/// is no part of it. An answer that comes in segments is not cut off, and a
+/// router that says it is busy is named in the error as for any request. A
+/// request that is answered in time costs what it costs without the scope.
+///
+/// For the workspace's own crates: how often an application's requests are
+/// sent again is its client's setting.
+pub fn with_attempts<F: Future>(
+    most: Option<NonZeroU8>,
+    resent: &Arc<AtomicU8>,
+    requests: F,
+) -> impl Future<Output = F::Output> {
+    crate::client::attempts::scope(most, resent, requests)
 }
 
 /// Whether an answer to `client`'s Who-Is for `instance` alone, sent at

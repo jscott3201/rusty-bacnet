@@ -182,15 +182,28 @@ pub enum Why {
     /// false): no subscription is asked for.
     PollOnly,
     /// The first read or the subscription had no answer, with the error:
-    /// subscribed again after a backoff.
+    /// subscribed again after a backoff. Or the point is subscribed and its
+    /// device silent
+    /// ([`State::Unreachable`](super::State::Unreachable)): its subscription
+    /// stands.
     NoAnswer(String),
+    /// The device answers, but not for this point (#3188): a request for it
+    /// alone went unanswered too, after one it was part of. The device's
+    /// other points are read as before. This one is
+    /// [`State::Unreachable`](super::State::Unreachable) and asked for alone,
+    /// by one request after a poll, less often the longer it lasts, until it
+    /// answers. Then it is read and subscribed again, unless its subscription
+    /// stands: one its device's silence made unreachable needs no other.
+    Unanswered,
     /// The device's subscription table was full, with its error: polled
     /// meanwhile, and asked again after the COV retry's backoff.
     Full(String),
     /// A renewal failed, with its error, or stopped.
     Lapsed(Option<String>),
-    /// No route to the device's address is known: a remote network the
-    /// discovery table holds no router for.
+    /// No way to the device's address was ever known: a remote network the
+    /// discovery table has held no router for since the point was watched. A
+    /// device whose way was known once and went is silent, and its points
+    /// keep their reasons.
     Missing,
     /// A pinned point's device answers at `to` now: the device there named
     /// itself so, answering the hub's read of its Device object by the

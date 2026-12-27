@@ -126,7 +126,8 @@ async fn a_poll_that_starts_late_is_followed_an_interval_later() {
 /// it answers, not at the instants from before its silence.
 #[tokio::test(start_paused = true)]
 async fn a_silence_starts_the_instants_again() {
-    // A wait that ends at no instant from before.
+    // A wait that ends at no instant from before. The poll and the probe
+    // after it take their 10 s each.
     let options = WatchOptions {
         poll_backoff: Backoff::fixed(Duration::from_secs(12)),
         ..WatchOptions::default()
@@ -135,7 +136,7 @@ async fn a_silence_starts_the_instants_again() {
     let lease = lab.hub.watch(object(nc(1))).unwrap();
     tokio::time::sleep(Duration::from_secs(11)).await;
     lab.quirks.muted.store(true, Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_secs(16)).await;
+    tokio::time::sleep(Duration::from_secs(26)).await;
     assert_eq!(lease.snapshot().state, Phase::Unreachable);
     lab.quirks.muted.store(false, Ordering::Relaxed);
     let from = Instant::now();

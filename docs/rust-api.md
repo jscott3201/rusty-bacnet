@@ -10584,6 +10584,25 @@ client remembers up to 256 peers (a routed peer apart from its router),
 forgets the oldest to make room, and forgets them all when it ends. A
 window of one is unchanged.
 
+### Segmented answers
+
+An answer too long for one APDU comes as segments: 256 at most, or as many as
+`ClientConfig::max_segments` allows when that is lower. The client
+acknowledges the first as soon as it arrives, whatever window the device
+proposes: a device sends that one alone and waits for the window (Clauses
+5.4.4.3 and 5.4.5.3, #3256). After it, the client acknowledges the last
+segment of each window and the final one. Its Segment-ACKs state the window
+the first segment proposed, held between 1 and 127.
+
+A device that sends its whole first window without waiting doesn't follow the
+standard. If it takes any Segment-ACK as progress, it sends up to one window
+less one segment again and waits for nothing; when that was the whole answer,
+the client has it already and aborts each repeat, as it does any segment of
+an answer it no longer waits for. If the device ignores every Segment-ACK but the one for the
+end of its own window, it waits for its segment timeout about twice in each
+window, or the read fails. No such device is known, and the client does
+nothing special for one.
+
 ### Choosing the client transport at runtime
 
 The B/IP, B/IPv6 and SC builders also offer `build_any()`, returning
@@ -15157,9 +15176,14 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Refused` (the device said no; not asked again), `PollOnly` (the
   watch's settings poll every point), `NoAnswer` (the first read or the
   subscription had no answer), `Full` (its subscription table was full)
-  and `Lapsed` (a renewal failed), each asked again after a backoff,
-  `Missing` for a remote address with no router known, `Moved { to }` (a
-  pinned point's device answers there now), `Replaced { watched, found }`
+  and `Lapsed` (a renewal failed), each asked again after a backoff (but a
+  subscribed point `Unreachable` for `NoAnswer` keeps its subscription: its
+  device is silent),
+  `Unanswered` (the device answers, but not for this point: see "When a
+  device stops answering"),
+  `Missing` for a remote address no router was ever known for,
+  `Moved { to }` (a pinned point's device answers there now),
+  `Replaced { watched, found }`
   (another device answers at the point's address now; a following point is
   `Unreachable` for it while the hub looks for its device), `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
@@ -15173,20 +15197,27 @@ An `Update` (`#[non_exhaustive]`) carries:
 - `status_flags` (a `StatusFlags`, as read or notified with the value),
   `via` (`Via::First`, `Notification`, `Poll` or `Check`) and `updated` (a
   `SystemTime`, by the wall clock, which an application shows, logs or
-  hands on; `elapsed()` is the value's age);
+  hands on; `elapsed()` is the value's age). `Subscribed` and `Polled` say
+  that the last request was answered (but for a subscribed point's check
+  read: `check_failures` counts those that gave no value), not that the value
+  is fresh: compare this age with the poll interval, or with `check_every` for
+  a subscribed point;
 - `cov`, a `CovSupport`, and `check_failures` and `silences`, the check
   reads that got no value and those that found the subscription silent;
 - and `mark()`, which of the watch's points it was taken for (see below).
 
 **Settings (#2603).** A watch takes `WatchSettings { lifetime, poll_every,
-subscribe, max_subscriptions, check_every }` (`#[non_exhaustive]`; build one
-from `WatchSettings::default()` with `with_lifetime`, `with_poll_every`,
-`with_subscribe`, `with_max_subscriptions` and `with_check_every`): each
+silent_after, subscribe, max_subscriptions, check_every }`
+(`#[non_exhaustive]`; build one from `WatchSettings::default()` with
+`with_lifetime`, `with_poll_every`, `with_silent_after`, `with_subscribe`,
+`with_max_subscriptions` and `with_check_every`): each
 subscription's `hub::Lifetime` (1 s to `Lifetime::MAX`, 28,800 s, the
 longest every device must take, Clauses 13.14.1.1.4 and 13.15.1.1.4;
 `Lifetime::new` refuses anything else with `WatchError::Settings`), the
 time from the start of one poll of a device to the start of the next (1 s to
-an hour; a poll still running when the next is due skips it, #3188), whether to
+an hour; a poll still running when the next is due skips it, #3188), how
+many probes a silent device leaves unanswered (1 to 5, 1 by default; see
+"When a device stops answering"), whether to
 subscribe at all (`false` polls every point, `Why::PollOnly`), the most
 points of one device subscribed at once (see "Sharing a device" below) and
 how often to read a subscribed point again (see "What silence means"). The
@@ -15227,6 +15258,85 @@ subscription. A device that refuses that service polls the point with
 another increment, or with none, refuses one naming a different one
 (`WatchError::Settings`).
 
+**When a device stops answering (#3188).** A request left unanswered may
+mean three things: the device is gone, one of its objects never answers, or
+the request is too large for it. The hub finds out which before it changes
+any state. It sends a probe, one small ReadProperty, once and without retries
+(but see "Slower devices"). The first asks the device which instance it is,
+which needs none of its objects, unless the device left that unanswered when
+it was last asked; the next asks for one of its points, and so on by turns.
+
+- **No probe answered.** After `WatchSettings::with_silent_after(n)` probes
+  unanswered in a row, each of something else than the one before, the device
+  is silent. All its points are `Unreachable` at once, for the reason they had,
+  and stay so while the silence lasts. One probe goes after each wait, which
+  starts at the poll interval and doubles to a minute (or the interval, if
+  longer), and the first answer has the device polled at once. Every second
+  probe asks the device which instance it is, so one that is back without many
+  of its objects is found soon.
+  A subscribed point is `Unreachable` with the others, for `NoAnswer`, as no
+  notification can be expected. It keeps its subscription, which is renewed as
+  before. A notification makes its own point `Subscribed` again; the others are
+  read once with the first poll, and are `Subscribed` by that value with no new
+  subscription. No check read goes meanwhile, so none counts as failed. Only a
+  renewal that fails ends a subscription: that point is polled for `Lapsed` and
+  subscribed again later. With none of the device's points polled and no
+  `check_every` set, nothing is sent between renewals, so the silence is found
+  at the next one.
+  With the client's default timeout and retries (6 s, three), a device that is
+  gone is reported 30 s after the request. A link that loses answers wants a
+  larger `n`; each probe takes one timeout more. A device behind a router is
+  silent too while no router to its network is known any more, whatever
+  `watch::hub::WatchOptions::missing` says: that setting is for a point whose
+  device no way was ever known to.
+- **A probe answered.** The points of that request are read one at a time. One
+  that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
+  for `Why::Unanswered`, and only that one. It is asked for alone, by one
+  ReadProperty after a poll, after a wait that grows the same way, and starts
+  again once it answers. The first of these goes as soon as its wait is over,
+  if it ends before the next poll, so a point whose answers were only lost is
+  back soon at a long poll interval too. A property that never answers, on an
+  object that does, has no value and is asked for once an hour. When nothing
+  answers after such a verdict, the hub probes once more first, as the device
+  may be gone by then.
+- **Every point answered alone.** Twice in a row, and the size of the request
+  was the fault: the client halves the most properties it asks that address for
+  at a time, tests the larger size once an hour, and keeps what it learned for
+  every hub and for paged reads. That test may take until one timeout after the
+  next poll is due, as a large request may need longer than the others.
+
+One poll sends at most four such requests that go unanswered, so an object
+that never answers doesn't hold up the others for long. The points it didn't
+come to keep their state and go first in the next poll. `Device::read_many`
+doesn't do any of this.
+
+Nor does one hold up the first values of the points behind it for long. Its
+first read goes with the client's retries, and those of the points waiting
+behind it only as often as the device's requests need, until one is answered;
+each is then asked for once more alone. The next start follows at once if one like it
+would end before the next poll, and after that poll if not. With the default
+settings, eight such points in front of all the others hold those up for about
+two minutes, whatever the poll interval.
+
+**Slower devices.** These times hold for a device that answers within one APDU
+timeout; for one, no other point waits longer than the poll interval and one
+timeout for an ask of a silent point. A slower device is read with the client's
+retries, so the hub gives its probes and its asks of one point as many attempts
+as the requests of its last answered poll needed, or any it answered since if
+that is more. One that takes a timeout and a half has two: it is reported one
+timeout later when it is gone, and found again as any other. A poll answered in
+time sets that back to one. A quick answer to anything else doesn't, as a
+gateway may name itself at once and need longer for its points.
+
+Every fourth of those in a row left unanswered goes with more, so one that got
+slow during its silence is found too. For a silent device that is every attempt
+the client's settings allow. For a silent point it is as many as end one timeout
+after the next poll is due, because the other points wait for it, and never
+fewer than the device needed last. At the defaults, with 10 s between polls, a
+point that alone takes two attempts is found again, and one that takes three
+isn't while other points are polled. A longer poll interval leaves room for
+more, and with no other point to poll or to check it has them all.
+
 **What silence means (#3137).** Without check reads, a subscribed point that
 gets no update is current only as far as its device keeps notifying: silence
 means either no change past the device's increment or a device that stopped
@@ -15259,8 +15369,9 @@ within one check interval, rounded up to whole poll intervals, and two poll
 intervals more, beside the time the reads take. A notification that crossed
 the first read, or a second read back within the increment, clears it. A check
 read that gets no value is counted in `check_failures` and changes nothing
-else: the point stays subscribed while its notifications come. Each poll and check read
-is recorded with its origin (`Origin::WatchPoll`, `Origin::WatchCheck`) when the
+else: the point stays subscribed while its notifications come, unless the whole
+device turns out to be silent (see "When a device stops answering"). Each poll
+and check read is recorded with its origin (`Origin::WatchPoll`, `Origin::WatchCheck`) when the
 low-level client has a request-record sink (#3164).
 
 **Hubs.** Watches with equal settings share one of the
@@ -15326,7 +15437,7 @@ changes folded away), nothing grows past one pending update a point, and
 the hub never waits for a watch. Dropping a watch lets its points go: a
 subscribed point no other watch holds is cancelled on the wire with the
 request that made it, without a lifetime, through the device's gate. A
-device in its poll backoff, or one that leaves a cancel unanswered, is
+silent device, or one that leaves a cancel unanswered, is
 sent no more cancels, whose subscriptions lapse with their lifetimes, so
 dropping a silent device's points costs at most one cancel's wait. A
 polled point stops being polled. A watch's stream ends once it has no
@@ -15351,7 +15462,7 @@ address looked like before (a renewal or poll may fail for many reasons,
 and a router's reject for a routed address can be forged). The ask is
 skipped only when no route to the address is known, or when the cue came
 from the hub's own look, after its own request there went unanswered, and
-the address is failing (in its poll backoff, or a point there
+the address is failing (its device silent, or a point there
 unreachable). Still that device, the two addresses are two claimants (a
 duplicate, or a responder on an impostor's own host), and nothing
 changes, logged as a warning once a lifetime for each instance and other
@@ -15373,7 +15484,8 @@ cues the real address again. A row
 merely gone from the discovery table (aged out of a quiet device) is no
 move, nor are the announcement times `Device::moved_to` reports: a
 duplicate starting up while the device misses a request looks the same,
-so the point stays `Unreachable`, polled after its backoff. A given-up point is sent nothing more, and
+so the point stays `Unreachable`, its device probed after each wait. A
+given-up point is sent nothing more, and
 nothing its old address sends is taken as its own. The move doesn't
 stick: a point started at the address later starts as any other, and the
 given-up points start again once the address announces itself for the

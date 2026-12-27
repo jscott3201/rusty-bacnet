@@ -8,7 +8,7 @@ use std::time::Duration;
 use bacnet_types::enums::ErrorCode;
 use bytes::Bytes;
 
-use super::{altered, held};
+use super::{altered, held, silent};
 
 /// How the client's link misbehaves.
 #[derive(Default)]
@@ -19,6 +19,8 @@ pub(in crate::watch) struct Quirks {
     /// and the send fails, as a router's application refuses a station
     /// that names no network.
     pub(in crate::watch) unsent_reads: AtomicBool,
+    /// How many sends the link refused so far, for either.
+    pub(in crate::watch) unsent: AtomicUsize,
     /// The link refuses to send a SubscribeCOV or SubscribeCOVProperty, the
     /// same way: a link reconnecting as a watch starts.
     pub(in crate::watch) unsent_cov: AtomicBool,
@@ -29,9 +31,10 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) fail_rpm: AtomicBool,
     /// The next RPMs abort as too large to send.
     pub(in crate::watch) abort_rpm: AtomicU8,
-    /// Every RPM vanishes, while other requests are answered: a device
-    /// that never answers its batched polls.
-    pub(in crate::watch) swallow_rpm: AtomicBool,
+    /// What the device leaves unanswered while it answers the rest (#3188).
+    pub(in crate::watch) silent: Mutex<silent::Silent>,
+    /// How late it answers.
+    pub(in crate::watch) late: Mutex<silent::Late>,
     /// The next SubscribeCOV requests vanish, retries included.
     pub(in crate::watch) swallow_cov: AtomicU8,
     /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
@@ -86,7 +89,9 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) deny_missing: AtomicBool,
     /// The instance a device at [`ELSEWHERE`](super::ELSEWHERE) names itself when its Device
     /// object is read by the wildcard instance, as one a device is said to
-    /// have moved to; `None`, or any other request there: no answer.
+    /// have moved to; `None`, or any other request there: no answer. So does
+    /// the one at [`routed_at`](super::routed_at), which refuses that
+    /// otherwise.
     pub(in crate::watch) elsewhere: Mutex<Option<u32>>,
     /// How a ReadProperty of the lab device's own Device object's
     /// Object_Identifier, by its instance, is answered in place of its
@@ -108,11 +113,24 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) lose_cov_ack: AtomicU8,
     /// The subscriptions the device took and holds (#3138).
     pub(in crate::watch) held: Mutex<held::Held>,
-    /// Once above zero, the most confirmed requests the lab takes: the
-    /// next panics the task sending it. A hub sending without end keeps
-    /// the paused clock from moving, so a test's bounded waits never fire;
-    /// this stops it, and they do.
+    /// Once above zero, the most confirmed requests the lab takes, those the
+    /// link refused included: the next panics the task sending it. A hub
+    /// sending without end keeps the paused clock from moving, so a test's
+    /// bounded waits never fire; this stops it, and they do.
     pub(in crate::watch) budget: AtomicUsize,
+}
+
+impl Quirks {
+    /// The `count`th request was tried: panics past the
+    /// [`budget`](Self::budget).
+    pub(super) fn tried(&self, count: usize) {
+        let budget = self.budget.load(Ordering::Relaxed);
+        assert!(
+            budget == 0 || count <= budget,
+            "{budget} requests, {} of them refused by the link: the hub sends without end",
+            self.unsent.load(Ordering::Relaxed)
+        );
+    }
 }
 
 /// Whether `counter` was above zero, taking one off it.

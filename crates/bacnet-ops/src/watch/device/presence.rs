@@ -1,0 +1,852 @@
+//! Whether the device answers at all (#3188).
+//!
+//! A request left unanswered says nothing of why: the device may be gone,
+//! one of its objects may never answer, or the request may be too large for
+//! it. So a **probe** follows it: one small read of something else, sent as
+//! often as the device's requests have to be ([`Tries`]), which is once for
+//! nearly every device. What the hub knows of the device meanwhile is its
+//! [`Presence`]:
+//!
+//! | State | Entered | What goes to the device |
+//! |---|---|---|
+//! | In doubt | at the start, nothing answered yet; and on the first request left unanswered | after a request left unanswered, the probes at once, one after another: any answer ends the doubt, and [`WatchOptions::silent_after`] unanswered in a row make the device silent |
+//! | Answering | on any answer, an Error, a Reject or an Abort included; a router's refusal is none | everything |
+//! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`], every fourth in a row with all the attempts the client's settings allow; no poll, no start and no point asked alone; a cancel only as the module above says; a question that an announcement at the address cues still goes, as that is a sign of life |
+//!
+//! What follows an unanswered request is part of the job that sent it when
+//! that is a poll, a start or a point asked alone, so the answer is known as
+//! the job ends. After a cancel, or a question of which device answers, the
+//! probes are a job of their own ([`Line::owed`]), which goes before
+//! anything else.
+//!
+//! As the device turns silent every point is unreachable, all at once
+//! ([`Device::went_silent`]), whether polled, waiting for its start or
+//! subscribed. Those that have a reason keep it. Nothing changes any of them
+//! while the device is silent, however long that lasts, but what becomes of
+//! a subscription: it stands, and is renewed as before. A notification makes
+//! its point live, and a renewal that fails has it polled, for that reason,
+//! once the device is. No check read goes, so none counts as failed. The
+//! first answer has the device polled at once ([`Device::came_back`]), the
+//! subscribed points still cut off ([`Row::cut_off`]) read in the same
+//! batches: that makes them live with no new subscription. The starts
+//! waiting go after that poll.
+//!
+//! **Every second probe is the question which instance the device is**: its
+//! Device object's Object_Identifier by the wildcard instance, which needs
+//! none of its other objects, and to which a refusal is an answer. So a
+//! device most of whose points never answer is found all the same. It goes
+//! first after an unanswered request, but for two cases, where a point goes
+//! first: the device left it unanswered when it was last asked, or never
+//! answered it and the unanswered request asked it too ([`Goes`]). One that
+//! never answers it would else be silent with the first of its objects that
+//! is.
+//!
+//! **The probes between go to the points**, each for its watched property:
+//! the latest answered first, then those the device never answered for, and
+//! those the unanswered request asked for last, as one may be why. A point
+//! left unanswered when it was last asked comes after all others, the
+//! longest ago first, so that no one of them hides a device that is there
+//! ([`Device::probes`]). A point known to be a silent object is asked only
+//! while the device is silent and every other was asked: when it is all that
+//! still answers, nothing else would find that out.
+//!
+//! **A silent device** is probed on in the same turns
+//! ([`Device::silent_probe`]). The probes that go with every attempt the
+//! client's settings allow, for one that got slow in its silence, have turns
+//! of their own, from the question; those for a point take the points one
+//! after another, as that slowness left every one of them unanswered.
+//!
+//! One that names itself in its polls and ignores the question asked alone
+//! isn't known for that: each poll's answer counts for the question, so it
+//! is the first probe the next time too. Where one probe is enough
+//! ([`WatchOptions::silent_after`]), a poll that finds a silent object, or a
+//! property that never answers, asked for alone once an hour, then makes the
+//! device silent for one wait, until the next probe goes to a point.
+//!
+//! **Starts and cancels** wait for the next poll once a cancel went
+//! unanswered, or the device came back ([`Line::held`]). Once a start did,
+//! they wait only if another as long would not be over by then
+//! ([`Device::starts_wait`]). So requests to silent objects never hold up
+//! the healthy points one after another; and where the polls are far apart,
+//! or no point is polled yet, the healthy ones behind them start soon. Nor
+//! are the starts behind a lost one sent with all the client's attempts,
+//! whatever polls go between them, until one is answered
+//! ([`Line::start_goes`]).
+//!
+//! [`WatchOptions::silent_after`]: super::super::hub::WatchOptions::silent_after
+//! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
+
+use std::cmp::Reverse;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bacnet_transport::port::TransportPort;
+use bacnet_types::enums::PropertyIdentifier;
+use bytes::Bytes;
+use tokio::time::Instant;
+
+use super::super::Why;
+use super::super::asks;
+use super::super::hub::{Phase, Source};
+use super::super::jobs::{self, Answer, CancelEnd, IDENTITY_ROW, Outcome, Restart, Started};
+use super::super::options::Backoff;
+use super::super::sample::Via;
+use super::identity::Checked;
+use super::{Device, Done, Job, Mode, Op, Row};
+use crate::client::batch::MAX_BATCH;
+use crate::client::batch::isolate::{self, Ask, Goes, Probed, Probes, Question};
+use crate::client::tries::{Attempts, Tries};
+use crate::client::{REMEMBERED_FOR, failed_locally, unreachable};
+use crate::device::confirm::named;
+use crate::format::PropertyError;
+use crate::limits::charged;
+
+/// What the hub knows of whether the device answers: see the module's
+/// table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Presence {
+    /// Nothing was answered yet, or a request went unanswered since the
+    /// last answer.
+    #[default]
+    InDoubt,
+    /// Its last request was answered.
+    Answering,
+    /// No probe was answered: it is probed again after a wait.
+    Silent,
+}
+
+/// Whether the device answers the question which instance it is, by the
+/// wildcard instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Name {
+    /// Not known.
+    #[default]
+    Open,
+    /// It answered last then: it named itself, or refused to.
+    Answered(Instant),
+    /// It left requests that asked unanswered, and never answered one, or
+    /// not since: the question is left out of its polls and starts until
+    /// then, when it is asked alone once ([`alone`](super::alone)). The
+    /// address isn't marked as refusing it, as it said nothing. The number
+    /// is how often it was, and left that unanswered, in a row.
+    LeftOut(Instant, u32),
+}
+
+/// Whose silence a first read met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Silence {
+    /// No probe was answered either.
+    Device,
+    /// The device is there, but doesn't answer for the point.
+    Object,
+    /// The client failed a probe itself: it can't be told.
+    Unknown,
+}
+
+/// Every so manieth ask in a row goes with more attempts than the device's
+/// requests need.
+const IN_FULL: u32 = 4;
+
+/// Whether an ask of something goes so, `unanswered` in a row having been
+/// left unanswered, of a silent device and a silent object alike: one that
+/// got slow in its silence is found by that.
+pub(super) fn in_full(unanswered: u32) -> bool {
+    unanswered % IN_FULL == IN_FULL - 1
+}
+
+/// Whether a silent device's next probe is the question which instance it
+/// is, `unanswered` in a row having been left unanswered: every second is,
+/// going on from the last before it was silent, `name_last` if that was the
+/// question. Those [`in_full`] have turns of their own, from the question.
+fn asks_name(unanswered: u32, name_last: bool) -> bool {
+    let fulls = unanswered / IN_FULL;
+    match in_full(unanswered) {
+        true => fulls.is_multiple_of(2),
+        false => ((unanswered - fulls) % 2 == 1) == name_last,
+    }
+}
+
+/// A point a probe may ask for.
+struct Target {
+    /// Its class, the best first: one the device answered for, one it never
+    /// did, and a silent object; and within a class the latest answered
+    /// first.
+    rank: (u8, Reverse<Option<Instant>>),
+    /// Since when, if it went unanswered as it was last asked.
+    doubtful: Option<Instant>,
+    ask: Ask<u32>,
+}
+
+/// A device's presence, and what waits for it.
+#[derive(Debug, Default)]
+pub(super) struct Line {
+    presence: Presence,
+    /// A start found a way to the device once ([`missing`](super::missing)).
+    pub(super) placed: bool,
+    /// The probes that settle the doubt are to go before anything else.
+    owed: bool,
+    /// The wait after the last probe a silent device left unanswered, and
+    /// when it ends.
+    wait: Duration,
+    until: Option<Instant>,
+    /// How many probes in a row it left unanswered since it is silent.
+    unanswered: u32,
+    /// The last probe it left unanswered before that was the question which
+    /// instance it is.
+    name_last: bool,
+    /// How often its requests have to be sent.
+    pub(super) tries: Tries,
+    /// A point arrived while the device is silent: the next probe goes
+    /// without the wait.
+    early: bool,
+    /// A probe went first once a wait ended with a cancel queued, and
+    /// wasn't answered: the cancel's turn is next, so a device that answers
+    /// no read still sees it.
+    cancel_turn: bool,
+    /// No start or cancel goes before the next poll.
+    held: bool,
+    /// How long the next start may take, by the last if that went
+    /// unanswered, or by the ask that brought a silent object back: it goes
+    /// only if that is over before the next poll. `None` once one went.
+    start_takes: Option<Duration>,
+    /// A start went unanswered, the device being there, and none that waited
+    /// behind it was answered yet.
+    starts_short: bool,
+    /// A poll went, or there was nothing to poll, since the last point was
+    /// asked alone.
+    pub(super) gap: bool,
+    /// The last ask in a gap was for something left out of the polls, not
+    /// for a silent object: one of those goes next, if it is due.
+    pub(super) asked_left_out: bool,
+    name: Name,
+    /// When a request that asked which instance it is last went unanswered,
+    /// the device being there or not.
+    name_missed: Option<Instant>,
+}
+
+impl Line {
+    pub(super) fn presence(&self) -> Presence {
+        self.presence
+    }
+
+    pub(super) fn is_silent(&self) -> bool {
+        self.presence == Presence::Silent
+    }
+
+    /// Whether the silent device's wait is still on.
+    fn waits(&self, now: Instant) -> bool {
+        self.is_silent() && !self.early && self.until.is_some_and(|until| until > now)
+    }
+
+    /// When a silent device is next probed, for the scheduler to wake at.
+    pub(super) fn next(&self, now: Instant) -> Option<Instant> {
+        self.until.filter(|until| self.is_silent() && *until > now)
+    }
+
+    /// A request went unanswered. While the device is silent that is no
+    /// news.
+    pub(super) fn doubt(&mut self) {
+        if !self.is_silent() {
+            self.presence = Presence::InDoubt;
+        }
+    }
+
+    /// No start or cancel goes before the next poll.
+    pub(super) fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// A start goes: how often its first read is sent. All the client's
+    /// settings allow, but behind one that went unanswered on a device that
+    /// is there, as often as the device's requests have to be: the next
+    /// points may never answer either, and each is asked alone too before
+    /// it counts as silent. That lasts until one is answered, the device
+    /// was silent, or no start waits any more ([`Line::starts_whole`]), and
+    /// isn't for a point that `answers` ([`Alone::answers`]).
+    ///
+    /// [`Alone::answers`]: super::alone::Alone::answers
+    pub(super) fn start_goes(&mut self, answers: bool) -> Attempts {
+        self.start_takes = None;
+        match self.starts_short && !answers {
+            true => Attempts::Most(self.tries.needed()),
+            false => Attempts::Budget,
+        }
+    }
+
+    /// The start that went took `took` and was left unanswered, the device
+    /// being `there` as a probe told: the next may be too.
+    pub(super) fn start_lost(&mut self, took: Duration, there: bool) {
+        self.start_takes = Some(took);
+        self.starts_short = there;
+    }
+
+    /// The next start has every attempt the client's settings allow.
+    pub(super) fn starts_whole(&mut self) {
+        self.starts_short = false;
+    }
+
+    /// A silent object answered an ask that took `took`, and starts again:
+    /// its first read and its subscription may each take as long.
+    pub(super) fn start_again(&mut self, took: Duration) {
+        self.start_takes = Some(2 * took);
+    }
+
+    /// A poll goes, or there is nothing to poll now.
+    pub(super) fn polls(&mut self) {
+        self.held = false;
+        self.start_takes = None;
+        self.gap = true;
+    }
+
+    /// The device left a probe or a cancel unanswered: the next wait, longer
+    /// than the last. A probe sent early leaves the wait it cut into.
+    fn silence(&mut self, backoff: Backoff, now: Instant) {
+        self.presence = Presence::Silent;
+        self.owed = false;
+        if std::mem::take(&mut self.early) && self.until.is_some_and(|until| until > now) {
+            return;
+        }
+        self.wait = backoff.next(self.wait);
+        self.until = Some(now + self.wait);
+    }
+
+    /// Whether the device may be asked, in a poll or a start, which
+    /// instance it is.
+    pub(super) fn may_name(&self) -> bool {
+        !matches!(self.name, Name::LeftOut(..))
+    }
+
+    /// Whether it is to be asked that alone, by `now`.
+    pub(super) fn name_due(&self, now: Instant) -> bool {
+        matches!(self.name, Name::LeftOut(until, _) if until <= now)
+    }
+
+    /// The device named itself `at` then, or refused to: it answers the
+    /// question.
+    pub(super) fn named(&mut self, at: Instant) {
+        self.name = Name::Answered(at);
+    }
+
+    /// How often in a row it left the question unanswered, asked alone.
+    pub(super) fn unnamed(&self) -> u32 {
+        match self.name {
+            Name::LeftOut(_, unanswered) => unanswered,
+            _ => 0,
+        }
+    }
+
+    /// The question, asked alone, wasn't sent: it goes again then.
+    pub(super) fn ask_name(&mut self, at: Instant) {
+        self.name = Name::LeftOut(at, self.unnamed());
+    }
+
+    /// Whether it left the question unanswered when it was last asked;
+    /// since when.
+    fn name_doubtful(&self) -> Option<Instant> {
+        let answered = match self.name {
+            Name::Answered(at) => Some(at),
+            _ => None,
+        };
+        doubtful(self.name_missed, answered)
+    }
+
+    /// A request that asked the device its name went unanswered, though the
+    /// device is there. The question is left out from here, unless it
+    /// answered that when it was last asked.
+    pub(super) fn nameless(&mut self) {
+        let now = Instant::now();
+        let answers = matches!(self.name, Name::Answered(_)) && self.name_doubtful().is_none();
+        self.name_missed = Some(now);
+        if !answers {
+            let before = match self.name {
+                Name::LeftOut(_, unanswered) => unanswered + 1,
+                _ => 0,
+            };
+            self.name = Name::LeftOut(now + REMEMBERED_FOR, before);
+        }
+    }
+}
+
+/// Since when a target is doubtful: it went unanswered at `missed`, after it
+/// was last `answered`.
+fn doubtful(missed: Option<Instant>, answered: Option<Instant>) -> Option<Instant> {
+    missed.filter(|missed| answered.is_none_or(|answered| *missed > answered))
+}
+
+/// Whether `done` shows that the device at the scheduler's address answered
+/// a request. A poll, probes and points asked alone say so themselves.
+fn answered_by(done: &Done) -> bool {
+    let said = |answer: &Answer| match answer {
+        Answer::Silent | Answer::Failed | Answer::Together(_) => false,
+        Answer::Is(_) | Answer::Has(_) | Answer::Not | Answer::Unclear => true,
+    };
+    match done {
+        Done::Started { started, .. } => {
+            let first = matches!(started.first, Some(Ok(_)));
+            let own = |error| !unreachable(error) && !failed_locally(error);
+            first
+                || match &started.outcome {
+                    Outcome::Asked(asked) => asked.as_ref().err().is_none_or(own),
+                    _ => false,
+                }
+        }
+        Done::Cancelled(.., ended) => *ended == CancelEnd::Answered,
+        Done::Left(_, answer) => said(answer),
+        Done::Checked(checked) => match checked {
+            Checked::Table(_) | Checked::Named(None) => false,
+            Checked::Named(Some(_)) => true,
+            Checked::Confirmed { answer, .. }
+            | Checked::Probed(.., answer)
+            | Checked::Alias { answer, .. } => said(answer),
+            Checked::RestartTime(_, time) => *time != Restart::Silent,
+        },
+        // Sent to another address, or nothing sent.
+        Done::Located(..) | Done::Arrived(..) => false,
+        Done::Polled(_) | Done::Probes(_) | Done::Alone(..) | Done::Sized(..) => false,
+    }
+}
+
+impl<T: TransportPort + 'static> Device<T> {
+    /// Whether the device is silent and isn't due its next probe yet.
+    pub(super) fn backing_off(&self) -> bool {
+        self.line.waits(Instant::now())
+    }
+
+    /// Take in whether `done` shows the device answering.
+    pub(super) fn heard_from(&mut self, done: &Done) {
+        if answered_by(done) {
+            self.answered();
+        }
+    }
+
+    /// The device answered a request.
+    pub(super) fn answered(&mut self) {
+        let was = std::mem::replace(&mut self.line.presence, Presence::Answering);
+        self.line.owed = false;
+        self.line.name_last = false;
+        if was == Presence::Silent {
+            self.came_back();
+        }
+    }
+
+    /// The device left a cancel or a question of the scheduler's own
+    /// unanswered: the probes go next, or, silent already, it waits again.
+    pub(super) fn left_unanswered(&mut self) {
+        self.line.hold();
+        // With nothing read of it there is nothing to find out: it counts
+        // as silent, and the cancels left wait, or are dropped.
+        if self.line.is_silent() || !self.watches() {
+            let backoff = self.inner.options.poll_backoff;
+            self.line.silence(backoff, Instant::now());
+            return;
+        }
+        self.line.doubt();
+        self.line.owed = true;
+    }
+
+    /// Whether any point is read or subscribed, or is to start: with none
+    /// the device is not probed.
+    fn watches(&self) -> bool {
+        self.rows.values().any(Row::watched)
+    }
+
+    /// The silent device answered: it is polled at once, its subscribed
+    /// points cut off too, and the starts waiting go after that. The points
+    /// whose renewals failed meanwhile are polled with the others, as its
+    /// silence is why.
+    fn came_back(&mut self) {
+        tracing::info!("device at {} answers again", self.address);
+        self.line.wait = Duration::ZERO;
+        self.line.until = None;
+        self.line.unanswered = 0;
+        self.line.early = false;
+        self.line.cancel_turn = false;
+        self.line.starts_whole();
+        self.line.hold();
+        self.schedule.idle();
+        for row in self.rows.values_mut() {
+            row.alone.proven();
+            row.alone.cut = row.cut_off();
+        }
+    }
+
+    /// The device answers nothing, its last probe ending with `error`: every
+    /// point is unreachable, it is probed again after a wait, and the hub
+    /// asks where it went. A subscribed point a notification made live since
+    /// the device is silent stays so.
+    pub(super) fn went_silent(&mut self, error: &str) {
+        let backoff = self.inner.options.poll_backoff;
+        let turns = !self.line.is_silent();
+        let now = Instant::now();
+        self.line.silence(backoff, now);
+        let left = self.line.until.map_or(Duration::ZERO, |until| until - now);
+        tracing::info!(
+            "device at {} isn't answering; next try in {} s",
+            self.address,
+            left.as_secs()
+        );
+        let seq = &self.inner.registry.seq;
+        for row in self.rows.values_mut().filter(|row| !row.removing) {
+            if turns && matches!(row.mode, Mode::Cov(..)) {
+                row.alone.cut = true;
+                row.shared.cut(seq, error);
+            }
+            row.unreached(seq, error);
+        }
+        self.locate_all();
+    }
+
+    /// What was found once the first read of `process` went unanswered, as
+    /// `started` says: whose silence it was, `None` when it was read after
+    /// all, or answered at once. A silent device's other points are
+    /// unreachable from here, whatever becomes of this one.
+    pub(super) fn first_unanswered(
+        &mut self,
+        process: u32,
+        started: &mut Started,
+    ) -> Option<Silence> {
+        let found = started.found.take()?;
+        self.line.doubt();
+        self.missed(&found.asked.0, found.asked.1);
+        if let Some(row) = self.rows.get_mut(&process) {
+            let mute = found.mute.iter().map(|(_, mute)| *mute);
+            row.alone.silence(mute, Instant::now() + REMEMBERED_FOR);
+        }
+        match self.take_all(found.probed) {
+            None => Some(Silence::Unknown),
+            Some(true) => found.silent.contains(&process).then_some(Silence::Object),
+            Some(false) => {
+                let first = started.first.as_ref();
+                let error = first.and_then(|first| first.as_ref().err());
+                self.went_silent(&error.map_or(SILENT.to_string(), ToString::to_string));
+                Some(Silence::Device)
+            }
+        }
+    }
+
+    /// A request that asked for the points of `processes` was given up `at`
+    /// then, or sent, and one of them may be why: the probes go to others
+    /// first. That is before the probes that followed it, so one of these
+    /// points that a probe asked for too comes last. One read since isn't
+    /// doubtful for it ([`doubtful`]).
+    pub(super) fn missed(&mut self, processes: &[u32], at: Instant) {
+        for process in processes {
+            if let Some(row) = self.rows.get_mut(process) {
+                row.alone.missed = Some(at);
+            }
+        }
+    }
+
+    /// Whether starts and cancels wait for the next poll: it tells whether
+    /// the device is there, or the next start may hold it up.
+    pub(super) fn starts_wait(&self) -> bool {
+        let takes = self.line.start_takes;
+        let held = self.line.held || takes.is_some_and(|takes| !self.in_time(takes));
+        held && !self.rows.is_empty()
+    }
+
+    /// Whether something that takes `takes`, going now, is over before the
+    /// next poll is due. With nothing to poll, none is.
+    pub(super) fn in_time(&self, takes: Duration) -> bool {
+        let now = Instant::now();
+        let next = self.schedule.next(now);
+        !self.reads_any() || next.is_some_and(|due| now + takes <= due)
+    }
+
+    /// The start of `process`, which took `took`, ended with its first read
+    /// unanswered, whose `silence` that was found. On a silent device it
+    /// waits for the device at the head of the starts queued.
+    pub(super) fn start_unanswered(&mut self, process: u32, silence: Silence, took: Duration) {
+        let Some(row) = self.rows.get_mut(&process) else {
+            return;
+        };
+        match silence {
+            Silence::Device => {
+                row.mode = Mode::Queued;
+                self.ops.push_front(Op::Start(process));
+                return;
+            }
+            Silence::Object => self.object_silent(process, FIRST),
+            Silence::Unknown => {
+                row.alone.unproven();
+                self.locate_all();
+            }
+        }
+        self.line.start_lost(took, silence == Silence::Object);
+    }
+
+    /// A point arrives: on a silent device it is unreachable from the start,
+    /// and the next probe goes now, as the start would have.
+    pub(super) fn arrived_silent(&mut self, process: u32) {
+        if !self.line.is_silent() {
+            return;
+        }
+        self.line.early = true;
+        if let Some(row) = self.rows.get_mut(&process) {
+            row.unreached(&self.inner.registry.seq, SILENT);
+        }
+    }
+
+    /// The job for a silent device's next request, or the probes that settle
+    /// a doubt, if either is to go now.
+    pub(super) fn probe_job(&mut self) -> Option<Job> {
+        let now = Instant::now();
+        let probes = if self.line.is_silent() {
+            if self.line.waits(now) || !self.watches() {
+                return None;
+            }
+            self.silent_probe()
+        } else if self.line.owed {
+            self.probes(self.inner.options.silent_after)
+        } else {
+            return None;
+        };
+        let inner = Arc::clone(&self.inner);
+        let account = Arc::clone(&inner.account);
+        let address = self.address.clone();
+        Some(Box::pin(async move {
+            Done::Probes(charged(account, asks::probe(inner, address, probes)).await)
+        }))
+    }
+
+    /// Whether a cancel goes in place of the silent device's next probe:
+    /// the one before went first and wasn't answered, or there is nothing
+    /// to probe for.
+    pub(super) fn cancel_goes(&mut self) -> bool {
+        let queued = self.ops.iter().any(|op| matches!(op, Op::Cancel { .. }));
+        if !self.line.is_silent() || !queued || self.backing_off() {
+            return false;
+        }
+        if !self.watches() {
+            return true;
+        }
+        let turn = self.line.cancel_turn;
+        self.line.cancel_turn = !turn;
+        turn
+    }
+
+    /// The question which instance the device is, and when it goes.
+    fn question(&self) -> Question<u32> {
+        let refused = self.inner.client.wildcard_refused(&self.address);
+        let answered = refused || matches!(self.line.name, Name::Answered(_));
+        Question {
+            ask: jobs::identity_ask(),
+            // Refused in a poll, it may still go unanswered alone.
+            goes: match self.line.name_doubtful() {
+                Some(_) => Goes::Second,
+                None if answered => Goes::First,
+                None => Goes::Unasked,
+            },
+        }
+    }
+
+    /// The points the device may be asked for to tell whether it is there;
+    /// its silent objects only while it is silent itself.
+    fn targets(&self) -> Vec<Target> {
+        let watched = self.rows.values().filter(|row| row.watched());
+        let points = watched.filter_map(|row| {
+            let answered = row.alone.answered;
+            let (class, doubtful) = match row.alone.silent_since() {
+                None => {
+                    let class = if answered.is_some() { 0 } else { 1 };
+                    (class, doubtful(row.alone.missed, answered))
+                }
+                Some(_) if !self.line.is_silent() => return None,
+                Some(since) => (2, row.alone.missed.max(Some(since))),
+            };
+            Some(Target {
+                rank: (class, Reverse(answered)),
+                doubtful,
+                ask: self.watched_ask(row),
+            })
+        });
+        points.collect()
+    }
+
+    /// What tells whether the device is there, by the module's order, once
+    /// `count` go unanswered in a row.
+    pub(super) fn probes(&self, count: u8) -> Probes<u32> {
+        let count = usize::from(count);
+        let (mut doubtful, mut targets): (Vec<_>, Vec<_>) = self
+            .targets()
+            .into_iter()
+            .partition(|target| target.doubtful.is_some());
+        targets.sort_by_key(|target| target.rank);
+        doubtful.sort_by_key(|target| target.doubtful);
+        // Enough for one that no batch asked for with the others.
+        targets.truncate(count + MAX_BATCH);
+        doubtful.truncate(count);
+        let asks = |targets: Vec<Target>| targets.into_iter().map(|target| target.ask).collect();
+        Probes {
+            question: Some(self.question()),
+            targets: asks(targets),
+            doubtful: asks(doubtful),
+            count,
+            in_full: false,
+            tries: self.line.tries.clone(),
+        }
+    }
+
+    /// The silent device's next probe: the question which instance it is
+    /// every second time ([`asks_name`]), as however many of its objects are
+    /// gone, it may answer that, and one point by the module's order between
+    /// them. Each [`IN_FULL`]th in a row has every attempt the client's
+    /// settings allow: those take the points in turn, whether doubtful or
+    /// not, so none that never answers has them all.
+    fn silent_probe(&self) -> Probes<u32> {
+        let before = self.line.unanswered;
+        let in_full = in_full(before);
+        let mut targets = match asks_name(before, self.line.name_last) {
+            true => Vec::new(),
+            false => self.targets(),
+        };
+        let turn = if in_full {
+            // The same order each time: nothing answers meanwhile.
+            targets.sort_by_key(|target| target.rank);
+            usize::try_from(before / IN_FULL / 2).unwrap_or(0)
+        } else {
+            targets.sort_by_key(|target| (target.doubtful, target.rank));
+            0
+        };
+        let point = match targets.len() {
+            0 => None,
+            points => Some(targets.swap_remove(turn % points).ask),
+        };
+        Probes {
+            question: point.is_none().then(|| self.question()),
+            targets: point.into_iter().collect(),
+            doubtful: Vec::new(),
+            count: 1,
+            in_full,
+            tries: self.line.tries.clone(),
+        }
+    }
+
+    /// One ReadProperty of what `row` watches.
+    pub(super) fn watched_ask(&self, row: &Row) -> Ask<u32> {
+        let point = &row.shared.point;
+        Ask {
+            key: row.shared.process,
+            object: point.object,
+            property: point.property(),
+        }
+    }
+
+    /// What runs of [`probes`](Self::probes) found, one after another, as
+    /// [`take_probes`](Self::take_probes) says of the last.
+    pub(super) fn take_all(&mut self, probed: Vec<Probed<u32>>) -> Option<bool> {
+        let runs = probed.into_iter();
+        runs.fold(None, |_, probed| self.take_probes(probed))
+    }
+
+    /// What a run of [`probes`](Self::probes) found. Whether the device is
+    /// there, `None` when the client itself failed one.
+    pub(super) fn take_probes(&mut self, probed: Probed<u32>) -> Option<bool> {
+        let now = Instant::now();
+        for asked in probed.missed {
+            if !self.line.is_silent() {
+                self.line.name_last = asked == IDENTITY_ROW;
+            }
+            self.line.doubt();
+            match self.rows.get_mut(&asked) {
+                Some(row) => row.alone.missed = Some(now),
+                None if asked == IDENTITY_ROW => self.line.name_missed = Some(now),
+                None => {}
+            }
+        }
+        let (key, value) = match probed.end {
+            isolate::ProbeEnd::Answered(key, value) => (key, value),
+            isolate::ProbeEnd::Silent(_) => return Some(false),
+            isolate::ProbeEnd::Failed(_) => return None,
+        };
+        self.answered();
+        if key == IDENTITY_ROW {
+            self.name_answered(value);
+        } else {
+            self.point_answered(key, now);
+        }
+        Some(true)
+    }
+
+    /// The device answered which instance it is with `value`, or refused to.
+    pub(super) fn name_answered(&mut self, value: Result<Bytes, PropertyError>) {
+        let rows = [(PropertyIdentifier::OBJECT_IDENTIFIER, value)];
+        match named(&rows) {
+            Some(found) => self.settle(found, None),
+            None => {
+                // An answer too: nothing is left to ask alone.
+                self.line.named(Instant::now());
+                self.inner.client.refuse_wildcard(&self.address);
+            }
+        }
+    }
+
+    /// The probes of a job of their own came back.
+    pub(super) fn probes_done(&mut self, probed: Probed<u32>) {
+        let error = match &probed.end {
+            isolate::ProbeEnd::Silent(error) => error.as_ref().map(ToString::to_string),
+            isolate::ProbeEnd::Failed(error) => Some(error.to_string()),
+            isolate::ProbeEnd::Answered(..) => None,
+        };
+        let error = error.unwrap_or_else(|| SILENT.to_string());
+        match self.take_probes(probed) {
+            Some(true) => {}
+            Some(false) => {
+                self.line.unanswered += u32::from(self.line.is_silent());
+                self.went_silent(&error);
+            }
+            // The client's own failure is no word of the device's: tried
+            // again after the same wait, or as the next request.
+            None if self.line.is_silent() => {
+                let wait = Backoff::fixed(self.line.wait.max(super::TICK));
+                self.line.silence(wait, Instant::now());
+            }
+            None => self.line.owed = false,
+        }
+    }
+}
+
+/// Why a start finds a point's object silent.
+const FIRST: &str = "its first read went unanswered";
+
+/// The note of a point that arrives on a silent device.
+const SILENT: &str = "the device isn't answering";
+
+impl Row {
+    /// Whether the point is read or subscribed, or is to start.
+    fn watched(&self) -> bool {
+        let read = matches!(
+            self.mode,
+            Mode::Queued | Mode::Starting | Mode::Polled | Mode::Cov(..)
+        );
+        read && !self.removing
+    }
+
+    /// Whether the point is subscribed and was cut off as its device turned
+    /// silent, and neither read nor notified since.
+    pub(super) fn cut_off(&self) -> bool {
+        self.alone.cut && matches!(self.mode, Mode::Cov(..)) && self.shared.cut_off()
+    }
+
+    /// The device is silent, as `error` says: a polled point and one
+    /// waiting for its start are unreachable, and each gets a sample that
+    /// says so, with every probe unanswered as with a poll. The reason
+    /// either had stays. A silent object keeps its state and note too.
+    pub(super) fn unreached(&mut self, seq: &std::sync::atomic::AtomicU64, error: &str) {
+        let shared = &self.shared;
+        match self.mode {
+            Mode::Polled if !self.alone.is_silent() => {}
+            Mode::Queued => {}
+            _ => return,
+        }
+        self.alone.proven();
+        {
+            let mut entry = shared.lock();
+            let why = &mut entry.snapshot.why;
+            why.get_or_insert_with(|| Why::NoAnswer(error.to_string()));
+        }
+        let note = Some(error.to_string());
+        shared.set_state(seq, Some(Source::Poll), Phase::Unreachable, note);
+        shared.sample(Err(error.to_string()), Via::Poll);
+    }
+}

@@ -28,12 +28,16 @@ pub(super) mod altered;
 mod held;
 mod link;
 mod quirks;
+mod silent;
+mod turns;
 mod unasked;
 
 use crate::client::Client;
 use crate::limits::RequestLimits;
 use link::link;
 pub(super) use quirks::Quirks;
+pub(super) use silent::Lost;
+pub(super) use turns::Turns;
 
 pub(super) const LAB: u32 = 1001;
 
@@ -112,9 +116,20 @@ impl Lab {
         client: ClientOptions,
         requests: RequestSettings,
     ) -> Self {
+        Self::start_holding(3, options, client, requests).await
+    }
+
+    /// [`start_asking`](Self::start_asking), the device holding `inputs`
+    /// Analog Inputs, from AI 1.
+    pub(super) async fn start_holding(
+        inputs: u32,
+        options: WatchOptions,
+        client: ClientOptions,
+        requests: RequestSettings,
+    ) -> Self {
         let identity = DeviceIdentity::new(LAB, 42).unwrap();
         let mut objects: Vec<Box<dyn BACnetObject>> = Vec::new();
-        for instance in 1..=3 {
+        for instance in 1..=inputs {
             let mut point = AnalogInputObject::new(
                 instance,
                 format!("AI {instance}"),
@@ -221,6 +236,19 @@ impl Lab {
             .iter()
             .map(|(s, _, _)| *s)
             .collect()
+    }
+
+    /// Change what the device leaves unanswered from here.
+    pub(super) fn silent(&self, change: impl FnOnce(&mut silent::Silent)) {
+        change(&mut self.quirks.silent.lock().unwrap());
+    }
+
+    /// The requests the device left unanswered at or after `from`, by
+    /// [`silent`](Self::silent).
+    pub(super) fn lost(&self, from: Instant) -> Vec<silent::Lost> {
+        let silent = self.quirks.silent.lock().unwrap();
+        let lost = silent.lost.iter().filter(|lost| lost.at >= from);
+        lost.cloned().collect()
     }
 
     /// The device's subscription table.

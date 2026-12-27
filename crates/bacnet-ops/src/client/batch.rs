@@ -12,9 +12,14 @@
 //! it. Every request takes its own turn at the device's gate under the
 //! shared [`RequestLimits`].
 //!
+//! The hub's polls go on past a request left unanswered ([`isolate`],
+//! #3188), to tell a silent device from one silent object or a request too
+//! large; the other reads end there.
+//!
 //! [`Device::read_many`]: crate::Device::read_many
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::outcome::Origin;
@@ -27,11 +32,13 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 
+use super::tries::{Attempts, Tries};
 use super::{ReadVia, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::RequestLimits;
 
+pub(crate) mod isolate;
 mod matching;
 pub(crate) use matching::is_element;
 
@@ -43,6 +50,30 @@ pub(crate) const MAX_BATCH: usize = 16;
 /// first, so rows that read many properties make smaller batches.
 pub(crate) const MAX_BATCH_PROPERTIES: usize = 32;
 
+/// A property a row reads, with its array element if one.
+pub(crate) type Asked = (PropertyIdentifier, Option<u32>);
+
+/// How large the device takes a ReadPropertyMultiple, in properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Room {
+    /// The most a batch of several rows asks for.
+    pub(crate) batch: usize,
+    /// The most a row asks for in one request: a row that reads more is
+    /// read property by property, all it reads.
+    pub(crate) row: usize,
+}
+
+impl Default for Room {
+    /// Nothing known of the device: [`MAX_BATCH_PROPERTIES`], and a row
+    /// however large.
+    fn default() -> Self {
+        Self {
+            batch: MAX_BATCH_PROPERTIES,
+            row: usize::MAX,
+        }
+    }
+}
+
 /// One row of a batch: what it reads of which object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BatchRow<K> {
@@ -51,8 +82,9 @@ pub(crate) struct BatchRow<K> {
     /// The object read.
     pub(crate) object: ObjectIdentifier,
     /// The properties a ReadPropertyMultiple asks for, each with its array
-    /// element if one; the first is the watched one.
-    pub(crate) wanted: Vec<(PropertyIdentifier, Option<u32>)>,
+    /// element if one; the first is the watched one when only that is read
+    /// one by one.
+    pub(crate) wanted: Vec<Asked>,
     /// How many of `wanted`, from the first, are read one by one by
     /// ReadProperty when RPM isn't used. None for a row that only rides in
     /// a ReadPropertyMultiple with other rows (the watch hub's question of
@@ -106,13 +138,49 @@ pub(crate) struct Batched<K> {
     /// again without them, whatever came of that: they aren't put to the
     /// device again (#2603).
     pub(crate) riders_refused: bool,
+    /// The largest batch answered, in properties, its riders aside; 0 when
+    /// none was.
+    pub(crate) answered: usize,
+    /// The request that went unanswered, when that ended the read.
+    unanswered: Option<Unanswered>,
     /// Some rows were read by ReadPropertyMultiple.
     by_rpm: bool,
     /// Some rows were read by ReadProperty.
     by_rp: bool,
 }
 
+/// A request the device left unanswered: for these rows of the read.
+#[derive(Debug, Clone, Copy)]
+struct Unanswered {
+    /// The first row it asked for, its place in the read.
+    from: usize,
+    /// How many rows it asked for, the riders included.
+    rows: usize,
+    /// A ReadPropertyMultiple; a ReadProperty of the row otherwise.
+    rpm: bool,
+}
+
+/// What a batch read, by row.
+type Read<K> = Vec<(K, Result<Vec<RawRow>, Missing>)>;
+
 impl<K> Batched<K> {
+    /// Nothing read yet.
+    fn none() -> Self {
+        Self {
+            rows: Vec::new(),
+            refused_rpm: false,
+            stopped: None,
+            partial: false,
+            too_large: false,
+            cancelled: false,
+            riders_refused: false,
+            answered: 0,
+            unanswered: None,
+            by_rpm: false,
+            by_rp: false,
+        }
+    }
+
     /// How the rows were read; `None` when none was.
     pub(crate) fn via(&self) -> Option<ReadVia> {
         match (self.by_rpm, self.by_rp) {
@@ -157,33 +225,68 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
     limits: &RequestLimits,
     device: &DeviceAddress,
     rows: &[BatchRow<K>],
+    rpm: bool,
+    stop: &AtomicBool,
+) -> Result<Batched<K>, Error> {
+    let path = &path_to(client, device).await?;
+    read_within(
+        client,
+        (limits, None),
+        (device, path),
+        Room::default(),
+        rows,
+        rpm,
+        stop,
+    )
+    .await
+}
+
+/// How the requests of a read go: within these limits, and, for a watch
+/// hub's, with as many attempts, which its device's [`Tries`] learn from. A
+/// read of no hub's has the client's own, and nothing is learnt.
+type Sending<'a> = (&'a RequestLimits, Option<(&'a Tries, Attempts)>);
+
+/// [`read_until`] over `path`, in batches within the device's `room`.
+///
+/// # Errors
+///
+/// As [`read`], the way there being known.
+async fn read_within<K: Copy, T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    sending: Sending<'_>,
+    (device, path): (&DeviceAddress, &Station),
+    room: Room,
+    rows: &[BatchRow<K>],
     mut rpm: bool,
     stop: &AtomicBool,
 ) -> Result<Batched<K>, Error> {
     let started_rpm = rpm;
-    let path = path_to(client, device).await?;
-    let path = &path;
-    let mut read = Batched {
-        rows: Vec::with_capacity(rows.len()),
-        refused_rpm: false,
-        stopped: None,
-        partial: false,
-        too_large: false,
-        cancelled: false,
-        riders_refused: false,
-        by_rpm: false,
-        by_rp: false,
-    };
-    let mut batches: VecDeque<&[BatchRow<K>]> = batches(rows).collect();
+    let mut read = Batched::none();
+    read.rows.reserve(rows.len());
+    let mut batches: VecDeque<&[BatchRow<K>]> = batches(rows, room).collect();
     'batches: while let Some(batch) = batches.pop_front() {
-        if rpm {
-            match rpm_batch(client, limits, (device, path), batch).await {
+        // Where the batch starts in `rows`: the batches left hold the rest.
+        let left = batch.len() + batches.iter().map(|batch| batch.len()).sum::<usize>();
+        let from = rows.len() - left;
+        // A row alone in its batch may still ask for more than there is
+        // room for in one request.
+        let fits = batch
+            .iter()
+            .all(|row| row.one_by_one == 0 || row.wanted.len() <= room.row);
+        if rpm && fits {
+            match rpm_batch(client, sending, (device, path), batch, origin_of(batch)).await {
                 Ok(rows) => {
                     read.by_rpm = true;
+                    read.answered = read.answered.max(size(batch));
                     read.rows.extend(rows);
                     continue;
                 }
                 Err(error) if unreachable(&error) => {
+                    read.unanswered = Some(Unanswered {
+                        from,
+                        rows: batch.len(),
+                        rpm: true,
+                    });
                     read.stopped = Some(error);
                     break;
                 }
@@ -234,8 +337,12 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
                 },
             }
         }
-        for row in batch {
-            let (rows, end) = one_by_one(client, limits, (device, path), row, stop).await;
+        for (at, row) in batch.iter().enumerate() {
+            let count = match row.one_by_one {
+                alone if fits || alone == 0 => alone,
+                _ => row.wanted.len(),
+            };
+            let (rows, end) = one_by_one(client, sending, (device, path), (row, count), stop).await;
             let some = !rows.is_empty();
             if some {
                 read.by_rp = true;
@@ -245,6 +352,11 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
                 None => {}
                 // Some of this row's properties, never all: it stopped on one.
                 Some(End::Silent(error)) => {
+                    read.unanswered = Some(Unanswered {
+                        from: from + at,
+                        rows: 1,
+                        rpm: false,
+                    });
                     read.partial = some;
                     read.stopped = Some(error);
                     break 'batches;
@@ -269,12 +381,11 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
     Ok(read)
 }
 
-/// `rows` in batches of at most [`MAX_BATCH`] rows and
-/// [`MAX_BATCH_PROPERTIES`] properties; a row asking for more is a batch of
-/// its own. Rows that only ride with others ([`BatchRow::one_by_one`] 0)
-/// count toward neither, join the batch they start, and left over at the
-/// end make no batch.
-fn batches<K>(rows: &[BatchRow<K>]) -> impl Iterator<Item = &[BatchRow<K>]> {
+/// `rows` in batches of at most [`MAX_BATCH`] rows and [`Room::batch`]
+/// properties; a row asking for more is a batch of its own. Rows that only
+/// ride with others ([`BatchRow::one_by_one`] 0) count toward neither, join
+/// the batch they start, and left over at the end make no batch.
+fn batches<K>(rows: &[BatchRow<K>], room: Room) -> impl Iterator<Item = &[BatchRow<K>]> {
     let mut start = 0;
     std::iter::from_fn(move || {
         if rows[start..].iter().all(|row| row.one_by_one == 0) {
@@ -284,7 +395,7 @@ fn batches<K>(rows: &[BatchRow<K>]) -> impl Iterator<Item = &[BatchRow<K>]> {
         let (mut real, mut properties) = (0, 0);
         while end < rows.len() && real < MAX_BATCH {
             let more = rows[end].wanted.len();
-            if real > 0 && properties + more > MAX_BATCH_PROPERTIES {
+            if real > 0 && properties + more > room.batch {
                 break;
             }
             properties += more;
@@ -303,11 +414,45 @@ fn riding<K>(batch: &[BatchRow<K>]) -> usize {
     batch.iter().take_while(|row| row.one_by_one == 0).count()
 }
 
+/// The largest batch `rows` make within `room`, and its size in properties.
+pub(crate) fn largest<K>(rows: &[BatchRow<K>], room: Room) -> Option<(&[BatchRow<K>], usize)> {
+    let sized = batches(rows, room).map(|batch| (batch, size(batch)));
+    sized.max_by_key(|(_, size)| *size)
+}
+
+/// The properties `batch` asks for, its riders' aside.
+fn size<K>(batch: &[BatchRow<K>]) -> usize {
+    let real = batch.iter().filter(|row| row.one_by_one > 0);
+    real.map(|row| row.wanted.len()).sum()
+}
+
 /// The origin every row of `batch` names, riders aside ([`BatchRow::origin`]).
 fn origin_of<K>(batch: &[BatchRow<K>]) -> Option<Origin> {
     let mut real = batch.iter().filter(|row| row.one_by_one > 0);
     let first = real.next()?.origin?;
     real.all(|row| row.origin == Some(first)).then_some(first)
+}
+
+/// Send `request`, a read of the device at `device` recorded as made by
+/// `origin`, in a turn of its own. The one place that says how a read is
+/// repeated.
+async fn send<R>(
+    (limits, tries): Sending<'_>,
+    device: &DeviceAddress,
+    origin: Option<Origin>,
+    request: impl Future<Output = Result<R, Error>>,
+) -> Result<R, Error> {
+    let _turn = limits.turn(device).await?;
+    let request = async {
+        match origin {
+            Some(origin) => with_origin(origin, request).await,
+            None => request.await,
+        }
+    };
+    match tries {
+        Some((tries, attempts)) => tries.send(attempts, request).await,
+        None => request.await,
+    }
 }
 
 /// Why a row read property by property ended before its last property.
@@ -321,31 +466,23 @@ enum End {
     Cancelled,
 }
 
-/// `row`'s first [`BatchRow::one_by_one`] properties by ReadProperty each:
-/// those read before the device stopped answering or `stop` was set, and
-/// which of the two ended it.
+/// The first `count` properties of `row` by ReadProperty each: those read
+/// before the device stopped answering or `stop` was set, and which of the
+/// two ended it.
 async fn one_by_one<K, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    limits: &RequestLimits,
+    sending: Sending<'_>,
     (device, path): (&DeviceAddress, &Station),
-    row: &BatchRow<K>,
+    (row, count): (&BatchRow<K>, usize),
     stop: &AtomicBool,
 ) -> (Vec<RawRow>, Option<End>) {
-    let mut rows = Vec::with_capacity(row.one_by_one);
-    for &(property, index) in row.wanted.iter().take(row.one_by_one) {
+    let mut rows = Vec::with_capacity(count);
+    for &(property, index) in row.wanted.iter().take(count) {
         if stop.load(Ordering::Relaxed) {
             return (rows, Some(End::Cancelled));
         }
-        let turn = match limits.turn(device).await {
-            Ok(turn) => turn,
-            Err(refused) => return (rows, Some(End::Failed(refused.into()))),
-        };
         let request = client.read_property(path, row.object, property, index);
-        let read = match row.origin {
-            Some(origin) => with_origin(origin, request).await,
-            None => request.await,
-        };
-        drop(turn);
+        let read = send(sending, device, row.origin, request).await;
         let value = match read {
             // The client's owned value becomes the row's without a copy.
             Ok(ack) => Ok(Bytes::from(ack.property_value)),
@@ -358,13 +495,15 @@ async fn one_by_one<K, T: TransportPort + 'static>(
     (rows, None)
 }
 
-/// One ReadPropertyMultiple for `batch`, one access specification per row.
+/// One ReadPropertyMultiple for `batch`, one access specification per row,
+/// recorded as made by `origin`.
 async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    limits: &RequestLimits,
+    sending: Sending<'_>,
     (device, path): (&DeviceAddress, &Station),
     batch: &[BatchRow<K>],
-) -> Result<Vec<(K, Result<Vec<RawRow>, Missing>)>, Error> {
+    origin: Option<Origin>,
+) -> Result<Read<K>, Error> {
     let specs = batch
         .iter()
         .map(|row| ReadAccessSpecification {
@@ -381,14 +520,8 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
                 .collect(),
         })
         .collect();
-    let turn = limits.turn(device).await?;
     let request = client.read_property_multiple(path, specs);
-    let ack = match origin_of(batch) {
-        Some(origin) => with_origin(origin, request).await,
-        None => request.await,
-    };
-    drop(turn);
-    let ack = ack?;
+    let ack = send(sending, device, origin, request).await?;
     Ok(matching::matched(batch, ack.list_of_read_access_results))
 }
 
@@ -409,7 +542,7 @@ mod tests {
     }
 
     fn sizes(rows: &[BatchRow<usize>]) -> Vec<usize> {
-        batches(rows).map(<[_]>::len).collect()
+        batches(rows, Room::default()).map(<[_]>::len).collect()
     }
 
     /// Two-property rows go sixteen to a batch; ten-property rows three;

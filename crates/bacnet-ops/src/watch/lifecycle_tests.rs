@@ -110,19 +110,13 @@ async fn a_row_too_large_alone_is_read_property_by_property() {
     lab.stop().await;
 }
 
-/// Under [`MissingDevice::Fail`], a remote point whose route leaves the
-/// discovery table between attempts is given up, and the subscription an
-/// earlier attempt may have made is cancelled, the way it went. A shutdown
-/// inside that cancel's window waits for it: the cancel is still sent.
+/// A remote point whose subscription went unanswered is dropped: the
+/// subscription that attempt may have made is cancelled, the way it went. A
+/// shutdown inside that cancel's window, queued behind another request at
+/// the device's gate, waits for it: the cancel is still sent.
 #[tokio::test(start_paused = true)]
-async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
-    let options = WatchOptions {
-        missing: MissingDevice::Fail,
-        poll_floor: Duration::from_secs(1),
-        retry_cov: Backoff::fixed(Duration::from_secs(2)),
-        ..WatchOptions::default()
-    };
-    let lab = Lab::start(options).await;
+async fn shutdown_waits_for_the_cancel_of_a_dropped_point() {
+    let lab = Lab::start(WatchOptions::default()).await;
     lab.route().await;
     lab.quirks.swallow_cov.store(1, Ordering::Relaxed);
     let point = Point {
@@ -132,16 +126,17 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     let lease = lab.hub.watch(point).unwrap();
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     assert_eq!(lab.services(), [RPM, SUBSCRIBE_COV], "unanswered");
-    lab.client.low_level().clear_devices().await;
+    // Past the poll that shows the device there.
+    tokio::time::sleep(Duration::from_secs(10)).await;
     // Another request holds the device's gate, so the cancel waits.
     let held = lab.client.limits().turn(&routed_at()).await.unwrap();
+    drop(lease);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(lease.snapshot().state, Phase::Gone);
-    assert_eq!(lease.snapshot().why, Some(Why::Missing));
     assert_eq!(lab.hub.stats().cancelling, 1);
     let hub = lab.hub.clone();
     let shutdown = tokio::spawn(async move { hub.shutdown(Duration::from_secs(5)).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!shutdown.is_finished(), "it waits for the cancel");
     drop(held);
     assert!(shutdown.await.unwrap());
     let services = lab.services();
@@ -152,7 +147,6 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     );
     assert_eq!(services.last(), Some(&SUBSCRIBE_COV));
     assert_eq!(lab.hub.stats().cancelling, 0);
-    drop(lease);
     lab.stop().await;
 }
 

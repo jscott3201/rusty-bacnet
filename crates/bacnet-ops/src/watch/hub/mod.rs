@@ -57,8 +57,8 @@ use tokio::task::JoinHandle;
 
 pub use self::snapshot::{Phase, Snapshot, Source};
 pub use super::options::{
-    Backoff, Fallback, MAX_POLL, MAX_ROWS, MAX_SAMPLES, MIN_POLL, MissingDevice, POLL_FLOOR, Reads,
-    WatchOptions,
+    Backoff, Fallback, MAX_POLL, MAX_ROWS, MAX_SAMPLES, MAX_SILENT_AFTER, MIN_POLL, MissingDevice,
+    POLL_FLOOR, Reads, WatchOptions,
 };
 pub use super::sample::{Sample, Samples};
 pub use super::settings::Lifetime;

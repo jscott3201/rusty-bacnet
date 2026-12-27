@@ -298,15 +298,16 @@ async fn a_binary_point_is_silent_at_any_change() {
     lab.stop().await;
 }
 
-/// A check read the device leaves unanswered is counted, and nothing
-/// else: the point stays subscribed, its value and its time as the last
-/// notification left them, and the notifications that still come are
-/// taken.
+/// A check read the device leaves unanswered, though it is there, is
+/// counted, and nothing else: the point stays subscribed, its value and its
+/// time as the last notification left them, and the notifications that still
+/// come are taken.
 #[tokio::test(start_paused = true)]
 async fn a_failed_check_is_counted_and_marks_nothing_stale() {
     let lab = checking().await;
     let (mut watch, first) = subscribed(&lab, PointOptions::default(), ai(1)).await;
-    lab.quirks.muted.store(true, Ordering::Relaxed);
+    let value = PropertyIdentifier::PRESENT_VALUE;
+    lab.silent(|silent| silent.property = Some((ai(1), value)));
     tokio::time::sleep(EVERY + Duration::from_secs(5)).await;
     let failed = latest(&mut watch).await.expect("an update with the count");
     assert_eq!(failed.check_failures, 1);
@@ -327,7 +328,7 @@ async fn a_failed_check_is_counted_and_marks_nothing_stale() {
     assert_eq!((again.check_failures, again.silences), (2, 0));
     assert_eq!(again.state, State::Subscribed);
     drop(watch);
-    lab.quirks.muted.store(false, Ordering::Relaxed);
+    lab.silent(|silent| silent.property = None);
     settle().await;
     lab.stop().await;
 }

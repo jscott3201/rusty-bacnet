@@ -100,8 +100,19 @@ pub(super) async fn inject_apdu(
     routed_source: Option<(u16, &[u8])>,
     apdu: Apdu,
 ) {
-    let mut apdu_buf = BytesMut::new();
-    encode_apdu(&mut apdu_buf, &apdu).unwrap();
+    let mut octets = BytesMut::new();
+    encode_apdu(&mut octets, &apdu).unwrap();
+    inject_octets(inbound, immediate_source, routed_source, octets.freeze()).await;
+}
+
+/// [`inject_apdu`] with the APDU's `octets`, which may be ones the encoder
+/// refuses.
+pub(super) async fn inject_octets(
+    inbound: &mpsc::Sender<ReceivedNpdu>,
+    immediate_source: &[u8],
+    routed_source: Option<(u16, &[u8])>,
+    octets: Bytes,
+) {
     let mut npdu_buf = BytesMut::new();
     encode_npdu(
         &mut npdu_buf,
@@ -110,7 +121,7 @@ pub(super) async fn inject_apdu(
                 network,
                 mac_address: MacAddr::from_slice(mac),
             }),
-            payload: apdu_buf.freeze(),
+            payload: octets,
             ..Npdu::default()
         },
     )

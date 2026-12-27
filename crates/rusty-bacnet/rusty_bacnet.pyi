@@ -3874,19 +3874,29 @@ class WatchUpdate:
         subscription haven't finished), ``"subscribed"`` (values come as
         COV notifications), ``"polled"`` (read with the device's other
         polled points; ``why`` says why), ``"unreachable"`` (the device
-        didn't answer the last request, polled again after a backoff; or,
-        for a watch that follows its device, another device answers at its
-        address, ``why.kind == "replaced"``, while the watch looks for it)
+        stopped answering, and is asked again after a wait that grows to a
+        minute: its subscribed points are then too, and ``"subscribed"``
+        again, by the same subscription, once it answers or notifies; or it
+        answers but not for this point,
+        ``why.kind == "unanswered"``; or, for a watch that follows its
+        device, another device answers at its address,
+        ``why.kind == "replaced"``, while the watch looks for it)
         or ``"gone"`` (a watch of one address only: given up, nothing more
         is sent for it and nothing its address sends is taken as its own;
         ``why`` says whether the device moved or another device took its
-        address). ``"other"`` for a state this version doesn't name."""
+        address). ``"other"`` for a state this version doesn't name. A
+        device with none of its points polled is sent nothing between
+        renewals, so a subscribed point shows its silence at the next one.
+        ``"subscribed"`` and ``"polled"`` say that the last request was
+        answered, not how old ``value`` is: compare ``timestamp`` with the
+        poll interval."""
         ...
 
     @property
     def why(self) -> Optional[WatchReason]:
-        """Why the point isn't subscribed; None while it is subscribed or
-        starting."""
+        """Why the point isn't subscribed, or, for a subscribed one, why it
+        is unreachable; None while it is ``"subscribed"`` or
+        ``"starting"``."""
         ...
 
     @property
@@ -3917,9 +3927,10 @@ class WatchUpdate:
     def via(self) -> Optional[Literal["read", "cov", "poll", "check"]]:
         """How the value came: ``"read"`` (the watch's first read, or the
         read before a retried subscription), ``"cov"`` (a COV
-        notification), ``"poll"`` or ``"check"`` (a check read of a
-        subscribed point, which the Rust watch settings can ask for); None
-        before any value."""
+        notification), ``"poll"`` or ``"check"`` (a read of a
+        subscribed point: the first after its device was silent, or a check
+        read, which the Rust watch settings can ask for); None before any
+        value."""
         ...
 
     @property
@@ -3952,6 +3963,7 @@ class WatchReason:
         "refused",
         "poll-only",
         "no-answer",
+        "unanswered",
         "full",
         "lapsed",
         "missing",
@@ -3964,10 +3976,14 @@ class WatchReason:
         """The reason: ``"refused"`` (the device refused the subscription;
         not asked again), ``"poll-only"`` (the watch polls
         every point, ``subscribe=False``), ``"no-answer"`` (the first read or the
-        subscription went unanswered), ``"full"`` (the device's
+        subscription went unanswered; for a point still subscribed, its
+        device is silent), ``"full"`` (the device's
         subscription table was full) or ``"lapsed"`` (a renewal failed),
-        each subscribed again after a backoff; ``"missing"`` (no router to
-        a remote device's network is known); ``"moved"`` (the device
+        each subscribed again after a backoff; ``"unanswered"`` (the device
+        answers, but not for this point, which is unreachable and asked for
+        alone, less often the longer it lasts, until it answers);
+        ``"missing"`` (no router to a remote device's network is known, nor
+        ever was as the point was watched); ``"moved"`` (the device
         answers at ``to`` now) or ``"replaced"`` (device ``found`` answers
         at the address now, not ``watched``), either of which gives up a
         point of a watch of one address (a following watch is unreachable

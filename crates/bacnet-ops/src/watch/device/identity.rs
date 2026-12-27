@@ -144,6 +144,7 @@ use super::super::jobs::{self, Answer, Polled, Restart, Started};
 use super::super::shared::{Alias, Running};
 use super::moves::give_up;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
+use crate::client::tries::Attempts;
 use crate::device::{DeviceAddress, QUIET};
 use crate::limits::charged;
 
@@ -336,6 +337,15 @@ impl<T: TransportPort + 'static> Device<T> {
                 };
                 Done::Checked(Checked::Probed(claim, first, answer))
             }),
+            // Once more, where it left that unanswered before (#3188).
+            Check::Name if !self.line.may_name() => {
+                let tries = self.line.tries.clone();
+                Box::pin(async move {
+                    let attempts = Attempts::Most(tries.needed());
+                    let name = tries.within(attempts, jobs::name(inner, address));
+                    Done::Checked(Checked::Named(charged(account, name).await))
+                })
+            }
             Check::Name => Box::pin(async move {
                 let found = charged(account, jobs::name(inner, address)).await;
                 Done::Checked(Checked::Named(found))
@@ -559,10 +569,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Answer::Failed | Answer::Together(_) => self.ids.sender = None,
             Answer::Silent => {
                 self.ids.sender = None;
-                if !self.backing_off() {
-                    self.back_off();
-                }
-                self.locate_all();
+                self.left_unanswered();
             }
         }
         self.release_held();
@@ -612,6 +619,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// `claimed`, or unprompted (`None`), which may predate a move, brings
     /// none back and leaves a waiting claim to its ask.
     pub(super) fn settle(&mut self, found: u32, claimed: Option<u32>) {
+        self.line.named(Instant::now());
         if self.ids.refuted == Some(found) {
             self.ids.refuted = None;
         }

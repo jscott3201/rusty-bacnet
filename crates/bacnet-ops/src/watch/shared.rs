@@ -30,6 +30,7 @@ use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
 mod check;
+mod outage;
 pub(super) use check::{Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
@@ -280,16 +281,19 @@ impl Shared {
         if leaves {
             return;
         }
-        let snapshot = &mut entry.snapshot;
-        let new_source = source.is_some() && snapshot.source != source;
-        if !new_source && snapshot.state == state && snapshot.note == note {
+        if matches!(state, Phase::Gone | Phase::Stopped) {
+            // Nothing settles a claim for it any more.
+            entry.held = None;
+        }
+        let new_source = source.is_some() && entry.snapshot.source != source;
+        if !new_source && entry.snapshot.state == state && *entry.own_note() == note {
             return;
         }
         if source.is_some() {
-            snapshot.source = source;
+            entry.snapshot.source = source;
         }
-        snapshot.state = state;
-        snapshot.note = note;
+        entry.snapshot.state = state;
+        *entry.own_note() = note;
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
     }
@@ -712,6 +716,9 @@ pub(super) struct Registry {
     /// on for a move: a test adds a point in that window.
     #[cfg(test)]
     pub(super) before_move: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How often the hub's schedulers went round their loops (#3188).
+    #[cfg(test)]
+    pub(super) turns: super::test_lab::Turns,
 }
 
 impl Registry {
@@ -749,6 +756,8 @@ impl Registry {
             before_end: Mutex::new(None),
             #[cfg(test)]
             before_move: Mutex::new(None),
+            #[cfg(test)]
+            turns: super::test_lab::Turns::default(),
         }
     }
 
@@ -944,7 +953,14 @@ impl Registry {
         state.snapshot.updated = Some(now);
         state.wall = Some(SystemTime::now());
         state.snapshot.via = Some(Via::Notification);
-        let due = shared.changed(&mut state, &self.seq, self.coalesce);
+        // Its value is current again, which listeners are told at once, as of
+        // any change of state.
+        let valued = merged.iter().any(|(property, _)| *property == watched);
+        let window = match valued && state.restored() {
+            true => Duration::ZERO,
+            false => self.coalesce,
+        };
+        let due = shared.changed(&mut state, &self.seq, window);
         release(state);
         if !merged.is_empty() {
             shared.sample(Ok(merged), Via::Notification);

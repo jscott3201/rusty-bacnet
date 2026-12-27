@@ -46,6 +46,20 @@ pub(super) fn is_ack_of(npdu: &ReceivedNpdu, kind: u8, service: u8) -> bool {
     })
 }
 
+/// How late the device answers with `npdu`, as [`Quirks::late`] says.
+fn lateness(npdu: &ReceivedNpdu, quirks: &Quirks) -> Duration {
+    let Ok(decoded) = decode_npdu(npdu.npdu.clone()) else {
+        return Duration::ZERO;
+    };
+    match decoded.payload[..] {
+        // An acknowledgement, an Error, a Reject or an Abort.
+        [kind, invoke, ..] if matches!(kind >> 4, 2 | 3 | 5..=7) => {
+            quirks.late.lock().unwrap().answers(invoke)
+        }
+        _ => Duration::ZERO,
+    }
+}
+
 /// `npdu`, an unconfirmed COV notification the lab device sent, naming
 /// device `named` as its sender in place of [`LAB`].
 fn renamed(mut npdu: ReceivedNpdu, named: u32) -> ReceivedNpdu {
@@ -84,6 +98,7 @@ pub(super) fn link(
     let (late, injecting, test) = (builder.handle(), builder.handle(), builder.handle());
     let inbound_quirks = Arc::clone(&quirks);
     let send_quirks = Arc::clone(&quirks);
+    let sent_before = Arc::clone(&sent);
     let link = builder
         .on_send(move |frame| {
             let reads = send_quirks.unsent_reads.load(Ordering::Relaxed);
@@ -96,6 +111,10 @@ pub(super) fn link(
                         && ((reads && [READ_PROPERTY, RPM].contains(&apdu[3]))
                             || (cov && [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&apdu[3])))
                 });
+            if read {
+                let unsent = send_quirks.unsent.fetch_add(1, Ordering::Relaxed) + 1;
+                send_quirks.tried(unsent + sent_before.lock().unwrap().len());
+            }
             async move {
                 match read {
                     true => Err(bacnet_types::error::Error::invalid_argument(
@@ -138,10 +157,15 @@ pub(super) fn link(
                 if !takes.is_zero() && is_ack_of(&npdu, 3, RPM) {
                     tokio::time::sleep(takes).await;
                 }
-                if quirks.late_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
+                let overtaken = quirks.late_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu);
+                let by = match overtaken {
+                    true => Duration::from_millis(500),
+                    false => lateness(&npdu, &quirks),
+                };
+                if !by.is_zero() {
                     if let Some(sender) = late.inbound() {
                         tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            tokio::time::sleep(by).await;
                             let _ = sender.send(npdu).await;
                         });
                     }
@@ -225,19 +249,18 @@ fn answer_own(handle: &TestTransportHandle, invoke: u8, own: Result<u32, ErrorCo
     answer(handle, vec![0x50, invoke, read, 0x91, class, 0x91, code]);
 }
 
-/// Answer a request to [`ELSEWHERE`] as [`Quirks::elsewhere`] says.
-fn answer_elsewhere(handle: &TestTransportHandle, quirks: &Quirks, apdu: &[u8]) {
+/// The answer to a request to [`ELSEWHERE`] or [`routed_at`] that asks which
+/// instance the device is, as [`Quirks::elsewhere`] says.
+fn elsewhere(quirks: &Quirks, apdu: &[u8]) -> Option<Vec<u8>> {
     let wildcard = apdu.windows(5).any(|bytes| bytes == WILDCARD_DEVICE);
-    let Some(named) = *quirks.elsewhere.lock().unwrap() else {
-        return;
-    };
+    let named = (*quirks.elsewhere.lock().unwrap())?;
     if apdu[3] != READ_PROPERTY || !wildcard {
-        return;
+        return None;
     }
     let device = oid(ObjectType::DEVICE, named);
     let mut value = BytesMut::new();
     bacnet_encoding::primitives::encode_app_object_id(&mut value, &device);
-    let mut ack = BytesMut::from(&[1, 0, 0x30, apdu[2], READ_PROPERTY][..]);
+    let mut ack = BytesMut::from(&[0x30, apdu[2], READ_PROPERTY][..]);
     ReadPropertyACK {
         object_identifier: device,
         property_identifier: PropertyIdentifier::OBJECT_IDENTIFIER,
@@ -246,7 +269,7 @@ fn answer_elsewhere(handle: &TestTransportHandle, quirks: &Quirks, apdu: &[u8]) 
     }
     .encode(&mut ack)
     .unwrap();
-    inject_from(handle, ack.to_vec(), ELSEWHERE);
+    Some(ack.to_vec())
 }
 
 /// The value the quirks answer `request` with in place of the device: its
@@ -311,27 +334,32 @@ fn forwards(
             sent.push((service, Instant::now(), station));
             sent.len()
         };
-        let budget = quirks.budget.load(Ordering::Relaxed);
-        assert!(
-            budget == 0 || count <= budget,
-            "the lab took {budget} requests: the hub sends without end"
-        );
+        quirks.tried(count + quirks.unsent.load(Ordering::Relaxed));
         if frame.mac.as_slice() == [2] && decoded.destination.is_none() {
             let mut held = quirks.held.lock().unwrap();
             held.asked((station, invoke), service, &apdu[4..]);
         }
         if frame.mac.as_slice() == [ELSEWHERE] {
-            answer_elsewhere(handle, quirks, apdu);
+            if let Some(ack) = elsewhere(quirks, apdu) {
+                inject_from(handle, [vec![1, 0], ack].concat(), ELSEWHERE);
+            }
             return false;
         }
-        if quirks.muted.load(Ordering::Relaxed) {
+        if quirks.muted.load(Ordering::Relaxed)
+            || quirks.silent.lock().unwrap().takes(service, &apdu[4..])
+        {
             return false;
         }
+        quirks
+            .late
+            .lock()
+            .unwrap()
+            .asked(invoke, service, &apdu[4..]);
         if decoded.destination.is_some() {
             // The lab device routes nothing. For the station behind it, an
             // RPM gets AI 1's Present_Value (10.0) as if from the station,
-            // any other read the station's refusal of the object, and a
-            // subscription no answer.
+            // any other read the station's refusal of the object, but its
+            // own name if it has one, and a subscription no answer.
             match service {
                 RPM => answer_routed(
                     handle,
@@ -344,7 +372,9 @@ fn forwards(
                 _ => {
                     let class = ErrorClass::OBJECT.to_raw() as u8;
                     let code = ErrorCode::UNKNOWN_OBJECT.to_raw() as u8;
-                    answer_routed(handle, vec![0x50, invoke, service, 0x91, class, 0x91, code]);
+                    let refusal = || vec![0x50, invoke, service, 0x91, class, 0x91, code];
+                    let named = elsewhere(quirks, apdu);
+                    answer_routed(handle, named.unwrap_or_else(refusal));
                 }
             }
             return false;
@@ -407,9 +437,6 @@ fn forwards(
             return false;
         }
         if service == RPM {
-            if quirks.swallow_rpm.load(Ordering::Relaxed) {
-                return false;
-            }
             if quirks.refuse_rpm.load(Ordering::Relaxed) {
                 let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
                 answer(handle, vec![0x60, invoke, reason]);

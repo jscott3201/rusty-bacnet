@@ -86,9 +86,9 @@ impl Default for WatchOptions {
 
 /// The hub's settings for the watch list: what a row shows (its value
 /// with Status_Flags, named, with its units and state texts), polls down
-/// to a second apart, a silent device polled again after 2 s doubling to a
+/// to a second apart, a silent device probed after 2 s doubling to a
 /// minute, a failed subscription tried again after 30 s doubling to five
-/// minutes, and a row whose device isn't in the table given up.
+/// minutes, and a row whose device was never in the table given up.
 pub(crate) fn hub_options(options: &WatchOptions) -> hub::WatchOptions {
     let lifetime = Lifetime::new(options.lifetime).unwrap_or(Lifetime::DEFAULT);
     hub::WatchOptions {
@@ -144,7 +144,10 @@ pub(crate) fn hub_point(point: &Point) -> WatchPoint {
 /// ends, and while the hub is between the steps of one change.
 fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
     match (&snapshot.why, snapshot.source) {
-        (None, Some(hub::Source::Cov)) => Some(Source::Cov { lifetime }),
+        // Its device silent, a row keeps its subscription.
+        (None | Some(Why::NoAnswer(_) | Why::Unanswered), Some(hub::Source::Cov)) => {
+            Some(Source::Cov { lifetime })
+        }
         (Some(Why::Missing | Why::Moved { .. } | Why::Replaced { .. } | Why::Unconfirmed), _) => {
             snapshot.note.clone().map(Source::Failed)
         }
@@ -154,6 +157,7 @@ fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
                 format!("notifications name device {sender}, which can't be told apart")
             }
             Why::NoAnswer(error) => format!("no answer: {error}"),
+            Why::Unanswered => "the device answers, but not for this point".to_string(),
             Why::Full(error) => format!("COV table full: {error}"),
             Why::Lapsed(Some(error)) => format!("renewal failed: {error}"),
             Why::Lapsed(None) => "renewal stopped".to_string(),

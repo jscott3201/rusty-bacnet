@@ -1,0 +1,264 @@
+//! What a watch hub makes of a request its device leaves unanswered
+//! (#3188): a silent device ([`device`]), a silent object ([`object`]), or a
+//! request too large for the device ([`size`]). On paused time, with each
+//! of [`REQUESTS`].
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use bacnet_client::client::outcome::{Origin, Outcome, RequestRecord, Service};
+use bacnet_client::client::{ClientOptions, outcome};
+use bacnet_types::enums::ConfirmedServiceChoice;
+use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::request_settings::RequestSettings;
+use tokio::time::Instant;
+
+use super::Why;
+use super::hub::{Lease, Phase, Reads, WatchOptions};
+use super::origin_tests::Records;
+use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
+
+mod alone;
+mod back;
+mod device;
+mod gateway;
+mod held_back;
+mod object;
+mod probes;
+mod random;
+mod size;
+mod starts;
+mod subscribed;
+
+/// The APDU timeouts, in seconds, and the retries each claim is tested
+/// with: the lab's, a short pair without retries, and the client's
+/// defaults.
+const REQUESTS: [(u64, u8); 3] = [(1, 0), (3, 0), (6, 3)];
+
+/// Those without the lab's, for the claims that take an hour or more.
+const LONG: [(u64, u8); 2] = [REQUESTS[1], REQUESTS[2]];
+
+/// The poll interval of these tests, the default.
+const EVERY: Duration = Duration::from_secs(10);
+
+/// How late the scheduler may look at what is due.
+const TICK: Duration = Duration::from_millis(250);
+
+/// A lab whose device holds AI 1 to the number asked for, and what its
+/// client's requests do.
+struct Case {
+    lab: Lab,
+    records: Records,
+    /// One APDU timeout.
+    one: Duration,
+    /// A request and its retries, each a timeout.
+    budget: Duration,
+}
+
+/// Points polled only.
+fn polling() -> WatchOptions {
+    WatchOptions {
+        subscribe: false,
+        ..WatchOptions::default()
+    }
+}
+
+/// Points polled only, for two properties each, so 16 of them fill a
+/// request.
+fn values() -> WatchOptions {
+    WatchOptions {
+        reads: Reads::value(),
+        ..polling()
+    }
+}
+
+impl Case {
+    async fn start(inputs: u32, options: WatchOptions, (timeout, retries): (u64, u8)) -> Self {
+        let one = Duration::from_secs(timeout);
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(one)
+            .with_apdu_retries(retries);
+        let (sink, records) = outcome::channel(50_000);
+        let client = ClientOptions::default().with_request_records(std::sync::Arc::new(sink));
+        Self {
+            lab: Lab::start_holding(inputs, options, client, requests).await,
+            records,
+            one,
+            budget: one * (u32::from(retries) + 1),
+        }
+    }
+
+    /// Leases on AI 1 to `inputs`, in order.
+    fn watch(&self, inputs: u32) -> Vec<Lease> {
+        let points = (1..=inputs).map(|n| (object(ai(n)), super::PointOptions::default()));
+        self.lab.hub.watch_all(points.collect()).unwrap()
+    }
+
+    /// The reads' records since the last look: service, origin, retries and
+    /// whether it timed out.
+    fn reads(&mut self) -> Vec<Read> {
+        let records = std::iter::from_fn(|| self.records.try_recv().ok());
+        records.filter_map(|record| Read::of(&record)).collect()
+    }
+
+    /// The reads sent at or after `from`.
+    fn sent(&self, from: Instant) -> usize {
+        self.lab.sent(RPM, from) + self.lab.sent(RP, from)
+    }
+
+    /// When each poll at or after `from` went: a ReadPropertyMultiple a
+    /// second or more after the last.
+    fn polls(&self, from: Instant) -> Vec<Instant> {
+        let sent = self.lab.sent_at(RPM).into_iter();
+        bursts(sent.filter(|at| *at >= from))
+    }
+
+    /// The same for a device read by ReadProperty: those it answered.
+    fn polls_by_rp(&self, from: Instant) -> Vec<Instant> {
+        let mut lost = self.lab.lost(from).into_iter().map(|lost| lost.at);
+        let mut next = lost.next();
+        let sent = self.lab.sent_at(RP).into_iter();
+        bursts(sent.filter(|at| {
+            let answered = next != Some(*at);
+            if !answered {
+                next = lost.next();
+            }
+            *at >= from && answered
+        }))
+    }
+}
+
+/// The first of each run of `sent` less than a second apart.
+fn bursts(sent: impl Iterator<Item = Instant>) -> Vec<Instant> {
+    let mut first: Vec<Instant> = Vec::new();
+    let mut last = None;
+    for at in sent {
+        if last.is_none_or(|last| at > last + Duration::from_secs(1)) {
+            first.push(at);
+        }
+        last = Some(at);
+    }
+    first
+}
+
+/// A read as its record has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Read {
+    service: u8,
+    origin: Origin,
+    retries: u8,
+    timed_out: bool,
+}
+
+impl Read {
+    fn of(record: &RequestRecord) -> Option<Self> {
+        let service = match record.service {
+            Service::Confirmed(ConfirmedServiceChoice::READ_PROPERTY) => RP,
+            Service::Confirmed(ConfirmedServiceChoice::READ_PROPERTY_MULTIPLE) => RPM,
+            _ => return None,
+        };
+        Some(Self {
+            service,
+            origin: record.origin,
+            retries: record.retries,
+            timed_out: record.outcome == Outcome::Timeout,
+        })
+    }
+}
+
+/// Wait until `done`, looking every quarter second; past `within`, fail.
+async fn wait(within: Duration, what: &str, done: impl Fn() -> bool) -> Duration {
+    let from = Instant::now();
+    while !done() {
+        assert!(from.elapsed() <= within, "not within {within:?}: {what}");
+        tokio::time::sleep(TICK).await;
+    }
+    from.elapsed()
+}
+
+/// Watch `leases` for `run`, looking every half second, which is less than
+/// any wait too many takes: each is live all the while. The oldest any of
+/// their values got.
+async fn live(leases: &[&Lease], run: Duration) -> Duration {
+    let until = Instant::now() + run;
+    let mut oldest = Duration::ZERO;
+    while Instant::now() < until {
+        for lease in leases {
+            let snapshot = lease.snapshot();
+            assert_eq!(snapshot.state, Phase::Live, "{snapshot:?}");
+            let read = snapshot.updated.expect("read once");
+            oldest = oldest.max(read.elapsed());
+        }
+        tokio::time::sleep(2 * TICK).await;
+    }
+    oldest
+}
+
+/// The asks of silent objects from the first of `polls` to the last, and
+/// checks them and the polls: one goes between two polls, for one object;
+/// each fourth of an object as often as fits before the next poll and one
+/// timeout more, and any other once; and a poll goes an interval after the
+/// last, one timeout later at most where such a fourth went between them.
+/// How many went, and in how many frames.
+fn asks_between(case: &Case, polls: &[Instant]) -> (usize, usize) {
+    let tries = (case.budget.as_nanos() / case.one.as_nanos()) as usize;
+    let fits = ((EVERY.as_nanos() - 1) / case.one.as_nanos()) as usize + 1;
+    let full = tries.min(fits);
+    let lost = case.lab.lost(polls[0]);
+    // The frames each object was sent, ask by ask.
+    let mut asked: BTreeMap<ObjectIdentifier, Vec<usize>> = BTreeMap::new();
+    let mut late = Vec::new();
+    for two in polls.windows(2) {
+        let lost: Vec<_> = lost
+            .iter()
+            .filter(|lost| two[0] <= lost.at && lost.at < two[1])
+            .collect();
+        let mut gap = EVERY;
+        if let Some(first) = lost.first() {
+            assert_eq!((first.service, first.objects.len()), (RP, 1));
+            let same = |lost: &&Lost| (lost.service, &lost.objects) == (RP, &first.objects);
+            assert!(lost.iter().all(same), "one object after a poll: {lost:?}");
+            let repeats = lost.windows(2).all(|two| two[1].at - two[0].at == case.one);
+            assert!(repeats, "one ask after a poll: {lost:?}");
+            asked.entry(first.objects[0]).or_default().push(lost.len());
+            if lost.len() > 1 {
+                gap += case.one;
+            }
+        }
+        if two[1] - two[0] > gap + TICK {
+            late.push((two[1] - two[0], lost.len()));
+        }
+    }
+    assert_eq!(late, [], "polls late, and the frames sent before them");
+    for (object, frames) in &asked {
+        // Which are the fourths, as the first in sight may be any.
+        let fourth = (0..4).find(|first| {
+            let expected = |at: usize| if at % 4 == *first { full } else { 1 };
+            (0..frames.len()).all(|at| frames[at] == expected(at))
+        });
+        assert!(fourth.is_some(), "{object:?}: {frames:?}");
+    }
+    let asked = asked.values().flatten();
+    (asked.clone().count(), asked.sum())
+}
+
+/// Whether `lease`'s point is unreachable, the device being there.
+fn unanswered(lease: &Lease) -> bool {
+    let snapshot = lease.snapshot();
+    (snapshot.state, snapshot.why) == (Phase::Unreachable, Some(Why::Unanswered))
+}
+
+/// Every point is unreachable: all, or none, at any one look.
+fn together(leases: &[Lease]) -> bool {
+    let gone = leases.iter().filter(|lease| is_unreachable(lease)).count();
+    assert!(gone == 0 || gone == leases.len(), "{gone} of them");
+    gone > 0
+}
+
+fn is_live(lease: &Lease) -> bool {
+    lease.snapshot().state == Phase::Live
+}
+
+fn is_unreachable(lease: &Lease) -> bool {
+    lease.snapshot().state == Phase::Unreachable
+}
