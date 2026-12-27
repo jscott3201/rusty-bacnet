@@ -26,6 +26,10 @@ const SERVICE: ConfirmedServiceChoice = ConfirmedServiceChoice::READ_PROPERTY;
 /// The server's segment timer.
 const TSEG: Duration = Duration::from_secs(2);
 
+/// A slow server's pause: longer than the client's segment timeout, 6 s, and
+/// shorter than the four of them it waits for the next segment.
+const PAUSE: Duration = Duration::from_secs(10);
+
 /// The request the segments answer.
 #[derive(Clone, Copy, Debug)]
 enum Asked {
@@ -33,6 +37,9 @@ enum Asked {
     InOne,
     /// In segments, to the same device.
     InSegments,
+    /// The same, but the answer begins with the last of them still to be
+    /// acknowledged, and nothing else acknowledges it.
+    InSegmentsAnsweredEarly,
     /// In one APDU, to a device behind a router.
     BehindRouter,
 }
@@ -50,6 +57,11 @@ enum Fault {
     RepeatOvertaken,
     /// The server sends its whole first window without waiting.
     Unasked,
+    /// This segment never arrives the first time it is sent.
+    Lost(usize),
+    /// The server takes [`PAUSE`] before each window after its first
+    /// segment.
+    Slow,
 }
 
 /// A device whose answer is `count` segments.
@@ -112,7 +124,8 @@ impl Server {
 
     /// The answer's transfer, and what the request returned.
     async fn answers(self, asked: Asked) -> (Transfer, Result<Bytes, Error>) {
-        let in_segments = matches!(asked, Asked::InSegments);
+        let early = matches!(asked, Asked::InSegmentsAnsweredEarly);
+        let in_segments = early || matches!(asked, Asked::InSegments);
         let config = ClientConfig {
             max_apdu_length: if in_segments { 50 } else { 1476 },
             ..ClientConfig::default()
@@ -130,7 +143,7 @@ impl Server {
         });
         let mut request = path.next_frame().await;
         assert_eq!(request.segmented, in_segments);
-        while request.segmented {
+        while request.segmented && !(early && !request.more_follows) {
             let ack = Apdu::SegmentAck(SegmentAck {
                 negative_ack: false,
                 sent_by_server: true,
@@ -163,8 +176,13 @@ impl Server {
         let mut fill = true;
         while initial < self.count {
             if std::mem::take(&mut fill) {
+                if self.fault == Fault::Slow && initial > 0 {
+                    sleep(PAUSE).await;
+                }
                 for n in initial..self.count.min(initial + window) {
-                    self.send(&path, asked, invoke_id, n).await;
+                    if self.fault != Fault::Lost(n) || done.sent.contains(&n) {
+                        self.send(&path, asked, invoke_id, n).await;
+                    }
                     done.sent.push(n);
                     if self.fault == Fault::RepeatOvertaken && n == 1 {
                         self.send(&path, asked, invoke_id, 0).await;
@@ -280,6 +298,66 @@ async fn a_server_that_sends_its_first_segment_alone_never_waits() {
                     assert_eq!(done.acks.len(), 11);
                 }
             }
+        }
+    }
+}
+
+/// A server that has taken the last segment of a request may answer at once
+/// and leave that segment unacknowledged (Clause 5.4.4.2). The answer then
+/// goes as after any other request, and however long it takes, the client
+/// doesn't send that segment again.
+#[tokio::test(start_paused = true)]
+async fn an_answer_may_begin_before_the_last_request_segment_is_acknowledged() {
+    for window in [1, 2, 4, 16] {
+        for count in [1, 2, 4, 40] {
+            for fault in [Fault::None, Fault::Slow] {
+                let server = server(count, window, fault);
+                let mut expected = server.clean(window);
+                if fault == Fault::Slow {
+                    expected.took = PAUSE * (expected.acks.len() as u32 - 1);
+                }
+                let done = server.answers_whole(Asked::InSegmentsAnsweredEarly).await;
+                assert_eq!(done, expected, "{server:?}");
+            }
+        }
+    }
+}
+
+/// A segment lost in the first full window: the answer comes whole, and one
+/// segment less than the window goes twice besides the lost one. The server
+/// waits for its timer only when it lost the window's first segment, whose
+/// negative acknowledgement repeats one it has had, or the last, after
+/// which nothing comes to show the gap.
+///
+/// Of the repeats, as many as came before the gap go because the client
+/// acknowledges that many segments too early after it (#3257).
+#[tokio::test(start_paused = true)]
+async fn a_segment_lost_in_the_first_window_costs_a_window_of_repeats() {
+    for window in [2, 4, 16] {
+        let full = usize::from(window);
+        for lost in 1..=full {
+            let server = server(40, window, Fault::Lost(lost));
+            let mut expected = server.clean(window);
+            // One for each segment that came after the gap.
+            let gap = (true, lost as u8 - 1, window);
+            expected
+                .acks
+                .splice(1..1, std::iter::repeat_n(gap, full - lost));
+            // From where the server begins again.
+            let again = if lost == 1 || lost == full {
+                expected.timeouts = 1;
+                expected.took = TSEG;
+                1
+            } else {
+                lost
+            };
+            expected
+                .sent
+                .splice(full + 1..full + 1, again..again + full);
+            assert_eq!(expected.sent.len(), 40 + full);
+
+            let done = server.answers_whole(Asked::InOne).await;
+            assert_eq!(done, expected, "{server:?}");
         }
     }
 }

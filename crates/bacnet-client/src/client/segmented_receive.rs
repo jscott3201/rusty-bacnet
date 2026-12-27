@@ -413,8 +413,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             // The first segment is acknowledged at once, whatever window it
             // proposes: its server sent it alone and waits for the window
             // (Clauses 5.4.4.2, 5.4.4.3 and 5.4.5.3, #3256). Then the last
-            // segment of each window, which begins after the last positive
-            // acknowledgement, and the final segment (Clause 5.4.4.4).
+            // segment of each window and the final segment (Clause 5.4.4.4).
+            // A window is counted from the last positive acknowledgement; by
+            // that clause it also begins anew after a negative one for a
+            // gap, which the count doesn't do yet (#3257).
             let should_ack = first_accepted_segment
                 || !ack.more_follows
                 || state.window_position >= state.actual_window_size;

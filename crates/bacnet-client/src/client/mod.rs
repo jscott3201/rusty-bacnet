@@ -581,8 +581,9 @@ struct SegmentedReceiveState {
     last_sequence_number: u8,
     /// Duplicates silently discarded in the current receive window.
     duplicate_count: u8,
-    /// Segments taken in order since the last positive acknowledgement
-    /// (Clause 5.4.4.4).
+    /// Segments taken in order since the last positive acknowledgement. By
+    /// Clause 5.4.4.4 a window also begins anew after a negative one for a
+    /// gap, which this count doesn't do yet (#3257).
     window_position: u8,
     /// Window size this session answers with, 1 to 127 (Clause 5.4.4.3).
     actual_window_size: u8,
