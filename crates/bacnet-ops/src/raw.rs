@@ -52,8 +52,8 @@ use crate::limits::{RequestLimits, Turn};
 /// A routed address `client`'s discovery table has no row for has no path
 /// ([`Error::UnknownDevice`]): it fails at once, taking no turn, slot or
 /// charge. A turn the limits refuse, inside
-/// [`Device::together`](crate::Device::together) alone, is an
-/// [`Error::LimitReached`] ([`TogetherError`](crate::limits::TogetherError)).
+/// [`Device::together`](crate::Device::together) alone, is
+/// [`Error::Together`].
 pub async fn turn<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     limits: &RequestLimits,

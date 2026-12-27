@@ -283,23 +283,24 @@ async fn a_spawned_task_is_no_part_of_the_unit() {
     assert_eq!(log.names(), ["1", "2", "spawned"]);
 }
 
-/// The errors read back from the low-level client's, and no other refusal
-/// is taken for one.
+/// The refusal passes through the low-level client's error as itself, and
+/// nothing else becomes one, whatever its text.
 #[test]
-fn the_errors_pass_through_the_low_level_clients() {
+fn the_refusal_passes_through_the_low_level_clients_error() {
+    use crate::error::OpsError;
     use bacnet_types::error::Error;
-    for error in [TogetherError::TimeOver, TogetherError::GateHeld] {
-        let low = Error::from(error);
-        assert_eq!(low.to_string(), error.to_string());
-        assert_eq!(TogetherError::of(&low), Some(error));
+    for held in [TogetherError::TimeOver, TogetherError::GateHeld] {
+        let low = Error::from(held);
         assert!(crate::raw::failed_locally(&low) && !crate::raw::unreachable(&low));
+        assert!(matches!(OpsError::from(low), OpsError::Together(why) if why == held));
     }
-    let other = Error::limit_reached("no invoke ID is free");
-    assert_eq!(TogetherError::of(&other), None);
+    let other = Error::limit_reached("not sent: other requests kept together hold this device");
+    assert!(matches!(OpsError::from(other), OpsError::Client(_)));
 }
 
 /// Units, polls, bare renewals and dropped waits on real threads, with a
-/// longest time that runs out in the middle of some units: a device never
+/// longest time that runs out in the middle of some units, and some units
+/// not polled for a while: a device never
 /// has two requests out, no other request goes between two of a unit's,
 /// and nothing stays held or booked at the end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -352,7 +353,16 @@ async fn on_real_threads_nothing_goes_between_and_nothing_stays_held() {
                                 0 => Duration::from_micros(u64::from(round) * 200),
                                 _ => 60 * SECOND,
                             };
-                            if limits.together(&device, longest, asks).await.is_err() {
+                            let mut unit = Box::pin(limits.together(&device, longest, asks));
+                            if round % 3 == 0 {
+                                // Left unpolled for a while, wherever it is.
+                                let time = Duration::from_micros(u64::from(round) * 40);
+                                match tokio::time::timeout(time, &mut unit).await {
+                                    Ok(done) => return done.unwrap_or_default(),
+                                    Err(_) => tokio::time::sleep(ms(1)).await,
+                                }
+                            }
+                            if unit.await.is_err() {
                                 over.fetch_add(1, Ordering::SeqCst);
                             }
                         }

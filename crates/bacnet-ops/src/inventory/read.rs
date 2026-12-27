@@ -16,8 +16,7 @@ use super::{Inventory, InventoryOptions, PointRecord, properties};
 use crate::client::batch::{self, BatchRow, MAX_BATCH, MAX_BATCH_PROPERTIES};
 use crate::client::read::ListStop;
 use crate::client::{
-    DEVICE_PROPERTIES, DeviceSummary, Halt, Reader, RpmFailure, Wanted, failed_locally,
-    rpm_failure, unreachable,
+    DEVICE_PROPERTIES, DeviceSummary, Halt, Reader, RpmFailure, Wanted, rpm_failure, unreachable,
 };
 use crate::error::OpsError;
 use crate::format::{PropertyError, RawRow};
@@ -477,7 +476,7 @@ async fn summary<T: TransportPort + 'static>(
         Err(Halt::Device(error))
             if reader.rpm
                 && !unreachable(&error)
-                && !failed_locally(&error)
+                && !matches!(error, Error::Together(_))
                 && rpm_failure(&error) == RpmFailure::Other =>
         {
             tracing::debug!(

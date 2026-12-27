@@ -5,8 +5,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -17,9 +17,7 @@ use tokio::time::Instant;
 
 use super::gate::DeviceGate;
 use super::schedule::{Class, Place, Schedule, Ticket};
-use super::together::TogetherError;
-use super::unit::Unit;
-use super::{METER_WINDOW, RequestLimits};
+use super::{METER_WINDOW, RequestLimits, TogetherError};
 
 /// An [`Overlay`](super::Overlay) in force.
 pub(super) struct Layer {
@@ -65,14 +63,16 @@ impl Networks {
         }
     }
 
-    /// Book a request with `ticket` its place under `network`'s rate, and
-    /// the instant it goes; `None` when the network has no rate.
-    fn book(&self, network: u16, ticket: Ticket) -> Option<(Hold<'_>, Instant)> {
+    /// Book a request its place under `network`'s rate with the ticket that
+    /// `draw` gives, and the instant it goes; `None` when the network has no
+    /// rate.
+    fn book(&self, network: u16, draw: impl FnOnce() -> Ticket) -> Option<(Hold<'_>, Instant)> {
         let interval = self.interval(network);
         if interval.is_zero() {
             return None;
         }
         let mut next = self.next.locked();
+        let ticket = draw();
         let schedule = next.entry(network).or_default();
         // The meter reads the global schedule alone.
         let at = schedule.book(Instant::now(), interval, ticket, false);
@@ -222,23 +222,43 @@ impl Drop for Hold<'_> {
     }
 }
 
-impl RequestLimits {
-    /// The next ticket, for a place taken as `class`.
-    pub(super) fn ticket(&self, class: Class) -> Ticket {
-        Ticket {
+/// One request's tickets, one a rate. Each is drawn as the request first
+/// books under that rate, in the lock of its schedule, so while no unit goes
+/// ahead of any, requests go in the order they book. A request that gives
+/// its place back for a unit keeps them, and with them its order.
+pub(super) struct Tickets {
+    class: Class,
+    network: Option<u64>,
+    global: Option<u64>,
+}
+
+impl Tickets {
+    /// None drawn yet, for a request that takes its places as `class`.
+    pub(super) fn new(class: Class) -> Self {
+        Self {
             class,
-            number: self.tickets.fetch_add(1, Ordering::Relaxed),
+            network: None,
+            global: None,
         }
     }
+}
 
+/// The ticket of `class` with the number `kept`, drawn from `next` if there
+/// is none yet.
+fn ticket(class: Class, kept: &mut Option<u64>, next: &AtomicU64) -> Ticket {
+    let number = *kept.get_or_insert_with(|| next.fetch_add(1, Ordering::Relaxed));
+    Ticket { class, number }
+}
+
+impl RequestLimits {
     /// Wait for `network`'s place, then the global one, under the overlay
-    /// too while one is in force, both with `ticket`; on the meter as an
-    /// agent's when `agent`. A place at or past `until` isn't waited for:
-    /// it fails at once, giving back what it booked.
+    /// too while one is in force, with the request's `tickets`; on the meter
+    /// as an agent's when `agent`. A place at or past `until` isn't waited
+    /// for: it fails at once, giving back what it booked.
     pub(super) async fn pace(
         &self,
         network: Option<u16>,
-        ticket: Ticket,
+        tickets: &mut Tickets,
         agent: bool,
         until: Option<Instant>,
     ) -> Result<(), TogetherError> {
@@ -250,7 +270,9 @@ impl RequestLimits {
         // Kept until the request goes: given back if it doesn't.
         let mut on_network = None;
         if let (Some(networks), Some(network)) = (networks, network)
-            && let Some((mut hold, at)) = networks.book(network, ticket)
+            && let Some((mut hold, at)) = networks.book(network, || {
+                ticket(tickets.class, &mut tickets.network, &self.tickets)
+            })
         {
             hold.come(at, until).await?;
             on_network = Some(hold);
@@ -261,12 +283,7 @@ impl RequestLimits {
             state.schedule.unspaced();
             state.went(Instant::now(), agent);
         } else {
-            let at = self
-                .state
-                .locked()
-                .schedule
-                .book(Instant::now(), interval, ticket, agent);
-            let mut hold = Hold::new(Owner::Global(self), ticket);
+            let (mut hold, at) = self.book(interval, tickets, agent);
             hold.come(at, until).await?;
             hold.go();
         }
@@ -276,41 +293,50 @@ impl RequestLimits {
         Ok(())
     }
 
+    /// Book a request its place under the global rate, `interval` wide, and
+    /// the instant it goes.
+    fn book(&self, interval: Duration, tickets: &mut Tickets, agent: bool) -> (Hold<'_>, Instant) {
+        let mut state = self.state.locked();
+        let ticket = ticket(tickets.class, &mut tickets.global, &self.tickets);
+        let at = state.schedule.book(Instant::now(), interval, ticket, agent);
+        drop(state);
+        (Hold::new(Owner::Global(self), ticket), at)
+    }
+
     /// `gate` and a place on `network` for one request that is no unit's
     /// own. While a unit waits at the gate it gives the gate back, and its
     /// place if it had one, and queues again behind the unit, then takes
     /// its place in the order it first came in.
     ///
     /// Inside a unit for another device (`inside`) it doesn't wait for a
-    /// unit at the gate: it fails.
+    /// unit at the gate, nor for a place at or past `until`: it fails.
     pub(super) async fn single(
         &self,
         (network, gate): (u16, &DeviceGate),
         agent: bool,
-        inside: Option<&Arc<Unit>>,
+        inside: bool,
+        until: Option<Instant>,
     ) -> Result<Option<OwnedSemaphorePermit>, TogetherError> {
-        let mut permit = match inside {
-            Some(_) if gate.claimed() => return Err(TogetherError::GateHeld),
-            Some(unit) => Box::pin(unit.within(gate.pass())).await?,
-            None => gate.pass().await,
-        };
-        let ticket = self.ticket(Class::Other);
-        let until = inside.and_then(Unit::deadline);
+        if inside && gate.claimed() {
+            return Err(TogetherError::GateHeld);
+        }
+        let mut permit = gate.pass().await;
+        let mut tickets = Tickets::new(Class::Other);
         loop {
             let mut arrival = pin!(gate.arrival());
             arrival.as_mut().enable();
             if !gate.claimed() {
-                let paced = pin!(self.pace(Some(network), ticket, agent, until));
+                let paced = pin!(self.pace(Some(network), &mut tickets, agent, until));
                 if let Some(paced) = unless(paced, arrival).await {
                     return paced.map(|()| permit);
                 }
             }
-            if inside.is_some() {
+            if inside {
                 return Err(TogetherError::GateHeld);
             }
             let Some(held) = permit.take() else {
                 // Closed by somebody: no gate, so nothing to give back.
-                self.pace(Some(network), ticket, agent, until).await?;
+                self.pace(Some(network), &mut tickets, agent, until).await?;
                 return Ok(None);
             };
             permit = gate.requeue(held).await;
@@ -319,7 +345,7 @@ impl RequestLimits {
 }
 
 /// `future`'s output, unless `stop` comes first; `future` wins a tie.
-async fn unless<F: Future>(
+pub(super) async fn unless<F: Future>(
     mut future: Pin<&mut F>,
     mut stop: Pin<&mut Notified<'_>>,
 ) -> Option<F::Output> {

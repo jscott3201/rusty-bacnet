@@ -13,7 +13,7 @@
 //! [`Error::LimitReached`], #1833) are there too, with a static
 //! [`Refusal`] whose owned text needs `std`, and so is persisted state
 //! ([`Error::Persistence`]), whose [`PersistenceError`] owns context text
-//! only with `std`. A
+//! only with `std`. [`Error::Together`] owns nothing either. A
 //! structured error's detail needs `alloc`; the variants for I/O and a
 //! client's lookups need `std`. There is no variant for text alone.
 
@@ -39,6 +39,7 @@ mod network_reject;
 mod persistence;
 mod refusal;
 mod remote;
+mod together;
 pub use decode::{DecodeError, DecodingKind, RangeError};
 pub use encode::{EncodeError, SegmentationError};
 #[cfg(feature = "std")]
@@ -48,6 +49,7 @@ pub use refusal::{Lifecycle, Refusal};
 #[cfg(feature = "alloc")]
 use remote::ProtocolText;
 pub use remote::RemoteError;
+pub use together::TogetherError;
 
 /// [`Error::LogNotAdvancing`]'s text.
 struct NotAdvancing {
@@ -227,7 +229,7 @@ impl fmt::Display for Candidates<'_> {
 ///   [`Lifecycle`], [`Error::InvalidConfig`], [`Error::InvalidArgument`],
 ///   [`Error::Unsupported`] and [`Error::LimitReached`], each with a
 ///   [`Refusal`]; and the ones that carry what a caller acts on:
-///   [`Error::SendTooLong`], [`Error::UnsupportedTransport`],
+///   [`Error::Together`], [`Error::SendTooLong`], [`Error::UnsupportedTransport`],
 ///   [`Error::RoutedPathCapacityExceeded`], `Error::AmbiguousDevice` and
 ///   `Error::UnknownDevice`.
 /// - A codec's refusal: [`Error::Encode`], [`Error::Decoding`] (with its
@@ -409,6 +411,14 @@ pub enum Error {
     /// resource one holder takes at a time is held by another.
     #[error("{0}")]
     LimitReached(Refusal),
+
+    /// A request held back from the ones its caller keeps together at one
+    /// device (#3231): nothing of it was sent, for a write too, and it is no
+    /// sign that the device doesn't answer. The [`TogetherError`] says why.
+    /// It speaks of the one request that was refused: in a call that sends
+    /// several, an earlier one may have gone.
+    #[error("{0}")]
+    Together(TogetherError),
 
     /// A claimed Protocol_Revision that was refused, or an object, a
     /// property or a port refused because the device's claim is older than
@@ -596,6 +606,12 @@ pub enum Error {
         /// whose first frame was still being sent.
         sent: bool,
     },
+}
+
+impl From<TogetherError> for Error {
+    fn from(error: TogetherError) -> Self {
+        Self::Together(error)
+    }
 }
 
 impl From<RevisionError> for Error {

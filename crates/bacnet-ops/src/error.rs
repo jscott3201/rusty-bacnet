@@ -242,7 +242,10 @@ pub enum OpsError {
     /// device, which other requests kept together hold. Nothing of it was
     /// sent, for a write too, and the device isn't at fault: it is
     /// [`failed_locally`](Self::failed_locally), never
-    /// [`unreachable`](Self::unreachable).
+    /// [`unreachable`](Self::unreachable). It speaks of the one request that
+    /// was refused: in a call that sends several, an earlier one may have
+    /// gone. A write that went, whose read after it was refused so, is
+    /// [`ReadBack`](Self::ReadBack), with this as its source.
     Together(TogetherError),
 }
 
@@ -407,7 +410,7 @@ impl OpsError {
 impl From<Error> for OpsError {
     /// A client error that names no device a request went to: the device
     /// lookups' errors as [`UnknownDevice`](Self::UnknownDevice) and
-    /// [`Ambiguous`](Self::Ambiguous), a [`TogetherError`] as
+    /// [`Ambiguous`](Self::Ambiguous), [`Error::Together`] as
     /// [`Together`](Self::Together), anything else as
     /// [`Client`](Self::Client). The [`Device`](crate::Device) methods sort
     /// a request's error by its device instead.
@@ -427,10 +430,8 @@ impl From<Error> for OpsError {
                     .filter_map(|c| DeviceAddress::new(c.network_number, &c.mac_address).ok())
                     .collect(),
             },
-            error => match TogetherError::of(&error) {
-                Some(held) => Self::Together(held),
-                None => Self::Client(error),
-            },
+            Error::Together(held) => Self::Together(held),
+            error => Self::Client(error),
         }
     }
 }

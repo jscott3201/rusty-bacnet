@@ -80,6 +80,50 @@ pub(super) async fn three(limits: &RequestLimits, log: &Log, device: &DeviceAddr
     }
 }
 
+/// Where nothing is kept together, requests go in the order they book their
+/// place at each rate: one that comes from a slow network's rate goes behind
+/// the ones booked at the global rate while it waited there, however long
+/// ago it was made. A unit's request goes ahead of them all.
+#[tokio::test(start_paused = true)]
+async fn without_a_unit_requests_go_in_the_order_they_book() {
+    let slow = |device| at(5, device);
+    for unit in [false, true] {
+        let limits = Arc::new(RequestLimits::new(10).with_network_rates(0, [(5, 1)]));
+        let log = Log::new();
+        for name in ["a", "b", "c"] {
+            let device = slow(u32::from(name.as_bytes()[0]));
+            poll(&limits, &log, device, name.into()).await;
+        }
+        for device in 0..30 {
+            poll(&limits, &log, at(0, device), "other".into()).await;
+        }
+        let device = slow(1);
+        if unit {
+            tokio::time::sleep(ms(500)).await;
+            let ask = ask(&limits, &log, &device, "unit", ms(0));
+            limits.together(&device, 9 * SECOND, ask).await.unwrap();
+            // Its network's next place is at 1 s; the global one there has
+            // begun by then, so it takes the one after.
+            assert_eq!(log.when("unit"), [1_100]);
+        }
+        tokio::time::sleep(9 * SECOND).await;
+        assert_eq!(log.when("a"), [0]);
+        // "b" is through its network's rate at 1 s, or a place later for the
+        // unit: the global rate has places booked up to 3 s, or 3.1 s.
+        let (b, c) = match unit {
+            false => (3_100, 3_200),
+            true => (3_200, 3_300),
+        };
+        assert_eq!((log.when("b"), log.when("c")), (vec![b], vec![c]));
+        let mut others = log.when("other");
+        let expected: Vec<u128> = (0..30u128)
+            .map(|i| 100 * (i + 1 + u128::from(unit && i >= 10)))
+            .collect();
+        others.sort_unstable();
+        assert_eq!(others, expected);
+    }
+}
+
 /// 50 devices on `network` have a poll waiting, the unit's own device too;
 /// then a unit asks device 7 three times. Each of its requests takes the
 /// next place after it is ready, no poll goes ahead of it, and the polls
@@ -372,25 +416,6 @@ async fn no_request_begins_after_the_longest_time() {
     assert_eq!(log.when("refused"), [1_010], "its place would be at 2000");
     ask(&limits, &log, &device, "poll", ms(10)).await.unwrap();
     assert_eq!(log.when("poll"), [2_000], "in that place");
-}
-
-/// A unit nobody polls any more still frees its device when its time is
-/// over, for a renewal, which waits at the bare gate, too.
-#[tokio::test(start_paused = true)]
-async fn an_unpolled_unit_frees_its_device_in_time() {
-    let limits = Arc::new(RequestLimits::new(0));
-    let log = Log::new();
-    let device = at(0, 1);
-    let mut unit = Box::pin(limits.together(&device, SECOND, async {
-        ask(&limits, &log, &device, "unit", ms(10)).await.unwrap();
-        std::future::pending::<()>().await;
-    }));
-    assert!(tokio::time::timeout(ms(100), &mut unit).await.is_err());
-    let renewal = limits.gate(&device).acquire_owned().await.unwrap();
-    log.put("renewal");
-    drop(renewal);
-    assert_eq!(log.when("renewal"), [1_000]);
-    drop(unit);
 }
 
 /// A renewal, which takes the bare gate, goes before a unit that came

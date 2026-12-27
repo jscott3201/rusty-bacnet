@@ -15531,17 +15531,23 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   a unit and the first request of one.
 - **The longest time.** `TogetherOptions::longest`, by default four times the
   client's APDU timeout with its retries, counts from when the unit has the
-  gate. After it the gate is free, and the next request in the future fails.
-  One that is out by then isn't cut off.
+  gate. After it the gate is free, whether or not the future is polled, and
+  the future's next request fails. One that is out by then isn't cut off; if
+  nobody polls its future, it holds the gate until the future is polled on or
+  dropped. The call needs a Tokio runtime, whose task ends the longest time.
 - **Other devices.** A request to another device goes in its ordinary turn,
   but fails rather than wait for a device that another unit holds or waits
   for, so units never wait for each other. A `together` inside another for
-  the same device belongs to the outer one.
+  the same device belongs to the outer one; requests to the outer one's device
+  go on after the inner one's longest time.
 - **The error.** `OpsError::Together(TogetherError)`, `TimeOver` or
   `GateHeld`, says that nothing was sent, for a write too. It is
   `failed_locally()`, never `unreachable()`: no handle moves and no watch
-  changes its state for it. Errors of the low-level client's type carry it as
-  `Error::LimitReached`; `TogetherError::of(&error)` finds it.
+  changes its state for it. It speaks of the one request refused: a write that
+  went, whose read back was refused, is an `OpsError::ReadBack`, whose
+  `written` says so. Calls that return the low-level `Error` give it as
+  `Error::Together(TogetherError)`, and a question of which device answers at
+  an address as `Answer::Together`.
 
 The device still takes the requests one by one, so another client's write can
 come between them, and nothing is undone when a later one fails. Keep the
@@ -15998,6 +16004,7 @@ All async operations return `Result<T, bacnet_types::error::Error>`. Key variant
 | `Error::InvalidArgument(Refusal)` | A value refused at the call that hands it over, even one the component would keep, or text parsed once, before anything was sent, such as a MAC of the wrong form for the link |
 | `Error::Unsupported(Refusal)` | Not offered on this platform, in this build, or by this kind of component |
 | `Error::LimitReached(Refusal)` | A resource cap reached: a full table, a counter run out, a one-holder resource another holds |
+| `Error::Together(TogetherError)` | A request held back from the ones its caller [keeps together](#requests-kept-together) at one device (#3231), `TimeOver` or `GateHeld`: nothing of it was sent. `bacnet-ops` counts it as failed locally |
 | `Error::SendTooLong { length, limit }` | A send refused for its length before anything was written: an NPDU too long for B/IP, MS/TP or Ethernet, and BACnet/SC's NPDU and frame bounds (#1833). A router answers it with reject reason 4; the high-level client asks again with smaller requests |
 | `Error::Persistence(PersistenceError)` | Persisted state that couldn't be loaded or saved (#1833): `kind()` is `Truncated`, `NotThisFormat`, `TooLarge` or `Damaged` for stored octets no save wrote, `UnknownVersion`, `UnknownKind` or `OtherObject` for a sound snapshot this object must not take, `RefusedOnEncode` for one refused as it is encoded (nothing written), and `BackendFailed` for storage that failed with no OS error behind it (a save that failed or panicked, a slot that changed while it was read). `is_damage()` is true for the first four only: a backend keeping two copies passes over that one for the other. The type is opaque; a storage backend of the application's own builds one with `PersistenceError::new(kind, detail)`. With `std`, `Error::with_context` puts context in front and keeps the kind: the Tags file backend names its path this way. `bacnet-ops` counts it as failed locally; a server answers it SERVICES / OTHER |
 | `Error::Transport(io_error)` | I/O the operating system reported, with its error as the source: a socket's, a serial port's open, read or write, GPIO, the RS-485 ioctl, entropy (#1833), an SC dial's TLS handshake, and a storage file's, which the stack's file backends return this way. A send this side's link didn't carry before its deadline (an endpoint's deadline-bound send, a server's audit forwarding) is one of kind `TimedOut`, not `Error::Timeout` (#1833). A stopped transport's send is `Error::State` |

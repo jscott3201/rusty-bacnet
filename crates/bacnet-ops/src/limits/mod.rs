@@ -28,7 +28,8 @@ mod together;
 mod unit;
 
 pub use self::account::{Account, TokenBucket, charged, refund};
-pub use self::together::{TogetherError, TogetherOptions};
+pub use self::together::TogetherOptions;
+pub use bacnet_types::error::TogetherError;
 
 use bacnet_types::sync::MutexExt;
 use std::collections::HashMap;
@@ -42,7 +43,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use self::gate::DeviceGate;
-use self::pace::{Layer, Networks, Slots, spacing};
+use self::pace::{Layer, Networks, Slots, Tickets, spacing};
 use self::schedule::{Class, Ticket};
 pub(crate) use self::unit::kept_together;
 use self::unit::{Unit, UnitTurn};
@@ -66,7 +67,8 @@ pub const METER_WINDOW_SECS: u64 = 10;
 pub struct RequestLimits {
     interval: Duration,
     state: Mutex<Slots>,
-    /// The number of the next place's [`Ticket`].
+    /// The number of the next [`Ticket`]; every rate draws from it, as an
+    /// overlay replaces the networks' schedules.
     tickets: AtomicU64,
     gates: Arc<Gates>,
     networks: Option<Networks>,
@@ -204,6 +206,11 @@ impl RequestLimits {
     ///     .await
     /// # }
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// When `future` makes its first request to `device` outside a Tokio
+    /// runtime with its time enabled: a task ends the longest time.
     pub async fn together<F: Future>(
         &self,
         device: &DeviceAddress,
@@ -253,8 +260,13 @@ impl RequestLimits {
                 _unit: Some(turn),
             });
         }
-        let wait = pin!(self.single((network, &gate), agent, inside.as_ref()));
-        let permit = paid(account.as_deref(), inside.as_ref(), wait).await?;
+        let permit = if let Some(unit) = &inside {
+            let mut wait = unit.elsewhere(self, (network, &gate), agent);
+            paid(account.as_deref(), Some(unit), wait.as_mut()).await?
+        } else {
+            let wait = pin!(self.single((network, &gate), agent, false, None));
+            paid(account.as_deref(), None, wait).await?
+        };
         Ok(Turn {
             _gate: permit,
             _unit: None,
@@ -274,22 +286,14 @@ impl RequestLimits {
         let inside = unit::current();
         let account = account::current();
         let agent = account.as_deref().is_some_and(Account::is_agent);
-        let wait = pin!(async {
-            let Some(unit) = &inside else {
-                return self
-                    .pace(network, self.ticket(Class::Other), agent, None)
-                    .await;
-            };
-            unit.check()?;
-            let class = match network.is_some_and(|network| unit.out_on(network)) {
-                true => Class::Later,
-                false => Class::Other,
-            };
-            self.pace(network, self.ticket(class), agent, unit.deadline())
-                .await?;
-            unit.check()
-        });
-        paid(account.as_deref(), inside.as_ref(), wait).await
+        if let Some(unit) = &inside {
+            let (unit, class) = unit.further(network);
+            let mut wait = unit.slot(self, network, class, agent);
+            return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
+        }
+        let mut tickets = Tickets::new(Class::Other);
+        let wait = pin!(self.pace(network, &mut tickets, agent, None));
+        paid(account.as_deref(), None, wait).await
     }
 
     /// Wait until `device`'s gate is free and a request could go at once,
@@ -340,7 +344,14 @@ impl RequestLimits {
     /// Inside [`together`](Self::together) it ends, at the latest, when the
     /// longest time does: [`acquire`](Self::acquire) then says so.
     pub async fn wait_free(&self) {
-        let until = unit::current().as_ref().and_then(Unit::deadline);
+        match unit::current() {
+            Some(unit) => drop(Box::pin(unit.within(self.place_free())).await),
+            None => self.place_free().await,
+        }
+    }
+
+    /// Wait until the global rate has a place free now.
+    async fn place_free(&self) {
         // Behind every request that waits.
         let ticket = Ticket {
             class: Class::Other,
@@ -357,7 +368,7 @@ impl RequestLimits {
             // so a request made on return may still wait a little.
             let now = Instant::now();
             let at = self.state.locked().schedule.earliest(now, interval, ticket);
-            if at <= now || until.is_some_and(|until| at >= until) {
+            if at <= now {
                 return;
             }
             tokio::time::sleep_until(at).await;
@@ -420,3 +431,6 @@ mod unit_circle_tests;
 
 #[cfg(test)]
 mod unit_tests;
+
+#[cfg(test)]
+mod unit_unpolled_tests;

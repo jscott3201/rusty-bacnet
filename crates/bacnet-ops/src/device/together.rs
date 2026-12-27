@@ -59,9 +59,17 @@ impl<T: TransportPort + 'static> Device<T> {
     /// # The longest time
     ///
     /// [`TogetherOptions::longest`] after it got the gate, the gate is free
-    /// for the others, even while `future` runs on; a request that is out
-    /// by then ends first. The requests `future` makes after it, to any
-    /// device, fail as [`OpsError::Together`], with nothing sent.
+    /// for the others, even while `future` runs on or isn't polled, as one
+    /// left in a `select!` or a stream. A request that is out by then ends
+    /// first. The requests `future` makes after it fail as
+    /// [`OpsError::Together`], with nothing sent, whatever device they are
+    /// for, with one exception: inside another `together`, requests to that
+    /// one's device still go, as they are its own, for its longest time.
+    ///
+    /// One case holds the device for longer: a request that is out while
+    /// `future` isn't polled. Whether its answer has come isn't known then,
+    /// so the gate stays with it, as it does with any request, until
+    /// `future` is polled on or dropped. Don't keep one without polling it.
     ///
     /// # Other devices
     ///
@@ -81,6 +89,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// ones before it. Nothing is sent again that wouldn't be alone. A
     /// handle that follows an instance still moves as its reads do, and the
     /// device's new address is held from the next request on.
+    ///
+    /// # Panics
+    ///
+    /// When `future` makes its first request to the device outside a Tokio
+    /// runtime with its time enabled: a task ends the longest time.
     ///
     /// [`OpsError::Together`]: crate::OpsError::Together
     pub async fn together<F: Future>(&self, options: TogetherOptions, future: F) -> F::Output {

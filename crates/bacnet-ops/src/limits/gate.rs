@@ -8,17 +8,17 @@
 //! permit on. A renewal ahead of the unit goes first; one after it waits.
 
 use std::future::{Future, poll_fn};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll, Waker, ready};
 
 use bacnet_types::sync::MutexExt;
 use tokio::sync::futures::Notified;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::unconstrained;
 
-use super::together::TogetherError;
+use super::TogetherError;
 
 /// A device's gate.
 pub(super) struct DeviceGate {
@@ -82,51 +82,74 @@ impl DeviceGate {
         .ok()
     }
 
-    /// The gate, for a unit of `family`, ahead of every request that
-    /// waits. A unit whose family holds a gate already, or waits for one,
-    /// doesn't wait for another unit: two families can then never wait for
-    /// each other.
-    pub(super) async fn claim(self: &Arc<Self>, family: Family) -> Result<Claim, TogetherError> {
-        let mut acquire = pin!(unconstrained(self.permit().acquire_owned()));
-        // Dropped before `acquire` leaves the queue, on every way out.
-        let mut counted = None;
-        let first = poll_fn(|cx| {
-            let mut units = self.units.locked();
-            if family.holds_more && *units > 0 {
-                return Poll::Ready(Err(TogetherError::GateHeld));
-            }
-            *units += 1;
-            counted = Some(Counted(Arc::clone(self)));
-            Poll::Ready(Ok(acquire.as_mut().poll(cx)))
-        })
-        .await?;
-        self.arrived.notify_waiters();
-        let permit = match first {
-            Poll::Ready(permit) => permit,
-            Poll::Pending => acquire.await,
+    /// Claim the gate for a unit, ahead of every request that waits: held at
+    /// once, or waited for ([`Claim::poll_held`]). A unit whose family holds
+    /// a gate already, or waits for one, doesn't wait for another unit: two
+    /// families can then never wait for each other.
+    pub(super) fn claim(self: &Arc<Self>, member: Member) -> Result<Claim, TogetherError> {
+        let mut acquire: Acquire = Box::pin(unconstrained(self.permit().acquire_owned()));
+        let mut units = self.units.locked();
+        if member.holds_more && *units > 0 {
+            return Err(TogetherError::GateHeld);
+        }
+        *units += 1;
+        // In the queue by this poll, whoever polls it from here on.
+        let mut nobody = Context::from_waker(Waker::noop());
+        let permit = match acquire.as_mut().poll(&mut nobody) {
+            Poll::Ready(permit) => Permit::Held(permit.ok()),
+            Poll::Pending => Permit::Waiting(acquire),
         };
+        drop(units);
+        self.arrived.notify_waiters();
         Ok(Claim {
-            _counted: counted,
-            _permit: permit.ok(),
-            _family: family,
+            _counted: Counted(Arc::clone(self)),
+            permit,
+            _member: member,
             gate: Arc::clone(self),
         })
     }
 }
 
-/// A unit's hold on a gate. The fields go in this order: a request that
-/// gets the permit then no longer finds the unit counted.
+/// A wait for a gate's permit.
+type Acquire = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
+
+/// A unit's hold on a gate, or its wait for one; dropped, it leaves the
+/// queue or frees the gate at once. The fields go in this order: a request
+/// that gets the permit then no longer finds the unit counted.
 pub(super) struct Claim {
-    _counted: Option<Counted>,
-    _permit: Option<OwnedSemaphorePermit>,
-    _family: Family,
+    _counted: Counted,
+    permit: Permit,
+    _member: Member,
     gate: Arc<DeviceGate>,
 }
 
+/// A [`Claim`]'s permit.
+enum Permit {
+    /// Queued for it. The semaphore hands it over even when nobody polls
+    /// this, so somebody has to.
+    Waiting(Acquire),
+    /// `None` only for a semaphore somebody closed, which nothing here does.
+    Held(#[expect(dead_code, reason = "held until dropped")] Option<OwnedSemaphorePermit>),
+}
+
 impl Claim {
-    /// Whether it is a hold on `gate`.
+    /// Whether it is on `gate`, held or waited for.
     pub(super) fn is_of(&self, gate: &Arc<DeviceGate>) -> bool {
         Arc::ptr_eq(&self.gate, gate)
+    }
+
+    /// Whether the gate is held.
+    pub(super) fn is_held(&self) -> bool {
+        matches!(self.permit, Permit::Held(_))
+    }
+
+    /// Ready once the gate is held.
+    pub(super) fn poll_held(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if let Permit::Waiting(acquire) = &mut self.permit {
+            let permit = ready!(acquire.as_mut().poll(cx));
+            self.permit = Permit::Held(permit.ok());
+        }
+        Poll::Ready(())
     }
 }
 
@@ -139,26 +162,36 @@ impl Drop for Counted {
     }
 }
 
-/// One gate held or waited for by a unit, or by one inside or around it,
-/// until this is dropped.
+/// What a unit and those inside it share.
+#[derive(Default)]
 pub(super) struct Family {
-    gates: Arc<AtomicUsize>,
+    /// The gates they hold or wait for.
+    gates: AtomicUsize,
+    /// Wakes the requests that wait in them, as one of them gets its gate
+    /// and as the time of one ends.
+    pub(super) changed: Notify,
+}
+
+/// One gate held or waited for by a unit of a [`Family`], until this is
+/// dropped.
+pub(super) struct Member {
+    family: Arc<Family>,
     /// Whether the family held or waited for another when this one began.
     holds_more: bool,
 }
 
-impl Family {
-    /// One more gate for the family that counts in `gates`.
-    pub(super) fn one_more(gates: &Arc<AtomicUsize>) -> Self {
+impl Member {
+    /// One more gate for `family`.
+    pub(super) fn one_more(family: &Arc<Family>) -> Self {
         Self {
-            gates: Arc::clone(gates),
-            holds_more: gates.fetch_add(1, Ordering::AcqRel) > 0,
+            family: Arc::clone(family),
+            holds_more: family.gates.fetch_add(1, Ordering::AcqRel) > 0,
         }
     }
 }
 
-impl Drop for Family {
+impl Drop for Member {
     fn drop(&mut self) {
-        self.gates.fetch_sub(1, Ordering::AcqRel);
+        self.family.gates.fetch_sub(1, Ordering::AcqRel);
     }
 }

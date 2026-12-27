@@ -493,6 +493,9 @@ impl Outcome {
             Err(error @ Error::ReceiveEnded { sent: true }) => {
                 return Self::Failed(error.to_string());
             }
+            // Held back from the requests kept together at one device,
+            // before anything of it went out (#3231).
+            Err(error @ Error::Together(_)) => return Self::NotSent(error.to_string()),
             // The client's or its link's own state refused it before
             // anything of it went out: a link that stopped under a request
             // already sent is a cut-off above, never this (#1833).
