@@ -30,13 +30,18 @@ impl EntryState {
         if was {
             self.snapshot.state = Phase::Live;
             self.snapshot.why = None;
-            // Under a claim of another device's, the note is the claim's.
-            match &mut self.held {
-                Some(held) => *held = None,
-                None => self.snapshot.note = None,
-            }
+            self.own_note(None);
         }
         was
+    }
+
+    /// The point's own note is `note`. Under a claim of another device's the
+    /// claim's is shown, and this one once that is settled.
+    fn own_note(&mut self, note: Option<String>) {
+        match &mut self.held {
+            Some(held) => *held = note,
+            None => self.snapshot.note = note,
+        }
     }
 }
 
@@ -58,7 +63,7 @@ impl Shared {
         snapshot
             .why
             .get_or_insert_with(|| Why::NoAnswer(error.to_string()));
-        snapshot.note = Some(error.to_string());
+        entry.own_note(Some(error.to_string()));
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
         self.sample(Err(error.to_string()), Via::Check);
@@ -72,7 +77,7 @@ impl Shared {
             return;
         }
         entry.snapshot.why = Some(Why::Unanswered);
-        entry.snapshot.note = Some(note);
+        entry.own_note(Some(note));
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
     }

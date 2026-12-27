@@ -128,6 +128,32 @@ async fn a_claims_note_stays_while_the_point_comes_back() {
     assert_eq!(shared.snapshot().note, None);
 }
 
+/// One cut off under such a claim shows the claim's note as well, and then
+/// why it is unreachable; or, live again before that is settled, none.
+#[tokio::test(start_paused = true)]
+async fn a_point_cut_off_under_a_claim_keeps_its_own_note() {
+    let own = |shared: &Shared| {
+        assert_eq!(shared.snapshot().note.as_deref(), Some("claimed"));
+        shared.undoubt(&SEQ);
+        shared.snapshot().note
+    };
+    let cut = || {
+        let shared = subscribed();
+        shared.doubt(&SEQ, "claimed".into());
+        shared.cut(&SEQ, "silent");
+        shared
+    };
+    assert_eq!(own(&cut()).as_deref(), Some("silent"));
+
+    let shared = cut();
+    shared.still_cut_off(&SEQ, "alone".into());
+    assert_eq!(own(&shared).as_deref(), Some("alone"));
+
+    let shared = cut();
+    shared.back(&SEQ, value(42.0), later().await);
+    assert_eq!(own(&shared), None);
+}
+
 /// The object silent though its device answers is why from then on, and is
 /// said once; a point that isn't cut off never is.
 #[tokio::test(start_paused = true)]
