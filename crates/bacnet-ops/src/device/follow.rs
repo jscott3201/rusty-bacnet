@@ -68,7 +68,7 @@ pub(crate) struct Place {
     /// claiming the instance within that time clears `confirmed`, as the
     /// device may only have been slow to answer, so the next handle or
     /// write asks again ([`Client::sweep`]); so does a claim the full
-    /// discovery table dropped (#2833).
+    /// discovery table dropped, or one the client may have missed (#2833).
     pub(super) provisional: Option<(Instant, Instant)>,
 }
 
@@ -564,7 +564,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// With no route to `from`, its station is asked for first, by a
     /// Who-Is for the instance addressed to it, then one to its network:
     /// found as the instance, the read goes there again; silent, or
-    /// another device answering, that is its answer. If another handle
+    /// another device answering, that is its answer. An answer the full
+    /// discovery table dropped is no silence (#2833): the handle stays, and
+    /// a later read asks again. If another handle
     /// sharing `followed` moved it meanwhile, where it went. `None` to stay
     /// and keep the read's error (#2795).
     ///
@@ -596,8 +598,9 @@ impl<T: TransportPort + 'static> Client<T> {
                 // elsewhere.
                 Ok(_) | Err(OpsError::UnknownDevice { asked: Some(_), .. }) => {}
                 Err(OpsError::Together(held)) => return Err(held.into()),
-                // Nothing asked (a clone that sends no Who-Is), or the
-                // client failed: no word of the device's.
+                // Nothing asked (a clone that sends no Who-Is), an answer
+                // the full table dropped, or the client failed: no word of
+                // the device's.
                 Err(_) => return Ok(None),
             }
         }
@@ -863,7 +866,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`Client::rpm_limit`]) on the same terms, and, after a loss, the
     /// follow table's entries no handle holds. After a burst of the table's
     /// changes this client missed, it forgets every remembered instance and
-    /// limit: a later call learns them again.
+    /// limit, and what a place still open to another claim was confirmed by:
+    /// a later call learns them again.
     pub(crate) fn sweep(&self) {
         // Each address changed, with the instance announced there; `None`
         // for a row lost.
@@ -942,9 +946,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// is missed when the client sent another Who-Is for the instance after
     /// it, and another I-Am was dropped since, before anything judged the
     /// place.) A burst of the table's changes missed (`missed`) clears it
-    /// while the window is still open. A window that is over, every I-Am
-    /// within it seen by now, ends: the place is the handles' own rules' to
-    /// judge.
+    /// too, the window over by now or not, as such an I-Am may be among
+    /// them. Otherwise a window that is over ends, every I-Am within it seen:
+    /// the place is the handles' own rules' to judge.
     fn judge(
         &self,
         instance: u32,
@@ -962,10 +966,7 @@ impl<T: TransportPort + 'static> Client<T> {
         let claimed = announced.iter().any(|(at, claimed, when)| {
             *claimed == instance && *at != here && window.contains(when)
         });
-        if claimed
-            || (missed && now <= until)
-            || device_answer_dropped(self.low_level(), instance, &window)
-        {
+        if claimed || missed || device_answer_dropped(self.low_level(), instance, &window) {
             tracing::debug!(
                 "device {instance}, placed at {here} on its one claim, may be claimed \
                  elsewhere too: its next handle or write asks again"

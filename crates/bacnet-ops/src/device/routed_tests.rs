@@ -22,7 +22,7 @@ use crate::client::{Discover, Find, ResolveScope, Scope};
 /// station 6, both claiming N.
 pub(super) struct Routed {
     pub(super) near: Arc<Bus>,
-    three: Arc<Bus>,
+    pub(super) three: Arc<Bus>,
     router: BACnetRouter,
     pub(super) servers: Vec<BACnetServer<TestTransport>>,
     pub(super) client: Client<TestTransport>,

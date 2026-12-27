@@ -337,15 +337,13 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`StationMisses`](super::StationMisses)), and its next lookup asks
     /// its network at once. Nothing goes further, and never globally.
     ///
-    /// The row is the answer, so a full table may drop it. A lookup by the
-    /// address alone during which an I-Am was dropped says so
-    /// ([`OpsError::NoRoomForRoute`], #3248) in place of calling the station
-    /// silent. A Who-Is that can't be sent ends the lookup with the link's
-    /// own error, and is no miss. A lookup for a `range`, one followed
-    /// instance, fails as unknown either way, since the device may answer
-    /// elsewhere. The table keeps room for its answer (#2833), so only a
-    /// drop with none of that left is remembered as its own
-    /// ([`Device::failed_at`]).
+    /// The row is the answer, so a full table may drop it. A lookup during
+    /// which an I-Am was dropped says so ([`OpsError::NoRoomForRoute`],
+    /// #3248) in place of calling the station silent, and
+    /// [`Device::failed_at`] tells it later from the miss. For a `range`,
+    /// one followed instance, the table keeps room (#2833), so only a drop
+    /// with none of that left counts. A Who-Is that can't be sent ends the
+    /// lookup with the link's own error, and is no miss.
     pub(super) async fn find_station(
         &self,
         address: &DeviceAddress,
@@ -402,11 +400,11 @@ impl<T: TransportPort + 'static> Client<T> {
             // station-addressed form.
             lock(misses).went_silent(address.clone(), now, dropped);
         }
-        found.ok_or_else(|| match range {
-            None if dropped => OpsError::NoRoomForRoute {
+        found.ok_or_else(|| match dropped {
+            true => OpsError::NoRoomForRoute {
                 address: address.clone(),
             },
-            _ => unknown(Some(network)),
+            false => unknown(Some(network)),
         })
     }
 
@@ -428,6 +426,7 @@ impl<T: TransportPort + 'static> Client<T> {
         };
         // Subscribed before asking, so the answer can't slip in between.
         let mut events = self.device_events();
+        let since = runtime_clock::now();
         self.who_is(asked, range).await?;
         let mut deadline = tokio::time::Instant::now() + wait;
         let mut first: Option<DiscoveredDevice> = None;
@@ -439,13 +438,15 @@ impl<T: TransportPort + 'static> Client<T> {
                 }
                 Ok(Ok(_)) => continue,
                 // Missed answers are in the table: the first, or a second
-                // for the caller to read there.
+                // for the caller to read there. A row from before the
+                // question answers nothing.
                 Ok(Err(RecvError::Lagged(_))) => {
                     if first.is_some() {
                         return Ok(first);
                     }
                     let table = self.low_level().discovered_devices().await;
-                    match table.into_iter().find(|row| wanted(row)) {
+                    let mut answers = table.into_iter().filter(|row| announced(row, since));
+                    match answers.find(|row| wanted(row)) {
                         Some(row) => row,
                         None => continue,
                     }
@@ -498,6 +499,7 @@ impl<T: TransportPort + 'static> Client<T> {
     pub async fn discover(&self, request: Discover) -> Result<Vec<Discovered>, OpsError> {
         let range = request.instances()?;
         let mut events = self.device_events();
+        let since = runtime_clock::now();
         self.who_is(request.scope(), range).await?;
         let answered = |row: &DiscoveredDevice| {
             let instance = row.object_identifier.instance_number();
@@ -517,10 +519,12 @@ impl<T: TransportPort + 'static> Client<T> {
                     heard.extend(answered(&event.device));
                 }
                 Ok(Ok(_)) => {}
-                // Missed answers are in the table: every row in range counts.
+                // Missed answers are in the table: every row in range that
+                // announced itself since counts.
                 Ok(Err(RecvError::Lagged(_))) => {
                     let table = self.low_level().discovered_devices().await;
-                    heard.extend(table.iter().filter_map(answered));
+                    let fresh = table.iter().filter(|row| announced(row, since));
+                    heard.extend(fresh.filter_map(answered));
                 }
             }
         }
@@ -591,6 +595,12 @@ pub(super) fn discovery_results(
 /// The local station at `mac`.
 fn local(mac: &[u8]) -> Result<DeviceAddress, String> {
     DeviceAddress::local(mac)
+}
+
+/// Whether the device of `row` announced itself at or after `since`, a time
+/// by the discovery table's clock.
+fn announced(row: &DiscoveredDevice, since: std::time::Instant) -> bool {
+    row.last_announced.is_some_and(|at| at >= since)
 }
 
 /// The ambiguity error for `instance`, naming every claimant.

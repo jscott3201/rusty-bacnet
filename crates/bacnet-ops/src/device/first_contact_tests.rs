@@ -585,3 +585,44 @@ async fn over_the_cap_a_remembered_answer_places_nothing() {
     assert_eq!(sent.unicasts().len(), unicasts, "nothing asked");
     stop(servers).await;
 }
+
+/// A handle is placed on station 3's lone claim, and the device's own, late
+/// but within the place's window, goes under in a burst of announcements that
+/// the client's channel of device events doesn't hold (#2833). The next write
+/// asks again and writes nothing, whether or not the window is over by then.
+/// With no such claim and no burst it goes out.
+#[tokio::test(start_paused = true)]
+async fn a_claim_missed_in_a_burst_contests_a_place_a_lone_claim_gave() {
+    for (burst, over) in [(true, false), (true, true), (false, true)] {
+        let what = format!("burst {burst}, window over {over}");
+        let (bus, client, sent, servers) = lab(true).await;
+        bus.silence(2);
+        bus.i_am(3, N);
+        settle().await;
+        let device = client.device(N).await.unwrap();
+        assert_eq!(device.address(), at(3), "{what}");
+        client.sweep();
+        if burst {
+            bus.i_am(2, N);
+            for station in 100..200 {
+                bus.i_am(station, 2_000 + u32::from(station));
+            }
+        }
+        settle().await;
+        if over {
+            past_provisional().await;
+        }
+        bus.unsilence(2);
+        let wrote = device.write("ai:1 oos", "true", None).await;
+        if burst {
+            assert!(
+                matches!(wrote, Err(OpsError::Ambiguous { instance: N, .. })),
+                "{what}: {wrote:?}"
+            );
+        } else {
+            wrote.unwrap();
+        }
+        assert_eq!(requests(&sent, WRITE, 3), usize::from(!burst), "{what}");
+        stop(servers).await;
+    }
+}

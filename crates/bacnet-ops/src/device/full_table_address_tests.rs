@@ -17,7 +17,9 @@ use bacnet_types::error::Error;
 use super::first_contact_tests::lab_with;
 use super::full_table_tests::{fill, fill_reserve, watched_on};
 use super::routed_tests::Routed;
-use super::test_bus::{Bus, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
+use super::test_bus::{
+    Bus, N, at, mac, name_of, past_provisional, requests, server, settle, stop, who_is,
+};
 use super::*;
 use crate::inventory::InventoryOptions;
 use crate::watch::{Binding, State};
@@ -271,6 +273,41 @@ async fn a_pinned_handle_whose_row_went_names_the_full_table() {
     );
     assert_eq!(client.device_table_drops(), drops + 1);
     assert_full(name_of(&pinned).await);
+    lab.stop().await;
+}
+
+/// The same with another station that claims the handle's instance, and
+/// answers as it, in the table: the answer that found no room isn't taken
+/// for the silence of the handle's own station (#2833), so the handle stays,
+/// and reads there once there is room.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_answer_moves_no_following_handle() {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    lab.discover().await;
+    let following = lab.client.device("3:1001").await.unwrap();
+    let six = DeviceAddress::new(3, &mac(6)).unwrap();
+    assert_eq!(following.address(), six);
+    lab.servers
+        .push(server(lab.three.port(8), N, "impostor").await);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let low = lab.client.low_level();
+    low.clear_devices().await;
+    lab.near.i_am_from(254, Some((3, &mac(8))), N);
+    settle().await;
+    fill(&lab.near, low).await;
+    fill_reserve(&lab.near, low, 0).await;
+
+    let error = name_of(&following).await.unwrap_err();
+    assert!(
+        matches!(&error, OpsError::NoRoomForRoute { address } if *address == six),
+        "{error:?}"
+    );
+    assert_eq!(following.address(), six);
+    low.clear_devices().await;
+    lab.near.i_am_from(254, Some((3, &mac(8))), N);
+    settle().await;
+    assert_eq!(name_of(&following).await.unwrap(), "on three");
+    assert_eq!(following.address(), six);
     lab.stop().await;
 }
 
