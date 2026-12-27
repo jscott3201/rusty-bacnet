@@ -514,7 +514,10 @@ impl<T: TransportPort + 'static> Device<T> {
         match probed.unwrap_or(Some(true)) {
             Some(true) => {}
             // The device's silence, not the object's.
-            Some(false) => return self.went_silent(&error.to_string()),
+            Some(false) => {
+                let no_room = self.no_room(&error);
+                return self.went_silent(&error.to_string(), no_room);
+            }
             None => return self.ask_failed(purpose, process, at),
         }
         match purpose {

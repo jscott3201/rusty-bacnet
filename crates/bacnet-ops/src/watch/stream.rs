@@ -183,6 +183,13 @@ pub struct Update {
     pub moved: Option<Moved>,
     /// How its watch goes.
     pub state: State,
+    /// Why the point is polled or not live, in words for a person to read:
+    /// the hub's [`Snapshot::note`]. It can say more than the reason in
+    /// `state`, which is the one to act on: that the latest poll failed, or
+    /// that a device behind a router isn't found while the discovery table
+    /// is full (4,096 addresses), so that an I-Am from it may have been
+    /// dropped.
+    pub note: Option<String>,
     /// The property's value as last read or notified (an object watch's
     /// Present_Value), its text naming the object's units or state when
     /// the first read had them.
@@ -372,7 +379,7 @@ pub(super) fn listen(shared: &Shared, listener: Listener) {
 fn update(shared: &Shared, mark: Mark) -> Update {
     let point = shared.point.clone();
     let (property, _) = point.property();
-    let ((rows, via, state, cov, failure, updated), (at, instance, moved), checks) = {
+    let ((rows, via, state, note, cov, failure, updated), (at, instance, moved), checks) = {
         let entry = shared.lock();
         let snapshot = &entry.snapshot;
         (
@@ -380,6 +387,7 @@ fn update(shared: &Shared, mark: Mark) -> Update {
                 snapshot.rows.clone(),
                 snapshot.via,
                 State::of(snapshot),
+                snapshot.note.clone(),
                 snapshot.cov,
                 entry.failure.clone(),
                 entry.wall,
@@ -399,6 +407,7 @@ fn update(shared: &Shared, mark: Mark) -> Update {
         instance,
         moved,
         state,
+        note,
         value,
         error,
         status_flags: status_flags(&rows),

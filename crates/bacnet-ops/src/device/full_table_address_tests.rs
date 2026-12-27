@@ -11,16 +11,20 @@ use std::time::Duration;
 
 use bacnet_encoding::apdu::Apdu;
 use bacnet_transport::test_transport::{SendMode, TestTransport};
-use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
+use bacnet_types::enums::{
+    ConfirmedServiceChoice, ObjectType, PropertyIdentifier, UnconfirmedServiceChoice,
+};
 use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
 
 use super::first_contact_tests::lab_with;
 use super::full_table_tests::{fill, fill_reserve, watched_on};
 use super::routed_tests::Routed;
-use super::test_bus::{Bus, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
+use super::test_bus::{Bus, N, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
 use super::*;
 use crate::inventory::InventoryOptions;
-use crate::watch::{Binding, State};
+use crate::watch::hub::{Hub, Lease, MissingDevice, Phase, Source, WatchOptions};
+use crate::watch::{Binding, Point, State, Watched, Why};
 
 /// Station 5 of network 2, behind the router.
 const FAR: &str = "2:0x0A000005BAC0";
@@ -94,13 +98,10 @@ async fn a_routed_address_without_a_row_names_the_full_table() {
     assert!(client.unanswered_recently(&far()));
     assert!(client.answer_dropped_recently(&far()));
 
-    // The watch's own note still says only that the table knows no router
-    // to the network: it doesn't name the full table yet.
     let update = watched_on(client, Binding::At(far())).await;
-    assert!(
-        matches!(update.state, State::Unreachable { .. }),
-        "{update:?}"
-    );
+    let why = Why::Missing;
+    assert_eq!(update.state, State::Unreachable { why }, "{update:?}");
+    assert!(names_the_table(update.note), "the hub's own words");
     let read = ConfirmedServiceChoice::READ_PROPERTY;
     assert_eq!(requests(&lab.sent, read, 254), 0, "nothing to the router");
 
@@ -302,4 +303,229 @@ async fn a_following_handle_whose_devices_answer_found_no_room_says_so() {
         "{error:?}"
     );
     lab.stop().await;
+}
+
+/// Whether a watch's `note`, which names [`FAR`] as not found, says that
+/// the table is full.
+fn names_the_table(note: Option<String>) -> bool {
+    let note = note.expect("a note");
+    assert!(note.contains(FAR), "{note}");
+    let full = note.contains("is full (4,096 addresses)");
+    assert_eq!(full, note.contains("may have been dropped"), "{note}");
+    full
+}
+
+/// A point of the station at [`far`], named by `device`.
+fn point(device: Binding) -> Point {
+    Point {
+        device,
+        object: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
+        watched: Watched::Object,
+    }
+}
+
+/// How `lease`'s watch goes, but for its note.
+fn standing(lease: &Lease) -> (Phase, Option<Source>, Option<Why>) {
+    let snapshot = lease.snapshot();
+    (snapshot.state, snapshot.source, snapshot.why)
+}
+
+/// A watch by the address of a station the table has never held: its note
+/// names the full table, or the empty one that knows no router, as each try
+/// finds it. The state and the reason are the same, whether the hub waits
+/// for the station or gives it up. Once the station is found the point is
+/// read, and has no note.
+#[tokio::test(start_paused = true)]
+async fn a_watch_names_the_full_table_while_it_is_full() {
+    let lab = Routed::new(|near| near.port(1)).await;
+    let (client, low) = (&lab.client, lab.client.low_level());
+    let far_point = || point(Binding::At(far()));
+    for missing in [MissingDevice::Fail, MissingDevice::Poll] {
+        low.clear_devices().await;
+        let options = WatchOptions {
+            missing,
+            ..WatchOptions::default()
+        };
+        // Past the longest wait between two tries.
+        let next_try = options.poll_backoff.longest + Duration::from_secs(1);
+        let hub = Hub::new(client.clone(), options.clone()).unwrap();
+        let plain = hub.watch(far_point()).unwrap();
+        settle().await;
+        assert!(!names_the_table(plain.snapshot().note));
+        fill(&lab.near, low).await;
+        if missing == MissingDevice::Fail {
+            // Given up, so not tried again, nor its note changed.
+            tokio::time::sleep(next_try).await;
+            assert!(!names_the_table(plain.snapshot().note));
+            let hub = Hub::new(client.clone(), options).unwrap();
+            let full = hub.watch(far_point()).unwrap();
+            settle().await;
+            assert!(names_the_table(full.snapshot().note));
+            assert_eq!(standing(&full), standing(&plain));
+            assert_eq!(standing(&full), (Phase::Gone, None, Some(Why::Missing)));
+            continue;
+        }
+        let waits = (Phase::Unreachable, Some(Source::Poll), Some(Why::Missing));
+        assert_eq!(standing(&plain), waits);
+        tokio::time::sleep(next_try).await;
+        assert!(names_the_table(plain.snapshot().note));
+        assert_eq!(standing(&plain), waits);
+        // Room again, and still no row for the station.
+        low.clear_devices().await;
+        tokio::time::sleep(next_try).await;
+        assert!(!names_the_table(plain.snapshot().note));
+        assert_eq!(standing(&plain), waits);
+        client.device(FAR).await.unwrap();
+        tokio::time::sleep(next_try).await;
+        assert_eq!(plain.snapshot().state, Phase::Live);
+        assert_eq!(plain.snapshot().note, None);
+    }
+    lab.stop().await;
+}
+
+/// The lab with [`far`]'s row in the table and then gone, with the station,
+/// so nothing brings it back: what `watched` watches while the row is there,
+/// and the table `filled` after that or left empty.
+async fn row_gone<W>(
+    filled: bool,
+    watched: impl FnOnce(&Client<TestTransport>) -> W,
+) -> (Routed, W) {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    let on_two = lab.servers.remove(0);
+    lab.discover().await;
+    let watched = watched(&lab.client);
+    past_provisional().await;
+    stop(vec![on_two]).await;
+    lab.client.low_level().clear_devices().await;
+    if filled {
+        fill(&lab.near, lab.client.low_level()).await;
+    }
+    (lab, watched)
+}
+
+/// The station's row goes while its points are watched, one subscribed and
+/// one polled. They turn unreachable alike with the table full and with
+/// room, for the same reasons; only the note differs, and changes as the
+/// table fills and empties. A point that follows the instance isn't told of
+/// the table, which keeps room for the answer of its device.
+#[tokio::test(start_paused = true)]
+async fn a_watched_station_whose_row_goes_names_the_full_table() {
+    let mut after = Vec::new();
+    for filled in [false, true] {
+        let (lab, (hubs, leases)) = row_gone(filled, |client| {
+            // The second point of the first hub finds no subscription left.
+            let one = WatchOptions {
+                max_subscriptions: Some(1),
+                ..WatchOptions::default()
+            };
+            let hubs = [one, WatchOptions::default()]
+                .map(|options| Hub::new(client.clone(), options).unwrap());
+            let units = Watched::Property {
+                property: PropertyIdentifier::UNITS,
+                index: None,
+            };
+            let polled = Point {
+                watched: units,
+                ..point(Binding::At(far()))
+            };
+            let follows = Binding::Follows {
+                instance: N,
+                network: Some(2),
+            };
+            let leases = [
+                hubs[0].watch(point(Binding::At(far()))).unwrap(),
+                hubs[0].watch(polled).unwrap(),
+                hubs[1].watch(point(follows)).unwrap(),
+            ];
+            (hubs, leases)
+        })
+        .await;
+        let low = lab.client.low_level();
+        let notes = || {
+            leases.each_ref().map(|lease| {
+                let snapshot = lease.snapshot();
+                (snapshot.state == Phase::Unreachable).then(|| names_the_table(snapshot.note))
+            })
+        };
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        // Nothing asks for the following one before its next renewal.
+        assert_eq!(notes(), [Some(filled), Some(filled), None]);
+        let stands = leases.each_ref().map(standing);
+        match filled {
+            true => low.clear_devices().await,
+            false => fill(&lab.near, low).await,
+        }
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        assert_eq!(notes(), [Some(!filled), Some(!filled), None]);
+        assert_eq!(leases.each_ref().map(standing), stands);
+        after.push(stands);
+        // Past that, when each is polled.
+        if !filled {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            assert_eq!(notes(), [Some(true), Some(true), Some(false)]);
+        }
+        drop(hubs);
+        lab.stop().await;
+    }
+    assert_eq!(after[0], after[1]);
+    let unreachable = Phase::Unreachable;
+    assert_eq!(
+        (after[0][0].0, after[0][0].1),
+        (unreachable, Some(Source::Cov))
+    );
+    assert_eq!(
+        (after[0][1].0, after[0][1].1),
+        (unreachable, Some(Source::Poll))
+    );
+}
+
+/// A silent station whose row the full table holds has a way there: the
+/// table has nothing to do with it, and the note doesn't name it.
+#[tokio::test(start_paused = true)]
+async fn a_silent_station_with_a_row_is_silent_in_a_full_table() {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    let on_two = lab.servers.remove(0);
+    lab.discover().await;
+    fill(&lab.near, lab.client.low_level()).await;
+    let options = WatchOptions {
+        subscribe: false,
+        ..WatchOptions::default()
+    };
+    let hub = Hub::new(lab.client.clone(), options).unwrap();
+    let lease = hub.watch(point(Binding::At(far()))).unwrap();
+    settle().await;
+    assert_eq!(lease.snapshot().state, Phase::Live);
+    stop(vec![on_two]).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let snapshot = lease.snapshot();
+    assert_eq!(snapshot.state, Phase::Unreachable);
+    let note = snapshot.note.expect("why it is unreachable");
+    assert!(!note.contains("table"), "{note}");
+    lab.stop().await;
+}
+
+/// A subscribed point with nothing polled beside it: its next renewal fails,
+/// and the point, asked alone then, has no way to its device. That is the
+/// device's silence, as in a poll, so the note says at once what is known of
+/// the table, not first when the point is subscribed again.
+#[tokio::test(start_paused = true)]
+async fn a_subscribed_point_with_no_way_left_names_the_full_table() {
+    for filled in [false, true] {
+        let (lab, (hub, lease)) = row_gone(filled, |client| {
+            let hub = Hub::new(client.clone(), WatchOptions::default()).unwrap();
+            let lease = hub.watch(point(Binding::At(far()))).unwrap();
+            (hub, lease)
+        })
+        .await;
+        while lease.snapshot().state == Phase::Live {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let failed = standing(&lease);
+        assert!(matches!(failed.2, Some(Why::Lapsed(Some(_)))), "{failed:?}");
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(names_the_table(lease.snapshot().note), filled);
+        assert_eq!(standing(&lease), failed);
+        drop(hub);
+        lab.stop().await;
+    }
 }

@@ -77,10 +77,20 @@ pub(super) async fn alone<T: TransportPort + 'static>(
         {
             Ok(way) => way,
             Err(error) => {
-                let first = asks.first().map(|ask| ask.key);
+                let reply = match error {
+                    // As in [`probe`]: the device is gone.
+                    Error::UnknownDevice { .. } => {
+                        found.probed = Some(Probed {
+                            missed: Vec::new(),
+                            end: ProbeEnd::Silent(None),
+                        });
+                        Reply::Nothing(error)
+                    }
+                    _ => Reply::Failed(error),
+                };
                 found
                     .replies
-                    .extend(first.map(|key| (key, Reply::Failed(error))));
+                    .extend(asks.first().map(|ask| (ask.key, reply)));
                 return;
             }
         };

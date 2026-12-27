@@ -167,6 +167,37 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.fail("it found the station")
 
+    async def test_a_watch_says_that_the_table_is_full(self):
+        # A handle made while the table had room, its row gone since.
+        await self.client.clear_devices()
+        handle = await self.client.device("5:0x0a")
+        await self.client.clear_devices()
+        await self.fill()
+
+        async def noted(watch, full):
+            """The next update of a point not found whose note names the
+            full table, or doesn't."""
+            async for update in watch:
+                if update.state == "unreachable" and ("is full" in update.note) == full:
+                    return update
+
+        async with asyncio.timeout(40), await handle.watch(["ai:1"]) as watch:
+            updates = [await noted(watch, True)]
+            # Room again, and the station still not found.
+            await self.client.clear_devices()
+            updates.append(await noted(watch, False))
+            for update in updates:
+                self.assertIn("no route to 5:0x0A", update.note)
+                self.assertEqual((update.why.kind, update.why.error), ("missing", None))
+            self.assertEqual(str(updates[0].why), str(updates[1].why))
+            # Found again, so there is nothing to say of the way there.
+            await self.client.device("5:0x0a")
+            async for update in watch:
+                if update.value is not None:
+                    self.assertNotIn("no route", update.note or "")
+                    return
+        self.fail("the watch ended")
+
     async def test_a_silent_station_is_called_silent_in_a_full_table(self):
         # Nothing on network 6 answers, so no I-Am was dropped: the table
         # isn't named, at once or while the client asks no more.

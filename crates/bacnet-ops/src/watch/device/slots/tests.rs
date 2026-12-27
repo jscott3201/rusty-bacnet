@@ -242,7 +242,7 @@ async fn a_cancel_waits_out_the_silence_holding_nothing_up() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
-    device.went_silent("no answer");
+    device.went_silent("no answer", None);
     cancel(&mut device, 1);
     device.ops.push_back(Op::Locate(LAB));
     assert!(device.launch().is_some(), "the locate goes");
@@ -294,7 +294,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
-    device.went_silent("no answer");
+    device.went_silent("no answer", None);
     cancel(&mut device, 1);
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the probe goes first");
@@ -311,7 +311,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let value = Ok(Bytes::from_static(&[0x44, 0, 0, 0, 0]));
     device.done(Done::Probes(probed(ProbeEnd::Answered(2, value))));
     assert!(!device.line.is_silent(), "the device answers");
-    device.went_silent("no answer");
+    device.went_silent("no answer", None);
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the next one's probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits again");

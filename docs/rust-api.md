@@ -15179,6 +15179,10 @@ An `Update` (`#[non_exhaustive]`) carries:
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's
   own increment) or `Silent` (a check read found the subscription silent);
+- `note`, why the point is polled or not live in words for a person, the text
+  `hub::Snapshot::note` holds. It can say more than `why`, which is the one to
+  act on: that the latest poll failed, or that a device behind a router isn't
+  found while the client's discovery table is full;
 - `value` (a `Value`, an object watch's Present_Value, named by the units
   and state texts the first read had) and `error`: `value` alone is
   current; both together, a value read earlier while the latest read
@@ -15278,7 +15282,9 @@ it was last asked; the next asks for one of its points, and so on by turns.
   larger `n`; each probe takes one timeout more. A device behind a router is
   silent too while no router to its network is known any more, whatever
   `watch::hub::WatchOptions::missing` says: that setting is for a point whose
-  device no way was ever known to.
+  device no way was ever known to. Only the device's row in the discovery table
+  names that router, so when there is none and the table is full (4,096
+  addresses), the `note` of each point named by the device's address says so.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
