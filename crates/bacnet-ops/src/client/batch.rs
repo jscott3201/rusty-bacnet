@@ -20,11 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_client::host::with_origin;
-use bacnet_services::rpm::ReadAccessResult;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
-use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::error::{Error, RemoteError};
+use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 
@@ -32,6 +31,9 @@ use super::{ReadVia, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::RequestLimits;
+
+mod matching;
+pub(crate) use matching::is_element;
 
 /// Rows read by one ReadPropertyMultiple.
 pub(crate) const MAX_BATCH: usize = 16;
@@ -66,8 +68,9 @@ pub(crate) struct BatchRow<K> {
     pub(crate) origin: Option<Origin>,
 }
 
-/// A row the device's ReadPropertyMultiple answer left out: no result for
-/// its object where the answer should have had one.
+/// A row the device's ReadPropertyMultiple answer left out: it holds
+/// nothing for any of the properties the row reads, or nothing that can be
+/// told to be theirs ([`matching`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Missing;
 
@@ -75,7 +78,13 @@ pub(crate) struct Missing;
 #[derive(Debug)]
 pub(crate) struct Batched<K> {
     /// The rows read, in the order asked for, each its properties as read
-    /// or [`Missing`]. The rows after them weren't read: see `stopped`.
+    /// or [`Missing`]. A row's entries line up with its
+    /// [`BatchRow::wanted`]: one a reference, in order, a property the
+    /// device's answer holds nothing for being [`PropertyError::NoValue`],
+    /// so a caller pairs the two by position and needs no index here. Only
+    /// a row read property by property has fewer: the first
+    /// [`BatchRow::one_by_one`] of them, or those read before it was cut
+    /// short (`partial`). The rows after these weren't read: see `stopped`.
     pub(crate) rows: Vec<(K, Result<Vec<RawRow>, Missing>)>,
     /// The device refused RPM during this read.
     pub(crate) refused_rpm: bool,
@@ -260,17 +269,6 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
     Ok(read)
 }
 
-/// Whether `result` answers a read of `object`: it names that object, or
-/// a Device object for one asked by the wildcard instance, which the
-/// device answers as its own.
-fn answers(object: ObjectIdentifier, result: &ReadAccessResult) -> bool {
-    let named = result.object_identifier;
-    named == object
-        || (object.object_type() == ObjectType::DEVICE
-            && object.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE
-            && named.object_type() == ObjectType::DEVICE)
-}
-
 /// `rows` in batches of at most [`MAX_BATCH`] rows and
 /// [`MAX_BATCH_PROPERTIES`] properties; a row asking for more is a batch of
 /// its own. Rows that only ride with others ([`BatchRow::one_by_one`] 0)
@@ -388,54 +386,7 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     };
     drop(turn);
     let ack = ack?;
-    // Each row takes a result not yet taken that names its object,
-    // wherever the answer put it: a device may answer out of order. Of two
-    // such results (two rows for one object), the first whose first
-    // property is the row's first wanted one, else the first of them. A
-    // row with none is missing, and the rows after it still find theirs; a
-    // result nobody asked for is left untaken.
-    let mut results: Vec<Option<ReadAccessResult>> = ack
-        .list_of_read_access_results
-        .into_iter()
-        .map(Some)
-        .collect();
-    Ok(batch
-        .iter()
-        .map(|row| {
-            let fits = |slot: &Option<ReadAccessResult>, exactly: bool| {
-                slot.as_ref().is_some_and(|result| {
-                    let first = result.list_of_results.first();
-                    let wanted = row.wanted.first().map(|&(property, _)| property);
-                    answers(row.object, result)
-                        && (!exactly || first.map(|e| e.property_identifier) == wanted)
-                })
-            };
-            let at = results
-                .iter()
-                .position(|slot| fits(slot, true))
-                .or_else(|| results.iter().position(|slot| fits(slot, false)));
-            let found = at.and_then(|at| results[at].take());
-            let Some(result) = found else {
-                return (row.key, Err(Missing));
-            };
-            let rows: Vec<RawRow> = result
-                .list_of_results
-                .into_iter()
-                .map(|element| {
-                    let value = match (element.property_value, element.error) {
-                        // A slice of the received answer, kept without a copy.
-                        (Some(value), _) => Ok(value),
-                        (None, Some((class, code))) => {
-                            Err(PropertyError::Remote(RemoteError::Error { class, code }))
-                        }
-                        (None, None) => Err(PropertyError::NoValue),
-                    };
-                    (element.property_identifier, value)
-                })
-                .collect();
-            (row.key, Ok(rows))
-        })
-        .collect())
+    Ok(matching::matched(batch, ack.list_of_read_access_results))
 }
 
 #[cfg(test)]

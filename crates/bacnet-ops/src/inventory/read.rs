@@ -431,24 +431,18 @@ pub(super) async fn records<T: TransportPort + 'static>(
         if sent && answer.is_none() && (stopped.is_some() || cancelled) {
             break;
         }
-        // In the order asked for, the summary's rows in their places. A
-        // property the answer left out, or every property of an object it
-        // left out, has no value.
-        let mut answer: Vec<Option<RawRow>> = answer
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
-            .map(Some)
-            .collect();
+        // In the order asked for, the summary's rows in their places. The
+        // answer's line up with the properties asked for ([`asked`]), those
+        // left once the summary's are out; every property of an object it
+        // left out has no value.
+        let mut answer = answer.and_then(Result::ok).unwrap_or_default().into_iter();
         let all = properties(object.object_type(), options)
             .into_iter()
             .map(
                 |property| match own.and_then(|own| own.row(object, property)) {
                     Some(row) => row.clone(),
                     None => answer
-                        .iter_mut()
-                        .find(|slot| slot.as_ref().is_some_and(|(read, _)| *read == property))
-                        .and_then(Option::take)
+                        .next()
                         .unwrap_or((property, Err(PropertyError::NoValue))),
                 },
             )

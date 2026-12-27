@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
-use bacnet_services::rpm::ReadPropertyMultipleACK;
+use bacnet_services::rpm::{ReadPropertyMultipleACK, ReadResultElement};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{AbortReason, ErrorClass, ObjectType, PropertyIdentifier, RejectReason};
@@ -639,8 +639,10 @@ impl std::fmt::Display for ListStop {
 
 /// The properties an RPM answer holds, each its value or the device's
 /// error for it, as the rows every read here returns. For a caller that
-/// sends ReadPropertyMultiple itself through the client, such as the CLI's
-/// one-shot reads.
+/// asks for whole properties by ReadPropertyMultiple itself through the
+/// client, such as the CLI's one-shot reads: a row says nothing of an array
+/// index, so an element the device sent with one is no answer to such a
+/// read and is left out (#3158).
 ///
 /// Each value is a slice of `ack`'s buffer, not a copy: keeping one keeps
 /// the whole answer's buffer alive. Copy a value out
@@ -650,18 +652,21 @@ pub fn rpm_rows(ack: ReadPropertyMultipleACK) -> Vec<RawRow> {
     ack.list_of_read_access_results
         .into_iter()
         .flat_map(|result| result.list_of_results)
-        .map(|element| {
-            let value = match (element.property_value, element.error) {
-                // A slice of the received answer, kept without a copy.
-                (Some(value), _) => Ok(value),
-                (None, Some((class, code))) => {
-                    Err(PropertyError::Remote(RemoteError::Error { class, code }))
-                }
-                (None, None) => Err(PropertyError::NoValue),
-            };
-            (element.property_identifier, value)
-        })
+        .filter(|element| element.property_array_index.is_none())
+        .map(|element| (element.property_identifier, element_value(element)))
         .collect()
+}
+
+/// What an RPM answer's `element` holds: its value, a slice of the received
+/// answer kept without a copy, or the device's error.
+pub(crate) fn element_value(element: ReadResultElement) -> Result<Bytes, PropertyError> {
+    match (element.property_value, element.error) {
+        (Some(value), _) => Ok(value),
+        (None, Some((class, code))) => {
+            Err(PropertyError::Remote(RemoteError::Error { class, code }))
+        }
+        (None, None) => Err(PropertyError::NoValue),
+    }
 }
 
 /// The error for an Object_List that claims `total` elements, more than

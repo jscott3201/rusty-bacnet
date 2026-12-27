@@ -35,8 +35,9 @@ use super::shared::{Registry, Shared};
 use super::{Point, Watched};
 use bacnet_client::client::{DeviceEvent, DeviceEventKind};
 
+use crate::client::batch::is_element;
 use crate::device::{ClientEvent, DeviceAddress};
-use crate::format::{RawRow, decode_all};
+use crate::format::RawRow;
 
 /// What the receiver hears besides the notifications: the client's own
 /// events and the discovery table's.
@@ -184,9 +185,10 @@ pub(super) fn belongs(
 /// Whether `value` is one a point keeps: for an object watch, any value
 /// (what is kept is limited in [`merge`]); for a property watch, its
 /// property, at its element when it watches one. A value that names no
-/// element is taken as that element only when it decodes to a single
-/// value, as some devices send it; a whole array without an index is
-/// dropped, keeping the previous value.
+/// element is taken as that element only when it can be that element alone
+/// ([`is_element`]), as some devices send it: a single value, which for an
+/// array's size (index 0) must be an Unsigned. Any other value without an
+/// index, such as a whole array, is dropped, keeping the previous value.
 fn watched_value(point: &Point, value: &BACnetPropertyValue) -> bool {
     match point.watched {
         Watched::Object => true,
@@ -196,7 +198,7 @@ fn watched_value(point: &Point, value: &BACnetPropertyValue) -> bool {
                     None => value.property_array_index.is_none(),
                     Some(index) => match value.property_array_index {
                         Some(i) => i == index,
-                        None => decode_all(&value.value).is_some_and(|v| v.len() == 1),
+                        None => is_element(index, &value.value),
                     },
                 }
         }

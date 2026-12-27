@@ -238,6 +238,8 @@ impl std::error::Error for WatchError {}
 #[cfg(test)]
 mod ack_slices_tests;
 #[cfg(test)]
+mod altered_answer_tests;
+#[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
 mod cap_tests;
