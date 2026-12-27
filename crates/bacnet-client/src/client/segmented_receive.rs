@@ -5,7 +5,8 @@
 //! `handle_segmented_complex_ack` runs two steps in turn: `admit_segment`
 //! admits the segment to its transaction, and `receive_admitted_segment`
 //! takes it into the transaction's reassembly session, acknowledges the
-//! window and completes the transaction on the final segment.
+//! first segment, the end of each window and the final segment, and completes
+//! the transaction on the final one.
 //!
 //! The log lines moved with the code, so their target is now
 //! `bacnet_client::client::segmented_receive`, not
@@ -222,8 +223,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     /// Take an admitted segment into its transaction's reassembly session,
-    /// opening the session on the first: store it, acknowledge the window,
-    /// and complete the transaction once the final segment is in.
+    /// opening the session on the first: store it, acknowledge the first, the
+    /// end of a window and the final one, and complete the transaction once
+    /// the final segment is in.
     ///
     /// Not an `async fn`, for the reason `handle_segmented_complex_ack`
     /// gives: the arguments are taken apart here and the block captures the
@@ -250,7 +252,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             seq,
         } = admitted;
         async move {
-            let proposed_ws = ack.proposed_window_size.unwrap_or(1);
             let state = seg_state
                 .entry(key.clone())
                 .or_insert_with(|| SegmentedReceiveState {
@@ -264,7 +265,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     last_sequence_number: 0,
                     duplicate_count: 0,
                     window_position: 0,
-                    actual_window_size: proposed_ws,
+                    // What the first segment proposes, within the range the
+                    // answer may state (Clause 5.4.4.3). It holds for the
+                    // whole transfer: a later segment's proposal isn't read.
+                    actual_window_size: ack.proposed_window_size.unwrap_or(1).clamp(1, 127),
                     accepted_segments: 0,
                 });
             // Compat-mode live read: the key already isolates contexts; the
@@ -406,8 +410,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             state.last_sequence_number = seq;
             state.window_position += 1;
 
-            // Per-window SegmentAck: only ack at window boundary or final segment (Clause 5.2.2)
-            let should_ack = !ack.more_follows || state.window_position >= state.actual_window_size;
+            // The first segment is acknowledged at once, whatever window it
+            // proposes: its server sent it alone and waits for the window
+            // (Clauses 5.4.4.2, 5.4.4.3 and 5.4.5.3, #3256). Then the last
+            // segment of each window, which begins after the last positive
+            // acknowledgement, and the final segment (Clause 5.4.4.4).
+            let should_ack = first_accepted_segment
+                || !ack.more_follows
+                || state.window_position >= state.actual_window_size;
 
             if should_ack {
                 state.window_position = 0;
