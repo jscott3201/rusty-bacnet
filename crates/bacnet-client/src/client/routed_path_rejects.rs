@@ -47,6 +47,9 @@
 //! - after one, while the reject may have been for another frame of this
 //!   client to that network, such as the acknowledgment of a notification or
 //!   an unconfirmed request ([`other_frames`], #3244);
+//! - always on a node with a server, whose replies and notifications go
+//!   over the same link: the client can't see them, and the reject may have
+//!   been for one (#3244);
 //! - once a segment of the device's answer was taken: the request reached
 //!   it, and the reject was for a SegmentACK or an Abort. The transaction
 //!   says so, whatever the time ([`Tsm::answer_has_begun`]).
@@ -223,9 +226,10 @@ impl RoutedPathLimits {
             return;
         };
         // #3240's record has nothing against the one frame. What else shows
-        // that the device may have it: an answer that has begun, or another
-        // frame the refusal may have been for.
+        // that the device may have it: a server beside this client, an answer
+        // that has begun, or another frame the refusal may have been for.
         let one_frame = one_frame
+            && !self.beside_server
             && !(tsm.lock()).answer_has_begun(&active.tsm_mac, active.invoke_id, &active.owner)
             && !(self.others)
                 .may_have_drawn_it(&active.path.immediate_router_mac, active.path.dnet);

@@ -531,7 +531,7 @@ and a write may have taken effect: after a retry or a segment, and after one
 frame while the reject may have been for an earlier request through the same
 router to the same network (#3240) or for another frame of the client's to it,
 such as the acknowledgment of a notification or an unconfirmed request (#3244),
-since a reject names no request. Its
+since a reject names no request; always for a client on a node with a server. Its
 text names the router in the link's own form (`10.0.0.1:47808`, `mstp:5`,
 `bip6:0x0004D2`, hex on BACnet/SC), the network, the reason by name and
 number, and which of those holds, such as "Reject-Message-To-Network from
@@ -11292,14 +11292,18 @@ when it was broadcast on this link. A request whose segmented answer has begun
 says so whatever the time. Nothing else changes: the reject ends the request
 at once, and the path's memory, limits and counters stay as they are. The
 notes make no path entry; there are at most 256, and past that the oldest
-frame counts for every path until its time is over. A client that
-acknowledges the notifications of many confirmed COV subscriptions behind one
-router therefore hears `false` for nearly every request refused there.
+frame counts for every path until its time is over. A client that takes
+confirmed notifications (COV or events) from behind a router acknowledges
+them all the time, so it hears `false` for nearly every request refused there.
+A watch of `bacnet-ops` doesn't cause that, however many points it has: it
+subscribes for unconfirmed notifications, which nobody acknowledges.
 
-The replies and notifications of a node's server role still sit outside: a
-reject for one can end the client's request to that network and say that the
-device never got it. Traffic through another router to that network is another
-path's.
+A node's server sends its replies and notifications over the same link, where
+the client can't see them, and a reject may be for one. A client beside a
+server therefore never says that the device did not get a request:
+`single_frame` is always `false` there. A silent client's node has no server,
+so its client gives the precise answer, as one with its own link does. Traffic
+through another router to that network is another path's.
 
 ### Property Access
 

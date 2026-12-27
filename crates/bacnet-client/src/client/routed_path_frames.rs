@@ -80,9 +80,10 @@
 //! The client's other frames to the network (its unconfirmed requests, its
 //! acknowledgements of notifications and the like) are noted apart, in
 //! [`super::other_frames`]: they change what a refused request says, and
-//! nothing of the above (#3244). A node's server replies and notifications
-//! sit outside both, as they always have. So does another router to the same
-//! network, which is another path.
+//! nothing of the above (#3244). Those of a node's server are in neither:
+//! the client can't see them, so beside a server a refused request never says
+//! that the device did not get it. Another router to the same network is
+//! another path.
 
 use std::time::Duration;
 
@@ -202,9 +203,9 @@ impl EarlierFrames {
 
 /// The time a path's rules go by. It is read when a request ended with a
 /// frame that may still draw a refusal, for a refusal while the path
-/// remembers such a frame, and to make room in a full table, and for the
-/// frames [`super::other_frames`] notes: never for a request answered on
-/// its first frame, which a test holds it to by counting.
+/// remembers such a frame, to make room in a full table, and for the frames
+/// [`super::other_frames`] notes: never for a request answered on its first
+/// frame, and not in segments, which a test holds it to by counting.
 pub(super) fn now() -> TokioInstant {
     #[cfg(test)]
     CLOCK_READS.set(CLOCK_READS.get() + 1);

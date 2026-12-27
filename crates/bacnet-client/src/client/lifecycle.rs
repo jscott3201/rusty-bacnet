@@ -400,7 +400,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // reports (#2826).
         let (network_report_tx, _) = broadcast::channel(NETWORK_REPORT_CHANNEL_CAPACITY);
         let network_report_tx_dispatch = network_report_tx.clone();
-        let routed_path_limits = Arc::new(RoutedPathLimits::new(&config.requests));
+        let beside_server = !inbound.answers_for_device();
+        let routed_path_limits = Arc::new(RoutedPathLimits::new(&config.requests, beside_server));
         let (number_tx, network_number_task) = if numbers {
             let owner = network_number::Owner {
                 discovery: Arc::clone(&device_table),

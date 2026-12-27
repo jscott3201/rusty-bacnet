@@ -233,10 +233,14 @@ reject may have been for an earlier request to that network
 acknowledgment of a notification or an unconfirmed request
 (#3244), since a reject names no request. After a request to
 that network got no answer, the ones that follow each other to
-a router that refuses it all say `None`. So does nearly every
-refused request to a network whose confirmed COV notifications
-the client keeps acknowledging: the reject may have been for an
-acknowledgment, so that is no fault.
+a router that refuses it all say `None`. A client that takes
+confirmed notifications (COV or events) from behind that router
+acknowledges them all the time, so nearly every request refused
+there says `None`: the reject may have been for an
+acknowledgment, so that is no fault. A `watch()` doesn't cause
+it, however many points it has. On an endpoint it is always
+`None`: its server sends over the same link, and the reject
+may have been for one of its messages.
 
 Attributes:
 

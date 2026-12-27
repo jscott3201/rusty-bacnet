@@ -56,11 +56,16 @@ pub struct NetworkReject {
     /// Then the device may have received the request, and a write may have
     /// taken effect.
     ///
-    /// A client that keeps sending such frames to the network hears `false`
-    /// nearly every time. One with many confirmed COV subscriptions behind a
-    /// router acknowledges their notifications all the time, so nearly every
-    /// request refused there is `false`. That is no fault: the reject may
-    /// have been for an acknowledgment.
+    /// A client that takes confirmed notifications, of COV or of events,
+    /// from behind that router acknowledges them all the time, so nearly
+    /// every request refused there is `false`. That is no fault: the reject
+    /// may have been for an acknowledgment. A watch of `bacnet-ops` doesn't
+    /// cause it, however many points it has: it subscribes for unconfirmed
+    /// notifications, which nobody acknowledges.
+    ///
+    /// It is always `false` for a client on a node with a server: the server
+    /// sends its replies and notifications over the same link, where the
+    /// client can't see them, and the reject may have been for one.
     pub single_frame: bool,
 }
 

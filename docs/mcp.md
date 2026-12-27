@@ -894,10 +894,7 @@ Nothing that needs traffic is offered.
   retry or a segment went first, or while the reject may have been for an
   earlier request or another message of this server's to that network,
   #2724, #3240, #3244. After a request got no answer, those that follow each
-  other to a network its router refuses all say `unknown`. So does nearly
-  every refused request to a network whose confirmed COV notifications this
-  server keeps acknowledging, as the reject may have been for an
-  acknowledgment: that is no fault),
+  other to a network its router refuses all say `unknown`),
   `timeout` (with `router_busy`, the router and network, when a router said
   it was busy before the request timed out) and `failed` did. An unknown tool or arguments outside the schema are
   JSON-RPC errors (-32602), and so is a tool this configuration doesn't

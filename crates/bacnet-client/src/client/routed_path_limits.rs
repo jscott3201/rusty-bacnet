@@ -231,15 +231,22 @@ pub(super) struct RoutedPathLimits {
     /// The client's other frames to networks behind routers, which a
     /// refusal may be for too (#3244).
     others: OtherFrames,
+    /// The client is on a node beside a server, whose replies and
+    /// notifications go over the same link unseen by the client. A refusal
+    /// may always be for one of them (#3244).
+    beside_server: bool,
 }
 
 impl RoutedPathLimits {
-    pub(super) fn new(requests: &RequestSettings) -> Self {
-        Self::with_capacity(
-            MAX_ROUTED_PATH_ENTRIES,
-            requests.apdu_timeout(),
-            u32::from(requests.apdu_retries()) + 1,
-        )
+    pub(super) fn new(requests: &RequestSettings, beside_server: bool) -> Self {
+        Self {
+            beside_server,
+            ..Self::with_capacity(
+                MAX_ROUTED_PATH_ENTRIES,
+                requests.apdu_timeout(),
+                u32::from(requests.apdu_retries()) + 1,
+            )
+        }
     }
 
     pub(super) fn with_capacity(capacity: usize, apdu_timeout: Duration, attempts: u32) -> Self {
@@ -257,6 +264,7 @@ impl RoutedPathLimits {
             apdu_timeout,
             window,
             others: OtherFrames::new(capacity, window),
+            beside_server: false,
         }
     }
 
