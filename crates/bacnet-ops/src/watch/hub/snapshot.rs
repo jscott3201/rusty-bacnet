@@ -32,12 +32,13 @@ pub enum Phase {
     /// watch reads one property or several (#2610). See
     /// [`Snapshot::note`], which holds the error's text.
     Failed,
-    /// The device is silent, it answers but not for this point
-    /// ([`Why::Unanswered`]), or no way to it is known ([`Why::Missing`]).
+    /// The device is silent, or no way to it is known any more; it answers
+    /// but not for this point ([`Why::Unanswered`]); or no way to it was ever
+    /// known ([`Why::Missing`]).
     Unreachable,
     /// The watch ended (the hub shut down).
     Stopped,
-    /// Nothing watches it any more: no route to its address is known and
+    /// Nothing watches it any more: no way to its address was ever known and
     /// [`WatchOptions::missing`](super::WatchOptions::missing) says not to
     /// wait ([`Why::Missing`]), its device answers at another address now
     /// ([`Why::Moved`]), or another device answers at its address

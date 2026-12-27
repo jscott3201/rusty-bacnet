@@ -2,15 +2,18 @@
 //! device's polls and starts, to tell a silent device from a silent object
 //! or a request too large for it.
 //!
-//! Each is sent once, so it waits one APDU timeout at most from when it goes
-//! out, and is charged to the hub and recorded as [`Origin::WatchPoll`],
-//! whatever job it belongs to. [`isolate`] says how a device's answers and
-//! silences are read.
+//! Each has as many attempts as the device needed last ([`Tries`]) unless
+//! the scheduler says how many, one for nearly every device, so it waits one
+//! APDU timeout at most from when it goes out. It is charged to the hub and
+//! recorded as [`Origin::WatchPoll`], whatever job it belongs to.
+//! [`isolate`] says how a device's answers and silences are read.
+//!
+//! [`Tries`]: crate::client::tries::Tries
 
 use std::sync::Arc;
 
 use bacnet_client::client::outcome::Origin;
-use bacnet_client::host::{single_attempt, with_origin};
+use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
 
@@ -20,6 +23,7 @@ use super::jobs::First;
 use super::shared::Shared;
 use crate::client::batch::BatchRow;
 use crate::client::batch::isolate::{self, Ask, Found, ProbeEnd, Probed, Probes, Reply, Way};
+use crate::client::tries::{Attempts, Tries};
 use crate::device::DeviceAddress;
 use crate::format::RawRow;
 
@@ -33,8 +37,8 @@ pub(super) struct Alone {
     pub(super) probed: Option<Probed<u32>>,
 }
 
-/// Whether the device at `address` is there, as `probes` tell. Not knowing the way there any more is no
-/// answer either.
+/// Whether the device at `address` is there, as `probes` tell. Not knowing
+/// the way there any more is no answer either.
 pub(super) async fn probe<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
@@ -42,8 +46,8 @@ pub(super) async fn probe<T: TransportPort + 'static>(
 ) -> Probed<u32> {
     let client = &inner.client;
     let probe = async {
-        match Way::to(client.low_level(), client.limits(), &address).await {
-            Ok(way) => way.probe(&probes, |_| false).await,
+        match Way::to(client.low_level(), client.limits(), &address, &probes.tries).await {
+            Ok(way) => way.probe(&probes, |_| ()).await,
             Err(error) => Probed {
                 missed: Vec::new(),
                 end: ProbeEnd::Silent(Some(error)),
@@ -53,13 +57,14 @@ pub(super) async fn probe<T: TransportPort + 'static>(
     with_origin(Origin::WatchPoll, probe).await
 }
 
-/// Send `asks` to the device at `address` one after another, up to the
-/// first left unanswered. That one is followed by `probes` unless the device is known to be there: `alive`, or it answered an ask
-/// before.
+/// Send `asks` to the device at `address` one after another, each with
+/// `attempts`, up to the first left unanswered. That one is followed by
+/// `probes`, as the device may have gone since its last answer, unless it is
+/// `known` to be the object's silence.
 pub(super) async fn alone<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
-    (asks, mut alive): (Vec<Ask<u32>>, bool),
+    (asks, attempts, known): (Vec<Ask<u32>>, Attempts, bool),
     probes: Probes<u32>,
 ) -> Alone {
     let client = &inner.client;
@@ -68,7 +73,8 @@ pub(super) async fn alone<T: TransportPort + 'static>(
         probed: None,
     };
     let ask = async {
-        let way = match Way::to(client.low_level(), client.limits(), &address).await {
+        let way = match Way::to(client.low_level(), client.limits(), &address, &probes.tries).await
+        {
             Ok(way) => way,
             Err(error) => {
                 let first = asks.first().map(|ask| ask.key);
@@ -79,17 +85,16 @@ pub(super) async fn alone<T: TransportPort + 'static>(
             }
         };
         for ask in &asks {
-            let reply = way.ask(ask).await;
+            let reply = way.ask(ask, attempts).await;
             let go_on = matches!(reply, Reply::Answer(_));
             let silent = matches!(reply, Reply::Nothing(_));
             found.replies.push((ask.key, reply));
-            if silent && !alive {
+            if silent && !known {
                 found.probed = Some(way.probe(&probes, |key| *key == ask.key).await);
             }
             if !go_on {
                 return;
             }
-            alive = true;
         }
     };
     with_origin(Origin::WatchPoll, ask).await;
@@ -106,10 +111,11 @@ pub(super) async fn large<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
     rows: Vec<BatchRow<u32>>,
+    tries: Tries,
 ) -> Result<(), Error> {
     let client = &inner.client;
     let ask = async {
-        let way = Way::to(client.low_level(), client.limits(), &address).await?;
+        let way = Way::to(client.low_level(), client.limits(), &address, &tries).await?;
         way.batch(&rows).await.map(drop)
     };
     with_origin(Origin::WatchPoll, ask).await
@@ -137,7 +143,7 @@ pub(super) async fn rescue<T: TransportPort + 'static>(
     let client = &inner.client;
     let row = first.row(shared.process, shared.point.object);
     let rescue = async {
-        let way = Way::to(client.low_level(), client.limits(), address).await?;
+        let way = Way::to(client.low_level(), client.limits(), address, &probes.tries).await?;
         let mut alone = isolate::row(&way, &row, whole, probes).await;
         let found = alone.found.take().expect("an unanswered request was given");
         if whole && let Some(size) = found.missed {
@@ -154,8 +160,8 @@ pub(super) async fn rescue<T: TransportPort + 'static>(
             // was left unanswered.
             reader.rpm &= !whole;
             let wanted = first.properties();
-            let texts = state_texts(&mut reader, shared.point.object, &wanted);
-            rows.extend(single_attempt(texts).await);
+            let texts = async { Ok(state_texts(&mut reader, shared.point.object, &wanted).await) };
+            rows.extend(probes.tries.send(way.needed(), texts).await?);
         }
         Ok(Rescued {
             first: Ok(rows),

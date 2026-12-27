@@ -117,7 +117,9 @@ pub struct WatchSettings {
     /// it doesn't answer for is unreachable
     /// ([`Why::Unanswered`](super::Why::Unanswered)). More than 1 suits a link
     /// that loses answers; each takes one APDU timeout more until a device
-    /// that is gone is reported.
+    /// that is gone is reported. For a device that takes longer than one
+    /// timeout to answer, see
+    /// [`WatchOptions::silent_after`](super::hub::WatchOptions::silent_after).
     pub silent_after: u8,
     /// Subscribe each point for COV where its device takes it; `false`
     /// polls every point and sends no subscription

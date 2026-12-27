@@ -14,8 +14,8 @@ use super::super::Why;
 use super::super::hub::{Lease, Phase, Source, WatchOptions};
 use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, lab_at, settle};
 use super::{
-    Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, values,
-    wait,
+    Case, EVERY, LONG, REQUESTS, TICK, asks_between, is_live, is_unreachable, live, polling,
+    unanswered, values, wait,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -63,21 +63,48 @@ async fn a_silent_object_leaves_the_others_live_and_on_time() {
             let from = Instant::now();
             let charged = case.lab.hub.inner.account.requests();
             let oldest = live(&healthy, run).await;
-            assert!(oldest <= EVERY + TICK, "{requests:?} {rpm} {oldest:?}");
             assert!(unanswered(&leases[1]), "{:?}", leases[1].snapshot());
-            let lost = case.lab.lost(from);
-            // Asked after 10, 20 and 40 s, and then once a minute.
+            // Asked after 10, 20 and 40 s, and then once a minute, each
+            // fourth twice at 6 s: 60 asks an hour, in 75 frames at most.
             let minutes = usize::try_from(run.as_secs() / 60).unwrap();
-            assert!(lost.len().abs_diff(minutes) <= 2, "{}", lost.len());
+            let twice = requests == (6, 3);
+            let polls = match rpm {
+                true => case.polls(from),
+                false => case.polls_by_rp(from),
+            };
+            let (asks, frames) = asks_between(&case, &polls);
+            assert!(asks.abs_diff(minutes) <= 2, "{asks}");
+            let repeats = if twice { asks.div_ceil(4) } else { 0 };
+            assert!(frames <= asks + repeats, "{asks} {frames}");
+            // Only the poll after a fourth ask is later than its interval.
+            let late = if twice { case.one } else { Duration::ZERO };
+            assert!(
+                oldest <= EVERY + late + TICK,
+                "{requests:?} {rpm} {oldest:?}"
+            );
+            let lost = case.lab.lost(from);
+            let most = minutes + 2 + if twice { minutes / 4 + 1 } else { 0 };
+            assert!(
+                lost.len() + 2 >= minutes && lost.len() <= most,
+                "{}",
+                lost.len()
+            );
             assert!(lost.iter().all(|l| l.service == RP && l.objects == [ai(2)]));
             let sent = case.sent(from);
             let most = 6 * minutes * (normal + 1);
             assert!(sent <= most, "{sent} requests, at most {most}");
             let charged = case.lab.hub.inner.account.requests() - charged;
-            assert_eq!(charged as usize, sent, "all the hub's");
-            for read in case.reads() {
-                assert_eq!((read.retries, read.origin), (0, Origin::WatchPoll));
+            // Charged once for a request, however often it was sent.
+            let reads = case.reads();
+            let repeats: usize = reads.iter().map(|read| usize::from(read.retries)).sum();
+            assert_eq!(charged as usize, sent - repeats, "all the hub's");
+            for read in &reads {
+                assert_eq!(read.origin, Origin::WatchPoll);
+                let most = u8::from(twice && read.timed_out);
+                assert!(read.retries <= most, "{read:?}");
             }
+            let asks = reads.iter().filter(|read| read.timed_out).count();
+            assert!(repeats <= asks.div_ceil(4), "{repeats} {asks}");
             drop(leases);
             case.lab.stop().await;
         }
@@ -175,16 +202,18 @@ async fn many_silent_objects_are_asked_one_after_each_poll() {
         assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
         let lost = case.lab.lost(from);
         let polls = case.polls(from);
+        // One between two polls, and two frames of it at 6 s for a fourth.
+        let (asks, frames) = asks_between(&case, &polls);
+        assert!(asks <= polls.len(), "{asks}");
+        let fourths = silent.len() * (asks / silent.len()).div_ceil(4);
+        let repeats = if requests == (6, 3) { fourths } else { 0 };
+        assert!(frames <= asks + repeats, "{asks} {frames}");
         assert!(lost.iter().all(|l| l.service == RP && l.objects.len() == 1));
         let asked: BTreeSet<u32> = lost
             .iter()
             .map(|l| l.objects[0].instance_number())
             .collect();
         assert_eq!(asked, silent, "each in turn");
-        for two in polls.windows(2) {
-            let asked = lost.iter().filter(|l| two[0] <= l.at && l.at < two[1]);
-            assert!(asked.count() <= 1, "one ask after a poll");
-        }
         // 40 points of 9 properties each, 3 points in a request.
         let read = case.sent(from) - lost.len();
         assert!(read <= polls.len() * 14, "{read} in {} polls", polls.len());

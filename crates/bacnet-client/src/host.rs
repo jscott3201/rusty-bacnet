@@ -19,11 +19,14 @@
 //!   request, what it names, and what it came back with.
 //! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
 //!   reads under it, so their request records name them (#3164).
-//! - [`single_attempt`]: the watch hub's probes and its asks of one object
-//!   run under it, so each ends after one APDU timeout (#3188).
+//! - [`with_attempts`]: the watch hub's probes and its asks of one object
+//!   run under it, so each ends after an APDU timeout or two, and the hub
+//!   learns how often a device had to be asked (#3188).
 
 use std::future::Future;
+use std::num::NonZeroU8;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 use bacnet_endpoint_core::seat::ClientSeat;
 use bacnet_transport::port::TransportPort;
@@ -47,10 +50,13 @@ pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output 
     crate::client::outcome::own(origin, request)
 }
 
-/// Run `requests` with a single attempt each: a confirmed request the client
-/// sends while polling it is not sent again when its timer runs out, and
-/// ends as a timeout then, however many retries the client's
-/// [`RequestSettings`](crate::client::RequestSettings) allow (#3188).
+/// Run `requests` with `most` attempts each, or as many as the client's
+/// [`RequestSettings`](crate::client::RequestSettings) allow if that is
+/// `None` or more: a confirmed request the client sends while polling them,
+/// sent so often, is not sent again when its timer runs out, and ends as a
+/// timeout then (#3188). `resent` is set to 0 here, and then to how often
+/// the last request that was sent again was, so it says how many attempts
+/// one request that was answered took: one more than that.
 ///
 /// The timer runs from the moment the frame is out, so a wait before that
 /// (for the client's pacing, or for the path to a network behind a router)
@@ -60,8 +66,12 @@ pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output 
 ///
 /// For the workspace's own crates: how often an application's requests are
 /// sent again is its client's setting.
-pub fn single_attempt<F: Future>(requests: F) -> impl Future<Output = F::Output> {
-    crate::client::single_attempt::scope(requests)
+pub fn with_attempts<F: Future>(
+    most: Option<NonZeroU8>,
+    resent: &Arc<AtomicU8>,
+    requests: F,
+) -> impl Future<Output = F::Output> {
+    crate::client::attempts::scope(most, resent, requests)
 }
 
 /// Keeps [`NodeClient`] to this crate's own client.

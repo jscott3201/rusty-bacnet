@@ -3,19 +3,22 @@
 //! request too large for the device ([`size`]). On paused time, with each
 //! of [`REQUESTS`].
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use bacnet_client::client::outcome::{Origin, Outcome, RequestRecord, Service};
 use bacnet_client::client::{ClientOptions, outcome};
 use bacnet_types::enums::ConfirmedServiceChoice;
+use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
 use super::Why;
 use super::hub::{Lease, Phase, Reads, WatchOptions};
 use super::origin_tests::Records;
-use super::test_lab::{Lab, RP, RPM, ai, object};
+use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 
+mod back;
 mod device;
 mod object;
 mod size;
@@ -99,16 +102,36 @@ impl Case {
     /// When each poll at or after `from` went: a ReadPropertyMultiple a
     /// second or more after the last.
     fn polls(&self, from: Instant) -> Vec<Instant> {
-        let mut polls: Vec<Instant> = Vec::new();
-        let mut last = None;
-        for at in self.lab.sent_at(RPM).into_iter().filter(|at| *at >= from) {
-            if last.is_none_or(|last| at > last + Duration::from_secs(1)) {
-                polls.push(at);
-            }
-            last = Some(at);
-        }
-        polls
+        let sent = self.lab.sent_at(RPM).into_iter();
+        bursts(sent.filter(|at| *at >= from))
     }
+
+    /// The same for a device read by ReadProperty: those it answered.
+    fn polls_by_rp(&self, from: Instant) -> Vec<Instant> {
+        let mut lost = self.lab.lost(from).into_iter().map(|lost| lost.at);
+        let mut next = lost.next();
+        let sent = self.lab.sent_at(RP).into_iter();
+        bursts(sent.filter(|at| {
+            let answered = next != Some(*at);
+            if !answered {
+                next = lost.next();
+            }
+            *at >= from && answered
+        }))
+    }
+}
+
+/// The first of each run of `sent` less than a second apart.
+fn bursts(sent: impl Iterator<Item = Instant>) -> Vec<Instant> {
+    let mut first: Vec<Instant> = Vec::new();
+    let mut last = None;
+    for at in sent {
+        if last.is_none_or(|last| at > last + Duration::from_secs(1)) {
+            first.push(at);
+        }
+        last = Some(at);
+    }
+    first
 }
 
 /// A read as its record has it.
@@ -162,6 +185,54 @@ async fn live(leases: &[&Lease], run: Duration) -> Duration {
         tokio::time::sleep(2 * TICK).await;
     }
     oldest
+}
+
+/// The asks of silent objects from the first of `polls` to the last, and
+/// checks them and the polls: one goes between two polls, for one object;
+/// each fourth of an object as often as fits before the next poll and one
+/// timeout more, and any other once; and a poll goes an interval after the
+/// last, one timeout later at most where such a fourth went between them.
+/// How many went, and in how many frames.
+fn asks_between(case: &Case, polls: &[Instant]) -> (usize, usize) {
+    let tries = (case.budget.as_nanos() / case.one.as_nanos()) as usize;
+    let fits = ((EVERY.as_nanos() - 1) / case.one.as_nanos()) as usize + 1;
+    let full = tries.min(fits);
+    let lost = case.lab.lost(polls[0]);
+    // The frames each object was sent, ask by ask.
+    let mut asked: BTreeMap<ObjectIdentifier, Vec<usize>> = BTreeMap::new();
+    let mut late = Vec::new();
+    for two in polls.windows(2) {
+        let lost: Vec<_> = lost
+            .iter()
+            .filter(|lost| two[0] <= lost.at && lost.at < two[1])
+            .collect();
+        let mut gap = EVERY;
+        if let Some(first) = lost.first() {
+            assert_eq!((first.service, first.objects.len()), (RP, 1));
+            let same = |lost: &&Lost| (lost.service, &lost.objects) == (RP, &first.objects);
+            assert!(lost.iter().all(same), "one object after a poll: {lost:?}");
+            let repeats = lost.windows(2).all(|two| two[1].at - two[0].at == case.one);
+            assert!(repeats, "one ask after a poll: {lost:?}");
+            asked.entry(first.objects[0]).or_default().push(lost.len());
+            if lost.len() > 1 {
+                gap += case.one;
+            }
+        }
+        if two[1] - two[0] > gap + TICK {
+            late.push((two[1] - two[0], lost.len()));
+        }
+    }
+    assert_eq!(late, [], "polls late, and the frames sent before them");
+    for (object, frames) in &asked {
+        // Which are the fourths, as the first in sight may be any.
+        let fourth = (0..4).find(|first| {
+            let expected = |at: usize| if at % 4 == *first { full } else { 1 };
+            (0..frames.len()).all(|at| frames[at] == expected(at))
+        });
+        assert!(fourth.is_some(), "{object:?}: {frames:?}");
+    }
+    let asked = asked.values().flatten();
+    (asked.clone().count(), asked.sum())
 }
 
 /// Whether `lease`'s point is unreachable, the device being there.

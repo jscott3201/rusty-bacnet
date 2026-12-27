@@ -196,10 +196,10 @@ pub enum Why {
     Full(String),
     /// A renewal failed, with its error, or stopped.
     Lapsed(Option<String>),
-    /// No route to the device's address is known: a remote network the
-    /// discovery table holds no router for. Only for a point started without
-    /// one: a device that was reached and is silent now keeps its points'
-    /// reasons.
+    /// No way to the device's address was ever known: a remote network the
+    /// discovery table has held no router for since the point was watched. A
+    /// device whose way was known once and went is silent, and its points
+    /// keep their reasons.
     Missing,
     /// A pinned point's device answers at `to` now: the device there named
     /// itself so, answering the hub's read of its Device object by the

@@ -46,6 +46,20 @@ pub(super) fn is_ack_of(npdu: &ReceivedNpdu, kind: u8, service: u8) -> bool {
     })
 }
 
+/// How late the device answers with `npdu`, as [`Quirks::late`] says.
+fn lateness(npdu: &ReceivedNpdu, quirks: &Quirks) -> Duration {
+    let Ok(decoded) = decode_npdu(npdu.npdu.clone()) else {
+        return Duration::ZERO;
+    };
+    match decoded.payload[..] {
+        // An acknowledgement, an Error, a Reject or an Abort.
+        [kind, invoke, ..] if matches!(kind >> 4, 2 | 3 | 5..=7) => {
+            quirks.late.lock().unwrap().answers(invoke)
+        }
+        _ => Duration::ZERO,
+    }
+}
+
 /// `npdu`, an unconfirmed COV notification the lab device sent, naming
 /// device `named` as its sender in place of [`LAB`].
 fn renamed(mut npdu: ReceivedNpdu, named: u32) -> ReceivedNpdu {
@@ -84,6 +98,7 @@ pub(super) fn link(
     let (late, injecting, test) = (builder.handle(), builder.handle(), builder.handle());
     let inbound_quirks = Arc::clone(&quirks);
     let send_quirks = Arc::clone(&quirks);
+    let sent_before = Arc::clone(&sent);
     let link = builder
         .on_send(move |frame| {
             let reads = send_quirks.unsent_reads.load(Ordering::Relaxed);
@@ -96,6 +111,10 @@ pub(super) fn link(
                         && ((reads && [READ_PROPERTY, RPM].contains(&apdu[3]))
                             || (cov && [SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY].contains(&apdu[3])))
                 });
+            if read {
+                let unsent = send_quirks.unsent.fetch_add(1, Ordering::Relaxed) + 1;
+                send_quirks.tried(unsent + sent_before.lock().unwrap().len());
+            }
             async move {
                 match read {
                     true => Err(bacnet_types::error::Error::invalid_argument(
@@ -138,10 +157,15 @@ pub(super) fn link(
                 if !takes.is_zero() && is_ack_of(&npdu, 3, RPM) {
                     tokio::time::sleep(takes).await;
                 }
-                if quirks.late_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu) {
+                let overtaken = quirks.late_cov_ack.load(Ordering::Relaxed) && is_cov_ack(&npdu);
+                let by = match overtaken {
+                    true => Duration::from_millis(500),
+                    false => lateness(&npdu, &quirks),
+                };
+                if !by.is_zero() {
                     if let Some(sender) = late.inbound() {
                         tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            tokio::time::sleep(by).await;
                             let _ = sender.send(npdu).await;
                         });
                     }
@@ -311,11 +335,7 @@ fn forwards(
             sent.push((service, Instant::now(), station));
             sent.len()
         };
-        let budget = quirks.budget.load(Ordering::Relaxed);
-        assert!(
-            budget == 0 || count <= budget,
-            "the lab took {budget} requests: the hub sends without end"
-        );
+        quirks.tried(count + quirks.unsent.load(Ordering::Relaxed));
         if frame.mac.as_slice() == [2] && decoded.destination.is_none() {
             let mut held = quirks.held.lock().unwrap();
             held.asked((station, invoke), service, &apdu[4..]);
@@ -329,6 +349,11 @@ fn forwards(
         {
             return false;
         }
+        quirks
+            .late
+            .lock()
+            .unwrap()
+            .asked(invoke, service, &apdu[4..]);
         if decoded.destination.is_some() {
             // The lab device routes nothing. For the station behind it, an
             // RPM gets AI 1's Present_Value (10.0) as if from the station,

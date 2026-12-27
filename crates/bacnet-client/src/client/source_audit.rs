@@ -354,11 +354,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 .await;
             (result, invoke_id.get().copied())
         };
-        // So the caller's word that it is sent once goes with it (#3188).
-        let run: Run = if single_attempt::is_set() {
-            Box::pin(single_attempt::scope(run))
-        } else {
-            Box::pin(run)
+        // So how often the caller has it sent goes with it (#3188).
+        let run: Run = match attempts::current() {
+            Some(scope) => Box::pin(attempts::within(scope, run)),
+            None => Box::pin(run),
         };
         // The turn it takes on admission (#2652): on the caller's pacer, by
         // the key the request path would have used.

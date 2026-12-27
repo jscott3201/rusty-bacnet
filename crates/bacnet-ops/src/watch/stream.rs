@@ -105,8 +105,8 @@ pub enum State {
     /// answers at another address now, so watch the point there (or follow
     /// its instance); [`Why::Replaced`]: another device answers at a pinned
     /// point's address now. Either way the point starts again if its
-    /// address answers for its instance again. [`Why::Missing`]: no route
-    /// to the address is known, and the hub's settings say not to wait. A
+    /// address answers for its instance again. [`Why::Missing`]: no way to
+    /// the address was ever known, and the hub's settings say not to wait. A
     /// following point is never given up for a move or for another device
     /// at its address ([`Update::moved`]).
     Gone {

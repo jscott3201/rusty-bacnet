@@ -232,7 +232,15 @@ impl<T: TransportPort + 'static> Client<T> {
                 sizes.answered(size);
             }
         });
-        tracing::info!("device at {device} answers requests for {size} properties again");
+        match refused {
+            true => tracing::info!(
+                "device at {device} refuses requests for {size} properties as too large, where it \
+                 left them unanswered before"
+            ),
+            false => {
+                tracing::info!("device at {device} answers requests for {size} properties again");
+            }
+        }
     }
 
     /// Change what is known of `device`'s sizes.

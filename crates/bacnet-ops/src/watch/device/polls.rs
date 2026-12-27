@@ -58,7 +58,8 @@ use super::super::jobs::{self, IDENTITY_ROW, Polled};
 use super::super::sample::Via;
 use super::super::shared::Verdict;
 use super::{Device, Done, Job, Mode, Row};
-use crate::client::batch::isolate::ProbeEnd;
+use crate::client::REMEMBERED_FOR;
+use crate::client::batch::isolate::{ProbeEnd, Probed};
 use crate::client::batch::{BatchRow, Missing};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
@@ -184,16 +185,23 @@ impl<T: TransportPort + 'static> Device<T> {
             self.answered();
         }
         let found = polled.found.take();
+        // Whether the device is there; `None` when the client failed the
+        // probe that was to tell.
+        let mut there = Some(!unreachable);
         let (silent, unasked) = match found {
             Some(found) => {
                 self.line.doubt();
-                let named = matches!(found.probed.end, ProbeEnd::Answered(IDENTITY_ROW, _));
-                if self.take_probes(found.probed) == Some(true) && found.rode && !named {
+                let named = |probed: &Probed<u32>| {
+                    matches!(probed.end, ProbeEnd::Answered(IDENTITY_ROW, _))
+                };
+                let named = found.probed.iter().any(named);
+                there = self.take_all(found.probed);
+                if there == Some(true) && found.rode && !named {
                     self.line.nameless();
                 }
                 for (process, property) in found.mute {
                     if let Some(row) = self.rows.get_mut(&process) {
-                        row.alone.silence([property], now);
+                        row.alone.silence([property], now + REMEMBERED_FOR);
                     }
                 }
                 (found.silent, found.unasked)
@@ -242,8 +250,17 @@ impl<T: TransportPort + 'static> Device<T> {
             for process in unread {
                 if let Some(asked) = checks(&process) {
                     answers.push((process, None, asked));
-                } else if !unreachable && let Some(row) = self.rows.get_mut(&process).filter(live) {
+                    continue;
+                }
+                let Some(row) = self.rows.get_mut(&process).filter(live) else {
+                    continue;
+                };
+                if !unreachable {
                     failed(row, error.clone(), PropertyError::Other(error.clone()));
+                } else if there.is_none() {
+                    // Its last request went unanswered: no value for now,
+                    // and the device is polled again as if it were there.
+                    row.unreached(seq, error);
                 }
             }
         }
@@ -261,7 +278,10 @@ impl<T: TransportPort + 'static> Device<T> {
         for (process, read, asked) in answers {
             self.checked_read(process, read, asked);
         }
-        if let (true, Some(error)) = (unreachable, stopped) {
+        if unreachable
+            && there == Some(false)
+            && let Some(error) = stopped
+        {
             self.went_silent(&error);
         }
     }

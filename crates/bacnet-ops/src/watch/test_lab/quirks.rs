@@ -19,6 +19,8 @@ pub(in crate::watch) struct Quirks {
     /// and the send fails, as a router's application refuses a station
     /// that names no network.
     pub(in crate::watch) unsent_reads: AtomicBool,
+    /// How many sends the link refused so far, for either.
+    pub(in crate::watch) unsent: AtomicUsize,
     /// The link refuses to send a SubscribeCOV or SubscribeCOVProperty, the
     /// same way: a link reconnecting as a watch starts.
     pub(in crate::watch) unsent_cov: AtomicBool,
@@ -31,6 +33,8 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) abort_rpm: AtomicU8,
     /// What the device leaves unanswered while it answers the rest (#3188).
     pub(in crate::watch) silent: Mutex<silent::Silent>,
+    /// How late it answers.
+    pub(in crate::watch) late: Mutex<silent::Late>,
     /// The next SubscribeCOV requests vanish, retries included.
     pub(in crate::watch) swallow_cov: AtomicU8,
     /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
@@ -107,11 +111,24 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) lose_cov_ack: AtomicU8,
     /// The subscriptions the device took and holds (#3138).
     pub(in crate::watch) held: Mutex<held::Held>,
-    /// Once above zero, the most confirmed requests the lab takes: the
-    /// next panics the task sending it. A hub sending without end keeps
-    /// the paused clock from moving, so a test's bounded waits never fire;
-    /// this stops it, and they do.
+    /// Once above zero, the most confirmed requests the lab takes, those the
+    /// link refused included: the next panics the task sending it. A hub
+    /// sending without end keeps the paused clock from moving, so a test's
+    /// bounded waits never fire; this stops it, and they do.
     pub(in crate::watch) budget: AtomicUsize,
+}
+
+impl Quirks {
+    /// The `count`th request was tried: panics past the
+    /// [`budget`](Self::budget).
+    pub(super) fn tried(&self, count: usize) {
+        let budget = self.budget.load(Ordering::Relaxed);
+        assert!(
+            budget == 0 || count <= budget,
+            "{budget} requests, {} of them refused by the link: the hub sends without end",
+            self.unsent.load(Ordering::Relaxed)
+        );
+    }
 }
 
 /// Whether `counter` was above zero, taking one off it.

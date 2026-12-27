@@ -1,6 +1,9 @@
 //! A start that finds no way to its device: the discovery table knows no
 //! router to the network of a point behind one. What becomes of the point
-//! is the hub's setting ([`MissingDevice`]).
+//! is the hub's setting ([`MissingDevice`]), if no way was ever known. A
+//! device there was a way to isn't missing: it is silent from there on, its
+//! points unreachable for the reasons they had, and the start waits with
+//! the others until a probe finds a way again ([`presence`](super::presence)).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,8 +14,7 @@ use tokio::time::Instant;
 use super::super::Why;
 use super::super::hub::{Phase, Source};
 use super::super::options::MissingDevice;
-use super::super::shared::Running;
-use super::{Device, Holder, Mode};
+use super::{Device, Mode, Op};
 
 impl<T: TransportPort + 'static> Device<T> {
     /// The start of `process` found no way to the device: the point is given
@@ -34,20 +36,18 @@ impl<T: TransportPort + 'static> Device<T> {
             "no route to {address}: the discovery table knows no router to network {}",
             address.network()
         );
+        if self.line.placed {
+            row.mode = Mode::Queued;
+            self.ops.push_front(Op::Start(process));
+            return self.went_silent(&note);
+        }
         match self.inner.options.missing {
             MissingDevice::Fail => {
+                // Nothing was ever sent there, so there is nothing to cancel.
                 row.mode = Mode::Gone;
                 row.resubscribe = None;
-                let prior = self.lingering.uncancelled(process);
                 shared.lock().snapshot.why = Some(Why::Missing);
                 shared.set_state(seq, None, Phase::Gone, Some(note));
-                if let (true, Some(target)) = (prior, row.target.clone()) {
-                    // An earlier attempt may have subscribed. The
-                    // cancel counts as running on its own, so a
-                    // shutdown waits for it as for any other.
-                    let running = Running::new(&self.inner.registry);
-                    self.queue_cancel(&shared, Holder::Alone(running), target, None);
-                }
             }
             MissingDevice::Poll => {
                 let previous = match row.mode {

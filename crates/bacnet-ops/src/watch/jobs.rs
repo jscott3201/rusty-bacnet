@@ -36,6 +36,7 @@ use super::support::{CovSupport, fills_table, refuses_service};
 use super::{Binding, Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes, Way};
 use crate::client::batch::{Asked, BatchRow, Missing};
+use crate::client::tries::Attempts;
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence};
@@ -251,10 +252,19 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // the receiver only takes notifications from where the device is.
     shared.lock().target = Some(target.clone());
     let wanted = First::of(&inner.options, point, shared.increment, asking.mute);
+    let tries = &asking.probes.tries;
     let mut found = None;
-    let mut first = match read(&inner, point.object, &wanted, address, before).await {
+    let mut whole = false;
+    let read = async {
+        let read = read(&inner, point.object, &wanted, address, before).await;
+        read.map_err(|(error, all)| {
+            whole = all;
+            error
+        })
+    };
+    let mut first = match tries.send(Attempts::Budget, read).await {
         Ok(rows) => Ok(rows),
-        Err((error, whole)) if unreachable(&error) => {
+        Err(error) if unreachable(&error) => {
             let (point, failed) = ((&*shared, address), (error, whole));
             match asks::rescue(&inner, point, &wanted, failed, &asking.probes).await {
                 Ok(rescued) => {
@@ -264,7 +274,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
                 Err(error) => Err(error),
             }
         }
-        Err((error, _)) => Err(error),
+        Err(error) => Err(error),
     };
     let increment = match &mut first {
         Ok(rows) => wanted.complete(rows),
@@ -339,7 +349,8 @@ pub(super) async fn start<T: TransportPort + 'static>(
     } else if !asking.slot {
         (Outcome::Capped, None, known)
     } else {
-        let outcome = subscribe(&inner, (target.clone(), address), &shared).await;
+        let subscribe = subscribe(&inner, (target.clone(), address), &shared);
+        let outcome = tries.send(Attempts::Budget, subscribe).await;
         let (observed, cov) = match &outcome {
             Ok(_) => (Some(true), CovSupport::Accepted),
             // Not the device's last word: it is asked again. A request
@@ -649,10 +660,12 @@ pub(super) fn identity_ask() -> Ask<u32> {
 }
 
 impl Polled {
-    /// The device stopped answering, no probe answered either: the poll
-    /// gave up on the rows left.
+    /// The device stopped answering, no probe answered either, or no way to
+    /// it is known any more: the poll gave up on the rows left.
     pub(super) fn unreachable(&self) -> bool {
-        self.stopped.as_ref().is_some_and(unreachable)
+        let gone =
+            |error: &Error| unreachable(error) || matches!(error, Error::UnknownDevice { .. });
+        self.stopped.as_ref().is_some_and(gone)
     }
 }
 
@@ -678,7 +691,8 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         .collect();
     let room = client.batch_room(&address);
     let read = async {
-        let way = Way::to(client.low_level(), client.limits(), &address).await?;
+        let tries = &poll.probes.tries;
+        let way = Way::to(client.low_level(), client.limits(), &address, tries).await?;
         isolate::read(&way, room, &asked, rpm, &poll.probes).await
     };
     let read = read.await;

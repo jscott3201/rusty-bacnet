@@ -229,7 +229,8 @@ async fn a_request_sent_once_names_a_busy_router() {
     let task = tokio::spawn(async move {
         let to = Station::routed(&ROUTER, DNET, &DADR);
         let write = ConfirmedServiceChoice::WRITE_PROPERTY;
-        crate::host::single_attempt(client.confirmed_request(&to, write, &[0x41])).await
+        let write = client.confirmed_request(&to, write, &[0x41]);
+        crate::host::with_attempts(std::num::NonZeroU8::new(1), &Arc::default(), write).await
     });
     rig.next().await;
     let sent = Instant::now();

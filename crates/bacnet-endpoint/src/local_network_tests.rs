@@ -359,11 +359,15 @@ impl Endpoint {
         })
     }
 
-    /// [`read`](Self::read), sent once whatever retries the client allows.
-    fn read_once(
+    /// [`read`](Self::read), sent `most` times at most whatever retries the
+    /// client allows, and noting in `resent` how often it was sent again.
+    fn read_so_often(
         &self,
         station: Station,
+        most: u8,
+        resent: &Arc<std::sync::atomic::AtomicU8>,
     ) -> tokio::task::JoinHandle<Result<ReadPropertyACK, Error>> {
+        let (most, resent) = (std::num::NonZeroU8::new(most), Arc::clone(resent));
         let client = Arc::clone(
             self.client
                 .get_or_init(|| Arc::new(self.node.client().unwrap())),
@@ -371,7 +375,7 @@ impl Endpoint {
         tokio::spawn(async move {
             let value = PropertyIdentifier::PRESENT_VALUE;
             let read = client.read_property(&station, analog(), value, None);
-            bacnet_client::host::single_attempt(read).await
+            bacnet_client::host::with_attempts(most, &resent, read).await
         })
     }
 

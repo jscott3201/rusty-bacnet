@@ -30,8 +30,19 @@
 //! first the unproven points, then the test of a request size
 //! ([`Client::take_size_test`]), then one property due, the question due, or
 //! one silent point.
-//! So the healthy points are read first, and wait one APDU timeout at most
-//! for an ask that is still out when their next poll is due.
+//! What the polls leave out and the silent points take turns, so that many
+//! of one kind don't keep the other waiting. Whatever comes of the ask, the
+//! next goes an interval later at the earliest.
+//!
+//! **How often each is sent.** As often as the last request the device
+//! answered had to be, which is once for nearly every device; each fourth in
+//! a row left unanswered, as often as the client's settings allow, for one
+//! that got slow meanwhile. But no more often than ends one APDU timeout
+//! after the next poll is due: the healthy points are read first, and wait
+//! no longer than that for an ask still out. Only a device whose own polls
+//! take most of the interval may have them wait longer, for each fourth ask
+//! of one, which goes as often as its polls do at least: a point that
+//! answers as the others do is never out for good ([`Device::attempts`]).
 //!
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
 //! [`WatchOptions::check_every`]: super::super::hub::WatchOptions::check_every
@@ -39,6 +50,7 @@
 //! [`REMEMBERED_FOR`]: crate::client::REMEMBERED_FOR
 //! [`Client::take_size_test`]: crate::Client
 
+use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,10 +65,11 @@ use super::super::hub::{Phase, Source};
 use super::super::jobs;
 use super::super::sample::Via;
 use super::polls;
-use super::presence::Presence;
-use super::{Device, Done, Job, Mode, Op};
+use super::presence::{Presence, in_full};
+use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
 use crate::client::batch::{Asked, BatchRow, largest};
+use crate::client::tries::Attempts;
 use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
@@ -72,6 +85,8 @@ pub(super) enum Standing {
         asked: Instant,
         /// How long it waits for the next.
         wait: Duration,
+        /// How many of them it left unanswered in a row.
+        unanswered: u32,
     },
 }
 
@@ -86,9 +101,18 @@ pub(super) struct Alone {
     /// The last poll ended before it came to the point: it goes first in
     /// the next.
     pub(super) first: bool,
-    /// The properties it reads that never answer, each until it is asked
-    /// for alone again.
-    mute: Vec<(Asked, Instant)>,
+    /// The properties it reads that never answer.
+    mute: Vec<Mute>,
+}
+
+/// A property that never answers.
+#[derive(Debug, Clone, Copy)]
+struct Mute {
+    property: Asked,
+    /// It is asked for alone again then.
+    until: Instant,
+    /// How often it was, and left that unanswered, in a row.
+    unanswered: u32,
 }
 
 impl Alone {
@@ -130,21 +154,32 @@ impl Alone {
 
     /// The properties that never answer.
     pub(super) fn mute(&self) -> Vec<Asked> {
-        self.mute.iter().map(|(property, _)| *property).collect()
+        self.mute.iter().map(|mute| mute.property).collect()
     }
 
-    /// The properties of `mute` never answer, as found at `now`.
-    pub(super) fn silence(&mut self, mute: impl IntoIterator<Item = Asked>, now: Instant) {
+    /// The properties of `mute`, found so, never answer: they aren't asked
+    /// for until then.
+    pub(super) fn silence(&mut self, mute: impl IntoIterator<Item = Asked>, until: Instant) {
         for property in mute {
-            self.mute.retain(|(known, _)| *known != property);
-            self.mute.push((property, now + REMEMBERED_FOR));
+            if self.muted(property).is_none() {
+                self.mute.push(Mute {
+                    property,
+                    until,
+                    unanswered: 0,
+                });
+            }
         }
+    }
+
+    /// What is known of `property`, if it never answers.
+    fn muted(&mut self, property: Asked) -> Option<&mut Mute> {
+        self.mute.iter_mut().find(|mute| mute.property == property)
     }
 
     /// `row` without the properties that never answer.
     pub(super) fn heard(&self, mut row: BatchRow<u32>) -> BatchRow<u32> {
         if !self.mute.is_empty() {
-            let mute = |asked: &Asked| self.mute.iter().any(|(mute, _)| mute == asked);
+            let mute = |asked: &Asked| self.mute.iter().any(|mute| mute.property == *asked);
             row.wanted.retain(|asked| !mute(asked));
             row.one_by_one = row.one_by_one.min(row.wanted.len());
         }
@@ -153,7 +188,7 @@ impl Alone {
 
     /// `rows` as read, with no value for the properties that never answer.
     pub(super) fn fill(&self, rows: &mut Vec<RawRow>) {
-        let mute = self.mute.iter().map(|((property, _), _)| *property);
+        let mute = self.mute.iter().map(|mute| mute.property.0);
         rows.extend(mute.map(|property| (property, Err(PropertyError::NoValue))));
     }
 }
@@ -180,46 +215,70 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The one job of the gap after a poll, if anything is to be asked
-    /// alone: see the module's docs.
+    /// alone: see the module's docs. With no poll due, it stands for one:
+    /// whatever comes of it, the next goes an interval after it.
     pub(super) fn gap_job(&mut self) -> Option<Job> {
         if !std::mem::take(&mut self.line.gap) {
             return None;
         }
         let now = Instant::now();
-        let polled = |mode: &Mode| matches!(mode, Mode::Polled);
+        let job = self.next_alone(now)?;
+        let every = self.inner.options.poll_every;
+        self.schedule.read_first(now, every);
+        Some(job)
+    }
+
+    /// What is asked alone next, if anything is due by `now`.
+    fn next_alone(&mut self, now: Instant) -> Option<Job> {
         let unproven: Vec<Ask<u32>> = self
             .rows
             .values()
-            .filter(|row| polled(&row.mode) && row.alone.standing == Standing::Unproven)
+            .filter(|row| matches!(row.mode, Mode::Polled))
+            .filter(|row| row.alone.standing == Standing::Unproven)
             .map(|row| self.watched_ask(row))
             .collect();
         if !unproven.is_empty() {
-            return Some(self.alone_job(Purpose::Proof, unproven));
+            return Some(self.alone_job(Purpose::Proof, unproven, now));
         }
         if let Some(job) = self.size_job() {
             return Some(job);
         }
         // What waits by poll instants is due at the one its wait ends at.
         let soon = now + super::TICK;
-        let mute = self.rows.values().find_map(|row| {
-            let read = polled(&row.mode) || matches!(row.mode, Mode::Cov(..));
-            let due = row.alone.mute.iter().find(|(_, until)| *until <= soon);
-            let (property, _) = due.filter(|_| read && row.alone.joins())?;
-            let ask = Ask {
-                property: *property,
-                ..self.watched_ask(row)
-            };
-            Some((*property, ask))
-        });
-        if let Some((property, ask)) = mute {
-            return Some(self.alone_job(Purpose::Mute(property), vec![ask]));
-        }
+        let (left_out, silent) = (self.left_out_due(soon), self.silent_due(soon));
+        // In turn, so that many of one kind don't keep the other waiting.
+        let (purpose, ask) = match self.line.asked_left_out {
+            true => silent.or(left_out)?,
+            false => left_out.or(silent)?,
+        };
+        self.line.asked_left_out = purpose != Purpose::Object;
+        Some(self.alone_job(purpose, vec![ask], now))
+    }
+
+    /// What the polls leave out and is due by `soon`: the question which
+    /// instance the device is, or the property due longest.
+    fn left_out_due(&self, soon: Instant) -> Option<(Purpose, Ask<u32>)> {
         if self.line.name_due(soon) {
-            return Some(self.alone_job(Purpose::Name, vec![jobs::identity_ask()]));
+            return Some((Purpose::Name, jobs::identity_ask()));
         }
+        let read = |row: &&Row| matches!(row.mode, Mode::Polled | Mode::Cov(..));
+        let rows = self.rows.values().filter(read);
+        let rows = rows.filter(|row| row.alone.joins());
+        let mute = rows.flat_map(|row| row.alone.mute.iter().map(move |mute| (mute, row)));
+        let due = mute.filter(|(mute, _)| mute.until <= soon);
+        let (mute, row) = due.min_by_key(|(mute, _)| mute.until)?;
+        let ask = Ask {
+            property: mute.property,
+            ..self.watched_ask(row)
+        };
+        Some((Purpose::Mute(mute.property), ask))
+    }
+
+    /// The silent object due by `soon` that was asked longest ago.
+    fn silent_due(&self, soon: Instant) -> Option<(Purpose, Ask<u32>)> {
         let check_every = self.inner.options.check_every;
         let silent = self.rows.values().filter_map(|row| {
-            let Standing::Silent { asked, wait } = row.alone.standing else {
+            let Standing::Silent { asked, wait, .. } = row.alone.standing else {
                 return None;
             };
             let due = match row.mode {
@@ -230,22 +289,81 @@ impl<T: TransportPort + 'static> Device<T> {
             (due <= soon).then_some((asked, row))
         });
         let (_, row) = silent.min_by_key(|(asked, _)| *asked)?;
-        let ask = self.watched_ask(row);
-        Some(self.alone_job(Purpose::Object, vec![ask]))
+        Some((Purpose::Object, self.watched_ask(row)))
     }
 
-    /// Ask `asks` alone, for `purpose`.
-    fn alone_job(&mut self, purpose: Purpose, asks: Vec<Ask<u32>>) -> Job {
-        let alive = self.line.presence() == Presence::Answering;
+    /// Ask `asks` alone, for `purpose`, from `at`.
+    fn alone_job(&mut self, purpose: Purpose, asks: Vec<Ask<u32>>, at: Instant) -> Job {
+        // One of a silent object needs no probe after it while the device
+        // answers: that it goes unanswered is no news.
+        let known = purpose == Purpose::Object && self.line.presence() == Presence::Answering;
+        let first = asks.first().map_or(jobs::IDENTITY_ROW, |ask| ask.key);
+        let attempts = self.attempts(purpose, first, at);
         let probes = self.probes(self.inner.options.silent_after);
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        let at = Instant::now();
         Box::pin(async move {
-            let asked = asks::alone(inner, address, (asks, alive), probes);
+            let asked = asks::alone(inner, address, (asks, attempts, known), probes);
             Done::Alone(purpose, at, charged(account, asked).await)
         })
+    }
+
+    /// How many attempts an ask of the point `process` gets, sent for
+    /// `purpose` at `at`: as many as the device's last answer needed, or, as
+    /// each fourth in a row left unanswered, all the client's settings
+    /// allow; but no more than fit before the next poll. A fourth has what
+    /// the device needed in any case: where a slow device's polls leave no
+    /// room, nothing else would find an object as slow as the others. So
+    /// has a point not known to be silent, as in a poll.
+    fn attempts(&mut self, purpose: Purpose, process: u32, at: Instant) -> Attempts {
+        let needed = Attempts::Most(self.line.tries.needed());
+        let fitting = self.fitting(at);
+        let alone = self.rows.get_mut(&process).map(|row| &mut row.alone);
+        let unanswered = match (purpose, alone) {
+            (Purpose::Proof, _) => return needed,
+            (Purpose::Name, _) => self.line.unnamed(),
+            (Purpose::Mute(property), Some(alone)) => {
+                alone.muted(property).map_or(0, |mute| mute.unanswered)
+            }
+            (Purpose::Object, Some(alone)) => match alone.standing {
+                Standing::Silent { unanswered, .. } => unanswered,
+                _ => 0,
+            },
+            (_, None) => 0,
+        };
+        match in_full(unanswered) {
+            true => needed.max(fitting),
+            false => needed.min(fitting),
+        }
+    }
+
+    /// Whether the polls have any point to read, or to check.
+    fn reads_any(&self) -> bool {
+        let checks = self.inner.options.check_every.is_some();
+        self.rows.values().any(|row| match row.mode {
+            Mode::Polled => row.alone.joins(),
+            Mode::Cov(..) => checks && row.alone.joins(),
+            _ => false,
+        })
+    }
+
+    /// As many attempts as end one APDU timeout after the next poll is due
+    /// at the latest, one at least: no point the polls read waits longer
+    /// than that for an ask of something else. With none to read, nothing
+    /// waits.
+    fn fitting(&self, at: Instant) -> Attempts {
+        if !self.reads_any() {
+            return Attempts::Budget;
+        }
+        let left = self
+            .schedule
+            .next(at)
+            .map_or(Duration::ZERO, |due| due - at);
+        let timeout = self.inner.client.low_level().apdu_timeout();
+        let whole = left.as_nanos() / timeout.as_nanos().max(1);
+        let whole = u8::try_from(whole).unwrap_or(u8::MAX);
+        Attempts::Most(NonZeroU8::MIN.saturating_add(whole))
     }
 
     /// The test of the limit the device's silence taught, if it is due: one
@@ -258,6 +376,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return None;
         }
         let rows = self.together();
+        let tries = self.line.tries.clone();
         let (batch, size) = largest(&rows, client.test_room(&self.address))?;
         if !client.take_size_test(&self.address, size) {
             return None;
@@ -266,7 +385,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
         Some(Box::pin(async move {
-            let test = asks::large(inner, address, rows);
+            let test = asks::large(inner, address, rows, tries);
             Done::Sized(size, charged(account, test).await)
         }))
     }
@@ -294,32 +413,55 @@ impl<T: TransportPort + 'static> Device<T> {
                     self.alone_answered(purpose, process, value, at);
                 }
                 Reply::Nothing(error) => unanswered = Some((process, error)),
-                // The client's own failure: no word of the device's, so it
-                // is asked again when it is next due.
-                Reply::Failed(_) => {}
+                Reply::Failed(_) => self.ask_failed(purpose, process, at),
             }
         }
         let Some((process, error)) = unanswered else {
             return;
         };
         self.line.doubt();
-        if let Some(probed) = found.probed
-            && self.take_probes(probed) != Some(true)
-        {
+        let probed = found.probed.map(|probed| self.take_probes(probed));
+        match probed.unwrap_or(Some(true)) {
+            Some(true) => {}
             // The device's silence, not the object's.
-            self.went_silent(&error.to_string());
-            return;
+            Some(false) => return self.went_silent(&error.to_string()),
+            None => return self.ask_failed(purpose, process, at),
         }
         match purpose {
             Purpose::Proof => self.object_silent(process, &error.to_string()),
             Purpose::Object => self.still_silent(process, at),
             Purpose::Name => self.line.nameless(),
             Purpose::Mute(property) => {
-                if let Some(row) = self.rows.get_mut(&process) {
-                    row.alone.silence([property], Instant::now());
+                let row = self.rows.get_mut(&process);
+                if let Some(mute) = row.and_then(|row| row.alone.muted(property)) {
+                    mute.until = Instant::now() + REMEMBERED_FOR;
+                    mute.unanswered += 1;
                 }
             }
         }
+    }
+
+    /// The client failed the ask of `process` sent at `at` for `purpose`, or
+    /// the probe after it, itself. That is no word of the device's, so
+    /// nothing is learnt; it goes again after a first wait, as whatever
+    /// failed it may last.
+    fn ask_failed(&mut self, purpose: Purpose, process: u32, at: Instant) {
+        let first = self.inner.options.poll_backoff.next(Duration::ZERO);
+        let until = Instant::now() + first;
+        if purpose == Purpose::Name {
+            return self.line.ask_name(until);
+        }
+        let Some(row) = self.rows.get_mut(&process) else {
+            return;
+        };
+        if let Purpose::Mute(property) = purpose {
+            if let Some(mute) = row.alone.muted(property) {
+                mute.until = until;
+            }
+        } else if let Standing::Silent { asked, .. } = &mut row.alone.standing {
+            *asked = at;
+        }
+        // One unproven is so still, and asked after the next poll.
     }
 
     /// A point asked alone answered with `value`.
@@ -339,7 +481,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let watched = row.shared.point.property().0;
         match purpose {
-            Purpose::Mute(property) => row.alone.mute.retain(|(mute, _)| *mute != property),
+            Purpose::Mute(property) => row.alone.mute.retain(|mute| mute.property != property),
             Purpose::Proof => {
                 if matches!(row.mode, Mode::Polled) && row.alone.standing == Standing::Unproven {
                     row.alone.standing = Standing::Together;
@@ -372,6 +514,11 @@ impl<T: TransportPort + 'static> Device<T> {
         if matches!(row.mode, Mode::Polled) && !row.removing && !row.shared.is_stopped() {
             row.mode = Mode::Queued;
             self.ops.push_back(Op::Start(process));
+            // The others have waited for the ask already, and its first read
+            // may be as slow.
+            if self.reads_any() {
+                self.line.hold();
+            }
         }
     }
 
@@ -390,6 +537,7 @@ impl<T: TransportPort + 'static> Device<T> {
         row.alone.standing = Standing::Silent {
             asked: Instant::now(),
             wait,
+            unanswered: 0,
         };
         if matches!(row.mode, Mode::Cov(..)) {
             return;
@@ -414,9 +562,15 @@ impl<T: TransportPort + 'static> Device<T> {
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };
-        if let Standing::Silent { asked, wait } = &mut row.alone.standing {
+        if let Standing::Silent {
+            asked,
+            wait,
+            unanswered,
+        } = &mut row.alone.standing
+        {
             *asked = at;
             *wait = backoff.next(*wait);
+            *unanswered += 1;
         }
         if matches!(row.mode, Mode::Cov(..)) {
             self.checked_read(process, None, polls::Asked { due: at, at });

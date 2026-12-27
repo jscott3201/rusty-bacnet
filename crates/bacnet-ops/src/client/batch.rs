@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{BACnetClient, Station};
-use bacnet_client::host::{single_attempt, with_origin};
+use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::PropertyIdentifier;
@@ -32,6 +32,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 
+use super::tries::{Attempts, Tries};
 use super::{ReadVia, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow};
@@ -230,7 +231,7 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
     let path = &path_to(client, device).await?;
     read_within(
         client,
-        limits,
+        (limits, None),
         (device, path),
         Room::default(),
         rows,
@@ -240,6 +241,11 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
     .await
 }
 
+/// How the requests of a read go: within these limits, and, for a watch
+/// hub's, with as many attempts, which its device's [`Tries`] learn from. A
+/// read of no hub's has the client's own, and nothing is learnt.
+type Sending<'a> = (&'a RequestLimits, Option<(&'a Tries, Attempts)>);
+
 /// [`read_until`] over `path`, in batches within the device's `room`.
 ///
 /// # Errors
@@ -247,7 +253,7 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
 /// As [`read`], the way there being known.
 async fn read_within<K: Copy, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    limits: &RequestLimits,
+    sending: Sending<'_>,
     (device, path): (&DeviceAddress, &Station),
     room: Room,
     rows: &[BatchRow<K>],
@@ -268,7 +274,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
             .iter()
             .all(|row| row.one_by_one == 0 || row.wanted.len() <= room.row);
         if rpm && fits {
-            match rpm_batch(client, limits, (device, path), batch, Attempts::Budget).await {
+            match rpm_batch(client, sending, (device, path), batch, origin_of(batch)).await {
                 Ok(rows) => {
                     read.by_rpm = true;
                     read.answered = read.answered.max(size(batch));
@@ -336,7 +342,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                 alone if fits || alone == 0 => alone,
                 _ => row.wanted.len(),
             };
-            let (rows, end) = one_by_one(client, limits, (device, path), (row, count), stop).await;
+            let (rows, end) = one_by_one(client, sending, (device, path), (row, count), stop).await;
             let some = !rows.is_empty();
             if some {
                 read.by_rp = true;
@@ -427,30 +433,25 @@ fn origin_of<K>(batch: &[BatchRow<K>]) -> Option<Origin> {
     real.all(|row| row.origin == Some(first)).then_some(first)
 }
 
-/// How often a read is sent before it counts as unanswered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Attempts {
-    /// As often as the client's settings allow, the client sending it again.
-    Budget,
-    /// Once: an extra ask of the hub's (#3188), which is recorded as the
-    /// caller's whatever origin its row names.
-    Once,
-}
-
-/// Send `request`, a read of the device at `device`, in a turn of its own.
-/// The one place that says how a read is repeated.
+/// Send `request`, a read of the device at `device` recorded as made by
+/// `origin`, in a turn of its own. The one place that says how a read is
+/// repeated.
 async fn send<R>(
-    limits: &RequestLimits,
+    (limits, tries): Sending<'_>,
     device: &DeviceAddress,
-    attempts: Attempts,
     origin: Option<Origin>,
     request: impl Future<Output = Result<R, Error>>,
 ) -> Result<R, Error> {
     let _turn = limits.turn(device).await;
-    match (attempts, origin) {
-        (Attempts::Once, _) => single_attempt(request).await,
-        (Attempts::Budget, Some(origin)) => with_origin(origin, request).await,
-        (Attempts::Budget, None) => request.await,
+    let request = async {
+        match origin {
+            Some(origin) => with_origin(origin, request).await,
+            None => request.await,
+        }
+    };
+    match tries {
+        Some((tries, attempts)) => tries.send(attempts, request).await,
+        None => request.await,
     }
 }
 
@@ -470,7 +471,7 @@ enum End {
 /// two ended it.
 async fn one_by_one<K, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    limits: &RequestLimits,
+    sending: Sending<'_>,
     (device, path): (&DeviceAddress, &Station),
     (row, count): (&BatchRow<K>, usize),
     stop: &AtomicBool,
@@ -481,7 +482,7 @@ async fn one_by_one<K, T: TransportPort + 'static>(
             return (rows, Some(End::Cancelled));
         }
         let request = client.read_property(path, row.object, property, index);
-        let read = send(limits, device, Attempts::Budget, row.origin, request).await;
+        let read = send(sending, device, row.origin, request).await;
         let value = match read {
             // The client's owned value becomes the row's without a copy.
             Ok(ack) => Ok(Bytes::from(ack.property_value)),
@@ -495,13 +496,13 @@ async fn one_by_one<K, T: TransportPort + 'static>(
 }
 
 /// One ReadPropertyMultiple for `batch`, one access specification per row,
-/// sent as often as `attempts` says.
+/// recorded as made by `origin`.
 async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    limits: &RequestLimits,
+    sending: Sending<'_>,
     (device, path): (&DeviceAddress, &Station),
     batch: &[BatchRow<K>],
-    attempts: Attempts,
+    origin: Option<Origin>,
 ) -> Result<Read<K>, Error> {
     let specs = batch
         .iter()
@@ -520,7 +521,7 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
         })
         .collect();
     let request = client.read_property_multiple(path, specs);
-    let ack = send(limits, device, attempts, origin_of(batch), request).await?;
+    let ack = send(sending, device, origin, request).await?;
     Ok(matching::matched(batch, ack.list_of_read_access_results))
 }
 

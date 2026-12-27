@@ -135,7 +135,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::host::single_attempt;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
@@ -145,6 +144,7 @@ use super::super::jobs::{self, Answer, Polled, Restart, Started};
 use super::super::shared::{Alias, Running};
 use super::moves::give_up;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
+use crate::client::tries::Attempts;
 use crate::device::{DeviceAddress, QUIET};
 use crate::limits::charged;
 
@@ -338,10 +338,14 @@ impl<T: TransportPort + 'static> Device<T> {
                 Done::Checked(Checked::Probed(claim, first, answer))
             }),
             // Once more, where it left that unanswered before (#3188).
-            Check::Name if !self.line.may_name() => Box::pin(async move {
-                let name = single_attempt(jobs::name(inner, address));
-                Done::Checked(Checked::Named(charged(account, name).await))
-            }),
+            Check::Name if !self.line.may_name() => {
+                let tries = self.line.tries.clone();
+                Box::pin(async move {
+                    let attempts = Attempts::Most(tries.needed());
+                    let name = tries.within(attempts, jobs::name(inner, address));
+                    Done::Checked(Checked::Named(charged(account, name).await))
+                })
+            }
             Check::Name => Box::pin(async move {
                 let found = charged(account, jobs::name(inner, address)).await;
                 Done::Checked(Checked::Named(found))

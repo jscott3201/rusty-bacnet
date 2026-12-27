@@ -68,7 +68,12 @@ impl Backoff {
     }
 }
 
-/// What a watch does when its device isn't in the discovery table.
+/// What a watch does with a point whose device no way was ever known to: one
+/// on a remote network the discovery table has held no router for since the
+/// point was watched. A device whose way was known once and went is silent,
+/// whichever this is: its points stay
+/// [`Phase::Unreachable`](super::hub::Phase::Unreachable) and are read again
+/// once it answers (#3188).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingDevice {
     /// Give the point up: [`Phase::Gone`](super::hub::Phase::Gone).
@@ -169,6 +174,19 @@ pub struct WatchOptions {
     /// is probed once after each wait of [`poll_backoff`](Self::poll_backoff).
     /// More than 1 suits a link that loses answers: each probe unanswered
     /// takes one APDU timeout more until a device that is gone is reported.
+    ///
+    /// These times hold for a device that answers within one APDU timeout. A
+    /// slower one's probes, and its points asked alone, are sent as often as
+    /// the last request it answered needed, so each takes that many timeouts
+    /// unanswered, and a slow one is found again as any other. Every fourth
+    /// in a row left unanswered goes with more, for a device that got slow
+    /// in its silence: a probe of a silent device with all the client's
+    /// settings allow; an ask of a silent point with as many as end one
+    /// timeout after the next poll is due, if the device has other points to
+    /// poll or to check, and never fewer than its last answer needed. So at
+    /// the defaults, with 10 s between polls, a point whose object alone
+    /// takes two attempts to answer is found again, and one that takes three
+    /// isn't while others are polled.
     pub silent_after: u8,
     /// After a subscription failed for want of an answer (rather than a
     /// refusal), a renewal failed, or a check read found a subscription
@@ -179,7 +197,7 @@ pub struct WatchOptions {
     /// only if this backoff grows, which the default, a fixed 300 seconds,
     /// doesn't.
     pub retry_cov: Backoff,
-    /// What a point does whose device isn't in the discovery table.
+    /// What a point does whose device no way was ever known to.
     pub missing: MissingDevice,
     /// What a point reads.
     pub reads: Reads,

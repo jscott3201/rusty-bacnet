@@ -1,6 +1,10 @@
 //! What the lab device leaves unanswered while it answers the rest (#3188):
 //! requests that name an object, reads of a property, requests above a
-//! size, or the next few. Those requests are noted, and never arrive.
+//! size, or the next few. Those requests are noted, and never arrive. And
+//! how late it answers the others ([`Late`]).
+
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use bacnet_services::cov::{SubscribeCOVPropertyRequest, SubscribeCOVRequest};
 use bacnet_services::read_property::ReadPropertyRequest;
@@ -20,6 +24,8 @@ pub(in crate::watch) struct Silent {
     pub(in crate::watch) property: Option<(ObjectIdentifier, PropertyIdentifier)>,
     /// Every read of its Device object by the wildcard instance.
     pub(in crate::watch) wildcard: bool,
+    /// Every ReadProperty of it so, though not a ReadPropertyMultiple.
+    pub(in crate::watch) wildcard_alone: bool,
     /// Every read.
     pub(in crate::watch) reads: bool,
     /// Every ReadPropertyMultiple with more than this many octets of
@@ -27,6 +33,8 @@ pub(in crate::watch) struct Silent {
     pub(in crate::watch) above: Option<usize>,
     /// The next confirmed requests, that many.
     pub(in crate::watch) next: usize,
+    /// Those after them, one by one: whether each is.
+    pub(in crate::watch) then: VecDeque<bool>,
     /// What went unanswered so far.
     pub(in crate::watch) lost: Vec<Lost>,
 }
@@ -81,11 +89,17 @@ impl Silent {
                 .property
                 .is_some_and(|(of, property)| read && of == *object && asked.contains(&property));
             let wildcard = object.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE;
-            property || self.objects.contains(object) || (read && self.wildcard && wildcard)
+            let ignored = (read && self.wildcard) || (service == RP && self.wildcard_alone);
+            property || self.objects.contains(object) || (ignored && wildcard)
         });
         let above = service == RPM && self.above.is_some_and(|most| data.len() > most);
-        let next = self.next > 0;
-        self.next -= usize::from(next);
+        let next = match self.next.checked_sub(1) {
+            Some(left) => {
+                self.next = left;
+                true
+            }
+            None => self.then.pop_front().unwrap_or(false),
+        };
         let lost = objects || above || next || (read && self.reads);
         if lost {
             self.lost.push(Lost {
@@ -95,5 +109,34 @@ impl Silent {
             });
         }
         lost
+    }
+}
+
+/// How late the device answers, each request by itself: none, by default.
+#[derive(Debug, Default)]
+pub(in crate::watch) struct Late {
+    /// Every confirmed request.
+    pub(in crate::watch) all: Duration,
+    /// Those that name this object.
+    pub(in crate::watch) object: Option<(ObjectIdentifier, Duration)>,
+    /// How late the requests out are answered, by invoke ID.
+    out: HashMap<u8, Duration>,
+}
+
+impl Late {
+    /// Request `invoke` of `service`, with service data `data`, goes to the
+    /// device.
+    pub(super) fn asked(&mut self, invoke: u8, service: u8, data: &[u8]) {
+        let slow = self.object.filter(|(object, _)| {
+            let named = named(service, data);
+            named.iter().any(|(asked, _)| asked == object)
+        });
+        let late = slow.map_or(self.all, |(_, late)| late.max(self.all));
+        self.out.insert(invoke, late);
+    }
+
+    /// How late the device answers request `invoke`.
+    pub(super) fn answers(&self, invoke: u8) -> Duration {
+        self.out.get(&invoke).copied().unwrap_or_default()
     }
 }

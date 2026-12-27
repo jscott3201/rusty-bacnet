@@ -166,7 +166,7 @@ enum Holder {
     /// The point's row, done once cancelled.
     Row(Box<Row>),
     /// A count of its own: the cancel of an earlier attempt's subscription
-    /// for a point that stays (given up, [`Phase::Gone`]).
+    /// for a point that stays.
     Alone(Running),
 }
 
@@ -636,6 +636,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // earlier attempt's subscription needs.
         if let Some(target) = &started.target {
             row.target = Some(target.clone());
+            self.line.placed = true;
         }
         {
             let mut entry = shared.lock();

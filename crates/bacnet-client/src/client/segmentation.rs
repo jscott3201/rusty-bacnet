@@ -508,7 +508,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         );
                         ack_retries += 1;
                         if ack_retries > u16::from(transfer.max_ack_retries)
-                            || single_attempt::is_set()
+                            || attempts::spent(ack_retries - 1)
                         {
                             return Err(Error::abort(bacnet_types::enums::AbortReason::TSM_TIMEOUT));
                         }
