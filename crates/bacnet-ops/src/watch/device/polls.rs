@@ -2,8 +2,8 @@
 //! ride in them (#3137).
 //!
 //! A poll reads every polled point of the device together, one `poll_every`
-//! after the last poll started ([`schedule`]), or after the backoff of a
-//! device that stopped answering. With [`WatchOptions::check_every`] set, a
+//! after the last poll started ([`schedule`]); a silent device isn't polled
+//! until it answers a probe. With [`WatchOptions::check_every`] set, a
 //! subscribed point whose last check was due (or its subscription made)
 //! that long ago is read in the same poll, under the same limits: the
 //! device's gate, the client's rate and the hub's account. A request of
@@ -31,9 +31,10 @@
 //! that gets no value is counted on the point and changes nothing else.
 //!
 //! A request of a poll that goes unanswered is looked into before the poll
-//! ends (#3188, [`isolate`]): the device may be silent ([`presence`]), one of its
-//! objects may be ([`alone`]), or the request may be too large. A point the
-//! poll didn't come to by then keeps its state and goes first in the next.
+//! ends (#3188, [`isolate`]): the device may be silent ([`presence`]), one of
+//! its objects may be ([`alone`]), or the request may be too large. A point
+//! the poll didn't come to by then keeps its state and goes first in the
+//! next.
 //!
 //! [`isolate`]: crate::client::batch::isolate
 //! [`presence`]: super::presence

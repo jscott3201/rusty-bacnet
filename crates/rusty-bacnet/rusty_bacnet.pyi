@@ -3874,13 +3874,18 @@ class WatchUpdate:
         subscription haven't finished), ``"subscribed"`` (values come as
         COV notifications), ``"polled"`` (read with the device's other
         polled points; ``why`` says why), ``"unreachable"`` (the device
-        didn't answer the last request, polled again after a backoff; or,
-        for a watch that follows its device, another device answers at its
-        address, ``why.kind == "replaced"``, while the watch looks for it)
+        stopped answering, and is asked again after a wait that grows to a
+        minute; or it answers but not for this point,
+        ``why.kind == "unanswered"``; or, for a watch that follows its
+        device, another device answers at its address,
+        ``why.kind == "replaced"``, while the watch looks for it)
         or ``"gone"`` (a watch of one address only: given up, nothing more
         is sent for it and nothing its address sends is taken as its own;
         ``why`` says whether the device moved or another device took its
-        address). ``"other"`` for a state this version doesn't name."""
+        address). ``"other"`` for a state this version doesn't name.
+        ``"subscribed"`` and ``"polled"`` say that the last request was
+        answered, not how old ``value`` is: compare ``timestamp`` with the
+        poll interval."""
         ...
 
     @property
@@ -3952,6 +3957,7 @@ class WatchReason:
         "refused",
         "poll-only",
         "no-answer",
+        "unanswered",
         "full",
         "lapsed",
         "missing",
@@ -3966,8 +3972,10 @@ class WatchReason:
         every point, ``subscribe=False``), ``"no-answer"`` (the first read or the
         subscription went unanswered), ``"full"`` (the device's
         subscription table was full) or ``"lapsed"`` (a renewal failed),
-        each subscribed again after a backoff; ``"missing"`` (no router to
-        a remote device's network is known); ``"moved"`` (the device
+        each subscribed again after a backoff; ``"unanswered"`` (the device
+        answers, but not for this point, which is unreachable and asked for
+        alone, less often the longer it lasts, until it answers);
+        ``"missing"`` (no router to a remote device's network is known); ``"moved"`` (the device
         answers at ``to`` now) or ``"replaced"`` (device ``found`` answers
         at the address now, not ``watched``), either of which gives up a
         point of a watch of one address (a following watch is unreachable

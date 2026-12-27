@@ -154,6 +154,7 @@ fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
                 format!("notifications name device {sender}, which can't be told apart")
             }
             Why::NoAnswer(error) => format!("no answer: {error}"),
+            Why::Unanswered => "the device answers, but not for this point".to_string(),
             Why::Full(error) => format!("COV table full: {error}"),
             Why::Lapsed(Some(error)) => format!("renewal failed: {error}"),
             Why::Lapsed(None) => "renewal stopped".to_string(),

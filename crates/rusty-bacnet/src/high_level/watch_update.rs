@@ -323,6 +323,11 @@ impl PyWatchReason {
                 Some(error),
                 format!("the device didn't answer the read or the subscription: {error}"),
             ),
+            Why::Unanswered => reason(
+                "unanswered",
+                None,
+                "the device answers, but not for this point".to_owned(),
+            ),
             Why::Full(error) => reason(
                 "full",
                 Some(error),
@@ -385,7 +390,8 @@ impl PyWatchReason {
     /// `subscribe=False`), `"no-answer"` (the first read or the
     /// subscription went unanswered), `"full"` (the device's subscription table was
     /// full) or `"lapsed"` (a renewal failed), each subscribed again after
-    /// a backoff; `"missing"` (no router to a remote device's network is
+    /// a backoff; `"unanswered"` (the device answers, but not for this
+    /// point, which is asked for alone until it does); `"missing"` (no router to a remote device's network is
     /// known); `"moved"` (the device answers at `to` now) or `"replaced"`
     /// (device `found` answers at the address now, not `watched`), either
     /// of which gives the point up; `"foreign-sender"` (its notifications

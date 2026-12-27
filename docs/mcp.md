@@ -350,7 +350,7 @@ under its own account and budget, and a cancelled read sends nothing more.
 | `bacnet://devices` | the first page of the discovery table in reach, sorted by instance, then address (up to the device page size, 200 by default), no device text; nothing sent. `total` counts every device in reach and `truncated` says more follow; then `next` holds the next page's URI | an update when a device arrives or is lost, at most once a second |
 | `bacnet://devices/after/{instance}/{network}/{mac}` | the next page: the devices listed after the row at that instance (digits only, 0 to 4194303), network (0 to 65535) and MAC (hex, up to 18 bytes; `next` writes it in lowercase and either case is accepted; an empty MAC segment is a valid position), so a page can end between two addresses that claim one instance and each row is listed once. Take the URI from `next` rather than building it. Same page size, `total`, `truncated` and its own `next` | the same as `bacnet://devices`: every subscribed page is told when the list changes. A listen stream follows at most 16 device-list pages, the first included and each spelling counted (the acknowledgment leaves out the rest); a legacy session counts them in its 64 URIs |
 | `bacnet://device/{instance}` | `bacnet_describe_device`'s summary, cached five minutes (`cached`) | not honoured: a summary has no updates |
-| `bacnet://device/{instance}/object/{type}:{n}` (or `{type},{n}`) | the point facts (`bacnet_read`'s `preset: "point"` properties); `source` `read` when read just now, `cov` or `poll` when watched, with `state` (`starting`, `live`, `failed`, `unreachable`, `stopped`), `note` (why it is polled or not live), `why` (the same as data: `kind` `replaced` with the `watched` and `found` instances, `moved` with `to`, `refused`, `foreign-sender` with the `sender` its notifications name (polled instead, as that name can't be told from another device at its address), `no-answer`, `full`, `lapsed` or `missing`, or `other` for a reason a later version adds; null when live), `seq`, `age_ms` and `updates` (notifications, coalesced, polls, renewals) | a watch on the hub |
+| `bacnet://device/{instance}/object/{type}:{n}` (or `{type},{n}`) | the point facts (`bacnet_read`'s `preset: "point"` properties); `source` `read` when read just now, `cov` or `poll` when watched, with `state` (`starting`, `live`, `failed`, `unreachable`, `stopped`), `note` (why it is polled or not live), `why` (the same as data: `kind` `replaced` with the `watched` and `found` instances, `moved` with `to`, `refused`, `foreign-sender` with the `sender` its notifications name (polled instead, as that name can't be told from another device at its address), `no-answer`, `unanswered` (the device answers, but not for this point), `full`, `lapsed` or `missing`, or `other` for a reason a later version adds; null when live), `seq`, `age_ms` and `updates` (notifications, coalesced, polls, renewals) | a watch on the hub |
 | `.../property/{prop}` | one property (`name` or `name[index]`; `[`, `]` and `:` may be percent-encoded) | a property watch (SubscribeCOVProperty) |
 | `bacnet://alarms` | each device in reach: its first page of GetEventInformation, as far as the read's budget goes (`unread` past it, `errors` per device) | a poll every 60 s; an update when the events change |
 | `bacnet://device/{instance}/alarms` | one device's first page of events | the same, for one device. A session's per-device alarm URIs, on listen streams and legacy subscriptions alike, count against its 64-URI bound (the acknowledgment leaves out the rest), so the poll reads at most that many devices |
@@ -434,10 +434,14 @@ advertises `resources.subscribe` for every version.
   in `note`); a device's polled points are read together, in
   ReadPropertyMultiple requests of up to 16 points and 32 properties (three
   objects' point properties), one point at a time when the answer would be
-  too large (#2115). A device that doesn't answer is polled with a backoff
-  up to a minute, per device rather than per point (a point whose first
-  read went unanswered is polled at once), and read and subscribed again
-  after five minutes. Each
+  too large (#2115). A request left unanswered is followed by a probe, one
+  small read of something else (#3188). A probe unanswered too makes the device
+  silent: every polled point is `unreachable`, and one probe goes after each
+  wait, which grows to a minute, until the device answers. A probe answered
+  means that one object, or the size of the request, is at fault: only a point
+  that doesn't answer alone either is `unreachable`, with the `why` kind
+  `unanswered`, and it is asked for alone until it answers. A point whose
+  subscription went unanswered is subscribed again after five minutes. Each
   device has one scheduler, which sends one request at a time. The last listener
   leaving cancels the subscription; a listener joining as the last leaves
   gets a fresh entry with its own subscriber process identifier. A point
@@ -1431,7 +1435,7 @@ stderr; when the TUI ends the session it exits cleanly.
   joining as the last leaves, shutdown, and no lifetime of zero.
   `scheduler_tests.rs` (#2115): a device's polls batched, a batch too
   large asked a row at a time, RPM refused and remembered, a failed batch
-  read property by property, the silent-device backoff, subscription
+  read property by property, a silent device's growing wait, subscription
   retries and their cancels, a missing device given up, what a point
   reads, the sample stream, a zero coalescing window, and the routed
   notification match.

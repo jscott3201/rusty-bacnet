@@ -28,10 +28,10 @@
 //! ranked in, and a capped point ranked in starts again once a slot is
 //! free. A cancel queued goes ahead of a start that may take a slot.
 //!
-//! While the device backs off its cancels wait, holding no other request
-//! up, and go once the backoff ends and the poll due then, if any, is
-//! answered, or as the next backoff ends if it wasn't; once the device has
-//! no points left, they are dropped. A subscription whose cancel went
+//! While the device is silent its cancels wait, holding no other request
+//! up, and go once a probe was answered and the poll after it went, or as
+//! the next wait ends if the probe wasn't; once the device has no points
+//! left, they are dropped. A subscription whose cancel went
 //! unanswered, never went out, or was dropped, counts until
 //! its lifetime has passed, and a scheduler that ends leaves the ones still
 //! counting to the next one at its address.
@@ -271,7 +271,7 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             // Its managed subscription, dropped with the op, stops renewing.
             tracing::debug!(
-                "device at {} is backing off with no points left: a cancel is left to lapse",
+                "device at {} is silent with no points left: a cancel is left to lapse",
                 self.address
             );
             self.done(Done::Cancelled(shared.process, holder, CancelEnd::Unsent));

@@ -635,7 +635,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `.instance` | `int \| None` | The device's instance, when known |
 | `.moved` | `WatchMove \| None` | A following watch's latest move (`.from_`, `.to`, `.timestamp`, `.count`); None before any, and for a watch of one address |
 | `.object_id`, `.property_id`, `.array_index` | `ObjectIdentifier`, `PropertyIdentifier`, `int \| None` | The point: Present_Value for one named by its object alone |
-| `.state` | `str` | `"starting"`, `"subscribed"`, `"polled"`, `"unreachable"` or `"gone"` (a watch of one address only) |
+| `.state` | `str` | `"starting"`, `"subscribed"`, `"polled"`, `"unreachable"` or `"gone"` (a watch of one address only). `"subscribed"` and `"polled"` say that the last request was answered, not how old the value is: compare `.timestamp` with the poll interval |
 | `.why` | `WatchReason \| None` | Why the point isn't subscribed; None while it is, or while starting |
 | `.value` | `Value \| None` | The value as last read or notified; its text names the units or the state |
 | `.error` | `BacnetError \| None` | Why the latest read gave no value, unraised; with `.value` set too, that value is an earlier one |
@@ -653,6 +653,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `"refused"` | `.error` | The device refused the subscription; polled, not asked again |
 | `"poll-only"` | | The watch polls every point (`subscribe=False`) |
 | `"no-answer"` | `.error` | The first read or the subscription went unanswered; asked again after a backoff |
+| `"unanswered"` | | The device answers, but not for this point: `"unreachable"`, and asked for alone, less often the longer it lasts, until it answers |
 | `"full"` | `.error` | The device's subscription table was full; asked again after a backoff |
 | `"lapsed"` | `.error` (or None) | A renewal failed; asked again after a backoff |
 | `"missing"` | | No router to the device's remote network is known |

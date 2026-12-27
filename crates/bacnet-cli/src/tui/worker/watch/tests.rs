@@ -95,6 +95,12 @@ fn a_snapshot_reads_as_the_row_source() {
             Some(Source::Polled("no answer: timeout".into())),
         ),
         (
+            snapshot(poll, Some(Why::Unanswered), Some("timeout")),
+            Some(Source::Polled(
+                "the device answers, but not for this point".into(),
+            )),
+        ),
+        (
             snapshot(poll, Some(Why::Lapsed(Some("timeout".into()))), None),
             Some(Source::Polled("renewal failed: timeout".into())),
         ),

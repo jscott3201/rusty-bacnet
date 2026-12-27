@@ -23,8 +23,8 @@
 //! its renewal fails: its notifications may still come, and only its check
 //! reads due go on counting as failed, one with each probe unanswered.
 //! Nothing else changes any of them while the device is silent, however
-//! long that lasts. The first answer has it polled at once ([`Device::came_back`]), and the
-//! starts waiting go after that poll.
+//! long that lasts. The first answer has it polled at once
+//! ([`Device::came_back`]), and the starts waiting go after that poll.
 //!
 //! **A probe asks something the device has answered before**: its Device
 //! object's Object_Identifier by the wildcard instance (a refusal is an
@@ -34,9 +34,10 @@
 //! nothing yet, each probe takes another point, and the question by the
 //! wildcard follows them. A target left unanswered when it was last asked
 //! comes after all others, the longest ago first, so that no one of them
-//! hides a device that is there ([`Device::probes`]). A point known to be a silent object
-//! is asked only while the device is silent and everything else was asked:
-//! when it is all that still answers, nothing else would find that out.
+//! hides a device that is there ([`Device::probes`]). A point known to be a
+//! silent object is asked only while the device is silent and everything
+//! else was asked: when it is all that still answers, nothing else would
+//! find that out.
 //!
 //! **Starts and cancels** wait for the next poll once one of them went
 //! unanswered, or the device came back ([`Line::held`]), so requests to

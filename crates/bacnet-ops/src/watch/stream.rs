@@ -40,6 +40,12 @@ pub const MAX_WATCHED: usize = 4096;
 /// How a watched point's watch goes, with the reason when it isn't
 /// subscribed. One `match` says what to do: wait, read on, or watch the
 /// point somewhere else.
+///
+/// [`Subscribed`](Self::Subscribed) and [`Polled`](Self::Polled) say that
+/// the point's last request was answered, not that its value is fresh: a
+/// device that answers slowly, or one with many points, is read less often
+/// than asked for. [`Update::updated`] gives the value's age; compare it
+/// with the poll interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum State {
@@ -74,14 +80,22 @@ pub enum State {
         /// Why it isn't subscribed.
         why: Why,
     },
-    /// The device didn't answer the last request: polled again after a
-    /// backoff that grows to a minute, then as [`Polled`](Self::Polled)
-    /// once it answers. `why` it isn't subscribed: any of the reasons a
-    /// polled point carries, or [`Why::Missing`] while no route to a
-    /// remote address is known. A following point
-    /// ([`Binding::Follows`](super::Binding::Follows)) whose address another
-    /// device answers at now is unreachable for [`Why::Replaced`] while the
-    /// hub looks for its device (#2795).
+    /// The device is silent: it answered neither a request nor the probes
+    /// sent after it, each a small read of something else
+    /// ([`WatchSettings::silent_after`](super::WatchSettings::silent_after)).
+    /// All its polled points are unreachable at once, and it is probed after
+    /// a wait that grows to a minute; its first answer has them polled
+    /// again. `why` is the reason the point had, which nothing changes while
+    /// the device is silent: any of those a polled point carries.
+    ///
+    /// Or the device answers, but not for this point, which is asked for
+    /// alone until it does ([`Why::Unanswered`]).
+    ///
+    /// Or no way to a remote address is known, nor ever was
+    /// ([`Why::Missing`]). Or, for a following point
+    /// ([`Binding::Follows`](super::Binding::Follows)), another device
+    /// answers at its address now, and the hub looks for its own
+    /// ([`Why::Replaced`], #2795).
     Unreachable {
         /// Why it isn't subscribed.
         why: Why,
@@ -179,7 +193,12 @@ pub struct Update {
     pub via: Option<Via>,
     /// When the latest values came, by the wall clock: what an application
     /// shows, logs or hands on with the value; `elapsed()` is its age
-    /// unless the clock was set meanwhile.
+    /// unless the clock was set meanwhile. A state of
+    /// [`Subscribed`](State::Subscribed) or [`Polled`](State::Polled)
+    /// doesn't say that the value is fresh, so an application that needs to
+    /// know compares this age with its poll interval, or with
+    /// [`check_every`](super::WatchSettings::check_every) for a subscribed
+    /// point.
     pub updated: Option<SystemTime>,
     /// What is known of this point's COV subscription.
     pub cov: CovSupport,

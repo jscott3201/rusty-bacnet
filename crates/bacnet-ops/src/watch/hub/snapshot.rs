@@ -22,7 +22,9 @@ pub enum Source {
 pub enum Phase {
     /// Its first read hasn't finished.
     Starting,
-    /// Subscribed, or the last poll answered.
+    /// Subscribed, or the last poll answered. It doesn't say that the value
+    /// is fresh: [`Snapshot::updated`] gives its age, to compare with the
+    /// poll interval.
     Live,
     /// The last read failed as a whole without the device going quiet:
     /// it answered with an error for the whole object, or the request was
@@ -30,7 +32,8 @@ pub enum Phase {
     /// watch reads one property or several (#2610). See
     /// [`Snapshot::note`], which holds the error's text.
     Failed,
-    /// The device didn't answer the last request.
+    /// The device is silent, it answers but not for this point
+    /// ([`Why::Unanswered`]), or no way to it is known ([`Why::Missing`]).
     Unreachable,
     /// The watch ended (the hub shut down).
     Stopped,
