@@ -178,6 +178,9 @@ pub(super) fn link(
             } else {
                 forwards(&frame, &quirks, &sent, &injecting)
             };
+            if verdict {
+                quirks.called.notify_one();
+            }
             async move { verdict }
         })
         .build();

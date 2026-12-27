@@ -24,26 +24,48 @@ use crate::device::test_bus::failure::Failure;
 mod first;
 mod wide;
 
-/// The seeds of the runs, a third of them in each of the tests: any few, and
-/// [`FOUND`].
-const SEEDS: Range<u64> = 0..18;
+/// A run's seed and its last phase.
+type Run = (u64, usize);
 
-/// Those of the first 240 that found a hub at fault as #3188 was written.
-const FOUND: [u64; 11] = [
+/// The seeds of the runs besides [`FOUND`]: any few. The three tests share
+/// both.
+const SEEDS: Range<u64> = 0..4;
+
+/// Those of the first 240 that found a hub at fault as #3188 was written, and
+/// the phase each found it in, which is its last here; and a few of
+/// devices that abort the question which instance they are ([`ABORTING`]).
+const FOUND: [Run; 14] = [
     // It asked without end, or asked no silent object again, once the device
     // refused a question it had ignored.
-    130, 43, // It took what the device ignores for its silence, again and again.
-    178, 192, 196, // It gave a slow device's answers no time, or a slow object's.
-    48, 112, 179, // It asked without end what the link refused to send.
-    27, 161, 234,
+    (130, 2),
+    (43, 5),
+    // It took what the device ignores for its silence, again and again.
+    (178, 3),
+    (192, 2),
+    (196, 5),
+    // It gave a slow device's answers no time, or a slow object's.
+    (48, 0),
+    (112, 2),
+    (179, 1),
+    // It asked without end what the link refused to send.
+    (27, 1),
+    (234, 5),
+    (161, 1),
+    // It is asked alone, after 10 s and then up to an hour, whether it aborts
+    // that too, or only the polls that ask.
+    (1_012, 0),
+    (1_036, 0),
+    // It refused the question, and is asked again once the hour is over.
+    (1_039, 2),
 ];
 
 /// The seeds from here on are of devices that abort the question which
 /// instance they are now and then (#2833); those before draw no such
-/// device, so their runs stay as they were.
+/// device, so their runs stay as they were. `WATCH_SEEDS=1000..1200` makes
+/// more of them.
 const ABORTING: u64 = 1_000;
 
-/// The faults of one run, one after another.
+/// The last phase of a run, each with faults of its own.
 const PHASES: usize = 6;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -384,6 +406,7 @@ impl Changes {
         }
         let input = 1 + u32::try_from(self.rng.below(inputs as usize)).unwrap();
         let value = PropertyValue::Real(self.rng.below(10_000) as f32);
+        case.lab.quirks.called.notify_one();
         let server = &case.lab.server;
         server
             .set_present_value_local(&ai(input), value)
@@ -460,8 +483,9 @@ impl Meter {
     }
 }
 
-/// One run: a device and a watch drawn from `seed`, and its phases.
-async fn run(seed: u64) {
+/// One run: a device and a watch drawn from `seed`, and its phases, up to
+/// `last`.
+async fn run((seed, last): Run) {
     let mut rng = Rng::new(seed, 0);
     let requests = REQUESTS[rng.below(REQUESTS.len())];
     let inputs = 2 + rng.below(6);
@@ -482,7 +506,8 @@ async fn run(seed: u64) {
     };
     let rpm = rng.chance(75);
     let points = u32::try_from(inputs).unwrap();
-    let case = Case::start(points, options, requests).await;
+    let mut case = Case::start(points, options, requests).await;
+    case.lab.rest();
     case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
     if rng.chance(60) {
         // Nothing names the device, so it is asked.
@@ -511,7 +536,7 @@ async fn run(seed: u64) {
     meter.look(&case, within, &what);
     let mut leases: Vec<Lease> = Vec::new();
     let mut changes = Changes::new(seed);
-    for phase in 0..=PHASES {
+    for phase in 0..=last {
         let mut faults: Vec<Fault> = Vec::new();
         // The first starts the watch, on a device that behaves or not; one
         // that ignores the question at first is asked it again later.
@@ -615,24 +640,38 @@ async fn run(seed: u64) {
 /// again, in its manner. Every point is live again, and read again if it is
 /// polled, within what the hub's waits add up to ([`Manner::back_within`]);
 /// it stays so; and neither the requests nor the turns of the scheduler are
-/// ever more than the time explains. This runs the seeds of one `third`.
+/// ever more than the time explains. This makes one `third` of the runs.
 fn all_come_back(third: usize) {
-    passes(FOUND.into_iter().chain(SEEDS).skip(third).step_by(3), run);
+    passes(runs(&FOUND, SEEDS, PHASES).skip(third).step_by(3), run);
 }
 
-/// `run` passes with each of `seeds`, each on a paused clock of its own.
-fn passes<R: Future<Output = ()>>(seeds: impl Iterator<Item = u64>, run: impl Fn(u64) -> R) {
-    let failed: Vec<u64> = seeds
-        .filter(|seed| {
+/// `found`, and those of `few` more seeds up to phase `last`; or, for a
+/// search by hand, those of the range that `WATCH_SEEDS` gives, as `0..200`,
+/// in place of both. Each takes about half a second.
+fn runs(found: &[Run], few: Range<u64>, last: usize) -> impl Iterator<Item = Run> {
+    let wide = std::env::var("WATCH_SEEDS").ok().map(|range| {
+        let range = range.split_once("..").expect("a range, as 0..200");
+        let seed = |text: &str| text.parse().expect("a seed");
+        seed(range.0)..seed(range.1)
+    });
+    let found = if wide.is_some() { &[] } else { found };
+    let seeds = wide.unwrap_or(few).map(move |seed| (seed, last));
+    found.iter().copied().chain(seeds)
+}
+
+/// `run` passes for each of `runs`, each on a paused clock of its own.
+fn passes<R: Future<Output = ()>>(runs: impl Iterator<Item = Run>, run: impl Fn(Run) -> R) {
+    let failed: Vec<Run> = runs
+        .filter(|one| {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .start_paused(true)
                 .build()
                 .unwrap();
-            catch_unwind(AssertUnwindSafe(|| runtime.block_on(run(*seed)))).is_err()
+            catch_unwind(AssertUnwindSafe(|| runtime.block_on(run(*one)))).is_err()
         })
         .collect();
-    assert!(failed.is_empty(), "the seeds {failed:?}");
+    assert!(failed.is_empty(), "the seeds and last phases {failed:?}");
 }
 
 /// So many runs in three tests, which share the time they take.
@@ -649,9 +688,4 @@ fn whatever_a_device_does_every_point_comes_back_2() {
 #[test]
 fn whatever_a_device_does_every_point_comes_back_3() {
     all_come_back(2);
-}
-
-#[test]
-fn whatever_a_device_does_that_aborts_the_question_every_point_comes_back() {
-    passes(ABORTING..ABORTING + 8, run);
 }

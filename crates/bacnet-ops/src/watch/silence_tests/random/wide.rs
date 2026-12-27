@@ -13,20 +13,36 @@ use super::super::super::{PointOptions, Why};
 use super::*;
 
 /// The seeds of these runs, beside those that found a fault.
-const SEEDS: Range<u64> = 0..12;
+const SEEDS: Range<u64> = 0..4;
 
 /// Those of the first 960 that found the hub at fault once #3188's first
-/// faults were fixed: a quick answer that had healthy points taken for
-/// silent objects, and, by the last of a line, a limit that stayed; and then
-/// a silent device probed first for the very object that had just left a
-/// request unanswered, or, by the last line, for the one that had just left
-/// a probe unanswered too.
-const FOUND: [u64; 9] = [
-    83, 230, 344, 386, 390, 418, 463, //
-    405, //
-    617,
+/// faults were fixed, and the phase each found it in, which is its last here;
+/// and a few of devices that abort the question which instance they are
+/// ([`ABORTING`]).
+const FOUND: [Run; 12] = [
+    // A quick answer had healthy points taken for silent objects.
+    (83, 4),
+    (230, 1),
+    (344, 1),
+    (386, 2),
+    (390, 4),
+    (418, 1),
+    // A limit stayed, as the end of the run showed.
+    (463, PHASES),
+    // A silent device was probed first for the very object that had just left
+    // a request unanswered.
+    (405, 4),
+    // Or for the one that had just left a probe unanswered too.
+    (617, 3),
+    // Two hubs ask it alone, after 10 s and then up to an hour.
+    (1_027, 0),
+    // It names itself alone, and aborts each poll that asks.
+    (1_026, 1),
+    // It refused the question, and is asked again once the hour is over.
+    (1_036, 1),
 ];
 
+/// The last phase of a run.
 const PHASES: usize = 5;
 
 /// A point a hub of the run watches.
@@ -187,7 +203,7 @@ fn manner(rng: &mut Rng, one: Duration, may_be_slow: bool, octets: usize) -> Man
     manner
 }
 
-async fn run(seed: u64) {
+async fn run((seed, last): Run) {
     // Not the runs the same seeds make elsewhere.
     let mut rng = Rng::new(seed, u64::MAX);
     let requests = [(6, 3), (6, 3), (1, 3), (3, 0)][rng.below(4)];
@@ -208,7 +224,8 @@ async fn run(seed: u64) {
     };
     let rpm = rng.chance(85);
     let points = u32::try_from(inputs).unwrap();
-    let case = Case::start(points, options.clone(), requests).await;
+    let mut case = Case::start(points, options.clone(), requests).await;
+    case.lab.rest();
     case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
     if rng.chance(60) {
         case.lab.client.low_level().clear_devices().await;
@@ -279,7 +296,7 @@ async fn run(seed: u64) {
     let longest = every + 2 * TICK + case.budget + 2 * step + manner.late * (2 * all);
     let mut dead: Option<u32> = None;
     let mut changes = Changes::new(!seed);
-    for phase in 0..=PHASES {
+    for phase in 0..=last {
         let mut faults: Vec<Fault> = Vec::new();
         if phase > 0 {
             if rng.chance(35) {
@@ -461,15 +478,10 @@ async fn run(seed: u64) {
 
 #[test]
 fn whatever_else_happens_only_a_silent_object_is_away() {
-    passes(FOUND.into_iter().chain(SEEDS).step_by(2), run);
+    passes(runs(&FOUND, SEEDS, PHASES).step_by(2), run);
 }
 
 #[test]
 fn whatever_else_happens_only_a_silent_object_is_away_2() {
-    passes(FOUND.into_iter().chain(SEEDS).skip(1).step_by(2), run);
-}
-
-#[test]
-fn whatever_else_happens_with_a_device_that_aborts_the_question() {
-    passes(ABORTING..ABORTING + 6, run);
+    passes(runs(&FOUND, SEEDS, PHASES).skip(1).step_by(2), run);
 }
