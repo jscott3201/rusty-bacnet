@@ -4,6 +4,7 @@
 //! change. Provenance threading lives in the reassembly path, these helpers
 //! only send the wire Abort and complete the local transaction.
 
+use super::dispatch_context::ReplyLink;
 use super::segmentation_context::ReassemblyAbortTarget;
 use super::*;
 
@@ -14,7 +15,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Clauses 5.4.4.1, 5.4.4.3 and 5.4.4.4 each spell it out — because the
     /// flag names the sender's role, not the error.
     pub(super) async fn send_client_abort(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         reply_mac: &[u8],
         reply_network: &Option<NpduAddress>,
         invoke_id: u8,
@@ -30,7 +31,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             warn!(error = %e, reason = abort_reason.to_raw(), "Failed to encode Abort");
             return;
         }
-        if let Err(e) = Self::send_reply_apdu(network, &buf, reply_mac, reply_network).await {
+        if let Err(e) = Self::send_reply_apdu(link, &buf, reply_mac, reply_network).await {
             warn!(error = %e, reason = abort_reason.to_raw(), "Failed to send Abort");
         }
     }
@@ -49,7 +50,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// that removal implements the return to IDLE.
     pub(super) async fn abort_reassembly(
         tsm: &Arc<SyncMutex<Tsm>>,
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         target: ReassemblyAbortTarget<'_>,
         invoke_id: u8,
         reason: bacnet_types::enums::AbortReason,
@@ -60,7 +61,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             reply_mac,
             reply_network,
         } = target;
-        Self::send_client_abort(network, reply_mac, reply_network, invoke_id, reason).await;
+        Self::send_client_abort(link, reply_mac, reply_network, invoke_id, reason).await;
         tsm.lock().complete_transaction_for_owner(
             tsm_mac,
             invoke_id,

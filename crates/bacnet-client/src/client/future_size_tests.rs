@@ -136,7 +136,7 @@ fn dispatch_size<F>(
 fn receive_size<F>(
     _make: impl FnOnce(
         &'static Arc<SyncMutex<Tsm>>,
-        &'static Arc<NetworkLayer<TestTransport>>,
+        &'static super::dispatch_context::ReplyLink<'static, TestTransport>,
         SegState,
         super::segmentation_context::InboundSegmentSource<'static>,
         bacnet_encoding::apdu::ComplexAck,

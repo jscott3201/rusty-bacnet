@@ -280,7 +280,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// request is executed again, so it is acknowledged and published again.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn receive_confirmed_cov_notification(
-        network: &Arc<NetworkLayer<T>>,
+        link: &super::dispatch_context::ReplyLink<'_, T>,
         cov_tx: &broadcast::Sender<CovEvent>,
         policy: &ConfirmedCOVNotificationAckPolicy,
         source_mac: &[u8],
@@ -321,7 +321,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             }
         };
         Self::send_confirmed_cov_notification_response(
-            network,
+            link,
             source_mac,
             source_network,
             req.invoke_id,

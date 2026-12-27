@@ -53,6 +53,19 @@ async fn struck() -> Site {
     site
 }
 
+/// The check's Who-Is through the old router may draw a refusal, which
+/// would end a request on that path: it is noted for that router and
+/// network alone (#3244). The router query names no network to route to.
+#[tokio::test(start_paused = true)]
+async fn the_checks_who_is_is_noted_on_its_path() {
+    let site = struck().await;
+    let paths = &site.client.routed_path_limits;
+    assert!(paths.other_frame_in_doubt(&ROUTER, NETWORK));
+    assert!(!paths.other_frame_in_doubt(&NEW, NETWORK));
+    assert_eq!(paths.other_frames_noted(), 1);
+    site.stop().await;
+}
+
 /// One strike, then the old router answers the second router query: the
 /// strike clears. The hold paces the path again, and a later check that
 /// strikes is a first strike again, which moves nothing.
@@ -111,6 +124,7 @@ async fn one_strike_then_a_lost_answer_moves_nothing() {
     let client = &site.client;
     let checks = RouteChecks::new(
         Arc::clone(&client.network),
+        Arc::clone(&client.routed_path_limits),
         client.network_report_tx.clone(),
         Some(drops),
         WAIT,

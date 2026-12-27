@@ -36,7 +36,9 @@ async fn an_audited_write_the_router_refuses_is_recorded_with_the_reason() {
     );
     assert_eq!(reject.router.as_slice(), ROUTER_NEAR);
     assert_eq!((reject.network, reject.reason.to_raw()), (NOWHERE, 1));
-    assert!(reject.single_frame);
+    // The node's server sends over the same link, so the reject may have
+    // been for one of its frames (#3244).
+    assert!(!reject.single_frame);
     let (record, _) = notification(&site.receive().await, false);
     assert_eq!(record.operation, AuditOperation::WRITE);
     assert_eq!(

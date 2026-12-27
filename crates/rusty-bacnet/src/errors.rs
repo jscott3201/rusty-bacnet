@@ -188,7 +188,8 @@ pub fn to_py_err(err: Error) -> PyErr {
         // in the link's own address form, and whether the device can have
         // received the request (False when the reject was for its one
         // frame, None once a retry or a segment went first, or while it may
-        // have been for an earlier request, #3240).
+        // have been for an earlier request, #3240, or another frame of the
+        // client's, #3244).
         Error::NetworkRejected(reject) => {
             let py_err = BacnetNetworkRejectError::new_err(reject.to_string());
             let _ = crate::py_async::attach(|py| {

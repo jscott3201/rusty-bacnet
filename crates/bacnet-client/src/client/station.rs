@@ -844,6 +844,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         self.ask_before(service_choice, service_data).await?;
         let priority = NetworkPriority::Normal;
+        // A group address names no one router, as the broadcast doesn't.
+        let one = router.filter(|mac| !self.network.transport().is_group_destination(mac));
+        let noted = self.routed_path_limits.sending_other(one, network);
         let sent = match router {
             Some(router) => {
                 self.network
@@ -856,6 +859,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .await
             }
         };
+        drop(noted);
         if self.outcomes.is_some() {
             let to = outcome::SentTo::Routed {
                 router,

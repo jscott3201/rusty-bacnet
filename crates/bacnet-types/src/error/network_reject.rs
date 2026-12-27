@@ -49,10 +49,23 @@ pub struct NetworkReject {
     /// the device never received the request. `false` after a retry or a
     /// segment: an earlier one may have reached the device. `false` also
     /// after one frame while the reject may have been for an earlier
-    /// request to the same network through the same router (#3240): a
-    /// reject names no request, so one that comes late can end the next.
+    /// request to the same network through the same router (#3240), or for
+    /// another frame the client sent there, such as the acknowledgment of a
+    /// notification, an unconfirmed request or a Segment-ACK (#3244): a
+    /// reject names no request, so one for any of them can end this one.
     /// Then the device may have received the request, and a write may have
     /// taken effect.
+    ///
+    /// A client that takes confirmed notifications, of COV or of events,
+    /// from behind that router acknowledges them all the time, so nearly
+    /// every request refused there is `false`. That is no fault: the reject
+    /// may have been for an acknowledgment. A watch of `bacnet-ops` doesn't
+    /// cause it, however many points it has: it subscribes for unconfirmed
+    /// notifications, which nobody acknowledges.
+    ///
+    /// It is always `false` for a client on a node with a server: the server
+    /// sends its replies and notifications over the same link, where the
+    /// client can't see them, and the reject may have been for one.
     pub single_frame: bool,
 }
 
@@ -85,7 +98,7 @@ impl NetworkReject {
     }
 
     /// This reject, for the one frame the request sent, and for no other
-    /// request's: the device never received it.
+    /// frame of the client's: the device never received it.
     #[must_use]
     pub const fn after_one_frame(mut self) -> Self {
         self.single_frame = true;

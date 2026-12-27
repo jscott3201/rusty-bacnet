@@ -1,6 +1,31 @@
 //! Parameter bundles for the inbound APDU dispatcher (#902).
 
+use super::routed_path_limits::Sending;
 use super::*;
+
+/// What a reply, or a control of one of this client's own transactions, is
+/// sent with. Its senders take it by reference: one pointer in each of their
+/// futures.
+pub(super) struct ReplyLink<'a, T: TransportPort + 'static> {
+    /// Network layer used to send it.
+    pub(super) network: &'a Arc<NetworkLayer<T>>,
+    /// The routed paths, each with the request open through it: which
+    /// station a routed device's answer must come through (#2831), and
+    /// where a frame through a router is noted (#3244).
+    pub(super) paths: &'a Arc<RoutedPathLimits>,
+}
+
+impl<T: TransportPort + 'static> ReplyLink<'_, T> {
+    /// Note a frame about to go to `router`, when it goes on to
+    /// `destination` from there ([`RoutedPathLimits::sending_other`]).
+    pub(super) fn sending(
+        &self,
+        router: &[u8],
+        destination: Option<&NpduAddress>,
+    ) -> Option<Sending<'_>> {
+        destination.map(|to| self.paths.sending_other(Some(router), to.network))
+    }
+}
 
 /// Shared client state the dispatcher reads and notifies.
 pub(super) struct DispatchContext<'a, T: TransportPort + 'static> {
@@ -8,8 +33,8 @@ pub(super) struct DispatchContext<'a, T: TransportPort + 'static> {
     pub(super) tsm: &'a Arc<SyncMutex<Tsm>>,
     /// Discovered-device table.
     pub(super) device_table: &'a Arc<network_number::Discovery>,
-    /// Network layer used to send replies.
-    pub(super) network: &'a Arc<NetworkLayer<T>>,
+    /// The network layer and the routed paths, which replies are sent with.
+    pub(super) link: ReplyLink<'a, T>,
     /// Broadcast channel for COV notifications.
     pub(super) cov_tx: &'a broadcast::Sender<CovEvent>,
     /// Broadcast channel for event notifications.
@@ -24,9 +49,6 @@ pub(super) struct DispatchContext<'a, T: TransportPort + 'static> {
     pub(super) i_have_tx: &'a broadcast::Sender<ReceivedIHave>,
     /// Routes for SegmentAcks awaiting an outgoing segmented request.
     pub(super) seg_ack_senders: &'a Arc<SyncMutex<HashMap<SegAckKey, SegmentAckRoute>>>,
-    /// The routed paths, each with the request open through it: which
-    /// station a routed device's answer must come through (#2831).
-    pub(super) routed_path_limits: &'a RoutedPathLimits,
     /// The client's throttle on warnings for received APDUs and service
     /// requests that fail to decode (#1950).
     pub(super) decode_warning: &'a WarnThrottle,

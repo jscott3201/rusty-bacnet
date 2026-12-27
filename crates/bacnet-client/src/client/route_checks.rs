@@ -92,6 +92,8 @@ pub(super) enum Found {
 /// The path checks and what they send with.
 pub(super) struct RouteChecks<T: TransportPort> {
     network: Arc<NetworkLayer<T>>,
+    /// Where a check's Who-Is through a router is noted (#3244).
+    paths: Arc<RoutedPathLimits>,
     reports: broadcast::Sender<ReceivedNetworkReport>,
     /// The network controls the layer's queue turned away: one during a
     /// router query's wait may have been an answer. `None` for a seated
@@ -108,12 +110,14 @@ pub(super) struct RouteChecks<T: TransportPort> {
 impl<T: TransportPort + 'static> RouteChecks<T> {
     pub(super) fn new(
         network: Arc<NetworkLayer<T>>,
+        paths: Arc<RoutedPathLimits>,
         reports: broadcast::Sender<ReceivedNetworkReport>,
         control_drops: Option<QueueAdmissionCounters>,
         wait: Duration,
     ) -> Self {
         Self {
             network,
+            paths,
             reports,
             control_drops,
             wait,
@@ -262,6 +266,7 @@ impl<T: TransportPort + 'static> RouteChecks<T> {
         });
         let mut buf = BytesMut::with_capacity(2);
         encode_apdu(&mut buf, &apdu)?;
+        let _noted = self.paths.sending_other(Some(router), network);
         self.network
             .send_apdu_routed(
                 &buf,
