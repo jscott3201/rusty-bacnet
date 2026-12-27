@@ -383,7 +383,8 @@ impl ScClientBuilder {
 
 impl ClientOptions {
     /// Refuse a channel capacity outside 1 to its maximum, a value the
-    /// client keeps (#1833).
+    /// client keeps (#1833), and a given network number no network can
+    /// have (#3157).
     pub(super) fn validate(&self) -> Result<(), Error> {
         let cov = "invalid cov-channel-capacity {}; expected 1..={}";
         let event = "invalid event-channel-capacity {}; expected 1..={}";
@@ -400,6 +401,6 @@ impl ClientOptions {
                 return Err(Error::InvalidConfig(refusal));
             }
         }
-        Ok(())
+        self.network_number.validate()
     }
 }

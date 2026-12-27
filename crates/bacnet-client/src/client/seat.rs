@@ -381,7 +381,8 @@ impl<T: TransportPort> BACnetClient<T> {
 /// answers What-Is-Network-Number, decides the number by the shared rule
 /// and publishes it to the shared layer (#2839); this task neither answers
 /// nor publishes. It asks, as a standalone client does (on first need, and
-/// again when the link returns), through the node's layer, so the node's
+/// again when the link returns, unless [`NetworkNumberSource::AskOnCall`]
+/// leaves that to the application), through the node's layer, so the node's
 /// owner counts the answers to its question, and it folds the discovery
 /// table when the node's owner has published another number.
 fn spawn_seated_number<T: TransportPort + 'static>(
@@ -400,6 +401,8 @@ fn spawn_seated_number<T: TransportPort + 'static>(
             waits: _,
             reports: _,
             control_drops: _,
+            // The asking follows it already, and no number is given here.
+            source: _,
         } = owner;
         let network = &held.network;
         let asking = &discovery.asking;
@@ -520,7 +523,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// - the node has the one owner of the local network number. This
     ///   client still asks What-Is-Network-Number on first need, but it
     ///   never answers one, and it takes the number the node's owner
-    ///   publishes;
+    ///   publishes. [`NetworkNumberSource::AskOnCall`] stops the client's
+    ///   own questions, not the ones the node's owner sends after an
+    ///   announcement;
     /// - the node is one device, so a DeviceCommunicationControl its full
     ///   server accepts binds this client too (Clause 16.1): while it holds
     ///   DISABLE_INITIATION, each request and unconfirmed send fails with
@@ -550,7 +555,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///   B/IP BVLC query, still goes out.
     ///
     /// Must be called within a Tokio runtime. Fails on settings
-    /// [`Self::start_with_options`] refuses, and once the node is stopping.
+    /// [`Self::start_with_options`] refuses, on
+    /// [`NetworkNumberSource::Given`], as the node's number is its
+    /// registered Network Port's, and once the node is stopping.
     pub fn start_on_seat(
         config: ClientConfig,
         seat: ClientSeat<T>,
@@ -563,6 +570,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         )?;
         config.validate_window()?;
         options.validate()?;
+        options.network_number.fits_seat()?;
         let ClientSeatParts {
             network,
             coordinator,

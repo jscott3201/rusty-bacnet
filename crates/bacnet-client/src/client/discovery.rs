@@ -65,7 +65,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// What-Is-Network-Number while the client doesn't know its network's
     /// number (#2572): the answer lets a device a router relays back from
     /// this network be one device. A question that fails to send doesn't
-    /// hold the Who-Is back.
+    /// hold the Who-Is back. A client whose options leave the asking to the
+    /// application, or give the number, sends the Who-Is alone
+    /// ([`ClientOptions::with_network_number`], #3157).
     pub async fn who_is(
         &self,
         scope: Broadcast,
@@ -272,7 +274,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// One registered before the number was learned became that local row
     /// when it was (#2572). Like the other manual registrations, this sends
     /// no device or collision notices. A routed device registered while the
-    /// number is unknown has the client ask for it first, once (#2572).
+    /// number is unknown has the client ask for it, once (#2572), unless its
+    /// options leave the asking to the application
+    /// ([`ClientOptions::with_network_number`], #3157).
     ///
     /// As with [`Self::add_device`], the row is the application's own word:
     /// `bacnet-ops` places a handle made from its instance there without a
@@ -330,7 +334,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // A routed row stored while the number is unknown may be a local
         // device's twin: ask, once (#2572).
         if this_network.is_none() {
-            self.device_table.asking.first_need(&self.network).await;
+            self.ask_first_need().await;
         }
         Ok(())
     }
