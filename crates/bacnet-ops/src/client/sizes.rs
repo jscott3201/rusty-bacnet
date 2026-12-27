@@ -15,7 +15,9 @@
 //!   batch's properties. While a limit is being found, a size not answered
 //!   since it was last lowered needs one miss, and one that was answered two.
 //!   A limit found so stands until one larger request is answered, tried
-//!   each [`REMEMBERED_FOR`] ([`Client::take_size_test`]).
+//!   each [`REMEMBERED_FOR`] ([`Client::take_size_test`]). A batch always
+//!   left unanswered beside others of its size makes none: the hub that
+//!   polls its rows splits them.
 //!
 //! The memory of an address goes when another device announces itself there,
 //! and what the device refused also when the discovery table loses its row,
@@ -185,8 +187,9 @@ impl<T: TransportPort + 'static> Client<T> {
         room
     }
 
-    /// The device at `device` answered a hub's batch of `size` properties.
-    /// Nothing is kept of a device that never left one unanswered.
+    /// The device at `device` answered a hub's batches, the largest of `size`
+    /// properties, 0 when it answered none. Nothing is kept of a device that
+    /// never left one unanswered.
     pub(crate) fn batch_answered(&self, device: &DeviceAddress, size: usize) {
         if let Some(sizes) = lock(&self.shared.sizes).get_mut(device) {
             sizes.answered(size);
@@ -194,14 +197,17 @@ impl<T: TransportPort + 'static> Client<T> {
     }
 
     /// The device at `device` left a hub's batch of `size` properties
-    /// unanswered though each of its rows answered alone.
-    pub(crate) fn batch_missed(&self, device: &DeviceAddress, size: usize) {
-        if let Some(limit) = self.at_sizes(device, |sizes| sizes.missed(size, Instant::now())) {
+    /// unanswered though each of its rows answered alone. Whether that makes
+    /// a new limit.
+    pub(crate) fn batch_missed(&self, device: &DeviceAddress, size: usize) -> bool {
+        let limit = self.at_sizes(device, |sizes| sizes.missed(size, Instant::now()));
+        if let Some(limit) = limit {
             tracing::info!(
                 "device at {device}: requests for {size} properties go unanswered, though each \
                  is answered alone; asking for at most {limit} at once"
             );
         }
+        limit.is_some()
     }
 
     /// Whether a request of `size` properties to `device` would test the

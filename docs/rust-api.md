@@ -15294,6 +15294,16 @@ it was last asked; the next asks for one of its points, and so on by turns.
   at a time, tests the larger size once an hour, and keeps what it learned for
   every hub and for paged reads. That test may take until one timeout after the
   next poll is due, as a large request may need longer than the others.
+- **Every point answered alone, and the size wasn't the fault.** A device may
+  answer other requests as large and still never these points together, for
+  example because their answer is too long for it. Left unanswered together
+  twice in a row, they are asked in two halves from then on, and a half in two
+  again if it fares the same, down to the single properties of one point. This
+  holds for the points of one hub. It costs one request more in a poll for each
+  time they were halved, and ends when one of these points goes, falls silent or
+  is read for other properties. Once an hour they are asked together again,
+  after a poll and with as much time as the test of a size has: answered, they
+  stay together.
 
 One poll sends at most four such requests that go unanswered, so an object
 that never answers doesn't hold up the others for long. The points it didn't

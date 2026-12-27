@@ -19,6 +19,8 @@
 //! A request left unanswered is followed by a probe, which tells a device
 //! that stopped answering, probed after a wait from then on ([`presence`]),
 //! from an object of it that never answers, which is asked for alone ([`alone`]).
+//! Points it answers alone, and never together, are asked in two requests
+//! ([`splits`]).
 //!
 //! When the device is silent, or left a subscription unanswered, a job asks
 //! where the device's instance went. The address it finds, or one a following
@@ -58,6 +60,7 @@ mod polls;
 mod presence;
 mod schedule;
 mod slots;
+mod splits;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -195,9 +198,8 @@ enum Done {
     Probes(Probed<u32>),
     /// What came of points asked alone, then, and why they were.
     Alone(alone::Purpose, Instant, asks::Alone),
-    /// What came of a request of that many properties, sent to test the
-    /// limit the device's silence taught.
-    Sized(usize, Result<(), Error>),
+    /// What came of a request sent to test what the device's silence taught.
+    Tested(alone::Tested, Result<(), Error>),
 }
 
 type Job = Pin<Box<dyn Future<Output = Done> + Send>>;
@@ -226,6 +228,8 @@ struct Device<T: TransportPort + 'static> {
     /// The subscriptions the device may hold that no subscribed point
     /// renews ([`slots`]).
     lingering: slots::Lingering,
+    /// The points it never answers in one request ([`splits`]).
+    splits: splits::Splits,
 }
 
 /// Run `device`'s points until it has none left.
@@ -249,6 +253,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         schedule: schedule::Schedule::default(),
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
+        splits: splits::Splits::default(),
     };
     let mut job: Option<Job> = None;
     let mut tick = tokio::time::interval(TICK);
@@ -595,7 +600,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Checked(checked) => self.checked(checked),
             Done::Probes(probed) => self.probes_done(probed),
             Done::Alone(purpose, at, asked) => self.asked_alone(purpose, at, asked),
-            Done::Sized(size, tested) => self.sized(size, tested),
+            Done::Tested(tested, came) => self.tested(tested, came),
         }
     }
 

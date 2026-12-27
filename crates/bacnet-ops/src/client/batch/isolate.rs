@@ -183,6 +183,8 @@ pub(crate) struct Found<K> {
     /// The rows the unanswered request asked for, its riders among them,
     /// and when it was given up.
     pub(crate) asked: (Vec<K>, Instant),
+    /// The rows read before it, by requests that were answered.
+    pub(crate) before: Vec<K>,
     /// The unanswered request asked for rows that only ride with others.
     pub(crate) rode: bool,
     /// The rows that went unanswered both ways.
@@ -413,6 +415,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     let mut found = Found {
         probed: vec![probed],
         asked: (batch.iter().map(|row| row.key).collect(), given_up),
+        before: read.rows.iter().map(|(key, _)| *key).collect(),
         rode: riding(batch) > 0,
         silent: Vec::new(),
         mute: Vec::new(),
@@ -593,7 +596,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
     /// Ask `row` alone: `before` is what is known of it.
     async fn row(&mut self, row: &BatchRow<K>, before: Before) -> Alone {
         let mut whole = before.whole;
-        let fits = row.wanted.len() <= self.room;
+        let fits = row.is_whole(self.room);
         if self.rpm && fits && !whole {
             match self
                 .way

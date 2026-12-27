@@ -30,10 +30,10 @@
 //! **The gap.** All of these asks go one job at a time after a poll, or at
 //! the instant of one with nothing to read, once nothing else is queued:
 //! first the unproven points, then the test of a request size
-//! ([`Client::take_size_test`]), then one property due, the question due, or
-//! one silent point.
-//! What the polls leave out and the silent points take turns, so that many
-//! of one kind don't keep the other waiting. Whatever comes of the ask, the
+//! ([`Client::take_size_test`]), then that of points asked in two
+//! ([`splits`]), one property due, the question due, or one silent point.
+//! What the polls leave out or ask in two and the silent points take turns,
+//! so that many of one kind don't keep the other waiting. Whatever comes of the ask, the
 //! next goes an interval later at the earliest.
 //!
 //! **The early second try.** With many silent points, or polls far apart, a
@@ -57,6 +57,7 @@
 //! others do is never out for good ([`Device::attempts`]), nor is a size it
 //! takes.
 //!
+//! [`splits`]: super::splits
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
 //! [`WatchOptions::check_every`]: super::super::hub::WatchOptions::check_every
 //! [`Update::check_failures`]: super::super::Update::check_failures
@@ -79,6 +80,7 @@ use super::super::jobs;
 use super::super::sample::Via;
 use super::polls;
 use super::presence::{Presence, in_full};
+use super::splits::Together;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
 use crate::client::batch::{Asked, BatchRow, largest};
@@ -215,6 +217,16 @@ impl Alone {
     }
 }
 
+/// What a larger request than the polls' finds out: whether the device's
+/// silence still teaches it.
+#[derive(Debug)]
+pub(super) enum Tested {
+    /// The limit of its request size, with so many properties.
+    Size(usize),
+    /// That it never answers these points together ([`splits`](super::splits)).
+    Split(Together),
+}
+
 /// Why points are asked alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Purpose {
@@ -293,8 +305,14 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         // What waits by poll instants is due at the one its wait ends at.
         let soon = now + super::TICK;
-        let (left_out, silent) = (self.left_out_due(soon), self.silent_due(soon));
+        let silent = self.silent_due(soon);
         // In turn, so that many of one kind don't keep the other waiting.
+        let silent_goes = self.line.asked_left_out && silent.is_some();
+        if !silent_goes && let Some(job) = self.split_job(now) {
+            self.line.asked_left_out = true;
+            return Some(job);
+        }
+        let left_out = self.left_out_due(soon);
         let (purpose, ask) = match self.line.asked_left_out {
             true => silent.or(left_out)?,
             false => left_out.or(silent)?,
@@ -416,45 +434,55 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The test of the limit the device's silence taught, if it is due: one
-    /// request larger than that, of the points polled together, sent `at`
+    /// request larger than that, of the points polled and checked, sent `at`
     /// then. `None` too when they make none.
-    ///
-    /// It has all the attempts that fit before the next poll, as the limit
-    /// may be all that keeps the device quick: one that needs two for a
-    /// large request and one for each small one would seem not to take it.
     fn size_job(&mut self, at: Instant) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         let client = &inner.client;
         if client.refused_rpm(&self.address) {
             return None;
         }
-        let rows = self.together();
-        let tries = self.line.tries.clone();
+        let mut rows = self.together(inner.options.check_every.is_some());
+        self.split(&mut rows);
         let (batch, size) = largest(&rows, client.test_room(&self.address))?;
-        if !client.take_size_test(&self.address, size) {
-            return None;
-        }
-        let attempts = Attempts::Most(tries.needed()).max(self.fitting(at));
-        let test = (batch.to_vec(), attempts);
-        let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
-        Some(Box::pin(async move {
-            let test = asks::large(inner, address, test, tries);
-            Done::Sized(size, charged(account, test).await)
-        }))
+        let due = client.take_size_test(&self.address, size);
+        due.then(|| self.test_job(Tested::Size(size), batch.to_vec(), at))
     }
 
-    /// The test of a request of `size` properties came back.
-    pub(super) fn sized(&mut self, size: usize, tested: Result<(), Error>) {
-        let refused = match &tested {
-            // Still too large, or lost: the limit stands until the next.
+    /// One request for `rows`, sent `at` then to find out whether what the
+    /// device's silence taught still holds.
+    ///
+    /// It has all the attempts that fit before the next poll, as that may be
+    /// all that keeps the device quick: one that needs two for a large
+    /// request and one for each small one would seem not to take it.
+    pub(super) fn test_job(&self, tested: Tested, rows: Vec<BatchRow<u32>>, at: Instant) -> Job {
+        let tries = self.line.tries.clone();
+        let attempts = Attempts::Most(tries.needed()).max(self.fitting(at));
+        let inner = Arc::clone(&self.inner);
+        let account = Arc::clone(&inner.account);
+        let address = self.address.clone();
+        Box::pin(async move {
+            let test = asks::large(inner, address, (rows, attempts), tries);
+            Done::Tested(tested, charged(account, test).await)
+        })
+    }
+
+    /// The test of `tested` came back.
+    pub(super) fn tested(&mut self, tested: Tested, came: Result<(), Error>) {
+        let refused = match &came {
+            // Still too large, or lost: it stands until the next.
             Err(error) if unreachable(error) => return self.line.doubt(),
             Err(error) if failed_locally(error) => return,
             Err(error) => rpm_failure(error) == RpmFailure::TooLarge,
             Ok(()) => false,
         };
         self.answered();
-        self.inner.client.size_tested(&self.address, size, refused);
+        match tested {
+            Tested::Size(size) => self.inner.client.size_tested(&self.address, size, refused),
+            Tested::Split(points) if came.is_ok() => self.split_over(&points),
+            // The halves are answered as they are.
+            Tested::Split(_) => {}
+        }
     }
 
     /// Points asked alone at `at`, for `purpose`, came back as `found`.

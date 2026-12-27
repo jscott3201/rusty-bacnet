@@ -87,12 +87,18 @@ pub(super) struct Asked {
 }
 
 impl<T: TransportPort + 'static> Device<T> {
-    /// The polled points as rows of one read, without those asked alone.
-    pub(super) fn together(&self) -> Vec<BatchRow<u32>> {
+    /// The polled points as rows of one read, and those `checked` if so,
+    /// without those asked alone.
+    pub(super) fn together(&self, checked: bool) -> Vec<BatchRow<u32>> {
         let reads = &self.inner.options.reads;
+        let read = |row: &Row| match row.mode {
+            Mode::Polled => true,
+            Mode::Cov(..) => checked,
+            _ => false,
+        };
         self.rows
             .iter()
-            .filter(|(_, row)| matches!(row.mode, Mode::Polled) && row.alone.joins())
+            .filter(|(_, row)| read(row) && row.alone.joins())
             .map(|(process, row)| {
                 let point = &row.shared.point;
                 row.alone
@@ -141,7 +147,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let reads = &options.reads;
         // The polled points first, so a request of the checks at the end
         // holds checks alone more often.
-        let mut due = self.together();
+        let mut due = self.together(false);
         let subscribed = self.rows.iter();
         let subscribed =
             subscribed.filter(|(_, row)| matches!(row.mode, Mode::Cov(..)) && row.alone.joins());
@@ -169,6 +175,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         // Those the last poll didn't come to.
         due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
+        self.split(&mut due);
         let asked = Asked {
             due: self.schedule.started(now, false),
             at: now,
@@ -194,6 +201,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let checked = checking.processes.contains(process);
             checked.then_some(checking.asked)
         };
+        self.asked_together(&polled);
         let now = Instant::now();
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.

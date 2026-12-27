@@ -215,8 +215,8 @@ pub(super) struct Line {
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
-    /// The last ask in a gap was for something left out of the polls, not
-    /// for a silent object: one of those goes next, if it is due.
+    /// The last ask in a gap was for something the polls leave out or ask in
+    /// two, not for a silent object: one of those goes next, if it is due.
     pub(super) asked_left_out: bool,
     name: Name,
     /// When a request that asked which instance it is last went unanswered,
@@ -402,7 +402,7 @@ fn answered_by(done: &Done) -> bool {
         },
         // Sent to another address, or nothing sent.
         Done::Located(..) | Done::Arrived(..) => false,
-        Done::Polled(_) | Done::Probes(_) | Done::Alone(..) | Done::Sized(..) => false,
+        Done::Polled(_) | Done::Probes(_) | Done::Alone(..) | Done::Tested(..) => false,
     }
 }
 

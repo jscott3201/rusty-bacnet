@@ -35,7 +35,7 @@ use super::shared::{Shared, by_increment, take_increment};
 use super::support::{CovSupport, fills_table, refuses_service};
 use super::{Binding, Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes, Way};
-use crate::client::batch::{Asked, BatchRow, Missing};
+use crate::client::batch::{Asked, BatchRow, Cut, Missing};
 use crate::client::tries::Attempts;
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
@@ -174,6 +174,7 @@ pub(super) fn poll_row(
         wanted,
         one_by_one,
         origin,
+        cut: Cut::No,
     }
 }
 
@@ -464,6 +465,7 @@ impl First {
             one_by_one: wanted.len(),
             wanted,
             origin: None,
+            cut: Cut::No,
         }
     }
 
@@ -613,7 +615,8 @@ pub(super) struct Polled {
     /// The rows not read for that, one read only in part included; empty
     /// when every row was, or `found` names it.
     pub(super) unread: Vec<u32>,
-    /// What was found of a request the device left unanswered (#3188).
+    /// What was found of a request the device left unanswered (#3188); one
+    /// `missed` made no new limit of the address's request size.
     pub(super) found: Option<Found<u32>>,
     /// The instance the device named in the same ReadPropertyMultiple, its
     /// Device object read by the wildcard instance: the poll's answer is
@@ -653,6 +656,7 @@ fn identity_row() -> BatchRow<u32> {
         wanted: vec![property],
         one_by_one: 0,
         origin: None,
+        cut: Cut::No,
     }
 }
 
@@ -709,12 +713,12 @@ pub(super) async fn poll<T: TransportPort + 'static>(
     let riders_refused = read.as_ref().is_ok_and(|read| read.read.riders_refused);
     let (mut read_rows, stopped, found) = match read {
         Ok(Isolated { mut read, found }) => {
-            if read.answered > 0 {
-                client.batch_answered(&address, read.answered);
-            }
-            if let Some(size) = found.as_ref().and_then(|found| found.missed) {
-                client.batch_missed(&address, size);
-            }
+            client.batch_answered(&address, read.answered);
+            let limited = |size: &usize| client.batch_missed(&address, *size);
+            let found = found.map(|found| Found {
+                missed: found.missed.filter(|size| !limited(size)),
+                ..found
+            });
             // A row read only in part counts as not read: its point gets
             // the poll's error, not half a reading.
             if read.partial {

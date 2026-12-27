@@ -74,6 +74,19 @@ impl Default for Room {
     }
 }
 
+/// Which rows a row of a batch shares its request with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Cut {
+    /// Those before it, while there is room.
+    #[default]
+    No,
+    /// Those after it only: it starts a batch.
+    Before,
+    /// None, and it is read property by property, all it reads: even a
+    /// request for it alone goes unanswered.
+    Apart,
+}
+
 /// One row of a batch: what it reads of which object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BatchRow<K> {
@@ -98,6 +111,17 @@ pub(crate) struct BatchRow<K> {
     /// origin runs under it; any other runs under the caller's own. `None`
     /// names none.
     pub(crate) origin: Option<Origin>,
+    /// Where the watch hub cuts what a device never answers in one request
+    /// (#3188): the row after one [`Cut::Apart`] is cut too.
+    pub(crate) cut: Cut,
+}
+
+impl<K> BatchRow<K> {
+    /// Whether the row may be asked for all it reads in one request, on a
+    /// device that takes `most` properties of a row.
+    fn is_whole(&self, most: usize) -> bool {
+        self.wanted.len() <= most && self.cut != Cut::Apart
+    }
 }
 
 /// A row the device's ReadPropertyMultiple answer left out: it holds
@@ -272,7 +296,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
         // room for in one request.
         let fits = batch
             .iter()
-            .all(|row| row.one_by_one == 0 || row.wanted.len() <= room.row);
+            .all(|row| row.one_by_one == 0 || row.is_whole(room.row));
         if rpm && fits {
             match rpm_batch(client, sending, (device, path), batch, origin_of(batch)).await {
                 Ok(rows) => {
@@ -382,8 +406,8 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
 }
 
 /// `rows` in batches of at most [`MAX_BATCH`] rows and [`Room::batch`]
-/// properties; a row asking for more is a batch of its own. Rows that only
-/// ride with others ([`BatchRow::one_by_one`] 0) count toward neither, join
+/// properties, and where the rows are [`Cut`]; a row asking for more is a
+/// batch of its own. Rows that only ride with others ([`BatchRow::one_by_one`] 0) count toward neither, join
 /// the batch they start, and left over at the end make no batch.
 fn batches<K>(rows: &[BatchRow<K>], room: Room) -> impl Iterator<Item = &[BatchRow<K>]> {
     let mut start = 0;
@@ -395,7 +419,7 @@ fn batches<K>(rows: &[BatchRow<K>], room: Room) -> impl Iterator<Item = &[BatchR
         let (mut real, mut properties) = (0, 0);
         while end < rows.len() && real < MAX_BATCH {
             let more = rows[end].wanted.len();
-            if real > 0 && properties + more > room.batch {
+            if real > 0 && (rows[end].cut != Cut::No || properties + more > room.batch) {
                 break;
             }
             properties += more;
@@ -414,9 +438,12 @@ fn riding<K>(batch: &[BatchRow<K>]) -> usize {
     batch.iter().take_while(|row| row.one_by_one == 0).count()
 }
 
-/// The largest batch `rows` make within `room`, and its size in properties.
+/// The largest batch `rows` make within `room`, and its size in properties:
+/// none of a row [`Cut::Apart`].
 pub(crate) fn largest<K>(rows: &[BatchRow<K>], room: Room) -> Option<(&[BatchRow<K>], usize)> {
-    let sized = batches(rows, room).map(|batch| (batch, size(batch)));
+    let asked = |batch: &&[BatchRow<K>]| batch.iter().all(|row| row.cut != Cut::Apart);
+    let sized = batches(rows, room).filter(asked);
+    let sized = sized.map(|batch| (batch, size(batch)));
     sized.max_by_key(|(_, size)| *size)
 }
 
@@ -538,6 +565,7 @@ mod tests {
             wanted: vec![(PropertyIdentifier::PRESENT_VALUE, None); properties],
             one_by_one: 1,
             origin: None,
+            cut: Cut::No,
         }
     }
 
@@ -556,5 +584,19 @@ mod tests {
         let wide = [row(0, 40), row(1, 2), row(2, 40)];
         assert_eq!(sizes(&wide), [1, 1, 1]);
         assert!(sizes(&[]).is_empty());
+    }
+
+    /// A batch ends before a row that is cut, however much room it has, and
+    /// a row asked for apart is no largest batch.
+    #[test]
+    fn batches_end_where_a_row_is_cut() {
+        let mut rows: Vec<_> = (0..12).map(|k| row(k, 2)).collect();
+        rows[4].cut = Cut::Before;
+        rows[8].cut = Cut::Apart;
+        rows[9].cut = Cut::Before;
+        assert_eq!(sizes(&rows), [4, 4, 1, 3]);
+        let one = &rows[8..9];
+        assert_eq!(largest(one, Room::default()).map(|(_, size)| size), None);
+        assert!(one[0].wanted.len() <= 2 && !one[0].is_whole(2));
     }
 }

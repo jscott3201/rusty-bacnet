@@ -1,7 +1,7 @@
 //! What a watch hub makes of a request its device leaves unanswered
-//! (#3188): a silent device ([`device`]), a silent object ([`object`]), or a
-//! request too large for the device ([`size`]). On paused time, with each
-//! of [`REQUESTS`].
+//! (#3188): a silent device ([`device`]), a silent object ([`object`]), a
+//! request too large for the device ([`size`]), or points it never answers
+//! together ([`split`]). On paused time, with each of [`REQUESTS`].
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -27,6 +27,7 @@ mod object;
 mod probes;
 mod random;
 mod size;
+mod split;
 mod starts;
 mod subscribed;
 
