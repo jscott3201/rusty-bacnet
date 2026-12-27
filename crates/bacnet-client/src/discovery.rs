@@ -552,7 +552,7 @@ impl DeviceTable {
     }
 
     /// Whether the table holds 4,096 rows or more: an I-Am from an address
-    /// it holds no row for is dropped, unheard, until rows go, unless its
+    /// it holds no row for is dropped until rows go, unless its
     /// instance is one the client asked for alone in a Who-Is and one of
     /// the rows kept for those answers is left (see [`DeviceTable`]).
     pub fn is_full(&self) -> bool {

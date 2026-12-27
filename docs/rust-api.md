@@ -12034,6 +12034,12 @@ take the 1,024 rows kept above those for a device asked for by its instance
 (#2833). A request by address needs no row when its `Station` is `Local`,
 `Routed` or `RoutedViaLocalBroadcast`; `Station::Remote` takes its router
 from the row, and without one is refused as `Error::UnknownDevice`.
+`BACnetClient::device_table_drops()`, and the same on `bacnet_ops::Client`,
+counts the I-Ams dropped for want of room since the client started (#3253),
+each message once. Compare it from before a Who-Is with after the wait: if it
+moved, the scan missed something, though the table may have room again by
+then. If it didn't, a device may still have been missed, as its answer can be
+lost on the way.
 
 An I-Am that a router relays back from the client's own network, with that
 network's number as its SNET, names a local device: once the client has

@@ -5,6 +5,8 @@
 //! the table is full, not that the station is silent. On the handle tests'
 //! bus, with paused time.
 
+use std::time::Duration;
+
 use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::error::Error;
 
@@ -98,5 +100,48 @@ async fn a_routed_address_without_a_row_names_the_full_table() {
     let device = client.device(FAR).await.unwrap();
     assert_eq!(name_of(&device).await.unwrap(), "on two");
     settle().await;
+    lab.stop().await;
+}
+
+/// A station that answers nothing is silent, the table full or not: no I-Am
+/// was dropped while it was asked for (#3253), as the one other device on
+/// its network has a row. The miss counts for its whole time, whatever
+/// becomes of the table.
+#[tokio::test(start_paused = true)]
+async fn a_silent_routed_station_is_unknown_with_the_table_full() {
+    let lab = Routed::new(|near| near.port(1)).await;
+    let (client, low) = (&lab.client, lab.client.low_level());
+    lab.discover().await;
+    fill(&lab.near, low).await;
+    let silent = DeviceAddress::new(2, &mac(9)).unwrap();
+    let error = client.device(silent.clone()).await.map(drop).unwrap_err();
+    assert!(
+        matches!(&error, OpsError::UnknownDevice { asked: Some(_), .. }),
+        "{error:?}"
+    );
+    assert!(client.unanswered_recently(&silent));
+    low.clear_devices().await;
+    assert!(client.unanswered_recently(&silent));
+    lab.stop().await;
+}
+
+/// The table was full while the station answered, and has room before the
+/// lookup ends: the error still names it, and the station may be asked
+/// again at once.
+#[tokio::test(start_paused = true)]
+async fn a_table_full_for_part_of_a_lookup_is_named() {
+    let lab = Routed::new(|near| near.port(1)).await;
+    let (client, low) = (&lab.client, lab.client.low_level());
+    fill(&lab.near, low).await;
+    let room = async {
+        // Past both Who-Is, 3 s apart, and their answers.
+        tokio::time::sleep(crate::client::RESOLVE_WAIT + Duration::from_secs(1)).await;
+        low.clear_devices().await;
+    };
+    let (made, ()) = tokio::join!(client.device(FAR), room);
+    assert_full(made);
+    assert!(!low.device_table_full());
+    assert!(!client.unanswered_recently(&far()));
+    client.device(FAR).await.unwrap();
     lab.stop().await;
 }

@@ -76,6 +76,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Who-Is for a range of instances, or for every device, finds no
     /// device the table holds no row for. One for a single instance still
     /// does: the table keeps room for its answers for 30 seconds (#2833).
+    /// [`Self::device_table_drops`] counts the answers dropped so: if it
+    /// moved between just before the Who-Is and the end of the wait for its
+    /// answers, the scan missed something. If it didn't, a device may still
+    /// have been missed, as its answer can be lost on the way (#3253).
     ///
     /// The client's first Who-Is, of any scope, goes right after one
     /// What-Is-Network-Number while the client doesn't know its network's
@@ -192,12 +196,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     /// Whether the discovered devices table is full (4,096 addresses): an
-    /// I-Am from an address it holds no row for is dropped, unheard, until
-    /// rows go.
+    /// I-Am from an address it holds no row for is dropped until rows go,
+    /// with no device event, and counted by [`Self::device_table_drops`].
     ///
     /// - A Who-Is for a range of instances, or for every device, finds no
-    ///   new device then, so a caller that must hear every answer checks
-    ///   this after its Who-Is.
+    ///   new device then. This says how the table is now, so it doesn't
+    ///   show one that was full for a moment during a scan: a caller that
+    ///   must hear every answer compares the count from before its Who-Is
+    ///   with after its wait instead (#3253). If the count moved, the scan
+    ///   missed something; if it didn't, a device may still have been
+    ///   missed, as its answer can be lost on the way.
     /// - A device this client asked for by its instance, alone in a Who-Is,
     ///   may still get a row (#2833): 1,024 more are kept for those answers,
     ///   which count for 30 seconds after the Who-Is, at most four addresses

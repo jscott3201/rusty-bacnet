@@ -760,6 +760,33 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .load(Ordering::Relaxed)
     }
 
+    /// I-Ams dropped since start because the discovery table had no room
+    /// for the address they came from (#3253): it held 4,096 addresses and
+    /// none was this one, and, for an answer to a Who-Is for one instance,
+    /// none of the rows kept for those was left
+    /// ([`device_table_full`](Self::device_table_full)). It only grows, and
+    /// [`clear_devices`](Self::clear_devices) leaves it as it is.
+    ///
+    /// Compare it from before a Who-Is with after the wait for its answers.
+    /// If it moved, the scan missed something: the I-Am of at least one
+    /// device, though not necessarily of one the Who-Is asked. If it didn't
+    /// move, no answer that reached the client was dropped for want of
+    /// room, but a device may still have been missed, as its answer can be
+    /// lost on the way.
+    ///
+    /// It counts messages, not devices: one that announces itself again is
+    /// counted again. An I-Am that refreshed or took a row isn't counted,
+    /// nor is one refused for another reason: it came through another
+    /// router than its row's, or it claims a Max APDU Length Accepted below
+    /// 50 octets, which
+    /// [`below_minimum_max_apdu_i_ams`](Self::below_minimum_max_apdu_i_ams)
+    /// counts whether or not there was room. A registration by hand that
+    /// found no room is no I-Am: it returns an error
+    /// ([`add_device`](Self::add_device), #3248).
+    pub fn device_table_drops(&self) -> u64 {
+        self.device_table.no_room_i_ams.load(Ordering::Relaxed)
+    }
+
     /// Reject-Message-To-Network messages with reason 4 (message too long)
     /// dropped since start because they could answer a frame of an earlier
     /// request on the same router and network rather than the request

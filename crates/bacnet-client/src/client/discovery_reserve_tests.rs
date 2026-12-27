@@ -32,10 +32,15 @@ fn unconfirmed(service_choice: UnconfirmedServiceChoice, data: &[u8]) -> Apdu {
 }
 
 pub(super) fn i_am(instance: u32) -> Apdu {
+    i_am_taking(instance, 1476)
+}
+
+/// [`i_am`], claiming `max_apdu_length`.
+pub(super) fn i_am_taking(instance: u32, max_apdu_length: u32) -> Apdu {
     let mut data = BytesMut::new();
     IAmRequest {
         object_identifier: ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap(),
-        max_apdu_length: 1476,
+        max_apdu_length,
         segmentation_supported: Segmentation::NO_SEGMENTATION,
         vendor_id: 42,
     }
@@ -116,6 +121,11 @@ pub(super) struct Site {
 /// A client on a link where N answers before the send of the question
 /// returns, its discovery table filled by [`HOSTILE`]'s I-Ams.
 pub(super) async fn site() -> Site {
+    site_with(ClientOptions::default()).await
+}
+
+/// [`site`], its client started with `options`.
+pub(super) async fn site_with(options: ClientOptions) -> Site {
     let (inbound, receiver) = mpsc::channel(64);
     let replies = inbound.clone();
     let transport = TestTransport::builder()
@@ -135,7 +145,8 @@ pub(super) async fn site() -> Site {
             }
         });
     let handle = transport.handle();
-    let client = BACnetClient::start(ClientConfig::default(), transport.build())
+    let config = ClientConfig::default();
+    let client = BACnetClient::start_with_options(config, transport.build(), options)
         .await
         .unwrap();
     for n in 0..4_096u32 {

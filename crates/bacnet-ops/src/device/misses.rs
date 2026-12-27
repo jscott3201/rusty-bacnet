@@ -44,8 +44,8 @@ pub(crate) struct Known {
     /// It answered neither form within the last [`MISS_MEMORY`], as far as
     /// the client heard.
     pub(crate) silent: bool,
-    /// The discovery table had no room while it was silent, so it may have
-    /// answered unheard. Only with [`silent`](Self::silent).
+    /// The discovery table dropped an I-Am while it was asked, so it may
+    /// have answered. Only with [`silent`](Self::silent).
     pub(crate) dropped: bool,
 }
 
@@ -56,7 +56,7 @@ struct Row {
     network_form: bool,
     /// When it last answered neither form, if it did.
     silent_at: Option<Instant>,
-    /// The discovery table had no room for its answer then.
+    /// The discovery table dropped an I-Am during that lookup.
     dropped: bool,
     /// When the row last changed: the oldest goes first at the cap.
     at: Instant,
@@ -102,8 +102,8 @@ impl StationMisses {
     }
 
     /// `station` answered neither form at `now`, or, when `dropped`, may
-    /// have with the discovery table full. Which form it answers, if known,
-    /// stays as it was.
+    /// have, as the full discovery table dropped an I-Am. Which form it
+    /// answers, if known, stays as it was.
     pub(crate) fn went_silent(&mut self, station: DeviceAddress, now: Instant, dropped: bool) {
         self.keep(station, now, |row| {
             row.silent_at = Some(now);

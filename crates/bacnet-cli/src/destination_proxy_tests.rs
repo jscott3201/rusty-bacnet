@@ -167,4 +167,10 @@ async fn an_answer_the_full_table_dropped_is_named() {
     assert!(error.contains("no route to device 5:0x0A"), "{error}");
     assert!(error.contains("the discovery table is full"), "{error}");
     assert_eq!(asked(&sent), [Some(vec![STATION]), None]);
+    // Nothing on network 6 answers, and no I-Am is dropped: it is silent.
+    let error = resolve(&client, "6:0x0a", WAIT)
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(error.contains("answered neither"), "{error}");
 }

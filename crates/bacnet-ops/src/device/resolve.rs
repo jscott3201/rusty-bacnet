@@ -315,9 +315,10 @@ impl<T: TransportPort + 'static> Client<T> {
     /// its network at once. Nothing goes further, and never globally.
     ///
     /// The row is the answer, so a full table may drop it. A lookup by the
-    /// address alone then says so ([`no_room`], #3248) in place of calling
-    /// the station silent. One for a `range` goes for a followed instance,
-    /// which the table keeps room for (#2833), and fails as unknown.
+    /// address alone during which an I-Am was dropped says so ([`no_room`],
+    /// #3248) in place of calling the station silent. One for a `range`
+    /// goes for a followed instance, which the table keeps room for (#2833),
+    /// and fails as unknown.
     pub(super) async fn find_station(
         &self,
         address: &DeviceAddress,
@@ -345,6 +346,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 }),
             }
         };
+        let drops = self.device_table_drops();
         let misses = &self.shared.station_misses;
         let known = lock(misses).get(address, tokio::time::Instant::now());
         if !known.network_form
@@ -360,17 +362,19 @@ impl<T: TransportPort + 'static> Client<T> {
             .wait_for(&network, range, Duration::ZERO, is_station)
             .await?;
         let now = tokio::time::Instant::now();
-        let full = self.low_level().device_table_full();
+        // Any I-Am's drop since the first Who-Is may be the station's own
+        // (#3253); with none, it answered nothing the client heard.
+        let dropped = self.device_table_drops() != drops;
         if found.is_some() {
             lock(misses).answered_network_form(address.clone(), now);
         } else {
             // Which form the station answers stays known: one lost I-Am
             // from a proxied slave must not send it back to the
             // station-addressed form.
-            lock(misses).went_silent(address.clone(), now, full);
+            lock(misses).went_silent(address.clone(), now, dropped);
         }
         found.ok_or_else(|| match range {
-            None if full => no_room(address),
+            None if dropped => no_room(address),
             _ => unknown(Some(network)),
         })
     }
@@ -435,6 +439,13 @@ impl<T: TransportPort + 'static> Client<T> {
     /// per address, flagged when another address claims its instance too.
     /// With no scope named ([`Discover::default`], [`Discover::local`]) the
     /// Who-Is is a local broadcast: no router passes it on.
+    ///
+    /// The answers are read from the client's discovery table, so a device
+    /// it had no room for (4,096 addresses) isn't among them, and
+    /// [`device_table_drops`](Self::device_table_drops) counts its answer
+    /// (#3253). If that count moved from before this call to after it, the
+    /// scan missed something. If it didn't, a device may still have been
+    /// missed, as its answer can be lost on the way.
     ///
     /// ```no_run
     /// use std::net::Ipv4Addr;
@@ -557,8 +568,9 @@ fn local(mac: &[u8]) -> Result<DeviceAddress, String> {
 #[cold]
 fn no_room(address: &DeviceAddress) -> OpsError {
     let full = Error::limit_reached(
-        "the discovery table is full (4,096 addresses), so the station's answer to a Who-Is may \
-         have been dropped, and only its row there says which router serves it",
+        "the discovery table is full, or was during the lookup (4,096 addresses), so the \
+         station's answer to a Who-Is may have been dropped, and only its row there says which \
+         router serves it",
     );
     OpsError::Client(full.with_context(&format!("no route to {address}")))
 }

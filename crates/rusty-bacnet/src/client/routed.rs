@@ -21,8 +21,8 @@
 //! bacnet-ops keeps that memory ([`OpsClient::unanswered_recently`]). With
 //! the discovery table full the station's answer finds no room there, and
 //! the error says that instead (#3248); one named with its router needs no
-//! row. A station on this client's own network, once it knows the number, is sent
-//! to directly either way.
+//! row. A station on this client's own network, once it knows the number, is
+//! sent to directly either way.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -102,11 +102,11 @@ impl Routed {
     /// with none after that, BacnetLookupError, and a call soon after
     /// raises at once instead of asking again (bacnet-ops remembers the
     /// miss). A full discovery table has no room for the row, and the
-    /// BacnetLookupError names it (#3248). `lookups` keeps one lookup per station in flight. A station
-    /// marked one station at a form bacnet-ops refuses as an address (the
-    /// one octet `0xFF`, two octets starting `0x00` or `0xFF`) has no
-    /// address it takes, so with no router it is reached through its row
-    /// alone.
+    /// BacnetLookupError names it (#3248). `lookups` keeps one lookup per
+    /// station in flight. A station marked one station at a form bacnet-ops
+    /// refuses as an address (the one octet `0xFF`, two octets starting
+    /// `0x00` or `0xFF`) has no address it takes, so with no router it is
+    /// reached through its row alone.
     pub(super) async fn path(
         self,
         client: &OpsClient,
@@ -321,9 +321,10 @@ fn no_route(at: &DeviceAddress, network: u16, asked: Asked) -> PyErr {
              arrives"
         ),
         Asked::Dropped => format!(
-            "the discovery table is full (4,096 addresses), so its answer to a Who-Is may have \
-             been dropped, and the client won't ask that station again for {seconds} s while \
-             the table stays full; named with its router, it needs no room there"
+            "the discovery table is full, or was during the lookup (4,096 addresses), so its \
+             answer to a Who-Is may have been dropped, and the client won't ask that station \
+             again for {seconds} s while the table stays full; named with its router, it needs \
+             no room there"
         ),
         Asked::Recently { full: true } => format!(
             "it answered neither a Who-Is addressed to it nor one to network {network} in \
