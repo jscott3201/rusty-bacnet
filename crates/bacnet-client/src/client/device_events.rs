@@ -103,8 +103,8 @@ pub(super) fn heard_i_am(
             route_check: true,
         };
     }
-    let routed_while_unknown =
-        this_network.is_none() && source_network.is_some() && heard.change != Change::Dropped;
+    let stored = !matches!(heard.change, Change::NoRoom | Change::NoAddress);
+    let routed_while_unknown = this_network.is_none() && source_network.is_some() && stored;
     // The device that left the address, then the one now there.
     if let Some(old) = heard.replaced {
         let _ = device_tx.send(DeviceEvent {
@@ -115,7 +115,7 @@ pub(super) fn heard_i_am(
     let kind = match heard.change {
         Change::Inserted | Change::Replaced => Some(DeviceEventKind::Discovered),
         Change::Updated => Some(DeviceEventKind::Updated),
-        Change::Dropped | Change::Held => None,
+        Change::NoRoom | Change::NoAddress | Change::Held => None,
     };
     if let Some(kind) = kind {
         let _ = device_tx.send(DeviceEvent { kind, device });

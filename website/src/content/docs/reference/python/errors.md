@@ -247,7 +247,8 @@ Attributes:
 Raised when no device could be placed for the name a call gave
 (#2561): no address in the discovery table claims the instance and none
 answered a Who-Is for it, or no router is known for a routed address's
-network. Also a `LookupError`. Nothing was sent to the device. The
+network, which the message puts down to the discovery table when that is
+full (#3248). Also a `LookupError`. Nothing was sent to the device. The
 typed `_from_device` and `_to_device` calls raise it for an
 instance the table doesn't hold. `client.device(instance)` raises it
 when the one address claiming the instance, asked which device answers

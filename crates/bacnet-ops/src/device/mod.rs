@@ -506,3 +506,6 @@ mod who_is_first_tests;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod full_table_address_tests;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::discovery::{Change, MAX_DEVICE_TABLE_ENTRIES};
 use bacnet_services::who_am_i::WhoAmIRequest;
 use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
@@ -246,6 +247,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///
     /// # Errors
     ///
+    /// [`Error::LimitReached`], leaving the table unchanged, when it is full
+    /// ([`Self::device_table_full`]) and holds no row for `mac` (#3248). An
+    /// address it holds is refreshed as ever, and the rows kept above the
+    /// 4,096 for a device asked for by its instance are not used. Room comes
+    /// back as rows age out, ten minutes after their devices were last
+    /// heard, or with [`Self::clear_devices`]. A request to the device
+    /// doesn't need the row: [`Station::Local`] names it by its address.
+    ///
     /// [`Error::InvalidArgument`], leaving the table unchanged, when `mac` is
     /// empty or longer than [`MAX_MAC_LEN`](bacnet_npdu::MAX_MAC_LEN), the
     /// bound [`Self::add_routed_device`] holds a station's MAC to: no
@@ -278,8 +287,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         };
         // Placeholder capability defaults (NO_SEGMENTATION, 1476) are not I-Am evidence;
         // they must never drive a segmentation-capability decision (#371).
-        self.device_table.lock().upsert_placeholder(device);
-        Ok(())
+        registered(self.device_table.lock().register_placeholder(device))
     }
 
     /// Manually register a routed peer whose address and capabilities are
@@ -317,6 +325,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// As with [`Self::add_device`], the row is the application's own word:
     /// `bacnet-ops` places a handle made from its instance there without a
     /// Who-Is or a question to the device (#2824).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LimitReached`], leaving the table unchanged and asking for
+    /// no network number, when the table is full
+    /// ([`Self::device_table_full`]) and holds no row for the peer's address
+    /// (#3248), as for [`Self::add_device`]. A request to the peer doesn't
+    /// need the row when it names the router too ([`Station::Routed`]).
+    ///
+    /// [`Error::InvalidArgument`] for the malformed metadata above, and an
+    /// instance past 4194303 is refused as [`Self::add_device`] refuses it.
     pub async fn add_routed_device(&self, config: RoutedDeviceConfig) -> Result<(), Error> {
         if config.router_mac.is_empty() {
             return Err(Error::invalid_argument(
@@ -337,7 +356,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // MAC (#1358). The number is read under the lock its learning folds
         // the table under (#2572): a routed row registered before then has
         // become the local row, and none is registered after.
-        let this_network = {
+        let (this_network, change) = {
             let mut table = self.device_table.lock();
             let this_network = self.network.local_network_number().get();
             let local = this_network == Some(config.remote_network);
@@ -360,13 +379,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 source_network,
                 source_address,
             };
-            if local {
-                table.upsert_by_number(device);
+            let change = if local {
+                table.register_by_number(device)
             } else {
-                table.upsert(device);
-            }
-            this_network
+                table.register(device)
+            };
+            (this_network, change)
         };
+        registered(change)?;
         // A routed row stored while the number is unknown may be a local
         // device's twin: ask, once (#2572).
         if this_network.is_none() {
@@ -374,6 +394,28 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
         Ok(())
     }
+}
+
+/// What a registration that did `change` to the table returns: an error when
+/// it stored nothing (#3248). The full table is the one cause: both calls
+/// check the address before they come here, and only an I-Am is held back.
+fn registered(change: Change) -> Result<(), Error> {
+    match change {
+        Change::Inserted | Change::Updated | Change::Replaced => Ok(()),
+        Change::NoRoom => Err(no_room()),
+        Change::NoAddress | Change::Held => Err(Error::invalid_argument(
+            "the device's address names no one station",
+        )),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn no_room() -> Error {
+    Error::LimitReached(
+        Refusal::new("the discovery table is full ({} addresses) and holds no row for this one")
+            .with_value(MAX_DEVICE_TABLE_ENTRIES as u64),
+    )
 }
 
 /// No row claims `instance` (#1833): the device can't be placed, so nothing
@@ -385,3 +427,7 @@ fn not_in_table(instance: u32) -> Error {
         device: instance.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "full_table_tests.rs"]
+mod full_table_tests;

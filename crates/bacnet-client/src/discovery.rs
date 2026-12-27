@@ -15,7 +15,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 /// The most rows the table holds, one per address, before an I-Am nobody
 /// asked for is dropped. Answers to this client's own lookups have a reserve
 /// above them (`reserve`, #2833).
-const MAX_DEVICE_TABLE_ENTRIES: usize = 4096;
+pub(crate) const MAX_DEVICE_TABLE_ENTRIES: usize = 4096;
 
 /// The clock the client ages rows by: Tokio's, which reads the system's
 /// monotonic clock unless a test has paused it, so a test's virtual time
@@ -211,8 +211,10 @@ impl Key {
 /// instance.
 ///
 /// The table holds at most 4,096 rows, one per address: an instance two
-/// addresses claim takes two. A new address beyond that is dropped; a known
-/// address is still refreshed.
+/// addresses claim takes two. A new address beyond that is dropped, an
+/// I-Am's as well as a registration's, which the client's `add_device` and
+/// `add_routed_device` then refuse (#3248); a known address is still
+/// refreshed.
 ///
 /// 1,024 more rows are kept for the devices a client asks for by their
 /// instance (#2833): with 4,096 held, an I-Am for an instance the client
@@ -264,7 +266,7 @@ enum Source {
     Registration,
 }
 
-/// What an I-Am did to the table.
+/// What an I-Am or a registration did to the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Change {
     /// A row for a new address.
@@ -274,11 +276,15 @@ pub(crate) enum Change {
     /// The address announced another instance: one device at the address
     /// took the place of another, whose row is [`Heard::replaced`].
     Replaced,
-    /// Not stored: the table is full, or the device names no address.
-    Dropped,
+    /// Not stored, for want of room: the table is full and holds no row for
+    /// the device's address.
+    NoRoom,
+    /// Not stored: the device's routing fields name no one station.
+    NoAddress,
     /// Not stored: a routed I-Am naming a known address through another
     /// station than the router its row names. The row stays as it was, and
     /// the I-Am waits as a cue for the client's check of the path (#2823).
+    /// Never a registration's: it sets the router it names.
     Held,
 }
 
@@ -318,17 +324,25 @@ impl DeviceTable {
     /// ([`DiscoveredDevice::address`]), or a new address once the table is
     /// full ([`is_full`](Self::is_full)), is not stored.
     pub fn upsert(&mut self, device: DiscoveredDevice) {
-        self.registered_router(&device);
-        let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
-        let _ = self.insert(device, segmentation, false, Source::Registration);
+        let _ = self.register(device);
     }
 
-    /// [`upsert`](Self::upsert) a local row that is local only because the
-    /// client's network number says so: a routed registration naming that
-    /// number (#2572).
-    pub(crate) fn upsert_by_number(&mut self, device: DiscoveredDevice) {
+    /// [`upsert`](Self::upsert), saying what it did, so a registration the
+    /// table had no room for doesn't pass for a stored one (#3248).
+    pub(crate) fn register(&mut self, device: DiscoveredDevice) -> Change {
+        self.registered_router(&device);
         let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
-        let _ = self.insert(device, segmentation, true, Source::Registration);
+        self.insert(device, segmentation, false, Source::Registration)
+            .change
+    }
+
+    /// [`register`](Self::register) a local row that is local only because
+    /// the client's network number says so: a routed registration naming
+    /// that number (#2572).
+    pub(crate) fn register_by_number(&mut self, device: DiscoveredDevice) -> Change {
+        let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
+        self.insert(device, segmentation, true, Source::Registration)
+            .change
     }
 
     /// Ingest a device heard in an I-Am: [`upsert`](Self::upsert), saying
@@ -353,13 +367,14 @@ impl DeviceTable {
         self.insert(device, segmentation, true, Source::IAm)
     }
 
-    /// Insert or update a device whose capability fields are manual
-    /// placeholders rather than learned or explicitly supplied values
+    /// [`register`](Self::register) a device whose capability fields are
+    /// manual placeholders rather than learned or explicitly supplied values
     /// (legacy `add_device`). Its `segmentation_supported` must never drive
     /// a capability decision (#371).
-    pub(crate) fn upsert_placeholder(&mut self, device: DiscoveredDevice) {
+    pub(crate) fn register_placeholder(&mut self, device: DiscoveredDevice) -> Change {
         let placeholder = PeerSegmentation::Placeholder;
-        let _ = self.insert(device, placeholder, false, Source::Registration);
+        self.insert(device, placeholder, false, Source::Registration)
+            .change
     }
 
     /// Store `device`. `by_number` says the row is local by the network
@@ -375,7 +390,7 @@ impl DeviceTable {
         source: Source,
     ) -> Heard {
         let mut heard = Heard {
-            change: Change::Dropped,
+            change: Change::NoAddress,
             replaced: None,
             contested: Vec::new(),
         };
@@ -410,6 +425,7 @@ impl DeviceTable {
             None if full
                 && !(source == Source::IAm && self.lookups.take(instance, held, now())) =>
             {
+                heard.change = Change::NoRoom;
                 return heard;
             }
             None => {

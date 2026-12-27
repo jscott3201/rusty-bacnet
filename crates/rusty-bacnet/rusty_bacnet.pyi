@@ -5435,7 +5435,8 @@ class BacnetLookupError(BacnetError, LookupError):
     """Raised when no device could be placed for the name a call gave
     (#2561): no address in the discovery table claims the instance and none
     answered a Who-Is for it, or no router is known for a routed address's
-    network. Also a ``LookupError``. Nothing was sent to the device. The
+    network, which the message puts down to the discovery table when that is
+    full (#3248). Also a ``LookupError``. Nothing was sent to the device. The
     typed ``_from_device`` and ``_to_device`` calls raise it for an
     instance the table doesn't hold. ``client.device(instance)`` raises it
     when the one address claiming the instance, asked which device answers
@@ -7552,8 +7553,9 @@ class BACnetClient:
         ``BacnetLookupError``, and so does an instance whose one claim's
         device didn't answer as it, asked (its ``at`` the address asked),
         one placed while handles follow it elsewhere (``candidate`` the
-        address that confirmed it), and one settled with the discovery
-        table full;
+        address that confirmed it), one settled with the discovery table
+        full, and a routed address the full table holds no row for, as that
+        row would name its router (#3248; a local address needs none);
         an instance two or more addresses claim, when none confirms it or
         two or more might be it, ``BacnetAmbiguousDeviceError``, whose
         ``candidates`` are each a target."""
@@ -8196,6 +8198,12 @@ class BACnetClient:
         application's own word: ``device(instance)`` places a handle there
         without a Who-Is or a question to the device (#2824), so add only an
         address known to be the device's.
+
+        Raises BacnetError and changes nothing when the table is full, at
+        4,096 addresses, and holds no row for ``address`` (#3248); an
+        address it holds is refreshed. Room comes back as rows age out, or
+        with ``clear_devices()``. A call to the device needs no row: pass
+        its address.
         """
         ...
 
@@ -12505,7 +12513,10 @@ class RoutedTarget:
     from then on). A station that answers neither raises
     ``BacnetLookupError``, and for 30 seconds a call to it with no router
     raises at once without asking again, unless an I-Am from it arrives
-    first; calls made together for one station share one lookup. To scan
+    first; calls made together for one station share one lookup. While the
+    discovery table is full (4,096 addresses) it has no room for a new
+    station's route: the error then names the table, and passing ``router``
+    works (#3248). To scan
     stations that never announce themselves, such as MS/TP slaves with no
     proxy, pass ``router`` from ``BACnetClient.discover_routers()``: without
     it each costs two 3-second Who-Is waits. A station on the client's own network,

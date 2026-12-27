@@ -192,11 +192,17 @@ async fn a_wait_past_thirty_seconds_fails_with_the_table_full() {
 
 /// The first update that says how a watch following the instance goes.
 async fn watched(client: &Client<TestTransport>) -> Update {
+    let device = Binding::Follows {
+        instance: N,
+        network: None,
+    };
+    watched_on(client, device).await
+}
+
+/// The first update that says how a watch of a point on `device` goes.
+pub(super) async fn watched_on(client: &Client<TestTransport>, device: Binding) -> Update {
     let point = Point {
-        device: Binding::Follows {
-            instance: N,
-            network: None,
-        },
+        device,
         object: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
         watched: Watched::Object,
     };

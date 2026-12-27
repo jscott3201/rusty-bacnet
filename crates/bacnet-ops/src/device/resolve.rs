@@ -41,6 +41,13 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`OpsError::Ambiguous`]); and an instance no address answered for,
     /// a remote address with no router known, or a B/IPv6 socket address
     /// whose node doesn't say its VMAC ([`OpsError::UnknownDevice`]).
+    ///
+    /// With the client's discovery table full (4,096 addresses), an address
+    /// on this network needs no row and works as ever. A remote address
+    /// does: its row names its router. One without a row is looked for, and
+    /// when its answer may have been dropped for want of room this fails as
+    /// [`OpsError::Client`] with [`Error::LimitReached`], which names the
+    /// table (#3248); so may an instance ([`OpsError::TableFull`]).
     pub async fn device<'a>(
         &self,
         target: impl Into<DeviceRef<'a>>,
@@ -153,11 +160,16 @@ impl<T: TransportPort + 'static> Client<T> {
     /// either Who-Is within the last [`MISS_MEMORY`](super::MISS_MEMORY).
     /// For a caller that fails at once instead of asking again; a handle
     /// made from the address asks again whatever this says.
+    ///
+    /// A lookup whose answer the full discovery table may have dropped
+    /// counts only while the table stays full
+    /// ([`BACnetClient::device_table_full`](bacnet_client::client::BACnetClient::device_table_full)):
+    /// with room again, the station is worth asking at once (#3248).
     pub fn unanswered_recently(&self, address: &DeviceAddress) -> bool {
         let address = self.localized(address.clone());
-        lock(&self.shared.station_misses)
-            .get(&address, tokio::time::Instant::now())
-            .silent
+        let now = tokio::time::Instant::now();
+        let known = lock(&self.shared.station_misses).get(&address, now);
+        known.silent && (!known.dropped || self.low_level().device_table_full())
     }
 
     /// `address` as the discovery table and the gates key it: one on this
@@ -301,6 +313,11 @@ impl<T: TransportPort + 'static> Client<T> {
     /// way (Clause 16.10.2). A station found so is remembered
     /// ([`StationMisses`](super::StationMisses)), and its next lookup asks
     /// its network at once. Nothing goes further, and never globally.
+    ///
+    /// The row is the answer, so a full table may drop it. A lookup by the
+    /// address alone then says so ([`no_room`], #3248) in place of calling
+    /// the station silent. One for a `range` goes for a followed instance,
+    /// which the table keeps room for (#2833), and fails as unknown.
     pub(super) async fn find_station(
         &self,
         address: &DeviceAddress,
@@ -343,15 +360,19 @@ impl<T: TransportPort + 'static> Client<T> {
             .wait_for(&network, range, Duration::ZERO, is_station)
             .await?;
         let now = tokio::time::Instant::now();
+        let full = self.low_level().device_table_full();
         if found.is_some() {
             lock(misses).answered_network_form(address.clone(), now);
         } else {
             // Which form the station answers stays known: one lost I-Am
             // from a proxied slave must not send it back to the
             // station-addressed form.
-            lock(misses).went_silent(address.clone(), now);
+            lock(misses).went_silent(address.clone(), now, full);
         }
-        found.ok_or_else(|| unknown(Some(network)))
+        found.ok_or_else(|| match range {
+            None if full => no_room(address),
+            _ => unknown(Some(network)),
+        })
     }
 
     /// Send one Who-Is to `asked` for `range`, and wait
@@ -528,6 +549,18 @@ pub(super) fn discovery_results(
 /// The local station at `mac`.
 fn local(mac: &[u8]) -> Result<DeviceAddress, String> {
     DeviceAddress::local(mac)
+}
+
+/// Nothing the client heard answers for the station at the remote `address`,
+/// and its answer may have been dropped for want of room (#3248). The row is
+/// the station's route, so it can't be reached by its address alone.
+#[cold]
+fn no_room(address: &DeviceAddress) -> OpsError {
+    let full = Error::limit_reached(
+        "the discovery table is full (4,096 addresses), so the station's answer to a Who-Is may \
+         have been dropped, and only its row there says which router serves it",
+    );
+    OpsError::Client(full.with_context(&format!("no route to {address}")))
 }
 
 /// The ambiguity error for `instance`, naming every claimant.

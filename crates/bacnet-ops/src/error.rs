@@ -149,10 +149,11 @@ pub enum OpsError {
     /// answer may have been dropped unheard, so the claims the table holds
     /// may leave it out. Nothing but the Who-Is was sent. Name the device by
     /// its address, or make room in the table. An address behind a router
-    /// serves only while the table holds a row for it: with none, the
-    /// station is looked for by a Who-Is that names no instance, whose
-    /// answer finds no room either, so it fails as
-    /// [`UnknownDevice`](Self::UnknownDevice).
+    /// serves only while the table holds a row for it, which names the
+    /// router: with none, the station is looked for by a Who-Is that names
+    /// no instance, whose answer finds no room either, so it fails as
+    /// [`Client`](Self::Client) with [`Error::LimitReached`], which says so
+    /// (#3248).
     TableFull {
         /// The Device instance named.
         instance: u32,

@@ -1,0 +1,123 @@
+"""A BACnetClient whose discovery table is full (#3248): 4,096 addresses.
+
+``add_device`` for a new address raises instead of storing nothing in
+silence, and refreshes an address the table holds. A call by a local
+address needs no row there. One to a station behind a router whose router
+isn't named needs its row, since that names the router: with no room for the
+station's answer it raises BacnetLookupError with the full table as the
+cause, and works with the router named, or once there is room.
+
+The client is a foreign device of a raw BBMD that is also the router, as in
+``test_endpoint_routed``, so its broadcasts can be read and answered.
+"""
+import asyncio
+import unittest
+
+import rusty_bacnet as rb
+from bvll_peer import RawPeer, bvll
+from test_bip_modes import accepted_registration
+from test_endpoint_routed import AI_1, FAR, P, answer, finish, i_am, request_of
+
+FULL = 4096
+
+
+def filler(n):
+    """The MAC of row ``n``, four octets, which no B/IP station has."""
+    return ":".join(f"{octet:02x}" for octet in n.to_bytes(4, "big"))
+
+
+class FullTableTests(unittest.IsolatedAsyncioTestCase):
+    STATION = b"\x0a"
+
+    async def asyncSetUp(self):
+        self.who_is = []
+
+        def handle(datagram, source):
+            if datagram[:2] == b"\x81\x05":  # Register-Foreign-Device: accept
+                return [bvll(0x00, b"\x00\x00")]
+            if datagram[:2] == b"\x81\x09":  # a broadcast: answer a Who-Is to 5
+                request = request_of(datagram, 0x09)
+                if request["dnet"] == 5 and request["apdu"][:2] == b"\x10\x08":
+                    self.who_is.append(request)
+                    return [i_am(5, self.STATION, FAR)]
+                return None
+            if datagram[:2] != b"\x81\x0a":
+                return None
+            request = request_of(datagram)
+            reply = answer(request["dnet"], request["dadr"], request, value=7)
+            return reply and [reply]
+
+        self.peer = RawPeer(handle)
+        self.addCleanup(self.peer.close)
+        self.client = rb.BACnetClient(
+            interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", apdu_timeout_ms=2000,
+            foreign_device=rb.ForeignDevice(self.peer.address, ttl=60))
+        await self.client.__aenter__()
+        self.addAsyncCleanup(finish, self.client.stop)
+        await accepted_registration(self.client)
+        for n in range(FULL):
+            await self.client.add_device(n, filler(n))
+
+    async def rows(self):
+        return {bytes(row.source_address or row.mac_address): row.object_identifier.instance
+                for row in await self.client.discovered_devices()}
+
+    async def test_add_device_says_that_it_stored_nothing(self):
+        before = await self.rows()
+        self.assertEqual(len(before), FULL)
+        with self.assertRaisesRegex(rb.BacnetError, "discovery table is full") as caught:
+            await self.client.add_device(FAR, self.peer.address)
+        self.assertIs(type(caught.exception), rb.BacnetError)
+        self.assertIn("4096 addresses", str(caught.exception))
+        self.assertEqual(await self.rows(), before)
+        # An address the table holds takes the device named now.
+        await self.client.add_device(FAR, filler(7))
+        after = await self.rows()
+        self.assertEqual(after, before | {(7).to_bytes(4, "big"): FAR})
+
+    async def test_a_local_address_needs_no_row(self):
+        async with asyncio.timeout(10):
+            value = await self.client.read_property(self.peer.address, AI_1, P.PRESENT_VALUE)
+            self.assertEqual(value, rb.PropertyValue.unsigned(7))
+            device = await self.client.device(self.peer.address)
+            self.assertIsNone(device.instance)
+            self.assertEqual((await device.read("ai:1")).data, 7)
+        self.assertEqual((len(await self.rows()), self.who_is), (FULL, []))
+
+    async def test_a_station_behind_a_router_names_the_full_table(self):
+        target = rb.RoutedTarget(5, self.STATION)
+
+        async def read(to):
+            return await self.client.read_property(to, AI_1, P.PRESENT_VALUE)
+
+        async with asyncio.timeout(20):
+            results = await asyncio.gather(
+                read(target), self.client.device("5:0x0a"),
+                self.client.device((5, self.STATION)), return_exceptions=True)
+            # It is asked for no more while the table stays full.
+            asked = len(self.who_is)
+            self.assertEqual(asked, 6)
+            results += await asyncio.gather(read(target), return_exceptions=True)
+            self.assertEqual(len(self.who_is), asked)
+        for error in results:
+            with self.subTest(error=error):
+                self.assertIsInstance(error, rb.BacnetLookupError)
+                self.assertRegex(str(error), "discovery table.* is full")
+                self.assertEqual(error.target.lower(), "5:0x0a")
+                self.assertIsNone(error.instance)
+        for error in (results[0], results[-1]):
+            self.assertIn("router=", str(error))
+
+        # Named with its router, the station needs no row.
+        async with asyncio.timeout(10):
+            through = rb.RoutedTarget(5, self.STATION, router=self.peer.address)
+            self.assertEqual(await read(through), rb.PropertyValue.unsigned(7))
+            self.assertEqual(len(await self.rows()), FULL)
+            # With room again the next call asks at once, and finds it.
+            await self.client.clear_devices()
+            self.assertEqual(await read(target), rb.PropertyValue.unsigned(7))
+            self.assertEqual(len(self.who_is), asked + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

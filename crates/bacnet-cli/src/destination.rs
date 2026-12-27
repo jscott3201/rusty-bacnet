@@ -299,6 +299,13 @@ async fn find_routed<T: TransportPort + 'static>(
         .map_err(text)?;
     match answer(client, &mut events, dnet, station, wait).await {
         Some(found) => found,
+        // The row is the station's route, so an answer the table had no
+        // room for gives none (#3248).
+        None if client.device_table_full() => Err(format!(
+            "no route to device {}: the discovery table is full (4,096 addresses), so its \
+             answer to a Who-Is may have been dropped",
+            station.name(dnet)
+        )),
         None => Err(format!(
             "device {} answered neither a Who-Is addressed to it nor one on network {dnet}, \
              waiting {} ms for each ({} ms in all)",

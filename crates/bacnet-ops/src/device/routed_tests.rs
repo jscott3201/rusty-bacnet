@@ -20,18 +20,18 @@ use crate::client::{Discover, Find, ResolveScope, Scope};
 /// The client at station 1 of network 1, a router at station 254 of
 /// networks 1, 2 and 3, and on network 2 station 5 and on network 3
 /// station 6, both claiming N.
-struct Routed {
-    near: Arc<Bus>,
+pub(super) struct Routed {
+    pub(super) near: Arc<Bus>,
     three: Arc<Bus>,
     router: BACnetRouter,
     servers: Vec<BACnetServer<TestTransport>>,
-    client: Client<TestTransport>,
-    sent: SendLog,
+    pub(super) client: Client<TestTransport>,
+    pub(super) sent: SendLog,
 }
 
 impl Routed {
     /// The lab, its client's port made by `port` on the near network.
-    async fn new(port: fn(&Arc<Bus>) -> TestTransport) -> Self {
+    pub(super) async fn new(port: fn(&Arc<Bus>) -> TestTransport) -> Self {
         let (near, two, three) = (Bus::new(), Bus::new(), Bus::new());
         let ports = [(&near, 1), (&two, 2), (&three, 3)]
             .into_iter()
@@ -56,14 +56,14 @@ impl Routed {
     }
 
     /// Discover every network.
-    async fn discover(&self) -> Vec<Discovered> {
+    pub(super) async fn discover(&self) -> Vec<Discovered> {
         self.client
             .discover(Discover::global().wait(Duration::from_millis(500)))
             .await
             .unwrap()
     }
 
-    async fn stop(mut self) {
+    pub(super) async fn stop(mut self) {
         stop(std::mem::take(&mut self.servers)).await;
         self.router.stop().await.unwrap();
     }

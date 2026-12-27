@@ -146,3 +146,25 @@ async fn another_stations_answer_is_not_taken() {
     );
     assert_eq!(asked(&sent), [Some(vec![STATION]), None]);
 }
+
+/// A station whose answer the full discovery table has no room for isn't
+/// called silent: the error names the table (#3248). One on this network
+/// needs no row, and nothing is asked for it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_the_full_table_dropped_is_named() {
+    let (client, sent) = scripted(Answer::Directed).await;
+    for n in 0..4_096u32 {
+        client.add_device(n, &n.to_be_bytes()).await.unwrap();
+    }
+    let local = resolve(&client, "10.0.0.7:47808", WAIT).await.unwrap();
+    assert_eq!(local.instance, None);
+    assert_eq!(asked(&sent), []);
+
+    let error = resolve(&client, "5:0x0a", WAIT)
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(error.contains("no route to device 5:0x0A"), "{error}");
+    assert!(error.contains("the discovery table is full"), "{error}");
+    assert_eq!(asked(&sent), [Some(vec![STATION]), None]);
+}

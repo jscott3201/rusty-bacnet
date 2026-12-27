@@ -19,10 +19,10 @@ use super::*;
 use crate::discovery::now;
 
 /// The device looked for, and its station.
-const N: u32 = 1_001;
-const DEVICE: [u8; 1] = [3];
+pub(super) const N: u32 = 1_001;
+pub(super) const DEVICE: [u8; 1] = [3];
 /// The station that fills the table, as a router to network 7.
-const HOSTILE: [u8; 1] = [9];
+pub(super) const HOSTILE: [u8; 1] = [9];
 
 fn unconfirmed(service_choice: UnconfirmedServiceChoice, data: &[u8]) -> Apdu {
     Apdu::UnconfirmedRequest(UnconfirmedRequest {
@@ -31,7 +31,7 @@ fn unconfirmed(service_choice: UnconfirmedServiceChoice, data: &[u8]) -> Apdu {
     })
 }
 
-fn i_am(instance: u32) -> Apdu {
+pub(super) fn i_am(instance: u32) -> Apdu {
     let mut data = BytesMut::new();
     IAmRequest {
         object_identifier: ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap(),
@@ -45,7 +45,7 @@ fn i_am(instance: u32) -> Apdu {
 
 /// `apdu` as the client's link takes it in from station `from`, relayed
 /// from `routed` when that is set.
-fn frame(from: &[u8], routed: Option<(u16, &[u8])>, apdu: &Apdu) -> ReceivedNpdu {
+pub(super) fn frame(from: &[u8], routed: Option<(u16, &[u8])>, apdu: &Apdu) -> ReceivedNpdu {
     let mut payload = BytesMut::new();
     encode_apdu(&mut payload, apdu).unwrap();
     let npdu = Npdu {
@@ -107,15 +107,15 @@ fn answer(sent: &SentFrame) -> Option<ReceivedNpdu> {
     Some(frame(&DEVICE, None, &reply))
 }
 
-struct Site {
-    client: BACnetClient<TestTransport>,
-    inbound: mpsc::Sender<ReceivedNpdu>,
-    handle: TestTransportHandle,
+pub(super) struct Site {
+    pub(super) client: BACnetClient<TestTransport>,
+    pub(super) inbound: mpsc::Sender<ReceivedNpdu>,
+    pub(super) handle: TestTransportHandle,
 }
 
 /// A client on a link where N answers before the send of the question
 /// returns, its discovery table filled by [`HOSTILE`]'s I-Ams.
-async fn site() -> Site {
+pub(super) async fn site() -> Site {
     let (inbound, receiver) = mpsc::channel(64);
     let replies = inbound.clone();
     let transport = TestTransport::builder()
@@ -151,7 +151,7 @@ async fn site() -> Site {
     }
 }
 
-fn only(instance: u32) -> Option<DeviceInstanceRange> {
+pub(super) fn only(instance: u32) -> Option<DeviceInstanceRange> {
     Some(DeviceInstanceRange::single(instance).unwrap())
 }
 
@@ -334,7 +334,7 @@ async fn what_asks_for_no_one_instance_keeps_no_room() {
 
 /// A client with its table full, by hand, whose first Who-Is waits for its
 /// question for the network's number to go out (#2572).
-async fn asking_first() -> (
+pub(super) async fn asking_first() -> (
     BACnetClient<TestTransport>,
     TestTransportHandle,
     mpsc::Sender<ReceivedNpdu>,
