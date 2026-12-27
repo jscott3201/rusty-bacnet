@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use bacnet_client::client::DeviceEventKind;
 use bacnet_client::discovery::DiscoveredDevice;
+use bacnet_client::host::device_table_full_for;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+use bacnet_transport::runtime_clock;
 use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::error::Error;
 use tokio::sync::broadcast::error::RecvError;
@@ -339,9 +341,11 @@ impl<T: TransportPort + 'static> Client<T> {
     /// address alone during which an I-Am was dropped says so
     /// ([`OpsError::NoRoomForRoute`], #3248) in place of calling the station
     /// silent. A Who-Is that can't be sent ends the lookup with the link's
-    /// own error, and is no miss. One for a `range`
-    /// goes for a followed instance, which the table keeps room for (#2833),
-    /// and fails as unknown.
+    /// own error, and is no miss. A lookup for a `range`, one followed
+    /// instance, fails as unknown either way, since the device may answer
+    /// elsewhere. The table keeps room for its answer (#2833), so only a
+    /// drop with none of that left is remembered as its own
+    /// ([`Device::failed_at`]).
     pub(super) async fn find_station(
         &self,
         address: &DeviceAddress,
@@ -369,7 +373,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 }),
             }
         };
-        let drops = self.device_table_drops();
+        let (drops, since) = (self.device_table_drops(), runtime_clock::now());
         let misses = &self.shared.station_misses;
         let known = lock(misses).get(address, tokio::time::Instant::now());
         if !known.network_form
@@ -386,8 +390,10 @@ impl<T: TransportPort + 'static> Client<T> {
             .await?;
         let now = tokio::time::Instant::now();
         // Any I-Am's drop since the first Who-Is may be the station's own
-        // (#3253); with none, it answered nothing the client heard.
-        let dropped = self.device_table_drops() != drops;
+        // (#3253), unless the table had room for that one; with none, it
+        // answered nothing the client heard.
+        let dropped = self.device_table_drops() != drops
+            && range.is_none_or(|one| device_table_full_for(self.low_level(), one.low(), since));
         if found.is_some() {
             lock(misses).answered_network_form(address.clone(), now);
         } else {

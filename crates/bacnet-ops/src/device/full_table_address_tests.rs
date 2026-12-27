@@ -15,7 +15,7 @@ use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
 use bacnet_types::error::Error;
 
 use super::first_contact_tests::lab_with;
-use super::full_table_tests::{fill, watched_on};
+use super::full_table_tests::{fill, fill_reserve, watched_on};
 use super::routed_tests::Routed;
 use super::test_bus::{Bus, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
 use super::*;
@@ -248,11 +248,50 @@ async fn a_pinned_handle_whose_row_went_names_the_full_table() {
     stop(vec![on_two]).await;
     low.clear_devices().await;
     fill(&lab.near, low).await;
+    // Another device's I-Am is dropped meanwhile. The following handle's
+    // own would have had room, so its device is silent.
+    let drops = client.device_table_drops();
+    let other = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        lab.near.i_am_from(3, Some((9, &[1])), 3_999_999);
+    };
+    let (read, ()) = tokio::join!(name_of(&following), other);
+    let error = read.unwrap_err();
+    assert!(
+        matches!(&error, OpsError::UnknownDevice { .. }),
+        "{error:?}"
+    );
+    assert_eq!(client.device_table_drops(), drops + 1);
+    assert_full(name_of(&pinned).await);
+    lab.stop().await;
+}
+
+/// The rows the table keeps for the answer of a device asked for by its
+/// instance are taken too. A handle following it whose row went looks for
+/// it, and as the answer finds no room the error names the table. Once the
+/// device is gone nothing is dropped, and it is unknown as ever.
+#[tokio::test(start_paused = true)]
+async fn a_following_handle_whose_devices_answer_found_no_room_says_so() {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    lab.discover().await;
+    let on_two = lab.servers.remove(0);
+    let (client, low) = (&lab.client, lab.client.low_level());
+    let following = client.device("2:1001").await.unwrap();
+    // Its placement's own Who-Is holds room for 30 s, and the place is
+    // provisional for less.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    low.clear_devices().await;
+    fill(&lab.near, low).await;
+    fill_reserve(&lab.near, low, 0).await;
+
+    lab.sent.clear();
+    assert_full(name_of(&following).await);
+    assert_eq!(who_is(&lab.sent), 2, "to the station, then to its network");
+    stop(vec![on_two]).await;
     let error = name_of(&following).await.unwrap_err();
     assert!(
         matches!(&error, OpsError::UnknownDevice { .. }),
         "{error:?}"
     );
-    assert_full(name_of(&pinned).await);
     lab.stop().await;
 }

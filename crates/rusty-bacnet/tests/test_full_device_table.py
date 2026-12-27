@@ -55,6 +55,9 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
         await self.client.__aenter__()
         self.addAsyncCleanup(finish, self.client.stop)
         await accepted_registration(self.client)
+        await self.fill()
+
+    async def fill(self):
         for n in range(FULL):
             await self.client.add_device(n, filler(n))
 
@@ -101,7 +104,7 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.who_is), asked)
         for error in results:
             with self.subTest(error=error):
-                self.assertIsInstance(error, rb.BacnetLookupError)
+                self.assertIs(type(error), rb.BacnetLookupError)
                 self.assertRegex(str(error), "discovery table.* is full")
                 self.assertEqual(error.target.lower(), "5:0x0a")
                 self.assertIsNone(error.instance)
@@ -117,6 +120,35 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
             await self.client.clear_devices()
             self.assertEqual(await read(target), rb.PropertyValue.unsigned(7))
             self.assertEqual(len(self.who_is), asked + 1)
+
+    async def test_the_builtin_lookup_error_catches_each_way_in(self):
+        # A handle made while the table had room, its row gone since.
+        await self.client.clear_devices()
+        handle = await self.client.device("5:0x0a")
+        await self.client.clear_devices()
+        await self.fill()
+
+        target = rb.RoutedTarget(5, self.STATION)
+        ways = {
+            "device()": lambda: self.client.device("5:0x0a"),
+            # The first asks, and the others join its lookup.
+            "RoutedTarget": lambda: asyncio.gather(*(
+                self.client.read_property(target, AI_1, P.PRESENT_VALUE) for _ in range(3))),
+            "RoutedTarget, not asked again": lambda: self.client.read_property_multiple(
+                target, [(AI_1, [(P.PRESENT_VALUE, None)])]),
+            "a handle's read": lambda: handle.read("ai:1"),
+            "a handle's write": lambda: handle.write("av:1", "present-value", 1.0),
+        }
+        for name, call in ways.items():
+            with self.subTest(way=name):
+                try:
+                    async with asyncio.timeout(20):
+                        await call()
+                except LookupError as error:
+                    self.assertIs(type(error), rb.BacnetLookupError)
+                    self.assertRegex(str(error), "discovery table.* is full")
+                else:
+                    self.fail("it found the station")
 
     async def test_a_silent_station_is_called_silent_in_a_full_table(self):
         # Nothing on network 6 answers, so no I-Am was dropped: the table
@@ -165,6 +197,7 @@ class UnsentWhoIsTests(unittest.IsolatedAsyncioTestCase):
         for error in results:
             with self.subTest(error=error):
                 self.assertIs(type(error), rb.BacnetError)
+                self.assertNotIsInstance(error, LookupError)
                 self.assertIn(self.REFUSED, str(error))
                 self.assertNotIn("discovery table", str(error))
 

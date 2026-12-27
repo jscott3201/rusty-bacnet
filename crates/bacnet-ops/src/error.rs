@@ -164,7 +164,9 @@ pub enum OpsError {
     /// Either a lookup by the address got no answer the client kept, and the
     /// table dropped an I-Am meanwhile, the station's own or another's, so
     /// the station may be there or silent; or a request through a handle
-    /// pinned to the address found its row gone and the table full. Nothing
+    /// pinned to the address found its row gone and the table full; or one
+    /// through a handle following an instance looked for its device there
+    /// again, and the rows kept for its answer were taken too. Nothing
     /// but the lookup's Who-Is was sent. Make room in the table, or name the
     /// router too, in a request of the low-level client's
     /// ([`Station::routed`](crate::Station::routed)). A Who-Is that couldn't

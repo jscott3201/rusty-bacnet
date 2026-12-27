@@ -71,18 +71,18 @@ async fn routed_from<T: TransportPort + 'static>(
 
 impl<T: TransportPort + 'static> Device<T> {
     /// The low-level client's `error` for this handle's request to `at`, as
-    /// [`OpsError::at`] has it, but for a routed address with no row while
-    /// the discovery table is full: a handle pinned there can't get its route
-    /// back until there is room, so that is the cause
-    /// ([`OpsError::NoRoomForRoute`], #3248). The table is asked only for
-    /// that error. A following handle asks for its instance by a Who-Is,
-    /// whose answer the table keeps room for (#2833), so its error stays.
+    /// [`OpsError::at`] has it, but for a routed address with no row for
+    /// want of room in the discovery table ([`OpsError::NoRoomForRoute`],
+    /// #3248). A handle pinned there can't get its route back while the
+    /// table is full. A following one has just looked for its device, whose
+    /// answer the table keeps room for (#2833): only when that lookup's may
+    /// have been dropped. Either is asked only for that error.
     pub(crate) fn failed_at(&self, at: &DeviceAddress, error: Error) -> OpsError {
-        if matches!(error, Error::UnknownDevice { .. })
-            && !self.follows()
-            && !at.is_local()
-            && self.client.low_level().device_table_full()
-        {
+        let no_room = || match self.follows() {
+            true => self.client.answer_dropped_recently(at),
+            false => self.client.low_level().device_table_full(),
+        };
+        if matches!(error, Error::UnknownDevice { .. }) && !at.is_local() && no_room() {
             return OpsError::NoRoomForRoute {
                 address: at.clone(),
             };
