@@ -24,14 +24,25 @@ fn within(
     subscribes: bool,
 ) -> Duration {
     // A silent object's start is asked in full, and then alone; or, right
-    // after another's, once each. Of those that don't fit between two polls,
-    // each waits for the next, and is in full after it.
+    // after another's, once each. One that would not be over by the next
+    // poll waits for it, and is in full after it: at the shortest interval,
+    // that may be each. So may the first healthy one.
+    let full = case.budget + case.one;
     let start = |input: &u32| match dead.contains(&(input - 1)) {
-        _ if every == EVERY => case.budget + case.one + every,
+        _ if every == EVERY => full + every,
         true => 2 * case.one,
-        false => case.budget + case.one,
+        false => full,
     };
-    let mut within = dead.iter().map(start).sum::<Duration>() + 2 * TICK;
+    let starts = dead.iter().map(start).sum::<Duration>() + 2 * TICK;
+    let mut within = starts;
+    while every > EVERY {
+        let polls = (within + full).as_secs() / every.as_secs();
+        let then = starts + full * u32::try_from(polls).unwrap();
+        if then == within {
+            break;
+        }
+        within = then;
+    }
     if lost > 0 {
         // The device may count as silent, each question to it be lost, and
         // each probe between go to a silent object: a wait of 10, 20, 40 or
