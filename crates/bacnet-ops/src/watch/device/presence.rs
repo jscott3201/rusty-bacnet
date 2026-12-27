@@ -261,10 +261,13 @@ impl Line {
     /// is there, as often as the device's requests have to be: the next
     /// points may never answer either, and each is asked alone too before
     /// it counts as silent. That lasts until one is answered, the device
-    /// was silent, or no start waits any more ([`Line::starts_whole`]).
-    pub(super) fn start_goes(&mut self) -> Attempts {
+    /// was silent, or no start waits any more ([`Line::starts_whole`]), and
+    /// isn't for a point that `answers` ([`Alone::answers`]).
+    ///
+    /// [`Alone::answers`]: super::alone::Alone::answers
+    pub(super) fn start_goes(&mut self, answers: bool) -> Attempts {
         self.start_takes = None;
-        match self.starts_short {
+        match self.starts_short && !answers {
             true => Attempts::Most(self.tries.needed()),
             false => Attempts::Budget,
         }

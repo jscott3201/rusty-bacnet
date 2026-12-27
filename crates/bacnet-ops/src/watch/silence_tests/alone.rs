@@ -343,21 +343,28 @@ async fn asks_of_two_silent_objects_make_no_device_silent() {
 }
 
 /// With nothing polled, the asks of a silent object are all that is sent
-/// between two renewals. So the one after an ask that went unanswered finds
-/// that the device is gone, and its subscribed point is unreachable with it.
+/// between two renewals, or two check reads far apart. So the one after an
+/// ask that went unanswered finds that the device is gone, and its subscribed
+/// point is unreachable with it.
 #[tokio::test(start_paused = true)]
 async fn the_asks_of_a_silent_object_find_the_device_gone_with_nothing_polled() {
     for requests in REQUESTS {
-        let case = Case::start(2, WatchOptions::default(), requests).await;
-        case.lab.silent(|silent| silent.objects = vec![ai(2)]);
-        let leases = case.watch(2);
-        let known = || is_live(&leases[0]) && unanswered(&leases[1]);
-        wait(5 * MINUTE, "known", known).await;
-        case.lab.silent(|silent| silent.reads = true);
-        // Its waits are 10, 20 and 40 s.
-        let within = 7 * EVERY + 4 * case.one + case.budget;
-        wait(within, "gone", || is_unreachable(&leases[0])).await;
-        drop(leases);
-        case.lab.stop().await;
+        for check_every in [None, Some(HOUR)] {
+            let options = WatchOptions {
+                check_every,
+                ..WatchOptions::default()
+            };
+            let case = Case::start(2, options, requests).await;
+            case.lab.silent(|silent| silent.objects = vec![ai(2)]);
+            let leases = case.watch(2);
+            let known = || is_live(&leases[0]) && unanswered(&leases[1]);
+            wait(5 * MINUTE, "known", known).await;
+            case.lab.silent(|silent| silent.reads = true);
+            // Its waits are 10, 20 and 40 s.
+            let within = 7 * EVERY + 4 * case.one + case.budget;
+            wait(within, "gone", || is_unreachable(&leases[0])).await;
+            drop(leases);
+            case.lab.stop().await;
+        }
     }
 }

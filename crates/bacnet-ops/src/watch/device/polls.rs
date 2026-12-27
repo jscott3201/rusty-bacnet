@@ -101,6 +101,32 @@ impl<T: TransportPort + 'static> Device<T> {
             .collect()
     }
 
+    /// When the next check read of `row` is due, if any goes. A point whose
+    /// last check disagreed is read again without waiting for its next, but
+    /// not before a notification of what that read found has had a poll
+    /// interval to come.
+    fn check_due(&self, row: &Row) -> Option<Instant> {
+        let options = &self.inner.options;
+        match row.suspected.filter(|_| row.shared.suspect()) {
+            Some(back) => Some(back + options.poll_every),
+            None => Some(row.checked? + options.check_every?),
+        }
+    }
+
+    /// Whether the next poll has any point to read, or a check that is due
+    /// by then.
+    pub(super) fn next_reads(&self) -> bool {
+        let now = Instant::now();
+        let next = self.schedule.next(now).unwrap_or(now);
+        let check = |row: &Row| self.check_due(row).is_some_and(|due| due <= next);
+        let mut joining = self.rows.values().filter(|row| row.alone.joins());
+        joining.any(|row| match row.mode {
+            Mode::Polled => true,
+            Mode::Cov(..) => row.cut_off() || check(row),
+            _ => false,
+        })
+    }
+
     /// A poll of the polled points and the checks due, if the device is due
     /// a poll and any is. An instant with none still counts as a poll for
     /// what waits for one ([`presence`](super::presence), [`alone`](super::alone)).
@@ -116,15 +142,6 @@ impl<T: TransportPort + 'static> Device<T> {
         // The polled points first, so a request of the checks at the end
         // holds checks alone more often.
         let mut due = self.together();
-        let check_due = |row: &Row| {
-            // A point whose last check disagreed is read again without
-            // waiting for its next, but not before a notification of what
-            // that read found has had a poll interval to come.
-            match row.suspected.filter(|_| row.shared.suspect()) {
-                Some(back) => Some(back + options.poll_every),
-                None => Some(row.checked? + options.check_every?),
-            }
-        };
         let subscribed = self.rows.iter();
         let subscribed =
             subscribed.filter(|(_, row)| matches!(row.mode, Mode::Cov(..)) && row.alone.joins());
@@ -133,7 +150,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 // Cut off, it is read as the polled points are.
                 let origin = match row.cut_off() {
                     true => None,
-                    false if check_due(row)? <= now => Some(Origin::WatchCheck),
+                    false if self.check_due(row)? <= now => Some(Origin::WatchCheck),
                     false => return None,
                 };
                 let read = jobs::poll_row(reads, *process, &row.shared.point, origin);

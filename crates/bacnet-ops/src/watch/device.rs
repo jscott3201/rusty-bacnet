@@ -509,7 +509,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 let row = self.rows.get_mut(&process)?;
                 row.alone.restart();
                 let asking = Asking {
-                    attempts: self.line.start_goes(),
+                    attempts: self.line.start_goes(row.alone.answers()),
                     slot,
                     name,
                     probes,
@@ -691,7 +691,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut lost = false;
         match first {
             Ok(rows) => {
-                shared.lock().snapshot.note = None;
+                *shared.lock().own_note() = None;
                 shared.read(seq, rows, false, Some(first_at));
             }
             // Said below, with the others the poll finds so.

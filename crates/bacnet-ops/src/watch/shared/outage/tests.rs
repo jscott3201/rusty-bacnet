@@ -154,6 +154,40 @@ async fn a_point_cut_off_under_a_claim_keeps_its_own_note() {
     assert_eq!(own(&shared), None);
 }
 
+/// A state set under such a claim leaves the claim's note as well, and what
+/// it says is the point's own from then on: nothing said before comes back.
+/// Of a watch that ends, the last note is shown at once, as no claim for it
+/// is settled any more.
+#[tokio::test(start_paused = true)]
+async fn a_state_set_under_a_claim_is_the_points_own_note() {
+    let claimed = || {
+        let shared = cut();
+        shared.doubt(&SEQ, "claimed".into());
+        shared
+    };
+    let note = |shared: &Shared| shared.snapshot().note;
+    let shared = claimed();
+    shared.set_state(&SEQ, Some(Source::Cov), Phase::Live, None);
+    assert_eq!(note(&shared).as_deref(), Some("claimed"));
+    shared.undoubt(&SEQ);
+    assert_eq!(note(&shared), None);
+
+    let shared = claimed();
+    let refused = Some("refused".to_string());
+    shared.set_state(&SEQ, Some(Source::Poll), Phase::Live, refused.clone());
+    assert_eq!(note(&shared).as_deref(), Some("claimed"));
+    let seq = shared.snapshot().seq;
+    shared.set_state(&SEQ, Some(Source::Poll), Phase::Live, refused.clone());
+    assert_eq!(shared.snapshot().seq, seq, "no change");
+    shared.undoubt(&SEQ);
+    assert_eq!(note(&shared), refused);
+
+    let shared = claimed();
+    shared.set_state(&SEQ, None, Phase::Gone, Some("gone".into()));
+    shared.undoubt(&SEQ);
+    assert_eq!(note(&shared).as_deref(), Some("gone"));
+}
+
 /// The object silent though its device answers is why from then on, and is
 /// said once; a point that isn't cut off never is.
 #[tokio::test(start_paused = true)]

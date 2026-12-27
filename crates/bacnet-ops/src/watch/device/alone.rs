@@ -169,6 +169,11 @@ impl Alone {
         self.first = false;
     }
 
+    /// Whether it was answered for when it was last asked for.
+    pub(super) fn answers(&self) -> bool {
+        self.answered.is_some() && self.answered >= self.missed
+    }
+
     /// The properties that never answer.
     pub(super) fn mute(&self) -> Vec<Asked> {
         self.mute.iter().map(|mute| mute.property).collect()
@@ -469,9 +474,9 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         // That a silent object doesn't answer is no news of the device, and
-        // the next poll tells whether that is there. With nothing to poll,
+        // the next poll tells whether that is there. If that reads nothing,
         // the probes after the next such ask do.
-        if purpose != Purpose::Object || !self.reads_any() {
+        if purpose != Purpose::Object || !self.next_reads() {
             self.line.doubt();
         }
         if matches!(purpose, Purpose::Proof | Purpose::Object) {

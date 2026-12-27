@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::super::PointOptions;
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::{Lost, RPM, ai, object, settle};
+use super::super::test_lab::{Lost, RP, RPM, ai, object, settle};
 use super::{
     Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
 };
@@ -300,6 +300,36 @@ async fn a_start_after_a_silence_has_every_attempt() {
     let sent = [4, 5, 6, 7].map(|n| attempts(&after, n, start.case.one)[0].1);
     assert_eq!(sent, [4, 1, 1, 1]);
     start.stop().await;
+}
+
+/// A silent object that comes to need two attempts, on a device that needs
+/// one, answers the fourth ask of it, which has them. Its start then has
+/// every attempt too, though it waits behind a lost one: it is live at once,
+/// and not only four asks later.
+#[tokio::test(start_paused = true)]
+async fn a_start_of_a_point_just_heard_has_every_attempt() {
+    let case = Case::start(4, polling(), DEFAULTS).await;
+    let lab = &case.lab;
+    lab.silent(|quirk| quirk.objects = (2..=4).map(ai).collect());
+    let from = Instant::now();
+    let first = case.watch(2);
+    // Its start's two, and three alone.
+    let asked = |n| attempts(&lab.lost(from), n, case.one);
+    wait(5 * MINUTE, "asked", || asked(2).len() == 5).await;
+    tokio::time::sleep(case.one).await;
+    lab.silent(|quirk| quirk.objects.retain(|object| *object != ai(2)));
+    lab.quirks.late.lock().unwrap().object = Some((ai(2), case.one * 3 / 2));
+    // The next ask is out, and two that never answer arrive.
+    let healed = Instant::now();
+    wait(5 * MINUTE, "asked again", || lab.sent(RP, healed) > 0).await;
+    let more = [3, 4].map(|n| (object(ai(n)), PointOptions::default()));
+    let more = lab.hub.watch_all(more.into()).unwrap();
+    let within = 2 * EVERY + case.budget + 7 * case.one;
+    wait(within, "live", || is_live(&first[1])).await;
+    assert!(more.iter().all(unanswered), "it was behind them");
+    assert_eq!([3, 4].map(|n| asked(n)[0].1), [4, 1]);
+    drop((first, more));
+    case.lab.stop().await;
 }
 
 /// A healthy point behind eight silent ones loses two requests in a row,
