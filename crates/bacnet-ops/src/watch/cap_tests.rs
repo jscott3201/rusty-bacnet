@@ -182,6 +182,9 @@ async fn an_unanswered_subscription_is_cancelled_before_its_slot_passes() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut seen = HashMap::new();
     states(&mut watch, &mut seen).await;
+    // The other starts only after the next poll (#3188), which shows this
+    // one live again.
+    assert!(!seen.contains_key(&two), "{seen:?}");
     let unanswered = matches!(
         seen.get(&one),
         Some(State::Unreachable {
@@ -189,14 +192,15 @@ async fn an_unanswered_subscription_is_cancelled_before_its_slot_passes() {
         })
     );
     assert!(unanswered, "{seen:?}");
-    assert!(is_capped(seen.get(&two)), "{seen:?}");
     assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(1)]), "taken");
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    states(&mut watch, &mut seen).await;
+    assert!(is_capped(seen.get(&two)), "{seen:?}");
 
     let other = lab.hub.stream([]).unwrap();
     let ahead = PointOptions::default().with_priority(5);
     other.control().add_with([(two.clone(), ahead)]).unwrap();
-    // Past its next poll, which shows it live again.
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     states(&mut watch, &mut seen).await;
     assert_eq!(subscribed(&lab).await, BTreeSet::from([ai(2)]));
     assert!(is_capped(seen.get(&one)), "{seen:?}");

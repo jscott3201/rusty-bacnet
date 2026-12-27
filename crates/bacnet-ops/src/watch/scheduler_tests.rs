@@ -135,10 +135,11 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     lab.stop().await;
 }
 
-/// A device that stops answering is polled after a wait that doubles,
-/// per device, not every interval (port of the TUI's silent-device test).
+/// A device that stops answering is probed after a wait that doubles, per
+/// device, not polled every interval (port of the TUI's silent-device
+/// test).
 #[tokio::test(start_paused = true)]
-async fn a_silent_device_is_polled_with_a_growing_wait() {
+async fn a_silent_device_is_probed_with_a_growing_wait() {
     let options = WatchOptions {
         poll_every: Duration::from_secs(1),
         poll_floor: Duration::from_secs(1),
@@ -156,10 +157,13 @@ async fn a_silent_device_is_polled_with_a_growing_wait() {
     lab.quirks.muted.store(true, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(300)).await;
-    // Waits of 2, 4, ... 60 s after each 1 s timeout: about ten polls,
-    // each one RPM for both points, where an interval would make 150.
+    // One poll for both points, a probe at once, and one after each wait of
+    // 2, 4, ... 60 s and the 1 s timeout before it, where an interval would
+    // make 150 polls. The name read a move is looked for with is one more.
     let polls = lab.sent(RPM, from);
-    assert!((6..=12).contains(&polls), "{polls} polls in 300 s");
+    assert_eq!(polls, 1, "polls in 300 s");
+    let probes = lab.sent(RP, from);
+    assert!((6..=12).contains(&probes), "{probes} probes in 300 s");
     for lease in &leases {
         assert_eq!(lease.snapshot().state, Phase::Unreachable);
     }

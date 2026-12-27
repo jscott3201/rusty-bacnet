@@ -21,6 +21,9 @@ pub const POLL_FLOOR: Duration = Duration::from_secs(1);
 /// The longest [`WatchOptions::poll_every`] a hub takes: an hour.
 pub const MAX_POLL: Duration = Duration::from_secs(3600);
 
+/// The most probes in a row [`WatchOptions::silent_after`] takes.
+pub const MAX_SILENT_AFTER: u8 = 5;
+
 /// Rows a point's snapshot holds at most: what it reads, the first read's
 /// extras, and room for a device's spares.
 pub const MAX_ROWS: usize = 32;
@@ -156,6 +159,15 @@ pub struct WatchOptions {
     pub poll_floor: Duration,
     /// How long a device that stopped answering polls waits for the next.
     pub poll_backoff: Backoff,
+    /// How many probes in a row a device must leave unanswered, each a small
+    /// read of something else sent once after a request of the hub's went
+    /// unanswered, before it counts as silent (#3188): 1 to
+    /// [`MAX_SILENT_AFTER`]. Any answer to one shows that the device is
+    /// there, and that the request or its object is at fault. A silent device
+    /// is probed once after each wait of [`poll_backoff`](Self::poll_backoff).
+    /// More than 1 suits a link that loses answers: each probe unanswered
+    /// takes one APDU timeout more until a device that is gone is reported.
+    pub silent_after: u8,
     /// After a subscription failed for want of an answer (rather than a
     /// refusal), a renewal failed, or a check read found a subscription
     /// silent, how long the point is polled before it is read and
@@ -219,6 +231,7 @@ impl Default for WatchOptions {
                 first: MIN_POLL,
                 longest: Duration::from_secs(60),
             },
+            silent_after: 1,
             retry_cov: Backoff::fixed(Duration::from_secs(300)),
             missing: MissingDevice::Poll,
             reads: Reads::points(),
@@ -259,6 +272,12 @@ impl WatchOptions {
         }
         self.poll_backoff
             .validate("poll_backoff: the first wait must be above 0 and at most the longest")?;
+        if !(1..=MAX_SILENT_AFTER).contains(&self.silent_after) {
+            return Err(WatchError::Settings(
+                Refusal::new("silent_after must be 1 to {}")
+                    .with_value(u64::from(MAX_SILENT_AFTER)),
+            ));
+        }
         self.retry_cov
             .validate("retry_cov: the first wait must be above 0 and at most the longest")?;
         if self.retry_cov.first < self.poll_floor {

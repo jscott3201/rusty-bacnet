@@ -11,14 +11,16 @@
 //! arrival is stranded.
 //!
 //! The device's polled points are read together, every `poll_every` from
-//! one poll's start to the next ([`schedule`]), and a device that stops
-//! answering is polled after a backoff instead. The check reads of
+//! one poll's start to the next ([`schedule`]). The check reads of
 //! its subscribed points ride in its polls ([`polls`]), and a cap on its
 //! subscriptions ranks its points for them ([`slots`]).
 //!
-//! When a request goes unanswered (a poll, a first read, a subscription;
-//! a point whose renewal failed goes to the next poll), a job asks where
-//! the device's instance went. The address it finds, or one a following
+//! A request left unanswered is followed by a probe, which tells a device
+//! that stopped answering, probed after a wait from then on ([`presence`]), from
+//! an object of it that never answers, which is asked for alone ([`alone`]).
+//!
+//! When the device is silent, or left a subscription unanswered, a job asks
+//! where the device's instance went. The address it finds, or one a following
 //! handle moved to ([`DeviceSlot::moved`]), is a cue ([`moves`]): a job
 //! reads which device answers there, and only one naming the instance
 //! gives every pinned point up with [`Why::Moved`] and hands every
@@ -29,13 +31,13 @@
 //! the given-up points start again once the address answers or announces
 //! itself for the instance again.
 //!
-//! Cancels go while the device answers. One it leaves unanswered puts the
-//! device in its poll backoff, and while it is there the cancels left wait,
-//! holding no other request up. As the backoff ends a poll due goes first;
-//! the cancels go once a poll answers, the backoff ends with none due, or,
-//! that poll left unanswered, the next backoff ends, so a device that
-//! answers no poll still sees them. A cancel the client or its link failed
-//! to send backs nothing off. Once the device has no points left they are dropped
+//! Cancels go while the device answers. After one it leaves unanswered the
+//! others wait for the next poll, and while it is silent they wait with
+//! everything else, holding no other request up. As a silent device's wait
+//! ends the probe goes first; the cancels go once the device answers, or,
+//! that probe left unanswered, one as the next wait ends, so a device that
+//! answers no read still sees them. A cancel the client or its link failed
+//! to send says nothing of the device. Once the device has no points left they are dropped
 //! instead, so dropping every point of a silent device costs at most one
 //! cancel's wait; what they would have cancelled lapses with its lifetime,
 //! and counts against a cap on the device's subscriptions until then
@@ -46,10 +48,13 @@
 //! answering there is never taken for it, and the device announcing itself
 //! again is subscribed again early.
 
+mod alone;
 mod follow;
 mod identity;
+mod missing;
 mod moves;
 mod polls;
+mod presence;
 mod schedule;
 mod slots;
 
@@ -62,19 +67,22 @@ use std::time::Duration;
 
 use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent, Station};
 use bacnet_transport::port::TransportPort;
+use bacnet_types::error::Error;
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::Instant;
 
 use super::Why;
+use super::asks;
 use super::hub::{Inner, Phase, Source};
-use super::jobs::{self, Answer, CancelEnd, Outcome, Polled, Skipped, Started};
-use super::options::MissingDevice;
+use super::jobs::{self, Answer, Asking, CancelEnd, Outcome, Polled, Skipped, Started};
 use super::shared::{Arrival, DeviceSlot, FirstSample, Running, Shared};
 use super::support::fills_table;
+use crate::client::batch::isolate::Probed;
 use crate::client::{failed_locally, unreachable};
 use crate::device::DeviceAddress;
 use crate::format::PropertyError;
 use crate::limits::charged;
+use presence::Silence;
 
 /// How often the scheduler looks at renewals and what is due.
 const TICK: Duration = Duration::from_millis(250);
@@ -128,6 +136,8 @@ struct Row {
     /// When a check read last found its subscription silent, and the wait
     /// before it subscribed again ([`polls`]).
     silenced: Option<(Instant, Duration)>,
+    /// How its object answers, and what it is asked alone ([`alone`]).
+    alone: alone::Alone,
 }
 
 enum Op {
@@ -178,6 +188,13 @@ enum Done {
     /// of an instance is still there.
     Left(u32, Answer),
     Checked(identity::Checked),
+    /// What the probes found ([`presence`]).
+    Probes(Probed<u32>),
+    /// What came of points asked alone, then, and why they were.
+    Alone(alone::Purpose, Instant, asks::Alone),
+    /// What came of a request of that many properties, sent to test the
+    /// limit the device's silence taught.
+    Sized(usize, Result<(), Error>),
 }
 
 type Job = Pin<Box<dyn Future<Output = Done> + Send>>;
@@ -197,14 +214,8 @@ struct Device<T: TransportPort + 'static> {
     moves: moves::Moves,
     rows: BTreeMap<u32, Row>,
     ops: VecDeque<Op>,
-    /// The device stopped answering polls: the current backoff, and when
-    /// to poll it again.
-    backoff: Duration,
-    retry_at: Option<Instant>,
-    /// A poll went first once a backoff ended with a cancel waiting, and
-    /// the device hasn't answered one since: the cancel's turn is next, so
-    /// a device that answers no poll still sees it.
-    cancel_turn: bool,
+    /// Whether the device answers, and what waits for that.
+    line: presence::Line,
     /// When its polls are due.
     schedule: schedule::Schedule,
     /// The check reads out with the poll running.
@@ -231,9 +242,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         moves: moves::Moves::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
-        backoff: Duration::ZERO,
-        retry_at: None,
-        cancel_turn: false,
+        line: presence::Line::default(),
         schedule: schedule::Schedule::default(),
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
@@ -291,11 +300,14 @@ pub(super) async fn run<T: TransportPort + 'static>(
             }
             continue;
         }
-        // A poll goes at its instant, not at the tick after it.
-        let poll = device
-            .schedule
-            .next(Instant::now())
-            .filter(|_| job.is_none());
+        // A poll, or a silent device's probe, goes at its instant, not at
+        // the tick after it.
+        let now = Instant::now();
+        let next = match device.line.is_silent() {
+            true => device.line.next(now),
+            false => device.schedule.next(now),
+        };
+        let next = next.filter(|_| job.is_none());
         // Unbiased: a flood of wake-ups can't keep the job or the tick
         // unpolled. Any order is safe, as each turn takes in everything
         // noted before it waits, and a wake-up not taken stays stored.
@@ -307,7 +319,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
                 job = None;
                 device.done(done);
             }
-            () = tokio::time::sleep_until(poll.unwrap_or_else(Instant::now)), if poll.is_some() => {}
+            () = tokio::time::sleep_until(next.unwrap_or(now)), if next.is_some() => {}
             _ = tick.tick() => device.tick(),
         }
     }
@@ -334,9 +346,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 checked: None,
                 suspected: None,
                 silenced: None,
+                alone: alone::Alone::default(),
             };
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
+            self.arrived_silent(process);
         }
     }
 
@@ -419,50 +433,77 @@ impl<T: TransportPort + 'static> Device<T> {
         drop(row.running);
     }
 
-    /// Whether the device is in its backoff: it left a poll or a cancel
-    /// unanswered, and isn't due to be polled again yet.
-    fn backing_off(&self) -> bool {
-        self.retry_at.is_some_and(|at| at > Instant::now())
-    }
-
-    /// Start the next job, if the device is idle and one is due: a queued
-    /// op first, then a poll of its polled points and the check reads due.
-    /// While the device backs off its cancels wait and the other ops go;
-    /// once the backoff ends, a poll due goes ahead of them, and after one
-    /// the device left unanswered they go as the next backoff ends. With no
-    /// points left, the cancels due while it backs off
-    /// end without a request ([`slots`]).
+    /// Start the next job, if the device is idle and one is due. On a device
+    /// that answers, the probes that settle a doubt go first ([`presence`]),
+    /// then a queued op, then a poll of its polled points and the check
+    /// reads due, and last a point asked alone ([`alone`]); once a start or
+    /// a cancel went unanswered, the others wait for the next poll. On a
+    /// silent device the ops go but starts and cancels, then its probe once
+    /// the wait is over, or, the one before that unanswered, a cancel; with
+    /// no points left the cancels end without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
-        let inner = Arc::clone(&self.inner);
-        let account = Arc::clone(&inner.account);
         self.cancels_first();
-        let backing_off = self.backing_off();
-        if backing_off && self.rows.is_empty() {
+        if self.line.is_silent() && self.rows.is_empty() {
             self.drop_cancels();
         }
-        let cancel = |op: &Op| matches!(op, Op::Cancel { .. });
-        if !backing_off && self.retry_at.is_some() && self.ops.front().is_some_and(cancel) {
-            // Its backoff is over: a poll due sees first whether it
-            // answers; after one it left unanswered, the cancel goes.
-            if !std::mem::take(&mut self.cancel_turn)
-                && let Some(job) = self.poll_job()
+        let waits = |op: &Op| matches!(op, Op::Start(_) | Op::Cancel { .. });
+        if self.line.is_silent() {
+            if let Some(op) = self.take_op(|op| !waits(op)) {
+                return self.run(op);
+            }
+            if self.cancel_goes()
+                && let Some(op) = self.take_op(|op| matches!(op, Op::Cancel { .. }))
             {
-                self.cancel_turn = true;
+                return self.run(op);
+            }
+            return self.probe_job();
+        }
+        if let Some(job) = self.probe_job() {
+            return Some(job);
+        }
+        loop {
+            let held = self.line.held() && !self.rows.is_empty();
+            if let Some(op) = self.take_op(|op| !held || !waits(op)) {
+                return self.run(op);
+            }
+            if let Some(job) = self.poll_job() {
                 return Some(job);
             }
+            // Nothing to poll at this instant: what waited for it goes.
+            if !held || self.line.held() {
+                return self.gap_job();
+            }
         }
-        let next = match backing_off {
-            true => self.ops.iter().position(|op| !cancel(op)),
-            false => (!self.ops.is_empty()).then_some(0),
-        };
-        match next.and_then(|at| self.ops.remove(at)) {
-            Some(Op::Start(process)) => {
+    }
+
+    /// Take the first op queued that `goes`.
+    fn take_op(&mut self, goes: impl Fn(&Op) -> bool) -> Option<Op> {
+        let at = self.ops.iter().position(goes)?;
+        self.ops.remove(at)
+    }
+
+    /// The job for `op`; the next one when there is nothing left to do for
+    /// it.
+    fn run(&mut self, op: Op) -> Option<Job> {
+        let inner = Arc::clone(&self.inner);
+        let account = Arc::clone(&inner.account);
+        match op {
+            Op::Start(process) => {
                 self.supersede(process);
                 // The device an answer named for the address's other points
                 // is this one's too, unless an answer named one for it.
                 let known = self.known();
                 let slot = self.may_subscribe(process);
+                let name = self.line.may_name();
+                let probes = self.probes(self.inner.options.silent_after);
                 let row = self.rows.get_mut(&process)?;
+                row.alone.restart();
+                let asking = Asking {
+                    slot,
+                    name,
+                    probes,
+                    mute: row.alone.mute(),
+                };
                 if known.is_some() {
                     row.shared.learn(known, true);
                 }
@@ -473,7 +514,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 let shared = Arc::clone(&row.shared);
                 let address = self.address.clone();
                 Some(Box::pin(async move {
-                    let start = jobs::start(inner, shared, address, slot);
+                    let start = jobs::start(inner, shared, address, asking);
                     let started = charged(account, start).await;
                     Done::Started {
                         process,
@@ -481,23 +522,21 @@ impl<T: TransportPort + 'static> Device<T> {
                     }
                 }))
             }
-            Some(Op::Locate(instance)) => {
+            Op::Locate(instance) => {
                 let address = self.address.clone();
                 Some(Box::pin(async move {
                     Done::Located(instance, jobs::locate(inner, address, instance).await)
                 }))
             }
-            Some(Op::Check(check)) => Some(self.check_job(check)),
-            Some(Op::Arrived(instance, to)) => {
-                self.arrival_job(instance, to).or_else(|| self.launch())
-            }
-            Some(Op::Left(instance)) => self.left_job(instance).or_else(|| self.launch()),
-            Some(Op::Cancel {
+            Op::Check(check) => Some(self.check_job(check)),
+            Op::Arrived(instance, to) => self.arrival_job(instance, to).or_else(|| self.launch()),
+            Op::Left(instance) => self.left_job(instance).or_else(|| self.launch()),
+            Op::Cancel {
                 shared,
                 holder,
                 target,
                 managed,
-            }) => {
+            } => {
                 let process = shared.process;
                 let point = (shared.point.clone(), shared.sends(), self.address.clone());
                 Some(Box::pin(async move {
@@ -505,11 +544,11 @@ impl<T: TransportPort + 'static> Device<T> {
                     Done::Cancelled(process, holder, ended)
                 }))
             }
-            None => self.poll_job(),
         }
     }
 
     fn done(&mut self, done: Done) {
+        self.heard_from(&done);
         match done {
             Done::Started { process, started } => self.started(process, *started),
             Done::Cancelled(process, holder, ended) => {
@@ -523,8 +562,8 @@ impl<T: TransportPort + 'static> Device<T> {
                     Holder::Row(row) => self.finish(*row),
                     Holder::Alone(running) => drop(running),
                 }
-                if ended == CancelEnd::Unanswered && !self.backing_off() {
-                    self.back_off();
+                if ended == CancelEnd::Unanswered {
+                    self.left_unanswered();
                 }
             }
             Done::Polled(polled) => self.polled(polled),
@@ -537,6 +576,9 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Arrived(instance, to, found) => self.arrived(instance, to, found),
             Done::Left(instance, answer) => self.left(instance, answer),
             Done::Checked(checked) => self.checked(checked),
+            Done::Probes(probed) => self.probes_done(probed),
+            Done::Alone(purpose, at, asked) => self.asked_alone(purpose, at, asked),
+            Done::Sized(size, tested) => self.sized(size, tested),
         }
     }
 
@@ -560,14 +602,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// Wait before the next poll, longer each time in a row: the device
-    /// left a request unanswered.
-    fn back_off(&mut self) {
-        self.backoff = self.inner.options.poll_backoff.next(self.backoff);
-        self.retry_at = Some(Instant::now() + self.backoff);
-    }
-
-    fn started(&mut self, process: u32, started: Started) {
+    fn started(&mut self, process: u32, mut started: Started) {
+        if started.nameless {
+            self.line.nameless();
+        }
+        let silence = self.first_unanswered(process, &mut started);
         if self.started_elsewhere(process, &started) {
             return;
         }
@@ -581,8 +620,6 @@ impl<T: TransportPort + 'static> Device<T> {
             self.unconfirmed(process, skipped);
             return;
         }
-        let missing = self.inner.options.missing;
-        let poll_backoff = self.inner.options.poll_backoff;
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
@@ -606,44 +643,7 @@ impl<T: TransportPort + 'static> Device<T> {
             entry.reference.measured(started.increment);
         }
         let Some(first) = started.first else {
-            // No route to the device is known.
-            let address = &self.address;
-            let note = format!(
-                "no route to {address}: the discovery table knows no router to network {}",
-                address.network()
-            );
-            if leaving {
-                let row = self.rows.remove(&process).expect("looked up above");
-                self.cancel(row, None);
-                return;
-            }
-            match missing {
-                MissingDevice::Fail => {
-                    row.mode = Mode::Gone;
-                    row.resubscribe = None;
-                    let prior = self.lingering.uncancelled(process);
-                    shared.lock().snapshot.why = Some(Why::Missing);
-                    shared.set_state(seq, None, Phase::Gone, Some(note));
-                    if let (true, Some(target)) = (prior, row.target.clone()) {
-                        // An earlier attempt may have subscribed. The
-                        // cancel counts as running on its own, so a
-                        // shutdown waits for it as for any other.
-                        let running = Running::new(&self.inner.registry);
-                        self.queue_cancel(&shared, Holder::Alone(running), target, None);
-                    }
-                }
-                MissingDevice::Poll => {
-                    let previous = match row.mode {
-                        Mode::Starting => row.resubscribe.map_or(Duration::ZERO, |(_, w)| w),
-                        _ => Duration::ZERO,
-                    };
-                    let wait = poll_backoff.next(previous);
-                    row.mode = Mode::Waiting;
-                    row.resubscribe = Some((Instant::now() + wait, wait));
-                    shared.lock().snapshot.why = Some(Why::Missing);
-                    shared.set_state(seq, Some(Source::Poll), Phase::Unreachable, Some(note));
-                }
-            }
+            self.no_route(process);
             return;
         };
         let read_first = first.is_ok();
@@ -668,6 +668,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 shared.lock().snapshot.note = None;
                 shared.read(seq, rows, false, Some(first_at));
             }
+            // Said below, with the others the poll finds so.
+            Err(_) if silence == Some(Silence::Object) => lost = true,
             Err(error) => {
                 let note = error.to_string();
                 let (source, state) = if unreachable(&error) {
@@ -739,6 +741,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         row.mode = Mode::Polled;
         if read_first {
+            row.alone.answered = Some(first_at);
             // The first read stands in for a poll.
             let every = self.inner.options.poll_every;
             self.schedule.read_first(Instant::now(), every);
@@ -777,7 +780,13 @@ impl<T: TransportPort + 'static> Device<T> {
             shared.lock().snapshot.why = Some(why);
             shared.set_state(seq, Some(Source::Poll), state, Some(note));
         }
-        if lost {
+        if let Some(silence) = silence {
+            self.start_unanswered(process, silence);
+        } else if lost {
+            // The first read was answered, and its subscription not: no
+            // other start goes before the next poll, which tells more.
+            self.line.doubt();
+            self.line.hold();
             if let Some(instance) = shared.identity() {
                 self.locate(instance);
             }
@@ -820,6 +829,11 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             let failed = match managed.last_event() {
                 Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) => {
+                    // Its text doesn't say whether the device was silent,
+                    // or its object: the point is asked alone first
+                    // ([`alone`]).
+                    row.alone.unproven();
+                    self.line.doubt();
                     Some(error.to_string())
                 }
                 _ => None,

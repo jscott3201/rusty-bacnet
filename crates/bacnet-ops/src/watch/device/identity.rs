@@ -135,6 +135,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bacnet_client::host::single_attempt;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
@@ -335,6 +336,11 @@ impl<T: TransportPort + 'static> Device<T> {
                     None => Answer::Unclear,
                 };
                 Done::Checked(Checked::Probed(claim, first, answer))
+            }),
+            // Once more, where it left that unanswered before (#3188).
+            Check::Name if !self.line.may_name() => Box::pin(async move {
+                let name = single_attempt(jobs::name(inner, address));
+                Done::Checked(Checked::Named(charged(account, name).await))
             }),
             Check::Name => Box::pin(async move {
                 let found = charged(account, jobs::name(inner, address)).await;
@@ -559,10 +565,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Answer::Failed => self.ids.sender = None,
             Answer::Silent => {
                 self.ids.sender = None;
-                if !self.backing_off() {
-                    self.back_off();
-                }
-                self.locate_all();
+                self.left_unanswered();
             }
         }
         self.release_held();
@@ -612,6 +615,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// `claimed`, or unprompted (`None`), which may predate a move, brings
     /// none back and leaves a waiting claim to its ask.
     pub(super) fn settle(&mut self, found: u32, claimed: Option<u32>) {
+        self.line.named();
         if self.ids.refuted == Some(found) {
             self.ids.refuted = None;
         }

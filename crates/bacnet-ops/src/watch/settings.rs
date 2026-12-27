@@ -108,6 +108,17 @@ pub struct WatchSettings {
     /// device's other work goes as soon as it can, and the next is due this
     /// long after it starts.
     pub poll_every: Duration,
+    /// How many probes in a row a device must leave unanswered before its
+    /// points are [`State::Unreachable`](super::State::Unreachable) for its
+    /// silence (#3188): 1, the default, to 5. A probe is one small read of
+    /// something the device has answered before, sent once as soon as
+    /// another request went unanswered, each of something else than the one
+    /// before. Any answer shows that the device is there, and only the point
+    /// it doesn't answer for is unreachable
+    /// ([`Why::Unanswered`](super::Why::Unanswered)). More than 1 suits a link
+    /// that loses answers; each takes one APDU timeout more until a device
+    /// that is gone is reported.
+    pub silent_after: u8,
     /// Subscribe each point for COV where its device takes it; `false`
     /// polls every point and sends no subscription
     /// ([`Why::PollOnly`](super::Why::PollOnly)).
@@ -160,6 +171,7 @@ impl Default for WatchSettings {
         Self {
             lifetime: Lifetime::DEFAULT,
             poll_every: MIN_POLL,
+            silent_after: 1,
             subscribe: true,
             max_subscriptions: None,
             check_every: None,
@@ -179,6 +191,14 @@ impl WatchSettings {
     #[must_use]
     pub fn with_poll_every(mut self, every: Duration) -> Self {
         self.poll_every = every;
+        self
+    }
+
+    /// These settings taking a device as silent after `probes` unanswered in
+    /// a row.
+    #[must_use]
+    pub fn with_silent_after(mut self, probes: u8) -> Self {
+        self.silent_after = probes;
         self
     }
 
@@ -209,8 +229,9 @@ impl WatchSettings {
     /// # Errors
     ///
     /// [`WatchError::Settings`]: a poll interval below 1 s or above an
-    /// hour, a cap of no subscriptions, or a check interval below the poll
-    /// interval or above an hour.
+    /// hour, no probe or more than 5 before a device is silent, a cap of no
+    /// subscriptions, or a check interval below the poll interval or above an
+    /// hour.
     pub fn validate(&self) -> Result<(), WatchError> {
         // The request budget moves only the renewal margin, which stays
         // inside the lifetime whatever it is.
@@ -244,6 +265,7 @@ impl WatchSettings {
             reads: Reads::value(),
             coalesce: Duration::ZERO,
             max_points: MAX_WATCHED,
+            silent_after: self.silent_after,
             subscribe: self.subscribe,
             max_subscriptions: self.max_subscriptions,
             check_every: self.check_every,

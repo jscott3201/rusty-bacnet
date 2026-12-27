@@ -112,6 +112,7 @@
 
 pub mod hub;
 
+mod asks;
 mod control;
 mod device;
 mod dispatch;
@@ -281,6 +282,8 @@ mod schedule_tests;
 mod scheduler_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod silence_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]

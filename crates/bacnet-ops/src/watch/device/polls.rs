@@ -28,10 +28,16 @@
 //! if `retry_cov` grows); the subscription the device may still
 //! hold counts against a cap until it lapses, unless the next subscription
 //! takes its place or the point's cancel ends it. A read
-//! that gets no value is counted on the point and changes nothing else,
-//! but a poll the device left unanswered puts it in its backoff and asks
-//! where it went, whichever rows it carried.
+//! that gets no value is counted on the point and changes nothing else.
 //!
+//! A request of a poll that goes unanswered is looked into before the poll
+//! ends (#3188, [`isolate`]): the device may be silent ([`presence`]), one of its
+//! objects may be ([`alone`]), or the request may be too large. A point the
+//! poll didn't come to by then keeps its state and goes first in the next.
+//!
+//! [`isolate`]: crate::client::batch::isolate
+//! [`presence`]: super::presence
+//! [`alone`]: super::alone
 //! [`schedule`]: super::schedule
 //! [`WatchOptions::check_every`]: super::super::hub::WatchOptions::check_every
 //! [`Shared::check`]: super::super::shared::Shared::check
@@ -47,13 +53,18 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::{MISSING, Phase, Source};
-use super::super::jobs::{self, Polled};
+use super::super::jobs::{self, IDENTITY_ROW, Polled};
 use super::super::sample::Via;
 use super::super::shared::Verdict;
 use super::{Device, Done, Job, Mode, Row};
-use crate::client::batch::Missing;
+use crate::client::batch::isolate::ProbeEnd;
+use crate::client::batch::{BatchRow, Missing};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
+
+/// Why a poll finds a point's object silent: its requests in the poll, and
+/// alone.
+const UNANSWERED: &str = "asked twice, no answer";
 
 /// The check reads out with a poll, and whose they are.
 pub(super) struct Checking {
@@ -63,31 +74,42 @@ pub(super) struct Checking {
 
 /// When a poll went.
 #[derive(Clone, Copy)]
-struct Asked {
+pub(super) struct Asked {
     /// The instant it was due at.
-    due: Instant,
-    at: Instant,
+    pub(super) due: Instant,
+    pub(super) at: Instant,
 }
 
 impl<T: TransportPort + 'static> Device<T> {
+    /// The polled points as rows of one read, without those asked alone.
+    pub(super) fn together(&self) -> Vec<BatchRow<u32>> {
+        let reads = &self.inner.options.reads;
+        self.rows
+            .iter()
+            .filter(|(_, row)| matches!(row.mode, Mode::Polled) && row.alone.joins())
+            .map(|(process, row)| {
+                let point = &row.shared.point;
+                row.alone
+                    .heard(jobs::poll_row(reads, *process, point, None))
+            })
+            .collect()
+    }
+
     /// A poll of the polled points and the checks due, if the device is due
-    /// a poll and any is.
+    /// a poll and any is. An instant with none still counts as a poll for
+    /// what waits for one ([`presence`](super::presence), [`alone`](super::alone)).
     pub(super) fn poll_job(&mut self) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         let now = Instant::now();
         let options = &inner.options;
-        if self.backing_off() || !self.schedule.is_due(now) {
+        if !self.schedule.is_due(now) {
             return None;
         }
+        self.line.polls();
         let reads = &options.reads;
         // The polled points first, so a request of the checks at the end
         // holds checks alone more often.
-        let mut due: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|(_, row)| matches!(row.mode, Mode::Polled))
-            .map(|(process, row)| jobs::poll_row(reads, *process, &row.shared.point, None))
-            .collect();
+        let mut due = self.together();
         let checked = |row: &Row| {
             let every = options.check_every?;
             // A point whose last check disagreed is read again without
@@ -97,7 +119,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 Some(back) => back + options.poll_every,
                 None => row.checked? + every,
             };
-            (matches!(row.mode, Mode::Cov(..)) && due <= now).then_some(())
+            let joins = matches!(row.mode, Mode::Cov(..)) && row.alone.joins();
+            (joins && due <= now).then_some(())
         };
         let processes: BTreeSet<u32> = self
             .rows
@@ -105,59 +128,76 @@ impl<T: TransportPort + 'static> Device<T> {
             .filter(|(_, row)| checked(row).is_some())
             .map(|(process, row)| {
                 let check = Some(Origin::WatchCheck);
-                due.push(jobs::poll_row(reads, *process, &row.shared.point, check));
+                let check = jobs::poll_row(reads, *process, &row.shared.point, check);
+                due.push(row.alone.heard(check));
                 *process
             })
             .collect();
         if due.is_empty() {
-            self.schedule.idle();
+            if self.asks_alone() {
+                self.schedule.started(now, false);
+                self.schedule.ended(now, options.poll_every);
+            } else {
+                self.schedule.idle();
+            }
             return None;
         }
-        // Still set, a backoff that is over: no poll was answered since.
-        let silent = self.retry_at.is_some();
+        // Those the last poll didn't come to.
+        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
         let asked = Asked {
-            due: self.schedule.started(now, silent),
+            due: self.schedule.started(now, false),
             at: now,
         };
         self.checking = (!processes.is_empty()).then_some(Checking { asked, processes });
+        let poll = jobs::Poll {
+            rows: due,
+            name: self.line.may_name(),
+            probes: self.probes(options.silent_after),
+        };
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
         Some(Box::pin(async move {
-            let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, due));
+            let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, poll));
             Done::Polled(charged(account, poll).await)
         }))
     }
 
-    pub(super) fn polled(&mut self, polled: Polled) {
+    pub(super) fn polled(&mut self, mut polled: Polled) {
         let checking = self.checking.take();
         let checks = |process: &u32| {
             let checking = checking.as_ref()?;
             let checked = checking.processes.contains(process);
             checked.then_some(checking.asked)
         };
+        let now = Instant::now();
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
         let foreign = self.poll_identity(&polled);
-        let every = self.inner.options.poll_every;
-        self.schedule.ended(Instant::now(), every);
-        let unreachable = polled.unreachable();
-        if unreachable {
-            self.back_off();
-            tracing::info!(
-                "device at {} isn't answering polls; next try in {} s",
-                self.address,
-                self.backoff.as_secs()
-            );
-            self.locate_all();
-        } else {
-            self.backoff = Duration::ZERO;
-            self.retry_at = None;
-            self.cancel_turn = false;
+        if polled.answered.is_some() {
+            self.line.named();
         }
-        let state = if unreachable {
-            Phase::Unreachable
-        } else {
-            Phase::Failed
+        let every = self.inner.options.poll_every;
+        self.schedule.ended(now, every);
+        let unreachable = polled.unreachable();
+        if !polled.rows.is_empty() || polled.answered.is_some() {
+            self.answered();
+        }
+        let found = polled.found.take();
+        let (silent, unasked) = match found {
+            Some(found) => {
+                self.line.doubt();
+                let named = matches!(found.probed.end, ProbeEnd::Answered(IDENTITY_ROW, _));
+                if self.take_probes(found.probed) == Some(true) && found.rode && !named {
+                    self.line.nameless();
+                }
+                for (process, property) in found.mute {
+                    if let Some(row) = self.rows.get_mut(&process) {
+                        row.alone.silence([property], now);
+                    }
+                }
+                (found.silent, found.unasked)
+            }
+            None => (Vec::new(), Vec::new()),
         };
         let seq = &self.inner.registry.seq;
         let Polled {
@@ -169,20 +209,25 @@ impl<T: TransportPort + 'static> Device<T> {
         let stopped = stopped.map(|error| error.to_string());
         let failed = |row: &Row, error: String, failure: PropertyError| {
             let shared = &row.shared;
-            if !unreachable {
-                shared.lock().failure = Some(failure);
-            }
-            shared.set_state(seq, Some(Source::Poll), state, Some(error.clone()));
+            shared.lock().failure = Some(failure);
+            shared.set_state(seq, Some(Source::Poll), Phase::Failed, Some(error.clone()));
             shared.sample(Err(error), Via::Poll);
         };
         // A point given up while the poll was out stays so.
-        let live =
-            |row: &&Row| !matches!(row.mode, Mode::Gone) && !foreign.contains(&row.shared.process);
+        let live = |row: &&mut Row| {
+            !matches!(row.mode, Mode::Gone) && !foreign.contains(&row.shared.process)
+        };
         let mut answers: Vec<(u32, Option<Vec<RawRow>>, Asked)> = Vec::new();
         for (process, rows) in rows {
-            let Some(row) = self.rows.get(&process).filter(live) else {
+            let Some(row) = self.rows.get_mut(&process).filter(live) else {
                 continue;
             };
+            row.alone.first = false;
+            row.alone.answered = Some(now);
+            let rows = rows.map(|mut rows| {
+                row.alone.fill(&mut rows);
+                rows
+            });
             if let Some(asked) = checks(&process) {
                 answers.push((process, rows.ok(), asked));
                 continue;
@@ -192,22 +237,51 @@ impl<T: TransportPort + 'static> Device<T> {
                 Err(Missing) => failed(row, MISSING.to_string(), PropertyError::NoValue),
             }
         }
-        if let Some(error) = stopped {
+        if let Some(error) = &stopped {
             for process in unread {
                 if let Some(asked) = checks(&process) {
                     answers.push((process, None, asked));
-                } else if let Some(row) = self.rows.get(&process).filter(live) {
+                } else if !unreachable && let Some(row) = self.rows.get_mut(&process).filter(live) {
                     failed(row, error.clone(), PropertyError::Other(error.clone()));
                 }
             }
         }
+        for process in unasked {
+            if let Some(row) = self.rows.get_mut(&process) {
+                row.alone.first = true;
+            }
+        }
+        for process in silent {
+            if let Some(asked) = checks(&process) {
+                answers.push((process, None, asked));
+            }
+            self.object_silent(process, UNANSWERED);
+        }
         for (process, read, asked) in answers {
             self.checked_read(process, read, asked);
+        }
+        if let (true, Some(error)) = (unreachable, stopped) {
+            self.went_silent(&error);
+        }
+    }
+
+    /// The silent device left a probe unanswered: the check reads due by now
+    /// have failed, as they would have in a poll.
+    pub(super) fn checks_missed(&mut self) {
+        let Some(every) = self.inner.options.check_every else {
+            return;
+        };
+        let now = Instant::now();
+        let due = |row: &Row| row.checked.is_some_and(|checked| checked + every <= now);
+        let due = self.rows.iter().filter(|(_, row)| due(row));
+        let due: Vec<u32> = due.map(|(process, _)| *process).collect();
+        for process in due {
+            self.checked_read(process, None, Asked { due: now, at: now });
         }
     }
 
     /// A check read of `process`, `asked` with a poll, came back with `read`.
-    fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Asked) {
+    pub(super) fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Asked) {
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {

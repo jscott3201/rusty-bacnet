@@ -324,7 +324,9 @@ fn forwards(
             answer_elsewhere(handle, quirks, apdu);
             return false;
         }
-        if quirks.muted.load(Ordering::Relaxed) {
+        if quirks.muted.load(Ordering::Relaxed)
+            || quirks.silent.lock().unwrap().takes(service, &apdu[4..])
+        {
             return false;
         }
         if decoded.destination.is_some() {
@@ -407,9 +409,6 @@ fn forwards(
             return false;
         }
         if service == RPM {
-            if quirks.swallow_rpm.load(Ordering::Relaxed) {
-                return false;
-            }
             if quirks.refuse_rpm.load(Ordering::Relaxed) {
                 let reason = RejectReason::UNRECOGNIZED_SERVICE.to_raw();
                 answer(handle, vec![0x60, invoke, reason]);

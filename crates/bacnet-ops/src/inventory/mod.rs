@@ -730,7 +730,11 @@ impl<T: TransportPort + 'static> Device<T> {
         let read = read_objects(&mut reader, objects, options, None, sizing).await;
         client.settle(&reader);
         let read = read.map_err(|error| OpsError::at(at, error))?;
-        client.settle_rpm_limit(at, instance, read.sizing.properties);
+        // Only a batch this read made smaller says something of the device:
+        // the limit it began with may be one that ends (#3188).
+        if read.sizing.properties < sizing.properties {
+            client.settle_rpm_limit(at, instance, read.sizing.properties);
+        }
         Ok(read)
     }
 }

@@ -184,6 +184,13 @@ pub enum Why {
     /// The first read or the subscription had no answer, with the error:
     /// subscribed again after a backoff.
     NoAnswer(String),
+    /// The device answers, but not for this point (#3188): a request for it
+    /// alone went unanswered too, after one it was part of. The device's
+    /// other points are read as before. This one is
+    /// [`State::Unreachable`](super::State::Unreachable) and asked for alone,
+    /// by one request after a poll, less often the longer it lasts, until it
+    /// answers. Then it is read and subscribed again.
+    Unanswered,
     /// The device's subscription table was full, with its error: polled
     /// meanwhile, and asked again after the COV retry's backoff.
     Full(String),

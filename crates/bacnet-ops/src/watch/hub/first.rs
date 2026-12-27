@@ -63,7 +63,7 @@ pub fn name_may_explain(error: &Error) -> bool {
 /// A binary or multi-state object's state texts not among `wanted`, read
 /// through the same gate; none when the read fails in any way (a refusal,
 /// an unknown property, an answer too large).
-async fn state_texts<T: TransportPort + 'static>(
+pub(in crate::watch) async fn state_texts<T: TransportPort + 'static>(
     reader: &mut Reader<'_, T>,
     object: ObjectIdentifier,
     wanted: &[PropertyIdentifier],

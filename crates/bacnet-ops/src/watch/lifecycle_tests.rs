@@ -111,15 +111,14 @@ async fn a_row_too_large_alone_is_read_property_by_property() {
 }
 
 /// Under [`MissingDevice::Fail`], a remote point whose route leaves the
-/// discovery table between attempts is given up, and the subscription an
+/// discovery table between attempts, the next one a start, is given up, and the subscription an
 /// earlier attempt may have made is cancelled, the way it went. A shutdown
 /// inside that cancel's window waits for it: the cancel is still sent.
 #[tokio::test(start_paused = true)]
 async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     let options = WatchOptions {
         missing: MissingDevice::Fail,
-        poll_floor: Duration::from_secs(1),
-        retry_cov: Backoff::fixed(Duration::from_secs(2)),
+        retry_cov: Backoff::fixed(Duration::from_secs(12)),
         ..WatchOptions::default()
     };
     let lab = Lab::start(options).await;
@@ -132,6 +131,8 @@ async fn shutdown_waits_for_the_cancel_of_a_point_given_up() {
     let lease = lab.hub.watch(point).unwrap();
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     assert_eq!(lab.services(), [RPM, SUBSCRIBE_COV], "unanswered");
+    // Past the poll the next start waits for.
+    tokio::time::sleep(Duration::from_secs(10)).await;
     lab.client.low_level().clear_devices().await;
     // Another request holds the device's gate, so the cancel waits.
     let held = lab.client.limits().turn(&routed_at()).await;

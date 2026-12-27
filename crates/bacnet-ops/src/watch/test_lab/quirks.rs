@@ -8,7 +8,7 @@ use std::time::Duration;
 use bacnet_types::enums::ErrorCode;
 use bytes::Bytes;
 
-use super::{altered, held};
+use super::{altered, held, silent};
 
 /// How the client's link misbehaves.
 #[derive(Default)]
@@ -29,9 +29,8 @@ pub(in crate::watch) struct Quirks {
     pub(in crate::watch) fail_rpm: AtomicBool,
     /// The next RPMs abort as too large to send.
     pub(in crate::watch) abort_rpm: AtomicU8,
-    /// Every RPM vanishes, while other requests are answered: a device
-    /// that never answers its batched polls.
-    pub(in crate::watch) swallow_rpm: AtomicBool,
+    /// What the device leaves unanswered while it answers the rest (#3188).
+    pub(in crate::watch) silent: Mutex<silent::Silent>,
     /// The next SubscribeCOV requests vanish, retries included.
     pub(in crate::watch) swallow_cov: AtomicU8,
     /// Every SubscribeCOV and SubscribeCOVProperty is rejected as an unknown
