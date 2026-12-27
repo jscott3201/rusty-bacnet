@@ -33,7 +33,7 @@ fn device(at: usize, instance: u32) -> DiscoveredDevice {
 fn hears(table: &mut DeviceTable, at: usize, instance: u32) -> bool {
     match table.heard(device(at, instance)).change {
         Change::Inserted => true,
-        Change::Dropped => false,
+        Change::NoRoom => false,
         other => panic!("address {at} is new to the table: {other:?}"),
     }
 }
@@ -92,9 +92,11 @@ async fn only_the_instance_asked_for_takes_a_reserved_row() {
     for other in [N - 1, N + 1, 0, 4_194_303] {
         assert!(!hears(&mut table, at.next().unwrap(), other), "{other}");
     }
-    table.upsert(device(at.next().unwrap(), N));
-    table.upsert_by_number(device(at.next().unwrap(), N));
-    table.upsert_placeholder(device(at.next().unwrap(), N));
+    // A registration is no answer to the lookup, and hears so (#3248).
+    let mut new = || device(at.next().unwrap(), N);
+    assert_eq!(table.register(new()), Change::NoRoom);
+    assert_eq!(table.register_by_number(new()), Change::NoRoom);
+    assert_eq!(table.register_placeholder(new()), Change::NoRoom);
     assert_eq!(table.len(), MAX_DEVICE_TABLE_ENTRIES);
     assert!(!table.is_full_for(N, asked), "none of its answers dropped");
     assert!(table.is_full_for(N + 1, asked), "never asked for");

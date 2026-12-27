@@ -208,7 +208,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }),
             Err(error) => Err(OpsError::ScPort(ScPortFault::VerdictUnread {
                 port,
-                source: Box::new(OpsError::at(&at, error)),
+                source: Box::new(self.failed_at(&at, error)),
             })),
         }
     }
@@ -254,7 +254,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.follows() && matches!(result, Err(Error::UnknownDevice { .. })) {
             return Err(self.not_confirmed(at.clone(), None).await);
         }
-        result.map_err(|error| OpsError::at(at, error))
+        result.map_err(|error| self.failed_at(at, error))
     }
 }
 

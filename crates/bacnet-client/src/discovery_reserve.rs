@@ -119,7 +119,8 @@ pub(super) struct Lookups {
     /// answers dropped after it, until its room is needed.
     noted: BTreeMap<u32, Lookup>,
     /// When the latest Who-Is went out for an instance that has no note any
-    /// more, or got none: an answer to it dropped since left no trace.
+    /// more, or got none: an answer to it dropped since isn't remembered as
+    /// this instance's.
     forgot: Option<Instant>,
 }
 

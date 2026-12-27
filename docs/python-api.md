@@ -216,8 +216,10 @@ when the call is made. On await:
   addresses) and no room left there for answers to its Who-Is, which has
   room for four new addresses for 30 seconds (1,024 rows for all such
   lookups). A device that doesn't answer is an instance none answered for,
-  the table full or not, and so is a routed address the full table doesn't
-  hold;
+  the table full or not. A routed address needs a row there, which names its
+  router: one the full table holds none for raises it too, and the message
+  names the full table when that dropped an I-Am during the lookup, which may
+  have been the answer (#3248). An address on this network needs no row;
 - an instance two or more addresses claim, when none of them answers as it
   or two or more might be it, raises `BacnetAmbiguousDeviceError`, a
   `BacnetLookupError`. Each of its `candidates` is a target: `await
@@ -3921,7 +3923,11 @@ A row added so is the application's own word: `client.device(instance)`
 places a handle there without a Who-Is or a question to the device
 (#2824), so add only an address known to be the device's.
 An address longer than 18 octets, which the hex form can spell, raises
-`BacnetError` and adds nothing: no link's MAC is longer (#2606).
+`BacnetError` and adds nothing: no link's MAC is longer (#2606). So does an
+address the table holds no row for while it is full, at 4,096 addresses
+(#3248); one it holds is refreshed as ever. Room comes back as rows age out,
+ten minutes after their devices were last heard, or with `clear_devices()`.
+A call to the device needs no row: pass its address.
 
 ```python
 await client.add_device(1234, "192.168.1.100:47808")
@@ -8400,7 +8406,7 @@ All BACnet errors are raised as Python exceptions:
 | `BacnetBvlcNakError` | A BBMD refused a management request (`read_bdt` and its siblings) with a BVLC-Result NAK; `result_code` holds its code |
 | `BacnetBvlcUnexpectedResponseError` | A management request was answered by a BVLC message it doesn't take; `expected` and `got` hold the function codes |
 | `BacnetNetworkRejectError` | A router sent back a Reject-Message-To-Network refusing a routed request (#2724), for reason 1 (no route to the network), 6 (an address length it found invalid), 0 (other), 5 or one the standard doesn't define, or a `routing_table()` query. `reason` holds the reason octet, `network` the network it named, `router` the router's address in the link's form (`"10.0.0.1:47808"`, `"mstp:5"`; `"0x"` and hex, which no target takes, when the transport doesn't name its link or the MAC has another length than the link's, #2926; `None` for `routing_table()`) and `reached_device` `False` when the reject was for the one frame the request sent, so the device never got it, `None` when it may have and a write may have taken effect: once a retry or a segment went first, or while the reject may have been for an earlier request to that network, since a reject names no request (#3240). After a request to that network got no answer, the ones that follow each other to a router that refuses it all say `None`. A busy router (reason 2) leaves a request to its retries; if they run out, the timeout's `busy_router` and `busy_network` name it. Silence is `BacnetTimeoutError` |
-| `BacnetLookupError` | No device could be placed for the name a call gave: no address claims the instance and none answered a Who-Is for it, or no router is known for a routed address's network. Also a `LookupError`. `target` is the name as given, `instance` the instance it holds (None for an address) and `candidates` empty. The typed `_from_device` calls raise it for an instance the table doesn't hold |
+| `BacnetLookupError` | No device could be placed for the name a call gave: no address claims the instance and none answered a Who-Is for it, or no router is known for a routed address's network, which the message puts down to the discovery table when that was full and may have dropped its answer (#3248). Also a `LookupError`. `target` is the name as given, `instance` the instance it holds (None for an address) and `candidates` empty. The typed `_from_device` calls raise it for an instance the table doesn't hold |
 | `BacnetPagingError` | A device broke a rule of a paged read (it named an object twice, or said more remain with no new object); `service` and `object_id` say where. No call pages yet |
 | `BacnetAmbiguousDeviceError` | A `BacnetLookupError`. A call named a device by instance and two or more addresses claim it; nothing was sent. `instance` is the instance and `candidates` lists each claimant as `(network, mac)`, network 0 the local one |
 | `BacnetWriteDeniedError` | The client's `write_policy` refuses the priority a `Device.write` or a `relinquish` names; nothing was sent. `priority`, `relinquish`, `object_id`, `property_id` and `array_index` say what it named (see [the write policy](#the-write-policy)) |
@@ -9626,9 +9632,14 @@ a slave is found, and asked on its network first from then on. Calls made
 together for one station share that lookup and its answer. A station that
 answers neither raises `BacnetLookupError`, and for 30 seconds
 a call to it with no router raises at once, without asking again, unless an
-I-Am from it gives the client a row first. **A station no I-Am comes for,
-such as an MS/TP slave with no proxy, needs `router`**: `discover_routers()` finds
-the routers on the link. A `router` that is a broadcast or group
+I-Am from it gives the client a row first. While the discovery table is full
+(4,096 addresses) a station it holds no row for can't be found so. When the
+table dropped an I-Am during the lookup, the station's own or another's, the
+same error names the table; passing `router` works all the same (#3248). A
+Who-Is the link can't send raises the link's own error, and the next call asks
+again. **A station no
+I-Am comes for, such as an MS/TP slave with no proxy, needs `router`**:
+`discover_routers()` finds the routers on the link. A `router` that is a broadcast or group
 address on the link (the configured broadcast address, 255.255.255.255, a
 multicast group, MS/TP station 255) raises `BacnetError` before anything is
 sent: a routed request goes to its router by unicast. The client makes this

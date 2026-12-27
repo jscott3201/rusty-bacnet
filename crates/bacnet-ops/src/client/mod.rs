@@ -348,7 +348,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// 30 seconds after the Who-Is takes no row there (#2833), so a
     /// placement still waiting then fails as
     /// [`OpsError::TableFull`](crate::OpsError::TableFull) however long
-    /// `wait` is.
+    /// `wait` is. The answer of a station behind a router, looked for by its
+    /// address, takes none at all
+    /// ([`OpsError::NoRoomForRoute`](crate::OpsError::NoRoomForRoute), #3248).
     ///
     /// `None` sends no Who-Is: such a handle fails at once with
     /// [`OpsError::UnknownDevice`](crate::OpsError::UnknownDevice), as does a routed address the discovery

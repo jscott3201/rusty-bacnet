@@ -99,11 +99,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// included ([`read_object`](Self::read_object) reads those)
     /// ([`OpsError::Parse`]); and a device that can't be placed, an
     /// instance two addresses claim, or a routed address with no route
-    /// ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`]). And a
-    /// request the client or the link failed itself (a link that refuses
-    /// the send, say; [`OpsError::Client`], #2610) when nothing had been
-    /// read yet: a read fails only when nothing could be read. After the
-    /// first rows it ends with them, the error in [`Readings::stopped`].
+    /// ([`OpsError::UnknownDevice`], [`OpsError::Ambiguous`], and
+    /// [`OpsError::NoRoomForRoute`] when the full discovery table is why
+    /// there is no route). And a request the client or the link failed
+    /// itself (a link that refuses the send, say; [`OpsError::Client`],
+    /// #2610) when nothing had been read yet: a read fails only when
+    /// nothing could be read. After the first rows it ends with them, the
+    /// error in [`Readings::stopped`].
     pub async fn read_many<P: IntoProperty>(
         &self,
         properties: impl IntoIterator<Item = P>,
@@ -131,7 +133,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         }
         let via = read.via();
-        let stopped = read.stopped.map(|error| OpsError::at(&address, error));
+        let stopped = read.stopped.map(|error| self.failed_at(&address, error));
         Ok(Readings {
             readings: readings(raw_readings(&rows, read.rows)),
             via,
@@ -149,7 +151,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let rpm = !client.refused_rpm(at);
         let read = batch::read(client.low_level(), client.limits(), at, rows, rpm)
             .await
-            .map_err(|error| OpsError::at(at, error))?;
+            .map_err(|error| self.failed_at(at, error))?;
         if read.refused_rpm {
             client.refuse_rpm(at);
         }
