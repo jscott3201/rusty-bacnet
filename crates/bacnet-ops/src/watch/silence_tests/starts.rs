@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::{Lost, ai, settle};
+use super::super::test_lab::{Lost, RPM, ai, settle};
 use super::{
     Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
 };
@@ -324,4 +324,47 @@ async fn a_lost_subscription_holds_up_no_start_that_is_over_in_time() {
     assert_eq!([asked[0].1, asked[1].1], [4, 1]);
     drop(leases);
     case.lab.stop().await;
+}
+
+/// A silent object that answers again starts at once only if its first read
+/// and its subscription, each as slow as that answer, are over before the
+/// next poll. Else it starts after that poll, which goes on time.
+#[tokio::test(start_paused = true)]
+async fn no_poll_waits_for_a_point_that_answers_again() {
+    // Each poll, and the ask after it, take as long as an answer does.
+    for (late, at_once) in [(2, true), (3, false)] {
+        let options = WatchOptions {
+            check_every: Some(EVERY),
+            ..WatchOptions::default()
+        };
+        let case = Case::start(2, options, DEFAULTS).await;
+        case.lab.silent(|quirk| quirk.objects = vec![ai(2)]);
+        let leases = case.watch(2);
+        wait(10 * EVERY, "known", || unanswered(&leases[1])).await;
+        let late = Duration::from_secs(late);
+        case.lab.quirks.late.lock().unwrap().all = late;
+        tokio::time::sleep(30 * EVERY).await;
+        case.lab.silent(|quirk| quirk.objects.clear());
+        let healed = Instant::now();
+        wait(10 * EVERY, "back", || is_live(&leases[1])).await;
+        let back = Instant::now();
+        tokio::time::sleep(2 * EVERY).await;
+        let sent = case.lab.sent_at(RPM).into_iter();
+        let sent: Vec<_> = sent.filter(|at| *at >= healed).collect();
+        let polls = (0..).map(|n| sent[0] + EVERY * n);
+        for poll in polls.take_while(|poll| *poll < back + EVERY) {
+            let on_time = |at: &Instant| (poll..=poll + TICK).contains(at);
+            assert!(sent.iter().any(on_time), "{late:?}: {poll:?}: {sent:?}");
+        }
+        // After the poll: the ask, if it was just now, the first read and
+        // the subscription.
+        let since = (back - sent[0]).as_millis() % EVERY.as_millis();
+        let start = if at_once { 4 * late } else { 3 * late };
+        let expected = start..=start + 2 * TICK;
+        let since = Duration::from_millis(u64::try_from(since).unwrap());
+        assert!(expected.contains(&since), "{late:?}: {since:?}");
+        drop(leases);
+        settle().await;
+        case.lab.stop().await;
+    }
 }
