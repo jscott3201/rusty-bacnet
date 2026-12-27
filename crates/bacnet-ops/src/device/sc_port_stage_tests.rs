@@ -5,6 +5,8 @@
 //! with plain stream Files; the whole flow against a device at revision 24
 //! is `bacnet-integration-tests`' `sc_port_certificates`.
 
+use std::time::Duration;
+
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra};
 use bacnet_objects::file::FileObject;
@@ -20,6 +22,7 @@ use super::test_bus::{Bus, N, TurnAway, at, client, name_of, requests, settle, s
 use super::{DeviceAddress, QUIET};
 use crate::client::RESOLVE_WAIT;
 use crate::error::OpsError;
+use crate::limits::{Overlay, TogetherError, TogetherOptions};
 use crate::sc_port::{CertificateSlot, ScPortFault, ScPortFiles};
 
 const WRITE: ConfirmedServiceChoice = ConfirmedServiceChoice::WRITE_PROPERTY;
@@ -209,6 +212,55 @@ async fn no_answer_to_the_certificate_leaves_the_file_unknown() {
     assert!(error.to_string().contains("may be empty"), "{error}");
     assert_eq!(requests(&sent, WRITE, 2), 1);
     assert_eq!(requests(&sent, AWF, 2), 1);
+    stop(vec![lab]).await;
+}
+
+/// Inside [`Device::together`](crate::Device::together) (#3231) with its
+/// longest time over: File_Size 0 held back leaves the File as it was, and
+/// the error says that nothing was sent; the certificate's write held back
+/// after it leaves the File empty for all the caller knows.
+#[tokio::test(start_paused = true)]
+async fn a_stage_held_back_says_whether_the_file_was_emptied() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    let device = client.device(at(2)).await.unwrap();
+    client.limits().set_overlay(Some(&Overlay {
+        global: 1,
+        network: 0,
+        rates: Vec::new(),
+    }));
+    let options = TogetherOptions::new().with_longest(Duration::from_millis(500));
+    let pem = certificate(1);
+    let files = files_at(at(2));
+    let first = device.together(options.clone(), async {
+        name_of(&device).await.unwrap();
+        device.stage_sc_certificate(&files, SLOT, &pem).await
+    });
+    let error = first.await.unwrap_err();
+    assert!(
+        matches!(error, OpsError::Together(TogetherError::TimeOver)),
+        "{error:?}"
+    );
+    assert_eq!(writes(&sent), 0);
+    // Its first request goes at once again.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let stage = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = device.together(options, stage).await.unwrap_err();
+    let OpsError::ScPort(ScPortFault::MayBeEmpty {
+        emptied: true,
+        source,
+        ..
+    }) = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(**source, OpsError::Together(TogetherError::TimeOver)),
+        "{source:?}"
+    );
+    assert_eq!(requests(&sent, WRITE, 2), 1);
+    assert_eq!(requests(&sent, AWF, 2), 0);
     stop(vec![lab]).await;
 }
 

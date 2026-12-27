@@ -491,6 +491,9 @@ pub(crate) mod test_bus;
 mod together_tests;
 
 #[cfg(test)]
+mod together_refusal_tests;
+
+#[cfg(test)]
 mod write_follow_tests;
 
 #[cfg(test)]

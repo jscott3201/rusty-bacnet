@@ -312,7 +312,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.moved(instance, to, true);
             }
             Answer::Has(_) | Answer::Not | Answer::Silent => self.moved(instance, to, true),
-            Answer::Unclear | Answer::Failed => tracing::debug!(
+            Answer::Unclear | Answer::Failed | Answer::Together(_) => tracing::debug!(
                 "device {instance} answers at {to}; the device at {} couldn't say whether it is \
                  still there; no move",
                 self.address

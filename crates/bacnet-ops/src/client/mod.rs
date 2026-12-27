@@ -524,6 +524,9 @@ mod read_many_tests;
 mod read_many_more_tests;
 
 #[cfg(test)]
+mod together_tests;
+
+#[cfg(test)]
 mod write_tests;
 
 #[cfg(test)]

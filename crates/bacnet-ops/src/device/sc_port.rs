@@ -135,6 +135,8 @@ impl<T: TransportPort + 'static> Device<T> {
         match self.change_sent(&at, sent.await).await {
             Ok(()) => {}
             Err(refused) if answered(&refused) => return Err(refused),
+            // Held back here with nothing sent (#3231): the File is as it was.
+            Err(held @ OpsError::Together(_)) => return Err(held),
             Err(source) => return Err(may_be_empty(false, source)),
         }
         let AtomicWriteFileRequest { access, .. } = request;

@@ -645,7 +645,7 @@ pub(crate) fn said(answer: Option<Answer>) -> String {
         Some(Answer::Is(found) | Answer::Has(found)) => format!("it answered as device {found}"),
         Some(Answer::Not) => "it has no such Device object".into(),
         Some(Answer::Unclear) => "it turned the question away".into(),
-        Some(Answer::Failed) => "the question couldn't be sent".into(),
+        Some(Answer::Failed | Answer::Together(_)) => "the question couldn't be sent".into(),
         Some(Answer::Silent) => "it didn't answer".into(),
         None => "no route to it is known".into(),
     }

@@ -25,7 +25,7 @@ use std::task::Poll;
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
-use bacnet_types::error::{Error, RemoteError};
+use bacnet_types::error::{Error, RemoteError, TogetherError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
@@ -61,6 +61,10 @@ pub enum Answer {
     Failed,
     /// It didn't answer.
     Silent,
+    /// The question wasn't sent: it was held back from the requests its
+    /// caller keeps [`together`](super::Device::together) (#3231), so
+    /// nothing is known of the device, and [`placed`] says so.
+    Together(TogetherError),
 }
 
 impl Answer {
@@ -84,7 +88,15 @@ impl Answer {
     /// answer, or the client's own failure). Silence, another instance, or
     /// no such Device object rule it out.
     fn open(self, instance: u32) -> bool {
-        self.confirms(instance) || matches!(self, Self::Unclear | Self::Failed)
+        self.confirms(instance) || matches!(self, Self::Unclear | Self::Failed | Self::Together(_))
+    }
+
+    /// Why the question was held back, if it was.
+    fn held_back(self) -> Option<TogetherError> {
+        match self {
+            Self::Together(held) => Some(held),
+            _ => None,
+        }
     }
 }
 
@@ -99,8 +111,13 @@ impl Answer {
 /// [`OpsError::NotConfirmed`] for one claim whose device didn't confirm
 /// the instance, naming it; [`OpsError::Ambiguous`] for several when none
 /// confirms (naming them all), or two or more are left open (naming
-/// those); [`OpsError::UnknownDevice`] for no claim at all.
+/// those); [`OpsError::UnknownDevice`] for no claim at all. Before any of
+/// these, [`OpsError::Together`] when a question was held back
+/// ([`Answer::Together`]): the answers say nothing without it.
 pub fn placed(instance: u32, asked: &[(DeviceAddress, Answer)]) -> Result<DeviceAddress, OpsError> {
+    if let Some(held) = asked.iter().find_map(|(_, answer)| answer.held_back()) {
+        return Err(OpsError::Together(held));
+    }
     let mut open: Vec<DeviceAddress> = asked
         .iter()
         .filter(|(_, answer)| answer.open(instance))
@@ -187,7 +204,8 @@ pub(crate) fn over_cap(
 /// remembered. Each request takes its turn at the device's gate under
 /// `limits`. Only a timeout is the device's silence ([`Answer::Silent`]):
 /// a router's reject or the link failing the send says nothing of it
-/// ([`Answer::Failed`]).
+/// ([`Answer::Failed`]), and nor does a question held back
+/// ([`Answer::Together`]).
 pub async fn identify<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     limits: &RequestLimits,
@@ -275,7 +293,9 @@ pub(crate) type Quiet = fn(&Error) -> Option<Answer>;
 /// The answer `error` makes when the device said nothing: none, or the
 /// client's own failure, which says nothing of it.
 pub(crate) fn silence(error: &Error) -> Option<Answer> {
-    if unreachable(error) {
+    if let Error::Together(held) = error {
+        Some(Answer::Together(*held))
+    } else if unreachable(error) {
         Some(Answer::Silent)
     } else if failed_locally(error) {
         Some(Answer::Failed)
@@ -289,7 +309,9 @@ pub(crate) fn silence(error: &Error) -> Option<Answer> {
 /// path can send), the link failing the send, or another of the client's
 /// own failures says nothing of the device ([`Answer::Failed`]).
 pub(crate) fn left_silence(error: &Error) -> Option<Answer> {
-    if timed_out(error) {
+    if let Error::Together(held) = error {
+        Some(Answer::Together(*held))
+    } else if timed_out(error) {
         Some(Answer::Silent)
     } else if unreachable(error) || failed_locally(error) {
         Some(Answer::Failed)

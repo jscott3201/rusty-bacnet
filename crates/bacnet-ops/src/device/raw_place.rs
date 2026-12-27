@@ -66,6 +66,7 @@ impl Placement {
     pub fn refusal(&self, name: &str, show: &dyn Fn(&DeviceAddress) -> String) -> Option<String> {
         let error = self.placed.as_ref().err()?;
         Some(match (self.asked.as_slice(), error) {
+            (_, OpsError::Together(_)) => error.to_string(),
             ([(at, answer)], OpsError::NotConfirmed { .. }) => format!(
                 "device {name} is claimed at {}, but asked which device answers there, {}: \
                  nothing was sent to it",
@@ -150,10 +151,12 @@ pub async fn place_instance<T: TransportPort + 'static>(
         // A Who-Is the link can't send places nothing: no claim is asked
         // without one, as a handle's placement asks none.
         if let Err(error) = crate::raw::who_is(client, &look.scope, Some(range)).await {
-            return Ok(failed(match claims.is_empty() {
+            return Ok(failed(match error {
+                // Held back here (#3231), so nothing was looked for.
+                OpsError::Together(_) => error,
                 // Nothing claims it: it isn't found, and nothing was sent.
-                true => unknown(None),
-                false => error,
+                _ if claims.is_empty() => unknown(None),
+                _ => error,
             }));
         }
         asked = Some(look.scope.clone());
