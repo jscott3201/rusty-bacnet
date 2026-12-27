@@ -381,6 +381,16 @@ async fn run(seed: u64) {
         let one_hub = watched.hubs.len() == 1;
         let known = phase > 0 && rpm && one_hub && !faults.iter().any(obscures);
         let healed = Instant::now();
+        // By then the last request that went before has timed out, and the
+        // probe after it is answered, at once by some slow devices; a
+        // renewal may have gone between them.
+        let quick = manner.question || manner.above.is_some();
+        let probe = if quick {
+            Duration::ZERO
+        } else {
+            step + manner.late
+        };
+        let given_up = case.one + manner.late + probe;
         let mut found = None;
         // The requests that went before have ended by then too.
         while healed.elapsed() <= case.budget || !watched.others(dead).all(|held| held.read(healed))
@@ -393,18 +403,23 @@ async fn run(seed: u64) {
             // A silent device gets no poll before it is known to be back.
             if found.is_none() && case.lab.sent(RPM, healed) > 0 {
                 found = Some(Instant::now());
-                // One whose ask alone was lost as the outage ended is taken
-                // for silent, and may not be read before its fourth ask.
-                for held in &mut watched.held {
-                    let why = held.lease.snapshot().why;
-                    held.fresh |= matches!(why, Some(Why::Unanswered));
+            }
+            // One whose ask alone went before this, and was lost, is taken
+            // for silent as the probe after that is answered; it may not be
+            // read before its fourth ask. And one whose slot another takes
+            // meanwhile is read by the next poll.
+            let mut capped = Vec::new();
+            for held in &mut watched.held {
+                let why = held.lease.snapshot().why;
+                let silent = matches!(why, Some(Why::Unanswered));
+                held.fresh |= silent && healed.elapsed() <= given_up;
+                if held.age() <= longest && held.polled > Some(healed) {
+                    capped.push((held.hub, held.input));
                 }
             }
             let late = known && found.is_some_and(|found| found.elapsed() > finding);
-            // One whose slot another took since is read by the next poll.
             let read = |held: &mut Held| {
-                let age = held.age();
-                let capped = held.polled > Some(healed) && age <= longest;
+                let capped = capped.contains(&(held.hub, held.input));
                 held.fresh || capped || held.read(healed)
             };
             assert!(
