@@ -75,13 +75,35 @@ pub(crate) enum Reply {
     Failed(Error),
 }
 
-/// What tells whether the device is there.
+/// The question that needs none of the device's objects but its own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Question<K> {
+    pub(crate) ask: Ask<K>,
+    pub(crate) goes: Goes,
+}
+
+/// When the question goes: it is every second probe, and this says which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Goes {
+    /// First: the device answered it when last asked. So it does if the
+    /// unanswered request asked it too, as any target of that may be why.
+    First,
+    /// The device never answered it, nor left it unanswered: first, unless
+    /// the unanswered request asked it, as it may be why then.
+    Unasked,
+    /// Second: the device left it unanswered when last asked.
+    Second,
+}
+
+/// What tells whether the device is there: the question and a target, one
+/// after the other in turn.
 #[derive(Debug)]
 pub(crate) struct Probes<K> {
+    /// `None` when a target is all there is to ask.
+    pub(crate) question: Option<Question<K>>,
     /// What the device answered when last asked, or was never asked, the
     /// best first. The rows the unanswered request asked for come after the
-    /// others, as one may be why; one that only rode with them doesn't if it
-    /// is the best of those.
+    /// others, as one may be why.
     pub(crate) targets: Vec<Ask<K>>,
     /// What it left unanswered when last asked, which comes after all of
     /// those.
@@ -94,6 +116,40 @@ pub(crate) struct Probes<K> {
     /// How often the device's requests have to be sent, for whatever the
     /// caller asks it beside the probes.
     pub(crate) tries: Tries,
+}
+
+impl<K: Copy + PartialEq> Probes<K> {
+    /// Whether the question goes first after a request that asked for
+    /// `asked`.
+    fn question_first(&self, asked: impl Fn(&K) -> bool) -> bool {
+        self.question.is_some_and(|question| match question.goes {
+            Goes::First => true,
+            Goes::Unasked => !asked(&question.ask.key),
+            Goes::Second => false,
+        })
+    }
+
+    /// Whether `key` is the question's.
+    fn is_question(&self, key: &K) -> bool {
+        self.question
+            .is_some_and(|question| question.ask.key == *key)
+    }
+
+    /// The probes in order, from the question if `question_first`: those
+    /// targets first that `rank` puts first, but the doubtful after all.
+    fn in_order<R: Ord>(&self, question_first: bool, rank: impl Fn(&K) -> R) -> Vec<Ask<K>> {
+        let mut targets: Vec<_> = self.targets.iter().collect();
+        targets.sort_by_key(|target| rank(&target.key));
+        let mut targets = targets.into_iter().chain(&self.doubtful).copied().cycle();
+        let question = self.question.map(|question| question.ask);
+        let turns = (0..self.count).map(|turn| (turn % 2 == 0) == question_first);
+        turns
+            .map_while(|asks_question| match asks_question {
+                true => question.or_else(|| targets.next()),
+                false => targets.next().or(question),
+            })
+            .collect()
+    }
 }
 
 /// What a run of probes found.
@@ -204,21 +260,23 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         }
     }
 
-    /// Whether the device is there: as many of `probes` as it says asked for
-    /// one after another, until one is answered; those that `rank` puts
-    /// first before the others, but the doubtful after all.
-    pub(crate) async fn probe<K: Copy + PartialEq, R: Ord>(
+    /// Whether the device is there, after a request that asked for `asked`
+    /// went unanswered: as many of `probes` as it says, one after another,
+    /// until one is answered.
+    pub(crate) async fn probe<K: Copy + PartialEq>(
         &self,
         probes: &Probes<K>,
-        rank: impl Fn(&K) -> R,
+        asked: impl Fn(&K) -> bool,
     ) -> Probed<K> {
-        let mut targets: Vec<_> = probes.targets.iter().collect();
-        targets.sort_by_key(|target| rank(&target.key));
-        let targets = targets.into_iter().chain(&probes.doubtful);
-        let targets = targets.cycle().take(probes.count);
+        let targets = probes.in_order(probes.question_first(&asked), asked);
+        self.probe_each(probes, targets).await
+    }
+
+    /// Ask for `targets`, those of `probes`, until one is answered.
+    async fn probe_each<K: Copy>(&self, probes: &Probes<K>, targets: Vec<Ask<K>>) -> Probed<K> {
         let mut missed = Vec::new();
         let mut last = None;
-        for target in targets {
+        for target in &targets {
             let attempts = match probes.in_full {
                 true => Attempts::Budget,
                 false => self.needed(),
@@ -341,13 +399,8 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     probes: &Probes<K>,
 ) -> Isolated<K> {
     let batch = &left[..failed.0];
-    // What the unanswered request asked for goes last: it may be why. Not a
-    // row that only rode with it, if that is the best of them to ask.
-    let row = |key: &K| batch.iter().find(|row| row.key == *key);
-    let mut asked = probes.targets.iter().filter_map(|target| row(&target.key));
-    let rider = asked.next().filter(|row| row.one_by_one == 0);
-    let last = |key: &K| row(key).is_some() && rider.is_none_or(|rider| rider.key != *key);
-    let probed = way.probe(probes, last).await;
+    let asked = |key: &K| batch.iter().any(|row| row.key == *key);
+    let probed = way.probe(probes, asked).await;
     let there = match probed.end {
         ProbeEnd::Answered(key, _) => Some(key),
         ProbeEnd::Silent(_) | ProbeEnd::Failed(_) => None,
@@ -376,8 +429,9 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
             // didn't since.
             let rank = |key: &K, silent: &[K]| match *key == there {
                 true => 0,
-                false => 1 + usize::from(last(key) || silent.contains(key)),
+                false => 1 + usize::from(asked(key) || silent.contains(key)),
             };
+            let probes = (probes, probes.is_question(&there));
             rest.prove(&mut read, silent, probes, rank).await;
         }
         if all && failed.1 {
@@ -448,21 +502,23 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
         self.proven != (self.found.silent.len(), self.found.mute.len())
     }
 
-    /// Find out whether the device is there still, by `probes` in the order
-    /// of `rank`, before anything it answered nothing after counts as
-    /// silent. If it isn't, or can't be told, that is taken back, and the
-    /// read ends as unfinished: `stopped` is why, for a silent device.
+    /// Find out whether the device is there still, by `probes` from the
+    /// question or not, the targets in the order of `rank`, before anything
+    /// it answered nothing after counts as silent. If it isn't, or can't be
+    /// told, that is taken back, and the read ends as unfinished: `stopped`
+    /// is why, for a silent device.
     async fn prove<R: Ord>(
         &mut self,
         read: &mut Batched<K>,
         stopped: Option<Error>,
-        probes: &Probes<K>,
+        (probes, question_first): (&Probes<K>, bool),
         rank: impl Fn(&K, &[K]) -> R,
     ) {
         // The client's own failure ended the read: a probe would fail too.
         if read.stopped.is_none() {
             let silent = &self.found.silent;
-            let probed = self.way.probe(probes, |key| rank(key, silent)).await;
+            let targets = probes.in_order(question_first, |key| rank(key, silent));
+            let probed = self.way.probe_each(probes, targets).await;
             let there = match probed.end {
                 ProbeEnd::Answered(..) => Some(true),
                 ProbeEnd::Silent(_) => Some(false),

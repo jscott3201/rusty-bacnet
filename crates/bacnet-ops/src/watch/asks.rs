@@ -47,7 +47,7 @@ pub(super) async fn probe<T: TransportPort + 'static>(
     let client = &inner.client;
     let probe = async {
         match Way::to(client.low_level(), client.limits(), &address, &probes.tries).await {
-            Ok(way) => way.probe(&probes, |_| ()).await,
+            Ok(way) => way.probe(&probes, |_| false).await,
             Err(error) => Probed {
                 missed: Vec::new(),
                 end: ProbeEnd::Silent(Some(error)),

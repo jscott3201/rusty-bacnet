@@ -28,28 +28,30 @@
 //! long that lasts. The first answer has it polled at once
 //! ([`Device::came_back`]), and the starts waiting go after that poll.
 //!
-//! **A probe asks something the device has answered before**: its Device
-//! object's Object_Identifier by the wildcard instance (a refusal is an
-//! answer), which needs none of its other objects, and then a point's
-//! watched property, the latest answered first and those the unanswered
-//! request asked for last, as one may be why. When the device has answered
-//! nothing yet, each probe takes another point, and the question by the
-//! wildcard follows them. A target left unanswered when it was last asked
-//! comes after all others, the longest ago first, so that no one of them
-//! hides a device that is there ([`Device::probes`]). A point known to be a
-//! silent object is asked only while the device is silent and everything
-//! else was asked: when it is all that still answers, nothing else would
-//! find that out.
+//! **Every second probe is the question which instance the device is**: its
+//! Device object's Object_Identifier by the wildcard instance, which needs
+//! none of its other objects, and to which a refusal is an answer. So a
+//! device most of whose points never answer is found all the same. It goes
+//! first after an unanswered request, but for two cases, where a point goes
+//! first: the device left it unanswered when it was last asked, or never
+//! answered it and the unanswered request asked it too ([`Goes`]). One that
+//! never answers it would else be silent with the first of its objects that
+//! is.
 //!
-//! **Every second probe of a silent device** is the question which instance
-//! it is, however long ago it was asked last: a device that is back without
-//! most of its objects still answers that, and would otherwise be asked for
-//! those first ([`Device::silent_probe`]). The probes between them go to its
-//! points, by the order above. Those that go with every attempt the client's
-//! settings allow, for a device that got slow in its silence, take the
-//! points in turn, as that slowness left every one of them unanswered, and
-//! every other one of those is the question too. A device known to leave the
-//! question unanswered is asked it only in its turn among the points.
+//! **The probes between go to the points**, each for its watched property:
+//! the latest answered first, then those the device never answered for, and
+//! those the unanswered request asked for last, as one may be why. A point
+//! left unanswered when it was last asked comes after all others, the
+//! longest ago first, so that no one of them hides a device that is there
+//! ([`Device::probes`]). A point known to be a silent object is asked only
+//! while the device is silent and every other was asked: when it is all that
+//! still answers, nothing else would find that out.
+//!
+//! **A silent device** is probed on in the same turns
+//! ([`Device::silent_probe`]). The probes that go with every attempt the
+//! client's settings allow, for one that got slow in its silence, have turns
+//! of their own, from the question; those for a point take the points one
+//! after another, as that slowness left every one of them unanswered.
 //!
 //! One that names itself in its polls and ignores the question asked alone
 //! isn't known for that: each poll's answer counts for the question, so it
@@ -83,7 +85,7 @@ use super::super::sample::Via;
 use super::identity::Checked;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::MAX_BATCH;
-use crate::client::batch::isolate::{self, Ask, Probed, Probes};
+use crate::client::batch::isolate::{self, Ask, Goes, Probed, Probes, Question};
 use crate::client::tries::Tries;
 use crate::client::{REMEMBERED_FOR, failed_locally, unreachable};
 use crate::device::confirm::named;
@@ -144,20 +146,22 @@ pub(super) fn in_full(unanswered: u32) -> bool {
 }
 
 /// Whether a silent device's next probe is the question which instance it
-/// is, `unanswered` in a row having been left unanswered: every second is.
-/// Those [`in_full`] are all among them, so every other one of those goes to
-/// a point instead.
-fn asks_name(unanswered: u32) -> bool {
-    let full_for_a_point = unanswered % (2 * IN_FULL) == IN_FULL - 1;
-    unanswered % 2 == 1 && !full_for_a_point
+/// is, `unanswered` in a row having been left unanswered: every second is,
+/// going on from the last before it was silent, `name_last` if that was the
+/// question. Those [`in_full`] have turns of their own, from the question.
+fn asks_name(unanswered: u32, name_last: bool) -> bool {
+    let fulls = unanswered / IN_FULL;
+    match in_full(unanswered) {
+        true => fulls.is_multiple_of(2),
+        false => ((unanswered - fulls) % 2 == 1) == name_last,
+    }
 }
 
-/// What a probe may ask for.
+/// A point a probe may ask for.
 struct Target {
-    /// Its class, the best first: the question which instance the device is
-    /// once it answers that, a point it answered for, one it never did, the
-    /// question never answered, and a silent object; and within a class the
-    /// latest answered first.
+    /// Its class, the best first: one the device answered for, one it never
+    /// did, and a silent object; and within a class the latest answered
+    /// first.
     rank: (u8, Reverse<Option<Instant>>),
     /// Since when, if it went unanswered as it was last asked.
     doubtful: Option<Instant>,
@@ -178,6 +182,9 @@ pub(super) struct Line {
     until: Option<Instant>,
     /// How many probes in a row it left unanswered since it is silent.
     unanswered: u32,
+    /// The last probe it left unanswered before that was the question which
+    /// instance it is.
+    name_last: bool,
     /// How often its requests have to be sent.
     pub(super) tries: Tries,
     /// A point arrived while the device is silent: the next probe goes
@@ -368,6 +375,7 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn answered(&mut self) {
         let was = std::mem::replace(&mut self.line.presence, Presence::Answering);
         self.line.owed = false;
+        self.line.name_last = false;
         if was == Presence::Silent {
             self.came_back();
         }
@@ -530,27 +538,34 @@ impl<T: TransportPort + 'static> Device<T> {
         turn
     }
 
-    /// What the device may be asked to tell whether it is there; its silent
-    /// objects only while it is silent itself.
-    fn targets(&self) -> Vec<Target> {
+    /// The question which instance the device is, and when it goes.
+    fn question(&self) -> Question<u32> {
         let refused = self.inner.client.wildcard_refused(&self.address);
-        let answers = refused || matches!(self.line.name, Name::Answered(_));
-        let identity = Target {
-            rank: (if answers { 0 } else { 3 }, Reverse(None)),
-            // Refused in a poll, it may still go unanswered alone.
-            doubtful: self.line.name_doubtful(),
+        let answered = refused || matches!(self.line.name, Name::Answered(_));
+        Question {
             ask: jobs::identity_ask(),
-        };
+            // Refused in a poll, it may still go unanswered alone.
+            goes: match self.line.name_doubtful() {
+                Some(_) => Goes::Second,
+                None if answered => Goes::First,
+                None => Goes::Unasked,
+            },
+        }
+    }
+
+    /// The points the device may be asked for to tell whether it is there;
+    /// its silent objects only while it is silent itself.
+    fn targets(&self) -> Vec<Target> {
         let watched = self.rows.values().filter(|row| row.watched());
         let points = watched.filter_map(|row| {
             let answered = row.alone.answered;
             let (class, doubtful) = match row.alone.silent_since() {
                 None => {
-                    let class = if answered.is_some() { 1 } else { 2 };
-                    (class, self::doubtful(row.alone.missed, answered))
+                    let class = if answered.is_some() { 0 } else { 1 };
+                    (class, doubtful(row.alone.missed, answered))
                 }
                 Some(_) if !self.line.is_silent() => return None,
-                Some(since) => (4, row.alone.missed.max(Some(since))),
+                Some(since) => (2, row.alone.missed.max(Some(since))),
             };
             Some(Target {
                 rank: (class, Reverse(answered)),
@@ -558,7 +573,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 ask: self.watched_ask(row),
             })
         });
-        std::iter::once(identity).chain(points).collect()
+        points.collect()
     }
 
     /// What tells whether the device is there, by the module's order, once
@@ -572,10 +587,11 @@ impl<T: TransportPort + 'static> Device<T> {
         targets.sort_by_key(|target| target.rank);
         doubtful.sort_by_key(|target| target.doubtful);
         // Enough for one that no batch asked for with the others.
-        targets.truncate(count + MAX_BATCH + 1);
+        targets.truncate(count + MAX_BATCH);
         doubtful.truncate(count);
         let asks = |targets: Vec<Target>| targets.into_iter().map(|target| target.ask).collect();
         Probes {
+            question: Some(self.question()),
             targets: asks(targets),
             doubtful: asks(doubtful),
             count,
@@ -584,35 +600,34 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The silent device's next probe: one target by the module's order, but
-    /// each [`IN_FULL`]th in a row with every attempt the client's settings
-    /// allow. Those take the targets in turn, whether doubtful or not, so
-    /// none that never answers has them all.
-    ///
-    /// Every second probe is the question which instance the device is
-    /// ([`asks_name`]), as however many of its objects are gone, it may
-    /// answer that; and the others go to the points. For a device known to
-    /// leave it unanswered the question is one target among them.
+    /// The silent device's next probe: the question which instance it is
+    /// every second time ([`asks_name`]), as however many of its objects are
+    /// gone, it may answer that, and one point by the module's order between
+    /// them. Each [`IN_FULL`]th in a row has every attempt the client's
+    /// settings allow: those take the points in turn, whether doubtful or
+    /// not, so none that never answers has them all.
     fn silent_probe(&self) -> Probes<u32> {
         let before = self.line.unanswered;
         let in_full = in_full(before);
-        let mut targets = self.targets();
-        let mut turn = before / IN_FULL;
-        if self.line.may_name() {
-            let name = asks_name(before);
-            targets.retain(|target| (target.ask.key == IDENTITY_ROW) == name);
-            turn /= 2;
-        }
-        if in_full {
+        let mut targets = match asks_name(before, self.line.name_last) {
+            true => Vec::new(),
+            false => self.targets(),
+        };
+        let turn = if in_full {
             // The same order each time: nothing answers meanwhile.
             targets.sort_by_key(|target| target.rank);
+            usize::try_from(before / IN_FULL / 2).unwrap_or(0)
         } else {
             targets.sort_by_key(|target| (target.doubtful, target.rank));
-            turn = 0;
-        }
-        let turn = usize::try_from(turn).unwrap_or(0) % targets.len();
+            0
+        };
+        let point = match targets.len() {
+            0 => None,
+            points => Some(targets.swap_remove(turn % points).ask),
+        };
         Probes {
-            targets: vec![targets.swap_remove(turn).ask],
+            question: point.is_none().then(|| self.question()),
+            targets: point.into_iter().collect(),
             doubtful: Vec::new(),
             count: 1,
             in_full,
@@ -642,6 +657,9 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn take_probes(&mut self, probed: Probed<u32>) -> Option<bool> {
         let now = Instant::now();
         for asked in probed.missed {
+            if !self.line.is_silent() {
+                self.line.name_last = asked == IDENTITY_ROW;
+            }
             self.line.doubt();
             match self.rows.get_mut(&asked) {
                 Some(row) => row.alone.missed = Some(now),

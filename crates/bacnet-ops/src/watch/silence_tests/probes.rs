@@ -9,7 +9,7 @@ use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 use tokio::time::Instant;
 
-use super::super::hub::Lease;
+use super::super::hub::{Lease, WatchOptions};
 use super::super::test_lab::ai;
 use super::{Case, EVERY, is_live, is_unreachable, polling, wait};
 
@@ -45,43 +45,95 @@ async fn silent(inputs: u32, ignores: bool) -> (Case, Vec<Lease>) {
     (case, leases)
 }
 
+/// The probes that settle the doubt are the question and a point in turn
+/// too, those the lost request asked for last. The question goes first,
+/// though the lost request asked it too, if the device answered it before;
+/// and second when it never did and that request asked it, or left it
+/// unanswered.
+#[tokio::test(start_paused = true)]
+async fn the_question_goes_first_unless_it_may_be_why() {
+    let ask = None;
+    let first = |a, b| vec![ask, Some(a), ask, Some(b), ask];
+    let second = |a, b, c| vec![Some(a), ask, Some(b), ask, Some(c)];
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Before {
+        /// It is silent as the watch starts.
+        NeverHeard,
+        /// The discovery table names it, so no start asks it.
+        NeverAsked,
+        Answers,
+        Ignores,
+    }
+    for (before, expected) in [
+        (Before::NeverHeard, first(2, 3)),
+        (Before::NeverAsked, second(4, 5, 6)),
+        (Before::Answers, first(4, 5)),
+        (Before::Ignores, second(4, 5, 6)),
+    ] {
+        let options = WatchOptions {
+            silent_after: 5,
+            ..polling()
+        };
+        let case = Case::start(6, options, (1, 0)).await;
+        case.lab
+            .silent(|silent| silent.wildcard = before == Before::Ignores);
+        if before != Before::NeverAsked {
+            case.lab.client.low_level().clear_devices().await;
+        }
+        let reads = |reads| case.lab.silent(|silent| silent.reads = reads);
+        reads(before == Before::NeverHeard);
+        let mut from = Instant::now();
+        let leases = case.watch(6);
+        if before != Before::NeverHeard {
+            wait(MINUTE, "started", || leases.iter().all(is_live)).await;
+            if before != Before::NeverAsked {
+                tokio::time::sleep(2 * EVERY).await;
+            }
+            from = Instant::now();
+            reads(true);
+        }
+        let gone = || leases.iter().all(is_unreachable);
+        wait(MINUTE, "silent", gone).await;
+        let lost = case.lab.lost(from).into_iter();
+        let mut lost = lost.map(|lost| lost.objects);
+        let request = lost.next().expect("a request");
+        let probes: Vec<_> = lost.take(5).collect();
+        let asked = expected.into_iter();
+        let asked: Vec<_> = asked
+            .map(|input| vec![input.map_or_else(question, ai)])
+            .collect();
+        assert_eq!(probes, asked, "{before:?}");
+        let rode = request.contains(&question());
+        let rides = matches!(before, Before::NeverAsked | Before::Answers);
+        assert_eq!(rode, rides, "{before:?}");
+        drop(leases);
+        case.lab.stop().await;
+    }
+}
+
 /// Every second probe is the question, and the others go to one point after
-/// another. The fourth, eighth and so on have every attempt: those take
-/// turns too, so every other one of them goes to a point. A device known to
-/// leave the question unanswered is asked for its points, and that in its
-/// turn.
+/// another. The fourth, eighth and so on have every attempt: those have
+/// turns of their own, from the question. So it is for a device known to
+/// leave the question unanswered too, but for the probe that found it silent:
+/// that went to a point, so the next is the question.
 #[tokio::test(start_paused = true)]
 async fn every_second_probe_asks_which_instance_it_is() {
+    let ask = None;
     let answers = [
-        [
-            Some(1),
-            None,
-            Some(2),
-            Some(1),
-            Some(3),
-            None,
-            Some(4),
-            None,
-        ],
-        // The point asked with every attempt is the second by now.
-        [
-            Some(5),
-            None,
-            Some(6),
-            Some(2),
-            Some(1),
-            None,
-            Some(3),
-            None,
-        ],
+        [Some(1), ask, Some(2), ask],
+        [ask, Some(3), ask, Some(1)],
+        [Some(4), ask, Some(5), ask],
+        [ask, Some(6), ask, Some(2)],
     ];
     // The first request, lost, asked for points 1 to 3, so the probe that
-    // found it silent went to the fourth.
+    // found it silent went to the fourth, which comes last now.
     let ignores = [
-        [1, 2, 3, 1, 5, 6].map(Some).to_vec(),
-        vec![None, Some(2), Some(4), Some(3)],
+        [ask, Some(1), ask, ask],
+        [Some(2), ask, Some(3), Some(1)],
+        [ask, Some(5), ask, ask],
+        [Some(6), ask, Some(4), Some(2)],
     ];
-    for (expected, ignored) in [(answers.concat(), false), (ignores.concat(), true)] {
+    for (expected, ignored) in [(answers, false), (ignores, true)] {
         let (case, leases) = silent(6, ignored).await;
         // Noted from here on.
         case.lab.silent(|silent| silent.reads = true);
@@ -89,7 +141,7 @@ async fn every_second_probe_asks_which_instance_it_is() {
         let from = Instant::now();
         tokio::time::sleep(18 * MINUTE).await;
         let asked = probes(&case, from);
-        let expected = expected.into_iter();
+        let expected = expected.concat().into_iter();
         let expected: Vec<_> = expected
             .map(|input| input.map_or_else(question, ai))
             .collect();
@@ -100,8 +152,8 @@ async fn every_second_probe_asks_which_instance_it_is() {
 }
 
 /// A device that is back without the first eight of its 28 points, wherever
-/// in its silence that is: it is found by the question, after four probes at
-/// most, and the twenty others are read again within the polls that find
+/// in its silence that is: it is found by the question, the third probe at
+/// the latest, and the twenty others are read again within the polls that find
 /// out about the eight.
 #[tokio::test(start_paused = true)]
 async fn a_device_is_found_with_its_first_points_gone() {
@@ -114,7 +166,7 @@ async fn a_device_is_found_with_its_first_points_gone() {
         let from = Instant::now();
         let read = |lease: &Lease| is_live(lease) && lease.snapshot().updated >= Some(from);
         let healthy = || leases[8..].iter().all(read);
-        let within = 4 * (MINUTE + case.one) + 4 * EVERY;
+        let within = 3 * (MINUTE + case.one) + 4 * EVERY;
         wait(within, "found", healthy).await;
         drop(leases);
         case.lab.stop().await;
@@ -122,14 +174,13 @@ async fn a_device_is_found_with_its_first_points_gone() {
 }
 
 /// A device that never answers the question is found by whichever point
-/// answers alone: within one turn of all there is to ask if it is known to
-/// leave that unanswered, and within two if the hub has had no answer from
-/// it, as the question then takes every second probe.
+/// answers alone, within one turn of the points, whether it is known to
+/// leave the question unanswered or was never heard: that takes every second
+/// probe, and every eighth goes to a point in a turn of its own.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_ignores_the_question_is_found_by_its_points() {
     const POINTS: u32 = 6;
-    // The points and the question in turn, three of four probes.
-    let turn = (MINUTE + Duration::from_secs(1)) * (POINTS + 1) * 4 / 3;
+    let turn = (MINUTE + Duration::from_secs(1)) * POINTS * 8 / 3;
     for known in [true, false] {
         for alive in 1..=POINTS {
             let (case, leases) = if known {
@@ -147,9 +198,8 @@ async fn a_device_that_ignores_the_question_is_found_by_its_points() {
                 silent.objects = (1..=POINTS).filter(|n| *n != alive).map(ai).collect();
             });
             case.lab.quirks.muted.store(false, Ordering::Relaxed);
-            let within = if known { turn } else { 2 * turn };
             let point = &leases[alive as usize - 1];
-            wait(within + 2 * EVERY, "found", || is_live(point)).await;
+            wait(turn + 2 * EVERY, "found", || is_live(point)).await;
             drop(leases);
             case.lab.stop().await;
         }
