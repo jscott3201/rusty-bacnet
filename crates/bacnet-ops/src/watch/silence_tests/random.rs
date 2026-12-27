@@ -511,6 +511,8 @@ async fn run(seed: u64) {
             let polled = snapshot.source == Some(Source::Poll);
             snapshot.state == Phase::Live && (!polled || snapshot.updated >= Some(healed))
         };
+        // When each point was last seen subscribed, since.
+        let mut subscribed = vec![healed; leases.len()];
         while !leases.iter().all(read) {
             let states = || -> Vec<_> {
                 let snapshots = leases.iter().map(Lease::snapshot);
@@ -523,17 +525,25 @@ async fn run(seed: u64) {
                 "{what}: not back within {within:?}: {:?}",
                 states()
             );
+            for (lease, subscribed) in leases.iter().zip(&mut subscribed) {
+                if lease.snapshot().source == Some(Source::Cov) {
+                    *subscribed = Instant::now();
+                }
+            }
             tokio::time::sleep(TICK).await;
         }
         meter.look(&case, good, &what);
-        // It stays so, each polled point read in each interval.
+        // It stays so, each polled point read in each interval, from when it
+        // was last subscribed: another may have taken its slot.
         let until = Instant::now() + good;
         while Instant::now() < until {
-            for lease in &leases {
+            for (lease, subscribed) in leases.iter().zip(&mut subscribed) {
                 let snapshot = lease.snapshot();
                 assert_eq!(snapshot.state, Phase::Live, "{what}: {snapshot:?}");
-                if snapshot.source == Some(Source::Poll) {
-                    let age = snapshot.updated.unwrap().elapsed();
+                if snapshot.source == Some(Source::Cov) {
+                    *subscribed = Instant::now();
+                } else {
+                    let age = snapshot.updated.unwrap().max(*subscribed).elapsed();
                     assert!(
                         age <= every + 2 * TICK + case.one + late * (2 * points),
                         "{what}: {age:?} old: {snapshot:?}"
