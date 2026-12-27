@@ -16,7 +16,7 @@ use crate::tap::FrameTap;
 use crate::udp_metadata::{
     DestinationReceiver, IpVersion, ReceivedDatagram, request_arrival_stamps,
 };
-use crate::udp_receive_errors::{AfterError, ReadErrors};
+use crate::udp_receive_errors::{AfterError, MOST_SOCKETS, ReadErrors, ReadSocket};
 
 use super::io::{RecvContext, receive};
 use super::multicast::GroupSwap;
@@ -170,6 +170,9 @@ pub(super) type Source = Option<usize>;
 
 /// The listener slot a B/IP-M node's group listener takes.
 const GROUP_SLOT: usize = 2;
+
+// The primary has the place before them (`receive_failed`).
+const _: () = assert!(GROUP_SLOT + 1 < MOST_SOCKETS);
 
 impl Listeners {
     /// Hand the sockets one start bound to tokio. Each keeps `lease` until
@@ -471,8 +474,14 @@ pub(super) fn receive_failed(
     drops: &ReceiveDrops,
 ) -> AfterReceiveError {
     let socket = match source {
-        None => "B/IP",
-        Some(_) => "B/IP broadcast listener",
+        None => ReadSocket {
+            name: "B/IP",
+            place: 0,
+        },
+        Some(index) => ReadSocket {
+            name: "B/IP broadcast listener",
+            place: index + 1,
+        },
     };
     match (errors.failed(error, socket, &drops.receive_errors), source) {
         (AfterError::ReadOn, _) => AfterReceiveError::Continue,

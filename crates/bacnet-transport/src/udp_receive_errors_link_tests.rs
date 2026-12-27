@@ -349,7 +349,8 @@ async fn a_pause_holds_up_neither_a_send_nor_a_stop<T: TransportPort>(mut link: 
 /// port that has just closed, and what a peer sends next still arrives.
 ///
 /// On Windows the closed port comes back as an error of the next read, which
-/// the counter shows, so this proves the rule on a real error there. Linux
+/// the counter shows, so this proves the rule on a real error there; or of
+/// the next send ([`send_to_closed`]). Linux
 /// and macOS don't report it on an unconnected socket, so there it shows
 /// only that such a send leaves receiving alone; for Linux,
 /// `a_port_unreachable_from_the_kernel_is_read_past` asks for the report.
@@ -360,18 +361,32 @@ async fn sends_to_a_closed_port<T: TransportPort>(mut link: Link<T>, gone: Peer)
     let Peer { socket, mac, .. } = gone;
     drop(socket);
     for number in 1..=5 {
-        link.transport.send_unicast(&npdu(0), &mac).await.unwrap();
+        send_to_closed(&link.transport, &mac).await;
         link.send(number);
         bounded(link.receives(number)).await;
     }
+    // A send can take the report before a read does, so send until one has.
     #[cfg(windows)]
-    bacnet_test_support::wait_until("a report of the closed port", async || {
+    bacnet_test_support::wait_until("a read to report the closed port", async || {
+        send_to_closed(&link.transport, &mac).await;
         link.receive_errors() > 0
     })
     .await;
     #[cfg(not(windows))]
     assert_eq!(link.receive_errors(), 0);
+    link.send(6);
+    bounded(link.receives(6)).await;
     link.transport.stop().await.unwrap();
+}
+
+/// Send to `mac`, whose port is closed. On Windows the send may fail with the
+/// report of an earlier one, `WSAECONNRESET`, and with nothing else.
+async fn send_to_closed<T: TransportPort>(transport: &T, mac: &[u8]) {
+    match transport.send_unicast(&npdu(0), mac).await {
+        Err(bacnet_types::error::Error::Transport(error))
+            if cfg!(windows) && error.raw_os_error() == Some(10054) => {}
+        sent => sent.unwrap(),
+    }
 }
 
 #[tokio::test]

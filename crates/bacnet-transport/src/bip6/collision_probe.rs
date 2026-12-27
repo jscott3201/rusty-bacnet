@@ -110,9 +110,11 @@ impl Probe<'_> {
                 Ok(Inbound::OffLink) => continue,
                 Err(e) if costs_one_datagram(&e) => {
                     debug!(error = %e, "Error during VMAC collision check");
-                    // A read that fails at once never lets the timeout look
-                    // at the clock, so a run of them would hold the window
-                    // open.
+                    // The timeout looks at the clock only when a read has to
+                    // wait. While every read fails at once, none does, also
+                    // when the task's budget runs out: the read that spends
+                    // the last of it is ready, and Tokio then polls neither
+                    // the next read nor the timer until the budget is back.
                     if Instant::now() >= deadline {
                         return Ok(false);
                     }
@@ -293,8 +295,8 @@ impl Claim<'_> {
 mod tests {
     use super::*;
     use crate::bip6::BACNET_IPV6_MULTICAST_SITE_LOCAL;
-    use crate::udp_metadata::ReceivedDatagram;
-    use crate::udp_metadata::read_script::numbers;
+    use crate::udp_metadata::read_script::{ReadScript, numbers};
+    use crate::udp_metadata::{DestinationReceiver, IpVersion, ReceivedDatagram};
     use std::collections::VecDeque;
     use std::net::SocketAddrV6;
     use std::sync::Mutex;
@@ -455,7 +457,7 @@ mod tests {
     }
 
     async fn window_until(
-        socket: &Scripted,
+        socket: &impl ProbeSocket,
         required: bool,
         counts: &ResolutionCounts,
         deadline: Instant,
@@ -650,6 +652,43 @@ mod tests {
         let socket = Scripted::new([Read::Datagram(probing(VMAC), GROUP)]);
         assert!(window(&socket, true).await.unwrap());
         assert_eq!(socket.sent.lock().unwrap().len(), 1);
+    }
+
+    /// A real socket, read as in production, on which only the errors are
+    /// scripted (udp_read_script.rs).
+    impl ProbeSocket for (tokio::net::UdpSocket, DestinationReceiver) {
+        async fn recv_from(&self, buf: &mut [u8]) -> io::Result<Inbound> {
+            let received = self.1.recv_from(&self.0, buf).await?;
+            Ok(Inbound::Datagram(received))
+        }
+
+        async fn send_to(&self, bytes: &[u8], peer: SocketAddr) -> io::Result<usize> {
+            self.0.send_to(bytes, peer).await
+        }
+    }
+
+    /// Errors about one datagram without end don't hold the window of a real
+    /// socket open either. Tokio's timeout alone doesn't end it, for all of
+    /// the task's budget: the script then panics (`MOST_READS`).
+    #[tokio::test]
+    async fn a_flood_on_a_real_socket_does_not_hold_the_window_open() {
+        let loopback = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None);
+        let socket = socket.unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let receiver = DestinationReceiver::configure(&socket, IpVersion::V4).unwrap();
+        socket.bind(&loopback.into()).unwrap();
+        let udp = tokio::net::UdpSocket::from_std(socket.into()).unwrap();
+        // Something to read, or the script isn't asked.
+        udp.send_to(&[0], udp.local_addr().unwrap()).await.unwrap();
+        let script = ReadScript::opened().remove(0);
+        script.set(std::iter::repeat(Some(numbers::ONE_DATAGRAM)));
+
+        let counts = ResolutionCounts::default();
+        let deadline = Instant::now() + std::time::Duration::from_millis(5);
+        let collided = window_until(&(udp, receiver), true, &counts, deadline).await;
+        assert!(!collided.unwrap());
+        assert!(!script.reads().is_empty(), "the errors were read");
     }
 
     /// Any other failed read fails the start when the probe is required,

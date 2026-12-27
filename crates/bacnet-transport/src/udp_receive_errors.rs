@@ -8,7 +8,7 @@
 //!
 //! | Class | What follows | Linux, macOS and the other Unixes | Windows |
 //! |---|---|---|---|
-//! | [About one datagram](ErrorClass::OneDatagram) | read on at once | `ECONNREFUSED`, `ECONNRESET`, `EHOSTUNREACH`, `ENETUNREACH`, `EMSGSIZE` | `WSAECONNRESET`, `WSAENETRESET`, `WSAEMSGSIZE` |
+//! | [About one datagram](ErrorClass::OneDatagram) | read on at once | `ECONNREFUSED`, `ECONNRESET`, `EHOSTUNREACH`, `ENETUNREACH`, `EMSGSIZE` | `WSAECONNRESET`, `WSAENETRESET`, `WSAEHOSTUNREACH`, `WSAENETUNREACH`, `WSAEMSGSIZE` |
 //! | [Passing](ErrorClass::Passing) | read on after [`PAUSE`], for at most [`LONGEST_RUN`] in a row | `ENOBUFS`, `ENOMEM`, `ENETDOWN` and any number not listed here | `WSAENOBUFS`, `WSAENETDOWN` and any number not listed here |
 //! | [The socket is unusable](ErrorClass::Unusable) | the socket closes | `EBADF`, `ENOTSOCK`, `EFAULT`, `EINVAL`, `ENOTCONN`, `EOPNOTSUPP` | `WSAENOTSOCK`, `WSAEFAULT`, `WSAEINVAL`, `WSAENOTCONN`, `WSAEOPNOTSUPP`, `WSANOTINITIALISED`, `WSA_OPERATION_ABORTED` |
 //!
@@ -16,7 +16,10 @@
 //! earlier (its port was closed, its host or network out of reach, the
 //! datagram too large for the path), or, with `WSAEMSGSIZE`, that it cut
 //! short the one it read. The socket is as good as before, and each read
-//! takes one report off it. Another station can cause these at will, so they
+//! takes one report off it. `WSARecvFrom`'s manual names neither
+//! `WSAEHOSTUNREACH` nor `WSAENETUNREACH` for a datagram socket, but they say
+//! what their Unix counterparts do, and as passing errors they would let a
+//! router that reports devices out of reach end the link. Another station can cause these at will, so they
 //! have no pause, which would let it slow the link, and no limit, which would
 //! let it end the link. They leave a run of passing errors as it is, neither
 //! ending it nor drawing it out, so that station has no hand in that either.
@@ -40,8 +43,13 @@
 //! nothing off the socket: it is read again and not even counted (#3166). And
 //! the transport refuses a datagram it can't use itself, with an
 //! `InvalidData` error that has no number: one cut short, or without usable
-//! metadata (udp_metadata.rs). That datagram was read and is dropped, and
-//! reading goes on.
+//! metadata (udp_metadata.rs). That datagram was read and is dropped, so it
+//! ends a run, and reading goes on. Windows reports the one cut short itself,
+//! with `WSAEMSGSIZE`, which is treated the same.
+//!
+//! The clock is Tokio's. On Windows it goes on while the machine sleeps, so a
+//! run that was pausing when it fell asleep can end with the first passing
+//! error after it wakes.
 //!
 //! When the socket every send leaves from closes, the transport's receive
 //! side ends and the network layer's queue closes, which a client tells its
@@ -87,6 +95,9 @@ pub(crate) enum ErrorClass {
 struct ErrorNumbers {
     one_datagram: &'static [i32],
     unusable: &'static [i32],
+    /// The one of `one_datagram` that says the datagram was read and cut
+    /// short, where the system reports that as an error.
+    cut_short: Option<i32>,
 }
 
 impl ErrorNumbers {
@@ -108,6 +119,7 @@ impl ErrorNumbers {
             libc::ENOTCONN,
             libc::EOPNOTSUPP,
         ],
+        cut_short: None,
     };
     /// This platform's.
     #[cfg(windows)]
@@ -117,6 +129,7 @@ impl ErrorNumbers {
     const HOST: Self = Self {
         one_datagram: &[],
         unusable: &[],
+        cut_short: None,
     };
 
     /// Windows', built on every host for its tests.
@@ -125,6 +138,8 @@ impl ErrorNumbers {
         one_datagram: &[
             winsock::WSAECONNRESET,
             winsock::WSAENETRESET,
+            winsock::WSAEHOSTUNREACH,
+            winsock::WSAENETUNREACH,
             winsock::WSAEMSGSIZE,
         ],
         unusable: &[
@@ -136,6 +151,7 @@ impl ErrorNumbers {
             winsock::WSANOTINITIALISED,
             winsock::WSA_OPERATION_ABORTED,
         ],
+        cut_short: Some(winsock::WSAEMSGSIZE),
     };
 
     /// The class of the error with this number, or with none.
@@ -144,6 +160,15 @@ impl ErrorNumbers {
             Some(number) if self.one_datagram.contains(&number) => ErrorClass::OneDatagram,
             Some(number) if self.unusable.contains(&number) => ErrorClass::Unusable,
             _ => ErrorClass::Passing,
+        }
+    }
+
+    /// Whether the failed read took a datagram off the socket: the transport
+    /// refused it (udp_metadata.rs), or the system cut it short.
+    fn took_datagram(&self, error: &io::Error) -> bool {
+        match error.raw_os_error() {
+            None => error.kind() == io::ErrorKind::InvalidData,
+            number => number == self.cut_short,
         }
     }
 }
@@ -158,9 +183,11 @@ mod winsock {
     pub(super) const WSAENOTSOCK: i32 = 10038;
     pub(super) const WSAEMSGSIZE: i32 = 10040;
     pub(super) const WSAEOPNOTSUPP: i32 = 10045;
+    pub(super) const WSAENETUNREACH: i32 = 10051;
     pub(super) const WSAENETRESET: i32 = 10052;
     pub(super) const WSAECONNRESET: i32 = 10054;
     pub(super) const WSAENOTCONN: i32 = 10057;
+    pub(super) const WSAEHOSTUNREACH: i32 = 10065;
     pub(super) const WSANOTINITIALISED: i32 = 10093;
 
     #[cfg(windows)]
@@ -172,38 +199,53 @@ mod winsock {
         assert!(WSAENOTSOCK == ws::WSAENOTSOCK);
         assert!(WSAEMSGSIZE == ws::WSAEMSGSIZE);
         assert!(WSAEOPNOTSUPP == ws::WSAEOPNOTSUPP);
+        assert!(WSAENETUNREACH == ws::WSAENETUNREACH);
         assert!(WSAENETRESET == ws::WSAENETRESET);
         assert!(WSAECONNRESET == ws::WSAECONNRESET);
         assert!(WSAENOTCONN == ws::WSAENOTCONN);
+        assert!(WSAEHOSTUNREACH == ws::WSAEHOSTUNREACH);
         assert!(WSANOTINITIALISED == ws::WSANOTINITIALISED);
     };
 }
 
-/// Whether the transport refused the datagram itself (udp_metadata.rs)
-/// rather than the operating system the read.
-fn refused_datagram(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::InvalidData && error.raw_os_error().is_none()
-}
-
 /// Whether a failed read cost one datagram at most, so that the next can be
-/// read at once whatever else is going on: it was interrupted, the transport
-/// refused what it read, or the error is
+/// read at once whatever else is going on: it was interrupted, what it read
+/// was dropped, or the error is
 /// [about one datagram](ErrorClass::OneDatagram).
 #[cfg(any(feature = "ipv6", test))]
 pub(crate) fn costs_one_datagram(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Interrupted
-        || refused_datagram(error)
+        || ErrorNumbers::HOST.took_datagram(error)
         || ErrorNumbers::HOST.class(error.raw_os_error()) == ErrorClass::OneDatagram
 }
 
+/// The most sockets a transport reads: B/IP's primary, two broadcast
+/// listeners and the group's.
+pub(crate) const MOST_SOCKETS: usize = 4;
+
 /// A transport's count of failed reads, over all of its sockets, and the
-/// throttles on the warnings about them. The two classes that read on warn
-/// apart, so that a station causing the first can't hide the second.
+/// throttles on the warnings about them, one set for each socket.
 #[derive(Debug, Default)]
 pub(crate) struct ReadErrorCount {
     pub(crate) count: AtomicU64,
+    warnings: [ReadWarnings; MOST_SOCKETS],
+}
+
+/// The throttles on one socket's warnings. The two classes that read on warn
+/// apart, so that a station causing the first can't hide the second.
+#[derive(Debug, Default)]
+struct ReadWarnings {
     one_datagram: WarnThrottle,
     passing: WarnThrottle,
+}
+
+/// Which of a transport's sockets a read was of.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadSocket {
+    /// What the log calls it.
+    pub(crate) name: &'static str,
+    /// Its place among them, below [`MOST_SOCKETS`], for its warnings.
+    pub(crate) place: usize,
 }
 
 /// What a socket's owner does after a failed read.
@@ -305,15 +347,17 @@ impl ReadErrors {
         self.0 = None;
     }
 
-    /// Count and log a failed read of `socket`, the name the log gives it,
-    /// and say what follows. Closing the socket is the caller's to log: only
+    /// Count and log a failed read of `socket`, and say what follows. Closing the socket is the caller's to log: only
     /// it knows what ends with it.
     #[cold]
     #[inline(never)]
     pub(crate) fn failed(
         &mut self,
         error: &io::Error,
-        socket: &'static str,
+        ReadSocket {
+            name: socket,
+            place,
+        }: ReadSocket,
         errors: &ReadErrorCount,
     ) -> AfterError {
         if error.kind() == io::ErrorKind::Interrupted {
@@ -321,7 +365,7 @@ impl ReadErrors {
             return AfterError::ReadOn;
         }
         errors.count.fetch_add(1, Ordering::Relaxed);
-        if refused_datagram(error) {
+        if ErrorNumbers::HOST.took_datagram(error) {
             self.datagram_read();
             debug!(%error, socket, "Dropping a UDP datagram this node can't use");
             return AfterError::ReadOn;
@@ -329,7 +373,7 @@ impl ReadErrors {
         match ErrorNumbers::HOST.class(error.raw_os_error()) {
             ErrorClass::OneDatagram => {
                 crate::warn_throttled!(
-                    errors.one_datagram,
+                    errors.warnings[place].one_datagram,
                     %error,
                     socket,
                     "UDP receive error about one datagram; reading on"
@@ -338,7 +382,7 @@ impl ReadErrors {
             }
             ErrorClass::Passing if self.run_goes_on() => {
                 crate::warn_throttled!(
-                    errors.passing,
+                    errors.warnings[place].passing,
                     %error,
                     socket,
                     "UDP receive error; reading on after a pause"

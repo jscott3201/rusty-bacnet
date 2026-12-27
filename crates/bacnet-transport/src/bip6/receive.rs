@@ -16,7 +16,7 @@ use tracing::{debug, warn};
 use crate::npdu_channel::{self, Refused};
 use crate::port::ReceivedNpdu;
 use crate::udp_metadata::ReceivedDatagram;
-use crate::udp_receive_errors::{AfterError, ReadErrors};
+use crate::udp_receive_errors::{AfterError, ReadErrors, ReadSocket};
 
 use super::frame::encoded;
 use super::ingress::{
@@ -100,7 +100,11 @@ pub(super) fn receive_failed(
     errors: &mut ReadErrors,
     drops: &ReceiveDrops,
 ) -> bool {
-    match errors.failed(error, "B/IPv6", &drops.receive_errors) {
+    let socket = ReadSocket {
+        name: "B/IPv6",
+        place: 0,
+    };
+    match errors.failed(error, socket, &drops.receive_errors) {
         AfterError::ReadOn => true,
         AfterError::Close => {
             warn!(%error, "B/IPv6 socket failed; the transport stops receiving");

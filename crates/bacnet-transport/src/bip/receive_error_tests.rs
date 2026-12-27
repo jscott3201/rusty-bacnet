@@ -240,6 +240,24 @@ async fn a_listener_with_datagrams_between_its_errors_stays_open() {
     node.stop().await;
 }
 
+/// The primary and each listener have warnings of their own.
+#[tokio::test(start_paused = true)]
+async fn a_listeners_warning_holds_back_no_other_sockets() {
+    let (log, _guard) = LogCapture::start();
+    let drops = ReceiveDrops::default();
+    let error = io::Error::from_raw_os_error(numbers::PASSING);
+    for source in [Some(0), Some(1), Some(2), None] {
+        for _ in 0..2 {
+            super::ingress::receive_failed(source, &error, &mut Default::default(), &drops);
+        }
+    }
+    let warned = log.matching("UDP receive error; reading on");
+    let warned = warned.iter().filter(|e| e.level == tracing::Level::WARN);
+    let sockets: Vec<_> = warned.map(|e| e.fields["socket"].as_str()).collect();
+    let listener = "B/IP broadcast listener";
+    assert_eq!(sockets, [listener, listener, listener, "B/IP"]);
+}
+
 /// The primary's pause holds up no listener, and its end is the whole
 /// receive side's, whatever the listeners still get.
 #[tokio::test(start_paused = true)]

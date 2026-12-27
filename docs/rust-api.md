@@ -1623,9 +1623,9 @@ seconds, with no datagram between them and no second without one, the socket
 closes, as it does at once after an error that says it is unusable. A
 per-address broadcast listener closes alone; when the socket every send
 leaves from closes, the transport stops receiving, and a client over it says
-so ([When the receive side ends](#when-the-receive-side-ends)). Each kind of
-error that is read past warns at most once every 10 seconds, with the number
-since the last warning.
+so ([When the receive side ends](#when-the-receive-side-ends)). On each
+socket, both kinds of error that are read past warn at most once every 10
+seconds each, with the number since the last warning.
 
 A header that fails to decode and a malformed BVLC response, which used to log a
 warning for each datagram, now log at debug, so a flood of them can't flood

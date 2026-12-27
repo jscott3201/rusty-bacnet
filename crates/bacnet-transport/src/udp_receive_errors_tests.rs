@@ -18,10 +18,13 @@ fn each_windows_error_number_has_its_class() {
     let expected = [
         ("WSAECONNRESET", 10054, OneDatagram),
         ("WSAENETRESET", 10052, OneDatagram),
+        ("WSAEHOSTUNREACH", 10065, OneDatagram),
+        ("WSAENETUNREACH", 10051, OneDatagram),
         ("WSAEMSGSIZE", 10040, OneDatagram),
         ("WSAENOBUFS", 10055, Passing),
         ("WSAENETDOWN", 10050, Passing),
         ("WSAECONNREFUSED", 10061, Passing),
+        ("WSAEHOSTDOWN", 10064, Passing),
         ("WSAEINTR", 10004, Passing),
         ("WSA_NOT_ENOUGH_MEMORY", 8, Passing),
         ("WSAENOTSOCK", 10038, Unusable),
@@ -92,6 +95,27 @@ fn this_platforms_numbers_are_classed_by_its_table() {
     assert!(numbers::UNUSABLE_ALL.iter().all(|n| class(n) == Unusable));
 }
 
+/// A read took a datagram off the socket when the transport refused what it
+/// read, and on Windows when the system says it was cut short. A Unix says
+/// `EMSGSIZE` about one sent earlier.
+#[test]
+fn a_datagram_refused_or_cut_short_was_read() {
+    let numbered = io::Error::from_raw_os_error;
+    for table in [&ErrorNumbers::WINDOWS, &ErrorNumbers::HOST] {
+        assert!(table.took_datagram(&crate::udp_metadata::invalid_metadata("?")));
+        assert!(!table.took_datagram(&io::Error::other("?")));
+    }
+    assert!(ErrorNumbers::WINDOWS.took_datagram(&numbered(10040)));
+    assert!(!ErrorNumbers::WINDOWS.took_datagram(&numbered(10054)));
+    #[cfg(unix)]
+    assert!(!ErrorNumbers::HOST.took_datagram(&numbered(libc::EMSGSIZE)));
+}
+
+const TEST_SOCKET: ReadSocket = ReadSocket {
+    name: "test",
+    place: 0,
+};
+
 /// One socket's errors, and the transport's count of them.
 #[derive(Default)]
 struct Socket {
@@ -101,7 +125,7 @@ struct Socket {
 
 impl Socket {
     fn failed(&mut self, error: &io::Error) -> AfterError {
-        self.errors.failed(error, "test", &self.count)
+        self.errors.failed(error, TEST_SOCKET, &self.count)
     }
 
     /// A read fails with `number`.
@@ -290,17 +314,25 @@ async fn an_error_about_one_datagram_leaves_a_run_as_it_is() {
     }
 }
 
-/// The transport's own refusal took a datagram off the socket, so it ends a
-/// run as any datagram does, and there is no pause after it.
+/// A datagram that is refused, or on Windows cut short by the system, was
+/// read, so it ends a run as any datagram does, there is no pause after it,
+/// and it is no warning.
 #[tokio::test(start_paused = true)]
-async fn a_refused_datagram_is_counted_and_ends_a_run() {
-    let mut socket = Socket::default();
+async fn a_dropped_datagram_is_counted_and_ends_a_run() {
+    let (log, _guard) = LogCapture::start();
     let refused = crate::udp_metadata::invalid_metadata("truncated");
-    socket.fails(numbers::PASSING);
-    assert_eq!(socket.failed(&refused), AfterError::ReadOn);
-    assert!(!socket.errors.pausing());
-    assert_eq!(socket.counted(), 2);
-    assert!(costs_one_datagram(&refused));
+    let cut_short = cfg!(windows).then(|| io::Error::from_raw_os_error(10040));
+    for dropped in [Some(refused), cut_short].into_iter().flatten() {
+        let mut socket = Socket::default();
+        socket.fails(numbers::PASSING);
+        assert_eq!(socket.failed(&dropped), AfterError::ReadOn);
+        assert!(!socket.errors.pausing());
+        assert_eq!(socket.counted(), 2);
+        assert!(costs_one_datagram(&dropped));
+        let logged = log.matching("Dropping a UDP datagram");
+        assert_eq!(logged.last().unwrap().level, Level::DEBUG);
+        assert!(log.matching("about one datagram").is_empty());
+    }
 }
 
 /// An interrupted read isn't counted and leaves a run as it is (#3166).
@@ -369,4 +401,24 @@ async fn the_warnings_go_out_at_most_once_per_interval_and_class() {
     socket.fails(numbers::PASSING);
     assert_eq!(warned(about_one), ["1", "1000"]);
     assert_eq!(warned(passing), ["1", "2"]);
+}
+
+/// Each of a transport's sockets warns for itself: what one reports holds
+/// back no other's warning.
+#[tokio::test(start_paused = true)]
+async fn each_socket_warns_for_itself() {
+    let (log, _guard) = LogCapture::start();
+    let count = ReadErrorCount::default();
+    for number in [numbers::ONE_DATAGRAM, numbers::PASSING] {
+        let error = io::Error::from_raw_os_error(number);
+        for place in 0..MOST_SOCKETS {
+            for _ in 0..2 {
+                let socket = ReadSocket { name: "one", place };
+                ReadErrors::default().failed(&error, socket, &count);
+            }
+        }
+    }
+    let logged = log.matching("UDP receive error");
+    let warned = logged.iter().filter(|e| e.level == Level::WARN).count();
+    assert_eq!((warned, logged.len()), (2 * MOST_SOCKETS, 4 * MOST_SOCKETS));
 }

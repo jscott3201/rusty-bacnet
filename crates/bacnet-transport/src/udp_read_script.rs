@@ -97,8 +97,13 @@ pub(crate) mod numbers {
         libc::EMSGSIZE,
     ];
     #[cfg(windows)]
-    pub(crate) const ONE_DATAGRAM_ALL: &[i32] =
-        &[ws::WSAECONNRESET, ws::WSAENETRESET, ws::WSAEMSGSIZE];
+    pub(crate) const ONE_DATAGRAM_ALL: &[i32] = &[
+        ws::WSAECONNRESET,
+        ws::WSAENETRESET,
+        ws::WSAEHOSTUNREACH,
+        ws::WSAENETUNREACH,
+        ws::WSAEMSGSIZE,
+    ];
 
     /// Passing: the ones the rule names, and one it doesn't list.
     #[cfg(unix)]
