@@ -30,8 +30,18 @@
 //! SubscribeCOVProperty for one property) through the client's managed
 //! subscriptions, which renew it before it lapses. Points the device won't
 //! subscribe are polled instead, all of a device's together in batched
-//! ReadPropertyMultiple requests, and a device that stops answering is
-//! polled after a backoff.
+//! ReadPropertyMultiple requests.
+//!
+//! A request a device leaves unanswered is followed by a probe, one small
+//! read of something else (#3188). Unanswered too, the device is silent:
+//! all its points are unreachable, though the subscribed ones keep their
+//! subscriptions, and it is probed after a wait that grows to a minute until
+//! it answers. Answered, the device is there and
+//! one object, or the request's size, is at fault. The points of that
+//! request are read one at a time: one that answers neither way is
+//! unreachable alone ([`Why::Unanswered`]) and asked for alone until it
+//! answers, and when every one answers, twice in a row, the client asks that
+//! device for less at a time.
 //!
 //! A device that refuses the COV service itself is remembered by its
 //! address ([`CovSupport`]), as an RPM refusal is: its later points are
@@ -82,10 +92,9 @@
 //! device refusing that read changes nothing. A row merely gone from the
 //! discovery table (aged out of a quiet device) is no move, nor are
 //! announcement times: a duplicate starting up while the device misses a
-//! request looks the same. The point stays unreachable, polled after its
-//! backoff. A move doesn't
-//! stick: a point started there later starts as any other, and the
-//! given-up points start again once the address announces itself for the
+//! request looks the same. The point stays unreachable, its device
+//! probed after each wait. A move doesn't stick: a point started there later
+//! starts as any other, and the given-up points start again once the address announces itself for the
 //! instance, or answers a start while the discovery table names it there.
 //! A pinned point stays given up; watch it at the new address, or follow
 //! the instance.
@@ -112,6 +121,7 @@
 
 pub mod hub;
 
+mod asks;
 mod control;
 mod device;
 mod dispatch;
@@ -281,6 +291,8 @@ mod schedule_tests;
 mod scheduler_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod silence_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]

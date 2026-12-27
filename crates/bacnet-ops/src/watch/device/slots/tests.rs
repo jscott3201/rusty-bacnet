@@ -1,9 +1,9 @@
 //! The slot rules on a scheduler built bare beside the lab's hub (#3138): a
 //! start keeps its slot until it ends, a subscription that may linger until
 //! a cancel of it is answered or it lapses, a start that may take a slot
-//! goes after the cancels queued, and while the device backs off its
+//! goes after the cancels queued, and while the device is silent its
 //! cancels wait without holding other requests up, nor for more than one
-//! unanswered poll after it.
+//! unanswered probe after its wait.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -12,16 +12,18 @@ use std::time::Duration;
 
 use bacnet_client::client::Station;
 use bacnet_transport::test_transport::TestTransport;
+use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::super::super::hub::WatchOptions;
-use super::super::super::jobs::{CancelEnd, Polled};
+use super::super::super::jobs::CancelEnd;
 use super::super::super::shared::{DeviceSlot, Running, Shared};
 use super::super::super::test_lab::{LAB, Lab, ai, lab_at, object};
 use super::super::super::{PointOptions, Why};
 use super::super::moves::give_up;
 use super::super::{Device, Done, Holder, Mode, Op, Row};
 use super::Lingering;
+use crate::client::batch::isolate::{ProbeEnd, Probed};
 
 /// A lab whose hub subscribes at most `max` points of a device, or any
 /// number with `None`.
@@ -44,9 +46,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         moves: Default::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
-        backoff: Duration::ZERO,
-        retry_at: None,
-        cancel_turn: false,
+        line: Default::default(),
         schedule: Default::default(),
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
@@ -73,6 +73,7 @@ fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode)
         checked: None,
         suspected: None,
         silenced: None,
+        alone: Default::default(),
     };
     device.rows.insert(process, row);
     device.rows.get_mut(&process).unwrap()
@@ -223,39 +224,36 @@ async fn a_start_that_may_take_a_slot_goes_after_the_cancels() {
     }
 }
 
-/// While the device backs off, its cancels wait and the other ops go; once
-/// the backoff ends, a poll due goes before them until the device answers
-/// one. With no points left, a cancel due in a backoff is dropped, its
-/// subscription counting until it lapses.
+/// Probes that ended so, none lost before.
+fn probed(end: ProbeEnd<u32>) -> Probed<u32> {
+    let missed = Vec::new();
+    Probed { missed, end }
+}
+
+/// The device's silence was found: its first wait, of 10 s, begins.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// While the device is silent, its cancels wait and the other ops go; once
+/// the wait is over, a probe goes before them. With no points left, a cancel
+/// of a silent device is dropped, its subscription counting until it lapses.
 #[tokio::test(start_paused = true)]
-async fn a_cancel_waits_out_the_backoff_holding_nothing_up() {
+async fn a_cancel_waits_out_the_silence_holding_nothing_up() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
-    device.retry_at = Some(Instant::now() + Duration::from_secs(10));
     add(&mut device, 2, 1, Mode::Polled);
+    device.went_silent("no answer");
     cancel(&mut device, 1);
     device.ops.push_back(Op::Locate(LAB));
     assert!(device.launch().is_some(), "the locate goes");
     assert!(matches!(device.ops.front(), Some(Op::Cancel { .. })));
-    assert!(device.launch().is_none(), "the cancel waits; no poll yet");
+    assert!(device.launch().is_none(), "the cancel waits; no probe yet");
     assert_eq!(device.ops.len(), 1);
 
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    assert!(device.launch().is_some(), "the poll goes first");
+    tokio::time::sleep(WAIT).await;
+    assert!(device.launch().is_some(), "the probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel still waits");
-    device.checking = None;
-    device
-        .schedule
-        .ended(Instant::now(), Duration::from_secs(10));
-    assert!(
-        device.launch().is_some(),
-        "with no poll due, the cancel goes"
-    );
-    assert!(device.ops.is_empty());
 
     device.rows.clear();
-    device.retry_at = Some(Instant::now() + Duration::from_secs(10));
-    cancel(&mut device, 1);
     device.lingering.cancelling(1, true);
     assert!(device.launch().is_none());
     assert!(device.ops.is_empty(), "dropped: no point is left");
@@ -267,19 +265,18 @@ async fn a_cancel_waits_out_the_backoff_holding_nothing_up() {
     lab.stop().await;
 }
 
-/// A start drops a cancel of its point's earlier subscription still queued,
-/// which would end the subscription the start makes.
+/// A start drops a cancel of its point's earlier subscription still queued
+/// behind it, which would end the subscription the start makes.
 #[tokio::test(start_paused = true)]
 async fn a_start_drops_its_points_queued_cancel() {
-    let lab = lab(Some(1)).await;
+    let lab = lab(None).await;
     let mut device = bare(&lab);
-    device.retry_at = Some(Instant::now() + Duration::from_secs(10));
     add(&mut device, 1, 0, Mode::Queued);
     let shared = Arc::clone(&device.rows[&1].shared);
     let running = Running::new(&device.inner.registry);
     let target = Station::local(&[2]);
-    device.queue_cancel(&shared, Holder::Alone(running), target, None);
     device.ops.push_back(Op::Start(1));
+    device.queue_cancel(&shared, Holder::Alone(running), target, None);
     let job = device.launch();
     assert!(job.is_some());
     assert!(device.ops.is_empty(), "its cancel is gone");
@@ -288,56 +285,63 @@ async fn a_start_drops_its_points_queued_cancel() {
     lab.stop().await;
 }
 
-/// As a backoff ends with a cancel waiting, a poll due goes first; that
-/// poll unanswered, the cancel goes as the next ends, while a poll answered
-/// gives the next backoff's poll its turn first again. Only a cancel the
-/// device left unanswered backs it off: one never sent doesn't.
+/// As a silent device's wait ends with a cancel queued, a probe goes first;
+/// that one unanswered, the cancel goes as the next wait ends, while an
+/// answer gives the next silence's probe its turn first again.
 #[tokio::test(start_paused = true)]
-async fn one_poll_at_most_goes_before_a_waiting_cancel() {
+async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
+    device.went_silent("no answer");
     cancel(&mut device, 1);
-    device.retry_at = Some(Instant::now());
-    assert!(device.launch().is_some(), "the poll goes first");
+    tokio::time::sleep(WAIT).await;
+    assert!(device.launch().is_some(), "the probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits");
-    // Unanswered: another backoff, over now, with a poll due.
-    device.checking = None;
-    device.retry_at = Some(Instant::now());
+    device.done(Done::Probes(probed(ProbeEnd::Silent(None))));
+    assert!(device.launch().is_none(), "the next wait, twice as long");
+    tokio::time::sleep(2 * WAIT).await;
     assert!(device.launch().is_some(), "the cancel goes");
-    assert!(device.ops.is_empty(), "the cancel went, not a poll");
+    assert!(device.ops.is_empty(), "the cancel went, not a probe");
 
     cancel(&mut device, 1);
-    assert!(device.launch().is_some(), "the poll goes first");
-    let answered = Polled {
-        rows: Vec::new(),
-        stopped: None,
-        unread: Vec::new(),
-        answered: Some(LAB),
-        table: None,
-    };
-    device.polled(answered);
-    assert_eq!(device.retry_at, None, "the device answers");
-    device.retry_at = Some(Instant::now());
-    device.schedule = Default::default();
-    assert!(
-        device.launch().is_some(),
-        "the next backoff's poll goes first"
-    );
+    assert!(device.launch().is_some(), "the probe goes first");
+    assert_eq!(device.ops.len(), 1, "the cancel waits");
+    let value = Ok(Bytes::from_static(&[0x44, 0, 0, 0, 0]));
+    device.done(Done::Probes(probed(ProbeEnd::Answered(2, value))));
+    assert!(!device.line.is_silent(), "the device answers");
+    device.went_silent("no answer");
+    tokio::time::sleep(WAIT).await;
+    assert!(device.launch().is_some(), "the next one's probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits again");
+    drop(device);
+    lab.stop().await;
+}
 
-    let Some(Op::Cancel { holder, .. }) = device.ops.pop_front() else {
-        panic!("the cancel queued");
+/// Only a cancel the device left unanswered raises a doubt of it, which a
+/// probe settles before anything else goes: one never sent doesn't.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_left_unanswered_is_followed_by_a_probe() {
+    let lab = lab(Some(1)).await;
+    let mut device = bare(&lab);
+    add(&mut device, 2, 1, Mode::Polled);
+    device.schedule.read_first(Instant::now(), WAIT);
+    let ended = |device: &mut Device<TestTransport>, end| {
+        cancel(device, 1);
+        let Some(Op::Cancel { holder, .. }) = device.ops.pop_front() else {
+            panic!("the cancel queued");
+        };
+        device.done(Done::Cancelled(1, holder, end));
     };
-    device.retry_at = None;
-    device.done(Done::Cancelled(1, holder, CancelEnd::Unsent));
-    assert!(!device.backing_off(), "nothing went out to go unanswered");
+    ended(&mut device, CancelEnd::Unsent);
+    assert!(device.launch().is_none(), "nothing went out unanswered");
+    ended(&mut device, CancelEnd::Unanswered);
+    assert!(!device.line.is_silent(), "its object may be why");
     cancel(&mut device, 1);
-    let Some(Op::Cancel { holder, .. }) = device.ops.pop_front() else {
-        panic!("the cancel queued");
-    };
-    device.done(Done::Cancelled(1, holder, CancelEnd::Unanswered));
-    assert!(device.backing_off(), "left unanswered");
+    assert!(device.launch().is_some(), "the probe");
+    assert_eq!(device.ops.len(), 1, "before the next cancel");
+    device.done(Done::Probes(probed(ProbeEnd::Silent(None))));
+    assert!(device.line.is_silent(), "left unanswered too");
     drop(device);
     lab.stop().await;
 }

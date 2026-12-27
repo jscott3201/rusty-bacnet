@@ -258,14 +258,13 @@ impl<T: TransportPort + 'static> Device<T> {
         })
     }
 
-    /// Whether the device at the address is failing: in its backoff, or a
-    /// point there unreachable.
+    /// Whether the device at the address is failing: silent, or a point
+    /// there unreachable for more than its own object's silence.
     fn failing(&self) -> bool {
-        self.backing_off()
-            || self
-                .rows
-                .values()
-                .any(|row| row.shared.lock().snapshot.state == Phase::Unreachable)
+        let unreachable = |row: &Row| {
+            !row.alone.is_silent() && row.shared.lock().snapshot.state == Phase::Unreachable
+        };
+        self.line.is_silent() || self.rows.values().any(unreachable)
     }
 
     /// Whether no route to the address is known for the points of
@@ -372,9 +371,9 @@ impl<T: TransportPort + 'static> Device<T> {
                  which one it is isn't confirmed; watch it by its address"
             ),
             Skipped::TableFull => format!(
-                "the discovery table is full, so the device's own claim to device {instance} \
-                 may have been dropped, and its place at {at} isn't confirmed; watch it by its \
-                 address"
+                "the discovery table is full, or was during the lookup, so the device's own claim \
+                 to device {instance} may have been dropped, and its place at {at} isn't \
+                 confirmed; watch it by its address"
             ),
             Skipped::Unsent => format!(
                 "the Who-Is for device {instance} couldn't be sent, so its place at {at} isn't \

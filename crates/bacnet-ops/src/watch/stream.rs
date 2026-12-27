@@ -40,6 +40,13 @@ pub const MAX_WATCHED: usize = 4096;
 /// How a watched point's watch goes, with the reason when it isn't
 /// subscribed. One `match` says what to do: wait, read on, or watch the
 /// point somewhere else.
+///
+/// [`Subscribed`](Self::Subscribed) and [`Polled`](Self::Polled) say that
+/// the point's last request was answered, but for a subscribed point's check
+/// read ([`Update::check_failures`] counts those that gave no value). They
+/// don't say that its value is fresh: a device that answers slowly, or one
+/// with many points, is read less often than asked for. [`Update::updated`]
+/// gives the value's age; compare it with the poll interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum State {
@@ -74,16 +81,30 @@ pub enum State {
         /// Why it isn't subscribed.
         why: Why,
     },
-    /// The device didn't answer the last request: polled again after a
-    /// backoff that grows to a minute, then as [`Polled`](Self::Polled)
-    /// once it answers. `why` it isn't subscribed: any of the reasons a
-    /// polled point carries, or [`Why::Missing`] while no route to a
-    /// remote address is known. A following point
-    /// ([`Binding::Follows`](super::Binding::Follows)) whose address another
-    /// device answers at now is unreachable for [`Why::Replaced`] while the
-    /// hub looks for its device (#2795).
+    /// The device is silent: it answered neither a request nor the probes
+    /// sent after it, each a small read of something else
+    /// ([`WatchSettings::silent_after`](super::WatchSettings::silent_after)).
+    /// All its points are unreachable at once, and it is probed after a wait
+    /// that grows to a minute; its first answer has them read again. `why` is
+    /// the reason a polled point had, any of those it carries.
+    ///
+    /// A subscribed point is unreachable for [`Why::NoAnswer`], as no
+    /// notification can be expected, and keeps its subscription, which is
+    /// renewed as before. It is [`Subscribed`](Self::Subscribed) again, with
+    /// no new subscription, by a notification or by the first read once the
+    /// device answers. Only a renewal that fails has it polled, for
+    /// [`Why::Lapsed`].
+    ///
+    /// Or the device answers, but not for this point, which is asked for
+    /// alone until it does ([`Why::Unanswered`]).
+    ///
+    /// Or no way to a remote address is known, nor ever was
+    /// ([`Why::Missing`]). Or, for a following point
+    /// ([`Binding::Follows`](super::Binding::Follows)), another device
+    /// answers at its address now, and the hub looks for its own
+    /// ([`Why::Replaced`], #2795).
     Unreachable {
-        /// Why it isn't subscribed.
+        /// Why it isn't subscribed, or why no notification is expected.
         why: Why,
     },
     /// Given up: nothing more is sent for it, and nothing its address
@@ -91,8 +112,8 @@ pub enum State {
     /// answers at another address now, so watch the point there (or follow
     /// its instance); [`Why::Replaced`]: another device answers at a pinned
     /// point's address now. Either way the point starts again if its
-    /// address answers for its instance again. [`Why::Missing`]: no route
-    /// to the address is known, and the hub's settings say not to wait. A
+    /// address answers for its instance again. [`Why::Missing`]: no way to
+    /// the address was ever known, and the hub's settings say not to wait. A
     /// following point is never given up for a move or for another device
     /// at its address ([`Update::moved`]).
     Gone {
@@ -179,14 +200,20 @@ pub struct Update {
     pub via: Option<Via>,
     /// When the latest values came, by the wall clock: what an application
     /// shows, logs or hands on with the value; `elapsed()` is its age
-    /// unless the clock was set meanwhile.
+    /// unless the clock was set meanwhile. A state of
+    /// [`Subscribed`](State::Subscribed) or [`Polled`](State::Polled)
+    /// doesn't say that the value is fresh, so an application that needs to
+    /// know compares this age with its poll interval, or with
+    /// [`check_every`](super::WatchSettings::check_every) for a subscribed
+    /// point.
     pub updated: Option<SystemTime>,
     /// What is known of this point's COV subscription.
     pub cov: CovSupport,
     /// Check reads that gave no value of the watched property (#3137,
     /// [`WatchSettings::check_every`](super::WatchSettings::check_every)):
     /// counted, and an update comes with each, but the point stays as it
-    /// was while its notifications are current.
+    /// was while its notifications are current. None goes to a silent
+    /// device, so none counts then.
     pub check_failures: u64,
     /// Check reads that found the point's subscription silent
     /// ([`Why::Silent`]).

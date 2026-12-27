@@ -80,6 +80,7 @@ fn snapshot(source: Option<hub::Source>, why: Option<Why>, note: Option<&str>) -
 #[test]
 fn a_snapshot_reads_as_the_row_source() {
     let poll = Some(hub::Source::Poll);
+    let cov = Some(hub::Source::Cov);
     let cases = [
         (snapshot(None, None, None), None),
         (
@@ -93,6 +94,12 @@ fn a_snapshot_reads_as_the_row_source() {
         (
             snapshot(poll, Some(Why::NoAnswer("timeout".into())), None),
             Some(Source::Polled("no answer: timeout".into())),
+        ),
+        (
+            snapshot(poll, Some(Why::Unanswered), Some("timeout")),
+            Some(Source::Polled(
+                "the device answers, but not for this point".into(),
+            )),
         ),
         (
             snapshot(poll, Some(Why::Lapsed(Some("timeout".into()))), None),
@@ -143,6 +150,16 @@ fn a_snapshot_reads_as_the_row_source() {
             Some(Source::Polled(
                 "notifications name device 1002, which can't be told apart".into(),
             )),
+        ),
+        // Its device silent, or its object once the device is back: still
+        // subscribed.
+        (
+            snapshot(cov, Some(Why::NoAnswer("timeout".into())), Some("timeout")),
+            Some(Source::Cov { lifetime: 60 }),
+        ),
+        (
+            snapshot(cov, Some(Why::Unanswered), Some("timeout")),
+            Some(Source::Cov { lifetime: 60 }),
         ),
         // Between the steps of a change: no source yet.
         (snapshot(poll, None, Some("timeout")), None),

@@ -118,7 +118,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 owner,
                 retry_apdu,
             } = *wait_for;
-            let retry = retry_apdu.is_some() && *retries_sent < u16::from(max_retries);
+            let retry = retry_apdu.is_some()
+                && *retries_sent < u16::from(max_retries)
+                && !attempts::spent(*retries_sent);
             // The expiry and, for a retry with nothing to resend,
             // the cancel are one step under the TSM lock.
             let expiration = {
@@ -139,6 +141,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         return Expired::End(Err(Error::Timeout(request_timeout)));
                     };
                     *retries_sent += 1;
+                    attempts::again(*retries_sent);
                     if self.outcomes.is_some() {
                         outcome::retried();
                     }

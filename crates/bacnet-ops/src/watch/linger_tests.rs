@@ -1,8 +1,8 @@
 //! A subscription the device may still hold counts against the cap on its
 //! subscriptions until a cancel of it is answered or it lapses (#3138), a
-//! cancel that never went out included, and a cancel that waits out the
-//! device's backoff holds no poll or check up, nor waits for more than one
-//! unanswered poll. The lab counts the most of the hub's subscriptions the
+//! cancel that never went out included, and a cancel that waits for a silent
+//! device holds no probe up, nor waits for more than one unanswered after
+//! a wait. The lab counts the most of the hub's subscriptions the
 //! device held at once.
 
 use std::sync::atomic::Ordering;
@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::hub::{Backoff, Lease, Snapshot, Source, WatchOptions};
-use super::test_lab::{Lab, RPM, SUBSCRIBE_COV, ai, object, settle};
+use super::hub::{Backoff, Lease, Phase, Snapshot, Source, WatchOptions};
+use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, object, settle};
 use super::{PointOptions, Why};
 
 /// The check interval of these tests.
@@ -88,21 +88,22 @@ fn first_sent(lab: &Lab, service: u8, from: Instant) -> Option<Instant> {
 }
 
 /// Mute the device until a request is sent at or after `from` and its one
-/// second has passed unanswered: the device backs off.
+/// second has passed unanswered, and the probe's after it: the device is
+/// silent.
 async fn unanswered(lab: &Lab, service: u8, from: Instant) {
     lab.quirks.muted.store(true, Ordering::Relaxed);
     let what = || format!("a request of service {service}");
     waiting_for(|| lab.sent(service, from) > 0, what).await;
+    tokio::time::sleep(Duration::from_millis(2_250)).await;
     lab.quirks.muted.store(false, Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_millis(1_250)).await;
 }
 
-/// Cap 2, A and B subscribed, the device backing off: A removed then, with
-/// no start queued, keeps its slot while its cancel waits, so a point added
-/// next is polled until that cancel is answered after the backoff, the poll
-/// due then going first.
+/// Cap 2, A and B subscribed, the device silent: A removed then keeps its
+/// slot while its cancel waits, so a point added next subscribes only once
+/// that cancel is answered, after the poll that goes first as the device
+/// answers again.
 #[tokio::test(start_paused = true)]
-async fn a_point_removed_in_a_backoff_keeps_its_slot_until_its_cancel_is_answered() {
+async fn a_point_removed_in_a_silence_keeps_its_slot_until_its_cancel_is_answered() {
     let options = WatchOptions {
         check_every: Some(EVERY),
         ..WatchOptions::default()
@@ -112,26 +113,27 @@ async fn a_point_removed_in_a_backoff_keeps_its_slot_until_its_cancel_is_answere
     let b = lease(&lab, 2, PointOptions::default());
     watching(&a, subscribed).await;
     watching(&b, subscribed).await;
-    // A check read goes unanswered.
-    unanswered(&lab, RPM, Instant::now()).await;
+    // A check read goes unanswered, and so does the point added next.
+    lab.quirks.muted.store(true, Ordering::Relaxed);
+    let from = Instant::now();
+    waiting_for(|| lab.sent(RPM, from) > 0, || "a check".into()).await;
+    tokio::time::sleep(Duration::from_millis(2_250)).await;
     let dropped = Instant::now();
     drop(a);
     settle().await;
     let e = lease(&lab, 3, PointOptions::default());
-    watching(&e, capped_now).await;
+    let unanswered = |s: &Snapshot| matches!(s.why, Some(Why::NoAnswer(_)));
+    watching(&e, unanswered).await;
+    tokio::time::sleep(Duration::from_millis(1_250)).await;
+    lab.quirks.muted.store(false, Ordering::Relaxed);
     assert_eq!(lab.sent(SUBSCRIBE_COV, dropped), 0, "the cancel waits");
     watching(&e, subscribed).await;
     assert_eq!(most(&lab), 2, "{:?}", lab.services());
     let cancel = first_sent(&lab, SUBSCRIBE_COV, dropped).unwrap();
-    let poll = lab
-        .sent_at(RPM)
-        .into_iter()
-        .rfind(|at| *at <= cancel)
-        .unwrap();
+    let poll = lab.sent_at(RPM).into_iter().rfind(|at| *at <= cancel);
     assert!(
-        poll > dropped + Duration::from_secs(5),
-        "the backoff's poll went first: {:?}",
-        poll - dropped
+        poll.is_some_and(|at| at > dropped),
+        "the poll goes first as the device answers again"
     );
     let table: Vec<_> = lab.table().await;
     assert_eq!(table.len(), 2, "{table:?}");
@@ -140,12 +142,11 @@ async fn a_point_removed_in_a_backoff_keeps_its_slot_until_its_cancel_is_answere
     lab.stop().await;
 }
 
-/// Cap 1, A subscribed, B polled with its subscription due again after a
-/// wait: B raised while the device backs off ranks A out, and A's cancel
-/// waits for the backoff to end, so B subscribes only once the device has
-/// let A's subscription go.
+/// Cap 1, A subscribed, B not started yet: B raised while the device is
+/// silent ranks A out, and A's cancel waits for the device to answer, so B
+/// subscribes only once the device has let A's subscription go.
 #[tokio::test(start_paused = true)]
-async fn a_raise_in_a_backoff_waits_for_the_cancel_it_needs() {
+async fn a_raise_in_a_silence_waits_for_the_cancel_it_needs() {
     let options = WatchOptions {
         retry_cov: Backoff::fixed(Duration::from_secs(20)),
         ..WatchOptions::default()
@@ -153,14 +154,11 @@ async fn a_raise_in_a_backoff_waits_for_the_cancel_it_needs() {
     let lab = capped(1, options).await;
     let a = lease(&lab, 1, PointOptions::default());
     watching(&a, subscribed).await;
-    // B's first read and its first poll go unanswered: it waits to be
-    // subscribed again, and the device backs off.
-    lab.quirks.muted.store(true, Ordering::Relaxed);
+    // B's first read and the probe after it go unanswered.
     let from = Instant::now();
+    lab.quirks.muted.store(true, Ordering::Relaxed);
     let b = lease(&lab, 2, PointOptions::default());
-    waiting_for(|| lab.sent(RPM, from) >= 2, || "B's two reads".into()).await;
-    lab.quirks.muted.store(false, Ordering::Relaxed);
-    tokio::time::sleep(Duration::from_millis(1_250)).await;
+    unanswered(&lab, RPM, from).await;
     assert!(b.snapshot().why.is_some(), "{:?}", b.snapshot());
     let raised = Instant::now();
     let ahead = lease(&lab, 2, PointOptions::default().with_priority(5));
@@ -169,7 +167,7 @@ async fn a_raise_in_a_backoff_waits_for_the_cancel_it_needs() {
     let cancel = first_sent(&lab, SUBSCRIBE_COV, raised).unwrap();
     assert!(
         cancel > raised + Duration::from_secs(5),
-        "after the backoff: {:?}",
+        "after the wait: {:?}",
         cancel - raised
     );
     assert!(capped_now(&a.snapshot()), "{:?}", a.snapshot());
@@ -274,13 +272,13 @@ async fn what_may_linger_counts_for_the_next_scheduler() {
     lab.stop().await;
 }
 
-/// A cancel that waits out the device's backoff holds no poll or check
-/// up: the poll goes first as the backoff ends, the subscribed point's
-/// check riding in it, and, that poll unanswered, the cancel goes as the
-/// next backoff ends. Unanswered too, its subscription counts until it
-/// lapses, and only then does the polled point subscribe.
+/// A cancel that waits for a silent device holds no probe up: that goes
+/// first as the wait ends, and, that probe unanswered, the cancel goes as
+/// the next wait ends. Unanswered too, its subscription counts until it
+/// lapses, and only then does the polled point subscribe. The subscribed
+/// point's checks wait for the device, so none counts as failed.
 #[tokio::test(start_paused = true)]
-async fn polls_and_checks_go_while_a_cancel_waits() {
+async fn probes_go_while_a_cancel_waits() {
     let options = WatchOptions {
         check_every: Some(EVERY),
         ..WatchOptions::default()
@@ -292,20 +290,22 @@ async fn polls_and_checks_go_while_a_cancel_waits() {
     watching(&a, subscribed).await;
     watching(&b, subscribed).await;
     watching(&c, capped_now).await;
-    // C's poll goes unanswered, and the device stays silent.
+    // C's poll goes unanswered, and the device is silent.
     lab.quirks.muted.store(true, Ordering::Relaxed);
     let from = Instant::now();
     waiting_for(|| lab.sent(RPM, from) > 0, || "C's poll".into()).await;
-    tokio::time::sleep(Duration::from_millis(1_250)).await;
+    tokio::time::sleep(Duration::from_millis(2_250)).await;
     let dropped = Instant::now();
     drop(a);
     tokio::time::sleep(Duration::from_secs(80)).await;
-    let polls = lab.sent(RPM, dropped);
-    assert!(polls >= 2, "{polls} polls");
+    let probes = lab.sent(RP, dropped);
+    assert!(probes >= 2, "{probes} probes");
+    assert_eq!(lab.sent(RPM, dropped), 0, "no poll");
     assert_eq!(lab.sent(SUBSCRIBE_COV, dropped), 1, "the cancel, once");
     let cancel = first_sent(&lab, SUBSCRIBE_COV, dropped).unwrap();
-    assert!(first_sent(&lab, RPM, dropped).is_some_and(|poll| poll < cancel));
-    assert!(b.snapshot().check_failures >= 1, "{:?}", b.snapshot());
+    assert!(first_sent(&lab, RP, dropped).is_some_and(|probe| probe < cancel));
+    let cut = b.snapshot();
+    assert_eq!((cut.state, cut.check_failures), (Phase::Unreachable, 0));
     lab.quirks.muted.store(false, Ordering::Relaxed);
     watching(&c, subscribed).await;
     let lifetime = WatchOptions::default().lifetime.duration();
@@ -348,35 +348,38 @@ async fn a_cancel_never_sent_frees_its_slot_when_its_subscription_lapses() {
     lab.stop().await;
 }
 
-/// Cap 1, the device answering everything but its polls: a cancel queued
-/// while it backs off waits for the one poll that goes first as the
-/// backoff ends, and, that poll unanswered too, goes as the next backoff
-/// ends, so the slot it holds frees.
+/// Cap 1, the device answering everything but reads: a cancel queued while
+/// it counts as silent waits for the one probe that goes first as the wait
+/// ends, and, that probe unanswered too, goes as the next wait ends, so the
+/// slot it holds frees.
 #[tokio::test(start_paused = true)]
-async fn a_cancel_waits_for_one_unanswered_poll_at_most() {
+async fn a_cancel_waits_for_one_unanswered_probe_at_most() {
     let lab = capped(1, WatchOptions::default()).await;
     let a = lease(&lab, 1, PointOptions::default());
     let b = lease(&lab, 2, PointOptions::default());
     watching(&a, subscribed).await;
     watching(&b, capped_now).await;
-    lab.quirks.swallow_rpm.store(true, Ordering::Relaxed);
+    lab.silent(|silent| silent.reads = true);
     let from = Instant::now();
     waiting_for(|| lab.sent(RPM, from) > 0, || "B's poll".into()).await;
-    tokio::time::sleep(Duration::from_millis(1_250)).await;
+    tokio::time::sleep(Duration::from_millis(2_250)).await;
     let dropped = Instant::now();
     drop(a);
     let gone = || lab.sent(SUBSCRIBE_COV, dropped) > 0;
-    let what = || format!("the cancel, after {:?}", lab.sent_at(RPM));
+    let what = || format!("the cancel, after {:?}", lab.sent_at(RP));
     waiting_for(gone, what).await;
     let cancel = first_sent(&lab, SUBSCRIBE_COV, dropped).unwrap();
-    let polls = lab.sent_at(RPM);
-    let between = polls.iter().filter(|at| **at > dropped && **at < cancel);
-    assert_eq!(between.count(), 1, "one poll went first: {polls:?}");
+    let probes = lab.sent_at(RP);
+    let between = probes.iter().filter(|at| **at > dropped && **at < cancel);
+    assert_eq!(between.count(), 1, "one probe went first: {probes:?}");
     let table = lab.table().await;
     let of_a = table
         .iter()
         .any(|s| s.monitored_property_reference.object_identifier == ai(1));
     assert!(!of_a, "A's cancelled: {table:?}");
+    // The cancel answered: the device is there, and polled at once.
+    settle().await;
+    assert!(lab.sent(RPM, cancel) > 0, "{:?}", lab.services());
     drop(b);
     settle().await;
     lab.stop().await;

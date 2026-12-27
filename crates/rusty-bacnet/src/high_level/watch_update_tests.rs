@@ -59,7 +59,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
     let error = "BACnet reject: unrecognized-service".to_owned();
     let mstp = DeviceAddress::local(&[9]).unwrap();
     let bip = DeviceAddress::local(&[192, 168, 1, 20, 0xBA, 0xC0]).unwrap();
-    let cases: [(Why, AddressStyle, Fields); 10] = [
+    let cases: [(Why, AddressStyle, Fields); 11] = [
         (
             Why::Refused(error.clone()),
             AddressStyle::Bip,
@@ -84,6 +84,19 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
                 None,
                 None,
                 "the device didn't answer the read or the subscription: timeout".into(),
+            ),
+        ),
+        (
+            Why::Unanswered,
+            AddressStyle::Bip,
+            (
+                "unanswered",
+                None,
+                None,
+                None,
+                None,
+                None,
+                "the device answers, but not for this point".into(),
             ),
         ),
         (

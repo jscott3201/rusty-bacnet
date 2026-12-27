@@ -220,6 +220,33 @@ async fn a_busy_router_and_reason_3_leave_the_request_to_its_retries() {
     }
 }
 
+/// A request sent once (#3188) to a busy router ends after its one timeout
+/// and names the router, as a request that ran out of retries does.
+#[tokio::test(start_paused = true)]
+async fn a_request_sent_once_names_a_busy_router() {
+    let mut rig = Rig::new().await;
+    let client = Arc::clone(&rig.client);
+    let task = tokio::spawn(async move {
+        let to = Station::routed(&ROUTER, DNET, &DADR);
+        let write = ConfirmedServiceChoice::WRITE_PROPERTY;
+        let write = client.confirmed_request(&to, write, &[0x41]);
+        crate::host::with_attempts(std::num::NonZeroU8::new(1), &Arc::default(), write).await
+    });
+    rig.next().await;
+    let sent = Instant::now();
+    rig.reject(&ROUTER, RejectMessageReason::ROUTER_BUSY, DNET)
+        .await;
+    let ended = task.await.unwrap();
+    assert!(
+        matches!(ended, Err(Error::RouterBusyTimeout(_))),
+        "{ended:?}"
+    );
+    assert_eq!(sent.elapsed(), TIMEOUT);
+    rig.quiet().await;
+    rig.settled();
+    rig.stop().await;
+}
+
 /// The path's note of a busy reject goes with its request, however the
 /// request ends: cut off by the client's stop, or dropped by its caller.
 /// It names the transaction, and a lease held past a stop waits for

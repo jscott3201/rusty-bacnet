@@ -23,7 +23,8 @@ pub enum Via {
     /// [`WatchSettings::check_every`](super::WatchSettings::check_every)): the
     /// value the device holds, read beside its notifications. Its update
     /// moves [`Update::updated`](super::Update::updated) on even when the
-    /// value is unchanged, as word that the point was current then.
+    /// value is unchanged, as word that the point was current then. Or the
+    /// first read of one after its device was silent (#3188).
     Check,
 }
 

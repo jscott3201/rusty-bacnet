@@ -910,20 +910,7 @@ impl<T: TransportPort + 'static> Client<T> {
                 }
             }
         }
-        {
-            let mut limits = lock(&self.shared.rpm_limits);
-            if missed {
-                limits.clear();
-            }
-            for (address, named) in &changed {
-                if limits
-                    .get(address)
-                    .is_some_and(|&(instance, _)| Some(instance) != *named)
-                {
-                    limits.remove(address);
-                }
-            }
-        }
+        self.forget_sizes(&changed, missed);
         if missed || changed.iter().any(|(_, named)| named.is_none()) {
             lock(&self.shared.follows).retain(|_, entry| entry.strong_count() > 0);
         }

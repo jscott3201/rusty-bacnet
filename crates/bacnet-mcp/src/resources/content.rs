@@ -212,6 +212,7 @@ pub(crate) fn why_body(why: Option<&Why>) -> Value {
             json!({ "kind": "foreign-sender", "sender": sender })
         }
         Some(Why::NoAnswer(_)) => kind("no-answer"),
+        Some(Why::Unanswered) => kind("unanswered"),
         Some(Why::Full(_)) => kind("full"),
         Some(Why::Lapsed(_)) => kind("lapsed"),
         Some(Why::Missing) => kind("missing"),

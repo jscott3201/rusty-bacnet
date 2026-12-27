@@ -937,6 +937,7 @@ fn no_apdu_bucket(transport_limit: u16) -> Error {
     Error::InvalidConfig(Refusal::new(label).with_value(u64::from(transport_limit)))
 }
 
+pub(crate) mod attempts;
 mod audit;
 #[cfg(feature = "ipv6")]
 mod builder_bip6;
