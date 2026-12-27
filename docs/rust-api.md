@@ -10584,6 +10584,25 @@ client remembers up to 256 peers (a routed peer apart from its router),
 forgets the oldest to make room, and forgets them all when it ends. A
 window of one is unchanged.
 
+### Segmented answers
+
+An answer too long for one APDU comes as segments: 256 at most, or as many as
+`ClientConfig::max_segments` allows when that is lower. The client
+acknowledges the first as soon as it arrives, whatever window the device
+proposes: a device sends that one alone and waits for the window (Clauses
+5.4.4.3 and 5.4.5.3, #3256). After it, the client acknowledges the last
+segment of each window and the final one. Its Segment-ACKs state the window
+the first segment proposed, held between 1 and 127.
+
+A device that sends its whole first window without waiting doesn't follow the
+standard. If it takes any Segment-ACK as progress, it sends up to one window
+less one segment again and waits for nothing; when that was the whole answer,
+the client has it already and aborts each repeat, as it does any segment of
+an answer it no longer waits for. If the device ignores every Segment-ACK but the one for the
+end of its own window, it waits for its segment timeout about twice in each
+window, or the read fails. No such device is known, and the client does
+nothing special for one.
+
 ### Choosing the client transport at runtime
 
 The B/IP, B/IPv6 and SC builders also offer `build_any()`, returning

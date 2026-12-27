@@ -574,15 +574,18 @@ struct SegmentedReceiveState {
     reply_network: Option<NpduAddress>,
     /// Next expected sequence number (for gap detection).
     expected_next_seq: u8,
-    /// Last sequence number in the previously completed receive window.
+    /// Last sequence number in the previously completed receive window; the
+    /// first segment is one of its own.
     initial_sequence_number: u8,
     /// Last segment accepted in order.
     last_sequence_number: u8,
     /// Duplicates silently discarded in the current receive window.
     duplicate_count: u8,
-    /// Window position counter for per-window SegmentAck (Clause 5.2.2).
+    /// Segments taken in order since the last positive acknowledgement. By
+    /// Clause 5.4.4.4 a window also begins anew after a negative one for a
+    /// gap, which this count doesn't do yet (#3257).
     window_position: u8,
-    /// Window size accepted for this receive session.
+    /// Window size this session answers with, 1 to 127 (Clause 5.4.4.3).
     actual_window_size: u8,
     /// How many distinct segments have been stored.
     ///

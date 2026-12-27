@@ -412,29 +412,26 @@ async fn a_request_refused_in_doubt_keeps_no_reason_4_from_a_smaller_one() {
 }
 
 /// Once a segment of the device's answer was taken, the request reached the
-/// device, whatever the time: with no SegmentACK sent yet, and with the last
-/// one's window over while the client waits for the next segment.
+/// device, whatever the time: just after the client acknowledged the first
+/// one, which it does at once whatever window the device proposes (#3256),
+/// and with that SegmentACK's window over while the client waits for the
+/// next segment.
 #[tokio::test(start_paused = true)]
 async fn a_request_whose_answer_has_begun_reached_the_device() {
-    let mut path = Path::at(DEFAULTS, None).await;
-    let (task, invoke_id) = path.read().await;
-    path.segment(invoke_id, 0, true, 2).await;
-    taken().await;
-    assert!(path.outbound.try_recv().is_err(), "a SegmentACK went");
-    assert!(!path.ends_at_once(task).await.single_frame);
-    // No other frame went, so the next one is as sure as ever.
-    taken().await;
-    assert!(path.refused_at_once().await.single_frame);
-    path.stop().await;
-
     // A window of 3 s, and a wait of four segment timeouts, 12 s.
-    let mut path = Path::at(ONE_TRY, None).await;
-    let (task, invoke_id) = path.read().await;
-    path.segment(invoke_id, 0, true, 1).await;
-    path.other_frame(DNET).await;
-    sleep(ONE_TRY.window() + Duration::from_secs(1)).await;
-    assert!(!path.ends_at_once(task).await.single_frame);
-    path.stop().await;
+    for after in [Duration::ZERO, ONE_TRY.window() + Duration::from_secs(1)] {
+        for proposed in [1, 4] {
+            let mut path = Path::at(ONE_TRY, None).await;
+            let (task, invoke_id) = path.read().await;
+            path.segment(invoke_id, 0, true, proposed).await;
+            path.other_frame(DNET).await;
+            sleep(after).await;
+            let in_doubt = (path.client.routed_path_limits).other_frame_in_doubt(&ROUTER, DNET);
+            assert_eq!(in_doubt, after.is_zero(), "the SegmentACK's own note");
+            assert!(!path.ends_at_once(task).await.single_frame);
+            path.stop().await;
+        }
+    }
 }
 
 /// The SegmentACKs of an answered request may be refused once the next
@@ -442,20 +439,22 @@ async fn a_request_whose_answer_has_begun_reached_the_device() {
 /// device.
 #[tokio::test(start_paused = true)]
 async fn an_earlier_answers_segment_acks_put_the_next_request_in_doubt() {
-    let mut path = Path::at(DEFAULTS, None).await;
-    let (task, invoke_id) = path.read().await;
-    for (sequence_number, more_follows) in [(0, true), (1, false)] {
-        path.segment(invoke_id, sequence_number, more_follows, 1)
-            .await;
-        let ack = decode_npdu(path.other_frame(DNET).await.npdu).unwrap();
-        assert!(matches!(
-            apdu::decode_apdu(ack.payload).unwrap(),
-            Apdu::SegmentAck(_)
-        ));
+    for window in [1, 4] {
+        let mut path = Path::at(DEFAULTS, None).await;
+        let (task, invoke_id) = path.read().await;
+        for (sequence_number, more_follows) in [(0, true), (1, false)] {
+            path.segment(invoke_id, sequence_number, more_follows, window)
+                .await;
+            let ack = decode_npdu(path.other_frame(DNET).await.npdu).unwrap();
+            assert!(matches!(
+                apdu::decode_apdu(ack.payload).unwrap(),
+                Apdu::SegmentAck(_)
+            ));
+        }
+        assert_eq!(task.await.unwrap().unwrap().len(), 32);
+        assert!(!path.refused_at_once().await.single_frame);
+        path.stop().await;
     }
-    assert_eq!(task.await.unwrap().unwrap().len(), 32);
-    assert!(!path.refused_at_once().await.single_frame);
-    path.stop().await;
 }
 
 /// A path on a link that holds each frame to station 33 for ever when
