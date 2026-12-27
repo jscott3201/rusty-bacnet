@@ -123,6 +123,30 @@ async fn a_long_unit_changes_no_points_state() {
     lab.stop().await;
 }
 
+/// A poll that waits for a unit is running, not late (#3188): it goes at
+/// the unit's end, the polls due while it waited are skipped, and the next
+/// go at the instants they were due at before.
+#[tokio::test(start_paused = true)]
+async fn a_poll_behind_a_unit_keeps_the_instants_of_the_next() {
+    let lab = Lab::start(polled_every_second()).await;
+    let polled = lab.hub.watch(object(nc(1))).unwrap();
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    let last = *lab.sent_at(RPM).last().unwrap();
+    let device = lab.client.device(LAB).await.unwrap();
+    let work = async {
+        device.read("bv:1 pv").await.unwrap();
+        tokio::time::sleep_until(last + Duration::from_millis(2_750)).await;
+    };
+    device.together(TogetherOptions::default(), work).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut polls = lab.sent_at(RPM);
+    polls.retain(|at| *at > last);
+    let polls: Vec<u128> = polls.iter().map(|at| (*at - last).as_millis()).collect();
+    assert_eq!(polls, [2_750, 3_000, 4_000]);
+    drop((polled, device));
+    lab.stop().await;
+}
+
 /// A cancel that gives up waiting for its turn behind a unit is no silence
 /// of the device's: the poll that waits behind it goes at the unit's end,
 /// not after the backoff an unanswered request brings.
