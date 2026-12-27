@@ -5421,10 +5421,19 @@ class BacnetNetworkRejectError(BacnetError):
             request had sent, so the device never received it. ``None``
             when the device may have it, and a write may have taken
             effect: once a retry or a segment went first, and when the
-            reject may have been for an earlier request to that network,
-            since a reject names no request (#3240). After a request to
+            reject may have been for an earlier request to that network
+            (#3240) or another message the client sent there, such as the
+            acknowledgment of a notification or an unconfirmed request
+            (#3244), since a reject names no request. After a request to
             that network got no answer, the ones that follow each other to
-            a router that refuses it all say ``None``.
+            a router that refuses it all say ``None``. A client that takes
+            confirmed notifications (COV or events) from behind that router
+            acknowledges them all the time, so nearly every request refused
+            there says ``None``: the reject may have been for an
+            acknowledgment, so that is no fault. A ``watch()`` doesn't cause
+            it, however many points it has. On an endpoint it is always
+            ``None``: its server sends over the same link, and the reject
+            may have been for one of its messages.
     """
     reason: int
     network: int

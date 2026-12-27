@@ -2,7 +2,8 @@
 //! retry (#2651), at the node's default timing (6000 ms, 3 retries): the
 //! path is free at once, and for the 24 s window a reason 4 for a
 //! smaller request is dropped and counted, as on a standalone client. A reject
-//! for a frame within the 228-octet floor is dropped too (#2665).
+//! for a frame within the 228-octet floor is dropped too (#2665). And what a
+//! refused request says of the device beside a server (#3244).
 use super::*;
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use bacnet_encoding::apdu::SimpleAck;
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_npdu::{NetworkMessageType, RejectMessageReason};
 use bacnet_types::enums::ConfirmedServiceChoice;
+use bacnet_types::error::Error;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -69,22 +71,18 @@ fn ack(lab: &Lab, invoke_id: u8) {
     from_router(lab, None, apdu.freeze());
 }
 
-fn reject(lab: &Lab) {
+fn reject(lab: &Lab, reason: RejectMessageReason) {
     from_router(
         lab,
         Some(NetworkMessageType::REJECT_MESSAGE_TO_NETWORK),
-        Bytes::from(vec![
-            RejectMessageReason::MESSAGE_TOO_LONG.to_raw(),
-            (DNET >> 8) as u8,
-            DNET as u8,
-        ]),
+        Bytes::from(vec![reason.to_raw(), (DNET >> 8) as u8, DNET as u8]),
     );
 }
 
 fn send(
     client: &Arc<BACnetClient<TestTransport>>,
     octets: usize,
-) -> JoinHandle<Result<Bytes, bacnet_types::error::Error>> {
+) -> JoinHandle<Result<Bytes, Error>> {
     let client = Arc::clone(client);
     tokio::spawn(async move {
         client
@@ -130,7 +128,7 @@ async fn a_seated_client_frees_an_answered_path_at_once_and_gates_a_stale_reject
     assert_ne!(next, retry);
 
     // A reason 4 now may be for the 300-octet frames: it is dropped.
-    reject(&lab);
+    reject(&lab, RejectMessageReason::MESSAGE_TOO_LONG);
     wait_until_for(WAIT, "the reject counted", async || {
         client.too_long_reject_drops() == 1
     })
@@ -157,7 +155,7 @@ async fn a_seated_client_drops_a_reject_for_a_frame_below_the_floor() {
 
     let tiny = send(&client, 1);
     let first = nth_request(&lab, 0, WAIT).await;
-    reject(&lab);
+    reject(&lab, RejectMessageReason::MESSAGE_TOO_LONG);
     wait_until_for(WAIT, "the reject counted", async || {
         client.below_minimum_reject_drops() == 1
     })
@@ -175,4 +173,30 @@ async fn a_seated_client_drops_a_reject_for_a_frame_below_the_floor() {
 
     drop(client);
     stop(lab).await;
+}
+
+/// A router's refusal names no frame, and beside a server it may have been
+/// for one of the server's, which the client can't see. So a refused request
+/// says there that the device may have it, though it sent one frame and the
+/// client nothing else. It ends at once either way. A silent client has no
+/// server beside it and knows better.
+#[tokio::test(start_paused = true)]
+async fn a_request_refused_beside_a_server_may_have_reached_the_device() {
+    for (kind, single_frame) in [(Kind::Device, false), (Kind::Silent, true)] {
+        let lab = lab(kind).await;
+        let client = Arc::new(lab.node.client().unwrap());
+        let lone = send(&client, 1);
+        nth_request(&lab, 0, WAIT).await;
+        let sent = Instant::now();
+        reject(&lab, RejectMessageReason::NOT_DIRECTLY_CONNECTED);
+        let Err(Error::NetworkRejected(refusal)) = lone.await.unwrap() else {
+            panic!("expected the router's reject")
+        };
+        assert_eq!(sent.elapsed(), Duration::ZERO);
+        assert_eq!(refusal.reason, RejectMessageReason::NOT_DIRECTLY_CONNECTED);
+        assert_eq!(refusal.single_frame, single_frame);
+
+        drop(client);
+        stop(lab).await;
+    }
 }

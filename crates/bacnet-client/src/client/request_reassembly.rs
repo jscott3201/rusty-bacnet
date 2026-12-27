@@ -45,6 +45,7 @@ use bacnet_transport::runtime_clock::now;
 use bacnet_types::enums::AbortReason;
 use tokio::sync::mpsc::error::TrySendError;
 
+use super::dispatch_context::ReplyLink;
 use super::lifecycle::OwnedTask;
 use super::*;
 
@@ -123,15 +124,17 @@ impl Drop for RequestReassembly {
 /// borrowed from `dispatch_apdu`.
 pub(super) struct HandOff<'a, T: TransportPort + 'static> {
     pub(super) tsm: &'a Arc<SyncMutex<Tsm>>,
-    pub(super) network: &'a Arc<NetworkLayer<T>>,
+    pub(super) link: &'a ReplyLink<'a, T>,
     pub(super) cov_tx: &'a broadcast::Sender<CovEvent>,
     pub(super) event_tx: &'a broadcast::Sender<ReceivedEventNotification>,
     pub(super) policy: &'a ConfirmedCOVNotificationAckPolicy,
     pub(super) limits: ResponseLimits,
 }
 
-/// What the reassembly task publishes to and warns through.
+/// What the reassembly task publishes to and warns through, and where its
+/// frames to a network behind a router are noted.
 struct Outlets {
+    paths: Arc<RoutedPathLimits>,
     cov_tx: broadcast::Sender<CovEvent>,
     event_tx: broadcast::Sender<ReceivedEventNotification>,
     policy: ConfirmedCOVNotificationAckPolicy,
@@ -195,10 +198,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         else {
             return;
         };
-        let network = Arc::clone(at.network);
+        let network = Arc::clone(at.link.network);
+        let paths = Arc::clone(at.link.paths);
         tokio::spawn(async move {
             Self::send_server_abort(
-                &network,
+                &ReplyLink {
+                    network: &network,
+                    paths: &paths,
+                },
                 &source_mac,
                 &source_network,
                 reply,
@@ -246,6 +253,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         #[cfg(test)]
         let weak = Arc::downgrade(&table);
         let outlets = Outlets {
+            paths: Arc::clone(at.link.paths),
             cov_tx: at.cov_tx.clone(),
             event_tx: at.event_tx.clone(),
             policy: Arc::clone(at.policy),
@@ -253,7 +261,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             response_warning: WarnThrottle::default(),
         };
         let task = tokio::spawn(Self::reassemble(
-            Arc::downgrade(at.network),
+            Arc::downgrade(at.link.network),
             received,
             table,
             outlets,
@@ -285,8 +293,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {
                             let stalled = table.lock().expire(now());
                             if let Some(network) = network.upgrade() {
+                                let link = ReplyLink {
+                                    network: &network,
+                                    paths: &outlets.paths,
+                                };
                                 for opening in stalled {
-                                    Self::abort_opening(&network, opening, AbortReason::OTHER)
+                                    Self::abort_opening(&link, opening, AbortReason::OTHER)
                                         .await;
                                 }
                             }
@@ -302,6 +314,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             let Some(network) = network.upgrade() else {
                 return;
             };
+            let link = ReplyLink {
+                network: &network,
+                paths: &outlets.paths,
+            };
             match handed {
                 Handed::Segment {
                     source_mac,
@@ -310,7 +326,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     request,
                 } => {
                     Self::receive_request_segment(
-                        &network,
+                        &link,
                         &table,
                         &outlets,
                         &source_mac,
@@ -341,7 +357,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Take one segment of a confirmed request.
     #[allow(clippy::too_many_arguments)]
     async fn receive_request_segment(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         table: &SyncMutex<SegmentedRequests>,
         outlets: &Outlets,
         source_mac: &[u8],
@@ -372,8 +388,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         "Asking again for segments of a confirmed request"
                     );
                 }
-                Self::send_request_segment_ack(network, source_mac, source_network, reply, ack)
-                    .await;
+                Self::send_request_segment_ack(link, source_mac, source_network, reply, ack).await;
             }
             Receipt::Abort(reason) => {
                 warn_throttled!(
@@ -382,15 +397,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     reason = reason.to_raw(),
                     "Aborting a segmented confirmed request"
                 );
-                Self::send_server_abort(
-                    network,
-                    source_mac,
-                    source_network,
-                    reply,
-                    invoke_id,
-                    reason,
-                )
-                .await;
+                Self::send_server_abort(link, source_mac, source_network, reply, invoke_id, reason)
+                    .await;
             }
             Receipt::Retired(opening) => {
                 warn_throttled!(
@@ -398,18 +406,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     invoke_id,
                     "Aborting a segmented confirmed request whose segment changed route"
                 );
-                Self::abort_opening(network, *opening, AbortReason::INVALID_APDU_IN_THIS_STATE)
-                    .await;
+                Self::abort_opening(link, *opening, AbortReason::INVALID_APDU_IN_THIS_STATE).await;
             }
             Receipt::Complete(done) => {
-                Self::send_request_segment_ack(
-                    network,
-                    source_mac,
-                    source_network,
-                    reply,
-                    done.ack,
-                )
-                .await;
+                Self::send_request_segment_ack(link, source_mac, source_network, reply, done.ack)
+                    .await;
                 let Opening {
                     source_mac,
                     source_network,
@@ -430,7 +431,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         == ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE
                 {
                     Self::receive_confirmed_cov_notification(
-                        network,
+                        link,
                         &outlets.cov_tx,
                         &outlets.policy,
                         &source_mac,
@@ -444,7 +445,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     == ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION
                 {
                     Self::receive_confirmed_event_notification(
-                        network,
+                        link,
                         &outlets.event_tx,
                         &source_mac,
                         &source_network,
@@ -455,7 +456,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .await;
                 } else {
                     Self::send_confirmed_request_reject(
-                        network,
+                        link,
                         &source_mac,
                         &source_network,
                         answer,
@@ -471,7 +472,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Send a Segment-ACK for a request segment, server bit set: here the
     /// client is the side that answers.
     async fn send_request_segment_ack(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
         reply: InboundReply,
@@ -483,14 +484,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             return;
         }
         if let Err(e) =
-            Self::send_received_reply_apdu(network, &buf, source_mac, source_network, reply).await
+            Self::send_received_reply_apdu(link, &buf, source_mac, source_network, reply).await
         {
             warn!(error = %e, "Failed to send a request's SegmentAck");
         }
     }
 
     /// Abort a transfer along the path its first segment came by.
-    async fn abort_opening(network: &Arc<NetworkLayer<T>>, opening: Opening, reason: AbortReason) {
+    async fn abort_opening(link: &ReplyLink<'_, T>, opening: Opening, reason: AbortReason) {
         let Opening {
             source_mac,
             source_network,
@@ -498,7 +499,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             invoke_id,
         } = opening;
         Self::send_server_abort(
-            network,
+            link,
             &source_mac,
             &source_network,
             InboundReply::new(route, None),

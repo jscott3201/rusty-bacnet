@@ -84,7 +84,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     pub(super) async fn receive_confirmed_event_notification(
-        network: &Arc<NetworkLayer<T>>,
+        link: &super::dispatch_context::ReplyLink<'_, T>,
         event_tx: &broadcast::Sender<ReceivedEventNotification>,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
@@ -111,7 +111,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .reject_reason()
                     .unwrap_or(RejectReason::INVALID_DATA_ENCODING);
                 Self::send_confirmed_request_reject(
-                    network,
+                    link,
                     source_mac,
                     source_network,
                     reply,
@@ -133,7 +133,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             return;
         }
         if let Err(error) =
-            Self::send_received_reply_apdu(network, &buf, source_mac, source_network, reply).await
+            Self::send_received_reply_apdu(link, &buf, source_mac, source_network, reply).await
         {
             warn!(%error, "Failed to send event notification acknowledgment");
         }

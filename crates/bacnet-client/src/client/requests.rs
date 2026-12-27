@@ -3,6 +3,7 @@ use super::source_audit::Refused;
 use super::*;
 use crate::tsm::{CoordinatedRegistrationError, TransactionRegistration};
 use bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE;
+use std::pin::Pin;
 
 #[path = "request_wait.rs"]
 mod wait;
@@ -726,15 +727,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 dest_mac,
                 ..
             } if router_mac == station::VIA_LOCAL_BROADCAST => {
-                self.network
-                    .send_apdu_routed_via_local_broadcast_with_data_attributes(
-                        apdu,
-                        dest_network,
-                        dest_mac,
-                        true,
-                        priority,
-                        attributes,
-                    )
+                self.broadcast_confirmed_apdu(dest_network, dest_mac, apdu, attributes)
                     .await
             }
             ConfirmedTarget::Routed {
@@ -753,6 +746,35 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     .await
             }
         }
+    }
+
+    /// The arm of [`Self::send_confirmed_target_apdu`] for the form that
+    /// names no router, whose frame is noted while it is sent
+    /// ([`RoutedPathLimits::sending_other`]). Boxed and out of line: the
+    /// note's guard, held in that future, costs each request sent the other
+    /// two ways 6 instructions, though its size doesn't change (#3244).
+    #[cold]
+    #[inline(never)]
+    fn broadcast_confirmed_apdu<'a>(
+        &'a self,
+        dest_network: u16,
+        dest_mac: &'a [u8],
+        apdu: &'a [u8],
+        attributes: &'a [bacnet_transport::port::DataAttribute],
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async move {
+            let _noted = self.routed_path_limits.sending_other(None, dest_network);
+            self.network
+                .send_apdu_routed_via_local_broadcast_with_data_attributes(
+                    apdu,
+                    dest_network,
+                    dest_mac,
+                    true,
+                    NetworkPriority::Normal,
+                    attributes,
+                )
+                .await
+        })
     }
 
     pub(super) fn target_transport_max_apdu_length(&self, target: ConfirmedTarget<'_>) -> u16 {
@@ -961,6 +983,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 .await;
             (outcome::SentTo::LocalBroadcast, sent)
         } else {
+            let _noted = self.routed_path_limits.sending_other(None, dest_network);
             let sent = self
                 .network
                 .broadcast_to_network(&buf, dest_network, false, NetworkPriority::Normal)

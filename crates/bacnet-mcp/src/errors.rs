@@ -42,7 +42,8 @@ pub(crate) enum ToolError {
     /// A router on the way refused the request to `device` at the network
     /// layer (#2724). The device never received it when the reject was for
     /// the one frame the request sent; after a retry or a segment, or when
-    /// the reject may have been for an earlier request (#3240), it may have.
+    /// the reject may have been for an earlier request (#3240) or another
+    /// frame of the client's (#3244), it may have.
     NetworkReject { device: u32, reject: NetworkReject },
     /// The policy refused the call. Nothing was sent, but, for a device
     /// named by its instance, the question of which device answers at each

@@ -161,3 +161,22 @@ async fn stale_owner_cannot_mutate_reused_transaction_key() {
         TsmResponse::ComplexAck { .. }
     ));
 }
+
+/// Whether the device began an answer stays true when that answer is given
+/// up (#3244), and is told of the transaction asked for alone.
+#[test]
+fn an_answer_that_has_begun_stays_begun() {
+    let mac = MacAddr::from_slice(&[127, 0, 0, 1, 0xBA, 0xC0]);
+    let (mut tsm, _coordinator, invoke_id, registration) = read_to(&mac, false);
+    let owner = &registration.owner;
+    assert!(!tsm.answer_has_begun(&mac, invoke_id, owner));
+    tsm.begin_segmented_response(&mac, invoke_id, owner)
+        .unwrap();
+    assert!(tsm.answer_has_begun(&mac, invoke_id, owner));
+    assert!(tsm.reset_segmented_response(&mac, invoke_id, owner));
+    assert!(tsm.answer_has_begun(&mac, invoke_id, owner));
+
+    let (_, _, _, another) = read_to(&mac, false);
+    assert!(!tsm.answer_has_begun(&mac, invoke_id, &another.owner));
+    assert!(!tsm.answer_has_begun(&mac, invoke_id.wrapping_add(1), owner));
+}

@@ -24,7 +24,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         answer: AnswerSource<'_>,
         err: ErrorPdu,
     ) {
-        let DispatchContext { tsm, network, .. } = *context;
+        let DispatchContext { tsm, ref link, .. } = *context;
         let AnswerSource {
             source_mac,
             source_network,
@@ -50,7 +50,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             );
             Self::abort_reassembly(
                 tsm,
-                network,
+                link,
                 state.abort_target(tsm_mac),
                 err.invoke_id,
                 bacnet_types::enums::AbortReason::INVALID_APDU_IN_THIS_STATE,
@@ -83,7 +83,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             TerminalDispatchOutcome::Completion(_) => {}
             TerminalDispatchOutcome::PrematureSegmentedRequestAborted => {
                 Self::send_client_abort(
-                    network,
+                    link,
                     source_mac,
                     source_network,
                     err.invoke_id,
@@ -102,7 +102,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         answer: AnswerSource<'_>,
         rej: RejectPdu,
     ) {
-        let DispatchContext { tsm, network, .. } = *context;
+        let DispatchContext { tsm, ref link, .. } = *context;
         let AnswerSource {
             provenance,
             tsm_mac,
@@ -124,7 +124,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             );
             Self::abort_reassembly(
                 tsm,
-                network,
+                link,
                 state.abort_target(tsm_mac),
                 rej.invoke_id,
                 bacnet_types::enums::AbortReason::INVALID_APDU_IN_THIS_STATE,
@@ -233,7 +233,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) {
         let DispatchContext {
             tsm,
-            network,
+            ref link,
             seg_ack_senders,
             ..
         } = *context;
@@ -286,7 +286,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             // (reply_mac, reply_network) pair consistent.
             Self::abort_reassembly(
                 tsm,
-                network,
+                link,
                 state.abort_target(tsm_mac),
                 invoke_id,
                 bacnet_types::enums::AbortReason::INVALID_APDU_IN_THIS_STATE,
@@ -339,7 +339,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // outstanding, so a server SegmentACK earns a client Abort.
         debug!(invoke_id, "Aborting SegmentAck received while idle");
         Self::send_client_abort(
-            network,
+            link,
             source_mac,
             source_network,
             invoke_id,
