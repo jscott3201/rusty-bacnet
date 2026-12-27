@@ -590,7 +590,7 @@ fn network_reject_display_names_router_network_and_reason() {
     ];
     for (router, link, reason, text) in cases {
         let reject = NetworkReject::new(router, link, 7, reason);
-        let later = "; an earlier attempt may have reached the device";
+        let later = "; the request may have reached the device";
         assert_eq!(reject.what().to_string(), text);
         assert_eq!(reject.to_string(), format!("{text}{later}"));
         assert_eq!(

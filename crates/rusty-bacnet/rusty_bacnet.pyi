@@ -5417,10 +5417,14 @@ class BacnetNetworkRejectError(BacnetError):
             the transport doesn't name its link or the MAC has another
             length than the link's (#2926); ``None`` for
             ``routing_table()``.
-        reached_device: ``False`` when the request had sent one frame, so
-            the device never received it; ``None`` once a retry or a
-            segment went first: an earlier attempt may have reached the
-            device, and a write may have taken effect.
+        reached_device: ``False`` when the reject was for the one frame the
+            request had sent, so the device never received it. ``None``
+            when the device may have it, and a write may have taken
+            effect: once a retry or a segment went first, and when the
+            reject may have been for an earlier request to that network,
+            since a reject names no request (#3240). After a request to
+            that network got no answer, the ones that follow each other to
+            a router that refuses it all say ``None``.
     """
     reason: int
     network: int
@@ -7928,12 +7932,10 @@ class BACnetClient:
         An ``int`` outside 0 to 65535 raises OverflowError, and a ``bool``
         for ``network`` or ``max_npdu`` TypeError.
 
-        The change applies at once (#2683): it waits neither for a request on
-        the path nor out the hold a request with no answer leaves (the APDU
-        timeout times the attempts). A request waiting out the hold still
-        waits it out, then goes sized to the new limit; one already sent
-        keeps its size. Nothing goes through the path. RuntimeError before
-        start and after stop."""
+        The change applies at once (#2683): it doesn't wait for a request on
+        the path. A request waiting its turn there goes out sized to the new
+        limit; one already sent keeps its size. Nothing goes through the
+        path. RuntimeError before start and after stop."""
         ...
 
     def clear_routed_path_limit(self, router: str | bytes, network: int) -> Awaitable[None]:

@@ -379,9 +379,10 @@ Reject-Message-To-Network from router 192.168.1.20:47808: no route to network 5 
 ```
 
 That is reason 1 (no route), 6 (an address length the router found invalid),
-0 (other), 5, or a reason the standard doesn't define. After a retry the
-error ends "an earlier attempt may have reached the device" instead: a write
-may have taken effect. A reject a farther router sent reads "through router
+0 (other), 5, or a reason the standard doesn't define. After a retry, or
+while the reject may have been for an earlier request to that network, the
+error ends "the request may have reached the device" instead: a write may
+have taken effect. A reject a farther router sent reads "through router
 X, from 5:0x0A". A busy router (reason 2) leaves the request to its retries;
 if they run out, the timeout names the router ("BACnet abort: tsm-timeout;
 on the way, Reject-Message-To-Network from router ...: busy for network 5").

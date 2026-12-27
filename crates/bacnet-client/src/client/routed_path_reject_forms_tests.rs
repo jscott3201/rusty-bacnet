@@ -225,8 +225,8 @@ async fn a_busy_reject_for_another_request_or_path_is_not_kept() {
 }
 
 /// A busy reject tied to a request its caller then gave up on stays with
-/// that request: the next request on the path, once the hold the first
-/// left has passed, times out naming no router.
+/// that request: the next request on the path, out at once, times out
+/// naming no router.
 #[tokio::test(start_paused = true)]
 async fn a_busy_reject_for_an_earlier_request_is_not_the_next_ones() {
     let mut rig = Rig::new().await;

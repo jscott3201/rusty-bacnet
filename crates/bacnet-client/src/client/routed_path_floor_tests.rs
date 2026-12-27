@@ -1,12 +1,14 @@
 //! The floor of what a routed path learns from a reason 4 (#2665): a request
 //! whose largest frame is 228 NPDU octets or fewer never takes one, since a
 //! conforming router does not refuse a frame that small as too long. Every
-//! test runs on paused time at the client's default timing.
+//! test runs on paused time, at the client's default timing unless it says
+//! otherwise.
 
 use tokio::time::{Duration, sleep};
 
 use super::ClientConfig;
-use super::routed_path_answered_tests::{LARGE, Path, WINDOW, timed_out, too_long};
+use super::routed_path_answered_tests::{LARGE, Path, timed_out, too_long};
+use super::routed_path_no_hold_tests::{DEFAULTS, NO_ROUTE, ONE_TRY, taken};
 
 const ROUTER: [u8; 1] = [2];
 const DNET: u16 = super::routed_path_limit_tests::DNET;
@@ -109,21 +111,30 @@ async fn a_small_request_in_the_answered_window_drops_a_reject_once() {
 }
 
 /// The order inside `claim_active` matters: a dropped reject must leave a
-/// one-frame generation open, so a request that then times out still holds
-/// its path for the whole window.
+/// one-frame request's frame able to draw another. A caller that then gives
+/// the request up leaves that frame on record (#3240): a refusal right
+/// after it ends no other request.
 #[tokio::test(start_paused = true)]
-async fn a_dropped_reject_then_a_timeout_holds_the_path_for_the_window() {
-    let mut path = Path::new(ClientConfig::default(), None).await;
-    let task = path.request(1, 0x41);
-    path.next_frame().await;
-    path.reject().await;
-    for _ in 0..3 {
+async fn a_dropped_reject_leaves_its_requests_frame_on_record() {
+    for timing in [DEFAULTS, ONE_TRY] {
+        let mut path = Path::at(timing, None).await;
+        let given_up = path.request(1, 0x41);
         path.next_frame().await;
+        path.reject().await;
+        taken().await;
+        assert_eq!(path.client.below_minimum_reject_drops(), 1);
+        given_up.abort();
+        assert!(given_up.await.unwrap_err().is_cancelled());
+
+        let task = path.request(1, 0x42);
+        let frame = path.next_frame().await;
+        path.refuse(NO_ROUTE).await;
+        taken().await;
+        assert!(!task.is_finished(), "the earlier frame was forgotten");
+        path.ack(frame.invoke_id).await;
+        assert!(task.await.unwrap().unwrap().is_empty());
+        path.stop().await;
     }
-    assert!(timed_out(task.await.unwrap()));
-    assert_eq!(path.client.below_minimum_reject_drops(), 1);
-    path.next_goes_out_after(1, WINDOW, 217).await;
-    path.stop().await;
 }
 
 /// A reject dropped after a segmented request's first 228-octet segment

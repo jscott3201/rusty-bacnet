@@ -1,6 +1,6 @@
 //! A seated client's routed path after a request the device answered on its
 //! retry (#2651), at the node's default timing (6000 ms, 3 retries): the
-//! path is free at once, and inside what was the 24 s hold a reason 4 for a
+//! path is free at once, and for the 24 s window a reason 4 for a
 //! smaller request is dropped and counted, as on a standalone client. A reject
 //! for a frame within the 228-octet floor is dropped too (#2665).
 use super::*;

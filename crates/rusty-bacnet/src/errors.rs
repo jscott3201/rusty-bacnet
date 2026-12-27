@@ -186,8 +186,9 @@ pub fn to_py_err(err: Error) -> PyErr {
         // A router on the way refused a routed request at the network
         // layer (#2724): its reason octet, the network it named, the router
         // in the link's own address form, and whether the device can have
-        // received the request (False after one frame, None once a retry
-        // or a segment went first).
+        // received the request (False when the reject was for its one
+        // frame, None once a retry or a segment went first, or while it may
+        // have been for an earlier request, #3240).
         Error::NetworkRejected(reject) => {
             let py_err = BacnetNetworkRejectError::new_err(reject.to_string());
             let _ = crate::py_async::attach(|py| {
