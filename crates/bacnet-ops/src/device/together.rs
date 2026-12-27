@@ -66,10 +66,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// for, with one exception: inside another `together`, requests to that
     /// one's device still go, as they are its own, for its longest time.
     ///
-    /// One case holds the device for longer: a request that is out while
-    /// `future` isn't polled. Whether its answer has come isn't known then,
-    /// so the gate stays with it, as it does with any request, until
-    /// `future` is polled on or dropped. Don't keep one without polling it.
+    /// What can hold a device for longer is a request of `future`, to this
+    /// device or another, while `future` isn't polled, as any request that
+    /// nobody polls can. One that is out keeps its device's gate, as
+    /// whether its answer has come isn't known; one to another device that
+    /// waits for its turn there is given that gate, and keeps it. Both last
+    /// until `future` is polled on or dropped: don't keep one without
+    /// polling it.
     ///
     /// # Other devices
     ///
@@ -80,7 +83,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// the same device changes nothing: its requests are this one's, for
     /// this one's longest time. One for another device keeps that one's
     /// requests together as well, but fails so rather than wait for others
-    /// kept together there.
+    /// kept together there. That device's gate is free once the inner call
+    /// ends or its own longest time is over, and no later than this one's
+    /// longest time, if this one had its gate already when it got that one.
     ///
     /// # What it doesn't do
     ///

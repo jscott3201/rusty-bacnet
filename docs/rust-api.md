@@ -15532,14 +15532,19 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
 - **The longest time.** `TogetherOptions::longest`, by default four times the
   client's APDU timeout with its retries, counts from when the unit has the
   gate. After it the gate is free, whether or not the future is polled, and
-  the future's next request fails. One that is out by then isn't cut off; if
-  nobody polls its future, it holds the gate until the future is polled on or
-  dropped. The call needs a Tokio runtime, whose task ends the longest time.
+  the future's next request fails. One that is out by then isn't cut off. The
+  call needs a Tokio runtime, whose task ends the longest time.
+- **A future nobody polls.** As with any request, one of the future's that is
+  out keeps its device's gate until the future is polled on or dropped. So
+  does a request to another device that waits for its turn there, once that
+  gate is handed to it. Don't keep the future without polling it.
 - **Other devices.** A request to another device goes in its ordinary turn,
   but fails rather than wait for a device that another unit holds or waits
   for, so units never wait for each other. A `together` inside another for
   the same device belongs to the outer one; requests to the outer one's device
-  go on after the inner one's longest time.
+  go on after the inner one's longest time. The gate of an inner one's other
+  device is free at that one's end or longest time, and no later than the outer
+  one's longest time if the outer one already had its gate.
 - **The error.** `OpsError::Together(TogetherError)`, `TimeOver` or
   `GateHeld`, says that nothing was sent, for a write too. It is
   `failed_locally()`, never `unreachable()`: no handle moves and no watch

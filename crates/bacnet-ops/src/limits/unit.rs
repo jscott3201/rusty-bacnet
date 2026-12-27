@@ -8,10 +8,13 @@
 //! Its longest time holds whether or not its future is polled: tasks of its
 //! own, which end with it, wait for the gate and then for the deadline. So
 //! a unit left in a `select!` or a stream neither keeps the gate when it is
-//! handed over nor between two of its requests. The one exception is a
-//! request that is out ([`UnitTurn`]) in a future nobody polls: whether its
-//! answer has come isn't known, so the gate stays with it, as it does with
-//! any request, until that future is polled on or dropped.
+//! handed over nor between two of its requests. Two of its requests can
+//! hold a device's gate for longer in a future nobody polls, as any request
+//! can, until that future is polled on or dropped: one that is out
+//! ([`UnitTurn`], or a plain turn at another device), as whether its answer
+//! has come isn't known; and a plain one to another device that waits
+//! there ([`Unit::elsewhere`]), which the gate is handed to or stays with.
+//! No task of the unit watches that gate: its timer frees its own alone.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};

@@ -133,7 +133,7 @@ async fn a_unit_unpolled_at_its_place_frees_the_gate_in_time() {
     }
 }
 
-/// The one exception: a request that is out in a future nobody polls keeps
+/// The exception: a request that is out in a future nobody polls keeps
 /// the gate past the longest time, as nobody knows whether its answer has
 /// come. It is free as that future is polled on, or dropped.
 #[tokio::test(start_paused = true)]
@@ -158,6 +158,33 @@ async fn a_request_out_and_unpolled_keeps_the_gate() {
         assert_eq!(log.when("poll"), [5_100]);
         nothing_left(&limits, &device);
     }
+}
+
+/// The same for a request to another device, waiting at that one's gate
+/// when nobody polls it any more: handed the gate, it keeps it, as it would
+/// outside a unit, while the unit's own device is free in time.
+#[tokio::test(start_paused = true)]
+async fn a_request_elsewhere_and_unpolled_keeps_only_that_gate() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    let (own, other) = (at(0, 1), at(0, 2));
+    let out = limits.turn(&other).await.unwrap();
+    let mut unit = Box::pin(limits.together(&own, SECOND, async {
+        ask(&limits, &log, &own, "own", ms(10)).await.unwrap();
+        ask(&limits, &log, &other, "other", ms(10)).await
+    }));
+    polled_for(ms(100), &mut unit).await;
+    drop(out);
+    poll(&limits, &log, own.clone(), "own poll".into()).await;
+    poll(&limits, &log, other.clone(), "other poll".into()).await;
+    tokio::time::sleep(5 * SECOND).await;
+    assert_eq!(log.names(), ["own", "own poll"]);
+    assert_eq!(log.when("own poll"), [1_000]);
+    drop(unit);
+    tokio::time::sleep(SECOND).await;
+    assert_eq!(log.when("other poll"), [5_100]);
+    nothing_left(&limits, &own);
+    nothing_left(&limits, &other);
 }
 
 /// A unit dropped in the instant its turn at the gate comes, before or
