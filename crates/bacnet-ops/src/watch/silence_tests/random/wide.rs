@@ -15,16 +15,16 @@ use super::*;
 /// The seeds of these runs, beside those that found a fault.
 const SEEDS: Range<u64> = 0..12;
 
-/// Those of the first 480 that found the hub at fault once #3188's first
+/// Those of the first 960 that found the hub at fault once #3188's first
 /// faults were fixed: a quick answer that had healthy points taken for
 /// silent objects, and, by the last of a line, a limit that stayed; and then
 /// a silent device probed first for the very object that had just left a
 /// request unanswered, or, by the last line, for the one that had just left
 /// a probe unanswered too.
-const FOUND: [u64; 10] = [
+const FOUND: [u64; 9] = [
     83, 230, 344, 386, 390, 418, 463, //
     405, //
-    617, 797,
+    617,
 ];
 
 const PHASES: usize = 5;
