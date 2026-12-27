@@ -23,8 +23,8 @@ use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, TestTransport, TestTransportBuilder};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
-    ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation,
-    UnconfirmedServiceChoice,
+    ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier, RejectReason,
+    Segmentation, UnconfirmedServiceChoice,
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -35,6 +35,10 @@ use crate::client::Client;
 use crate::device::{Device, DeviceAddress};
 use crate::error::OpsError;
 use crate::limits::RequestLimits;
+
+pub(crate) mod failure;
+
+use failure::{Failure, asks_name};
 
 /// The instance the tests' devices share.
 pub(crate) const N: u32 = 1001;
@@ -144,6 +148,9 @@ pub(crate) struct Bus {
     /// many draw a Reject or an Abort from it in place of its server's
     /// answer, and which.
     turning: Mutex<std::collections::HashMap<u8, (usize, usize, TurnAway)>>,
+    /// How each station fails a request that asks which instance it is, by
+    /// the wildcard instance (#2833).
+    unnamed: Mutex<std::collections::HashMap<u8, Failure>>,
 }
 
 /// How a station turns a confirmed request away: it says nothing of which
@@ -258,6 +265,16 @@ impl Bus {
         true
     }
 
+    /// Station `n` fails each request that asks which instance it is, by the
+    /// wildcard instance, so; `None` for its server's answer.
+    pub(crate) fn unnamed(&self, n: u8, how: Option<Failure>) {
+        let mut unnamed = self.unnamed.lock().unwrap();
+        match how {
+            Some(how) => unnamed.insert(n, how),
+            None => unnamed.remove(&n),
+        };
+    }
+
     /// The next `count` confirmed requests to station `n` draw `how` from
     /// it in place of its server's answer, while it answers the rest.
     pub(crate) fn turn_away(&self, n: u8, count: usize, how: TurnAway) {
@@ -283,24 +300,26 @@ impl Bus {
         if apdu.len() < 4 || apdu[0] >> 4 != 0 {
             return false;
         }
+        let unnamed = self.unnamed.lock().unwrap().get(&n).copied();
         let how = {
             let mut turning = self.turning.lock().unwrap();
-            match turning.get_mut(&n) {
-                Some((skip, _, _)) if *skip > 0 => {
+            match (unnamed.filter(|_| asks_name(apdu)), turning.get_mut(&n)) {
+                (Some(how), _) => how,
+                (None, Some((skip, _, _))) if *skip > 0 => {
                     *skip -= 1;
                     return false;
                 }
-                Some((_, left, how)) if *left > 0 => {
+                (None, Some((_, left, how))) if *left > 0 => {
                     *left -= 1;
-                    *how
+                    match how {
+                        TurnAway::Reject => Failure::Reject(RejectReason::OTHER),
+                        TurnAway::Abort => Failure::BUSY,
+                    }
                 }
                 _ => return false,
             }
         };
-        let answer = match how {
-            TurnAway::Reject => [1u8, 0, 0x60, apdu[2], 0],
-            TurnAway::Abort => [1u8, 0, 0x71, apdu[2], 9],
-        };
+        let answer = [vec![1u8, 0], how.apdu(apdu[2], apdu[3])].concat();
         self.deliver(
             &MacAddr::from_slice(&mac(n)),
             &answer,

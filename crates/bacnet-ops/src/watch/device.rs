@@ -47,13 +47,15 @@
 //! Each point keeps the instance its address named when its watch started,
 //! a following point the instance it follows ([`identity`]): another device
 //! answering there is never taken for it, and the device announcing itself
-//! again is subscribed again early.
+//! again is subscribed again early. When the device is asked which instance
+//! it is, [`naming`] says.
 
 mod alone;
 mod follow;
 mod identity;
 mod missing;
 mod moves;
+mod naming;
 mod polls;
 mod presence;
 mod schedule;
@@ -123,6 +125,8 @@ struct Row {
     /// now, or another answers at its address: started again if its
     /// address answers for that instance again.
     moved: Option<u32>,
+    /// Given up as its device didn't say which it is ([`naming`]).
+    unsaid: bool,
     /// When to start again, and the wait that led there.
     resubscribe: Option<(Instant, Duration)>,
     /// Polled because the device's subscriptions are capped and points
@@ -346,6 +350,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 target: None,
                 removing: false,
                 moved: None,
+                unsaid: false,
                 resubscribe: None,
                 capped: false,
                 checked: None,
@@ -512,6 +517,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     attempts: self.line.start_goes(row.alone.answers()),
                     slot,
                     name,
+                    unsaid: self.line.unsaid(),
                     probes,
                     mute: row.alone.mute(),
                 };
@@ -620,9 +626,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     fn started(&mut self, process: u32, mut started: Started, took: Duration) {
-        if started.nameless {
-            self.line.nameless();
-        }
+        self.start_asked(started.naming);
         // Whatever becomes of the point.
         self.line.placed |= started.target.is_some();
         let silence = self.first_unanswered(process, &mut started);

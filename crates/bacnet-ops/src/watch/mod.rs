@@ -89,7 +89,7 @@
 //! address: unless that address is failing already, its device is asked
 //! once more, and one still answering as the device there is a second
 //! claimant, which changes nothing. Another instance, no answer, or a
-//! device refusing that read changes nothing. A row merely gone from the
+//! device that doesn't name itself changes nothing. A row merely gone from the
 //! discovery table (aged out of a quiet device) is no move, nor are
 //! announcement times: a duplicate starting up while the device misses a
 //! request looks the same. The point stays unreachable, its device
@@ -276,6 +276,8 @@ mod move_cue_tests;
 #[cfg(test)]
 mod moves_tests;
 #[cfg(test)]
+mod name_refusal_tests;
+#[cfg(test)]
 mod naming_tests;
 #[cfg(test)]
 mod origin_tests;
@@ -296,7 +298,7 @@ mod silence_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
-mod stream_tests;
+pub(crate) mod stream_tests;
 #[cfg(test)]
 mod suspect_tests;
 #[cfg(test)]

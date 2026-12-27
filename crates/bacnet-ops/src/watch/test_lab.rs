@@ -31,6 +31,7 @@ mod quirks;
 mod silent;
 mod turns;
 mod unasked;
+mod unnamed;
 
 use crate::client::Client;
 use crate::limits::RequestLimits;
@@ -241,6 +242,17 @@ impl Lab {
     /// Change what the device leaves unanswered from here.
     pub(super) fn silent(&self, change: impl FnOnce(&mut silent::Silent)) {
         change(&mut self.quirks.silent.lock().unwrap());
+    }
+
+    /// Change how the device fails the question which instance it is.
+    pub(super) fn unnamed(&self, change: impl FnOnce(&mut unnamed::Unnamed)) {
+        change(&mut self.quirks.unnamed.lock().unwrap());
+    }
+
+    /// When the device had that question at or after `from`: alone, and in
+    /// a ReadPropertyMultiple.
+    pub(super) fn asked(&self, from: Instant) -> (Vec<Instant>, Vec<Instant>) {
+        self.quirks.unnamed.lock().unwrap().asked(from)
     }
 
     /// The requests the device left unanswered at or after `from`, by

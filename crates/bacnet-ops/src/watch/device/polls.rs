@@ -195,6 +195,9 @@ impl<T: TransportPort + 'static> Device<T> {
             checked.then_some(checking.asked)
         };
         let now = Instant::now();
+        if polled.unsaid {
+            self.name_unsaid();
+        }
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
         let foreign = self.poll_identity(&polled);
@@ -202,7 +205,8 @@ impl<T: TransportPort + 'static> Device<T> {
             // Before the request it left unanswered, if that didn't ask: so
             // the question, lost as a probe after that, is doubtful.
             let lost = polled.found.as_ref().filter(|found| !found.rode);
-            self.line.named(lost.map_or(now, |found| found.asked.1));
+            self.line
+                .named_in_poll(lost.map_or(now, |found| found.asked.1));
         }
         let every = self.inner.options.poll_every;
         self.schedule.ended(now, every);

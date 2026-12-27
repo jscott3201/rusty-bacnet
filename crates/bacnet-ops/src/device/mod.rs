@@ -37,7 +37,8 @@
 //!   its Who-Is once its settle time is over.
 //!   Then each claim is asked which device answers there, all at once:
 //!   one read of its Device object by the wildcard instance, or, for a
-//!   device refusing that, of the instance's own Device object. The
+//!   device that doesn't name itself, of the instance's own Device object
+//!   (one that refuses the first isn't sent it again for an hour). The
 //!   handle goes to the one address that confirms it, while no other is
 //!   left open by an unclear answer; one claim that doesn't fails as
 //!   [`OpsError::NotConfirmed`] naming it and what it answered, and
@@ -463,6 +464,9 @@ mod first_contact_tests;
 
 #[cfg(test)]
 mod follow_tests;
+
+#[cfg(test)]
+mod name_refusal_tests;
 
 #[cfg(test)]
 mod one_station_tests;

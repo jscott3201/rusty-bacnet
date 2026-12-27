@@ -28,8 +28,8 @@
 //! A cue (an I-Am of another device at the address, the table naming one
 //! once a start or poll is answered, a notification naming another sender)
 //! is a claim: the device there is asked which it is, by one read of its
-//! Device object by the wildcard instance, or, for a device that refused
-//! that, by the watched instance; that one missing (or, for points no
+//! Device object by the wildcard instance, or, for a device that doesn't
+//! name itself, by the watched instance; that one missing (or, for points no
 //! answer named, not shown: another error, another device's identifier),
 //! the claimed instance is read, then the one the table names, and the
 //! points take the one that answers, unconfirmed (a confirmed point is
@@ -142,6 +142,7 @@ use super::super::Why;
 use super::super::hub::Source;
 use super::super::jobs::{self, Answer, Polled, Restart, Started};
 use super::super::shared::{Alias, Running};
+use super::super::support::NameAnswer;
 use super::moves::give_up;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
 use crate::client::tries::Attempts;
@@ -217,8 +218,8 @@ pub(super) enum Checked {
     /// For the claim, whether the instance read was the claimed one (not
     /// the table's), and the answer.
     Probed(u32, bool, Answer),
-    /// The instance read, and its restart time.
-    Named(Option<u32>),
+    /// What came of asking the device its name.
+    Named(NameAnswer),
     Alias {
         device: u32,
         sender: u32,
@@ -263,7 +264,7 @@ pub(super) struct Ids {
 
 /// Whether `row` is watched and not starting: a start in flight decides by
 /// its own answer.
-fn live(row: &Row) -> bool {
+pub(super) fn live(row: &Row) -> bool {
     !row.removing && !matches!(row.mode, Mode::Gone | Mode::Starting)
 }
 
@@ -381,11 +382,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 answer,
             } => self.confirmed(watched, claimed, answer),
             Checked::Probed(claim, first, answer) => self.probed(claim, first, answer),
-            Checked::Named(found) => {
+            Checked::Named(asked) => {
                 self.ids.naming = false;
-                if let Some(found) = found {
-                    self.settle(found, None);
-                }
+                self.name_asked(asked);
             }
             Checked::Alias {
                 device,
@@ -471,10 +470,12 @@ impl<T: TransportPort + 'static> Device<T> {
         self.ops.push_front(Op::Check(check));
     }
 
-    /// Ask the device at the address its name, unless that is under way or
-    /// it refused the wildcard read.
+    /// Ask the device at the address its name, unless that is under way, it
+    /// refused the wildcard read, or it is asked again after a wait
+    /// ([`naming`](super::naming)).
     fn name_device(&mut self) {
-        if !self.ids.naming && !self.inner.client.wildcard_refused(&self.address) {
+        let refused = self.inner.client.wildcard_refused(&self.address);
+        if !self.ids.naming && !refused && !self.line.unsaid() {
             self.ids.naming = true;
             self.ops.push_front(Op::Check(Check::Name));
         }
@@ -626,6 +627,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(claimed) = claimed.filter(|claimed| *claimed != found) {
             self.refute(claimed);
         }
+        self.unsaid_named(found);
         self.check(found);
         if claimed.is_some() {
             self.sender_probe(found);

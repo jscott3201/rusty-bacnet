@@ -3990,9 +3990,11 @@ class WatchReason:
         for ``"replaced"`` while it looks for its device, and follows a
         move); ``"foreign-sender"`` (its notifications name device
         ``sender``, which can't be told from another device there, so it
-        is polled); ``"unconfirmed"`` (a following watch's device refuses
-        the read that names it at its address, so nothing it answers is taken:
-        watch it by its address). ``"other"`` for a reason this version
+        is polled); ``"unconfirmed"`` (a following watch's device doesn't
+        name itself at its address when asked, so nothing it answers is
+        taken; it is asked again later, after an hour at most if it goes on
+        answering, and the point starts once it does: watch a device that
+        never does by its address). ``"other"`` for a reason this version
         doesn't name."""
         ...
 

@@ -224,7 +224,8 @@ pub(super) enum Purpose {
     Object,
     /// This property of the point never answers.
     Mute(Asked),
-    /// The device never answered which instance it is.
+    /// The question which instance the device is, left out of the polls
+    /// ([`naming`](super::naming)).
     Name,
 }
 
@@ -290,6 +291,9 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         if let Some(job) = self.size_job(now) {
             return Some(job);
+        }
+        if self.name_wanted() {
+            self.line.ask_name(now);
         }
         // What waits by poll instants is due at the one its wait ends at.
         let soon = now + super::TICK;

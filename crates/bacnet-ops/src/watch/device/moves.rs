@@ -6,9 +6,9 @@
 //! its requests went unanswered, is only a cue. The device at the new
 //! address is asked which it is, by one read of its Device object by the
 //! wildcard instance through its gate and the client's rate. Another
-//! instance, no answer, or a device that refuses the wildcard read (then
-//! never asked so again) changes nothing, and the cue is spent: a later one
-//! is read in its turn.
+//! instance, no answer, or a device that doesn't name itself to the wildcard
+//! read (one that refuses it isn't asked so again for an hour) changes
+//! nothing, and the cue is spent: a later one is read in its turn.
 //!
 //! An answer naming the points' device there is a move only once the
 //! device is gone from the address: two addresses answering for it are two
@@ -200,8 +200,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         Some(Box::pin(async move {
-            let found = charged(account, jobs::name(inner, to.clone())).await;
-            Done::Arrived(instance, to, found)
+            let asked = charged(account, jobs::name(inner, to.clone())).await;
+            Done::Arrived(instance, to, asked.instance())
         }))
     }
 
@@ -346,12 +346,15 @@ impl<T: TransportPort + 'static> Device<T> {
         );
     }
 
-    /// A following point's start found a device at the address that
-    /// refuses the read that names it (#2795), or, `ambiguous`, two or more
+    /// A following point's start found a device at the address that didn't
+    /// say which it is (#2795), or, `ambiguous`, two or more
     /// addresses that may be the device when its place was settled
     /// (#2824): nothing confirms it there, so nothing it answered is taken
-    /// or subscribed, and the point is given up as unconfirmed.
+    /// or subscribed, and the point is given up as unconfirmed. In the first
+    /// case it starts again once the device names itself
+    /// ([`naming`](super::naming), #2833).
     pub(super) fn unconfirmed(&mut self, process: u32, why: Skipped) {
+        let refused = self.inner.client.wildcard_refused(&self.address);
         let seq = &self.inner.registry.seq;
         let at = &self.address;
         let Some(row) = self.rows.get_mut(&process) else {
@@ -379,9 +382,13 @@ impl<T: TransportPort + 'static> Device<T> {
                 "the Who-Is for device {instance} couldn't be sent, so its place at {at} isn't \
                  confirmed; watch it again once the link is back, or by its address"
             ),
-            Skipped::Unconfirmed | Skipped::Elsewhere => format!(
+            Skipped::Unconfirmed | Skipped::Elsewhere if refused => format!(
                 "the device at {at} refuses the read that names it, so device {instance} can't \
-                 be confirmed there; watch it by its address"
+                 be confirmed there; it is asked again after an hour, or watch it by its address"
+            ),
+            Skipped::Unconfirmed | Skipped::Elsewhere => format!(
+                "the device at {at} couldn't say which it is just now, so device {instance} isn't \
+                 confirmed there yet; it is asked again later"
             ),
         };
         give_up(
@@ -391,6 +398,7 @@ impl<T: TransportPort + 'static> Device<T> {
             instance,
             &mut self.lingering,
         );
+        row.unsaid = why == Skipped::Unconfirmed;
     }
 
     /// The device of `instance` answers at `to` now, as answers there and
@@ -459,6 +467,7 @@ pub(super) fn give_up(
     lingering.let_go(row.shared.process, matches!(row.mode, Mode::Cov(..)));
     row.mode = Mode::Gone;
     row.moved = Some(instance);
+    row.unsaid = false;
     row.resubscribe = None;
     row.shared.gone(seq, why, note);
 }

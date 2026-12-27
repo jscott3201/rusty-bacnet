@@ -134,10 +134,10 @@ pub(crate) struct Batched<K> {
     /// property: the rows after `rows` weren't read, and the last of `rows`
     /// may be `partial`.
     pub(crate) cancelled: bool,
-    /// A batch the device failed with its rows that only ride was asked
-    /// again without them, whatever came of that: they aren't put to the
-    /// device again (#2603).
-    pub(crate) riders_refused: bool,
+    /// The error the device failed a batch with whose rows that only ride
+    /// may be why: the others were asked again without them, whatever came
+    /// of that (#2603), and the caller says when they may ride again (#2833).
+    pub(crate) riders_refused: Option<Error>,
     /// The largest batch answered, in properties, its riders aside; 0 when
     /// none was.
     pub(crate) answered: usize,
@@ -173,7 +173,7 @@ impl<K> Batched<K> {
             partial: false,
             too_large: false,
             cancelled: false,
-            riders_refused: false,
+            riders_refused: None,
             answered: 0,
             unanswered: None,
             by_rpm: false,
@@ -301,12 +301,12 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                     break;
                 }
                 // The riders may be why: asked again without them, so they
-                // never cost the device's RPM, and not asked again.
+                // never cost the device's RPM.
                 Err(error)
                     if riding(batch) > 0
                         && !matches!(rpm_failure(&error), RpmFailure::TooLarge) =>
                 {
-                    read.riders_refused = true;
+                    read.riders_refused = Some(error);
                     batches.push_front(&batch[riding(batch)..]);
                     continue;
                 }
@@ -331,9 +331,15 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                         batches.push_front(&batch[..=first]);
                         continue;
                     }
-                    RpmFailure::TooLarge | RpmFailure::Other => tracing::debug!(
-                        "device {device}: batch read failed ({error}); reading it one property at a time"
-                    ),
+                    RpmFailure::TooLarge | RpmFailure::Other => {
+                        tracing::debug!(
+                            "device {device}: batch read failed ({error}); reading it one property at a time"
+                        );
+                        // One row with them was too large: they may be why.
+                        if riding(batch) > 0 {
+                            read.riders_refused = Some(error);
+                        }
+                    }
                 },
             }
         }

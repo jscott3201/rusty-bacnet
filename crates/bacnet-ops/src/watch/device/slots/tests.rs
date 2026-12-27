@@ -68,6 +68,7 @@ fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode)
         target: Some(Station::local(&[2])),
         removing: false,
         moved: None,
+        unsaid: false,
         resubscribe: None,
         capped: false,
         checked: None,
