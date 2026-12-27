@@ -12,6 +12,7 @@ use bacnet_types::sync::MutexExt;
 use tracing::{debug, error, warn};
 
 use super::{Bip6Vmac, Bvlc6ResultCode, Bvll6Error};
+use crate::udp_receive_errors::ReadErrorCount;
 use crate::warn_throttle::WarnThrottle;
 
 /// Datagrams a B/IPv6 transport's receive path dropped since the transport
@@ -38,10 +39,11 @@ use crate::warn_throttle::WarnThrottle;
 pub struct Bip6ReceiveCounters {
     /// Failed socket reads, and datagrams without usable address metadata.
     /// A read a signal interrupts is not one: it takes no datagram, is read
-    /// again and is not counted (#3166). Most drop one datagram and reading
-    /// goes on: one larger than the receive buffer, one without usable
-    /// metadata, and on Windows the receive errors it reports for an earlier
-    /// send. Any other error stops the receive loop.
+    /// again and is not counted (#3166). Reading goes on after most of them,
+    /// and ends after the others, by the rule B/IP's
+    /// [`receive_errors`](crate::bip::ReceiveCounters::receive_errors)
+    /// follows (#3161): only errors that go on for 10 seconds, or one that
+    /// says the socket is unusable, stop the transport receiving.
     pub receive_errors: u64,
     /// Datagrams the socket read for another link: in normal mode, one that
     /// arrived on another interface or was sent to an address that is
@@ -228,11 +230,12 @@ impl DropReason {
 
 /// The receive path's counts, one per [`DropReason`], which the transport
 /// keeps across restarts and lends to each receive loop, and the throttles
-/// on its four repeating warnings: a full channel, a VMAC collision, a
-/// BVLC-Result NAK and a binding conflict.
+/// on its repeating warnings: a full channel, a VMAC collision, a
+/// BVLC-Result NAK, a binding conflict, and the failed reads that reading
+/// goes on after.
 #[derive(Debug, Default)]
 pub(super) struct ReceiveDrops {
-    receive_errors: AtomicU64,
+    pub(super) receive_errors: ReadErrorCount,
     link_mismatch: AtomicU64,
     too_short: AtomicU64,
     not_bip6: AtomicU64,
@@ -271,7 +274,7 @@ const CONFLICT_VMACS: usize = 16;
 impl ReceiveDrops {
     fn counter(&self, reason: DropReason) -> &AtomicU64 {
         match reason {
-            DropReason::ReceiveError => &self.receive_errors,
+            DropReason::ReceiveError => &self.receive_errors.count,
             DropReason::LinkMismatch => &self.link_mismatch,
             DropReason::TooShort => &self.too_short,
             DropReason::NotBip6 => &self.not_bip6,
@@ -407,7 +410,7 @@ impl ReceiveDrops {
     pub(super) fn snapshot(&self) -> Bip6ReceiveCounters {
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         Bip6ReceiveCounters {
-            receive_errors: get(&self.receive_errors),
+            receive_errors: get(&self.receive_errors.count),
             link_mismatch: get(&self.link_mismatch),
             too_short: get(&self.too_short),
             not_bip6: get(&self.not_bip6),

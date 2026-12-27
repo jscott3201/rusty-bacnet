@@ -114,6 +114,7 @@ pub mod test_transport;
 #[cfg(feature = "sc-tls")]
 mod tls_reject;
 mod udp_metadata;
+mod udp_receive_errors;
 pub mod warn_throttle;
 
 #[cfg(test)]

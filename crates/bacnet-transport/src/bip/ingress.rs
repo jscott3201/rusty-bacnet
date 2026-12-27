@@ -2,8 +2,10 @@
 //! its source, what its destination address was for this node, and which
 //! socket read it.
 
+use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,6 +16,7 @@ use crate::tap::FrameTap;
 use crate::udp_metadata::{
     DestinationReceiver, IpVersion, ReceivedDatagram, request_arrival_stamps,
 };
+use crate::udp_receive_errors::{AfterError, ReadErrors};
 
 use super::io::{RecvContext, receive};
 use super::multicast::GroupSwap;
@@ -38,24 +41,28 @@ pub(super) struct Listener {
     /// The primary reports each datagram to the tap as it is handed up; a
     /// broadcast listener only what the node keeps ([`handle_datagram`]).
     tap_at_read: bool,
-    /// In ordered mode, a datagram read ahead of its turn, whose payload
-    /// waits in `buf` ([`Listeners::recv_in_order`]).
+    /// In ordered mode, a read made ahead of its turn, whose payload waits
+    /// in `buf` ([`Listeners::recv_in_order`]).
     held: Option<Held>,
+    /// The run of failed reads this socket is in, if any (#3161).
+    errors: ReadErrors,
 }
 
-/// A datagram read and not yet handed up, numbered in the order the
-/// ordered receive read it.
+/// A read not yet handed up, numbered in the order the ordered receive made
+/// it: a datagram, or the error of a read made while another socket's was
+/// held.
 pub(super) struct Held {
-    pub(super) datagram: ReceivedDatagram,
+    pub(super) received: io::Result<ReceivedDatagram>,
     pub(super) read: u64,
 }
 
 impl Held {
-    /// Whether this datagram goes up before `other`: by the kernel's
-    /// receive time where both have one and they differ, or else by the
-    /// order the two were read.
+    /// Whether this read goes up before `other`: by the kernel's receive
+    /// time where both have one and they differ, or else by the order the
+    /// two were made. An error has no receive time.
     pub(super) fn before(&self, other: &Held) -> bool {
-        match (self.datagram.arrival_stamp, other.datagram.arrival_stamp) {
+        let stamp = |held: &Held| held.received.as_ref().ok()?.arrival_stamp;
+        match (stamp(self), stamp(other)) {
             (Some(own), Some(theirs)) if own != theirs => own < theirs,
             _ => self.read < other.read,
         }
@@ -84,6 +91,7 @@ impl Listener {
             buf: vec![0; 2048],
             tap_at_read,
             held: None,
+            errors: ReadErrors::default(),
         })
     }
 
@@ -100,21 +108,29 @@ impl Listener {
         Self::open(socket, lease, tap, false, true)
     }
 
-    /// The next datagram, which the primary's tap sees as it is read.
+    /// The next datagram, which the primary's tap sees as it is read. It
+    /// waits out no pause; [`Listeners::recv_in_run`] does that before it.
     async fn recv(&mut self) -> io::Result<ReceivedDatagram> {
         let received = self.receiver.recv_from(&self.socket, &mut self.buf).await?;
         self.tap_read(&received);
         Ok(received)
     }
 
-    /// The next datagram, unseen by the tap until it is handed up.
+    /// The next datagram, unseen by the tap until it is handed up. A pause
+    /// after an error comes first.
     async fn read(&mut self) -> io::Result<ReceivedDatagram> {
+        if self.errors.pausing() {
+            self.errors.pause().await;
+        }
         self.receiver.recv_from(&self.socket, &mut self.buf).await
     }
 
     /// The datagram the kernel already holds for this socket, or
-    /// `WouldBlock`.
+    /// `WouldBlock`, which a socket pausing after an error returns too.
     fn read_queued(&mut self) -> io::Result<ReceivedDatagram> {
+        if !self.errors.may_read() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         self.receiver.recv_queued(&self.socket, &mut self.buf)
     }
 
@@ -144,7 +160,7 @@ pub(super) struct Listeners {
     /// handed up in the order the kernel received them across the sockets
     /// (#1546). Fixed at open: it stays on after a listener closes.
     ordered: bool,
-    /// How many datagrams the ordered receive has read, which numbers each.
+    /// How many reads the ordered receive has held, which numbers each.
     reads: u64,
 }
 
@@ -202,27 +218,68 @@ impl Listeners {
         &self.primary.socket
     }
 
-    /// The next datagram. Each read is cancel-safe: a datagram leaves its
-    /// socket only inside the read that returns it, or is held in its
+    /// The next datagram, or the error a read failed with, for
+    /// [`failed`](Self::failed). Each read is cancel-safe: a datagram leaves
+    /// its socket only inside the read that returns it, or is held in its
     /// listener. With no broadcast listener, only the primary is read, in
     /// arrival order, as before #1546.
     pub(super) async fn recv(&mut self) -> (Source, io::Result<ReceivedDatagram>) {
+        if self.in_run() {
+            self.recv_in_run().await
+        } else {
+            self.recv_outside_run().await
+        }
+    }
+
+    /// Whether the primary is in a run of failed reads (#3161).
+    fn in_run(&self) -> bool {
+        self.primary.errors.in_run()
+    }
+
+    /// [`recv`](Self::recv) while the primary is not [in a
+    /// run](Self::in_run).
+    async fn recv_outside_run(&mut self) -> (Source, io::Result<ReceivedDatagram>) {
         if !self.ordered {
             return (None, self.primary.recv().await);
         }
         self.recv_in_order().await
     }
 
+    /// [`recv`](Self::recv) while the primary is [in a run](Self::in_run):
+    /// a pause comes first, and a datagram ends the run. The ordered receive
+    /// sees to both itself, for every socket.
+    ///
+    /// Apart and boxed, and the receive loop waits on it itself: as part of
+    /// the future each datagram is read through, it cost every request 40 to
+    /// 66 instructions.
+    #[cold]
+    #[inline(never)]
+    fn recv_in_run(&mut self) -> BoxedRead<'_> {
+        Box::pin(async {
+            if self.ordered {
+                return self.recv_in_order().await;
+            }
+            self.primary.errors.pause().await;
+            let received = self.primary.recv().await;
+            if received.is_ok() {
+                self.primary.errors.datagram_read();
+            }
+            (None, received)
+        })
+    }
+
     /// The next datagram across every socket, in the order the kernel
     /// received them (#1546). Each socket holds at most one datagram read
     /// ahead. With none held, it waits for any socket; then it reads what
     /// the others already have queued, without waiting, and hands up the
-    /// earliest. A datagram found alone goes up at once, so ordering adds a
-    /// read attempt per other socket and no delay. One that the kernel
-    /// stamped earlier but queued only after that check goes up next. Equal
-    /// or missing stamps (coarse ticks, Linux's start-up moment) fall back to
-    /// read order, and a step of Linux's realtime clock between two arrivals
-    /// can reorder them.
+    /// earliest. An error one of those reads finds is held like a datagram
+    /// and goes up in its turn, so however many a socket reports, another
+    /// socket's datagram goes up between them (#3161). A datagram found
+    /// alone goes up at once, so ordering adds a read attempt per other
+    /// socket and no delay. One that the kernel stamped earlier but queued
+    /// only after that check goes up next. Equal or missing stamps (coarse
+    /// ticks, Linux's start-up moment) fall back to read order, and a step
+    /// of Linux's realtime clock between two arrivals can reorder them.
     async fn recv_in_order(&mut self) -> (Source, io::Result<ReceivedDatagram>) {
         let Self {
             primary,
@@ -250,33 +307,35 @@ impl Listeners {
             let Some((_, Some(listener))) = slots.iter_mut().find(|(at, _)| *at == source) else {
                 unreachable!("the source is one of the slots, and only an open one reads");
             };
-            match received {
-                Ok(datagram) => {
-                    listener.held = Some(Held {
-                        datagram,
-                        read: next(reads),
-                    })
-                }
-                Err(error) => return (source, Err(error)),
+            if received.is_err() {
+                return (source, received);
             }
+            listener.held = Some(Held {
+                received,
+                read: next(reads),
+            });
+        } else {
+            // Nothing waits in a round that starts with a read held, and
+            // sockets that always have more would keep it so: this gives
+            // the other tasks, and a stop, their turn (#3161).
+            tokio::task::consume_budget().await;
         }
-        for (source, listener) in &mut slots {
+        for (_, listener) in &mut slots {
             let Some(listener) = listener.as_deref_mut().filter(|l| l.held.is_none()) else {
                 continue;
             };
             match listener.read_queued() {
-                Ok(datagram) => {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                // A read a signal interrupted took nothing, so the socket is
+                // passed over as above: the earliest read held goes up, and
+                // a later round reads this socket again (#3166).
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                received => {
                     listener.held = Some(Held {
-                        datagram,
+                        received,
                         read: next(reads),
                     })
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                // A read a signal interrupted took nothing, so the socket is
-                // passed over as above: the earliest datagram held goes up,
-                // and a later round reads this socket again (#3166).
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return (*source, Err(error)),
             }
         }
         let mut earliest: Option<usize> = None;
@@ -292,13 +351,34 @@ impl Listeners {
             }
         }
         let Some((source, Some(listener))) = earliest.map(|index| &mut slots[index]) else {
-            unreachable!("the wait above leaves a datagram held, or returns");
+            unreachable!("the wait above leaves a read held, or returns");
         };
         let (source, Some(held)) = (*source, listener.held.take()) else {
-            unreachable!("only a listener holding a datagram is chosen");
+            unreachable!("only a listener holding a read is chosen");
         };
-        listener.tap_read(&held.datagram);
-        (source, Ok(held.datagram))
+        if let Ok(datagram) = &held.received {
+            listener.errors.datagram_read();
+            listener.tap_read(datagram);
+        }
+        (source, held.received)
+    }
+
+    /// Count and log a failed read of `source`, and say what follows
+    /// ([`receive_failed`]).
+    fn failed(
+        &mut self,
+        source: Source,
+        error: &io::Error,
+        drops: &ReceiveDrops,
+    ) -> AfterReceiveError {
+        let listener = match source {
+            None => Some(&mut self.primary),
+            Some(index) => self.broadcast[index].as_mut(),
+        };
+        match listener {
+            Some(listener) => receive_failed(source, error, &mut listener.errors, drops),
+            None => unreachable!("only an open listener is read"),
+        }
     }
 
     pub(super) fn data(&self, source: Source, len: usize) -> &[u8] {
@@ -309,7 +389,11 @@ impl Listeners {
     }
 }
 
-/// The datagram a slot's listener holds, if it is open and holds one.
+/// A read [`Listeners::recv_in_run`] waits for.
+type BoxedRead<'a> =
+    Pin<Box<dyn Future<Output = (Source, io::Result<ReceivedDatagram>)> + Send + 'a>>;
+
+/// The read a slot's listener holds, if it is open and holds one.
 fn held_in<'a>((_, listener): &'a (Source, Option<&mut Listener>)) -> Option<&'a Held> {
     listener.as_ref()?.held.as_ref()
 }
@@ -321,9 +405,9 @@ fn next(reads: &mut u64) -> u64 {
 }
 
 /// Read every datagram the transport's sockets receive, until the primary
-/// fails. A failed broadcast listener is closed, and unicast goes on. A
-/// B/IP-M group listener that `swap` hands over replaces the one read
-/// before (multicast.rs).
+/// fails for good (udp_receive_errors.rs). A broadcast listener that does is
+/// closed, and unicast goes on. A B/IP-M group listener that `swap` hands
+/// over replaces the one read before (multicast.rs).
 pub(super) async fn receive_loop(
     mut listeners: Listeners,
     local: IngressAddresses,
@@ -344,7 +428,8 @@ pub(super) async fn receive_loop(
                 }
                 received = listeners.recv() => received,
             },
-            None => listeners.recv().await,
+            None if listeners.in_run() => listeners.recv_in_run().await,
+            None => listeners.recv_outside_run().await,
         };
         let arrival = match source {
             None => Arrival::Primary,
@@ -355,7 +440,7 @@ pub(super) async fn receive_loop(
                 let data = listeners.data(source, received.len);
                 handle_datagram(data, &received, arrival, &local, &ctx).await;
             }
-            Err(e) => match receive_failed(source, &e, &ctx.drops) {
+            Err(e) => match listeners.failed(source, &e, &ctx.drops) {
                 AfterReceiveError::Continue => {}
                 AfterReceiveError::CloseListener(index) => listeners.broadcast[index] = None,
                 AfterReceiveError::Stop => break,
@@ -367,40 +452,35 @@ pub(super) async fn receive_loop(
 /// What the receive loop does after a failed read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AfterReceiveError {
-    /// Read on: the error cost one datagram, or none.
+    /// Read on, after a pause if the error calls for one.
     Continue,
     /// Close the broadcast listener with this index, and read on.
     CloseListener(usize),
-    /// Stop receiving: the primary socket failed.
+    /// Stop receiving: the primary socket failed for good.
     Stop,
 }
 
-/// Count and log a failed read on `source`, and say what follows. A read a
-/// signal interrupted (`Interrupted`) took nothing off the socket: it is
-/// read again, and nothing is counted (#3166). An `InvalidData` error drops
-/// one datagram (too large for the buffer, without usable metadata, or on
-/// Windows an error reported for an earlier send; see udp_metadata.rs) and
-/// reading goes on. Any other error closes the socket it came from.
+/// Count and log a failed read on `source`, whose earlier ones are in
+/// `errors`, and say what follows. Which errors read on, and which close the
+/// socket they came from, is the rule both UDP transports follow
+/// (udp_receive_errors.rs, #3161).
 pub(super) fn receive_failed(
     source: Source,
     error: &io::Error,
+    errors: &mut ReadErrors,
     drops: &ReceiveDrops,
 ) -> AfterReceiveError {
-    if error.kind() == io::ErrorKind::Interrupted {
-        debug!(%error, "UDP receive interrupted; reading again");
-        return AfterReceiveError::Continue;
-    }
-    drops.count(DropReason::ReceiveError);
-    if error.kind() == io::ErrorKind::InvalidData {
-        debug!(%error, "Dropping UDP datagram with invalid destination metadata");
-        return AfterReceiveError::Continue;
-    }
-    match source {
-        None => {
-            warn!(%error, "UDP recv error");
+    let socket = match source {
+        None => "B/IP",
+        Some(_) => "B/IP broadcast listener",
+    };
+    match (errors.failed(error, socket, &drops.receive_errors), source) {
+        (AfterError::ReadOn, _) => AfterReceiveError::Continue,
+        (AfterError::Close, None) => {
+            warn!(%error, "B/IP socket failed; the transport stops receiving");
             AfterReceiveError::Stop
         }
-        Some(index) => {
+        (AfterError::Close, Some(index)) => {
             warn!(%error, "B/IP broadcast listener failed; closing it");
             AfterReceiveError::CloseListener(index)
         }

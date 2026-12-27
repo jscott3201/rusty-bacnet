@@ -26,6 +26,7 @@ use super::resolve_counters::ResolutionCounts;
 use super::socket::{Bip6Socket, Inbound};
 use super::vmac::generate_random_vmac;
 use super::{Bip6Vmac, Bvll6, MAX_VMAC_RETRIES};
+use crate::udp_receive_errors::costs_one_datagram;
 
 /// How long one probe window stays open for an answer.
 pub(super) const PROBE_WINDOW: Duration = Duration::from_millis(200);
@@ -90,9 +91,9 @@ impl Probe<'_> {
 
     /// Read `socket` into `buf` until `deadline`, and say whether another
     /// node on the link uses this VMAC. A read the selected link doesn't
-    /// take, one with unusable metadata, or one a signal interrupted
-    /// (#3166), is skipped and the window goes on, as it does after a claim
-    /// from off the link.
+    /// take, and a failed one that cost one datagram at most
+    /// ([`costs_one_datagram`]), is skipped and the window goes on, as it
+    /// does after a claim from off the link.
     pub(super) async fn window(
         &self,
         socket: &impl ProbeSocket,
@@ -107,10 +108,14 @@ impl Probe<'_> {
             let received = match read {
                 Ok(Inbound::Datagram(received)) => received,
                 Ok(Inbound::OffLink) => continue,
-                // It took nothing off the socket: read again.
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                Err(e) if costs_one_datagram(&e) => {
                     debug!(error = %e, "Error during VMAC collision check");
+                    // A read that fails at once never lets the timeout look
+                    // at the clock, so a run of them would hold the window
+                    // open.
+                    if Instant::now() >= deadline {
+                        return Ok(false);
+                    }
                     continue;
                 }
                 Err(e) => {
@@ -289,6 +294,7 @@ mod tests {
     use super::*;
     use crate::bip6::BACNET_IPV6_MULTICAST_SITE_LOCAL;
     use crate::udp_metadata::ReceivedDatagram;
+    use crate::udp_metadata::read_script::numbers;
     use std::collections::VecDeque;
     use std::net::SocketAddrV6;
     use std::sync::Mutex;
@@ -337,6 +343,8 @@ mod tests {
         /// An answer from [`peer`] for the VMAC the last probe asked for.
         Answer,
         Error(io::ErrorKind),
+        /// The operating system's error with this number.
+        Os(i32),
     }
 
     /// A socket whose reads are scripted, and which records what it sends.
@@ -392,6 +400,7 @@ mod tests {
                     }))
                 }
                 Some(Read::Error(kind)) => Err(io::Error::from(kind)),
+                Some(Read::Os(number)) => Err(io::Error::from_raw_os_error(number)),
                 None => std::future::pending().await,
             }
         }
@@ -442,10 +451,18 @@ mod tests {
         required: bool,
         counts: &ResolutionCounts,
     ) -> Result<bool, Error> {
+        window_until(socket, required, counts, Instant::now() + PROBE_WINDOW).await
+    }
+
+    async fn window_until(
+        socket: &Scripted,
+        required: bool,
+        counts: &ResolutionCounts,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
         let ips = [local_ip()];
         let on_link = on_link();
         let mut buf = [0u8; 64];
-        let deadline = Instant::now() + PROBE_WINDOW;
         let probe = Probe {
             vmac: VMAC,
             local_ip: local_ip(),
@@ -596,6 +613,24 @@ mod tests {
         }
     }
 
+    /// #3161: an error about an earlier datagram, which another station can
+    /// cause, neither fails a required probe nor ends an optional one's
+    /// window; and a run of them doesn't hold the window open past its end.
+    #[tokio::test(start_paused = true)]
+    async fn an_error_about_one_datagram_is_read_past() {
+        let reported = || Read::Os(numbers::ONE_DATAGRAM);
+        for required in [true, false] {
+            let socket = Scripted::new([reported(), reported(), collision()]);
+            let collided = window(&socket, required).await.unwrap();
+            assert!(collided, "required: {required}");
+
+            let socket = Scripted::new([reported(), collision()]);
+            let counts = ResolutionCounts::default();
+            let collided = window_until(&socket, required, &counts, Instant::now()).await;
+            assert!(!collided.unwrap(), "the window was over");
+        }
+    }
+
     /// Another node probing for this VMAC is answered, and the window goes
     /// on; a probe from this VMAC elsewhere is answered and is a collision.
     #[tokio::test(start_paused = true)]
@@ -621,11 +656,13 @@ mod tests {
     /// and otherwise just ends the window.
     #[tokio::test(start_paused = true)]
     async fn a_failed_read_ends_the_window() {
-        let failed = || Scripted::new([Read::Error(io::ErrorKind::ConnectionReset), collision()]);
-        assert!(matches!(
-            window(&failed(), true).await,
-            Err(Error::Transport(_))
-        ));
-        assert!(!window(&failed(), false).await.unwrap());
+        for number in [numbers::PASSING, numbers::UNUSABLE] {
+            let failed = || Scripted::new([Read::Os(number), collision()]);
+            assert!(matches!(
+                window(&failed(), true).await,
+                Err(Error::Transport(_))
+            ));
+            assert!(!window(&failed(), false).await.unwrap());
+        }
     }
 }
