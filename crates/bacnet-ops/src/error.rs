@@ -144,7 +144,8 @@ pub enum OpsError {
     /// left of those it keeps for answers to a Who-Is for one instance
     /// (#2833): the 1,024 rows are taken, five or more new addresses
     /// answered, the Who-Is went out more than 30 seconds ago or while 256
-    /// other instances were looked for, or none was sent. The device's own
+    /// other instances were looked for, or none was sent. An answer dropped
+    /// during the placement counts though rows went since. The device's own
     /// answer may have been dropped unheard, so the claims the table holds
     /// may leave it out. Nothing but the Who-Is was sent. Name the device by
     /// its address, or make room in the table. An address behind a router
@@ -525,8 +526,8 @@ impl fmt::Display for OpsError {
             }
             Self::TableFull { instance } => write!(
                 f,
-                "device {instance} isn't placed: the discovery table is full (4,096 \
-                 addresses, and no room left for answers to this lookup), so the device's \
+                "device {instance} isn't placed: the discovery table is full, or was during \
+                 the lookup (4,096 addresses, and no room left for its answers), so the device's \
                  own answer to the Who-Is for it may have been dropped unheard; nothing was \
                  asked: name the device by its address (one behind a router serves only \
                  while the table holds it)"

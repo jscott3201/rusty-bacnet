@@ -4,11 +4,13 @@
 //! it the placement fails as before (`who_is_first_tests`). On the handle
 //! tests' bus, with paused time.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, Broadcast};
+use bacnet_server::server::BACnetServer;
 use bacnet_services::who_is::DeviceInstanceRange;
-use bacnet_transport::test_transport::TestTransport;
+use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType};
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -255,49 +257,77 @@ async fn a_watch_on_a_registered_place_reads_with_the_table_full() {
     stop(servers).await;
 }
 
-/// The table has one row left when an impostor at station 3 claims N alone
-/// and a handle is placed there, provisionally for the resolve wait. Another
-/// lookup's answer takes that row, and the claim of the device at station 2,
-/// a second late, is dropped with no event (#2833). It contests the place as
-/// a claim the table took would (#2824): a write asks again and writes
-/// nothing, also once the window is over, and so does a new handle. An
-/// answer dropped for another instance contests nothing.
+/// The device at station 2 is quiet, an impostor at station 3 claims N, and
+/// the table has one row left. A handle is placed at station 3 on that lone
+/// claim, provisionally for the resolve wait; then another lookup's answer
+/// takes the row, and the client has seen every change of the table's.
+async fn placed_on_the_impostor() -> (
+    Arc<Bus>,
+    Client<TestTransport>,
+    SendLog,
+    Vec<BACnetServer<TestTransport>>,
+    Device<TestTransport>,
+) {
+    let (bus, client, sent, servers) = lab_with(true, true).await;
+    bus.i_am(3, N);
+    bus.silence(2);
+    let low = client.low_level();
+    fill(&bus, low).await;
+    fill_reserve(&bus, low, 1).await;
+    let device = client.device(N).await.unwrap();
+    assert_eq!(device.address(), at(3));
+
+    let other = DeviceInstanceRange::single(N + 1).unwrap();
+    low.who_is(Broadcast::Local, Some(other)).await.unwrap();
+    bus.i_am_from(3, Some((9, &[1])), N + 1);
+    settle().await;
+    assert_eq!(low.discovered_devices().await.len(), 5_120);
+    client.sweep();
+    (bus, client, sent, servers, device)
+}
+
+/// Station 2 claims `instance`, which the table drops, with no event.
+async fn claim_dropped(bus: &Bus, client: &Client<TestTransport>, instance: u32) {
+    bus.i_am(2, instance);
+    settle().await;
+    let row = client.low_level().get_device_at(0, at(2).mac()).await;
+    assert!(row.is_none());
+}
+
+/// The client judges its places at the table's next change, here station 3
+/// announcing itself again.
+async fn judged(bus: &Bus, client: &Client<TestTransport>) {
+    bus.i_am(3, N);
+    settle().await;
+    client.sweep();
+}
+
+/// The claim of the device at station 2 comes a second late and is dropped
+/// with no event (#2833). It contests the place as a claim the table took
+/// would (#2824): a write asks again and writes nothing, and so does a new
+/// handle; also once the window is over, whether or not the place was judged
+/// in between, and though another claim was dropped after it. One dropped
+/// for another instance contests nothing.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_claim_contests_a_place_a_lone_claim_gave() {
     for next in [
         "write",
-        "write after the window",
         "new handle",
+        "write after the window",
+        "judged after the window",
+        "another drop after the window",
         "another's drop",
     ] {
-        let (bus, client, sent, servers) = lab_with(true, true).await;
-        bus.i_am(3, N);
-        bus.silence(2);
-        let low = client.low_level();
-        fill(&bus, low).await;
-        fill_reserve(&bus, low, 1).await;
-        let device = client.device(N).await.unwrap();
-        assert_eq!(device.address(), at(3));
-
-        let other = DeviceInstanceRange::single(N + 1).unwrap();
-        low.who_is(Broadcast::Local, Some(other)).await.unwrap();
-        bus.i_am_from(3, Some((9, &[1])), N + 1);
-        settle().await;
-        assert_eq!(low.discovered_devices().await.len(), 5_120);
-        // The client has seen every change of the table's so far, and the
-        // drop is none.
-        client.sweep();
-        let dropped = if next == "another's drop" { N + 1 } else { N };
-        bus.i_am(2, dropped);
-        settle().await;
-        assert!(low.get_device_at(0, at(2).mac()).await.is_none());
-
-        if next == "write after the window" {
+        let (bus, client, sent, servers, device) = placed_on_the_impostor().await;
+        let instance = if next == "another's drop" { N + 1 } else { N };
+        claim_dropped(&bus, &client, instance).await;
+        if next.ends_with("after the window") {
             past_provisional().await;
-            // The table's next change has the client judge the place.
-            bus.i_am(3, N);
-            settle().await;
-            client.sweep();
+        }
+        match next {
+            "judged after the window" => judged(&bus, &client).await,
+            "another drop after the window" => claim_dropped(&bus, &client, N).await,
+            _ => {}
         }
         let refused = match next {
             "new handle" => client.device(N).await.map(drop),
@@ -315,4 +345,64 @@ async fn a_dropped_claim_contests_a_place_a_lone_claim_gave() {
         }
         stop(servers).await;
     }
+}
+
+/// A claim dropped only after the window contests nothing, as one the table
+/// took then doesn't: a station that fills the table can't stop the writes
+/// to a placed device by claiming its instance. The write goes out and a new
+/// handle joins the place, nothing asked, whether or not the place was
+/// judged between the window's end and the drop; and so again after the
+/// next drop.
+#[tokio::test(start_paused = true)]
+async fn a_claim_dropped_after_the_window_contests_nothing() {
+    for handle_first in [false, true] {
+        for looked_at in [false, true] {
+            let (bus, client, sent, servers, device) = placed_on_the_impostor().await;
+            past_provisional().await;
+            if looked_at {
+                judged(&bus, &client).await;
+            }
+            let asked =
+                |sent: &SendLog| who_is(sent) + requests(sent, READ, 2) + requests(sent, READ, 3);
+            let before = asked(&sent);
+            for round in 1..=2 {
+                claim_dropped(&bus, &client, N).await;
+                if handle_first {
+                    let joined = client.device(N).await.unwrap();
+                    assert_eq!(joined.address(), at(3));
+                }
+                device.write("ai:1 oos", "true", None).await.unwrap();
+                let joined = client.device(N).await.unwrap();
+                assert_eq!(joined.address(), at(3));
+                assert_eq!(writes(&sent), round);
+            }
+            assert_eq!(asked(&sent), before, "nothing asked");
+            stop(servers).await;
+        }
+    }
+}
+
+/// Nor does a claim dropped before the placement began, for an earlier
+/// lookup: the device had this one's Who-Is to answer. The write goes out
+/// and a new handle joins the place, nothing asked again.
+#[tokio::test(start_paused = true)]
+async fn a_claim_dropped_before_the_placement_contests_nothing() {
+    let (bus, client, sent, servers) = lab_with(true, true).await;
+    bus.i_am(3, N);
+    bus.silence(2);
+    let low = client.low_level();
+    fill(&bus, low).await;
+    let range = DeviceInstanceRange::single(N).unwrap();
+    low.who_is(Broadcast::Local, Some(range)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    claim_dropped(&bus, &client, N).await;
+
+    let device = client.device(N).await.unwrap();
+    assert_eq!(device.address(), at(3));
+    assert_eq!((who_is(&sent), requests(&sent, READ, 3)), (2, 1));
+    device.write("ai:1 oos", "true", None).await.unwrap();
+    assert_eq!(client.device(N).await.unwrap().address(), at(3));
+    assert_eq!(writes(&sent), 1);
+    assert_eq!((who_is(&sent), requests(&sent, READ, 3)), (2, 1));
+    stop(servers).await;
 }

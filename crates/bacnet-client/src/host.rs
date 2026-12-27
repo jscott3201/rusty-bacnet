@@ -25,6 +25,7 @@
 //!   learns of one dropped after it placed the device (#2833).
 
 use std::future::Future;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -52,7 +53,8 @@ pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output 
 
 /// Whether an answer to `client`'s Who-Is for `instance` alone, sent at
 /// `since` or later, may have been dropped because the discovery table had
-/// no row for it: one was ([`device_answer_dropped`]), or the table is full
+/// no row for it: one was, though rows may have gone since, or the table is
+/// full
 /// ([`BACnetClient::device_table_full`]), and so are the rows it keeps for
 /// such answers, or it keeps none for this Who-Is (sent more than 30
 /// seconds ago, or while 256 other instances were looked for). `since` is
@@ -66,16 +68,21 @@ pub fn device_table_full_for<T: TransportPort + 'static>(
 }
 
 /// Whether an I-Am for `instance`, which `client` looked for by a Who-Is for
-/// it alone, was dropped at `since` or later because the discovery table had
+/// it alone, was dropped `within` a window because the discovery table had
 /// no row for it: a fifth new address, one past the 1,024 rows kept for such
 /// answers, or one later than they are kept. No device event tells of it.
-/// `since` is by the clock [`device_table_full_for`] names.
+///
+/// The table remembers the first drop since the latest such Who-Is, and the
+/// last one. For a window that began no later than that Who-Is the answer is
+/// exact, however late it is asked. After another Who-Is for the instance, a
+/// drop from before it is missed once another follows. The window is by the
+/// clock [`device_table_full_for`] names.
 pub fn device_answer_dropped<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     instance: u32,
-    since: Instant,
+    within: &RangeInclusive<Instant>,
 ) -> bool {
-    client.device_answer_dropped(instance, since)
+    client.device_answer_dropped(instance, within)
 }
 
 /// Keeps [`NodeClient`] to this crate's own client.

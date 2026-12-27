@@ -37,6 +37,11 @@
 //!   lookup sent before it, even once rows went. A lookup that had no note
 //!   for some of its time, as there was none left, may have lost an answer
 //!   nothing remembers, so while the table is full it is told so.
+//! - **When an answer was dropped.** The first drop since the latest Who-Is
+//!   for the instance is remembered beside the last one, so whether one fell
+//!   in a window that began with that Who-Is is known exactly, however late
+//!   it is asked. Another Who-Is starts the first again: a drop before it is
+//!   then forgotten once another follows.
 //!
 //! # A hostile station
 //!
@@ -52,6 +57,7 @@
 //! one instance.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use super::{DeviceTable, MAX_DEVICE_TABLE_ENTRIES, now};
@@ -91,6 +97,8 @@ struct Lookup {
     /// When an I-Am for it was last dropped for want of a row, the note
     /// open or ended.
     dropped: Option<Instant>,
+    /// When one was first dropped since [`asked`](Self::asked).
+    first_dropped: Option<Instant>,
     /// [`Lookups::forgot`] when this note was made: a lookup for the
     /// instance sent by then may have lost an answer before it.
     unsure: Option<Instant>,
@@ -121,6 +129,7 @@ impl Lookups {
         if let Some(lookup) = self.noted.get_mut(&instance) {
             lookup.asked = now;
             lookup.took = 0;
+            lookup.first_dropped = None;
             return;
         }
         if self.noted.len() >= MAX_LOOKUPS {
@@ -141,6 +150,7 @@ impl Lookups {
             asked: now,
             took: 0,
             dropped: None,
+            first_dropped: None,
             unsure: self.forgot,
         };
         self.noted.insert(instance, lookup);
@@ -155,6 +165,7 @@ impl Lookups {
         };
         if !lookup.is_open(now) || rows >= MAX_ROWS || lookup.took >= ROWS_PER_LOOKUP {
             lookup.dropped = Some(now);
+            lookup.first_dropped.get_or_insert(now);
             return false;
         }
         lookup.took += 1;
@@ -166,6 +177,16 @@ impl Lookups {
     fn dropped(&self, instance: u32, since: Instant) -> bool {
         let dropped = self.noted.get(&instance).and_then(|noted| noted.dropped);
         dropped.is_some_and(|dropped| dropped >= since)
+    }
+
+    /// Whether an I-Am for `instance` is known to have been dropped `within`
+    /// a window: exactly, unless this client sent another Who-Is for the
+    /// instance after the drop, and another was dropped since.
+    fn dropped_within(&self, instance: u32, within: &RangeInclusive<Instant>) -> bool {
+        self.noted.get(&instance).is_some_and(|lookup| {
+            let known = [lookup.first_dropped, lookup.dropped];
+            known.iter().flatten().any(|at| within.contains(at))
+        })
     }
 
     /// Whether the reserve is open to the answers for `instance` now, and
@@ -185,22 +206,21 @@ impl DeviceTable {
     }
 
     /// Whether an answer to this client's Who-Is for `instance`, sent at
-    /// `since` or later, was dropped for want of a row
-    /// ([`answer_dropped`](Self::answer_dropped)), or may have been, or the
-    /// next would be: the ordinary rows are taken
+    /// `since` or later, was dropped for want of a row, however many rows
+    /// went since, or may have been, or the next would be: the ordinary rows
+    /// are taken
     /// ([`is_full`](Self::is_full)), and the reserve is too, or the
     /// instance isn't noted, or it wasn't for some of the time.
     pub(crate) fn is_full_for(&self, instance: u32, since: Instant) -> bool {
-        self.answer_dropped(instance, since)
+        self.lookups.dropped(instance, since)
             || self.is_full()
                 && (self.rows.len() >= MAX_ROWS || !self.lookups.covers(instance, since, now()))
     }
 
     /// Whether an I-Am for `instance`, which this client asked for, is known
-    /// to have been dropped for want of a row at `since` or later, however
-    /// many rows went since.
-    pub(crate) fn answer_dropped(&self, instance: u32, since: Instant) -> bool {
-        self.lookups.dropped(instance, since)
+    /// to have been dropped for want of a row `within` a window.
+    pub(crate) fn answer_dropped(&self, instance: u32, within: &RangeInclusive<Instant>) -> bool {
+        self.lookups.dropped_within(instance, within)
     }
 }
 

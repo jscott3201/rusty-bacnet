@@ -291,8 +291,9 @@ async fn a_drop_after_the_note_ended_is_remembered() {
     let second = now();
     table.asked_for(N);
     assert!(table.is_full_for(N, first));
-    assert!(table.answer_dropped(N, first));
-    assert!(!table.is_full_for(N, second) && !table.answer_dropped(N, second));
+    assert!(table.answer_dropped(N, &(first..=second)));
+    assert!(!table.is_full_for(N, second));
+    assert!(!table.answer_dropped(N, &(second..=second + SECOND)));
 }
 
 /// An answer known to be dropped counts however many rows go after it; a
@@ -314,6 +315,55 @@ async fn a_known_drop_counts_once_rows_went() {
     assert!(table.is_full_for(N, asked));
     assert!(!table.is_full_for(N, now()));
     assert!(!table.is_full_for(N + 1, asked));
+}
+
+/// Whether an answer was dropped within a window that began with the
+/// lookup is known exactly, both ends included, however many drops follow
+/// and however late it is asked. After another Who-Is a drop before it is
+/// remembered until the next one.
+#[tokio::test(start_paused = true)]
+async fn a_drop_is_known_by_the_window_it_fell_in() {
+    let mut table = filled_whole();
+    advance(NOTED_FOR).await;
+    let mut at = fresh();
+    let mut lose = |table: &mut DeviceTable| {
+        assert!(!hears(table, at.next().unwrap(), N));
+        now()
+    };
+    let asked = now();
+    table.asked_for(N);
+    advance(SECOND).await;
+    assert!(!table.answer_dropped(N, &(asked..=now())));
+    let first = lose(&mut table);
+    advance(NOTED_FOR).await;
+    lose(&mut table);
+    advance(SECOND).await;
+    let last = lose(&mut table);
+    let moment = Duration::from_millis(1);
+    for (from, until, dropped) in [
+        (asked, first - moment, false),
+        (asked, first, true),
+        (first, first + moment, true),
+        (asked, last, true),
+        (last, last + SECOND, true),
+        (last + moment, last + SECOND, false),
+    ] {
+        let known = table.answer_dropped(N, &(from..=until));
+        assert_eq!(known, dropped, "{:?} on", from - asked);
+    }
+    assert!(!table.answer_dropped(N + 1, &(asked..=last)));
+
+    // Another Who-Is: the last drop is still known, the first no more.
+    advance(SECOND).await;
+    table.asked_for(N);
+    assert!(table.answer_dropped(N, &(last..=last)));
+    assert!(!table.answer_dropped(N, &(asked..=first)));
+    advance(SECOND).await;
+    let next = lose(&mut table);
+    advance(SECOND).await;
+    lose(&mut table);
+    assert!(table.answer_dropped(N, &(next..=next)));
+    assert!(!table.answer_dropped(N, &(last..=last)));
 }
 
 /// With the reserve taken too the answer to a lookup is dropped as it is
@@ -443,6 +493,10 @@ struct Drawn {
     renewed: usize,
     /// Rows went since: the table isn't full any more.
     aged: usize,
+    /// One was dropped in a window that began with it, and another after.
+    within: usize,
+    /// One was dropped only after the window.
+    past: usize,
 }
 
 impl Model {
@@ -516,11 +570,39 @@ impl Model {
     }
 }
 
+impl Model {
+    /// Whether `known` is right for an I-Am dropped `within` a window that
+    /// began with the lookup `asked`: exactly while its note is `kept` and
+    /// no other Who-Is for the instance was noted since, and never more than
+    /// what happened.
+    fn dropped_within(
+        &self,
+        asked: Asked,
+        within: &RangeInclusive<Instant>,
+        (known, kept): (bool, bool),
+        drawn: &mut Drawn,
+    ) -> bool {
+        let none = Vec::new();
+        let dropped = self.dropped.get(&asked.instance).unwrap_or(&none);
+        let happened = dropped.iter().any(|at| within.contains(at));
+        let after = dropped.iter().any(|at| at > within.end());
+        let latest = self.noted.get(&asked.instance).map(|(asked, _)| *asked);
+        if asked.noted && kept && latest == Some(asked.since) {
+            drawn.within += usize::from(happened && after);
+            drawn.past += usize::from(!happened && after);
+            known == happened
+        } else {
+            !known || happened
+        }
+    }
+}
+
 /// Announcements asked for and not, registrations, lookups and ageing in
 /// any order, from fixed seeds: the table holds what the rules say, never
 /// more than 5,120 rows, and never a row above 4,096 but for an answer. A
 /// lookup up to a minute old is told when an answer to it was dropped,
-/// whatever became of its note, and whoever noted the instance since.
+/// whatever became of its note, and whoever noted the instance since; and
+/// whether one was dropped in a window after it is known.
 #[tokio::test(start_paused = true)]
 async fn any_run_keeps_to_the_rules_and_the_bounds() {
     let mut fullest = 0;
@@ -593,6 +675,16 @@ async fn any_run_keeps_to_the_rules_and_the_bounds() {
                     "seed {seed} step {step} instance {}: {told}",
                     asked.instance
                 );
+                let within = Duration::from_millis(random.below(5_000) as u64);
+                let within = asked.since..=asked.since + within;
+                let known = table.answer_dropped(asked.instance, &within);
+                // A note is given up only once 256 are held.
+                let kept = instances <= MAX_LOOKUPS || now() - asked.since < NOTED_FOR;
+                assert!(
+                    model.dropped_within(asked, &within, (known, kept), &mut drawn),
+                    "seed {seed} step {step} instance {}: {known} within {within:?}",
+                    asked.instance
+                );
             }
             if step % 500 == 0 {
                 let rows: BTreeMap<_, _> = model
@@ -610,8 +702,13 @@ async fn any_run_keeps_to_the_rules_and_the_bounds() {
         }
     }
     assert_eq!(fullest, 5_120, "the runs reach the bound");
-    assert!(
-        drawn.unnoted > 20 && drawn.renewed > 20 && drawn.aged > 20,
-        "{drawn:?}"
-    );
+    let Drawn {
+        unnoted,
+        renewed,
+        aged,
+        within,
+        past,
+    } = drawn;
+    let fewest = [unnoted, renewed, aged, within, past].into_iter().min();
+    assert!(fewest > Some(20), "{drawn:?}");
 }

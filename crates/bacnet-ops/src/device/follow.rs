@@ -948,13 +948,16 @@ impl<T: TransportPort + 'static> Client<T> {
     /// Clear the confirmation of `instance`'s `place` when a lone claim's
     /// placement gave it ([`Place::provisional`]) and another address
     /// `announced` the instance within its window (#2824): its next handle
-    /// or write asks again. A burst of the table's changes missed (`missed`)
-    /// clears it while the window is still open, and so does an I-Am for the
-    /// instance the full discovery table dropped (#2833), of which no event
-    /// tells: its address isn't known, and only the last one's time is, so
-    /// one after the window counts too until the window is seen to be over.
-    /// A window that is over, every I-Am within it seen by now, ends: the
-    /// place is the handles' own rules' to judge.
+    /// or write asks again. So does an I-Am for the instance the full
+    /// discovery table dropped within the window (#2833), of which no event
+    /// tells and whose address isn't known; one dropped later contests
+    /// nothing, as a claim announced later doesn't. (One within the window
+    /// is missed when the client sent another Who-Is for the instance after
+    /// it, and another I-Am was dropped since, before anything judged the
+    /// place.) A burst of the table's changes missed (`missed`) clears it
+    /// while the window is still open. A window that is over, every I-Am
+    /// within it seen by now, ends: the place is the handles' own rules' to
+    /// judge.
     fn judge(
         &self,
         instance: u32,
@@ -967,13 +970,14 @@ impl<T: TransportPort + 'static> Client<T> {
         let Some((from, until)) = place.provisional else {
             return;
         };
+        let window = from..=until;
         let here = self.localized(place.at.clone());
         let claimed = announced.iter().any(|(at, claimed, when)| {
-            *claimed == instance && *at != here && (from..=until).contains(when)
+            *claimed == instance && *at != here && window.contains(when)
         });
         if claimed
             || (missed && now <= until)
-            || device_answer_dropped(self.low_level(), instance, from)
+            || device_answer_dropped(self.low_level(), instance, &window)
         {
             tracing::debug!(
                 "device {instance}, placed at {here} on its one claim, may be claimed \

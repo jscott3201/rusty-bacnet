@@ -2,6 +2,7 @@ use super::*;
 use bacnet_services::who_am_i::WhoAmIRequest;
 use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
+use std::ops::RangeInclusive;
 use std::time::Instant;
 
 /// The instance a Who-Is with `service_data` asks for alone: the discovery
@@ -210,8 +211,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     /// See [`device_answer_dropped`](crate::host::device_answer_dropped).
-    pub(crate) fn device_answer_dropped(&self, instance: u32, since: Instant) -> bool {
-        self.device_table.lock().answer_dropped(instance, since)
+    pub(crate) fn device_answer_dropped(
+        &self,
+        instance: u32,
+        within: &RangeInclusive<Instant>,
+    ) -> bool {
+        self.device_table.lock().answer_dropped(instance, within)
     }
 
     /// Clear the discovered devices table.
