@@ -2,12 +2,17 @@
 //! [`Device::together`] (#3231) and held back there: the caller hears that,
 //! never that the device is unknown, unconfirmed or claimed twice.
 
+use bacnet_server::server::BACnetServer;
+use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::error::Error;
 
 use super::confirm::Answer;
-use super::test_bus::{Bus, N, at, client, name_of, requests, server, settle, stop, who_is};
+use super::test_bus::{
+    Bus, N, at, client, name_of, past_provisional, requests, server, settle, stop, who_is,
+};
 use super::*;
+use crate::client::RESOLVE_WAIT;
 use crate::limits::{Overlay, TogetherError, TogetherOptions};
 
 const READ: ConfirmedServiceChoice = ConfirmedServiceChoice::READ_PROPERTY;
@@ -161,6 +166,84 @@ async fn a_request_whose_question_was_held_back_never_goes() {
     );
     assert_eq!(requests(&sent, WRITE, 2), 0);
     stop(servers).await;
+}
+
+type Lab = (
+    Client<TestTransport>,
+    SendLog,
+    Device<TestTransport>,
+    Vec<BACnetServer<TestTransport>>,
+);
+
+/// A following handle at station 2, whose device has gone from there to
+/// station 3, which alone answered the Who-Is of the handle's first
+/// timeout: its next one moves it, once station 2 was asked which device it
+/// is, in vain, and station 3 answered that as the device.
+async fn gone() -> Lab {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let mut servers = vec![server(bus.port(2), N, "A").await];
+    let device = client.device(N).await.unwrap();
+    past_provisional().await;
+    bus.silence(2);
+    servers.push(server(bus.port(3), N, "B").await);
+    servers.push(server(bus.port(4), N + 1, "own").await);
+    assert!(name_of(&device).await.unwrap_err().timed_out());
+    tokio::time::sleep(RESOLVE_WAIT).await;
+    (client, sent, device, servers)
+}
+
+/// The handle of [`gone`], kept together for `millis`, reads in vain and
+/// asks station 2 `questions` times before its time is over, so the next
+/// question is held back. The read ends with its own timeout, and the
+/// handle stays. Its next read, alone, moves it.
+async fn a_timeout_whose_question_is_held_back(millis: u64, questions: usize) {
+    let (_client, sent, device, servers) = gone().await;
+    let asked = requests(&sent, READ, 2);
+    let read = device.together(longest(millis), name_of(&device)).await;
+    let error = read.unwrap_err();
+    assert!(error.timed_out(), "{error:?}");
+    assert_eq!(requests(&sent, READ, 2), asked + 1 + questions);
+    assert_eq!(requests(&sent, READ, 3), 0);
+    assert_eq!(device.address(), at(2));
+    assert_eq!(name_of(&device).await.unwrap(), "B");
+    assert_eq!(device.address(), at(3));
+    stop(servers).await;
+}
+
+/// Held back is the question whether the device is still at its address.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_stays_one_when_the_old_address_cant_be_asked() {
+    a_timeout_whose_question_is_held_back(500, 0).await;
+}
+
+/// The same when requests kept together by others hold the old address, so
+/// that the new one could be asked: it isn't, as the old one wasn't.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_moves_no_handle_while_others_hold_the_old_address() {
+    let (client, sent, device, servers) = gone().await;
+    let own = client.device(at(4)).await.unwrap();
+    let old = client.device(at(2)).await.unwrap();
+    let reading = own.together(longest(60_000), name_of(&device));
+    // They come while that read is out, and get the gate as it ends.
+    let holding = old.together(longest(60_000), async {
+        settle().await;
+        let error = name_of(&old).await.unwrap_err();
+        assert!(error.timed_out(), "{error:?}");
+    });
+    let (read, ()) = tokio::join!(reading, holding);
+    let error = read.unwrap_err();
+    assert!(error.timed_out(), "{error:?}");
+    assert_eq!(requests(&sent, READ, 3), 0);
+    assert_eq!(device.address(), at(2));
+    stop(servers).await;
+}
+
+/// The old address was asked, and is silent; held back is the question
+/// whether the device is at the new one.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_stays_one_when_the_new_address_cant_be_asked() {
+    a_timeout_whose_question_is_held_back(1_500, 1).await;
 }
 
 /// The look for a device, held back, finds none missing: neither the
