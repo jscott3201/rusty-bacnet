@@ -210,6 +210,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self.device_table.lock().is_full_for(instance, since)
     }
 
+    /// See [`device_answer_dropped`](crate::host::device_answer_dropped).
+    pub(crate) fn device_answer_dropped(&self, instance: u32, since: Instant) -> bool {
+        self.device_table.lock().answer_dropped(instance, since)
+    }
+
     /// Clear the discovered devices table.
     pub async fn clear_devices(&self) {
         self.device_table.lock().clear();

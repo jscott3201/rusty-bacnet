@@ -228,6 +228,94 @@ async fn a_257th_lookup_has_no_reserved_row() {
     assert!(hears(&mut table, at.next().unwrap(), 255));
 }
 
+/// A lookup that went out unnoted, as 256 others were, and lost its answer
+/// still learns it once another lookup notes the instance: there was no
+/// note to remember the drop. The other, and one noted all along, learn of
+/// no drop of theirs.
+#[tokio::test(start_paused = true)]
+async fn an_unnoted_lookup_learns_of_its_drop_from_no_later_note() {
+    let mut table = filled();
+    let mut at = fresh();
+    table.asked_for(0);
+    advance(SECOND).await;
+    let kept = now();
+    for instance in 1..MAX_LOOKUPS as u32 {
+        table.asked_for(instance);
+    }
+    advance(NOTED_FOR - 2 * SECOND).await;
+    let unnoted = now();
+    table.asked_for(N);
+    assert!(!hears(&mut table, at.next().unwrap(), N), "no note");
+    advance(SECOND).await;
+    let other = now();
+    table.asked_for(N);
+    assert!(table.is_full_for(N, unnoted));
+    assert!(!table.is_full_for(N, other));
+    assert!(!table.is_full_for(255, kept) && !table.is_full_for(255, unnoted));
+    assert!(hears(&mut table, at.next().unwrap(), N));
+}
+
+/// The same for a lookup whose note gave its place up once its time was
+/// over: whoever notes the instance again, it may have lost an answer.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_whose_note_was_given_up_learns_of_its_drop() {
+    let mut table = filled();
+    let mut at = fresh();
+    let first = now();
+    table.asked_for(N);
+    advance(NOTED_FOR).await;
+    for instance in 0..MAX_LOOKUPS as u32 - 1 {
+        table.asked_for(instance);
+    }
+    // The 257th: N's note is given up for it.
+    table.asked_for(300);
+    assert!(!hears(&mut table, at.next().unwrap(), N));
+    advance(NOTED_FOR).await;
+    let second = now();
+    table.asked_for(N);
+    assert!(table.is_full_for(N, first));
+    assert!(!table.is_full_for(N, second));
+}
+
+/// A lookup that waits longer than its note lasts, and loses an answer
+/// after it, still learns it when another Who-Is notes the instance again.
+#[tokio::test(start_paused = true)]
+async fn a_drop_after_the_note_ended_is_remembered() {
+    let mut table = filled();
+    let mut at = fresh();
+    let first = now();
+    table.asked_for(N);
+    advance(NOTED_FOR + 5 * SECOND).await;
+    assert!(!hears(&mut table, at.next().unwrap(), N));
+    advance(5 * SECOND).await;
+    let second = now();
+    table.asked_for(N);
+    assert!(table.is_full_for(N, first));
+    assert!(table.answer_dropped(N, first));
+    assert!(!table.is_full_for(N, second) && !table.answer_dropped(N, second));
+}
+
+/// An answer known to be dropped counts however many rows go after it; a
+/// lookup sent since then, or for another instance, finds room.
+#[tokio::test(start_paused = true)]
+async fn a_known_drop_counts_once_rows_went() {
+    let mut table = filled();
+    let mut at = fresh();
+    let asked = now();
+    table.asked_for(N);
+    for here in at.by_ref().take(ROWS_PER_LOOKUP) {
+        assert!(hears(&mut table, here, N));
+    }
+    advance(SECOND).await;
+    assert!(!hears(&mut table, at.next().unwrap(), N));
+    advance(SECOND).await;
+    table.purge_stale(SECOND);
+    assert_eq!(table.len(), 0);
+    assert!(table.is_full_for(N, asked));
+    assert!(!table.is_full_for(N, now()));
+    assert!(!table.is_full_for(N + 1, asked));
+}
+
 /// With the reserve taken too the answer to a lookup is dropped as it is
 /// without one, no row in use gives way, and the lookup learns it.
 #[tokio::test(start_paused = true)]
@@ -323,32 +411,59 @@ impl Random {
     }
 }
 
-/// What the rules say the table holds, kept as plainly as they read: every
-/// Who-Is ever sent for an instance, never pruned.
+/// What the rules say the table holds, kept as plainly as they read, and
+/// everything that happened, which the table can't keep: every I-Am ever
+/// dropped, noted instance or not.
 #[derive(Default)]
 struct Model {
     /// Each address's instance and when it was last heard.
     rows: BTreeMap<usize, (u32, Instant)>,
-    /// Each instance's latest noted Who-Is, the rows its answers took above
-    /// 4,096, and every answer dropped.
-    noted: BTreeMap<u32, (Instant, usize, Vec<Instant>)>,
+    /// Each instance's latest noted Who-Is, and the rows its answers took
+    /// above 4,096.
+    noted: BTreeMap<u32, (Instant, usize)>,
+    /// When each I-Am for an instance was dropped.
+    dropped: BTreeMap<u32, Vec<Instant>>,
+}
+
+/// One Who-Is for an instance, and whether it was noted.
+#[derive(Clone, Copy)]
+struct Asked {
+    instance: u32,
+    since: Instant,
+    noted: bool,
+}
+
+/// How often the runs drew the cases that decide what a lookup is told, for
+/// a lookup that lost an answer while the reserve had rows left.
+#[derive(Debug, Default)]
+struct Drawn {
+    /// It went out unnoted, and another's note is open now.
+    unnoted: usize,
+    /// Its own note ended before the answer came, and another's is open now.
+    renewed: usize,
+    /// Rows went since: the table isn't full any more.
+    aged: usize,
 }
 
 impl Model {
     fn open(&self, instance: u32) -> bool {
         let noted = self.noted.get(&instance);
-        noted.is_some_and(|(asked, ..)| now() - *asked < NOTED_FOR)
+        noted.is_some_and(|(asked, _)| now() - *asked < NOTED_FOR)
     }
 
-    fn ask(&mut self, instance: u32) {
+    fn ask(&mut self, instance: u32) -> Asked {
         let others = self
             .noted
             .keys()
             .filter(|&&i| i != instance && self.open(i));
-        if others.count() < 256 {
-            let entry = self.noted.entry(instance);
-            let (asked, took, _) = entry.or_insert_with(|| (now(), 0, Vec::new()));
-            (*asked, *took) = (now(), 0);
+        let noted = others.count() < 256;
+        if noted {
+            self.noted.insert(instance, (now(), 0));
+        }
+        Asked {
+            instance,
+            since: now(),
+            noted,
         }
     }
 
@@ -356,35 +471,60 @@ impl Model {
         let open = answer && self.open(instance);
         let held = self.rows.len();
         if !self.rows.contains_key(&at) && held >= 4_096 {
-            if !open {
-                return;
+            let noted = self.noted.get_mut(&instance);
+            match noted.filter(|(_, took)| open && held < 5_120 && *took < 4) {
+                Some((_, took)) => *took += 1,
+                None if answer => {
+                    self.dropped.entry(instance).or_default().push(now());
+                    return;
+                }
+                None => return,
             }
-            let (_, took, dropped) = self.noted.get_mut(&instance).expect("open");
-            if held >= 5_120 || *took == 4 {
-                dropped.push(now());
-                return;
-            }
-            *took += 1;
         }
         self.rows.insert(at, (instance, now()));
     }
 
-    fn full_for(&self, instance: u32, since: Instant) -> bool {
-        let held = self.rows.len();
-        let dropped = |(_, _, dropped): &(Instant, usize, Vec<Instant>)| {
-            dropped.iter().any(|&at| at >= since)
-        };
-        let lost = self.noted.get(&instance).is_some_and(dropped);
-        held >= 4_096 && (held >= 5_120 || !self.open(instance) || lost)
+    /// Whether the lookup `asked` may be `told` that an answer to it may
+    /// have been dropped. One noted, for as long as a note lasts, is told
+    /// exactly that, or that no row is left, whatever became of others; any
+    /// other is told so whenever an answer was dropped, and may be without,
+    /// while the table is full.
+    fn agrees(&self, asked: Asked, told: bool, drawn: &mut Drawn) -> bool {
+        let Asked {
+            instance, since, ..
+        } = asked;
+        let dropped = self.dropped.get(&instance);
+        let last = dropped.and_then(|dropped| dropped.last().copied());
+        let last = last.filter(|&at| at >= since);
+        let (lost, open) = (last.is_some(), self.open(instance));
+        let (full, none_left) = (self.rows.len() >= 4_096, self.rows.len() >= 5_120);
+        let covered = asked.noted && now() - since < NOTED_FOR;
+        if let Some(at) = last
+            && !none_left
+        {
+            let first = dropped.and_then(|d| d.iter().find(|&&at| at >= since));
+            let late = first.is_some_and(|&first| first >= since + NOTED_FOR);
+            drawn.unnoted += usize::from(full && open && !asked.noted && at > since);
+            drawn.renewed += usize::from(full && open && asked.noted && late);
+            drawn.aged += usize::from(!full && covered);
+        }
+        match (covered, full) {
+            (true, _) => told == (lost || none_left),
+            (false, true) => told || (open && !lost && !none_left),
+            (false, false) => !told || lost,
+        }
     }
 }
 
 /// Announcements asked for and not, registrations, lookups and ageing in
 /// any order, from fixed seeds: the table holds what the rules say, never
-/// more than 5,120 rows, and never a row above 4,096 but for an answer.
+/// more than 5,120 rows, and never a row above 4,096 but for an answer. A
+/// lookup up to a minute old is told when an answer to it was dropped,
+/// whatever became of its note, and whoever noted the instance since.
 #[tokio::test(start_paused = true)]
 async fn any_run_keeps_to_the_rules_and_the_bounds() {
     let mut fullest = 0;
+    let mut drawn = Drawn::default();
     for seed in 0..6u64 {
         let mut random = Random(seed);
         let mut table = filled();
@@ -393,10 +533,13 @@ async fn any_run_keeps_to_the_rules_and_the_bounds() {
             model.hear(at, 100_000 + at as u32, true);
         }
         let mut next = 1_000_000;
-        // Some seeds look for few instances, whose lookups overlap, and
-        // some for more than can be noted.
-        let instances = [40, 400][seed as usize % 2];
-        for step in 0..12_000 {
+        // Some seeds look for few instances, whose lookups overlap, some
+        // for more, and some for more at once than can be noted.
+        let (instances, pause) = [(40, 2_000), (400, 2_000), (500, 200)][seed as usize % 3];
+        let mut lookups: Vec<Asked> = Vec::new();
+        for step in 0..9_000 {
+            // A lookup and an I-Am at one instant would have no order.
+            advance(Duration::from_micros(1)).await;
             let instance = random.below(instances) as u32;
             match random.below(100) {
                 0..45 => {
@@ -419,24 +562,36 @@ async fn any_run_keeps_to_the_rules_and_the_bounds() {
                 }
                 65..90 => {
                     table.asked_for(instance);
-                    model.ask(instance);
+                    lookups.push(model.ask(instance));
                 }
-                90..99 => advance(Duration::from_millis(random.below(2_000) as u64)).await,
-                _ if step % 4_000 > 3_000 => {
-                    let age = Duration::from_secs(random.below(900) as u64);
+                90..99 => {
+                    let pause = random.below(pause) as u64;
+                    advance(Duration::from_millis(pause)).await;
+                    lookups.retain(|asked| now() - asked.since < 2 * NOTED_FOR);
+                }
+                _ if step % 4_500 > 3_500 => {
+                    let age = Duration::from_millis((random.below(450) * pause) as u64);
                     table.purge_stale(age);
                     model.rows.retain(|_, (_, heard)| now() - *heard <= age);
+                    // Half the time a station fills it up again at once.
+                    while random.0.is_multiple_of(2) && table.len() < MAX_DEVICE_TABLE_ENTRIES {
+                        table.heard(device(next, 100_000));
+                        model.hear(next, 100_000, true);
+                        next += 1;
+                    }
                 }
                 _ => {}
             }
             assert!(table.len() <= 5_120);
             assert_eq!(table.len(), model.rows.len(), "seed {seed} step {step}");
             fullest = fullest.max(table.len());
-            for since in [now(), now().checked_sub(3 * SECOND).unwrap()] {
-                assert_eq!(
-                    table.is_full_for(instance, since),
-                    model.full_for(instance, since),
-                    "seed {seed} step {step} instance {instance}"
+            for _ in 0..lookups.len().min(4) {
+                let asked = lookups[random.below(lookups.len())];
+                let told = table.is_full_for(asked.instance, asked.since);
+                assert!(
+                    model.agrees(asked, told, &mut drawn),
+                    "seed {seed} step {step} instance {}: {told}",
+                    asked.instance
                 );
             }
             if step % 500 == 0 {
@@ -455,4 +610,8 @@ async fn any_run_keeps_to_the_rules_and_the_bounds() {
         }
     }
     assert_eq!(fullest, 5_120, "the runs reach the bound");
+    assert!(
+        drawn.unnoted > 20 && drawn.renewed > 20 && drawn.aged > 20,
+        "{drawn:?}"
+    );
 }

@@ -32,6 +32,11 @@
 //!   them. When any row goes, a row a lookup took counts as an ordinary one
 //!   from then on, and an I-Am nobody asked for takes none until fewer than
 //!   4,096 are left. Every row ages alike.
+//! - **What a lookup learns.** An answer the table dropped is remembered by
+//!   its time with its instance's note, open or ended, and counts for every
+//!   lookup sent before it, even once rows went. A lookup that had no note
+//!   for some of its time, as there was none left, may have lost an answer
+//!   nothing remembers, so while the table is full it is told so.
 //!
 //! # A hostile station
 //!
@@ -83,8 +88,12 @@ struct Lookup {
     asked: Instant,
     /// The reserved rows its answers took since then.
     took: usize,
-    /// When an answer was last dropped for want of a row.
+    /// When an I-Am for it was last dropped for want of a row, the note
+    /// open or ended.
     dropped: Option<Instant>,
+    /// [`Lookups::forgot`] when this note was made: a lookup for the
+    /// instance sent by then may have lost an answer before it.
+    unsure: Option<Instant>,
 }
 
 impl Lookup {
@@ -95,39 +104,56 @@ impl Lookup {
 }
 
 /// The instances this client asked for lately, by the [module's
-/// rules](self). One whose time is over stays until its room is needed.
+/// rules](self).
 #[derive(Debug, Default)]
-pub(super) struct Lookups(BTreeMap<u32, Lookup>);
+pub(super) struct Lookups {
+    /// Each noted instance. One whose time is over stays, and remembers the
+    /// answers dropped after it, until its room is needed.
+    noted: BTreeMap<u32, Lookup>,
+    /// When the latest Who-Is went out for an instance that has no note any
+    /// more, or got none: an answer to it dropped since left no trace.
+    forgot: Option<Instant>,
+}
 
 impl Lookups {
     /// Note `instance`, unless [`MAX_LOOKUPS`] others are.
     fn note(&mut self, instance: u32, now: Instant) {
-        if let Some(lookup) = self.0.get_mut(&instance) {
+        if let Some(lookup) = self.noted.get_mut(&instance) {
             lookup.asked = now;
             lookup.took = 0;
             return;
         }
-        if self.0.len() >= MAX_LOOKUPS {
-            self.0.retain(|_, lookup| lookup.is_open(now));
+        if self.noted.len() >= MAX_LOOKUPS {
+            let forgot = &mut self.forgot;
+            self.noted.retain(|_, lookup| {
+                let open = lookup.is_open(now);
+                if !open {
+                    *forgot = (*forgot).max(Some(lookup.asked));
+                }
+                open
+            });
         }
-        if self.0.len() < MAX_LOOKUPS {
-            let lookup = Lookup {
-                asked: now,
-                took: 0,
-                dropped: None,
-            };
-            self.0.insert(instance, lookup);
+        if self.noted.len() >= MAX_LOOKUPS {
+            self.forgot = Some(now);
+            return;
         }
+        let lookup = Lookup {
+            asked: now,
+            took: 0,
+            dropped: None,
+            unsure: self.forgot,
+        };
+        self.noted.insert(instance, lookup);
     }
 
     /// Whether an I-Am for `instance` from a new address may take a row of
     /// the reserve while the table holds `rows`: counted when it may, and
-    /// remembered as dropped when its lookup is open and it may not.
+    /// remembered as dropped, if the instance has a note, when it may not.
     pub(super) fn take(&mut self, instance: u32, rows: usize, now: Instant) -> bool {
-        let Some(lookup) = self.0.get_mut(&instance).filter(|l| l.is_open(now)) else {
+        let Some(lookup) = self.noted.get_mut(&instance) else {
             return false;
         };
-        if rows >= MAX_ROWS || lookup.took >= ROWS_PER_LOOKUP {
+        if !lookup.is_open(now) || rows >= MAX_ROWS || lookup.took >= ROWS_PER_LOOKUP {
             lookup.dropped = Some(now);
             return false;
         }
@@ -135,11 +161,18 @@ impl Lookups {
         true
     }
 
-    /// Whether an answer for `instance` had, or has, a row of the reserve
-    /// to take: its lookup is open and dropped none at `since` or later.
-    fn has_room(&self, instance: u32, since: Instant, now: Instant) -> bool {
-        self.0.get(&instance).is_some_and(|lookup| {
-            lookup.is_open(now) && lookup.dropped.is_none_or(|dropped| dropped < since)
+    /// Whether an I-Am for `instance` is known to have been dropped at
+    /// `since` or later.
+    fn dropped(&self, instance: u32, since: Instant) -> bool {
+        let dropped = self.noted.get(&instance).and_then(|noted| noted.dropped);
+        dropped.is_some_and(|dropped| dropped >= since)
+    }
+
+    /// Whether the reserve is open to the answers for `instance` now, and
+    /// any dropped at `since` or later is remembered.
+    fn covers(&self, instance: u32, since: Instant, now: Instant) -> bool {
+        self.noted.get(&instance).is_some_and(|lookup| {
+            lookup.is_open(now) && lookup.unsure.is_none_or(|unsure| unsure < since)
         })
     }
 }
@@ -152,13 +185,22 @@ impl DeviceTable {
     }
 
     /// Whether an answer to this client's Who-Is for `instance`, sent at
-    /// `since` or later, may have been dropped for want of a row: the
-    /// ordinary rows are taken ([`is_full`](Self::is_full)), and the
-    /// reserve is too, or the instance isn't noted, or one of its answers
-    /// was dropped since.
+    /// `since` or later, was dropped for want of a row
+    /// ([`answer_dropped`](Self::answer_dropped)), or may have been, or the
+    /// next would be: the ordinary rows are taken
+    /// ([`is_full`](Self::is_full)), and the reserve is too, or the
+    /// instance isn't noted, or it wasn't for some of the time.
     pub(crate) fn is_full_for(&self, instance: u32, since: Instant) -> bool {
-        self.is_full()
-            && (self.rows.len() >= MAX_ROWS || !self.lookups.has_room(instance, since, now()))
+        self.answer_dropped(instance, since)
+            || self.is_full()
+                && (self.rows.len() >= MAX_ROWS || !self.lookups.covers(instance, since, now()))
+    }
+
+    /// Whether an I-Am for `instance`, which this client asked for, is known
+    /// to have been dropped for want of a row at `since` or later, however
+    /// many rows went since.
+    pub(crate) fn answer_dropped(&self, instance: u32, since: Instant) -> bool {
+        self.lookups.dropped(instance, since)
     }
 }
 

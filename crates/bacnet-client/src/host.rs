@@ -19,9 +19,10 @@
 //!   request, what it names, and what it came back with.
 //! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
 //!   reads under it, so their request records name them (#3164).
-//! - [`device_table_full_for`]: how `bacnet-ops`'s placement of a device by
-//!   its instance tells an answer the full discovery table dropped from a
-//!   device that didn't answer (#2833).
+//! - [`device_table_full_for`] and [`device_answer_dropped`]: how
+//!   `bacnet-ops`'s placement of a device by its instance tells an answer
+//!   the full discovery table dropped from a device that didn't answer, and
+//!   learns of one dropped after it placed the device (#2833).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -51,18 +52,30 @@ pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output 
 
 /// Whether an answer to `client`'s Who-Is for `instance` alone, sent at
 /// `since` or later, may have been dropped because the discovery table had
-/// no row for it: the table is full
+/// no row for it: one was ([`device_answer_dropped`]), or the table is full
 /// ([`BACnetClient::device_table_full`]), and so are the rows it keeps for
-/// such answers, or it kept none for this Who-Is (it came more than 30
-/// seconds ago, or when 256 other instances were looked for), or it dropped
-/// one of them (a fifth new address). `since` is by the discovery table's
-/// clock, `bacnet_transport::runtime_clock`.
+/// such answers, or it keeps none for this Who-Is (sent more than 30
+/// seconds ago, or while 256 other instances were looked for). `since` is
+/// by the discovery table's clock, `bacnet_transport::runtime_clock`.
 pub fn device_table_full_for<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     instance: u32,
     since: Instant,
 ) -> bool {
     client.device_table_full_for(instance, since)
+}
+
+/// Whether an I-Am for `instance`, which `client` looked for by a Who-Is for
+/// it alone, was dropped at `since` or later because the discovery table had
+/// no row for it: a fifth new address, one past the 1,024 rows kept for such
+/// answers, or one later than they are kept. No device event tells of it.
+/// `since` is by the clock [`device_table_full_for`] names.
+pub fn device_answer_dropped<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    instance: u32,
+    since: Instant,
+) -> bool {
+    client.device_answer_dropped(instance, since)
 }
 
 /// Keeps [`NodeClient`] to this crate's own client.
