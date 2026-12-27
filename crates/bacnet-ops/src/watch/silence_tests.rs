@@ -21,6 +21,7 @@ use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 mod back;
 mod device;
 mod object;
+mod random;
 mod size;
 
 /// The APDU timeouts, in seconds, and the retries each claim is tested

@@ -712,6 +712,9 @@ pub(super) struct Registry {
     /// on for a move: a test adds a point in that window.
     #[cfg(test)]
     pub(super) before_move: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// How often the hub's schedulers went round their loops (#3188).
+    #[cfg(test)]
+    pub(super) turns: super::test_lab::Turns,
 }
 
 impl Registry {
@@ -749,6 +752,8 @@ impl Registry {
             before_end: Mutex::new(None),
             #[cfg(test)]
             before_move: Mutex::new(None),
+            #[cfg(test)]
+            turns: super::test_lab::Turns::default(),
         }
     }
 

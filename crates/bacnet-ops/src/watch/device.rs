@@ -251,6 +251,8 @@ pub(super) async fn run<T: TransportPort + 'static>(
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        #[cfg(test)]
+        device.inner.registry.turns.count();
         let arrivals: Vec<Arrival> = slot.inbox().drain(..).collect();
         device.arrive(arrivals);
         if let Some((instance, to)) = slot.take_moved() {
