@@ -19,9 +19,9 @@
 //! whether or not a check is due: two polls can lie close together, and a
 //! notification still under way has that long to come. Only that read
 //! disagreeing too, with no notification of the point in between, finds
-//! the subscription silent: silence is seen within one check interval and
-//! two poll intervals, beside the time the reads take. That stops its
-//! renewals and polls the point with
+//! the subscription silent: silence is seen within one check interval,
+//! rounded up to whole poll intervals, and two poll intervals more, beside
+//! the time the reads take. That stops its renewals and polls the point with
 //! [`Why::Silent`], subscribed again after `retry_cov`'s first wait, and
 //! after its next each time the point is found silent again with no
 //! notification of it in between but its subscription's first (longer only

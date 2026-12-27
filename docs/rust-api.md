@@ -15094,8 +15094,8 @@ subscription. A notification of any property of the point counts. The first
 read of each subscription is the new value to judge by, unless a notification
 of that subscription came first, and a first read that failed leaves none
 until a notification comes. A silence is seen
-within one check interval and two poll intervals, beside the time the reads
-take. A notification that crossed
+within one check interval, rounded up to whole poll intervals, and two poll
+intervals more, beside the time the reads take. A notification that crossed
 the first read, or a second read back within the increment, clears it. A check
 read that gets no value is counted in `check_failures` and changes nothing
 else: the point stays subscribed while its notifications come. Each poll and check read

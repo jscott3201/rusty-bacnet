@@ -147,8 +147,9 @@ pub struct WatchSettings {
     /// between, marks the subscription silent
     /// ([`Why::Silent`](super::Why::Silent)): the point is polled and
     /// subscribed again after a backoff. A silence is seen within one check
-    /// interval and two poll intervals, beside the time the reads take. A
-    /// check read that gets no value is counted
+    /// interval, rounded up to whole poll intervals, and two poll intervals
+    /// more, beside the time the reads take. A check read that gets no value
+    /// is counted
     /// ([`check_failures`](super::Update::check_failures)) and changes
     /// nothing else.
     pub check_every: Option<Duration>,
