@@ -525,9 +525,11 @@ once (#2724): `NetworkReject` holds the router's MAC (`router`, a
 `bacnet_npdu::Mac`), the client's `link`, the `network`, the `reason` (a
 `bacnet_npdu::RejectMessageReason`), `refused_by` (the network and MAC of a
 farther router that sent it, when the reject came through the first one) and
-`single_frame`: `true` when the request had sent one frame, so the device
-never received it; `false` after a retry or a segment, when an earlier
-attempt may have reached the device and a write may have taken effect. Its
+`single_frame`: `true` when the reject was for the one frame the request had
+sent, so the device never received it. `false` when the device may have it
+and a write may have taken effect: after a retry or a segment, and after one
+frame while the reject may have been for an earlier request through the same
+router to the same network, since a reject names no request (#3240). Its
 text names the router in the link's own form (`10.0.0.1:47808`, `mstp:5`,
 `bip6:0x0004D2`, hex on BACnet/SC), the network, the reason by name and
 number, and which of those holds, such as "Reject-Message-To-Network from
@@ -11010,12 +11012,11 @@ a station whose longer MAC leaves less than the minimum is still refused as
 `Error::RoutedPathTooLong` when it is made.
 
 Both methods are synchronous and apply at once (#2683). They send nothing and
-wait neither for a request on the path nor out the hold a request with no
-answer leaves (the APDU timeout times the attempts, #2651). A request waiting
-out the hold still waits it out, then goes sized to the new limit; a reason-4
-reject that lands in the hold is still discarded. A request sized before the
-change keeps its size, and a reject for it teaches the path nothing. Requests
-to one path still go one at a time. A request takes its turn only as it is
+don't wait for a request on the path. A request waiting its turn there goes
+out sized to the new limit; one sized before the change keeps its size, and a
+reject for it teaches the path nothing. Confirmed requests to one path go one
+at a time, and the next goes out the moment the one before it ended, whether
+it was answered or not (#3240). A request takes its turn only as it is
 polled (#2759): one left unpolled while it waits its turn, parked in a
 `select!` arm or a `buffer_unordered` stream while the caller awaits
 something else, holds the path for nobody and is passed over until it is
@@ -11102,13 +11103,10 @@ matching Reject-Message-To-Network reason 4 completes only the active owner as
 request has sent as an exclusive upper bound: a reject may answer any of its
 frames, such as a full segment sent before a smaller final one (#2651).
 Learned negative evidence lasts for the client lifetime
-and has no widening TTL. Both configuration methods wait for an active owner,
-and for a request queued on the path, which holds it while it waits out a
-hold; they don't wait out a hold themselves (#2667). A change made while the
-path is held after a request with no answer applies at once and leaves the
-hold in place, so the next request still waits it out, at the new limit; a
-reason 4 that lands in the hold finds no active request and is discarded, as
-any reject there is, so it can't move the new limit. Configuring replaces the
+and has no widening TTL. Both configuration methods apply at once, ahead of
+the requests waiting for the path (#2683). A reason 4 that comes while no
+request is active on the path is discarded, as any reject is then, so it
+can't move the new limit. Configuring replaces the
 prior value and deliberately resets learned evidence, while clearing removes
 configured and learned evidence; clearing a path the client holds nothing for
 reserves no entry, so it can't fail for capacity. Active Clause 19.4
@@ -11116,38 +11114,57 @@ path probing and cache persistence across process restarts are not provided.
 
 The client retains at most 256 routed-path entries. At capacity it
 deterministically reclaims the least-recently-used entry only when it has no
-configured or learned evidence and its gate has neither an owner nor waiters.
+configured or learned evidence, its gate has neither an owner nor waiters,
+and no ended request's frame may still draw a reject on it (below).
 Configured and learned safety evidence is never silently evicted. If no entry
 is safely reclaimable, the operation returns
 `Error::RoutedPathCapacityExceeded { capacity: 256 }` before TSM registration
 or frame emission.
 
-A reason 4 names only its reason and the network, not the request or the
-frame it refuses, so the client takes care that a late one is not pinned on
-the wrong request (#2651):
+A reject names only its reason and the network, not the request or the frame
+it refuses, so the client takes care that a late one is not pinned on the
+wrong request (#2651, #3240). A request frees its path the moment it ends,
+however it ends. If a frame of it may still draw a reject, the path remembers
+its largest frame for the window, the APDU timeout times the attempts (24 s at
+the defaults), and the next requests go out in the meantime:
 
-- A request the device answered (an acknowledgment, or the device's own
-  Error, Reject or Abort) frees its path as soon as it completes, however
-  many frames it sent. A request answered after one frame leaves nothing
-  behind. One answered after several, a retry or segments, leaves its
-  largest frame on record for the APDU timeout times the attempt count.
-  An answer shows its frames crossed the path, so a reason 4 for one of
-  them means the path has shrunk since. Within that time a reason 4 fails a
-  later request on the path only if that request has sent a frame at least
-  as large: whichever frame the reject was for, that request's own cannot
-  pass. Clause 19.4 attributes a reason 4 on the same grounds, keeping
-  other traffic to the network no larger than the message it tests. A
-  smaller request keeps waiting for its own answer, retry or timeout, and
-  the reject is counted in `BACnetClient::too_long_reject_drops()`. After
-  the path shrinks, such a request that really is too long therefore ends
-  by its own timeout rather than as `RoutedPathTooLong`.
-- A request with no answer (a timeout, a send failure or the caller's
-  cancel) holds its path for the APDU timeout times the attempt count. So
-  does one a reason 4 ended after several frames: the router's refusal is
-  no answer, and another of its frames may draw one too. A reason 4 for a
-  request's only frame, on a path with no answered frames on record, frees
-  the path at once: among this client's confirmed requests on the path,
-  that frame is the only one it can be for.
+| The request | Remembered | A reason 4 in the window | Another reason in the window |
+| --- | --- | --- | --- |
+| was answered after one frame, or refused for its one frame | nothing | is the next request's own | is the next request's own |
+| was answered after several, a retry or segments | its largest frame | judged by size | ends nothing |
+| timed out | its largest frame | judged by size | is the next request's own |
+| was dropped by its caller, cut off by a stop or DeviceCommunicationControl, failed on a send, or was refused after several frames | its largest frame | judged by size | ends nothing for one APDU timeout, then is the next request's own |
+
+- An answer is an acknowledgment, or the device's own Error, Reject or Abort.
+- Judged by size: a reason 4 fails a request only if that request has sent a
+  frame at least as large as the remembered one. Whichever frame the reject
+  was for, that request's own cannot pass. Clause 19.4 attributes a reason 4
+  on the same grounds, keeping other traffic to the network no larger than
+  the message it tests. A smaller request keeps waiting for its own answer,
+  retry or timeout, and the reject is counted in
+  `BACnetClient::too_long_reject_drops()`. A smaller request that really is
+  too long therefore ends by its own timeout in the window rather than as
+  `RoutedPathTooLong`.
+- A reject of another reason says nothing of size, so time decides. After a
+  timeout the ended request's last frame had been out for a whole APDU
+  timeout with no reject, so the next one is taken at once: when a router
+  loses its route, each request is told so and none waits. When the segment
+  timeout is set shorter than the APDU timeout, every segmented request that
+  times out counts as cut off instead.
+- A caller that gives its requests less time than the APDU timeout therefore
+  hears no such reject once it has given one up, for as long as its requests
+  follow each other: every request it drops has them ignored for another APDU
+  timeout, so it sees only its own deadline, not that the router has no
+  route. The same goes for segmented requests that follow each other when the
+  segment timeout times the attempts is shorter than the APDU timeout. A
+  request that runs for longer than the APDU timeout hears the reject at a
+  retry.
+- While the path remembers a frame, a request a reject ends always says that
+  the device may have it (`single_frame` is `false`), and its own frame is
+  remembered in turn. Requests that follow each other to a network its router
+  refuses therefore keep saying so, until none has gone there for a window.
+- No later request, reject or change of the limit takes a remembered frame
+  back before its time.
 - A reason 4 never teaches a path a limit below 228 octets of NPDU, the
   smallest size every router must forward between any two data links (Table
   6-1). A conforming router never refuses a frame that small as too long, so
@@ -11209,9 +11226,9 @@ link) is dropped before its reason is read, reason 4 included: anyone could
 send one naming any network to every client at once. A reject for any other
 reason is tied to the active request by the same rules, the router and
 network of the path and the ingress sequence (assigned when the network layer
-decodes the frame), without the size rules; while an answered request's
-frames may still draw a reject none is taken, since nothing says which frame
-it is for (#2724). What it does depends on its reason:
+decodes the frame), without the size rules; for as long as the table above
+says, none is taken while it may be for an ended request's frame (#2724,
+#3240). What it does depends on its reason:
 
 | Reason | The request |
 | --- | --- |
@@ -11220,9 +11237,8 @@ it is for (#2724). What it does depends on its reason:
 | 3 an unknown network message type | runs on: the reason answers a network message, never a request |
 | 4 too long | `Error::RoutedPathTooLong`, as above |
 
-A request refused after one frame frees its path at once; after several (a
-retry, or segments) the path is held for the APDU timeout times the attempt
-count, as for a reason 4. A reject changes no route: the next request to the
+A refused request frees its path at once, as every request does. A reject
+changes no route: the next request to the
 network goes through the same router, the one its discovery-table row names,
 and fails at once the same way while that router has no route; once the
 router has one again, the next request goes through. A `bacnet_ops` handle

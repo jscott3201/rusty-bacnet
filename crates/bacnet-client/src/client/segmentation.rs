@@ -193,7 +193,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self.segment_zero_answered(first, &mut seg_ack_rx, &tsm_mac);
         self.note_answer(limits.sized_by, &result);
         if let Some(lease) = limits.routed_path_lease.as_ref() {
-            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), &mut result);
+            self.settle_routed(lease, (&tsm_mac, invoke_id, &owner), true, &mut result);
         }
 
         #[cfg(test)]

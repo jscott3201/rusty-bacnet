@@ -224,10 +224,14 @@ router: The router's address in the link's own form, such as
 the transport doesn't name its link or the MAC has another
 length than the link's (#2926); `None` for
 `routing_table()`.
-reached\_device: `False` when the request had sent one frame, so
-the device never received it; `None` once a retry or a
-segment went first: an earlier attempt may have reached the
-device, and a write may have taken effect.
+reached\_device: `False` when the reject was for the one frame the
+request had sent, so the device never received it. `None`
+when the device may have it, and a write may have taken
+effect: once a retry or a segment went first, and when the
+reject may have been for an earlier request to that network,
+since a reject names no request (#3240). After a request to
+that network got no answer, the ones that follow each other to
+a router that refuses it all say `None`.
 
 Attributes:
 

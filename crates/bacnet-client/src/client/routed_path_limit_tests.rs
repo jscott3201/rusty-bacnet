@@ -609,7 +609,7 @@ async fn same_path_serializes_while_a_second_router_remains_concurrent() {
 
 // Paused time: see `harness`.
 #[tokio::test(start_paused = true)]
-async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
+async fn a_cancelled_requests_reason_4_before_the_next_send_teaches_nothing() {
     let router = vec![2];
     let dadr = vec![3];
     let (transport, inbound, mut outbound) = harness(&[1], 1486);
@@ -641,6 +641,13 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
     cancelled.abort();
     assert!(cancelled.await.unwrap_err().is_cancelled());
 
+    // This control belongs to the cancelled generation. It reaches network
+    // ingress before the next request is made, and must be drained without
+    // completing or teaching the next generation.
+    inject_reason_4(&inbound, &router, DNET).await;
+    sleep(Duration::from_millis(1)).await;
+
+    let started = tokio::time::Instant::now();
     let next = routed_request(
         Arc::clone(&client),
         router.clone(),
@@ -648,30 +655,11 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
         dadr.clone(),
         vec![0x62; 300],
     );
-    assert!(
-        timeout(Duration::from_millis(20), outbound.recv())
-            .await
-            .is_err(),
-        "same-path request became active before the stale-control quarantine"
-    );
-
-    // This control belongs to the cancelled generation. It reaches network
-    // ingress while the next request is waiting, and must be drained without
-    // completing or teaching the next generation.
-    inject_reason_4(&inbound, &router, DNET).await;
-    sleep(Duration::from_millis(10)).await;
-    assert!(!next.is_finished());
-
-    let next_request = confirmed_request(
-        timeout(Duration::from_millis(200), outbound.recv())
-            .await
-            .expect("quarantine did not release the next request")
-            .unwrap(),
-        &router,
-    );
+    let next_request = confirmed_request(outbound.recv().await.unwrap(), &router);
+    assert_eq!(started.elapsed(), Duration::ZERO, "nothing held it up");
     assert!(
         !next_request.segmented,
-        "delayed reason-4 must not poison the waiting generation"
+        "delayed reason-4 must not poison the next generation"
     );
     inject_simple_ack(&inbound, &router, DNET, &dadr, next_request.invoke_id).await;
     assert!(next.await.unwrap().unwrap().is_empty());

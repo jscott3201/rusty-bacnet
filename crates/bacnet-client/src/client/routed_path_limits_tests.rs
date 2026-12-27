@@ -58,6 +58,7 @@ async fn routed_path_macs_hold_to_the_npdu_address_bound() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         4,
         Duration::from_millis(10),
+        1,
     ));
     assert!(matches!(limits.acquire(&[2; 19], 100).await,
         Err(Error::InvalidArgument(m)) if m.to_string() == "immediate router MAC address must contain 1..=18 octets"));
@@ -71,6 +72,7 @@ async fn claimed_control_cannot_complete_reused_invoke_id_for_new_owner() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         4,
         Duration::from_millis(10),
+        1,
     ));
     let router = [2];
     let dadr = [3];
@@ -125,6 +127,7 @@ async fn a_learned_limit_is_never_below_the_conservative_floor() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         2,
         Duration::from_millis(10),
+        1,
     ));
     let router = [2];
     let target = ConfirmedTarget::Routed {
@@ -170,6 +173,7 @@ async fn a_commit_after_a_change_or_a_reclaim_learns_nothing() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         1,
         Duration::from_millis(10),
+        1,
     ));
     let router = [2];
     let key = RoutedPathKey::new(&router, 100);
@@ -232,6 +236,7 @@ async fn hostile_pre_tsm_paths_reclaim_idle_entries_at_capacity() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         3,
         Duration::from_millis(10),
+        1,
     ));
     for path in 1..=40u16 {
         let lease = limits.acquire(&path.to_be_bytes(), path).await.unwrap();
@@ -251,6 +256,7 @@ async fn configured_and_learned_evidence_are_never_evicted_for_capacity() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         2,
         Duration::from_millis(10),
+        1,
     ));
     let configured_key = RoutedPathKey::new(&[1], 100);
     let learned_key = RoutedPathKey::new(&[2], 200);
@@ -293,11 +299,56 @@ async fn configured_and_learned_evidence_are_never_evicted_for_capacity() {
     );
 }
 
+/// A full table keeps the entry of a path whose ended request may still
+/// draw a refusal until its window is over: forgotten sooner, a refusal for
+/// it would pass for the next request's own. It then goes like any idle
+/// path's.
+#[tokio::test(start_paused = true)]
+async fn an_ended_requests_frames_keep_their_path_in_a_full_table_for_the_window() {
+    let limits = Arc::new(RoutedPathLimits::with_capacity(
+        1,
+        Duration::from_millis(10),
+        4,
+    ));
+    let router = [2];
+    let target = ConfirmedTarget::Routed {
+        router_mac: &router,
+        dest_network: 100,
+        dest_mac: &[3],
+        one_station: false,
+    };
+    let tsm_mac = target.transaction_peer().tsm_mac;
+    let (mut tsm, _coordinator) = coordinated_tsm();
+    let registration = register_on(
+        &mut tsm,
+        &tsm_mac,
+        target.transaction_peer().canonical,
+        7,
+        ConfirmedServiceChoice::READ_PROPERTY,
+        false,
+    );
+    let lease = limits.acquire(&router, 100).await.unwrap();
+    limits.install_active(target, &tsm_mac, 7, registration.owner.clone(), 11, 0);
+    assert!(limits.authorize_attempt(target, &tsm_mac, 7, &registration.owner, 20));
+    drop(lease);
+
+    // The path itself is free at once.
+    drop(limits.acquire(&router, 100).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(39)).await;
+    assert!(matches!(
+        limits.acquire(&[9], 7).await,
+        Err(Error::RoutedPathCapacityExceeded { capacity: 1 })
+    ));
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    drop(limits.acquire(&[9], 7).await.unwrap());
+}
+
 #[tokio::test]
 async fn capacity_cleanup_never_splits_a_held_or_waiting_same_path_gate() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         2,
         Duration::from_millis(10),
+        1,
     ));
     let held = limits.acquire(&[1], 100).await.unwrap();
     drop(limits.acquire(&[2], 200).await.unwrap());
@@ -351,6 +402,7 @@ async fn control_queued_before_activation_cannot_claim_the_new_generation() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         2,
         Duration::from_millis(10),
+        1,
     ));
     let router = [2];
     let dadr = [3];

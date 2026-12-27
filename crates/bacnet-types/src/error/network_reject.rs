@@ -45,18 +45,21 @@ pub struct NetworkReject {
     /// [`router`](Self::router) from farther along: the network and MAC its
     /// NPDU named as its source. `None` when `router` sent it itself.
     pub refused_by: Option<(u16, Mac)>,
-    /// Whether the request had sent one frame when the reject came, so the
-    /// reject was for that frame and the device never received the
-    /// request. `false` after a retry or a segment went before it: an
-    /// earlier attempt may have reached the device, and a write may have
+    /// Whether the reject was for the one frame the request had sent, so
+    /// the device never received the request. `false` after a retry or a
+    /// segment: an earlier one may have reached the device. `false` also
+    /// after one frame while the reject may have been for an earlier
+    /// request to the same network through the same router (#3240): a
+    /// reject names no request, so one that comes late can end the next.
+    /// Then the device may have received the request, and a write may have
     /// taken effect.
     pub single_frame: bool,
 }
 
 impl NetworkReject {
     /// The reject the router at `router` on `link` sent for `network`,
-    /// from that router itself, after more than one frame: the device may
-    /// have received the request ([`Self::after_one_frame`] says otherwise).
+    /// from that router itself. The device may have received the request
+    /// ([`Self::after_one_frame`] says otherwise).
     pub const fn new(
         router: Mac,
         link: Option<DataLink>,
@@ -81,7 +84,8 @@ impl NetworkReject {
         self
     }
 
-    /// This reject, for the one frame the request sent.
+    /// This reject, for the one frame the request sent, and for no other
+    /// request's: the device never received it.
     #[must_use]
     pub const fn after_one_frame(mut self) -> Self {
         self.single_frame = true;
@@ -135,7 +139,7 @@ impl fmt::Display for NetworkReject {
         f.write_str(if self.single_frame {
             "the request never reached the device"
         } else {
-            "an earlier attempt may have reached the device"
+            "the request may have reached the device"
         })
     }
 }

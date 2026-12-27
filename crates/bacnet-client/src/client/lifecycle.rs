@@ -392,9 +392,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // reports (#2826).
         let (network_report_tx, _) = broadcast::channel(NETWORK_REPORT_CHANNEL_CAPACITY);
         let network_report_tx_dispatch = network_report_tx.clone();
-        let routed_path_limits = Arc::new(RoutedPathLimits::new(routed_path_quarantine_horizon(
-            &config,
-        )));
+        let routed_path_limits = Arc::new(RoutedPathLimits::new(&config.requests));
         let (number_tx, network_number_task) = if numbers {
             let owner = network_number::Owner {
                 discovery: Arc::clone(&device_table),
@@ -756,15 +754,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Reject-Message-To-Network messages with reason 4 (message too long)
     /// dropped since start because they could answer a frame of an earlier
     /// request on the same router and network rather than the request
-    /// active there (#2651). A request the device answered after more than
-    /// one frame, a retry or segments, frees its path at once; for the
-    /// window it would have held the path before (the APDU timeout times the
-    /// attempts), a reason 4 fails a later request on that path only when
-    /// that request sent a frame at least as large as the answered one's
-    /// largest. A smaller request runs on to its own answer, retry or
-    /// timeout, and the reject is counted here. This clears by itself;
-    /// see [`below_minimum_reject_drops`](Self::below_minimum_reject_drops)
-    /// for the drop that may need action.
+    /// active there (#2651). A request frees its path the moment it ends,
+    /// but a frame of it may still draw a reject: when it got no answer,
+    /// when its caller dropped it or a send of it failed, and when it was
+    /// answered or refused after more than one frame (#3240). For the APDU
+    /// timeout times the attempts from its end, a reason 4 therefore fails
+    /// a later request on that path only when that request sent a frame at
+    /// least as large as the earlier one's largest. A smaller request runs
+    /// on to its own answer, retry or timeout, and the reject is counted
+    /// here. This clears by itself; see
+    /// [`below_minimum_reject_drops`](Self::below_minimum_reject_drops) for
+    /// the drop that may need action.
     pub fn too_long_reject_drops(&self) -> u64 {
         self.routed_path_limits.dropped_rejects()
     }

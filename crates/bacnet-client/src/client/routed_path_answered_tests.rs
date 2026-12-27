@@ -1,9 +1,9 @@
-//! A routed path after a request the device answered (#2651). The path is
-//! free at once, however many frames the request sent. Inside what was the
-//! hold window, a reason 4 fails only a request at least as large as the
-//! answered request's largest frame. Every test runs on paused time at the
-//! client's default timing, 6000 ms and 3 retries, where the old hold was
-//! 24 s.
+//! A routed path after a request ended (#2651, #3240). The path is free at
+//! once, however the request ended and however many frames it sent. For the
+//! window from its end, a reason 4 fails only a request at least as large
+//! as the ended request's largest frame. Every test runs on paused time at
+//! the client's default timing, 6000 ms and 3 retries, where the window is
+//! 24 s. `routed_path_no_hold_tests` has the other reasons and timings.
 
 use std::sync::Arc;
 
@@ -27,11 +27,12 @@ use super::routed_path_limit_tests::{
 };
 use super::{BACnetClient, ClientConfig};
 
-const ROUTER: [u8; 1] = [2];
-const DADR: [u8; 1] = [3];
+pub(super) const ROUTER: [u8; 1] = [2];
+pub(super) const DADR: [u8; 1] = [3];
 /// One APDU timeout at the default.
 const TIMEOUT: Duration = Duration::from_secs(6);
-/// The old hold at the defaults: the timeout times four attempts.
+/// How long an ended request's frames may draw a reject, at the defaults:
+/// the timeout times four attempts.
 pub(super) const WINDOW: Duration = Duration::from_secs(24);
 /// 300 octets of service data: a 304-octet APDU, a 315-octet forwarded NPDU
 /// (9 fixed octets of NPCI, a 1-octet DADR and a 1-octet SADR).
@@ -39,13 +40,13 @@ pub(super) const LARGE: usize = 300;
 /// 220 octets of service data: a 235-octet forwarded NPDU, smaller than
 /// [`LARGE`] and just above the 228-octet floor a reason 4 can teach
 /// (#2665).
-const SMALL: usize = 220;
+pub(super) const SMALL: usize = 220;
 
 /// One client and its routed path to [`DNET`] through [`ROUTER`].
 pub(super) struct Path {
     pub(super) client: Arc<BACnetClient<TestTransport>>,
-    inbound: mpsc::Sender<ReceivedNpdu>,
-    outbound: mpsc::UnboundedReceiver<SentFrame>,
+    pub(super) inbound: mpsc::Sender<ReceivedNpdu>,
+    pub(super) outbound: mpsc::UnboundedReceiver<SentFrame>,
 }
 
 impl Path {
@@ -92,6 +93,24 @@ impl Path {
 
     pub(super) async fn reject(&self) {
         inject_reason_4(&self.inbound, &ROUTER, DNET).await;
+    }
+
+    /// The device's acknowledgement of segment `sequence_number`, granting
+    /// a window of two.
+    pub(super) async fn segment_ack(&self, invoke_id: u8, sequence_number: u8) {
+        inject_apdu(
+            &self.inbound,
+            &ROUTER,
+            Some((DNET, &DADR)),
+            Apdu::SegmentAck(SegmentAck {
+                negative_ack: false,
+                sent_by_server: true,
+                invoke_id,
+                sequence_number,
+                actual_window_size: 2,
+            }),
+        )
+        .await;
     }
 
     /// A request of `octets` the device answers on its retry, one timeout
@@ -207,29 +226,30 @@ async fn a_segmented_request_answered_without_a_retry_frees_its_path_at_once() {
     path.stop().await;
 }
 
-/// A request nobody answered still holds its path for the whole window
-/// after it timed out: a frame of it may yet draw a reason 4.
+/// A request nobody answered holds up nothing once it has timed out: the
+/// next one goes out at once (#3240), where it waited another 24 s.
 #[tokio::test(start_paused = true)]
-async fn a_request_with_no_answer_holds_its_path_for_the_full_window() {
+async fn a_request_with_no_answer_frees_its_path_at_once() {
     let mut path = Path::new(ClientConfig::default(), None).await;
     let task = path.request(1, 0x41);
     for _ in 0..4 {
         path.next_frame().await;
     }
     assert!(timed_out(task.await.unwrap()));
-    path.next_goes_out_after(1, WINDOW, 217).await;
+    path.next_goes_out_after(1, Duration::ZERO, 217).await;
     path.stop().await;
 }
 
-/// A request its caller cancels once its first frame is on the wire has no
-/// answer: the path is held for the whole window, the request waiting
-/// behind it goes out when the window ends, and the cancelled transaction
-/// leaves no invoke ID leased.
+/// A request its caller cancels once its first frame is on the wire frees
+/// its path at once: the request waiting behind it goes out there and then
+/// (#3240). The cancelled request's invoke ID stays leased for one APDU
+/// timeout, as anywhere else, so an answer that is still coming can't be
+/// taken for the waiter's.
 #[tokio::test(start_paused = true)]
-async fn a_request_cancelled_after_its_first_frame_holds_the_path_for_the_full_window() {
+async fn a_request_cancelled_after_its_first_frame_frees_the_path_at_once() {
     let mut path = Path::new(ClientConfig::default(), None).await;
     let cancelled = path.request(1, 0x41);
-    path.next_frame().await;
+    let first = path.next_frame().await;
     let waiter = path.request(1, 0x42);
     sleep(Duration::from_millis(1)).await;
     cancelled.abort();
@@ -237,37 +257,48 @@ async fn a_request_cancelled_after_its_first_frame_holds_the_path_for_the_full_w
 
     let from = Instant::now();
     let frame = path.next_frame().await;
-    assert_eq!(from.elapsed(), WINDOW, "when the waiter went out");
+    assert_eq!(from.elapsed(), Duration::ZERO, "when the waiter went out");
     assert_eq!(frame.service_request.as_ref(), [0x42]);
-    assert_eq!(
-        path.client.tsm.lock().coordinated_active_count(),
-        1,
-        "only the waiter's invoke ID is leased"
-    );
+    assert_ne!(frame.invoke_id, first.invoke_id);
+    assert_eq!(path.client.tsm.lock().coordinated_active_count(), 2);
+    path.ack(first.invoke_id).await;
+    sleep(Duration::from_millis(1)).await;
+    assert!(!waiter.is_finished(), "took the cancelled request's answer");
     path.ack(frame.invoke_id).await;
     assert!(waiter.await.unwrap().unwrap().is_empty());
+    sleep(TIMEOUT).await;
     assert_eq!(path.client.tsm.lock().coordinated_active_count(), 0);
     path.stop().await;
 }
 
 /// A reason 4 that ends a request after its retry is the router's refusal,
-/// not an answer, and either frame may draw another: the path is held for
-/// the whole window, as before.
+/// not an answer, and either frame may draw another. The path is free at
+/// once (#3240); the other frame's reject then fails no smaller request.
 #[tokio::test(start_paused = true)]
-async fn a_reason_4_after_a_retry_holds_the_path_for_the_full_window() {
+async fn a_reason_4_after_a_retry_frees_the_path_and_the_next_reject_is_judged_by_size() {
     let mut path = Path::new(ClientConfig::default(), Some(1497)).await;
     let task = path.request(LARGE, 0x41);
     path.next_frame().await;
     path.next_frame().await;
     path.reject().await;
     assert!(too_long(task.await.unwrap()));
-    path.next_goes_out_after(SMALL, WINDOW, 1476).await;
+
+    let ended = Instant::now();
+    let task = path.request(SMALL, 0x42);
+    let frame = path.next_frame().await;
+    assert_eq!(ended.elapsed(), Duration::ZERO);
+    path.reject().await;
+    sleep(Duration::from_millis(10)).await;
+    assert!(!task.is_finished(), "the other frame's reject failed it");
+    assert_eq!(path.client.too_long_reject_drops(), 1);
+    path.ack(frame.invoke_id).await;
+    assert!(task.await.unwrap().unwrap().is_empty());
     path.stop().await;
 }
 
-/// A reason 4 for a request's only frame, on a path with no answered
-/// frames on record, is that frame's among the client's confirmed requests
-/// on the path: the path is free at once.
+/// A reason 4 for a request's only frame, on a path with no earlier frames
+/// on record, is that frame's among the client's confirmed requests on the
+/// path, which remembers nothing of it: another ends a smaller request too.
 #[tokio::test(start_paused = true)]
 async fn a_reason_4_for_the_only_frame_frees_the_path_at_once() {
     let mut path = Path::new(ClientConfig::default(), Some(1497)).await;
@@ -276,6 +307,11 @@ async fn a_reason_4_for_the_only_frame_frees_the_path_at_once() {
     path.reject().await;
     assert!(too_long(task.await.unwrap()));
     path.next_goes_out_after(SMALL, Duration::ZERO, 1476).await;
+    let task = path.request(SMALL, 0x42);
+    path.next_frame().await;
+    path.reject().await;
+    assert!(too_long(task.await.unwrap()));
+    assert_eq!(path.client.too_long_reject_drops(), 0);
     path.stop().await;
 }
 
@@ -292,9 +328,9 @@ async fn inside_the_window_a_request_as_large_takes_the_reject_and_learns() {
     assert!(too_long(task.await.unwrap()));
     assert_eq!(path.client.too_long_reject_drops(), 0);
 
-    // The reject could have been the answered request's, so the path is
-    // held; then the 315-octet NPDU bounds the next one to 303 APDU octets.
-    let first = path.next_goes_out_after(LARGE, WINDOW, 303).await;
+    // The 315-octet NPDU bounds the next one, out at once, to 303 APDU
+    // octets.
+    let first = path.next_goes_out_after(LARGE, Duration::ZERO, 303).await;
     assert!(first.segmented);
     path.stop().await;
 }
@@ -396,19 +432,7 @@ async fn a_reject_inside_a_segment_window_teaches_the_largest_frame() {
     let task = path.request(600, 0x41);
     let first = path.next_frame().await;
     assert_eq!(first.service_request.len(), 283);
-    inject_apdu(
-        &path.inbound,
-        &ROUTER,
-        Some((DNET, &DADR)),
-        Apdu::SegmentAck(SegmentAck {
-            negative_ack: false,
-            sent_by_server: true,
-            invoke_id: first.invoke_id,
-            sequence_number: 0,
-            actual_window_size: 2,
-        }),
-    )
-    .await;
+    path.segment_ack(first.invoke_id, 0).await;
     assert_eq!(path.next_frame().await.service_request.len(), 283);
     let last = path.next_frame().await;
     assert!(!last.more_follows);
@@ -418,7 +442,7 @@ async fn a_reject_inside_a_segment_window_teaches_the_largest_frame() {
 
     // Bound by the 300-octet NPDU: 299, so 288 APDU octets, and a segment
     // of 282. The final segment's 51 octets would have left 40.
-    let first = path.next_goes_out_after(LARGE, WINDOW, 288).await;
+    let first = path.next_goes_out_after(LARGE, Duration::ZERO, 288).await;
     assert_eq!(6 + first.service_request.len(), 288);
     path.stop().await;
 }

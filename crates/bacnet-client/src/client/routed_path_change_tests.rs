@@ -1,10 +1,9 @@
 //! A change of a routed path's limit while the path is in use (#2683): it
-//! applies at once, ahead of a request waiting out the hold a request with
-//! no answer left (#2651), and of one already in flight. The hold is
-//! neither shortened nor restarted, a reason 4 in it is still discarded,
-//! and requests still go through the path one at a time, in the order they
-//! came. Every test runs on paused time at the client's default timing,
-//! where the hold is 24 s.
+//! applies at once, ahead of the requests waiting their turn on the path
+//! and of one already in flight. What the path remembers of ended requests
+//! stays as it was (#3240), a reason 4 that finds no request is discarded,
+//! and requests go through the path one at a time, in the order they came.
+//! Every test runs on paused time at the client's default timing.
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -13,34 +12,21 @@ use bacnet_types::error::Error;
 use tokio::time::{Duration, Instant, sleep};
 
 use super::ClientConfig;
-use super::routed_path_answered_tests::{LARGE, Path, WINDOW, timed_out, too_long};
+use super::routed_path_answered_tests::{LARGE, Path, SMALL, WINDOW, timed_out, too_long};
 use super::routed_path_limit_tests::DNET;
 use super::routed_path_limits::RoutedPathLimits;
 use super::routed_path_listing_tests::{ROUTER, listed};
+use super::routed_path_no_hold_tests::DEFAULTS;
 
-/// A request with no answer leaves its path held for the window (the APDU
-/// timeout times the attempts): returns the client when it has ended, which
-/// is when the hold starts.
-async fn timed_out_path() -> Path {
-    let mut path = Path::new(ClientConfig::default(), None).await;
-    let task = path.request(1, 0x41);
-    for _ in 0..4 {
-        path.next_frame().await;
-    }
-    assert!(timed_out(task.await.unwrap()));
-    path
-}
-
-/// A change of the limit after a timeout applies at once instead of waiting
-/// out the hold, and leaves the hold as it was: made 10 s into it, the next
-/// request still goes out when the hold ends, 10 s short of a full window,
-/// sized to the new limit (480 octets: 469 of APDU, so 304 go out whole,
-/// where the default would segment them).
+/// A change of the limit after a timeout applies to the next request, which
+/// goes out at once: sized to 480 octets, 469 of APDU, 304 go out whole,
+/// where the default would segment them. The change takes back no frame the
+/// path remembers: a reason 4 that may be for the unanswered request's 315
+/// octets still fails no smaller request, for the rest of its window.
 #[tokio::test(start_paused = true)]
-async fn a_change_after_a_timeout_applies_at_once_and_the_hold_stays() {
-    let mut path = timed_out_path().await;
-    let into = Duration::from_secs(10);
-    sleep(into).await;
+async fn a_change_after_a_timeout_applies_at_once_and_the_record_stays() {
+    let mut path = Path::at(DEFAULTS, Some(1497)).await;
+    path.unanswered(DEFAULTS, LARGE).await;
     path.client
         .configure_routed_path_max_npdu(&ROUTER, DNET, 300)
         .unwrap();
@@ -48,19 +34,33 @@ async fn a_change_after_a_timeout_applies_at_once_and_the_hold_stays() {
     path.client
         .configure_routed_path_max_npdu(&ROUTER, DNET, 480)
         .unwrap();
-    let first = path.next_goes_out_after(LARGE, WINDOW - into, 469).await;
+    let first = path.next_goes_out_after(LARGE, Duration::ZERO, 469).await;
     assert!(!first.segmented);
+
+    for dropped in 1..=2 {
+        let task = path.request(SMALL, 0x42);
+        let frame = path.next_frame().await;
+        path.reject().await;
+        sleep(Duration::from_millis(1)).await;
+        assert!(!task.is_finished(), "a change cleared the record");
+        assert_eq!(path.client.too_long_reject_drops(), dropped);
+        path.ack(frame.invoke_id).await;
+        assert!(task.await.unwrap().unwrap().is_empty());
+        // The second time, just inside the window.
+        sleep(WINDOW - Duration::from_millis(3)).await;
+    }
     path.stop().await;
 }
 
-/// The issue's case: a request already waiting out the hold holds the path,
-/// and a limit set then applies ahead of it. The request goes out when the
-/// hold ends, not sooner, sized to the new limit: 304 octets whole, where
-/// the old 228 would have sent segments of 217.
+/// A limit set while a request waits its turn applies ahead of it. It goes
+/// out the moment the request ahead times out, sized to the new limit: 304
+/// octets whole, where the old 228 would have sent segments of 217.
 #[tokio::test(start_paused = true)]
-async fn a_change_applies_ahead_of_a_request_waiting_out_the_hold() {
-    let mut path = timed_out_path().await;
-    let held = Instant::now();
+async fn a_change_applies_ahead_of_a_request_waiting_its_turn() {
+    let mut path = Path::at(DEFAULTS, None).await;
+    let ahead = path.request(1, 0x41);
+    path.next_frame().await;
+    let sent = Instant::now();
     let queued = path.request(LARGE, 0x42);
     sleep(Duration::from_millis(1)).await;
     path.client
@@ -70,79 +70,80 @@ async fn a_change_applies_ahead_of_a_request_waiting_out_the_hold() {
         path.client.routed_path_limits(),
         [listed(Some(480), None, false)]
     );
+    for _ in 0..3 {
+        assert_eq!(path.next_frame().await.service_request[0], 0x41);
+    }
     let first = path.next_frame().await;
-    assert_eq!(
-        held.elapsed(),
-        WINDOW,
-        "the hold was shortened or restarted"
-    );
+    assert_eq!(sent.elapsed(), WINDOW, "when the request ahead timed out");
     assert!(!first.segmented, "sized by the old limit");
     assert_eq!(first.service_request[0], 0x42);
     path.ack(first.invoke_id).await;
     assert!(queued.await.unwrap().unwrap().is_empty());
+    assert!(timed_out(ahead.await.unwrap()));
     path.stop().await;
 }
 
-/// Two requests waiting out a hold go in the order they came. The first
-/// goes unanswered, so the hold starts again while the second waits; the
-/// second goes a full window after that, sized to a limit set in the second
-/// hold.
+/// Requests waiting behind one with no answer go in the order they came,
+/// each the moment the one ahead has timed out and not a window later: with
+/// two of them unanswered the third goes 48 s after the first, where the
+/// holds made it 96 s.
 #[tokio::test(start_paused = true)]
-async fn waiters_go_in_order_and_one_waits_out_a_hold_that_starts_again() {
-    let mut path = timed_out_path().await;
-    let held = Instant::now();
-    let first = path.request(1, 0x41);
-    sleep(Duration::from_millis(1)).await;
-    let second = path.request(LARGE, 0x42);
-    sleep(Duration::from_millis(1)).await;
-
-    let frame = path.next_frame().await;
-    assert_eq!(held.elapsed(), WINDOW);
-    assert_eq!(
-        frame.service_request[0], 0x41,
-        "the first request goes first"
-    );
-    for _ in 0..3 {
-        assert_eq!(path.next_frame().await.invoke_id, frame.invoke_id);
+async fn waiters_go_in_order_each_as_the_one_ahead_times_out() {
+    let mut path = Path::at(DEFAULTS, None).await;
+    let started = Instant::now();
+    let mut requests = Vec::new();
+    for fill in [0x41, 0x42, 0x43] {
+        requests.push(path.request(1, fill));
+        // Each has taken its place before the next is made.
+        tokio::task::yield_now().await;
     }
-    assert!(timed_out(first.await.unwrap()));
-
-    let held_again = Instant::now();
-    sleep(Duration::from_secs(1)).await;
-    path.client
-        .configure_routed_path_max_npdu(&ROUTER, DNET, 480)
-        .unwrap();
-    let frame = path.next_frame().await;
-    assert_eq!(
-        held_again.elapsed(),
-        WINDOW,
-        "the second waited the new hold"
-    );
-    assert_eq!(frame.service_request[0], 0x42);
-    assert!(
-        !frame.segmented,
-        "sized to the limit set in the second hold"
-    );
-    path.ack(frame.invoke_id).await;
-    assert!(second.await.unwrap().unwrap().is_empty());
+    for (turn, fill) in [(0, 0x41), (1, 0x42)] {
+        let first = path.next_frame().await;
+        assert_eq!(started.elapsed(), turn * WINDOW);
+        assert_eq!(first.service_request.as_ref(), [fill]);
+        for _ in 0..3 {
+            assert_eq!(path.next_frame().await.invoke_id, first.invoke_id);
+        }
+    }
+    let last = path.next_frame().await;
+    assert_eq!(started.elapsed(), 2 * WINDOW);
+    assert_eq!(last.service_request.as_ref(), [0x43]);
+    path.ack(last.invoke_id).await;
+    let last = requests.pop().unwrap();
+    assert!(last.await.unwrap().unwrap().is_empty());
+    for unanswered in requests {
+        assert!(timed_out(unanswered.await.unwrap()));
+    }
     path.stop().await;
 }
 
-/// A request cancelled while it waits out the hold leaves the hold as it
-/// was: the next request goes out when it ends.
+/// A request cancelled while it waits its turn sent nothing, so it leaves
+/// the path's record as it was: the unanswered request's 315 octets still
+/// keep a reason 4 from a smaller one, and the next request still goes the
+/// moment the path is free.
 #[tokio::test(start_paused = true)]
-async fn a_request_cancelled_in_the_hold_leaves_the_hold_alone() {
-    let mut path = timed_out_path().await;
-    let into = Duration::from_secs(5);
-    let cancelled = path.request(LARGE, 0x42);
-    sleep(into).await;
+async fn a_request_cancelled_while_it_waits_leaves_the_record_alone() {
+    let mut path = Path::at(DEFAULTS, Some(1497)).await;
+    path.unanswered(DEFAULTS, LARGE).await;
+    let task = path.request(SMALL, 0x42);
+    let frame = path.next_frame().await;
+    let cancelled = path.request(400, 0x43);
+    sleep(Duration::from_millis(1)).await;
     cancelled.abort();
     assert!(cancelled.await.unwrap_err().is_cancelled());
-    path.client
-        .configure_routed_path_max_npdu(&ROUTER, DNET, 480)
-        .unwrap();
-    let first = path.next_goes_out_after(LARGE, WINDOW - into, 469).await;
-    assert!(!first.segmented);
+
+    path.reject().await;
+    sleep(Duration::from_millis(1)).await;
+    assert!(!task.is_finished());
+    assert_eq!(path.client.too_long_reject_drops(), 1);
+    path.ack(frame.invoke_id).await;
+    assert!(task.await.unwrap().unwrap().is_empty());
+
+    // Its 415 octets were never sent: 315 are still enough to take one.
+    let task = path.request(LARGE, 0x44);
+    path.next_frame().await;
+    path.reject().await;
+    assert!(too_long(task.await.unwrap()));
     path.stop().await;
 }
 
@@ -223,14 +224,13 @@ async fn a_below_minimum_reject_sized_before_a_clear_leaves_no_mark() {
     path.stop().await;
 }
 
-/// A reason 4 that lands in the hold after a change finds no request
-/// active on the path: it is discarded, uncounted, and neither the new
-/// limit nor a learned one moves, as #2651's hold has it for any reject
-/// there. The next request goes out after the rest of the hold at the new
-/// limit.
+/// A reason 4 that comes between two requests finds none active on the
+/// path: it is discarded, uncounted, and neither a limit just set nor a
+/// learned one moves. The next request goes out at once at the new limit.
 #[tokio::test(start_paused = true)]
-async fn a_reject_in_the_hold_after_a_change_is_discarded() {
-    let mut path = timed_out_path().await;
+async fn a_reject_between_two_requests_after_a_change_is_discarded() {
+    let mut path = Path::at(DEFAULTS, None).await;
+    path.unanswered(DEFAULTS, 1).await;
     path.client
         .configure_routed_path_max_npdu(&ROUTER, DNET, 480)
         .unwrap();
@@ -247,9 +247,7 @@ async fn a_reject_in_the_hold_after_a_change_is_discarded() {
         path.client.routed_path_limits(),
         [listed(Some(480), None, false)]
     );
-    let first = path
-        .next_goes_out_after(LARGE, WINDOW - Duration::from_millis(10), 469)
-        .await;
+    let first = path.next_goes_out_after(LARGE, Duration::ZERO, 469).await;
     assert!(!first.segmented);
     path.stop().await;
 }
@@ -266,6 +264,7 @@ async fn a_clear_racing_a_reclaim_never_reports_capacity() {
     let limits = Arc::new(RoutedPathLimits::with_capacity(
         1,
         StdDuration::from_millis(1),
+        1,
     ));
     let churn = {
         let limits = Arc::clone(&limits);
