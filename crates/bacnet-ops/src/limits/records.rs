@@ -21,13 +21,26 @@
 //! fallback or each page of a log read, each make a record under the
 //! call's account.
 //!
+//! So does the question for the network's number
+//! ([`Service::WhatIsNetworkNumber`], #3157), which a client that asks as
+//! needed sends ahead of its first Who-Is, or as its `add_routed_device`
+//! first needs the number: the call that sends it is charged for its
+//! record. The question takes no turn of its own at the limits and is not
+//! among the account's
+//! [`requests`](super::Account::requests). A low-level client started with
+//! another [`NetworkNumberSource`](bacnet_client::client::NetworkNumberSource)
+//! never sends it by itself.
+//!
 //! # The limits wait
 //!
 //! The wait is kept per [`charged`](super::charged) call, not per request.
 //! A wait taken by a call that then makes no record (it was refused before
 //! it named a station) counts toward that call's next record. When one
 //! call runs requests at the same time, the first record to end takes the
-//! wait they all took so far, and the others what was taken since.
+//! wait they all took so far, and the others what was taken since. The
+//! question for the network's number waited for no turn, so its record
+//! shows a wait of zero and leaves the call's to the next one: the record
+//! of the Who-Is it went ahead of.
 //!
 //! # The sink
 //!
@@ -74,9 +87,10 @@ pub struct CallerRecord {
     /// bucket, the device's gate, the network's rate and the global rate)
     /// since its previous record: this request's wait, for a call that
     /// sends its requests one after another ([module docs](self) for a
-    /// call that doesn't, and for a wait no record followed). `None`
-    /// without an account, where the wait is not kept. The waits inside
-    /// the low-level client are [`RequestRecord::waited`].
+    /// call that doesn't, and for a wait no record followed). Zero for the
+    /// question for the network's number, which takes no turn at the
+    /// limits. `None` without an account, where the wait is not kept. The
+    /// waits inside the low-level client are [`RequestRecord::waited`].
     pub limits_waited: Option<Duration>,
 }
 
@@ -109,7 +123,13 @@ impl RequestSink for WithCaller {
     fn record(&self, request: RequestRecord) {
         // The client's own request runs in a task of the client's, which
         // no call charged; asked all the same, it finds no account there.
-        let (account, limits_waited) = account::for_record().unzip();
+        let caller = match request.service {
+            // It took no turn at the limits: what its call waited is the
+            // next request's, the Who-Is it went ahead of (#3157).
+            Service::WhatIsNetworkNumber => account::current().map(|own| (own, Duration::ZERO)),
+            _ => account::for_record(),
+        };
+        let (account, limits_waited) = caller.unzip();
         self.0.record(CallerRecord {
             request,
             account,

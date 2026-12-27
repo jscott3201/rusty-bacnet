@@ -178,8 +178,24 @@ impl<T: TransportPort + 'static> Node<T> {
 
     /// [`Self::client`], with the client's startup `options`: its
     /// notification channel capacities, how it answers a confirmed COV
-    /// notification, and whether its operator starts it outside the node's
-    /// DeviceCommunicationControl ([`ClientOptions::with_node_dcc_override`]).
+    /// notification, whether its operator starts it outside the node's
+    /// DeviceCommunicationControl ([`ClientOptions::with_node_dcc_override`]),
+    /// and whether it asks for the network's number by itself
+    /// ([`ClientOptions::with_network_number`], #3157).
+    ///
+    /// [`NetworkNumberSource::AskOnCall`] stops the client's own questions.
+    /// The node, whose one owner of the number its server shares, still
+    /// asks after an announcement of another number than it holds, unless
+    /// its registered Network Port has a configured number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::client`], and [`Error::InvalidConfig`] for options out of
+    /// range and for [`NetworkNumberSource::Given`]: the node's number is
+    /// its registered Network Port's, and the client shares it.
+    ///
+    /// [`NetworkNumberSource::AskOnCall`]: bacnet_client::client::NetworkNumberSource::AskOnCall
+    /// [`NetworkNumberSource::Given`]: bacnet_client::client::NetworkNumberSource::Given
     pub fn client_with(&self, options: ClientOptions) -> Result<BACnetClient<T>, Error> {
         let mut config = self.client_config.clone();
         // The node keeps the Device's raw ceiling; a request states the

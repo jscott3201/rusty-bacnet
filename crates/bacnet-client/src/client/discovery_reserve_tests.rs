@@ -332,12 +332,14 @@ async fn what_asks_for_no_one_instance_keeps_no_room() {
     assert!(noted(N));
 }
 
-/// The client's first Who-Is waits for its question for the network's
-/// number to go out (#2572). A node that restricts initiation meanwhile
-/// refuses the Who-Is, and nothing is noted for it.
-#[tokio::test(start_paused = true)]
-async fn a_who_is_refused_after_the_number_question_notes_nothing() {
-    let (_inbound, receiver) = mpsc::channel(1);
+/// A client with its table full, by hand, whose first Who-Is waits for its
+/// question for the network's number to go out (#2572).
+async fn asking_first() -> (
+    BACnetClient<TestTransport>,
+    TestTransportHandle,
+    mpsc::Sender<ReceivedNpdu>,
+) {
+    let (inbound, receiver) = mpsc::channel(1);
     let transport = TestTransport::builder()
         .local_mac(&[1])
         .inbound(receiver)
@@ -352,6 +354,38 @@ async fn a_who_is_refused_after_the_number_question_notes_nothing() {
             .await
             .unwrap();
     }
+    (client, handle, inbound)
+}
+
+/// The 30 seconds start with the Who-Is, not with the question for the
+/// network's number that goes ahead of it, however long that one takes
+/// (#3157).
+#[tokio::test(start_paused = true)]
+async fn a_note_starts_once_the_number_question_is_out() {
+    let (client, handle, _inbound) = asking_first().await;
+    let since = now();
+    let noted = || !client.device_table_full_for(N, since);
+    handle.block_next_send();
+    let slow = async {
+        bounded(handle.wait_blocked()).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert!(!noted(), "the Who-Is hasn't gone");
+        handle.release_sends(1);
+    };
+    let (sent, ()) = tokio::join!(client.who_is(Broadcast::Local, only(N)), slow);
+    sent.unwrap();
+    assert_eq!(handle.sent().len(), 2, "the question and the Who-Is");
+    tokio::time::advance(Duration::from_secs(29)).await;
+    assert!(noted(), "49 seconds after the question");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!noted());
+}
+
+/// A node that restricts initiation while the question for the network's
+/// number goes out refuses the Who-Is after it (#2617), and nothing is noted.
+#[tokio::test(start_paused = true)]
+async fn a_who_is_refused_after_the_number_question_notes_nothing() {
+    let (client, handle, _inbound) = asking_first().await;
     let since = now();
     handle.block_next_send();
     let restrict = async {

@@ -777,8 +777,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// device a router relays back from this network. Only one frame goes
     /// ahead of the Who-Is, and a question that fails to send holds nothing
     /// back. The seat is checked again after it: the node may have stopped,
-    /// or restricted initiation, while the question went out (#2617). Then
-    /// a Who-Is for one instance is noted in the discovery table, before its
+    /// or restricted initiation, while the question went out (#2617). A
+    /// client whose options leave the asking to the application, or give the
+    /// number, asks nothing here ([`NetworkNumberSource`], #3157). Then a
+    /// Who-Is for one instance is noted in the discovery table, before its
     /// answer can come (#2833). Every form an unconfirmed request is sent in
     /// comes through here right before its send.
     pub(super) async fn ask_before(
@@ -787,11 +789,25 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         service_data: &[u8],
     ) -> Result<(), Error> {
         if service_choice == UnconfirmedServiceChoice::WHO_IS {
-            self.device_table.asking.first_need(&self.network).await;
+            self.ask_first_need().await;
             self.seat_open()?;
             self.note_who_is(service_data);
         }
         Ok(())
+    }
+
+    /// Ask this network's number if the client asks by itself and nothing
+    /// has asked yet, in the calling task: a question this call sent makes
+    /// its record here, so the account of the request it goes ahead of is
+    /// charged for it (#3157). A call that waited for another's question
+    /// makes none.
+    pub(super) async fn ask_first_need(&self) {
+        let asked = self.device_table.asking.first_need(&self.network).await;
+        if self.outcomes.is_some()
+            && let Some(sent) = asked
+        {
+            self.number_question_ended(outcome::SentTo::LocalBroadcast, &sent);
+        }
     }
 
     /// Send an unconfirmed request to the station `to`, once, with no answer

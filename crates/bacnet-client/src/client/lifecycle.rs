@@ -307,8 +307,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             cap_max_apdu_to_transport(config.max_apdu_length, transport.egress_apdu_limit())?;
         config.validate_window()?;
         options.validate()?;
+        let number = options.network_number;
+        number.fits_port(transport.attached_networks())?;
 
         let mut network = NetworkLayer::new(transport);
+        // A given number is the client's before the link starts, so no send
+        // and no answer goes without it (#3157).
+        network.local_network_number().publish(number.held());
         let (network_control_rx, control_drops) =
             network.enable_network_control_receiver_counting_drops()?;
         let apdu_rx = network.start().await?;
@@ -349,10 +354,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let local_mac = MacAddr::from_slice(network.local_mac());
         // On a link that takes the local Number controls, the client asks
         // this network's number on first need, and again when the link comes
-        // back while it is still unknown (#2572); nothing goes out at start.
+        // back while it is still unknown (#2572), unless its options leave
+        // the asking to the application or give the number (#3157); nothing
+        // goes out at start.
         let numbers = network
             .transport()
             .supports_local_nonrouter_number_controls();
+        let source = options.network_number;
         let link_returns = numbers
             .then(|| network.transport().link_returns())
             .flatten()
@@ -370,7 +378,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let tsm = Arc::new(SyncMutex::new(tsm));
         let tsm_dispatch = Arc::clone(&tsm);
         let device_table = Arc::new(network_number::Discovery::new(
-            numbers,
+            numbers && source.asks_by_itself(),
             S::SEATED,
             network.local_network_number().clone(),
         ));
@@ -404,6 +412,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 ),
                 reports: network_report_tx.clone(),
                 control_drops: control_drops.clone(),
+                source,
             };
             let (tx, task) = inbound.spawn_number_owner(owner);
             (Some(tx), Some(task))

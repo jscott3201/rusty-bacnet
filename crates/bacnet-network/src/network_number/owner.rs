@@ -9,7 +9,8 @@
 //! question ([`LocalNetworkNumber::asking`]), when every one names it, and
 //! a new one only after the router check below. An announcement nobody
 //! asked for that names another number is a cue to ask, paced; it sets
-//! nothing.
+//! nothing. An owner told not to ask on announcements
+//! ([`NumberOwner::asking_on_announcements`]) passes such a cue over.
 //!
 //! **The router check** (maintainer decisions on #2826, 2026-11-26). A
 //! window's answers agreed on a number other than the one the node holds,
@@ -223,7 +224,8 @@ pub enum NumberTurn {
 /// it names one number, and a number other than the one held only after a
 /// router check: the node's router query for that network, which no router
 /// on the link may answer (Clause 6.6.3.2). An announcement nobody asked
-/// for that names another number only has the owner ask, paced; a
+/// for that names another number only has the owner ask, paced, unless it
+/// was told not to ([`Self::asking_on_announcements`]); a
 /// configured number is never asked about or changed. A window that
 /// decides nothing counts in [`LocalNetworkNumber::disagreements`].
 ///
@@ -243,6 +245,9 @@ pub struct NumberOwner<S> {
     reports: RouterReports,
     /// How long the router check listens.
     check_wait: Duration,
+    /// Whether an unasked announcement that names another number has the
+    /// owner ask.
+    asks_on_announcements: bool,
     /// A window that decided nothing, or a number the check refused.
     refusals: WarnThrottle,
 }
@@ -266,8 +271,21 @@ impl<S: NumberStore> NumberOwner<S> {
             learning: Learning::new(waits.window).holding(waits.hold_min, waits.hold_max),
             reports,
             check_wait: waits.check,
+            asks_on_announcements: true,
             refusals: WarnThrottle::default(),
         }
+    }
+
+    /// Whether the owner asks What-Is-Network-Number when an announcement
+    /// nobody asked for names another number than the one held; it does by
+    /// default. With `false` such an announcement changes nothing, sends
+    /// nothing and starts no hold, so the owner never asks by itself: it
+    /// still answers questions and still takes a number from the answers to
+    /// a question the host sent ([`LocalNetworkNumber::asking`]), router
+    /// check included.
+    pub fn asking_on_announcements(mut self, asks: bool) -> Self {
+        self.asks_on_announcements = asks;
+        self
     }
 
     /// Wait for the next piece of work: a control from `controls`, the
@@ -372,6 +390,14 @@ impl<S: NumberStore> NumberOwner<S> {
                         "an answer to What-Is-Network-Number came after its window was decided",
                     );
                 }
+                Some(state)
+            }
+            Heard::Cue { .. } if !self.asks_on_announcements => {
+                debug!(
+                    number,
+                    "an unasked Network-Number-Is is passed over: this owner does not ask on \
+                     announcements"
+                );
                 Some(state)
             }
             Heard::Cue { ask } => {
