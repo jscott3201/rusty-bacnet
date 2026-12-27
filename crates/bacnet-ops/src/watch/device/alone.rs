@@ -41,10 +41,11 @@
 //! size, as a large request may take longer than any other. But no more
 //! often than ends one APDU timeout after the next poll is due: the healthy
 //! points are read first, and wait no longer than that for an ask still
-//! out. Only a device whose own polls
-//! take most of the interval may have them wait longer, for each fourth ask
-//! of one, which goes as often as its polls do at least: a point that
-//! answers as the others do is never out for good ([`Device::attempts`]).
+//! out. Only a device whose own polls take most of the interval may have
+//! them wait longer, for each fourth ask of one and each test of a size,
+//! which go as often as its polls do at least: a point that answers as the
+//! others do is never out for good ([`Device::attempts`]), nor is a size it
+//! takes.
 //!
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
 //! [`WatchOptions::check_every`]: super::super::hub::WatchOptions::check_every
