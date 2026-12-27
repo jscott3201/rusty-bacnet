@@ -84,6 +84,8 @@ pub(crate) enum Scripted {
     Reversed,
     /// The answer leaves this object out.
     Without(ObjectIdentifier),
+    /// Each object's result leaves this property out.
+    Lacks(PropertyIdentifier),
     /// The first and the last object's results change places.
     EndsSwapped,
     /// A result for this object, which nobody asked for, comes first.
@@ -189,6 +191,9 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
             list_of_results: spec
                 .list_of_property_references
                 .into_iter()
+                .filter(|reference| {
+                    !matches!(script, Scripted::Lacks(gone) if gone == reference.property_identifier)
+                })
                 .map(|reference| {
                     let property = reference.property_identifier;
                     let object = spec.object_identifier;
@@ -233,7 +238,7 @@ fn scripted(script: Scripted, rest: &[u8]) -> Option<Vec<u8>> {
             };
             results.insert(0, unasked);
         }
-        Scripted::Without(_) => {}
+        Scripted::Without(_) | Scripted::Lacks(_) => {}
     }
     let mut out = bytes::BytesMut::new();
     let ack = ReadPropertyMultipleACK {

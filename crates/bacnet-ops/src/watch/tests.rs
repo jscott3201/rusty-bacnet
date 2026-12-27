@@ -435,6 +435,37 @@ fn notifications_cannot_grow_the_rows() {
     ));
 }
 
+/// An array's size is an Unsigned: a value without an index is it only as
+/// one, whatever the single value, as for an answer to a read (#3158).
+#[test]
+fn a_size_notified_without_an_index_is_an_unsigned() {
+    let array = PropertyIdentifier::PRIORITY_ARRAY;
+    let point = Point {
+        device: Binding::At(lab_at()),
+        object: oid(ObjectType::ANALOG_OUTPUT, 1),
+        watched: Watched::Property {
+            property: array,
+            index: Some(0),
+        },
+    };
+    // An Unsigned of 16, a Null, and two Unsigneds.
+    let values: [(&[u8], bool); 3] = [
+        (&[0x21, 16], true),
+        (&[0x00], false),
+        (&[0x21, 16, 0x21, 16], false),
+    ];
+    for (octets, taken) in values {
+        let mut sent = notification(point.object, &[(array, None)]);
+        sent.notification.list_of_values[0].value = octets.to_vec();
+        let target = Station::local(&[2]);
+        let belongs = dispatch::belongs(&point, Some(&target), &event(&sent), None);
+        assert_eq!(belongs, taken, "{octets:?}");
+        let mut rows = Vec::new();
+        dispatch::merge(&mut rows, &point, &[], false, &sent);
+        assert_eq!(rows.len(), usize::from(taken), "{octets:?}");
+    }
+}
+
 /// A property watch that keeps Status_Flags takes in its property
 /// whichever order a notification lists them, into empty rows (a first
 /// read that failed whole) as into rows it has.

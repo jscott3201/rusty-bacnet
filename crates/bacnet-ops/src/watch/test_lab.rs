@@ -35,6 +35,7 @@ use tokio::time::Instant;
 use super::hub::{Hub, WatchOptions};
 use super::{Point, Watched};
 
+pub(super) mod altered;
 mod held;
 use crate::client::Client;
 use crate::limits::RequestLimits;
@@ -144,6 +145,9 @@ pub(super) struct Quirks {
     /// client: where the client's buffers lie (#2944). Holding them keeps
     /// their addresses from being reused.
     pub(super) rpm_acks: Mutex<Option<Vec<Bytes>>>,
+    /// What changes every answer to an RPM on its way: a device that leaves
+    /// results out, or sends them in another order (#3158).
+    pub(super) alter_rpm: Mutex<Option<altered::Alter>>,
     /// The device's UnconfirmedCOVNotifications never arrive: a broken
     /// notification path (#3137).
     pub(super) drop_cov: AtomicBool,
@@ -259,6 +263,7 @@ pub(super) fn link(
                 Some(named) => renamed(npdu, named),
                 None => npdu,
             };
+            let npdu = altered::rpm(&quirks, npdu);
             if let Some(acks) = quirks.rpm_acks.lock().unwrap().as_mut()
                 && is_ack_of(&npdu, 3, RPM)
             {
