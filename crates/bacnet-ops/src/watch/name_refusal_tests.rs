@@ -512,3 +512,51 @@ fn what_refuses_the_question() {
     assert!(!refuses_wildcard(&unsent));
     assert_eq!(NameAnswer::from(&Err(unsent)), NameAnswer::Unasked);
 }
+
+/// Another part of the client marks the address while the question waits
+/// here: it goes once that hour is over, not before.
+#[tokio::test(start_paused = true)]
+async fn a_question_that_waits_heeds_a_mark_made_meanwhile() {
+    let lab = start(WatchOptions::default(), REQUESTS[1]).await;
+    fails(&lab, Some(Failure::BUSY));
+    let from = Instant::now();
+    let lease = lab.hub.watch(following(1)).unwrap();
+    tokio::time::sleep(EVERY / 2).await;
+    lab.client.refuse_wildcard(&lab_at());
+    fails(&lab, None);
+    // The device is heard from, so the table keeps its row and the client
+    // the mark.
+    for _ in 0..6 {
+        tokio::time::sleep(HOUR / 6).await;
+        assert!(waits_for_its_name(&lease));
+        lab.client.low_level().add_device(LAB, &[2]).await.unwrap();
+    }
+    assert_eq!(asked(&lab, from).len(), 1);
+    tokio::time::sleep(EVERY).await;
+    assert_eq!(asked(&lab, from).len(), 2);
+    assert_eq!(lease.snapshot().state, Phase::Live);
+    drop(lease);
+    lab.stop().await;
+}
+
+/// Announcements of ever other devices at the address make the client
+/// forget its mark each time, as the hour of a refused question ends: the
+/// question a point waits for goes once all the same.
+#[tokio::test(start_paused = true)]
+async fn a_flood_of_announcements_draws_one_question_an_hour() {
+    let lab = start(WatchOptions::default(), REQUESTS[0]).await;
+    fails(&lab, Some(Failure::UNKNOWN_OBJECT));
+    let from = Instant::now();
+    let lease = lab.hub.watch(following(1)).unwrap();
+    tokio::time::sleep(HOUR - EVERY).await;
+    for other in 0..1_000 {
+        lab.announce(LAB + 100 + other);
+        tokio::time::sleep(EVERY / 200).await;
+    }
+    assert!(!lab.client.wildcard_refused(&lab_at()), "forgotten");
+    assert!(waits_for_its_name(&lease));
+    let hours = [Duration::ZERO, HOUR];
+    as_wanted(&asked(&lab, from), &hours, "in the flood");
+    drop(lease);
+    lab.stop().await;
+}

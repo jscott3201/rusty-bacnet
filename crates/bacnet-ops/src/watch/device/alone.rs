@@ -292,9 +292,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(job) = self.size_job(now) {
             return Some(job);
         }
-        if self.name_wanted() {
-            self.line.ask_name(now);
-        }
+        self.name_wanted(now);
         // What waits by poll instants is due at the one its wait ends at.
         let soon = now + super::TICK;
         let (left_out, silent) = (self.left_out_due(soon), self.silent_due(soon));

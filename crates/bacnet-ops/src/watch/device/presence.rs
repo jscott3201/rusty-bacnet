@@ -704,6 +704,7 @@ impl<T: TransportPort + 'static> Device<T> {
             // An answer too: nothing is left to ask alone while that stands.
             None if self.inner.client.unnamed(&self.address, &unnamed(&rows)) => {
                 self.line.named(Instant::now());
+                self.name_refused();
             }
             None => self.name_unsaid(),
         }

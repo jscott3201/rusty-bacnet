@@ -68,7 +68,7 @@ fn within(
 
 async fn run(seed: u64) {
     // Not the runs the same seeds make elsewhere.
-    let mut rng = Rng(seed ^ 0xF125_7000_0000);
+    let mut rng = Rng::new(seed, 0xF125_7000_0000);
     let requests = REQUESTS[rng.below(REQUESTS.len())];
     let inputs = 3 + rng.below(14);
     let every = EVERY * [1, 6, 30, 90][rng.below(4)];

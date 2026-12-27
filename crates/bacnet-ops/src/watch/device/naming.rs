@@ -38,7 +38,7 @@ use super::super::options::Backoff;
 use super::super::support::NameAnswer;
 use super::identity::live;
 use super::presence::{Line, doubtful};
-use super::{Device, Mode, Row};
+use super::{Device, Mode, Row, TICK};
 use crate::client::REMEMBERED_FOR;
 
 /// What a scheduler knows of how its device answers the question which
@@ -55,9 +55,10 @@ pub(super) struct Naming {
     /// The wait after the last answer that was an error that may pass, since
     /// a poll last had the device's name.
     wait: Duration,
-    /// The address was last seen marked as refusing it, until then. The
-    /// client may forget its mark before that, as the discovery table loses
-    /// the row of a device it doesn't hear from.
+    /// It refused it, or its address was seen marked for that, until then.
+    /// The client may forget its mark before that: the discovery table loses
+    /// the row of a device it doesn't hear from, and an announcement of
+    /// another device there replaces it.
     refused: Option<Instant>,
 }
 
@@ -175,13 +176,19 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.put_off(first);
     }
 
+    /// The device refused the question, and its address is marked for that.
+    pub(super) fn name_refused(&mut self) {
+        self.line.name.refused = Some(Instant::now() + REMEMBERED_FOR);
+    }
+
     /// What came of the question a start asked, if it did. An answer that
     /// names the device is the start's to use.
     pub(super) fn start_asked(&mut self, asked: Option<NameAnswer>) {
         match asked {
             Some(NameAnswer::Silent) => self.line.nameless(),
             Some(NameAnswer::Unsaid) => self.name_unsaid(),
-            _ => {}
+            Some(NameAnswer::Refused) => self.name_refused(),
+            Some(NameAnswer::Named(_) | NameAnswer::Unasked) | None => {}
         }
     }
 
@@ -190,26 +197,36 @@ impl<T: TransportPort + 'static> Device<T> {
         match asked {
             NameAnswer::Named(found) => self.settle(found, None),
             NameAnswer::Unsaid => self.name_unsaid(),
-            NameAnswer::Refused | NameAnswer::Silent | NameAnswer::Unasked => {}
+            NameAnswer::Refused => self.name_refused(),
+            NameAnswer::Silent | NameAnswer::Unasked => {}
         }
     }
 
-    /// Whether the question is to go alone though nothing left it out: the
-    /// hour the address was marked for as refusing it is over, no poll
-    /// asked it since, and a point has no answer that names its device.
-    pub(super) fn name_wanted(&mut self) -> bool {
+    /// Have the question go alone at `now` though nothing left it out: the
+    /// hour the device refused it for is over, no poll asked it since, and a
+    /// point has no answer that names its device. Left out, and the address
+    /// marked since, it goes once that hour is over.
+    pub(super) fn name_wanted(&mut self, now: Instant) {
+        let marked = |device: &Self| device.inner.client.wildcard_refused_until(&device.address);
         if !self.line.may_name() {
-            return false;
+            if self.line.name_due(now + TICK)
+                && let Some(until) = marked(self)
+            {
+                self.line.ask_name(until + TICK);
+            }
+            return;
         }
         let waits = self.rows.values().any(Row::waits_for_name);
         if !waits && (self.known().is_some() || !self.rows.values().any(live)) {
-            return false;
+            return;
         }
-        let refused = self.inner.client.wildcard_refused_until(&self.address);
-        self.line.name.refused = refused.or(self.line.name.refused);
-        match self.line.name.refused {
-            Some(until) => until <= Instant::now(),
+        self.line.name.refused = marked(self).or(self.line.name.refused);
+        let wanted = match self.line.name.refused {
+            Some(until) => until <= now,
             None => waits,
+        };
+        if wanted {
+            self.line.ask_name(now);
         }
     }
 

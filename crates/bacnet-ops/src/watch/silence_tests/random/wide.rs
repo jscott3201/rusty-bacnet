@@ -189,7 +189,7 @@ fn manner(rng: &mut Rng, one: Duration, may_be_slow: bool, octets: usize) -> Man
 
 async fn run(seed: u64) {
     // Not the runs the same seeds make elsewhere.
-    let mut rng = Rng(!seed);
+    let mut rng = Rng::new(seed, u64::MAX);
     let requests = [(6, 3), (6, 3), (1, 3), (3, 0)][rng.below(4)];
     let inputs = 4 + rng.below(5);
     let subscribed = match rng.below(10) {
@@ -467,4 +467,9 @@ fn whatever_else_happens_only_a_silent_object_is_away() {
 #[test]
 fn whatever_else_happens_only_a_silent_object_is_away_2() {
     passes(FOUND.into_iter().chain(SEEDS).skip(1).step_by(2), run);
+}
+
+#[test]
+fn whatever_else_happens_with_a_device_that_aborts_the_question() {
+    passes(ABORTING..ABORTING + 6, run);
 }
