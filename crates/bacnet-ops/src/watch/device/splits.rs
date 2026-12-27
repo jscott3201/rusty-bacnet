@@ -197,6 +197,33 @@ impl Splits {
         let smallest = halves.min_by_key(|(count, _)| *count);
         smallest.map(|(_, half)| half)
     }
+
+    /// Order `due`, the rows of one read, by the requests they go in, and
+    /// cut it where one ends: the points of no split in their order, then
+    /// each half, but before them one with a point the last poll didn't come
+    /// to, which is `first`.
+    fn order(&self, due: &mut [BatchRow<u32>], first: impl Fn(u32) -> bool) {
+        let firsts: Vec<Half> = due
+            .iter()
+            .filter(|row| first(row.key))
+            .filter_map(|row| self.half(row.key))
+            .collect();
+        due.sort_by_cached_key(|row| match self.half(row.key) {
+            None => (1, None),
+            Some(half) if firsts.contains(&half) => (0, Some(half)),
+            half => (2, half),
+        });
+        let mut before = due.first().and_then(|row| self.half(row.key));
+        for row in due {
+            let half = self.half(row.key);
+            row.cut = match half {
+                Some(half) if half.single => Cut::Apart,
+                _ if half != before => Cut::Before,
+                _ => Cut::No,
+            };
+            before = half;
+        }
+    }
 }
 
 impl<T: TransportPort + 'static> Device<T> {
@@ -233,41 +260,18 @@ impl<T: TransportPort + 'static> Device<T> {
         self.splits = splits;
     }
 
-    /// Order `due`, the rows of one read, by the requests they go in, and
-    /// cut it where one ends: the points of no split in their order, then
-    /// each half, but before them one with a point the last poll didn't come
-    /// to.
+    /// Order and cut `due`, the rows of one read, as [`Splits::order`] has
+    /// it.
     pub(super) fn split(&mut self, due: &mut [BatchRow<u32>]) {
         self.points_changed();
-        // Without ReadPropertyMultiple nothing is asked together.
-        if self.splits.halved.is_empty() || self.inner.client.refused_rpm(&self.address) {
+        if self.splits.halved.is_empty() {
             return;
         }
-        let splits = &self.splits;
-        let first = |row: &&BatchRow<u32>| {
-            let row = self.rows.get(&row.key);
+        let first = |process| {
+            let row = self.rows.get(&process);
             row.is_some_and(|row| row.alone.first)
         };
-        let firsts: Vec<Half> = due
-            .iter()
-            .filter(first)
-            .filter_map(|row| splits.half(row.key))
-            .collect();
-        due.sort_by_cached_key(|row| match splits.half(row.key) {
-            None => (1, None),
-            Some(half) if firsts.contains(&half) => (0, Some(half)),
-            half => (2, half),
-        });
-        let mut before = due.first().and_then(|row| splits.half(row.key));
-        for row in due {
-            let half = splits.half(row.key);
-            row.cut = match half {
-                Some(half) if half.single => Cut::Apart,
-                _ if half != before => Cut::Before,
-                _ => Cut::No,
-            };
-            before = half;
-        }
+        self.splits.order(due, first);
     }
 
     /// Take in what `polled` says of the points asked together.

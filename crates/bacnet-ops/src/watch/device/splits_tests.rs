@@ -5,7 +5,8 @@ use std::time::Duration;
 use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
-use super::{Half, Splits, Together};
+use super::{BatchRow, Cut, Half, Splits, Together};
+use crate::watch::test_lab::ai;
 
 /// The points `processes`, each polled for its value.
 fn points(processes: impl IntoIterator<Item = u32>) -> Together {
@@ -169,4 +170,41 @@ async fn polled_points_are_asked_apart_from_the_checks_first() {
     assert!(!splits.missed(with_checks([7], [2, 3]), now));
     assert!(splits.missed(with_checks([7], [2, 5]), now));
     assert!(!splits.half(7).unwrap().single);
+}
+
+/// A read asks for the points of no split first, in their order, and then
+/// for each half. But a half with a point the last poll didn't come to goes
+/// before them all, or the requests before it that go unanswered could keep
+/// it from being read in each poll.
+#[tokio::test(start_paused = true)]
+async fn a_half_the_last_poll_did_not_come_to_goes_first() {
+    let mut splits = Splits::default();
+    misses(&mut splits, &[&[1, 2, 3, 4], &[1, 2, 3, 4], &[4], &[4]]);
+    let order = |first: &[u32]| {
+        let row = |process| BatchRow {
+            key: process,
+            object: ai(process),
+            wanted: vec![(PropertyIdentifier::PRESENT_VALUE, None)],
+            one_by_one: 1,
+            origin: None,
+            cut: Cut::No,
+        };
+        let mut due: Vec<_> = [3, 7, 1, 4, 6, 2].map(row).into();
+        splits.order(&mut due, |process| first.contains(&process));
+        due.into_iter()
+            .map(|row| (row.key, row.cut))
+            .collect::<Vec<_>>()
+    };
+    let (no, before, apart) = (Cut::No, Cut::Before, Cut::Apart);
+    let (one, other) = ([(1, no), (2, no)], [(7, no), (6, no)]);
+    let cut = [[(1, before), (2, no)], [(7, before), (6, no)]];
+    let rest = [(3, before), (4, apart)];
+    assert_eq!(order(&[]), [&other[..], &cut[0], &rest].concat());
+    // One of no split keeps the place the caller gave it.
+    assert_eq!(order(&[6]), order(&[]));
+    assert_eq!(order(&[2]), [&one[..], &cut[1], &rest].concat());
+    assert_eq!(
+        order(&[4]),
+        [&[(4, apart)][..], &cut[1], &cut[0], &rest[..1]].concat()
+    );
 }

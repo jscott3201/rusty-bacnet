@@ -181,7 +181,10 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
                 if update.state == "unreachable" and ("is full" in update.note) == full:
                     return update
 
-        async with asyncio.timeout(40), await handle.watch(["ai:1"]) as watch:
+        # The station is looked for after 1, 2 and 4 seconds. The peer takes no
+        # subscription, so none is asked for.
+        polled = await handle.watch(["ai:1"], poll_interval_ms=1_000, subscribe=False)
+        async with asyncio.timeout(20), polled as watch:
             updates = [await noted(watch, True)]
             # Room again, and the station still not found.
             await self.client.clear_devices()

@@ -137,20 +137,71 @@ async fn a_miss_that_halves_the_size_splits_no_points() {
             let hour = (Instant::now(), HOUR - LOOK + 2 * finding(&case, 2));
             live(&all, hour.1).await;
             assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
-            // A test goes by itself, some time after the poll before it.
-            let sent = case.lab.sent_at(RPM).into_iter().filter(|at| *at > hour.0);
-            let sent: Vec<Instant> = sent.collect();
-            let polls = case.polls(hour.0).len();
-            let (halved, whole) = (2 * normal, normal);
-            let tests = (0..=2).find(|tests| {
-                let polled = sent.len() - tests;
-                (0..=polls).any(|n| n * halved + (polls - n) * whole == polled)
-            });
-            assert!(tests.is_some(), "{what}: {} in {polls}", sent.len());
+            // One test, right after a poll, and the next poll is whole. A
+            // split would need a test of its own first, as it cuts the
+            // points a larger request is made of.
+            let sent = case.lab.sent_at(RPM);
+            let polls = case.polls(hour.0);
+            let ends = polls.iter().skip(1).copied().chain([Instant::now()]);
+            let mut each: Vec<usize> = polls
+                .iter()
+                .zip(ends)
+                .map(|(from, to)| sent.iter().filter(|at| (*from..to).contains(at)).count())
+                .collect();
+            each.dedup();
+            assert_eq!(each, [2 * normal, 2 * normal + 1, normal], "{what}");
             costs(&case, &all, (normal, 0), &what).await;
             drop(leases);
             case.lab.stop().await;
         }
+    }
+}
+
+/// The device was silent for an hour, so the tests of three splits are due at
+/// once when it is back, and so is a point that never answered before: that
+/// one waits for no more than one of them.
+#[tokio::test(start_paused = true)]
+async fn many_tests_due_at_once_do_not_hold_up_a_silent_point() {
+    for requests in LONG {
+        let case = Case::start(33, values(), requests).await;
+        case.lab.silent(|silent| silent.objects = vec![ai(33)]);
+        let leases = case.watch(33);
+        let (last, others) = leases.split_last().unwrap();
+        let others: Vec<&Lease> = others.iter().collect();
+        tokio::time::sleep(finding(&case, 1)).await;
+        drops(&case, (17..=32, 4));
+        live(&others, finding(&case, 6)).await;
+        let from = Instant::now();
+        live(&others, LOOK).await;
+        let batches = |from| {
+            let lost = case.lab.lost(from).into_iter();
+            let mut batches: Vec<_> = lost.map(|lost| lost.objects).collect();
+            batches.retain(|objects| objects.len() > 1);
+            batches.dedup();
+            batches
+        };
+        assert!(
+            batches(from).is_empty(),
+            "{requests:?}: the splits are found"
+        );
+
+        case.lab.silent(|silent| silent.reads = true);
+        tokio::time::sleep(HOUR).await;
+        let back = Instant::now();
+        case.lab.silent(|silent| {
+            silent.reads = false;
+            silent.objects.clear();
+        });
+        while last.snapshot().state != Phase::Live {
+            assert!(back.elapsed() < HOUR, "{requests:?}");
+            tokio::time::sleep(TICK).await;
+        }
+        let before = batches(back).len();
+        assert!(before <= 1, "{requests:?}: {before} tests went first");
+        live(&others, 4 * finding(&case, 1)).await;
+        assert_eq!(batches(back).len(), 3, "{requests:?}: all have gone");
+        drop(leases);
+        case.lab.stop().await;
     }
 }
 

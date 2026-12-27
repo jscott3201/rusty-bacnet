@@ -324,6 +324,18 @@ fn point(device: Binding) -> Point {
     }
 }
 
+/// A point of the station at [`far`], named by its address, for `property`
+/// alone.
+fn property(property: PropertyIdentifier) -> Point {
+    Point {
+        watched: Watched::Property {
+            property,
+            index: None,
+        },
+        ..point(Binding::At(far()))
+    }
+}
+
 /// How `lease`'s watch goes, but for its note.
 fn standing(lease: &Lease) -> (Phase, Option<Source>, Option<Why>) {
     let snapshot = lease.snapshot();
@@ -420,21 +432,13 @@ async fn a_watched_station_whose_row_goes_names_the_full_table() {
             };
             let hubs = [one, WatchOptions::default()]
                 .map(|options| Hub::new(client.clone(), options).unwrap());
-            let units = Watched::Property {
-                property: PropertyIdentifier::UNITS,
-                index: None,
-            };
-            let polled = Point {
-                watched: units,
-                ..point(Binding::At(far()))
-            };
             let follows = Binding::Follows {
                 instance: N,
                 network: Some(2),
             };
             let leases = [
                 hubs[0].watch(point(Binding::At(far()))).unwrap(),
-                hubs[0].watch(polled).unwrap(),
+                hubs[0].watch(property(PropertyIdentifier::UNITS)).unwrap(),
                 hubs[1].watch(point(follows)).unwrap(),
             ];
             (hubs, leases)
@@ -447,7 +451,12 @@ async fn a_watched_station_whose_row_goes_names_the_full_table() {
                 (snapshot.state == Phase::Unreachable).then(|| names_the_table(snapshot.note))
             })
         };
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        // One added now has no reason of its own from before.
+        let added = property(PropertyIdentifier::OUT_OF_SERVICE);
+        let added = hubs[0].watch(added).unwrap();
+        while leases[1].snapshot().state == Phase::Live {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         // Nothing asks for the following one before its next renewal.
         assert_eq!(notes(), [Some(filled), Some(filled), None]);
         let stands = leases.each_ref().map(standing);
@@ -458,7 +467,9 @@ async fn a_watched_station_whose_row_goes_names_the_full_table() {
         tokio::time::sleep(Duration::from_secs(61)).await;
         assert_eq!(notes(), [Some(!filled), Some(!filled), None]);
         assert_eq!(leases.each_ref().map(standing), stands);
-        after.push(stands);
+        let added = standing(&added);
+        assert!(matches!(added.2, Some(Why::NoAnswer(_))), "{added:?}");
+        after.push((stands, added));
         // Past that, when each is polled.
         if !filled {
             tokio::time::sleep(Duration::from_secs(300)).await;
@@ -468,15 +479,10 @@ async fn a_watched_station_whose_row_goes_names_the_full_table() {
         lab.stop().await;
     }
     assert_eq!(after[0], after[1]);
+    let [cov, polled, _] = &after[0].0;
     let unreachable = Phase::Unreachable;
-    assert_eq!(
-        (after[0][0].0, after[0][0].1),
-        (unreachable, Some(Source::Cov))
-    );
-    assert_eq!(
-        (after[0][1].0, after[0][1].1),
-        (unreachable, Some(Source::Poll))
-    );
+    assert_eq!((cov.0, cov.1), (unreachable, Some(Source::Cov)));
+    assert_eq!((polled.0, polled.1), (unreachable, Some(Source::Poll)));
 }
 
 /// A silent station whose row the full table holds has a way there: the
@@ -504,25 +510,37 @@ async fn a_silent_station_with_a_row_is_silent_in_a_full_table() {
     lab.stop().await;
 }
 
-/// A subscribed point with nothing polled beside it: its next renewal fails,
-/// and the point, asked alone then, has no way to its device. That is the
-/// device's silence, as in a poll, so the note says at once what is known of
-/// the table, not first when the point is subscribed again.
+/// A point with no other beside it. Polled, the next poll finds no way to
+/// its device. Subscribed, its next renewal fails, and asked alone then it
+/// has no way there either: that is the device's silence, as in a poll. So
+/// the note says at once what is known of the table, not first at the next
+/// probe or when the point is subscribed again.
 #[tokio::test(start_paused = true)]
-async fn a_subscribed_point_with_no_way_left_names_the_full_table() {
-    for filled in [false, true] {
+async fn a_lone_point_with_no_way_left_names_the_full_table() {
+    for (subscribe, filled) in [(false, false), (false, true), (true, false), (true, true)] {
         let (lab, (hub, lease)) = row_gone(filled, |client| {
-            let hub = Hub::new(client.clone(), WatchOptions::default()).unwrap();
+            let options = WatchOptions {
+                subscribe,
+                ..WatchOptions::default()
+            };
+            let hub = Hub::new(client.clone(), options).unwrap();
             let lease = hub.watch(point(Binding::At(far()))).unwrap();
             (hub, lease)
         })
         .await;
+        let tenth = Duration::from_millis(100);
         while lease.snapshot().state == Phase::Live {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(tenth).await;
         }
         let failed = standing(&lease);
-        assert!(matches!(failed.2, Some(Why::Lapsed(Some(_)))), "{failed:?}");
-        tokio::time::sleep(Duration::from_secs(20)).await;
+        match &failed.2 {
+            Some(Why::PollOnly) => assert!(!subscribe),
+            Some(Why::Lapsed(Some(_))) => assert!(subscribe),
+            why => panic!("{why:?}"),
+        }
+        while lease.snapshot().note.unwrap().contains("renewal failed") {
+            tokio::time::sleep(tenth).await;
+        }
         assert_eq!(names_the_table(lease.snapshot().note), filled);
         assert_eq!(standing(&lease), failed);
         drop(hub);
