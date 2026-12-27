@@ -249,6 +249,17 @@ fn one_value_without_an_index_is_the_whole_property_before_an_element() {
     assert_eq!(read, [NO_VALUE, one(3.0)]);
 }
 
+/// The issue's third limit: the value may be the whole property sent out of
+/// order, or the element without its index, so neither reference has it.
+#[test]
+fn a_value_then_an_error_without_indexes_give_the_whole_property_the_error() {
+    let error = || Err(refused(ErrorCode::READ_ACCESS_DENIED));
+    for value in [one(3.0), array()] {
+        let sent = [(WHOLE, value), (WHOLE, error())];
+        assert_eq!(read(&[Some(3), WHOLE], &sent), [NO_VALUE, error()]);
+    }
+}
+
 /// Another reference to the property counts wherever the batch has it, and
 /// one to another object or property doesn't.
 #[test]
