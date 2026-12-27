@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | Together | at the start, and on any answer to an ask of it alone | in the polls, with the others |
 //! | Unproven | its renewal went unanswered, so the object may be why | alone, after the next poll, before it joins one |
-//! | Silent | unanswered both ways, the device being there: by a ReadPropertyMultiple of its own and a ReadProperty, or by its first read or renewal and a ReadProperty | alone, by one ReadProperty after a poll, one such point a poll, the one that has waited longest; each no more often than its own wait, which grows as [`WatchOptions::poll_backoff`] says |
+//! | Silent | unanswered both ways, the device being there: by a ReadPropertyMultiple of its own and a ReadProperty, or by its first read or renewal and a ReadProperty | alone, by one ReadProperty after a poll, one such point a poll, the one that has waited longest; each no more often than its own wait, which grows as [`WatchOptions::poll_backoff`] says; and once before that |
 //!
 //! A silent point that was polled, or failed its start, is unreachable for
 //! [`Why::Unanswered`], alone. It isn't subscribed again meanwhile. Once an
@@ -33,6 +33,14 @@
 //! What the polls leave out and the silent points take turns, so that many
 //! of one kind don't keep the other waiting. Whatever comes of the ask, the
 //! next goes an interval later at the earliest.
+//!
+//! **The early second try.** With many silent points, or polls far apart, a
+//! point's turn after a poll may be long in coming, and one that is healthy
+//! may have lost its answers. So each one just found silent, unless it is
+//! subscribed, is asked once as soon as its first wait is over, if that
+//! ends before the next poll is due, whatever else was asked since the last
+//! ([`Device::early_job`]). One asked again since it was found, early or
+//! after a poll, has had its try, until it answers and is found silent anew.
 //!
 //! **How often each is sent.** As often as the device's requests have to be
 //! ([`Tries`](crate::client::tries::Tries)), which is once for nearly every
@@ -229,6 +237,31 @@ impl<T: TransportPort + 'static> Device<T> {
         let every = self.inner.options.poll_every;
         self.schedule.read_first(now, every);
         Some(job)
+    }
+
+    /// The early second try of a point just found silent, that of the one
+    /// found first, if its first wait is over and the ask ends before the
+    /// next poll.
+    pub(super) fn early_job(&mut self) -> Option<Job> {
+        let now = Instant::now();
+        let found = self.rows.values().filter_map(|row| {
+            let Standing::Silent {
+                asked,
+                wait,
+                unanswered: 0,
+            } = row.alone.standing
+            else {
+                return None;
+            };
+            let due = matches!(row.mode, Mode::Polled) && asked + wait <= now;
+            due.then_some((asked, row))
+        });
+        let (_, row) = found.min_by_key(|(asked, _)| *asked)?;
+        let ask = self.watched_ask(row);
+        let needed = u32::from(self.line.tries.needed().get());
+        let takes = self.inner.client.low_level().apdu_timeout() * needed;
+        let in_time = self.in_time(takes);
+        in_time.then(|| self.alone_job(Purpose::Object, vec![ask], now))
     }
 
     /// What is asked alone next, if anything is due by `now`.
@@ -503,7 +536,10 @@ impl<T: TransportPort + 'static> Device<T> {
                 let read = Some(vec![(watched, value)]);
                 self.checked_read(process, read, polls::Asked { due: at, at });
             }
-            Purpose::Object | Purpose::Name => self.point_answered(process, now),
+            Purpose::Object | Purpose::Name => {
+                self.point_answered(process, now);
+                self.line.start_again(now - at);
+            }
         }
     }
 
@@ -522,11 +558,6 @@ impl<T: TransportPort + 'static> Device<T> {
         if matches!(row.mode, Mode::Polled) && !row.removing && !row.shared.is_stopped() {
             row.mode = Mode::Queued;
             self.ops.push_back(Op::Start(process));
-            // The others have waited for the ask already, and its first read
-            // may be as slow.
-            if self.reads_any() {
-                self.line.hold();
-            }
         }
     }
 

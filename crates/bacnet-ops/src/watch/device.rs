@@ -475,7 +475,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             // Nothing to poll at this instant: what waited for it goes.
             if !held || self.starts_wait() {
-                return self.gap_job();
+                return self.gap_job().or_else(|| self.early_job());
             }
         }
     }

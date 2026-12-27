@@ -164,13 +164,14 @@ async fn no_poll_waits_for_a_second_silent_start() {
     }
 }
 
-/// How often each request that names point `n` was lost, those with the same
-/// service in a row being one with its retries.
-fn attempts(lost: &[Lost], n: u32) -> Vec<usize> {
-    let of = lost.iter().filter(|lost| lost.objects == [ai(n)]);
-    let services: Vec<_> = of.map(|lost| lost.service).collect();
-    let runs = services.chunk_by(|one, next| one == next);
-    runs.map(<[u8]>::len).collect()
+/// When each request that asks for point `n` alone was lost, and how often
+/// it was sent, a timeout of `one` apart.
+fn attempts(lost: &[Lost], n: u32, one: Duration) -> Vec<(Instant, usize)> {
+    let of: Vec<_> = lost.iter().filter(|lost| lost.objects == [ai(n)]).collect();
+    let again =
+        |first: &&Lost, then: &&Lost| first.service == then.service && then.at - first.at <= one;
+    let runs = of.chunk_by(again);
+    runs.map(|run| (run[0].at, run.len())).collect()
 }
 
 /// A device that answers each request after a timeout and a half: the start
@@ -190,27 +191,112 @@ async fn a_start_after_a_lost_one_has_the_attempts_the_device_needs() {
     };
     wait(SELDOM, "read", read).await;
     let lost = start.case.lab.lost(from);
-    let silent = [2, 3, 4, 6].map(|n| attempts(&lost, n));
+    let silent = [2, 3, 4, 6].map(|n| {
+        let asked = attempts(&lost, n, start.case.one);
+        [asked[0].1, asked[1].1]
+    });
     assert_eq!(silent, [[4, 2], [2, 2], [2, 2], [4, 2]]);
     start.stop().await;
 }
 
-/// A healthy point right behind a silent one that loses two requests in a
-/// row, its first read and the ask alone, counts as silent too, and comes
-/// back by itself: it is asked alone after a poll, in turn with the other,
-/// and starts again after the next.
+/// A healthy point behind eight silent ones loses two requests in a row,
+/// its first read and the ask alone, so it counts as silent too. With the
+/// polls far apart it is live again after the first wait and one timeout for
+/// each of the others, which are asked early once too, one after another.
+/// Then one is asked after each poll.
 #[tokio::test(start_paused = true)]
-async fn a_healthy_point_that_loses_two_requests_comes_back() {
-    for every in [EVERY, SELDOM] {
-        let start = Start::new(4, 1..=2, every, DEFAULTS).await;
+async fn a_healthy_point_that_loses_two_requests_is_soon_back() {
+    for requests in REQUESTS {
+        let start = Start::new(12, 1..=9, SELDOM, requests).await;
+        let one = start.case.one;
         let from = Instant::now();
-        let asked = || attempts(&start.case.lab.lost(from), 2).len();
-        wait(SELDOM, "lost", || asked() == 2).await;
-        start.case.lab.silent(|quirk| quirk.objects = vec![ai(1)]);
-        let point = &start.leases[1];
+        let asked = |n| attempts(&start.case.lab.lost(from), n, one);
+        wait(SELDOM, "lost", || asked(9).len() == 2).await;
+        start.case.lab.silent(|quirk| {
+            quirk.objects.pop();
+        });
+        let point = &start.leases[8];
         wait(SELDOM, "unanswered", || unanswered(point)).await;
-        wait(3 * every, "back", || is_live(point)).await;
-        assert!(unanswered(&start.leases[0]));
+        let back = wait(SELDOM, "back", || is_live(point)).await;
+        assert!(back <= EVERY + 8 * one + 2 * TICK, "{requests:?}: {back:?}");
+        assert!(start.leases[..8].iter().all(unanswered));
+        tokio::time::sleep(4 * SELDOM).await;
+        let after_polls = (1..=8).map(|n| {
+            let asked = asked(n);
+            // The first read, the ask alone, and the early one, the first
+            // wait after that and later only for the others' asks.
+            assert!(asked[2].0 >= asked[1].0 + one + EVERY, "{asked:?}");
+            assert!(asked[2].0 <= from + SELDOM / 2 + 8 * one, "{asked:?}");
+            asked.len() - 3
+        });
+        let polls = usize::try_from(start.leases[11].snapshot().polls).unwrap();
+        assert_eq!(after_polls.sum::<usize>(), polls, "one after each");
+        start.stop().await;
+    }
+}
+
+/// A silent object has one early try, whatever comes of it: another only
+/// once it answered and was found silent again.
+#[tokio::test(start_paused = true)]
+async fn an_early_try_comes_back_with_an_answer() {
+    let start = Start::new(2, 2..=2, SELDOM, DEFAULTS).await;
+    let one = start.case.one;
+    let point = &start.leases[1];
+    let asked_early = |from: Instant| {
+        // Between the polls, which go at multiples of the interval.
+        let asked = attempts(&start.case.lab.lost(from), 2, one);
+        let first = asked.iter().map(|(at, _)| *at).next();
+        first.map(|first| first.duration_since(from))
+    };
+    wait(EVERY * 4, "unanswered", || unanswered(point)).await;
+    let found = Instant::now();
+    tokio::time::sleep(SELDOM / 2).await;
+    let first = asked_early(found).expect("one early");
+    assert!((EVERY - TICK..=EVERY + TICK).contains(&first), "{first:?}");
+    let from = Instant::now();
+    wait(2 * SELDOM, "asked after a poll", || {
+        asked_early(from).is_some()
+    })
+    .await;
+    tokio::time::sleep(SELDOM / 2).await;
+    let lost = start.case.lab.lost(from);
+    assert_eq!(attempts(&lost, 2, one).len(), 1, "that one only");
+
+    start.case.lab.silent(|quirk| quirk.objects.clear());
+    wait(2 * SELDOM, "back", || is_live(point)).await;
+    start.case.lab.silent(|quirk| quirk.objects = vec![ai(2)]);
+    wait(2 * SELDOM, "unanswered", || unanswered(point)).await;
+    let found = Instant::now();
+    tokio::time::sleep(SELDOM / 2).await;
+    let second = asked_early(found).expect("one early again");
+    assert!(
+        (EVERY - TICK..=EVERY + TICK).contains(&second),
+        "{second:?}"
+    );
+    start.stop().await;
+}
+
+/// An early try that would not be over before the next poll isn't sent: the
+/// point is asked after that poll, and has had its try then.
+#[tokio::test(start_paused = true)]
+async fn no_poll_waits_for_an_early_try() {
+    // Its start is over at 30 s, its first wait at 40 s, and the try at 46 s.
+    for (every, tried) in [(45, 45), (50, 40)] {
+        let every = Duration::from_secs(every);
+        let start = Start::new(2, 2..=2, every, DEFAULTS).await;
+        let from = Instant::now();
+        settle().await;
+        let oldest = live(&[&start.leases[0]], 6 * every).await;
+        assert!(oldest <= every + 2 * TICK, "{every:?}: {oldest:?}");
+        let asked = attempts(&start.case.lab.lost(from), 2, start.case.one);
+        let asked: Vec<_> = asked.iter().map(|(at, _)| *at - from).collect();
+        let tried = Duration::from_secs(tried);
+        assert!((tried..=tried + TICK).contains(&asked[2]), "{asked:?}");
+        // From then on, each right after a poll.
+        for at in &asked[3..] {
+            let after = at.as_millis() % every.as_millis();
+            assert!(after <= 2 * TICK.as_millis(), "{every:?}: {asked:?}");
+        }
         start.stop().await;
     }
 }
@@ -234,7 +320,8 @@ async fn a_lost_subscription_holds_up_no_start_that_is_over_in_time() {
     let within = 2 * case.budget + case.one;
     assert!((within..=within + TICK).contains(&took), "{took:?}");
     assert!(is_unreachable(&leases[0]));
-    assert_eq!(attempts(&case.lab.lost(from), 2), [4, 1]);
+    let asked = attempts(&case.lab.lost(from), 2, case.one);
+    assert_eq!([asked[0].1, asked[1].1], [4, 1]);
     drop(leases);
     case.lab.stop().await;
 }

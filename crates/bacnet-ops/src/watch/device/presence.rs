@@ -173,15 +173,14 @@ struct Target {
     ask: Ask<u32>,
 }
 
-/// A start left unanswered.
+/// What is known of the next start before it goes.
 #[derive(Debug, Clone, Copy)]
-struct LostStart {
-    /// How long it took: the next goes only if one as long would be over
-    /// before the next poll.
-    took: Duration,
-    /// A probe after it was answered: the device is there, and so quick to
-    /// say so that the next start needs no more attempts than its requests.
-    there: bool,
+struct NextStart {
+    /// How long it may take: it goes only if it would be over before the
+    /// next poll.
+    takes: Duration,
+    /// How often its first read is sent.
+    attempts: Attempts,
 }
 
 /// A device's presence, and what waits for it.
@@ -212,8 +211,9 @@ pub(super) struct Line {
     cancel_turn: bool,
     /// No start or cancel goes before the next poll.
     held: bool,
-    /// The last start, if it went unanswered and no poll went since.
-    lost_start: Option<LostStart>,
+    /// What the last start says of the next, if it went unanswered, or the
+    /// ask that brought a silent object back; `None` once a poll went.
+    next_start: Option<NextStart>,
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
@@ -264,22 +264,35 @@ impl Line {
     /// next points may never answer either, and each is asked alone too
     /// before it counts as silent.
     pub(super) fn start_goes(&mut self) -> Attempts {
-        match self.lost_start.take() {
-            Some(LostStart { there: true, .. }) => Attempts::Most(self.tries.needed()),
-            _ => Attempts::Budget,
-        }
+        let next = self.next_start.take();
+        next.map_or(Attempts::Budget, |next| next.attempts)
     }
 
     /// The start that went took `took` and was left unanswered, the device
     /// being `there` as a probe told: the next may be too.
     pub(super) fn start_lost(&mut self, took: Duration, there: bool) {
-        self.lost_start = Some(LostStart { took, there });
+        self.next_start = Some(NextStart {
+            takes: took,
+            attempts: match there {
+                true => Attempts::Most(self.tries.needed()),
+                false => Attempts::Budget,
+            },
+        });
+    }
+
+    /// A silent object answered an ask that took `took`, and starts again:
+    /// its first read and its subscription may each take as long.
+    pub(super) fn start_again(&mut self, took: Duration) {
+        self.next_start = Some(NextStart {
+            takes: 2 * took,
+            attempts: Attempts::Budget,
+        });
     }
 
     /// A poll goes, or there is nothing to poll now.
     pub(super) fn polls(&mut self) {
         self.held = false;
-        self.lost_start = None;
+        self.next_start = None;
         self.gap = true;
     }
 
@@ -498,16 +511,19 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Whether starts and cancels wait for the next poll: it tells whether
-    /// the device is there, or one like the start that went unanswered last
-    /// would hold it up. With nothing to poll there is none to wait for.
+    /// the device is there, or the next start may hold it up.
     pub(super) fn starts_wait(&self) -> bool {
-        let now = Instant::now();
-        let late = |lost: LostStart| {
-            let next = self.schedule.next(now);
-            self.reads_any() && next.is_none_or(|due| now + lost.took > due)
-        };
-        let held = self.line.held || self.line.lost_start.is_some_and(late);
+        let next = self.line.next_start;
+        let held = self.line.held || next.is_some_and(|next| !self.in_time(next.takes));
         held && !self.rows.is_empty()
+    }
+
+    /// Whether something that takes `takes`, going now, is over before the
+    /// next poll is due. With nothing to poll, none is.
+    pub(super) fn in_time(&self, takes: Duration) -> bool {
+        let now = Instant::now();
+        let next = self.schedule.next(now);
+        !self.reads_any() || next.is_some_and(|due| now + takes <= due)
     }
 
     /// The start of `process`, which took `took`, ended with its first read
