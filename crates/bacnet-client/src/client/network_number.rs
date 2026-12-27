@@ -36,7 +36,7 @@ use bacnet_network::layer::ReceivedNetworkReport;
 use bacnet_network::network_number::{LocalNetworkNumber, NumberOwner, NumberStore, NumberWaits};
 use bacnet_network::router_learning::RouterReports;
 use bacnet_npdu::NetworkMessageType;
-use bacnet_types::network_number::NetworkNumber;
+use bacnet_types::network_number::{NetworkNumber, Observation};
 use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::{Notify, watch};
 
@@ -342,18 +342,36 @@ struct Folding<'a> {
     /// A changed number: the table follows each change, the log once an
     /// interval.
     changes: WarnThrottle,
+    /// Announcements that contradict a given number: each is passed over,
+    /// and the log says so once an interval.
+    conflicts: WarnThrottle,
 }
 
 impl NumberStore for Folding<'_> {
     /// Apply an announcement by Clause 6.4.20's precedence. A number that
     /// changes is published and folds the discovery table, in one locked
-    /// call (#2572).
+    /// call (#2572). A given number stays, and another one announced as
+    /// configured is logged at debug, as a registered Network Port's is,
+    /// but at most once an interval: any station can send a stream of them
+    /// (#3157).
     async fn apply(&mut self, announcement: Option<(u16, u8)>) -> Option<NetworkNumber> {
         let Some((number, flag)) = announcement else {
             return Some(self.state);
         };
         let before = self.state.snapshot().0;
-        self.state.observe(number, flag);
+        let observed = self.state.observe(number, flag);
+        if observed == Observation::ConfiguredConflict {
+            if let Some(occurrences) = self.conflicts.note() {
+                debug!(
+                    occurrences,
+                    given = before,
+                    announced = number,
+                    "the link announces another network number than the one this client was \
+                     given, which it keeps"
+                );
+            }
+            return Some(self.state);
+        }
         let after = self.state.snapshot().0;
         if after == before {
             return Some(self.state);
@@ -399,6 +417,7 @@ pub(super) fn spawn<T: TransportPort + 'static>(
             table: &discovery.table,
             notices: (&device_tx, &collision_tx),
             changes: WarnThrottle::default(),
+            conflicts: WarnThrottle::default(),
         };
         // The one learning rule (#2839), with the router check's answers
         // taken from the client's own network reports.

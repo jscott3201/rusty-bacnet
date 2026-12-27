@@ -19,6 +19,7 @@ mod answering;
 mod asking;
 mod below_minimum;
 mod claims;
+mod conflict;
 mod folding;
 mod lifecycle;
 mod local_routes;

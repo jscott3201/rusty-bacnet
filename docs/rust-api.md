@@ -12057,7 +12057,11 @@ With the last two a Who-Is is one frame. What changes otherwise:
   comes through `network_reports()`, so the application can ask when it hears
   one.
 - **`Given`** answers other devices' questions with its number, flagged as
-  configured, on a link that takes the Number controls. It is refused at
+  configured, on a link that takes the Number controls. A wrong number sends
+  the requests for the real network of that number to the local link, and
+  nothing heard corrects it: another number announced as configured is logged
+  at debug level, at most once every ten seconds, and `network_reports()`
+  shows what the link announces. `Given` is refused at
   start with `Error::InvalidConfig` when no network can have the number, on a
   node's seat (configure the node's registered Network Port instead), and on a
   router's application port, which is on every one of the router's networks.
@@ -12713,19 +12717,20 @@ let dropped = counters.counters().dropped;
 A call refused before it names a station (an address of the wrong form, a
 device the table doesn't know) makes no record, and neither does an
 unconfirmed request refused before its send. Network-layer messages and B/IP
-management requests are not application requests and make none, and neither
-does the Who-Is the client sends for itself while it checks a route that
-stopped answering.
+management requests are not application requests and make none. Neither does
+what the client's own tasks send with no caller to charge: the router query
+that checks an answered network number, and the Who-Is and router query that
+check a routed path.
 
 The one network-layer message with a record is the question for this
-network's number (#3157), as it goes ahead of a caller's request: each
-What-Is-Network-Number sent in a caller's task makes one, before the record of
-the Who-Is it precedes, with `Service::WhatIsNetworkNumber` and
-`LocalBroadcast` or the station `what_is_network_number` was given. Callers
-that need the number at once share one question and one record. The questions
-the client's own tasks send, after a routed device's I-Am, a link return or an
-unasked announcement, have no caller and make none; with
-`NetworkNumberSource::AskOnCall` or `Given`
+network's number (#3157): each What-Is-Network-Number sent in a caller's task,
+ahead of the client's first Who-Is, by `add_routed_device` or by
+`what_is_network_number`, makes one, with `Service::WhatIsNetworkNumber` and
+`LocalBroadcast` or the station the call named. It comes before the record of
+the request the question goes ahead of. Callers that need the number at once
+share one question and one record. The questions the client's own tasks send,
+after a routed device's I-Am, a link return or an unasked announcement, have
+no caller and make none; with `NetworkNumberSource::AskOnCall` or `Given`
 ([Discovery](#discovery-1)) there are none of those.
 
 A request a node's source audit runs in a task of the node's own (an audited
@@ -12757,9 +12762,9 @@ a call that then makes no record (it was refused before it named a station)
 counts toward that call's next record. When one `charged` call runs requests
 at the same time, the first record to end takes the wait they all took so
 far. The question for the network's number that goes ahead of a call's Who-Is
-is charged to that call and ends first, so its record takes the call's wait
-and the Who-Is's own shows none; it takes no turn of its own at the limits and
-isn't counted in the account's `requests()`.
+is charged to that call, but takes no turn of its own at the limits: it isn't
+counted in the account's `requests()`, its record shows a wait of zero, and
+the Who-Is's record has the wait the call took.
 
 Everything a `charged` future sends is recorded under its account, so
 resolve the device inside it too: `client.device(1234)` may send a Who-Is,
@@ -16445,13 +16450,13 @@ The BBMD state lock is a synchronous `std::sync::Mutex` (it was a Tokio mutex be
 
 ### Local Network Number controls
 
-Three owners consume the two local nonrouter controls automatically, one per transport: the full server, the shared endpoint and the standalone client. The full server and the standalone client cover B/IP in NORMAL, BBMD and configured foreign-device modes, B/IPv6 in normal and configured foreign-device modes, BACnet/SC, MS/TP and Linux Ethernet. The shared endpoint covers the three B/IP modes, BACnet/SC and MS/TP; there is no B/IPv6 or Ethernet endpoint builder. Every built-in data link transport opts in through `TransportPort::supports_local_nonrouter_number_controls`, and each owner keys only on that capability, with no per-transport branch. Only the in-process `LoopbackTransport`, which attaches an application to a router port, keeps the false default. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects.
+Three owners consume the two local nonrouter controls automatically, one per transport: the full server, the shared endpoint and the standalone client. The full server and the standalone client cover B/IP in NORMAL, BBMD and configured foreign-device modes, B/IPv6 in normal and configured foreign-device modes, BACnet/SC, MS/TP and Linux Ethernet. The shared endpoint covers the three B/IP modes, BACnet/SC and MS/TP; there is no B/IPv6 or Ethernet endpoint builder. Every built-in data link transport opts in through `TransportPort::supports_local_nonrouter_number_controls`, and each owner keys only on that capability, with no per-transport branch. Only the in-process `LoopbackTransport`, which attaches an application to a router port, keeps the false default. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects, unless it is a standalone client given its number (`NetworkNumberSource::Given`, #3157).
 
-An owner without a configured number takes one by one rule, the same for the full server, the shared endpoint and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on an endpoint or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it. The precedence below applies to the number that rule lets through.
+An owner without a configured number takes one by one rule, the same for the full server, the shared endpoint and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. A standalone client whose options leave the asking to the application (`NetworkNumberSource::AskOnCall`, #3157) sends nothing for one. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on an endpoint or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it, or `NetworkNumberSource::Given` for a standalone client. The precedence below applies to the number that rule lets through.
 
 An answer the rule lets through with flag zero updates an unknown/learned owner to `LEARNED`. Flag one sets `LEARNED_CONFIGURED` and takes precedence over all subsequent flag-zero answers. Further flag-one answers may replace that learned value, including conflicts; an announcement of the number already held that nobody asked for changes nothing, its quality included: the quality too changes only by the answers to a question. Both learned qualities transmit flag zero in their own responses. Selected-object `Network_Number` and `Network_Number_Quality` reads use the same database-owned state. Configuration remains immutable, so a new registration resets the pair from configured provenance; a new unregistered runtime starts unknown. There is no persistence of learned state across constructing a new runtime. After stop, the object retains the last observed pair until reconstruction or a new registration.
 
-Routed controls, malformed payloads and unicast Network-Number-Is are ignored. A BBMD Forwarded-NPDU is a logical broadcast even when its UDP hop is unicast and remains eligible. Ignoring number zero, 65535 and flags outside zero/one is this implementation's validation policy, rather than an additional quoted Standard mandate. Conflicting announcements against a locally configured number produce a debug diagnostic without changing configuration.
+Routed controls, malformed payloads and unicast Network-Number-Is are ignored. A BBMD Forwarded-NPDU is a logical broadcast even when its UDP hop is unicast and remains eligible. Ignoring number zero, 65535 and flags outside zero/one is this implementation's validation policy, rather than an additional quoted Standard mandate. Conflicting announcements against a locally configured number produce a debug diagnostic without changing configuration; a standalone client given its number logs it at most once every ten seconds.
 
 The full server publishes the number its owner holds on `NetworkLayer::local_network_number` (a `bacnet_network::network_number::LocalNetworkNumber` handle), where event routing, writes in other devices and Audit delivery read it without the database lock (#1298, #1358). With a registered Network Port the port stays the one authority: startup copies the port's number there once the bind is published, and the worker copies the port's state after each control under the same database write lock that changed it, so the handle never holds a number the port does not. Without a registered port, the handle holds the number the worker learned. A later announcement that replaces the number takes effect for the next notification or write sent. Nothing withdraws a known number, since no announcement can, so it stays until a new runtime starts again from the configured number or unknown. The standalone client publishes its learned number on its own layer the same way, where its routed requests and network broadcasts read it (#1358); neither exposes its layer. Every sender that reads the number sends a destination naming it as local traffic, with no DNET, and keys a confirmed request to the MAC it went to, since the answer comes from there with no SNET. `NetworkLayer`'s own send methods frame the destination they are given and never rewrite it, so answers to a request, and COV notifications to a subscriber, keep the route the request arrived by. The shared endpoint node's owner publishes on its own layer in the same way, a registered port's number from startup, and the endpoint's requester and source Audit routes read it (#1403); its answers also keep their route.
 

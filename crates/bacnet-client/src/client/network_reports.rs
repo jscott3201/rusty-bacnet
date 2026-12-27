@@ -250,10 +250,19 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// [`NetworkNumberSource::Given`] this call is the only thing that sends
     /// the question. On a client with a record sink each one sent makes a
     /// record ([`outcome::Service::WhatIsNetworkNumber`], #3157).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`], with nothing sent, for an empty
+    /// `destination_mac`: it names no one station, and `None` is the
+    /// broadcast. Otherwise what the link refused the send with.
     pub async fn what_is_network_number(
         &self,
         destination_mac: Option<&[u8]>,
     ) -> Result<(), Error> {
+        if let Some(mac) = destination_mac {
+            Self::station_of(0, mac)?;
+        }
         self.link_open()?;
         let ask = self.network.send_network_message(
             NetworkMessageType::WHAT_IS_NETWORK_NUMBER,
@@ -264,34 +273,20 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // client's question too, so a later Who-Is or routed row doesn't
         // ask again (#2572).
         let sent = self.network.local_network_number().asking(ask).await;
-        if self.outcomes.is_some()
-            && let Some(to) = self.number_asked_of(destination_mac)
-        {
-            self.number_question_ended(to, &sent);
+        if self.outcomes.is_some() {
+            self.number_question_ended(self.number_asked_of(destination_mac), &sent);
         }
         sent
     }
 
     /// Where a question for the network's number went, for its record: a
-    /// MAC the link broadcasts to is sent to as its local broadcast. `None`
-    /// for an empty MAC, which names no station: no record, as for any
-    /// other request to one.
-    fn number_asked_of<'a>(
-        &self,
-        destination_mac: Option<&'a [u8]>,
-    ) -> Option<outcome::SentTo<'a>> {
-        let Some(mac) = destination_mac else {
-            return Some(outcome::SentTo::LocalBroadcast);
-        };
-        if mac.is_empty() {
-            return None;
-        }
+    /// MAC the link broadcasts to is sent to as its local broadcast.
+    fn number_asked_of<'a>(&self, destination_mac: Option<&'a [u8]>) -> outcome::SentTo<'a> {
         let broadcasts = self.network.transport().local_broadcast_destinations();
-        Some(if broadcasts.contains(mac) {
-            outcome::SentTo::LocalBroadcast
-        } else {
-            outcome::SentTo::Local(mac)
-        })
+        match destination_mac {
+            Some(mac) if !broadcasts.contains(mac) => outcome::SentTo::Local(mac),
+            _ => outcome::SentTo::LocalBroadcast,
+        }
     }
 
     /// Broadcast a Who-Is-Router-To-Network for `network` (or every

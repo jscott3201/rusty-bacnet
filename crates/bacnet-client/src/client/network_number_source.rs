@@ -82,6 +82,16 @@ pub enum NetworkNumberSource {
     /// [`BACnetClient::what_is_network_number`] still asks, and its answers
     /// come through [`BACnetClient::network_reports`] alone.
     ///
+    /// **Give the link's real number.** The client sends every request to a
+    /// station on the given network to its own link, with no destination
+    /// network in it. With a wrong number the real network of that number is
+    /// out of reach: the requests to its devices go to the local link
+    /// instead, where a station with the same MAC may answer them. Nothing
+    /// heard corrects that. An announcement of another number, flagged as
+    /// configured, is logged at debug level, at most once every ten
+    /// seconds, and [`BACnetClient::network_reports`] shows each number the
+    /// link announces, so an application can compare.
+    ///
     /// Refused at start with [`Error::InvalidConfig`]: a number outside
     /// 1..=65534; on a node's seat, where the node's registered Network
     /// Port holds the number; and on a router's application port, which is

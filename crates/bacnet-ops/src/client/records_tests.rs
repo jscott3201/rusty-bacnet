@@ -120,20 +120,20 @@ async fn a_charged_calls_records_carry_its_account_and_its_wait() {
 
 /// The question for the network's number that the client sends ahead of its
 /// first Who-Is (#3157) is the call's that sent the Who-Is: its record comes
-/// first, under the call's account, and takes the wait the call had for the
-/// Who-Is's one turn at the limits, so the Who-Is's own shows none. A client
-/// that leaves the asking to the application has the Who-Is's alone, with
-/// its wait.
+/// first, under the call's account. It took no turn at the limits, so it
+/// shows no wait, and the Who-Is's record has the one its turn took, as
+/// where the client leaves the asking to the application and the Who-Is's
+/// record is the only one.
 #[tokio::test(start_paused = true)]
-async fn the_question_before_a_who_is_is_charged_to_the_call_with_its_wait() {
+async fn the_question_before_a_who_is_is_charged_to_the_call_and_leaves_it_its_wait() {
     let who_is = Service::Unconfirmed(UnconfirmedServiceChoice::WHO_IS);
     let tenth = Duration::from_millis(100);
     for (source, expected) in [
         (
             NetworkNumberSource::AskAsNeeded,
             &[
-                (Service::WhatIsNetworkNumber, tenth),
-                (who_is, Duration::ZERO),
+                (Service::WhatIsNetworkNumber, Duration::ZERO),
+                (who_is, tenth),
             ][..],
         ),
         (NetworkNumberSource::AskOnCall, &[(who_is, tenth)][..]),

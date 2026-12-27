@@ -11,6 +11,7 @@ use crate::client::{BACnetClient, Broadcast, ClientConfig, ClientOptions, Networ
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::UnconfirmedServiceChoice;
+use bacnet_types::error::Error;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::Duration;
@@ -115,7 +116,8 @@ async fn a_question_the_link_refused_is_recorded_as_not_sent() {
 
 /// The application's own question names where it went: every station on
 /// the link, by no MAC or by the link's broadcast MAC, or the one asked.
-/// An empty MAC names no station and makes no record.
+/// An empty MAC names no station: refused before anything is sent, with no
+/// record, as for any request to one (#2588).
 #[tokio::test(start_paused = true)]
 async fn the_applications_question_records_whom_it_asked() {
     const EVERYONE: &[u8] = &[0xFF];
@@ -149,7 +151,12 @@ async fn the_applications_question_records_whom_it_asked() {
         assert_eq!(made[0].service, QUESTION);
         assert_eq!(made[0].destination, destination, "{asked:?}");
     }
-    let _ = client.what_is_network_number(Some(&[])).await;
+    let refused = client.what_is_network_number(Some(&[])).await;
+    assert!(
+        matches!(refused, Err(Error::InvalidArgument(_))),
+        "{refused:?}"
+    );
+    assert!(sent.take().is_empty(), "nothing was sent");
     assert_eq!(records.ends(), []);
     client.stop().await.unwrap();
 }
