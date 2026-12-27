@@ -35,7 +35,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         backoff: Duration::ZERO,
         retry_at: None,
         cancel_turn: false,
-        last_polled: None,
+        schedule: Default::default(),
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
     }

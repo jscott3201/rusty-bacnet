@@ -47,7 +47,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         backoff: Duration::ZERO,
         retry_at: None,
         cancel_turn: false,
-        last_polled: None,
+        schedule: Default::default(),
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
     }
@@ -71,6 +71,7 @@ fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode)
         resubscribe: None,
         capped: false,
         checked: None,
+        suspected: None,
         silenced: None,
     };
     device.rows.insert(process, row);
@@ -243,7 +244,9 @@ async fn a_cancel_waits_out_the_backoff_holding_nothing_up() {
     assert!(device.launch().is_some(), "the poll goes first");
     assert_eq!(device.ops.len(), 1, "the cancel still waits");
     device.checking = None;
-    device.last_polled = Some(Instant::now());
+    device
+        .schedule
+        .ended(Instant::now(), Duration::from_secs(10));
     assert!(
         device.launch().is_some(),
         "with no poll due, the cancel goes"
@@ -316,7 +319,7 @@ async fn one_poll_at_most_goes_before_a_waiting_cancel() {
     device.polled(answered);
     assert_eq!(device.retry_at, None, "the device answers");
     device.retry_at = Some(Instant::now());
-    device.last_polled = None;
+    device.schedule = Default::default();
     assert!(
         device.launch().is_some(),
         "the next backoff's poll goes first"

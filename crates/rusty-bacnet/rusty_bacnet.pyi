@@ -3724,7 +3724,8 @@ class Watch:
 
     @property
     def poll_interval_ms(self) -> int:
-        """The least time between two polls of the device, in milliseconds."""
+        """The time from the start of one poll of the device to the start
+        of the next, in milliseconds."""
         ...
 
     @property
