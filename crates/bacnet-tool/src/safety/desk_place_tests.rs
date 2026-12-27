@@ -5,7 +5,9 @@
 //! scripted device, which keeps AO:1's priority slots, so each test can
 //! say how the slot ends.
 
+use bacnet_ops::OpsError;
 use bacnet_types::MacAddr;
+use bacnet_types::error::TogetherError;
 use bytes::Bytes;
 use serde_json::{Value, json};
 
@@ -323,6 +325,70 @@ async fn a_revert_asks_each_address_with_no_row_once() {
             assert_eq!(requests(&lab.sent), [(rp, A.to_vec())], "asked once");
         }
     }
+}
+
+/// Runs `asking` inside requests kept together at B while others hold A's
+/// gate the same way (#3231), so nothing it asks A goes out.
+async fn with_a_held<F: Future>(lab: &Lab, asking: F) -> F::Output {
+    let long = Duration::from_secs(60);
+    let there = at(&A);
+    let holding = lab.rate.together(&there, long, async {
+        drop(lab.rate.turn(&there).await.unwrap());
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    });
+    let own = at(&B);
+    let asking = lab.rate.together(&own, long, async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        asking.await
+    });
+    tokio::join!(holding, asking).1
+}
+
+/// The question of which device is at an address with no row, held back
+/// from requests kept together there, is reported as that: the device
+/// isn't unidentified. It got no answer, so the next entry of the same
+/// revert asks again.
+#[tokio::test(start_paused = true)]
+async fn a_question_held_back_is_said_and_asked_again() {
+    let lab = lab().await;
+    let mut asked = Asked::default();
+    let there = at(&A);
+    let turn = turn_asking(&lab.client, &lab.rate, &there, DEVICE, &mut asked);
+    let unsent = with_a_held(&lab, turn).await.err().unwrap();
+    let why = TogetherError::GateHeld;
+    assert!(
+        matches!(&unsent, Unsent::Client(Error::Together(held)) if *held == why),
+        "{unsent:?}"
+    );
+    assert_eq!(unsent.to_string(), why.to_string());
+    assert!(lab.sent.is_empty());
+    let turn = turn_asking(&lab.client, &lab.rate, &there, DEVICE, &mut asked);
+    assert!(turn.await.is_ok());
+    let rp = ConfirmedServiceChoice::READ_PROPERTY;
+    assert_eq!(requests(&lab.sent), [(rp, A.to_vec())]);
+}
+
+/// So is the question of whether the one address claiming an old entry's
+/// instance is its device: the device isn't unknown, and once the others
+/// are done the revert goes there.
+#[tokio::test(start_paused = true)]
+async fn an_old_entry_whose_question_was_held_back_is_not_unknown() {
+    let dir = workspace(&[old_entry()]);
+    let lab = lab().await;
+    lab.inbox.send(i_am(&A, DEVICE)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let desk = Desk::open(Some(dir.path()), context(), Origin::default());
+    let entry = &desk.entries()[0];
+    let place = || revert_address(&lab.client, &lab.rate, entry, false, &|_| None);
+    let unsent = with_a_held(&lab, place()).await.unwrap_err();
+    let why = TogetherError::GateHeld;
+    assert!(
+        matches!(&unsent, Unsent::Unplaced(OpsError::Together(held)) if *held == why),
+        "{unsent:?}"
+    );
+    assert_eq!(unsent.to_string(), why.to_string());
+    assert!(lab.sent.is_empty());
+    assert_eq!(place().await.unwrap(), at(&A));
 }
 
 /// A caller that refuses where a revert would go.

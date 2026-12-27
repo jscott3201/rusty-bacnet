@@ -368,7 +368,8 @@ async fn sent<T: TransportPort + 'static>(
 
 /// A high-level call's error as the audit log's outcome, as
 /// [`Outcome::of`] takes a low-level one: a refusal by the device's policy,
-/// another refusal, no answer, or a failure whose effect isn't known.
+/// another refusal, no answer, a request held back here and not sent, or a
+/// failure whose effect isn't known.
 fn outcome(error: &OpsError) -> Outcome {
     const DENIED: RemoteError = RemoteError::Error {
         class: ErrorClass::SERVICES,
@@ -378,6 +379,7 @@ fn outcome(error: &OpsError) -> Outcome {
         Some(DENIED) => Outcome::Denied,
         Some(remote) => Outcome::Refused(remote),
         None if error.timed_out() => Outcome::Timeout,
+        None if matches!(error, OpsError::Together(_)) => Outcome::NotSent(error.to_string()),
         None => Outcome::Failed(error.to_string()),
     }
 }
