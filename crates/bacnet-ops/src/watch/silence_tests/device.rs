@@ -164,8 +164,12 @@ async fn no_probe_target_hides_a_device_that_is_back() {
                 tokio::time::sleep(Duration::from_secs(120)).await;
                 quirk(true);
                 case.lab.quirks.muted.store(false, Ordering::Relaxed);
-                // Each of its targets takes one wait, of a minute at most.
-                let within = Duration::from_secs(4 * 70) + 6 * (case.budget + EVERY);
+                // Found by the question, the third probe at the latest; or,
+                // where that is ignored, within one turn of the three points,
+                // which have three of every eight probes.
+                let probes = if wildcard { 8 } else { 3 };
+                let within =
+                    probes * (Duration::from_secs(60) + case.one) + 6 * (case.budget + EVERY);
                 wait(within, "back", || {
                     is_live(&leases[2])
                         && leases

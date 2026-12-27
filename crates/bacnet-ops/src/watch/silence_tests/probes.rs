@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::super::hub::{Lease, WatchOptions};
 use super::super::test_lab::ai;
-use super::{Case, EVERY, is_live, is_unreachable, polling, wait};
+use super::{Case, EVERY, is_live, is_unreachable, polling, values, wait};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -119,19 +119,21 @@ async fn the_question_goes_first_unless_it_may_be_why() {
 #[tokio::test(start_paused = true)]
 async fn every_second_probe_asks_which_instance_it_is() {
     let ask = None;
+    // The request that was lost asked for points 1 to 3, so they come after
+    // the others.
     let answers = [
-        [Some(1), ask, Some(2), ask],
-        [ask, Some(3), ask, Some(1)],
         [Some(4), ask, Some(5), ask],
-        [ask, Some(6), ask, Some(2)],
+        [ask, Some(6), ask, Some(1)],
+        [Some(2), ask, Some(3), ask],
+        [ask, Some(4), ask, Some(2)],
     ];
-    // The first request, lost, asked for points 1 to 3, so the probe that
-    // found it silent went to the fourth, which comes last now.
+    // Here the probe that found it silent went to the fourth, which comes
+    // last now.
     let ignores = [
-        [ask, Some(1), ask, ask],
-        [Some(2), ask, Some(3), Some(1)],
         [ask, Some(5), ask, ask],
-        [Some(6), ask, Some(4), Some(2)],
+        [Some(6), ask, Some(1), Some(1)],
+        [ask, Some(2), ask, ask],
+        [Some(3), ask, Some(4), Some(2)],
     ];
     for (expected, ignored) in [(answers, false), (ignores, true)] {
         let (case, leases) = silent(6, ignored).await;
@@ -146,6 +148,42 @@ async fn every_second_probe_asks_which_instance_it_is() {
             .map(|input| input.map_or_else(question, ai))
             .collect();
         assert_eq!(asked[..expected.len()], expected[..], "ignored: {ignored}");
+        drop(leases);
+        case.lab.stop().await;
+    }
+}
+
+/// The point whose start found the device silent may be all that is, so the
+/// probes that go to points take it last. One whose first read was answered
+/// on a second try is no such point, however long its subscription took
+/// after that: it keeps its place before the others.
+#[tokio::test(start_paused = true)]
+async fn the_point_that_found_the_silence_is_probed_last() {
+    for second_try in [false, true] {
+        let options = WatchOptions {
+            subscribe: second_try,
+            ..values()
+        };
+        let case = Case::start(4, options, (1, 0)).await;
+        case.lab.quirks.late.lock().unwrap().all = case.one / 10;
+        case.lab.silent(|silent| {
+            silent.next = 1;
+            // The question, the second try, which reads each of the four
+            // properties of a first read, and the subscription are answered;
+            // or nothing is.
+            silent.then = [!second_try; 6].into();
+            silent.then.extend([true; 100]);
+        });
+        let leases = case.watch(4);
+        wait(MINUTE, "silent", || leases.iter().all(is_unreachable)).await;
+        let from = Instant::now();
+        tokio::time::sleep(10 * MINUTE).await;
+        let mut asked = probes(&case, from);
+        asked.retain(|asked| *asked != question());
+        let first = |n| asked.iter().position(|asked| *asked == ai(n));
+        let (found, expected) = if second_try { (2, 1) } else { (1, 2) };
+        assert_eq!(first(expected), Some(0), "{asked:?}");
+        assert!(first(found) > first(3), "{asked:?}");
         drop(leases);
         case.lab.stop().await;
     }

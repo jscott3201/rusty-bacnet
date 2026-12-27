@@ -17,8 +17,13 @@ const SEEDS: Range<u64> = 0..12;
 
 /// Those of the first 480 that found the hub at fault once #3188's first
 /// faults were fixed: a quick answer that had healthy points taken for
-/// silent objects, and, by the last, a limit that stayed.
-const FOUND: [u64; 7] = [83, 230, 344, 386, 390, 418, 463];
+/// silent objects, and, by the last of a line, a limit that stayed; and then
+/// a silent device probed first for the very object that had just left a
+/// request unanswered.
+const FOUND: [u64; 8] = [
+    83, 230, 344, 386, 390, 418, 463, //
+    405,
+];
 
 const PHASES: usize = 5;
 

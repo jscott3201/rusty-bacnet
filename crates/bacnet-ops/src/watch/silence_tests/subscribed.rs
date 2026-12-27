@@ -394,3 +394,31 @@ async fn one_check_unanswered_changes_nothing() {
         case.lab.stop().await;
     }
 }
+
+/// A device that ignores the question which instance it is, not known for
+/// that yet, counts as silent as the one polled object dies. The first probe
+/// after the wait asks for a
+/// point other than the one just left unanswered, so the subscribed points,
+/// unreachable with it, are live again after that one wait.
+#[tokio::test(start_paused = true)]
+async fn an_object_that_dies_costs_the_others_one_wait_at_most() {
+    for requests in REQUESTS {
+        let case = Case::start(4, first(3, None), requests).await;
+        let leases = watched(&case, 4, 3).await;
+        case.lab.silent(|silent| {
+            silent.wildcard = true;
+            silent.objects.push(ai(4));
+        });
+        wait(MINUTE, "silent", || together(&leases)).await;
+        // The wait, the first poll, lost for the same object, and each point
+        // of it asked alone.
+        let within = EVERY + case.budget + 4 * case.one + 2 * TICK;
+        let back = || leases[..3].iter().all(is_live);
+        wait(within, "the others", back).await;
+        live(&leases[..3].iter().collect::<Vec<_>>(), 10 * MINUTE).await;
+        assert!(unanswered(&leases[3]));
+        drop(leases);
+        settle().await;
+        case.lab.stop().await;
+    }
+}

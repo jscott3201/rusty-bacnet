@@ -24,21 +24,25 @@ fn within(
     subscribes: bool,
 ) -> Duration {
     // A silent object's start is asked in full, and then alone; or, right
-    // after another's, once each.
+    // after another's, once each. Of those that don't fit between two polls,
+    // each waits for the next, and is in full after it.
     let start = |input: &u32| match dead.contains(&(input - 1)) {
+        _ if every == EVERY => case.budget + case.one + every,
         true => 2 * case.one,
         false => case.budget + case.one,
     };
     let mut within = dead.iter().map(start).sum::<Duration>() + 2 * TICK;
-    if every == EVERY {
-        // Those that don't fit between two polls wait for the next.
-        within += every * dead.len() as u32;
-    }
     if lost > 0 {
-        // The device may count as silent, and what probes it be lost too,
-        // or for a silent object: waits of 10, 20, 40 and 60 seconds. A
-        // point taken for silent is asked again after 10.
-        within += 2 * MINUTE + 2 * EVERY + case.one * (lost as u32 + 8);
+        // The device may count as silent, each question to it be lost, and
+        // each probe between go to a silent object: a wait of 10, 20, 40 or
+        // 60 seconds for each. A point taken for silent is asked again after
+        // 10.
+        let probe = |n: u32| {
+            let wait = MINUTE.min(EVERY * (1 << n.min(3)));
+            wait + if n % 4 == 3 { case.budget } else { case.one }
+        };
+        within += (0..2 * lost as u32).map(probe).sum::<Duration>();
+        within += 2 * EVERY + case.one * 8;
         if subscribes {
             // A subscription that is lost leaves its point to the next poll,
             // or to the next attempt to subscribe.
@@ -107,7 +111,9 @@ async fn run(seed: u64) {
         snapshots.map(|s| (s.state, s.source, s.why)).collect()
     };
     let within = within(&case, &dead, every, lost, subscribed > 0);
-    while !healthy.iter().all(|lease| super::super::is_live(lease)) {
+    let mut waiting = healthy.clone();
+    while !waiting.is_empty() {
+        waiting.retain(|lease| !super::super::is_live(lease));
         assert!(
             from.elapsed() <= within,
             "{what}: {within:?}: {:?}",
@@ -124,7 +130,7 @@ async fn run(seed: u64) {
         silent.objects.clear();
         silent.then.clear();
     });
-    drop(healthy);
+    drop((healthy, waiting));
     drop(leases);
     settle().await;
     case.lab.stop().await;

@@ -109,7 +109,8 @@ pub(super) struct Alone {
     standing: Standing,
     /// When a read of its watched property was last answered.
     pub(super) answered: Option<Instant>,
-    /// When a probe that asked for it last went unanswered.
+    /// When a request that asked for it last went unanswered: a probe, a
+    /// poll's, its start's first read, or one for it alone.
     pub(super) missed: Option<Instant>,
     /// The last poll ended before it came to the point: it goes first in
     /// the next.
@@ -468,6 +469,9 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         self.line.doubt();
+        if matches!(purpose, Purpose::Proof | Purpose::Object) {
+            self.missed(&[process], Instant::now());
+        }
         let probed = found.probed.map(|probed| self.take_probes(probed));
         match probed.unwrap_or(Some(true)) {
             Some(true) => {}

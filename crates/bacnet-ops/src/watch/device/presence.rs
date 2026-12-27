@@ -506,6 +506,9 @@ impl<T: TransportPort + 'static> Device<T> {
     ) -> Option<Silence> {
         let found = started.found.take()?;
         self.line.doubt();
+        if !matches!(started.first, Some(Ok(_))) {
+            self.missed(&found.asked, Instant::now());
+        }
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);
             row.alone.silence(mute, Instant::now() + REMEMBERED_FOR);
@@ -518,6 +521,17 @@ impl<T: TransportPort + 'static> Device<T> {
                 let error = first.and_then(|first| first.as_ref().err());
                 self.went_silent(&error.map_or(SILENT.to_string(), ToString::to_string));
                 Some(Silence::Device)
+            }
+        }
+    }
+
+    /// A request that asked for the points of `processes` was found
+    /// unanswered `at` then, and one of them may be why: the probes go to
+    /// others first. One read since isn't doubtful for it ([`doubtful`]).
+    pub(super) fn missed(&mut self, processes: &[u32], at: Instant) {
+        for process in processes {
+            if let Some(row) = self.rows.get_mut(process) {
+                row.alone.missed = Some(at);
             }
         }
     }

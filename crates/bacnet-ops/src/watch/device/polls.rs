@@ -197,6 +197,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let (silent, unasked) = match found {
             Some(found) => {
                 self.line.doubt();
+                self.missed(&found.asked, now);
                 let named = |probed: &Probed<u32>| {
                     matches!(probed.end, ProbeEnd::Answered(IDENTITY_ROW, _))
                 };

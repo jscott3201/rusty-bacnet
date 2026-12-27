@@ -179,6 +179,8 @@ pub(crate) struct Found<K> {
     /// unanswered request found, and then those that went before a verdict,
     /// if any did.
     pub(crate) probed: Vec<Probed<K>>,
+    /// The rows the unanswered request asked for, its riders among them.
+    pub(crate) asked: Vec<K>,
     /// The unanswered request asked for rows that only ride with others.
     pub(crate) rode: bool,
     /// The rows that went unanswered both ways.
@@ -407,6 +409,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     };
     let mut found = Found {
         probed: vec![probed],
+        asked: batch.iter().map(|row| row.key).collect(),
         rode: riding(batch) > 0,
         silent: Vec::new(),
         mute: Vec::new(),
