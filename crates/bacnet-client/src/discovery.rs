@@ -12,7 +12,9 @@ use bacnet_types::enums::Segmentation;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
-/// The most rows the table holds, one per address.
+/// The most rows the table holds, one per address, before an I-Am nobody
+/// asked for is dropped. Answers to this client's own lookups have a reserve
+/// above them (`reserve`, #2833).
 const MAX_DEVICE_TABLE_ENTRIES: usize = 4096;
 
 /// The clock the client ages rows by: Tokio's, which reads the system's
@@ -212,6 +214,15 @@ impl Key {
 /// addresses claim takes two. A new address beyond that is dropped; a known
 /// address is still refreshed.
 ///
+/// 1,024 more rows are kept for the devices a client asks for by their
+/// instance (#2833): with 4,096 held, an I-Am for an instance the client
+/// named alone in a Who-Is within the last 30 seconds still takes a row, at
+/// most four addresses for each such Who-Is, and at most 256 instances at
+/// once. So a station that fills the table can't stop those lookups. A
+/// Who-Is for a range of instances, or for every device, finds no new
+/// device then. No row in use gives way to another, and once a row goes the
+/// rows left count against the 4,096 first.
+///
 /// # Address-space invariant
 ///
 /// A row is *routed* when it carries routed-source identity (`source_network`
@@ -239,6 +250,18 @@ pub struct DeviceTable {
     /// router marked, waiting for the client's check, with their pacing
     /// (#2823).
     route_paths: routes::RoutePaths,
+    /// The instances the client asked for by a Who-Is of their own, whose
+    /// answers may take rows above [`MAX_DEVICE_TABLE_ENTRIES`] (#2833).
+    lookups: reserve::Lookups,
+}
+
+/// Where a row [`DeviceTable::insert`] stores comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The device's own I-Am, which may answer a lookup of the client's.
+    IAm,
+    /// The application's registration.
+    Registration,
 }
 
 /// What an I-Am did to the table.
@@ -293,11 +316,11 @@ impl DeviceTable {
     /// another address holds for the same instance stays, and the instance
     /// is then ambiguous. A device with no address
     /// ([`DiscoveredDevice::address`]), or a new address once the table is
-    /// full, is not stored.
+    /// full ([`is_full`](Self::is_full)), is not stored.
     pub fn upsert(&mut self, device: DiscoveredDevice) {
         self.registered_router(&device);
         let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
-        let _ = self.insert(device, segmentation, false);
+        let _ = self.insert(device, segmentation, false, Source::Registration);
     }
 
     /// [`upsert`](Self::upsert) a local row that is local only because the
@@ -305,7 +328,7 @@ impl DeviceTable {
     /// number (#2572).
     pub(crate) fn upsert_by_number(&mut self, device: DiscoveredDevice) {
         let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
-        let _ = self.insert(device, segmentation, true);
+        let _ = self.insert(device, segmentation, true, Source::Registration);
     }
 
     /// Ingest a device heard in an I-Am: [`upsert`](Self::upsert), saying
@@ -320,14 +343,14 @@ impl DeviceTable {
             };
         }
         let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
-        self.insert(device, segmentation, false)
+        self.insert(device, segmentation, false, Source::IAm)
     }
 
     /// [`heard`](Self::heard) for a relayed I-Am that names the client's own
     /// network, so lands on a local row by the number alone (#2572).
     pub(crate) fn heard_by_number(&mut self, device: DiscoveredDevice) -> Heard {
         let segmentation = PeerSegmentation::Authoritative(device.segmentation_supported);
-        self.insert(device, segmentation, true)
+        self.insert(device, segmentation, true, Source::IAm)
     }
 
     /// Insert or update a device whose capability fields are manual
@@ -335,17 +358,21 @@ impl DeviceTable {
     /// (legacy `add_device`). Its `segmentation_supported` must never drive
     /// a capability decision (#371).
     pub(crate) fn upsert_placeholder(&mut self, device: DiscoveredDevice) {
-        let _ = self.insert(device, PeerSegmentation::Placeholder, false);
+        let placeholder = PeerSegmentation::Placeholder;
+        let _ = self.insert(device, placeholder, false, Source::Registration);
     }
 
     /// Store `device`. `by_number` says the row is local by the network
     /// number alone: a refresh keeps that only while no direct evidence
-    /// comes, and another instance at the address takes this one's.
+    /// comes, and another instance at the address takes this one's. A new
+    /// address with the ordinary rows taken is stored only when `source` is
+    /// an I-Am the client asked for and the reserve has a row for it.
     fn insert(
         &mut self,
         device: DiscoveredDevice,
         segmentation: PeerSegmentation,
         by_number: bool,
+        source: Source,
     ) -> Heard {
         let mut heard = Heard {
             change: Change::Dropped,
@@ -362,7 +389,8 @@ impl DeviceTable {
             by_number,
             since: now(),
         };
-        let full = self.rows.len() >= MAX_DEVICE_TABLE_ENTRIES;
+        let held = self.rows.len();
+        let full = held >= MAX_DEVICE_TABLE_ENTRIES;
         let previous = match self.rows.get_mut(&key) {
             Some(row) => {
                 let same = row.device.object_identifier.instance_number() == instance;
@@ -379,7 +407,11 @@ impl DeviceTable {
                 self.claims.remove(&(previous, key.clone()));
                 Some(previous)
             }
-            None if full => return heard,
+            None if full
+                && !(source == Source::IAm && self.lookups.take(instance, held, now())) =>
+            {
+                return heard;
+            }
             None => {
                 self.rows.insert(key.clone(), entry);
                 heard.change = Change::Inserted;
@@ -490,7 +522,8 @@ impl DeviceTable {
         }
     }
 
-    /// Clear all entries.
+    /// Clear all entries. The instances asked for stay noted: their
+    /// answers may still be on the way.
     pub fn clear(&mut self) {
         self.rows.clear();
         self.claims.clear();
@@ -502,8 +535,10 @@ impl DeviceTable {
         self.rows.len()
     }
 
-    /// Whether the table holds as many rows as it takes: an I-Am from an
-    /// address it holds no row for is dropped, unheard, until a row goes.
+    /// Whether the table holds 4,096 rows or more: an I-Am from an address
+    /// it holds no row for is dropped, unheard, until rows go, unless its
+    /// instance is one the client asked for alone in a Who-Is and one of
+    /// the rows kept for those answers is left (see [`DeviceTable`]).
     pub fn is_full(&self) -> bool {
         self.rows.len() >= MAX_DEVICE_TABLE_ENTRIES
     }
@@ -551,6 +586,9 @@ impl DeviceTable {
 #[path = "discovery_localize.rs"]
 mod localize;
 pub(crate) use localize::Folded;
+
+#[path = "discovery_reserve.rs"]
+mod reserve;
 
 #[path = "discovery_routes.rs"]
 mod routes;

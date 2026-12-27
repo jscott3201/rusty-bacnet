@@ -55,9 +55,10 @@
 //!   claim, about the resolve wait when nothing claims the instance; a
 //!   claim that doesn't answer holds it for the client's timeout and
 //!   retries, about 24 s at the default timers. With the discovery table
-//!   full once the Who-Is settles (4,096 addresses), it fails as
-//!   [`OpsError::TableFull`], asking nothing, as the device's own answer
-//!   may have been dropped. A device's answer is remembered for its
+//!   full (4,096 addresses), the answers to the Who-Is still have rows kept
+//!   for them (#2833); once it settles with none of those left for them, it
+//!   fails as [`OpsError::TableFull`], asking nothing, as the device's own
+//!   answer may have been dropped. A device's answer is remembered for its
 //!   address (and
 //!   forgotten as the instance read for an address is), which spares its
 //!   read the next time and nothing more: once the last handle following
@@ -495,6 +496,9 @@ mod together_refusal_tests;
 
 #[cfg(test)]
 mod write_follow_tests;
+
+#[cfg(test)]
+mod full_table_tests;
 
 #[cfg(test)]
 mod who_is_first_tests;

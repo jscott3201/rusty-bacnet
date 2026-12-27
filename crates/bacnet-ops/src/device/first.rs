@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use bacnet_client::host::device_table_full_for;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
 // The discovery table's clock, which is Tokio's: a paused test clock moves it.
@@ -38,6 +39,13 @@ pub(crate) type Resolving = HashMap<FollowKey, Weak<tokio::sync::Mutex<Option<In
 /// over, so one cancelled before that leaves the next its own.
 pub(super) type Turn = OwnedMutexGuard<Option<Instant>>;
 
+/// When the Who-Is whose answers a resolution that began at `since` goes by
+/// went out, by its `turn`: its own, or the one it shared. `since` when it
+/// sent and shared none.
+fn asked_at(turn: &Turn, since: Instant) -> Instant {
+    turn.map_or(since, |sent| sent.max(since))
+}
+
 /// Where a watch hub's following point stands after its place is settled
 /// ([`Client::settle_place`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,8 +61,9 @@ pub(crate) enum Settled {
     /// The Who-Is for the instance couldn't be sent: nothing settled the
     /// place, so nothing is watched there.
     Unsent,
-    /// The discovery table was full once the Who-Is settled: the device's
-    /// own claim may have been dropped, so nothing is watched there.
+    /// The discovery table was full once the Who-Is settled, and had no
+    /// row left for an answer to it: the device's own claim may have been
+    /// dropped, so nothing is watched there.
     TableFull,
 }
 
@@ -280,7 +289,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// ([`settle_time`](Self::settle_time)); with no claim at all, the
     /// resolve wait for a first answer ([`Client::find_instance`]). An
     /// answer only remembered sends it all the same. Settled with the
-    /// discovery table full, it fails as [`OpsError::TableFull`]. Then
+    /// discovery table full, and no row left there for an answer to it
+    /// (#2833), it fails as [`OpsError::TableFull`]. Then
     /// [`confirm`](Self::confirm). With what each claim answered.
     pub(super) async fn resolve_claims(
         &self,
@@ -293,11 +303,14 @@ impl<T: TransportPort + 'static> Client<T> {
         let known = live.and_then(|(here, answer)| Some((here, answer?)));
         let mut claims = self.claims_and(instance, network, held.as_ref()).await;
         if !self.any_registered(&claims, instance).await {
-            let looked = self.look_once((key, named), &claims, (turn, since)).await;
-            // A full table drops an I-Am from an address it holds no row
-            // for: the device's own answer may be missing from the claims.
+            let looked = self
+                .look_once((key, named), &claims, (&mut *turn, since))
+                .await;
+            // A full table keeps room for the answers to a Who-Is for one
+            // instance (#2833), but not without end: with none left, the
+            // device's own answer may be missing from the claims.
             if matches!(looked, Ok(()) | Err(OpsError::UnknownDevice { .. }))
-                && self.low_level().device_table_full()
+                && device_table_full_for(self.low_level(), instance, asked_at(turn, since))
             {
                 return Err(OpsError::TableFull { instance });
             }
@@ -325,7 +338,8 @@ impl<T: TransportPort + 'static> Client<T> {
     ///
     /// The send's own, when the Who-Is couldn't be sent: no claim is asked
     /// then. With no claim, [`OpsError::UnknownDevice`] when nothing
-    /// answered. Its caller checks the discovery table isn't full after.
+    /// answered. Its caller checks after that the discovery table had room
+    /// for the answers.
     async fn look_once(
         &self,
         (key, named): (FollowKey, Option<u16>),
@@ -391,8 +405,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// hub's own reads move its points. It counts as settled only once
     /// this ends: a start cancelled meanwhile leaves the next to settle it.
     /// A Who-Is that couldn't be sent settles nothing ([`Settled::Unsent`]),
-    /// nor does one settled with the discovery table full
-    /// ([`Settled::TableFull`]).
+    /// nor does one settled with the discovery table full and no row left
+    /// there for an answer to it ([`Settled::TableFull`]).
     pub(crate) async fn settle_place(&self, key: FollowKey, here: &DeviceAddress) -> Settled {
         let since = now();
         let mut turn = self.resolving(key).await;
@@ -421,7 +435,7 @@ impl<T: TransportPort + 'static> Client<T> {
             tracing::warn!("looking for device {instance} before watching it at {here}: {error}");
             return Settled::Unsent;
         }
-        if self.low_level().device_table_full() {
+        if device_table_full_for(self.low_level(), instance, asked_at(&turn, since)) {
             return Settled::TableFull;
         }
         let settled = if self.claims_and(instance, network, Some(here)).await == [here.clone()] {

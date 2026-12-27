@@ -140,11 +140,14 @@ pub enum OpsError {
         placing: bool,
     },
     /// A first placement of `instance` by its instance settled with the
-    /// client's discovery table full (4,096 addresses, #2824): an I-Am from
-    /// an address the table held no row for, the device's own answer to
-    /// the Who-Is among them, was dropped unheard, so the claims it holds
-    /// may leave the device out. Nothing but the Who-Is was sent. Name the
-    /// device by its address, or make room in the table.
+    /// client's discovery table full (4,096 addresses, #2824), and no row
+    /// left of those it keeps for answers to a Who-Is for one instance
+    /// (#2833): the 1,024 rows are taken, five or more new addresses
+    /// answered, the Who-Is went out more than 30 seconds ago or while 256
+    /// other instances were looked for, or none was sent. The device's own
+    /// answer may have been dropped unheard, so the claims the table holds
+    /// may leave it out. Nothing but the Who-Is was sent. Name the device by
+    /// its address, or make room in the table.
     TableFull {
         /// The Device instance named.
         instance: u32,
@@ -519,8 +522,9 @@ impl fmt::Display for OpsError {
             Self::TableFull { instance } => write!(
                 f,
                 "device {instance} isn't placed: the discovery table is full (4,096 \
-                 addresses), so the device's own answer to the Who-Is for it may have been \
-                 dropped unheard; nothing was asked: name the device by its address"
+                 addresses, and no room left for answers to this lookup), so the device's \
+                 own answer to the Who-Is for it may have been dropped unheard; nothing was \
+                 asked: name the device by its address"
             ),
             Self::Unreachable { source, .. } => write!(f, "{source}"),
             Self::Refused {

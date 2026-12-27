@@ -2,6 +2,7 @@ use super::*;
 use bacnet_services::who_am_i::WhoAmIRequest;
 use bacnet_services::who_has::{WhoHasObject, WhoHasRequest};
 use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
+use std::time::Instant;
 
 impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The station the discovery table holds for `device_instance`, for any
@@ -61,6 +62,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// limits, low no greater than high, so the request can't carry one
     /// alone (Clause 16.10, #1483).
     ///
+    /// With the discovery table full ([`Self::device_table_full`]), a
+    /// Who-Is for a range of instances, or for every device, finds no
+    /// device the table holds no row for. One for a single instance still
+    /// does: the table keeps room for its answers for 30 seconds (#2833).
+    ///
     /// The client's first Who-Is, of any scope, goes right after one
     /// What-Is-Network-Number while the client doesn't know its network's
     /// number (#2572): the answer lets a device a router relays back from
@@ -85,6 +91,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         range: Option<DeviceInstanceRange>,
     ) -> Result<(), Error> {
         self.tell(to, WhoIsRequest { range }).await
+    }
+
+    /// A Who-Is with `service_data` is about to be sent: when it asks for
+    /// one instance alone, the discovery table keeps room for the answers
+    /// (#2833). Data that isn't a Who-Is's notes nothing.
+    pub(super) fn note_who_is(&self, service_data: &[u8]) {
+        if let Ok(WhoIsRequest { range: Some(range) }) = WhoIsRequest::decode(service_data)
+            && range.low() == range.high()
+        {
+            self.device_table.lock().asked_for(range.low());
+        }
     }
 
     /// Send a Who-Has to `scope` to find an object by identifier or name,
@@ -175,10 +192,22 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
     /// Whether the discovered devices table is full (4,096 addresses): an
     /// I-Am from an address it holds no row for is dropped, unheard, until
-    /// a row goes, so a device answering a Who-Is now may go unseen. A
-    /// lookup that must hear every claim checks this after its Who-Is.
+    /// rows go.
+    ///
+    /// - A Who-Is for a range of instances, or for every device, finds no
+    ///   new device then, so a caller that must hear every answer checks
+    ///   this after its Who-Is.
+    /// - A device this client asked for by its instance, alone in a Who-Is,
+    ///   may still get a row (#2833): 1,024 more are kept for those answers,
+    ///   which count for 30 seconds after the Who-Is, at most four addresses
+    ///   for each Who-Is and 256 instances at once.
     pub fn device_table_full(&self) -> bool {
         self.device_table.lock().is_full()
+    }
+
+    /// See [`device_table_full_for`](crate::host::device_table_full_for).
+    pub(crate) fn device_table_full_for(&self, instance: u32, since: Instant) -> bool {
+        self.device_table.lock().is_full_for(instance, since)
     }
 
     /// Clear the discovered devices table.

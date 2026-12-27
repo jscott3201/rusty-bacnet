@@ -14704,13 +14704,18 @@ only provisionally for the resolve wait: another address claiming the
 instance in that time clears its confirmation, so the next handle made for
 it, or write through it, is placed again (both answering: ambiguous). More
 claims needing a question than `MAX_ASKED` are ambiguous unasked, unless a
-single row registered by hand is among them. With the discovery table full
-once the Who-Is settles (4,096 addresses; `BACnetClient::device_table_full`)
-it fails as `OpsError::TableFull`, asking nothing, as the device's own
-answer may have been dropped. A placement costs about half a second on this
-network (about 3 s for a routed target) and a read a claim, about the
-resolve wait when nothing claims the instance, and the client's timeout and
-retries (about 24 s at the default timers) for a claim that doesn't answer.
+single row registered by hand is among them. A full discovery table (4,096
+addresses; `BACnetClient::device_table_full`) drops the I-Am of any new
+address, so a Who-Is for a range of instances finds no new device, but keeps
+1,024 rows more for the devices a client asks for by their instance (#2833):
+for 30 seconds after each such Who-Is, at most four new addresses for each,
+and 256 instances at once. When none of those is left for the answers once
+the Who-Is settles, a placement fails as `OpsError::TableFull`, asking
+nothing, as the device's own answer may have been dropped. A placement costs
+about half a second on this network (about 3 s for a routed target) and a
+read a claim, about the resolve wait when nothing claims the instance, and
+the client's timeout and retries (about 24 s at the default timers) for a
+claim that doesn't answer.
 A device's answer is remembered for its address and spares its read the
 next time, nothing more: once the last handle following the instance is
 dropped, the next is placed again, Who-Is included. An I-Am, even one

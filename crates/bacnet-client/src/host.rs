@@ -6,8 +6,8 @@
 //! **Not a supported API.** Everything here is outside this crate's semver
 //! promise: it changes with the crates that use it, in any release.
 //! Applications start a client with
-//! [`BACnetClient`](crate::client::BACnetClient)'s builders, or a node with
-//! `bacnet-endpoint`, and use their public API instead.
+//! [`BACnetClient`]'s builders, or a node with `bacnet-endpoint`, and use
+//! their public API instead.
 //!
 //! [`NodeClient`] is sealed: only this crate's client implements it.
 //! [`SourceAuditor`] is a callback, which the node implements.
@@ -19,9 +19,13 @@
 //!   request, what it names, and what it came back with.
 //! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
 //!   reads under it, so their request records name them (#3164).
+//! - [`device_table_full_for`]: how `bacnet-ops`'s placement of a device by
+//!   its instance tells an answer the full discovery table dropped from a
+//!   device that didn't answer (#2833).
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Instant;
 
 use bacnet_endpoint_core::seat::ClientSeat;
 use bacnet_transport::port::TransportPort;
@@ -30,7 +34,7 @@ use bacnet_types::error::Error;
 use crate::client::outcome::Origin;
 pub use crate::client::source_audit::{AuditedRequest, SourceAuditor};
 pub use crate::client::source_audit_targets::{AuditTarget, AuditedOutcome};
-use crate::client::{ClientConfig, ClientOptions};
+use crate::client::{BACnetClient, ClientConfig, ClientOptions};
 
 /// Run `request`, work the stack does for itself, so that the record of
 /// every request the client sends while polling it names `origin`
@@ -43,6 +47,22 @@ use crate::client::{ClientConfig, ClientOptions};
 /// under.
 pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
     crate::client::outcome::own(origin, request)
+}
+
+/// Whether an answer to `client`'s Who-Is for `instance` alone, sent at
+/// `since` or later, may have been dropped because the discovery table had
+/// no row for it: the table is full
+/// ([`BACnetClient::device_table_full`]), and so are the rows it keeps for
+/// such answers, or it kept none for this Who-Is (it came more than 30
+/// seconds ago, or when 256 other instances were looked for), or it dropped
+/// one of them (a fifth new address). `since` is by the discovery table's
+/// clock, `bacnet_transport::runtime_clock`.
+pub fn device_table_full_for<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    instance: u32,
+    since: Instant,
+) -> bool {
+    client.device_table_full_for(instance, since)
 }
 
 /// Keeps [`NodeClient`] to this crate's own client.

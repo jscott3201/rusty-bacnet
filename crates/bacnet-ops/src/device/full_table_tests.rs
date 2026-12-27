@@ -1,0 +1,240 @@
+//! A placement by instance with the client's discovery table filled by one
+//! station (#2833): the device's answer to the placement's own Who-Is
+//! still gets a row, so the device is placed and read; with no row left for
+//! it the placement fails as before (`who_is_first_tests`). On the handle
+//! tests' bus, with paused time.
+
+use std::time::Duration;
+
+use bacnet_client::client::{BACnetClient, Broadcast};
+use bacnet_services::who_is::DeviceInstanceRange;
+use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType};
+use bacnet_types::primitives::ObjectIdentifier;
+
+use super::first_contact_tests::lab_with;
+use super::test_bus::{Bus, N, at, name_of, requests, settle, stop, who_is};
+use super::*;
+use crate::Scope;
+use crate::client::{RESOLVE_WAIT, ResolveScope};
+use crate::device::{Look, place_instance};
+use crate::limits::RequestLimits;
+use crate::watch::{Binding, Point, State, Update, Watched};
+
+const READ: ConfirmedServiceChoice = ConfirmedServiceChoice::READ_PROPERTY;
+
+/// Announce, through station 3 as a router to network 7, as many devices
+/// as the table takes.
+pub(super) async fn fill(bus: &Bus, low: &BACnetClient<TestTransport>) {
+    let mut n = 0u32;
+    while !low.device_table_full() {
+        for _ in 0..200 {
+            n += 1;
+            bus.i_am_from(3, Some((7, &n.to_be_bytes())), 200_000 + n);
+        }
+        settle().await;
+    }
+}
+
+/// Take the rows the table keeps for answers too: the client looks for 256
+/// instances, and station 3 answers each from four forged addresses. Then
+/// let the time those lookups count for pass, so the next is noted.
+pub(super) async fn fill_reserve(bus: &Bus, low: &BACnetClient<TestTransport>) {
+    let mut n = 0u32;
+    for instance in 300_000..300_256 {
+        let range = DeviceInstanceRange::single(instance).unwrap();
+        low.who_is(Broadcast::Local, Some(range)).await.unwrap();
+        for _ in 0..4 {
+            n += 1;
+            bus.i_am_from(3, Some((8, &n.to_be_bytes())), instance);
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(low.discovered_devices().await.len(), 5_120);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+}
+
+fn look() -> Option<Look> {
+    Some(Look {
+        scope: Scope::Local,
+        wait: RESOLVE_WAIT,
+    })
+}
+
+/// One station fills the table; the device, quiet until asked, answers the
+/// placement's Who-Is and is placed and read, by a handle and by the
+/// low-level placement. The forged claim to its instance the table holds,
+/// when it holds one, is asked beside it as in a table with room.
+#[tokio::test(start_paused = true)]
+async fn a_device_is_placed_and_read_with_the_table_full() {
+    for forged in [false, true] {
+        let (bus, client, sent, servers) = lab_with(true, false).await;
+        if forged {
+            bus.i_am(3, N);
+        }
+        let low = client.low_level();
+        fill(&bus, low).await;
+        assert!(low.get_device_at(0, at(2).mac()).await.is_none());
+
+        let device = client.device(N).await.unwrap();
+        assert_eq!(device.address(), at(2));
+        assert_eq!(name_of(&device).await.unwrap(), "A");
+        assert_eq!(who_is(&sent), 1);
+        assert_eq!(requests(&sent, READ, 3), usize::from(forged));
+
+        let limits = RequestLimits::new(0);
+        let placed = place_instance(low, &limits, N, None, look(), &|_| None)
+            .await
+            .unwrap()
+            .placed;
+        assert_eq!(placed.unwrap(), at(2));
+        assert_eq!(low.discovered_devices().await.len(), 4_097);
+        stop(servers).await;
+    }
+}
+
+/// A device that answers nothing isn't there, whatever the table holds: no
+/// answer was dropped, so the lookup says it found none.
+#[tokio::test(start_paused = true)]
+async fn a_silent_device_is_unknown_with_the_table_full() {
+    let (bus, client, _, servers) = lab_with(false, false).await;
+    let low = client.low_level();
+    fill(&bus, low).await;
+    let error = client.device(N).await.unwrap_err();
+    assert!(
+        matches!(&error, OpsError::UnknownDevice { asked: Some(_), .. }),
+        "{error:?}"
+    );
+    let limits = RequestLimits::new(0);
+    let placement = place_instance(low, &limits, N, None, look(), &|_| None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(placement.placed, Err(OpsError::UnknownDevice { .. })),
+        "{placement:?}"
+    );
+    stop(servers).await;
+}
+
+/// Station 3 answers the placement's Who-Is from five forged addresses
+/// before the device does: four take a row, and as an answer was dropped the
+/// placement fails with nothing asked, for a handle and for the low-level
+/// placement. The next placement, the device answering first, finds it: the
+/// drop before isn't held against it.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_answer_fails_the_placement_that_asked_and_no_later_one() {
+    for handle in [true, false] {
+        let (bus, client, sent, servers) = lab_with(true, false).await;
+        let low = client.low_level();
+        fill(&bus, low).await;
+        bus.silence(2);
+        let forge = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            for n in 1..=5u8 {
+                bus.i_am_from(3, Some((9, &[n])), N);
+            }
+        };
+        let limits = RequestLimits::new(0);
+        let place = async {
+            match handle {
+                true => client.device(N).await.map(|device| device.address()),
+                false => {
+                    let placement = place_instance(low, &limits, N, None, look(), &|_| None);
+                    placement.await.unwrap().placed
+                }
+            }
+        };
+        let (placed, ()) = tokio::join!(place, forge);
+        assert!(
+            matches!(placed, Err(OpsError::TableFull { instance: N })),
+            "{placed:?}"
+        );
+        assert_eq!(low.discovered_devices().await.len(), 4_100);
+        assert!(
+            !sent
+                .unicasts()
+                .iter()
+                .any(|frame| frame.mac.as_slice() == super::test_bus::mac(3)),
+            "nothing asked"
+        );
+
+        bus.unsilence(2);
+        settle().await;
+        let device = client.device(N).await.unwrap();
+        assert_eq!(name_of(&device).await.unwrap(), "A");
+        stop(servers).await;
+    }
+}
+
+/// The room is kept for 30 seconds after the Who-Is: a placement whose
+/// clone waits longer than that fails as full, one that waits less doesn't.
+#[tokio::test(start_paused = true)]
+async fn a_wait_past_thirty_seconds_fails_with_the_table_full() {
+    for (wait, placed) in [(29, true), (31, false)] {
+        let (bus, client, _, servers) = lab_with(true, false).await;
+        bus.i_am(2, N);
+        fill(&bus, client.low_level()).await;
+        // A Who-Is beyond this network gives its answers the whole wait.
+        let client = client
+            .with_resolve_wait(Some(Duration::from_secs(wait)))
+            .with_resolve_scope(ResolveScope::Global);
+        match client.device(N).await {
+            Ok(device) => assert!(placed && device.address() == at(2)),
+            Err(OpsError::TableFull { instance: N }) => assert!(!placed),
+            Err(error) => panic!("{wait} s: {error:?}"),
+        }
+        stop(servers).await;
+    }
+}
+
+/// The first update that says how a watch following the instance goes.
+async fn watched(client: &Client<TestTransport>) -> Update {
+    let point = Point {
+        device: Binding::Follows {
+            instance: N,
+            network: None,
+        },
+        object: ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
+        watched: Watched::Object,
+    };
+    let mut watch = client.watch([point]).unwrap();
+    loop {
+        let update = tokio::time::timeout(Duration::from_secs(10), watch.next())
+            .await
+            .expect("an update")
+            .expect("the watch goes on");
+        if update.state != State::Starting {
+            return update;
+        }
+    }
+}
+
+/// A watch following the instance settles its place in a full table as a
+/// handle does, and reads the point. With no row left for the device's
+/// answer nothing is watched on the claim the table holds, station 3's, and
+/// nothing is asked there.
+#[tokio::test(start_paused = true)]
+async fn a_watch_by_instance_reads_with_the_table_full_while_a_row_is_left() {
+    for left in [true, false] {
+        let (bus, client, sent, servers) = lab_with(true, true).await;
+        bus.i_am(if left { 2 } else { 3 }, N);
+        if left {
+            bus.silence(3);
+        }
+        fill(&bus, client.low_level()).await;
+        if !left {
+            fill_reserve(&bus, client.low_level()).await;
+        }
+        let update = watched(&client).await;
+        assert_eq!(update.value.is_some(), left, "{update:?}");
+        if !left {
+            assert!(
+                matches!(update.state, State::Unreachable { .. }),
+                "{update:?}"
+            );
+        }
+        assert_eq!(requests(&sent, READ, 3), 0);
+        settle().await;
+        stop(servers).await;
+    }
+}

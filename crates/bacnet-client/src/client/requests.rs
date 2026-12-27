@@ -777,14 +777,19 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// device a router relays back from this network. Only one frame goes
     /// ahead of the Who-Is, and a question that fails to send holds nothing
     /// back. The seat is checked again after it: the node may have stopped,
-    /// or restricted initiation, while the question went out (#2617).
+    /// or restricted initiation, while the question went out (#2617). Then
+    /// a Who-Is for one instance is noted in the discovery table, before its
+    /// answer can come (#2833). Every form an unconfirmed request is sent in
+    /// comes through here right before its send.
     pub(super) async fn ask_before(
         &self,
         service_choice: UnconfirmedServiceChoice,
+        service_data: &[u8],
     ) -> Result<(), Error> {
         if service_choice == UnconfirmedServiceChoice::WHO_IS {
             self.device_table.asking.first_need(&self.network).await;
             self.seat_open()?;
+            self.note_who_is(service_data);
         }
         Ok(())
     }
@@ -830,7 +835,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut buf = BytesMut::with_capacity(2 + service_data.len());
         encode_apdu(&mut buf, &pdu)?;
 
-        self.ask_before(service_choice).await?;
+        self.ask_before(service_choice, service_data).await?;
         let sent = self
             .network
             .send_apdu(&buf, destination_mac, false, NetworkPriority::Normal)
@@ -857,7 +862,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut buf = BytesMut::with_capacity(2 + service_data.len());
         encode_apdu(&mut buf, &pdu)?;
 
-        self.ask_before(service_choice).await?;
+        self.ask_before(service_choice, service_data).await?;
         let sent = self
             .network
             .broadcast_apdu(&buf, false, NetworkPriority::Normal)
@@ -884,7 +889,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut buf = BytesMut::with_capacity(2 + service_data.len());
         encode_apdu(&mut buf, &pdu)?;
 
-        self.ask_before(service_choice).await?;
+        self.ask_before(service_choice, service_data).await?;
         let sent = self
             .network
             .broadcast_global_apdu(&buf, false, NetworkPriority::Normal)
@@ -919,7 +924,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // Network 0 and 65535 are refused below, before anything goes: a
         // refused Who-Is asks nothing.
         if matches!(dest_network, 1..=0xFFFE) {
-            self.ask_before(service_choice).await?;
+            self.ask_before(service_choice, service_data).await?;
         }
         let (to, sent) = if self.network.local_network_number().get() == Some(dest_network) {
             let sent = self

@@ -13,6 +13,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 use tokio::time::Instant;
 
 use super::first_contact_tests::{lab_with, writes};
+use super::full_table_tests::{fill, fill_reserve};
 use super::test_bus::{N, at, requests, server, settle, stop, who_is};
 use super::*;
 use crate::client::RESOLVE_WAIT;
@@ -303,11 +304,12 @@ async fn a_lone_claim_places_the_handle_for_the_resolve_wait_only_provisionally(
     }
 }
 
-/// A full discovery table drops an I-Am from an address it holds no row
-/// for, the device's own answer to the Who-Is among them (#2824): a
-/// placement that settles with the table full fails as such, asking no
-/// claim, rather than taking the one claim the table kept, for a handle
-/// and for the low-level placement alike.
+/// A full discovery table, the rows it keeps for answers to lookups taken
+/// too (#2833), drops an I-Am from an address it holds no row for, the
+/// device's own answer to the Who-Is among them (#2824): a placement that
+/// settles so fails as such, asking no claim, rather than taking the one
+/// claim the table kept, for a handle and for the low-level placement
+/// alike.
 #[tokio::test(start_paused = true)]
 async fn a_full_discovery_table_places_nothing() {
     use crate::Scope;
@@ -317,14 +319,8 @@ async fn a_full_discovery_table_places_nothing() {
     bus.i_am(3, N);
     settle().await;
     let low = client.low_level();
-    let mut filler = 0u32;
-    while !low.device_table_full() {
-        filler += 1;
-        let [_, a, b, c] = filler.to_be_bytes();
-        low.add_device(200_000 + filler, &[10, 9, a, b, c, 1])
-            .await
-            .unwrap();
-    }
+    fill(&bus, low).await;
+    fill_reserve(&bus, low).await;
     let error = client.device(N).await.unwrap_err();
     assert!(
         matches!(error, OpsError::TableFull { instance: N }),
