@@ -274,15 +274,30 @@ fn requests_in(
 }
 
 /// Between `from`, when device 100 fell silent, and `to`, 300 s later, it is
-/// sent one small read after each wait, once each (#3188): 2 s doubling to a
-/// minute, each taking its 2 s timeout more. Looked at from 40 s on, once
-/// the question is over that its answer to the hub's Who-Is cues, which has
-/// retries.
+/// sent one small read after each wait (#3188): 2 s doubling to a minute,
+/// each taking its 2 s timeout more. Each fourth goes with all the client's
+/// attempts, four, as the device may have got slow, and the others once.
+/// Looked at from 40 s on, once the question is over that its answer to the
+/// hub's Who-Is cues, which has retries.
 fn probed_alone(site: &Site, from: tokio::time::Instant, to: tokio::time::Instant) {
     let from = from + Duration::from_secs(40);
-    let probes = requests_in(site, 100, Some(READ_PROPERTY), from, to);
-    assert_eq!(probes, requests_in(site, 100, None, from, to), "no poll");
-    assert_eq!(probes, 5);
+    let all = requests_in(site, 100, None, from, to);
+    let sent = site.hub.requests_to(&[10, 0, 0, 100, 0xBA, 0xC0]);
+    let reads = sent
+        .into_iter()
+        .filter(|(service, at)| *service == READ_PROPERTY && *at >= from && *at < to);
+    // The frames of each probe: a retry follows after the timeout.
+    let mut probes: Vec<usize> = Vec::new();
+    let mut last = None;
+    for (_, at) in reads {
+        match probes.last_mut() {
+            Some(frames) if last == Some(at - Duration::from_secs(2)) => *frames += 1,
+            _ => probes.push(1),
+        }
+        last = Some(at);
+    }
+    assert_eq!(probes.iter().sum::<usize>(), all, "no poll");
+    assert_eq!(probes, [4, 1, 1, 1, 4]);
 }
 
 /// Four devices without COV: every row is polled by RPM, and over 30 s the
