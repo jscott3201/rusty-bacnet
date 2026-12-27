@@ -9,7 +9,7 @@ use bacnet_client::client::outcome::Origin;
 use tokio::time::Instant;
 
 use super::super::Why;
-use super::super::hub::{Lease, MissingDevice, Samples, WatchOptions};
+use super::super::hub::{Backoff, Lease, MissingDevice, Samples, WatchOptions};
 use super::super::test_lab::{LAB, RP, RPM, ai, lab_at, settle};
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
@@ -294,4 +294,39 @@ async fn a_point_added_in_a_silence_has_the_device_probed_at_once() {
     leases.clear();
     drop((first, third));
     case.lab.stop().await;
+}
+
+/// A device back after one short wait is polled at once, however long its
+/// poll interval is.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_is_back_is_polled_at_once() {
+    for requests in REQUESTS {
+        let short = Duration::from_secs(2);
+        let options = WatchOptions {
+            poll_every: Duration::from_secs(300),
+            poll_backoff: Backoff {
+                first: short,
+                longest: Duration::from_secs(60),
+            },
+            ..polling()
+        };
+        let case = Case::start(3, options, requests).await;
+        let leases = case.watch(3);
+        wait(EVERY, "started", || leases.iter().all(is_live)).await;
+        // One poll and one probe lost, and the next question answered: the
+        // probe after the wait, or one that the device's own I-Am cues.
+        let losses = usize::from(requests.1) + 2;
+        case.lab.silent(|silent| silent.next = losses);
+        let from = Instant::now();
+        let within = Duration::from_secs(301) + case.budget;
+        let lost = || case.lab.lost(from).len() == losses;
+        wait(within, "the last loss", lost).await;
+        let from = Instant::now();
+        let read = |lease: &Lease| lease.snapshot().updated >= Some(from);
+        let within = case.one + short + 2 * TICK;
+        wait(within, "read again", || leases.iter().all(read)).await;
+        assert!(leases.iter().all(is_live));
+        drop(leases);
+        case.lab.stop().await;
+    }
 }

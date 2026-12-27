@@ -10,6 +10,8 @@ use tokio::time::Instant;
 use super::super::hub::{Hub, Lease};
 use super::super::test_lab::{RP, RPM, ai, lab_at, object};
 use super::{Case, EVERY, LONG, REQUESTS, TICK, live, values};
+use bacnet_types::enums::ObjectType;
+use bacnet_types::primitives::ObjectIdentifier;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -183,4 +185,42 @@ async fn an_unanswered_identity_row_is_left_out() {
             case.lab.stop().await;
         }
     }
+}
+
+/// The question left out is asked alone once an hour later. Unanswered, it
+/// stays out for another; answered, it rides in the polls again.
+#[tokio::test(start_paused = true)]
+async fn the_question_left_out_is_asked_an_hour_later() {
+    let case = Case::start(3, values(), (3, 0)).await;
+    let device = ObjectIdentifier::WILDCARD_INSTANCE;
+    let device = ObjectIdentifier::new(ObjectType::DEVICE, device).unwrap();
+    case.lab.silent(|silent| silent.wildcard = true);
+    case.lab.client.low_level().clear_devices().await;
+    let leases = case.watch(3);
+    let all: Vec<&Lease> = leases.iter().collect();
+    tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
+    let from = Instant::now();
+    live(&all, HOUR - Duration::from_secs(60)).await;
+    assert_eq!(case.lab.lost(from), [], "left out");
+    live(&all, 2 * Duration::from_secs(60)).await;
+    let lost = case.lab.lost(from);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!((lost[0].service, &lost[0].objects[..]), (RP, &[device][..]));
+
+    case.lab.silent(|silent| silent.wildcard = false);
+    let from = Instant::now();
+    live(&all, HOUR + 2 * EVERY).await;
+    assert_eq!(case.lab.lost(from), []);
+    assert_eq!(case.lab.sent(RP, from), 1, "asked once");
+    // Lost again, it is lost with the poll it rides in.
+    case.lab.silent(|silent| silent.wildcard = true);
+    let from = Instant::now();
+    live(&all, EVERY + TICK).await;
+    let lost = case.lab.lost(from);
+    assert_eq!(
+        lost.first().map(|l| (l.service, l.objects[0])),
+        Some((RPM, device))
+    );
+    drop(leases);
+    case.lab.stop().await;
 }

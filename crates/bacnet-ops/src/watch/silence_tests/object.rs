@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::{Lease, Phase, Source, WatchOptions};
-use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, settle};
+use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, lab_at, settle};
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, values,
     wait,
@@ -383,4 +383,123 @@ async fn a_poll_ends_after_four_unanswered_asks() {
         drop(leases);
         case.lab.stop().await;
     }
+}
+
+/// The points a poll didn't come to go first in the next, before healthy
+/// ones that were read: two more silent objects there don't keep them from
+/// being read once more.
+#[tokio::test(start_paused = true)]
+async fn the_points_a_poll_missed_go_first_in_the_next() {
+    for requests in REQUESTS {
+        let case = Case::start(9, polling(), requests).await;
+        let leases = case.watch(9);
+        tokio::time::sleep(EVERY * 3 / 2).await;
+        // Three points a request: the second request finds these two, and
+        // the poll ends before 6 to 9.
+        case.lab
+            .silent(|silent| silent.objects = vec![ai(4), ai(5)]);
+        let within = EVERY + case.budget + 6 * case.one;
+        wait(within, "two known", || {
+            unanswered(&leases[3]) && unanswered(&leases[4])
+        })
+        .await;
+        case.lab
+            .silent(|silent| silent.objects.extend([ai(1), ai(2)]));
+        let from = Instant::now();
+        wait(within, "two more known", || {
+            unanswered(&leases[0]) && unanswered(&leases[1])
+        })
+        .await;
+        for lease in &leases[5..] {
+            let read = lease.snapshot().updated.unwrap();
+            assert!(read >= from, "{requests:?} {}", lease.point());
+        }
+        drop(leases);
+        case.lab.stop().await;
+    }
+}
+
+/// Silent objects teach nothing of the size a device takes, however many
+/// requests in a row they are why of.
+#[tokio::test(start_paused = true)]
+async fn silent_objects_leave_the_request_size() {
+    for requests in REQUESTS {
+        // 16 points a request, and two found in each poll: the first three
+        // requests are all as large.
+        let case = Case::start(40, values(), requests).await;
+        let leases = case.watch(40);
+        tokio::time::sleep(EVERY / 2).await;
+        case.lab
+            .silent(|silent| silent.objects = (1..=6).map(ai).collect());
+        let within = 4 * (EVERY + case.budget + 6 * case.one);
+        wait(within, "known", || leases[..6].iter().all(unanswered)).await;
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+        drop(leases);
+        case.lab.stop().await;
+    }
+}
+
+/// A silent object is never asked to find out whether the device is there
+/// while anything else may be: with fewer targets than probes, one of the
+/// others is asked again.
+#[tokio::test(start_paused = true)]
+async fn a_silent_object_is_no_probe_of_a_device_that_answers() {
+    for requests in REQUESTS {
+        let options = WatchOptions {
+            silent_after: 3,
+            ..polling()
+        };
+        let case = Case::start(2, options, requests).await;
+        case.lab.silent(|silent| silent.objects = vec![ai(2)]);
+        let leases = case.watch(2);
+        let asked = |after: Instant| {
+            let lost = case.lab.lost(after);
+            lost.iter().filter(|l| l.objects == [ai(2)]).count()
+        };
+        let within = 2 * (EVERY + case.budget + 2 * case.one);
+        wait(within, "known", || unanswered(&leases[1])).await;
+        // Its second ask, after which it waits longer than a poll.
+        let known = Instant::now();
+        wait(3 * EVERY, "asked again", || asked(known) == 1).await;
+        tokio::time::sleep(case.one).await;
+        let tries = usize::from(requests.1) + 1;
+        let from = Instant::now();
+        case.lab.silent(|silent| silent.next = tries + 3);
+        let within = EVERY + case.budget + 3 * case.one + TICK;
+        wait(within, "silent", || is_unreachable(&leases[0])).await;
+        let lost = case.lab.lost(from);
+        assert_eq!(lost.len(), tries + 3, "{lost:?}");
+        assert_eq!(asked(from), 0, "{lost:?}");
+        drop(leases);
+        case.lab.stop().await;
+    }
+}
+
+/// On a device read by ReadProperty alone, a property lost while the row is
+/// asked again is asked once more, too: one loss mutes nothing.
+#[tokio::test(start_paused = true)]
+async fn one_lost_property_keeps_its_value() {
+    let case = Case::start(3, polling(), (3, 0)).await;
+    case.lab.quirks.refuse_rpm.store(true, Ordering::Relaxed);
+    let leases = case.watch(3);
+    tokio::time::sleep(EVERY / 2).await;
+    let flags = PropertyIdentifier::STATUS_FLAGS;
+    let from = Instant::now();
+    // The poll loses the name, and the row's own asks the flags, once each.
+    for (n, property) in [PropertyIdentifier::OBJECT_NAME, flags].iter().enumerate() {
+        case.lab
+            .silent(|silent| silent.property = Some((ai(2), *property)));
+        wait(2 * EVERY, "lost", || case.lab.lost(from).len() > n).await;
+    }
+    case.lab.silent(|silent| silent.property = None);
+    let all: Vec<&Lease> = leases.iter().collect();
+    live(&all, 3 * EVERY).await;
+    assert_eq!(case.lab.lost(from).len(), 2);
+    let rows = leases[1].snapshot().rows;
+    assert!(
+        rows.iter().any(|(p, value)| *p == flags && value.is_ok()),
+        "{rows:?}"
+    );
+    drop(leases);
+    case.lab.stop().await;
 }
