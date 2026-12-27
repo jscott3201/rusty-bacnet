@@ -642,7 +642,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `.instance` | `int \| None` | The device's instance, when known |
 | `.moved` | `WatchMove \| None` | A following watch's latest move (`.from_`, `.to`, `.timestamp`, `.count`); None before any, and for a watch of one address |
 | `.object_id`, `.property_id`, `.array_index` | `ObjectIdentifier`, `PropertyIdentifier`, `int \| None` | The point: Present_Value for one named by its object alone |
-| `.state` | `str` | `"starting"`, `"subscribed"`, `"polled"`, `"unreachable"` or `"gone"` (a watch of one address only). `"subscribed"` and `"polled"` say that the last request was answered, not how old the value is: compare `.timestamp` with the poll interval |
+| `.state` | `str` | `"starting"`, `"subscribed"`, `"polled"`, `"unreachable"` or `"gone"` (a watch of one address only). A device with none of its points polled is sent nothing between renewals, so a subscribed point shows its silence at the next one. `"subscribed"` and `"polled"` say that the last request was answered, not how old the value is: compare `.timestamp` with the poll interval |
 | `.why` | `WatchReason \| None` | Why the point isn't subscribed, or, for a subscribed one, why it is `"unreachable"`; None while `"subscribed"` or `"starting"` |
 | `.value` | `Value \| None` | The value as last read or notified; its text names the units or the state |
 | `.error` | `BacnetError \| None` | Why the latest read gave no value, unraised; with `.value` set too, that value is an earlier one |

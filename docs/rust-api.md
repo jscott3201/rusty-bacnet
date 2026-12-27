@@ -15147,9 +15147,10 @@ An `Update` (`#[non_exhaustive]`) carries:
   `via` (`Via::First`, `Notification`, `Poll` or `Check`) and `updated` (a
   `SystemTime`, by the wall clock, which an application shows, logs or
   hands on; `elapsed()` is the value's age). `Subscribed` and `Polled` say
-  that the last request was answered, not that the value is fresh: compare
-  this age with the poll interval, or with `check_every` for a subscribed
-  point;
+  that the last request was answered (but for a subscribed point's check
+  read: `check_failures` counts those that gave no value), not that the value
+  is fresh: compare this age with the poll interval, or with `check_every` for
+  a subscribed point;
 - `cov`, a `CovSupport`, and `check_failures` and `silences`, the check
   reads that got no value and those that found the subscription silent;
 - and `mark()`, which of the watch's points it was taken for (see below).
@@ -15228,7 +15229,9 @@ it was last asked; the next asks for one of its points, and so on by turns.
   read once with the first poll, and are `Subscribed` by that value with no new
   subscription. No check read goes meanwhile, so none counts as failed. Only a
   renewal that fails ends a subscription: that point is polled for `Lapsed` and
-  subscribed again later.
+  subscribed again later. With none of the device's points polled and no
+  `check_every` set, nothing is sent between renewals, so the silence is found
+  at the next one.
   With the client's default timeout and retries (6 s, three), a device that is
   gone is reported 30 s after the request. A link that loses answers wants a
   larger `n`; each probe takes one timeout more. A device behind a router is
@@ -15257,9 +15260,9 @@ come to keep their state and go first in the next poll. `Device::read_many`
 doesn't do any of this.
 
 Nor does one hold up the first values of the points behind it for long. Its
-first read goes with the client's retries, and right after one that went
-unanswered the next point's goes only as often as the device needed so far; each
-is then asked for once more alone. The next start follows at once if one like it
+first read goes with the client's retries, and those of the points waiting
+behind it only as often as the device's requests need, until one is answered;
+each is then asked for once more alone. The next start follows at once if one like it
 would end before the next poll, and after that poll if not. With the default
 settings, eight such points in front of all the others hold those up for about
 two minutes, whatever the poll interval.

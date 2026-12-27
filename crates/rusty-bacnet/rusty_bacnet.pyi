@@ -3884,7 +3884,9 @@ class WatchUpdate:
         or ``"gone"`` (a watch of one address only: given up, nothing more
         is sent for it and nothing its address sends is taken as its own;
         ``why`` says whether the device moved or another device took its
-        address). ``"other"`` for a state this version doesn't name.
+        address). ``"other"`` for a state this version doesn't name. A
+        device with none of its points polled is sent nothing between
+        renewals, so a subscribed point shows its silence at the next one.
         ``"subscribed"`` and ``"polled"`` say that the last request was
         answered, not how old ``value`` is: compare ``timestamp`` with the
         poll interval."""

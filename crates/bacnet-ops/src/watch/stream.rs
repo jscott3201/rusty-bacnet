@@ -42,10 +42,11 @@ pub const MAX_WATCHED: usize = 4096;
 /// point somewhere else.
 ///
 /// [`Subscribed`](Self::Subscribed) and [`Polled`](Self::Polled) say that
-/// the point's last request was answered, not that its value is fresh: a
-/// device that answers slowly, or one with many points, is read less often
-/// than asked for. [`Update::updated`] gives the value's age; compare it
-/// with the poll interval.
+/// the point's last request was answered, but for a subscribed point's check
+/// read ([`Update::check_failures`] counts those that gave no value). They
+/// don't say that its value is fresh: a device that answers slowly, or one
+/// with many points, is read less often than asked for. [`Update::updated`]
+/// gives the value's age; compare it with the poll interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum State {
