@@ -144,7 +144,10 @@ pub(crate) fn hub_point(point: &Point) -> WatchPoint {
 /// ends, and while the hub is between the steps of one change.
 fn source_of(snapshot: &Snapshot, lifetime: u32) -> Option<Source> {
     match (&snapshot.why, snapshot.source) {
-        (None, Some(hub::Source::Cov)) => Some(Source::Cov { lifetime }),
+        // Its device silent, a row keeps its subscription.
+        (None | Some(Why::NoAnswer(_) | Why::Unanswered), Some(hub::Source::Cov)) => {
+            Some(Source::Cov { lifetime })
+        }
         (Some(Why::Missing | Why::Moved { .. } | Why::Replaced { .. } | Why::Unconfirmed), _) => {
             snapshot.note.clone().map(Source::Failed)
         }

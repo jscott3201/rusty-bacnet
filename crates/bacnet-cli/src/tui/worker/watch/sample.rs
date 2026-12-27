@@ -251,8 +251,8 @@ impl Writer {
         reading.at = sample.at.into_std();
         self.newest = self.newest.max(Some(sample.at));
         let source = match sample.via {
-            // A check read is of a subscribed point; the TUI's hubs make
-            // none.
+            // A read of a subscribed point: its device was silent, and
+            // answers again.
             Via::Notification | Via::Check => "cov",
             Via::Poll => "polled",
             Via::First if polled => "polled",

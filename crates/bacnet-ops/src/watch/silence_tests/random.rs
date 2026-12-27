@@ -1,7 +1,8 @@
 //! A device that misbehaves at random, a phase at a time, and answers for
 //! its points again after each: whatever it did, every point is read again
-//! soon, and the hub neither asks nor wakes without end. The seeds are
-//! fixed, so a failure repeats.
+//! soon, and the hub neither asks nor wakes without end. While the device
+//! counts as silent no point is live, unless it notified of it since. The
+//! seeds are fixed, so a failure repeats.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -11,12 +12,15 @@ use std::time::Duration;
 
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::primitives::PropertyValue;
 use tokio::time::Instant;
 
+use super::super::Via;
 use super::super::hub::{Hub, Lease, Phase, Source, WatchOptions};
 use super::super::test_lab::{LAB, ai, settle};
 use super::{Case, EVERY, REQUESTS, TICK, values};
 
+mod first;
 mod wide;
 
 /// The seeds of the runs, a third of them in each of the tests: any few, and
@@ -37,6 +41,9 @@ const FOUND: [u64; 11] = [
 const PHASES: usize = 6;
 
 const MINUTE: Duration = Duration::from_secs(60);
+
+/// How often a run looks at the points while the device misbehaves.
+const LOOKS: Duration = Duration::from_millis(1750);
 
 /// A small deterministic generator (SplitMix64), so every failure repeats.
 struct Rng(u64);
@@ -288,6 +295,56 @@ impl Fault {
     }
 }
 
+/// None of `leases` is live while its device counts as silent for `hub`, but
+/// for a subscribed point it notified of since.
+fn none_live_in_silence(hub: &Hub<TestTransport>, leases: &[&Lease], what: &str) {
+    let Some(since) = hub.inner.registry.turns.silent_since() else {
+        return;
+    };
+    for lease in leases {
+        let snapshot = lease.snapshot();
+        let notified = snapshot.source == Some(Source::Cov)
+            && snapshot.via == Some(Via::Notification)
+            && snapshot.updated >= Some(since);
+        assert!(
+            snapshot.state != Phase::Live || notified,
+            "{what}: live, though the device is silent for {:?}: {snapshot:?}",
+            since.elapsed()
+        );
+    }
+}
+
+/// Now and then the device changes a value of its own, and notifies those
+/// who subscribed to it, whatever becomes of the requests sent to it.
+struct Changes {
+    rng: Rng,
+    next: Instant,
+}
+
+impl Changes {
+    /// Drawn beside the rest of the run of `seed`, which stays as it is.
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng(seed ^ 0x5EED_0000_0000),
+            next: Instant::now(),
+        }
+    }
+
+    async fn go(&mut self, case: &Case, inputs: u32) {
+        if self.next > Instant::now() {
+            return;
+        }
+        let input = 1 + u32::try_from(self.rng.below(inputs as usize)).unwrap();
+        let value = PropertyValue::Real(self.rng.below(10_000) as f32);
+        let server = &case.lab.server;
+        server
+            .set_present_value_local(&ai(input), value)
+            .await
+            .unwrap();
+        self.next += Duration::from_secs(self.rng.below(600) as u64);
+    }
+}
+
 /// What a run's hub sends and wakes for, counted since the last look.
 struct Meter {
     hub: Hub<TestTransport>,
@@ -405,6 +462,7 @@ async fn run(seed: u64) {
     );
     meter.look(&case, within, &what);
     let mut leases: Vec<Lease> = Vec::new();
+    let mut changes = Changes::new(seed);
     for phase in 0..=PHASES {
         let mut faults: Vec<Fault> = Vec::new();
         // The first starts the watch, on a device that behaves or not; one
@@ -430,7 +488,14 @@ async fn run(seed: u64) {
             leases = case.watch(points);
         }
         meter.look(&case, lasts, &what);
-        tokio::time::sleep(lasts).await;
+        let until = Instant::now() + lasts;
+        while Instant::now() < until {
+            changes.go(&case, points).await;
+            let next = until.min(Instant::now() + LOOKS);
+            tokio::time::sleep_until(next).await;
+            let hub = &case.lab.hub;
+            none_live_in_silence(hub, &leases.iter().collect::<Vec<_>>(), &what);
+        }
         manner.set(&case);
         if faults
             .iter()

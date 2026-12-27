@@ -15103,7 +15103,9 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Refused` (the device said no; not asked again), `PollOnly` (the
   watch's settings poll every point), `NoAnswer` (the first read or the
   subscription had no answer), `Full` (its subscription table was full)
-  and `Lapsed` (a renewal failed), each asked again after a backoff,
+  and `Lapsed` (a renewal failed), each asked again after a backoff (but a
+  subscribed point `Unreachable` for `NoAnswer` keeps its subscription: its
+  device is silent),
   `Unanswered` (the device answers, but not for this point: see "When a
   device stops answering"),
   `Missing` for a remote address no router was ever known for,
@@ -15185,31 +15187,42 @@ another increment, or with none, refuses one naming a different one
 **When a device stops answering (#3188).** A request left unanswered may
 mean three things: the device is gone, one of its objects never answers, or
 the request is too large for it. The hub finds out which before it changes
-any state. It sends a probe, one small ReadProperty of something the device
-has answered before, once and without retries (but see "Slower devices").
+any state. It sends a probe, one small ReadProperty, once and without retries
+(but see "Slower devices"). The first asks the device which instance it is,
+which needs none of its objects, unless the device left that unanswered when
+it was last asked; the next asks for one of its points, and so on by turns.
 
 - **No probe answered.** After `WatchSettings::with_silent_after(n)` probes
   unanswered in a row, each of something else than the one before, the device
-  is silent. All its polled points are `Unreachable` at once, for the reason
-  they had, and nothing changes them while the silence lasts. One probe goes
-  after each wait, which starts at the poll interval and doubles to a minute (or
-  the interval, if longer), and the first answer has the device polled at once.
-  Every second probe asks the device which instance it is, so one that is back
-  without many of its objects is found soon.
-  A subscribed point stays `Subscribed` until its renewal fails, as its
-  notifications may still come. With the client's default timeout and retries (6
-  s, three), a device that is gone is reported 30 s after the request. A link
-  that loses answers wants a larger `n`; each probe takes one timeout more. A
-  device behind a router is silent too while no router to its network is known
-  any more, whatever `watch::hub::WatchOptions::missing` says: that setting is
-  for a point whose device no way was ever known to.
+  is silent. All its points are `Unreachable` at once, for the reason they had,
+  and stay so while the silence lasts. One probe goes after each wait, which
+  starts at the poll interval and doubles to a minute (or the interval, if
+  longer), and the first answer has the device polled at once. Every second
+  probe asks the device which instance it is, so one that is back without many
+  of its objects is found soon.
+  A subscribed point is `Unreachable` with the others, for `NoAnswer`, as no
+  notification can be expected. It keeps its subscription, which is renewed as
+  before. A notification makes its own point `Subscribed` again; the others are
+  read once with the first poll, and are `Subscribed` by that value with no new
+  subscription. No check read goes meanwhile, so none counts as failed. Only a
+  renewal that fails ends a subscription: that point is polled for `Lapsed` and
+  subscribed again later.
+  With the client's default timeout and retries (6 s, three), a device that is
+  gone is reported 30 s after the request. A link that loses answers wants a
+  larger `n`; each probe takes one timeout more. A device behind a router is
+  silent too while no router to its network is known any more, whatever
+  `watch::hub::WatchOptions::missing` says: that setting is for a point whose
+  device no way was ever known to.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
   ReadProperty after a poll, after a wait that grows the same way, and starts
-  again once it answers. A property that never answers, on an object that does,
-  has no value and is asked for once an hour. When nothing answers after such
-  a verdict, the hub probes once more first, as the device may be gone by then.
+  again once it answers. The first of these goes as soon as its wait is over,
+  if it ends before the next poll, so a point whose answers were only lost is
+  back soon at a long poll interval too. A property that never answers, on an
+  object that does, has no value and is asked for once an hour. When nothing
+  answers after such a verdict, the hub probes once more first, as the device
+  may be gone by then.
 - **Every point answered alone.** Twice in a row, and the size of the request
   was the fault: the client halves the most properties it asks that address for
   at a time, tests the larger size once an hour, and keeps what it learned for
@@ -15220,6 +15233,14 @@ One poll sends at most four such requests that go unanswered, so an object
 that never answers doesn't hold up the others for long. The points it didn't
 come to keep their state and go first in the next poll. `Device::read_many`
 doesn't do any of this.
+
+Nor does one hold up the first values of the points behind it for long. Its
+first read goes with the client's retries, and right after one that went
+unanswered the next point's goes only as often as the device needed so far; each
+is then asked for once more alone. The next start follows at once if one like it
+would end before the next poll, and after that poll if not. With the default
+settings, eight such points in front of all the others hold those up for about
+two minutes, whatever the poll interval.
 
 **Slower devices.** These times hold for a device that answers within one APDU
 timeout; for one, no other point waits longer than the poll interval and one
@@ -15272,8 +15293,9 @@ within one check interval, rounded up to whole poll intervals, and two poll
 intervals more, beside the time the reads take. A notification that crossed
 the first read, or a second read back within the increment, clears it. A check
 read that gets no value is counted in `check_failures` and changes nothing
-else: the point stays subscribed while its notifications come. Each poll and check read
-is recorded with its origin (`Origin::WatchPoll`, `Origin::WatchCheck`) when the
+else: the point stays subscribed while its notifications come, unless the whole
+device turns out to be silent (see "When a device stops answering"). Each poll
+and check read is recorded with its origin (`Origin::WatchPoll`, `Origin::WatchCheck`) when the
 low-level client has a request-record sink (#3164).
 
 **Hubs.** Watches with equal settings share one of the

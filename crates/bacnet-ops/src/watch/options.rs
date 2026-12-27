@@ -164,7 +164,8 @@ pub struct WatchOptions {
     pub poll_floor: Duration,
     /// How long a silent device waits for its next probe
     /// ([`silent_after`](Self::silent_after)), and a point it doesn't answer
-    /// for before it is asked for alone again (#3188).
+    /// for before it is asked for alone again (#3188): by one request after a
+    /// poll, or, the first time, as soon as that ends before the next poll.
     pub poll_backoff: Backoff,
     /// How many probes in a row a device must leave unanswered, each a small
     /// read of something else sent once after a request of the hub's went

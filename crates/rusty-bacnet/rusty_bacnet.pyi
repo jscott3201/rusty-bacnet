@@ -3875,7 +3875,9 @@ class WatchUpdate:
         COV notifications), ``"polled"`` (read with the device's other
         polled points; ``why`` says why), ``"unreachable"`` (the device
         stopped answering, and is asked again after a wait that grows to a
-        minute; or it answers but not for this point,
+        minute: its subscribed points are then too, and ``"subscribed"``
+        again, by the same subscription, once it answers or notifies; or it
+        answers but not for this point,
         ``why.kind == "unanswered"``; or, for a watch that follows its
         device, another device answers at its address,
         ``why.kind == "replaced"``, while the watch looks for it)
@@ -3890,8 +3892,9 @@ class WatchUpdate:
 
     @property
     def why(self) -> Optional[WatchReason]:
-        """Why the point isn't subscribed; None while it is subscribed or
-        starting."""
+        """Why the point isn't subscribed, or, for a subscribed one, why it
+        is unreachable; None while it is ``"subscribed"`` or
+        ``"starting"``."""
         ...
 
     @property
@@ -3922,9 +3925,10 @@ class WatchUpdate:
     def via(self) -> Optional[Literal["read", "cov", "poll", "check"]]:
         """How the value came: ``"read"`` (the watch's first read, or the
         read before a retried subscription), ``"cov"`` (a COV
-        notification), ``"poll"`` or ``"check"`` (a check read of a
-        subscribed point, which the Rust watch settings can ask for); None
-        before any value."""
+        notification), ``"poll"`` or ``"check"`` (a read of a
+        subscribed point: the first after its device was silent, or a check
+        read, which the Rust watch settings can ask for); None before any
+        value."""
         ...
 
     @property
@@ -3970,7 +3974,8 @@ class WatchReason:
         """The reason: ``"refused"`` (the device refused the subscription;
         not asked again), ``"poll-only"`` (the watch polls
         every point, ``subscribe=False``), ``"no-answer"`` (the first read or the
-        subscription went unanswered), ``"full"`` (the device's
+        subscription went unanswered; for a point still subscribed, its
+        device is silent), ``"full"`` (the device's
         subscription table was full) or ``"lapsed"`` (a renewal failed),
         each subscribed again after a backoff; ``"unanswered"`` (the device
         answers, but not for this point, which is unreachable and asked for

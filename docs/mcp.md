@@ -436,8 +436,10 @@ advertises `resources.subscribe` for every version.
   objects' point properties), one point at a time when the answer would be
   too large (#2115). A request left unanswered is followed by a probe, one
   small read of something else (#3188). A probe unanswered too makes the device
-  silent: every polled point is `unreachable`, and one probe goes after each
-  wait, which grows to a minute, until the device answers. A probe answered
+  silent: every point is `unreachable`, and one probe goes after each wait,
+  which grows to a minute, until the device answers. A subscribed point
+  (`source: cov`, `why` `no-answer`) keeps its subscription meanwhile, and is
+  `live` again by a notification or by the first poll. A probe answered
   means that one object, or the size of the request, is at fault: only a point
   that doesn't answer alone either is `unreachable`, with the `why` kind
   `unanswered`, and it is asked for alone until it answers. A point whose

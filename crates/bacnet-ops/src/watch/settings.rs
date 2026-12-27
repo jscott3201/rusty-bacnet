@@ -111,9 +111,9 @@ pub struct WatchSettings {
     /// How many probes in a row a device must leave unanswered before its
     /// points are [`State::Unreachable`](super::State::Unreachable) for its
     /// silence (#3188): 1, the default, to 5. A probe is one small read of
-    /// something the device has answered before, sent once as soon as
-    /// another request went unanswered, each of something else than the one
-    /// before. Any answer shows that the device is there, and only the point
+    /// one of its points, or of which instance the device is, sent once as
+    /// soon as another request went unanswered, each of something else than
+    /// the one before. Any answer shows that the device is there, and only the point
     /// it doesn't answer for is unreachable
     /// ([`Why::Unanswered`](super::Why::Unanswered)). More than 1 suits a link
     /// that loses answers; each takes one APDU timeout more until a device
@@ -164,7 +164,8 @@ pub struct WatchSettings {
     /// more, beside the time the reads take. A check read that gets no value
     /// is counted
     /// ([`check_failures`](super::Update::check_failures)) and changes
-    /// nothing else.
+    /// nothing else, unless the whole device turns out to be silent
+    /// ([`State::Unreachable`](super::State::Unreachable)): none goes then.
     pub check_every: Option<Duration>,
 }
 

@@ -199,7 +199,8 @@ async fn a_notification_makes_one_point_live_while_the_device_is_silent() {
 }
 
 /// What a watch's consumer is told: the subscribed point unreachable, with
-/// the value it had, and then subscribed, with the value read.
+/// the value it had, and then subscribed, with the value read. A lease's
+/// samples say so too, once however many probes go unanswered.
 #[tokio::test(start_paused = true)]
 async fn a_watch_tells_of_a_subscribed_point_cut_off() {
     let case = Case::start(2, first(1, None), REQUESTS[0]).await;
@@ -209,6 +210,8 @@ async fn a_watch_tells_of_a_subscribed_point_cut_off() {
     watch.control().add_with([point]).unwrap();
     let is = |state: State| move |update: &Update| update.state == state;
     let first = until(&mut watch, is(State::Subscribed)).await;
+    settle().await;
+    let mut samples = polled[0].samples();
     no_reads(&case, true);
     let gone = |update: &Update| matches!(update.state, State::Unreachable { .. });
     let cut = until(&mut watch, gone).await;
@@ -218,10 +221,17 @@ async fn a_watch_tells_of_a_subscribed_point_cut_off() {
     assert!(matches!(why, Why::NoAnswer(_)), "{why:?}");
     assert_eq!((cut.updated, cut.via), (first.updated, first.via));
     assert_eq!(cut.value, first.value);
+    tokio::time::sleep(2 * MINUTE).await;
+    let failed = samples.try_next().expect("a sample");
+    assert_eq!(failed.via, Via::Check);
+    assert!(failed.values.is_err(), "{failed:?}");
+    assert_eq!(samples.try_next(), None);
     no_reads(&case, false);
     let back = until(&mut watch, is(State::Subscribed)).await;
     assert_eq!((back.via, &back.error), (Some(Via::Check), &None));
     assert!(back.updated > cut.updated);
+    let read = samples.try_next().expect("a sample");
+    assert!(read.via == Via::Check && read.values.is_ok(), "{read:?}");
     drop((polled, watch));
     settle().await;
     case.lab.stop().await;

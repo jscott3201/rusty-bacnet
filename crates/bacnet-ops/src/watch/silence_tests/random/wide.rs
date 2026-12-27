@@ -144,6 +144,14 @@ impl Watched {
         }
     }
 
+    fn none_live_in_silence(&self, what: &str) {
+        for (at, hub) in self.hubs.iter().enumerate() {
+            let of_hub = self.held.iter().filter(|held| held.hub == at);
+            let leases: Vec<&Lease> = of_hub.map(|held| &held.lease).collect();
+            none_live_in_silence(hub, &leases, what);
+        }
+    }
+
     fn states(&self) -> Vec<String> {
         let state = |held: &Held| {
             let s = held.lease.snapshot();
@@ -262,6 +270,7 @@ async fn run(seed: u64) {
     // One start may go unanswered between two polls.
     let longest = every + 2 * TICK + case.budget + 2 * step + manner.late * (2 * all);
     let mut dead: Option<u32> = None;
+    let mut changes = Changes::new(!seed);
     for phase in 0..=PHASES {
         let mut faults: Vec<Fault> = Vec::new();
         if phase > 0 {
@@ -317,7 +326,15 @@ async fn run(seed: u64) {
                     let most = (finding, longest);
                     watched.stay(lasts / 2, dead, most, &what).await;
                 }
-                false => tokio::time::sleep(lasts / 2).await,
+                false => {
+                    let until = Instant::now() + lasts / 2;
+                    while Instant::now() < until {
+                        changes.go(&case, points).await;
+                        let next = until.min(Instant::now() + LOOKS);
+                        tokio::time::sleep_until(next).await;
+                        watched.none_live_in_silence(&what);
+                    }
+                }
             }
         }
         manner.set(&case);

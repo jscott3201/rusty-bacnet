@@ -86,7 +86,8 @@ async fn a_change_missed_while_cut_off_is_not_held_against_the_subscription() {
 async fn a_newer_notification_outlasts_the_read() {
     let shared = cut();
     let asked = later().await;
-    shared.lock().notified.insert(PV, later().await);
+    let notified = later().await;
+    shared.lock().notified.insert(PV, notified);
     let name = Bytes::from_static(b"name");
     let read = vec![(PV, Ok(real(42.0))), (NAME, Ok(name.clone()))];
     shared.back(&SEQ, read, asked);

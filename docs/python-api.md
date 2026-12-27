@@ -641,11 +641,11 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `.moved` | `WatchMove \| None` | A following watch's latest move (`.from_`, `.to`, `.timestamp`, `.count`); None before any, and for a watch of one address |
 | `.object_id`, `.property_id`, `.array_index` | `ObjectIdentifier`, `PropertyIdentifier`, `int \| None` | The point: Present_Value for one named by its object alone |
 | `.state` | `str` | `"starting"`, `"subscribed"`, `"polled"`, `"unreachable"` or `"gone"` (a watch of one address only). `"subscribed"` and `"polled"` say that the last request was answered, not how old the value is: compare `.timestamp` with the poll interval |
-| `.why` | `WatchReason \| None` | Why the point isn't subscribed; None while it is, or while starting |
+| `.why` | `WatchReason \| None` | Why the point isn't subscribed, or, for a subscribed one, why it is `"unreachable"`; None while `"subscribed"` or `"starting"` |
 | `.value` | `Value \| None` | The value as last read or notified; its text names the units or the state |
 | `.error` | `BacnetError \| None` | Why the latest read gave no value, unraised; with `.value` set too, that value is an earlier one |
 | `.status_flags` | `Value \| None` | Status_Flags as last read or notified, as `Point.status_flags` has them |
-| `.via` | `str \| None` | `"read"` (the first read), `"cov"` or `"poll"` |
+| `.via` | `str \| None` | `"read"` (the first read), `"cov"`, `"poll"` or `"check"` (a subscribed point read again: the first read after its device was silent, or a check read, which only the Rust watch settings ask for) |
 | `.timestamp` | `float \| None` | When the value came, POSIX seconds, as `time.time()` |
 | `.cov_support` | `str` | `"unknown"`, `"not-offered"`, `"offered"`, `"accepted"` or `"refused"` |
 
@@ -657,7 +657,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 |---------|--------|---------|
 | `"refused"` | `.error` | The device refused the subscription; polled, not asked again |
 | `"poll-only"` | | The watch polls every point (`subscribe=False`) |
-| `"no-answer"` | `.error` | The first read or the subscription went unanswered; asked again after a backoff |
+| `"no-answer"` | `.error` | The first read or the subscription went unanswered; asked again after a backoff. Or the device of a subscribed point is silent: `"unreachable"`, and `"subscribed"` again, by the same subscription, once the device answers or notifies |
 | `"unanswered"` | | The device answers, but not for this point: `"unreachable"`, and asked for alone, less often the longer it lasts, until it answers |
 | `"full"` | `.error` | The device's subscription table was full; asked again after a backoff |
 | `"lapsed"` | `.error` (or None) | A renewal failed; asked again after a backoff |

@@ -12,12 +12,13 @@
 //!
 //! The device's polled points are read together, every `poll_every` from
 //! one poll's start to the next ([`schedule`]). The check reads of
-//! its subscribed points ride in its polls ([`polls`]), and a cap on its
+//! its subscribed points ride in its polls ([`polls`]), as does the first
+//! read of those its silence made unreachable, and a cap on its
 //! subscriptions ranks its points for them ([`slots`]).
 //!
 //! A request left unanswered is followed by a probe, which tells a device
-//! that stopped answering, probed after a wait from then on ([`presence`]), from
-//! an object of it that never answers, which is asked for alone ([`alone`]).
+//! that stopped answering, probed after a wait from then on ([`presence`]),
+//! from an object of it that never answers, which is asked for alone ([`alone`]).
 //!
 //! When the device is silent, or left a subscription unanswered, a job asks
 //! where the device's instance went. The address it finds, or one a following
@@ -254,7 +255,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         #[cfg(test)]
-        device.inner.registry.turns.count();
+        device.inner.registry.turns.count(device.line.is_silent());
         let arrivals: Vec<Arrival> = slot.inbox().drain(..).collect();
         device.arrive(arrivals);
         if let Some((instance, to)) = slot.take_moved() {

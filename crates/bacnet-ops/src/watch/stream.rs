@@ -83,10 +83,16 @@ pub enum State {
     /// The device is silent: it answered neither a request nor the probes
     /// sent after it, each a small read of something else
     /// ([`WatchSettings::silent_after`](super::WatchSettings::silent_after)).
-    /// All its polled points are unreachable at once, and it is probed after
-    /// a wait that grows to a minute; its first answer has them polled
-    /// again. `why` is the reason the point had, which nothing changes while
-    /// the device is silent: any of those a polled point carries.
+    /// All its points are unreachable at once, and it is probed after a wait
+    /// that grows to a minute; its first answer has them read again. `why` is
+    /// the reason a polled point had, any of those it carries.
+    ///
+    /// A subscribed point is unreachable for [`Why::NoAnswer`], as no
+    /// notification can be expected, and keeps its subscription, which is
+    /// renewed as before. It is [`Subscribed`](Self::Subscribed) again, with
+    /// no new subscription, by a notification or by the first read once the
+    /// device answers. Only a renewal that fails has it polled, for
+    /// [`Why::Lapsed`].
     ///
     /// Or the device answers, but not for this point, which is asked for
     /// alone until it does ([`Why::Unanswered`]).
@@ -97,7 +103,7 @@ pub enum State {
     /// answers at its address now, and the hub looks for its own
     /// ([`Why::Replaced`], #2795).
     Unreachable {
-        /// Why it isn't subscribed.
+        /// Why it isn't subscribed, or why no notification is expected.
         why: Why,
     },
     /// Given up: nothing more is sent for it, and nothing its address
@@ -205,7 +211,8 @@ pub struct Update {
     /// Check reads that gave no value of the watched property (#3137,
     /// [`WatchSettings::check_every`](super::WatchSettings::check_every)):
     /// counted, and an update comes with each, but the point stays as it
-    /// was while its notifications are current.
+    /// was while its notifications are current. None goes to a silent
+    /// device, so none counts then.
     pub check_failures: u64,
     /// Check reads that found the point's subscription silent
     /// ([`Why::Silent`]).

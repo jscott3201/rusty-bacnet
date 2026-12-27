@@ -195,19 +195,20 @@ impl PyWatchUpdate {
     /// How the point's watch goes: `"starting"` (its first read and
     /// subscription haven't finished), `"subscribed"` (values come as COV
     /// notifications), `"polled"` (read with the device's other polled
-    /// points, `why` says why), `"unreachable"` (the device didn't answer
-    /// the last request; polled again after a backoff) or `"gone"` (given
-    /// up: nothing more is sent for it and nothing its address sends is
-    /// taken as its own; `why` says whether the device moved or another
-    /// device took its address). `"other"` for a state this version
-    /// doesn't name.
+    /// points, `why` says why), `"unreachable"` (the device is silent, and
+    /// asked again after a wait, its subscribed points included; or it
+    /// answers but not for this point) or `"gone"` (given up: nothing more
+    /// is sent for it and nothing its address sends is taken as its own;
+    /// `why` says whether the device moved or another device took its
+    /// address). `"other"` for a state this version doesn't name.
     #[getter]
     fn state(&self) -> &'static str {
         self.state
     }
 
-    /// Why the point isn't subscribed, a `WatchReason`; None while it is
-    /// subscribed or starting.
+    /// Why the point isn't subscribed, or why a subscribed one is
+    /// unreachable, a `WatchReason`; None while it is `"subscribed"` or
+    /// `"starting"`.
     #[getter]
     fn why(&self, py: Python<'_>) -> Option<Py<PyWatchReason>> {
         self.why.as_ref().map(|why| why.clone_ref(py))
@@ -241,8 +242,9 @@ impl PyWatchUpdate {
 
     /// How the value came: `"read"` (the watch's first read, or the read
     /// before a retried subscription), `"cov"` (a COV notification),
-    /// `"poll"` or `"check"` (a check read of a subscribed point, which
-    /// the Rust watch settings can ask for); None before any value.
+    /// `"poll"` or `"check"` (a read of a subscribed point: the first
+    /// after its device was silent, or a check read, which the Rust watch
+    /// settings can ask for); None before any value.
     #[getter]
     fn via(&self) -> Option<&'static str> {
         self.via

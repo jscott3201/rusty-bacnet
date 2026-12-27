@@ -34,8 +34,9 @@
 //!
 //! A request a device leaves unanswered is followed by a probe, one small
 //! read of something else (#3188). Unanswered too, the device is silent:
-//! all its polled points are unreachable, and it is probed after a wait that
-//! grows to a minute until it answers. Answered, the device is there and
+//! all its points are unreachable, though the subscribed ones keep their
+//! subscriptions, and it is probed after a wait that grows to a minute until
+//! it answers. Answered, the device is there and
 //! one object, or the request's size, is at fault. The points of that
 //! request are read one at a time: one that answers neither way is
 //! unreachable alone ([`Why::Unanswered`]) and asked for alone until it
