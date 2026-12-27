@@ -24,13 +24,14 @@ async fn any_answer_raises_how_often_a_device_must_be_asked() {
     let tries = Tries::default();
     assert_eq!(tries.needed().get(), 1);
     assert_eq!(after(&tries, 1, Ok(())).await, 2);
-    // No answer, and requests this side never sent.
+    // No answer, and requests this side failed, however often they were sent
+    // by then.
     assert_eq!(
         after(&tries, 3, Err(Error::Timeout(Duration::from_secs(3)))).await,
         2
     );
     for held in [TogetherError::TimeOver, TogetherError::GateHeld] {
-        assert_eq!(after(&tries, 0, Err(held.into())).await, 2);
+        assert_eq!(after(&tries, 3, Err(held.into())).await, 2);
     }
     // Its refusal is an answer. One in time says nothing of what else may
     // be asked.
