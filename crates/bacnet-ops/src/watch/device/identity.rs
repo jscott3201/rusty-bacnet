@@ -619,7 +619,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// `claimed`, or unprompted (`None`), which may predate a move, brings
     /// none back and leaves a waiting claim to its ask.
     pub(super) fn settle(&mut self, found: u32, claimed: Option<u32>) {
-        self.line.named();
+        self.line.named(Instant::now());
         if self.ids.refuted == Some(found) {
             self.ids.refuted = None;
         }

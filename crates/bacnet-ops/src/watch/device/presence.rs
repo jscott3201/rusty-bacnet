@@ -59,9 +59,9 @@
 //! One that names itself in its polls and ignores the question asked alone
 //! isn't known for that: each poll's answer counts for the question, so it
 //! is the first probe the next time too. Where one probe is enough
-//! ([`WatchOptions::silent_after`]), a property that never answers, asked for
-//! alone once an hour, then makes the device silent for one wait, until the
-//! next probe goes to a point.
+//! ([`WatchOptions::silent_after`]), a poll that finds a silent object, or a
+//! property that never answers, asked for alone once an hour, then makes the
+//! device silent for one wait, until the next probe goes to a point.
 //!
 //! **Starts and cancels** wait for the next poll once a cancel went
 //! unanswered, or the device came back ([`Line::held`]). Once a start did,
@@ -318,9 +318,10 @@ impl Line {
         matches!(self.name, Name::LeftOut(until, _) if until <= now)
     }
 
-    /// The device named itself, or refused to: it answers the question.
-    pub(super) fn named(&mut self) {
-        self.name = Name::Answered(Instant::now());
+    /// The device named itself `at` then, or refused to: it answers the
+    /// question.
+    pub(super) fn named(&mut self, at: Instant) {
+        self.name = Name::Answered(at);
     }
 
     /// How often in a row it left the question unanswered, asked alone.
@@ -771,7 +772,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Some(found) => self.settle(found, None),
             None => {
                 // An answer too: nothing is left to ask alone.
-                self.line.named();
+                self.line.named(Instant::now());
                 self.inner.client.refuse_wildcard(&self.address);
             }
         }

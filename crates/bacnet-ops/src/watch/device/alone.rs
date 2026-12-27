@@ -468,7 +468,12 @@ impl<T: TransportPort + 'static> Device<T> {
         let Some((process, error)) = unanswered else {
             return;
         };
-        self.line.doubt();
+        // That a silent object doesn't answer is no news of the device, and
+        // the next poll tells whether that is there. With nothing to poll,
+        // the probes after the next such ask do.
+        if purpose != Purpose::Object || !self.reads_any() {
+            self.line.doubt();
+        }
         if matches!(purpose, Purpose::Proof | Purpose::Object) {
             self.missed(&[process], at);
         }

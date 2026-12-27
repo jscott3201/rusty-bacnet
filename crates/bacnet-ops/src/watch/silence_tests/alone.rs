@@ -298,3 +298,66 @@ async fn the_probes_in_full_take_the_targets_in_turn() {
     drop(leases);
     case.lab.stop().await;
 }
+
+/// A device that names itself in its polls, and leaves that question
+/// unanswered when it is asked alone, holds two objects that never answer,
+/// and one lost probe is enough to count it silent. So it does for the poll
+/// that finds them, which the question follows; but not for an ask of one of
+/// them later, which is no doubt that the device is there: the ask of the
+/// other, before the next poll, needs no probe either.
+#[tokio::test(start_paused = true)]
+async fn asks_of_two_silent_objects_make_no_device_silent() {
+    for requests in REQUESTS {
+        for every in [20, 60, 300].map(Duration::from_secs) {
+            let options = WatchOptions {
+                silent_after: 1,
+                poll_every: every,
+                ..values()
+            };
+            // Two requests a poll: the question rides with the first, and
+            // the silent ones are in the second.
+            let case = Case::start(20, options, requests).await;
+            let leases = case.watch(20);
+            let polled = || leases.iter().all(|lease| lease.snapshot().polls > 0);
+            wait(4 * every, "polled", polled).await;
+            case.lab.silent(|silent| {
+                silent.objects = vec![ai(19), ai(20)];
+                silent.wildcard_alone = true;
+            });
+            let silent = || case.lab.hub.inner.registry.turns.silent_since();
+            let within = every + case.budget + 2 * case.one;
+            wait(within, "silent", || silent().is_some()).await;
+            let found = silent();
+            let known = || leases[18..].iter().all(unanswered);
+            wait(every + 2 * MINUTE, "known", known).await;
+            let from = Instant::now();
+            while from.elapsed() < 10 * every {
+                tokio::time::sleep(TICK).await;
+                assert!(silent().is_none_or(|at| Some(at) == found), "{requests:?}");
+                assert!(leases[..18].iter().all(is_live), "{requests:?}, {every:?}");
+            }
+            drop(leases);
+            case.lab.stop().await;
+        }
+    }
+}
+
+/// With nothing polled, the asks of a silent object are all that is sent
+/// between two renewals. So the one after an ask that went unanswered finds
+/// that the device is gone, and its subscribed point is unreachable with it.
+#[tokio::test(start_paused = true)]
+async fn the_asks_of_a_silent_object_find_the_device_gone_with_nothing_polled() {
+    for requests in REQUESTS {
+        let case = Case::start(2, WatchOptions::default(), requests).await;
+        case.lab.silent(|silent| silent.objects = vec![ai(2)]);
+        let leases = case.watch(2);
+        let known = || is_live(&leases[0]) && unanswered(&leases[1]);
+        wait(5 * MINUTE, "known", known).await;
+        case.lab.silent(|silent| silent.reads = true);
+        // Its waits are 10, 20 and 40 s.
+        let within = 7 * EVERY + 4 * case.one + case.budget;
+        wait(within, "gone", || is_unreachable(&leases[0])).await;
+        drop(leases);
+        case.lab.stop().await;
+    }
+}
