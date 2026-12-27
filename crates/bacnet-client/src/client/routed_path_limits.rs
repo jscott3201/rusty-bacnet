@@ -9,6 +9,8 @@ use crate::poll_gate::{PollGate, PollGateGuard};
 
 use super::*;
 use frames::{EarlierFrames, GenerationEnd, InDoubt};
+use other_frames::OtherFrames;
+pub(super) use other_frames::Sending;
 
 /// The smallest NPDU, in octets, a router must be able to forward between
 /// any two data links, the lowest of the per-link figures in Table 6-1
@@ -226,6 +228,9 @@ pub(super) struct RoutedPathLimits {
     /// draw a refusal ([`frames`]). The timeout is at least a millisecond
     /// (the build refuses less), so it is never nothing.
     window: Duration,
+    /// The client's other frames to networks behind routers, which a
+    /// refusal may be for too (#3244).
+    others: OtherFrames,
 }
 
 impl RoutedPathLimits {
@@ -239,6 +244,7 @@ impl RoutedPathLimits {
 
     pub(super) fn with_capacity(capacity: usize, apdu_timeout: Duration, attempts: u32) -> Self {
         assert!(capacity > 0, "routed path capacity must be nonzero");
+        let window = apdu_timeout.saturating_mul(attempts);
         Self {
             state: StdMutex::new(RoutedPathState {
                 entries: HashMap::new(),
@@ -249,8 +255,18 @@ impl RoutedPathLimits {
                 off_path_answers: 0,
             }),
             apdu_timeout,
-            window: apdu_timeout.saturating_mul(attempts),
+            window,
+            others: OtherFrames::new(capacity, window),
         }
+    }
+
+    /// Note a frame to `dnet` that is not a confirmed request's on a path,
+    /// from now until the window after the returned guard drops, as its
+    /// send ends: a refusal in that time may be for it. `router` is the one
+    /// it goes through, or `None` for a frame broadcast on this link.
+    /// [`other_frames`] lists the frames noted.
+    pub(super) fn sending_other(&self, router: Option<&[u8]>, dnet: u16) -> Sending<'_> {
+        self.others.sending(router, dnet)
     }
 
     fn state(&self) -> StdMutexGuard<'_, RoutedPathState> {
@@ -855,6 +871,9 @@ pub(crate) fn check_routed_unicast(dnet: u16, dadr_len: usize) -> Result<(), Err
 
 #[path = "routed_path_frames.rs"]
 pub(in crate::client) mod frames;
+
+#[path = "routed_path_other_frames.rs"]
+mod other_frames;
 
 #[path = "routed_path_rejects.rs"]
 mod rejects;

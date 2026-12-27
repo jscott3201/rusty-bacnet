@@ -76,13 +76,13 @@
 //!   time out. A request that runs for longer than the APDU timeout hears
 //!   one at a retry.
 //!
-//! Only the frames of confirmed requests that take a path are counted.
-//! Other traffic of this station to the network sits outside, as it always
-//! has: its unconfirmed requests, its confirmed requests sent as a local
-//! broadcast, which name no router, the SegmentACKs and Aborts it sends for
-//! its transactions, its acknowledgements of confirmed notifications, and a
-//! node's server replies and notifications. So does another router to the
-//! same network, which is another path.
+//! Only the frames of confirmed requests that take a path are counted here.
+//! The client's other frames to the network (its unconfirmed requests, its
+//! acknowledgements of notifications and the like) are noted apart, in
+//! [`super::other_frames`]: they change what a refused request says, and
+//! nothing of the above (#3244). A node's server replies and notifications
+//! sit outside both, as they always have. So does another router to the same
+//! network, which is another path.
 
 use std::time::Duration;
 
@@ -202,9 +202,9 @@ impl EarlierFrames {
 
 /// The time a path's rules go by. It is read when a request ended with a
 /// frame that may still draw a refusal, for a refusal while the path
-/// remembers such a frame, and to make room in a full table: never for a
-/// request answered on its first frame, which a test holds it to by
-/// counting.
+/// remembers such a frame, and to make room in a full table, and for the
+/// frames [`super::other_frames`] notes: never for a request answered on
+/// its first frame, which a test holds it to by counting.
 pub(super) fn now() -> TokioInstant {
     #[cfg(test)]
     CLOCK_READS.set(CLOCK_READS.get() + 1);

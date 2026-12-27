@@ -1,4 +1,4 @@
-use super::dispatch_context::{DispatchContext, InboundApdu};
+use super::dispatch_context::{DispatchContext, InboundApdu, ReplyLink};
 use super::dispatch_turn::{Turn, TurnOrder};
 use super::receive_end::{LoopEnding, ReceiveEnd, ReceiveEndCell, ReceiveEnding};
 use super::seat::{Inbound, Own};
@@ -448,6 +448,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
         let route_checks = route_checks::RouteChecks::new(
             Arc::clone(&network),
+            Arc::clone(&routed_path_limits),
             network_report_tx.clone(),
             control_drops,
             config.requests.apdu_timeout(),
@@ -685,7 +686,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                     &DispatchContext {
                                         tsm: &task.tsm,
                                         device_table: &task.device_table,
-                                        network: network_dispatch,
+                                        link: ReplyLink {
+                                            network: network_dispatch,
+                                            paths: &task.routed_path_limits,
+                                        },
                                         cov_tx: &task.cov_tx,
                                         event_tx: &task.event_tx,
                                         confirmed_cov_ack_policy: &task.confirmed_cov_ack_policy,
@@ -693,7 +697,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                         device_collision_tx: &task.device_collision_tx,
                                         i_have_tx: &task.i_have_tx,
                                         seg_ack_senders: &task.seg_ack_senders,
-                                        routed_path_limits: &task.routed_path_limits,
                                         decode_warning: &task.decode_warning,
                                         response_warning: &task.response_warning,
                                     },

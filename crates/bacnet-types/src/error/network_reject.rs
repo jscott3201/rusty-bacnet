@@ -49,10 +49,18 @@ pub struct NetworkReject {
     /// the device never received the request. `false` after a retry or a
     /// segment: an earlier one may have reached the device. `false` also
     /// after one frame while the reject may have been for an earlier
-    /// request to the same network through the same router (#3240): a
-    /// reject names no request, so one that comes late can end the next.
+    /// request to the same network through the same router (#3240), or for
+    /// another frame the client sent there, such as the acknowledgment of a
+    /// notification, an unconfirmed request or a Segment-ACK (#3244): a
+    /// reject names no request, so one for any of them can end this one.
     /// Then the device may have received the request, and a write may have
     /// taken effect.
+    ///
+    /// A client that keeps sending such frames to the network hears `false`
+    /// nearly every time. One with many confirmed COV subscriptions behind a
+    /// router acknowledges their notifications all the time, so nearly every
+    /// request refused there is `false`. That is no fault: the reject may
+    /// have been for an acknowledgment.
     pub single_frame: bool,
 }
 
@@ -85,7 +93,7 @@ impl NetworkReject {
     }
 
     /// This reject, for the one frame the request sent, and for no other
-    /// request's: the device never received it.
+    /// frame of the client's: the device never received it.
     #[must_use]
     pub const fn after_one_frame(mut self) -> Self {
         self.single_frame = true;

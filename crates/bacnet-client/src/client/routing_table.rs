@@ -377,6 +377,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let mut rx = self.network_reports();
         *self.routing_query.outstanding.locked() = Some(target.clone());
         let _outstanding = Outstanding(&self.routing_query.outstanding);
+        let noted = (target.station.as_ref()).map(|station| {
+            (self.routed_path_limits).sending_other(Some(&target.hop), station.network)
+        });
         self.network
             .send_routing_table_query(&target.hop, target.station.as_ref())
             .await
@@ -393,6 +396,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 // such as a BACnet/SC link not connected to its hub (#1833).
                 other => RoutingTableError::Send(other),
             })?;
+        drop(noted);
         let mut last_ack = start;
         let mut table = RoutingTable {
             entries: Vec::new(),

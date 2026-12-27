@@ -658,6 +658,21 @@ impl Tsm {
         SegmentTimerExpiration::TimedOut
     }
 
+    /// Whether the device has begun a segmented answer to `owner`'s
+    /// transaction: a segment of it was taken, so the request reached the
+    /// device, also when that answer was given up since
+    /// ([`reset_segmented_response`](Self::reset_segmented_response)).
+    pub(crate) fn answer_has_begun(
+        &self,
+        source_mac: &[u8],
+        invoke_id: u8,
+        owner: &TransactionOwner,
+    ) -> bool {
+        let key = (MacAddr::from_slice(source_mac), invoke_id);
+        (self.pending.get(&key))
+            .is_some_and(|pending| pending.owner.same_as(owner) && pending.segment_generation > 0)
+    }
+
     pub(crate) fn owner_is_current(
         &self,
         source_mac: &[u8],

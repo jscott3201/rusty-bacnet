@@ -419,7 +419,8 @@ async fn a_request_taking_a_segmented_answer_ends_on_a_refusing_reject() {
     assert!(matches!(segment_ack.apdu(), Apdu::SegmentAck(_)));
     rig.reject(&ROUTER, RejectMessageReason::NOT_DIRECTLY_CONNECTED, DNET)
         .await;
-    rejected(task.await.unwrap());
+    // The answer had begun, so the device had the request (#3244).
+    assert!(!rejected(task.await.unwrap()).single_frame);
     assert!(
         timeout(WINDOW, rig.client.segmented_cleanup.wait_processed())
             .await

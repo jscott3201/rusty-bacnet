@@ -254,7 +254,10 @@ async fn full_receive_capacity_aborts_only_the_new_transaction_and_reclaims_its_
     };
     BACnetClient::<LoopbackTransport>::handle_segmented_complex_ack(
         &fixture.client.tsm,
-        &fixture.client.network,
+        &crate::client::dispatch_context::ReplyLink {
+            network: &fixture.client.network,
+            paths: &fixture.client.routed_path_limits,
+        },
         &mut shadow_state,
         InboundSegmentSource {
             mac: SERVER_MAC,

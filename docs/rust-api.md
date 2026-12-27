@@ -529,7 +529,9 @@ farther router that sent it, when the reject came through the first one) and
 sent, so the device never received it. `false` when the device may have it
 and a write may have taken effect: after a retry or a segment, and after one
 frame while the reject may have been for an earlier request through the same
-router to the same network, since a reject names no request (#3240). Its
+router to the same network (#3240) or for another frame of the client's to it,
+such as the acknowledgment of a notification or an unconfirmed request (#3244),
+since a reject names no request. Its
 text names the router in the link's own form (`10.0.0.1:47808`, `mstp:5`,
 `bip6:0x0004D2`, hex on BACnet/SC), the network, the reason by name and
 number, and which of those holds, such as "Reject-Message-To-Network from
@@ -11278,10 +11280,26 @@ was arriving in segments ends the request, has the dispatch task drop the
 reassembly, and sends the device nothing, as when the request's timeout or
 its caller cuts it off.
 
-All of this covers the client's own confirmed requests on the path. Other
-traffic to the same network sits outside it, as before: the client's
-unconfirmed requests, the replies and notifications of a node's server
-role, and traffic through another router to that network.
+All of this covers the client's own confirmed requests on the path. A reject
+for another frame of the client's to that network can end the active request
+too, and since #3244 that request then says that the device may have it
+(`single_frame` is `false`), so nobody repeats a write that was carried out.
+The client notes the time of each such frame: the answers and Segment-ACKs it
+sends to the network's stations, its Aborts, its unconfirmed requests, and its
+requests by local broadcast. A frame counts for the APDU timeout times the
+attempts after its send, for the router it went through, or for every router
+when it was broadcast on this link. A request whose segmented answer has begun
+says so whatever the time. Nothing else changes: the reject ends the request
+at once, and the path's memory, limits and counters stay as they are. The
+notes make no path entry; there are at most 256, and past that the oldest
+frame counts for every path until its time is over. A client that
+acknowledges the notifications of many confirmed COV subscriptions behind one
+router therefore hears `false` for nearly every request refused there.
+
+The replies and notifications of a node's server role still sit outside: a
+reject for one can end the client's request to that network and say that the
+device never got it. Traffic through another router to that network is another
+path's.
 
 ### Property Access
 

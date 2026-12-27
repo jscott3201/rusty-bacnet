@@ -1,4 +1,5 @@
 //! Replies to inbound confirmed requests, separate from outgoing client TSM controls.
+use super::dispatch_context::ReplyLink;
 use super::*;
 use bacnet_network::layer::IssuedApdu;
 use bacnet_network::response_route::ResponseRoute;
@@ -20,7 +21,7 @@ impl InboundReply {
 
 impl<T: TransportPort + 'static> BACnetClient<T> {
     pub(super) async fn send_confirmed_request_reject(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
         reply: InboundReply,
@@ -37,14 +38,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             return;
         }
         if let Err(e) =
-            Self::send_received_reply_apdu(network, &buf, source_mac, source_network, reply).await
+            Self::send_received_reply_apdu(link, &buf, source_mac, source_network, reply).await
         {
             warn!(error = %e, reason = reject_reason.to_raw(), "Failed to send Reject");
         }
     }
 
     pub(super) async fn send_server_abort(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
         reply: InboundReply,
@@ -62,14 +63,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             return;
         }
         if let Err(e) =
-            Self::send_received_reply_apdu(network, &buf, source_mac, source_network, reply).await
+            Self::send_received_reply_apdu(link, &buf, source_mac, source_network, reply).await
         {
             warn!(error = %e, reason = abort_reason.to_raw(), "Failed to send server Abort");
         }
     }
 
     pub(super) async fn send_confirmed_cov_notification_response(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
         invoke_id: u8,
@@ -95,14 +96,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             return;
         }
         if let Err(e) =
-            Self::send_received_reply_apdu(network, &buf, source_mac, source_network, reply).await
+            Self::send_received_reply_apdu(link, &buf, source_mac, source_network, reply).await
         {
             warn!(error = %e, "Failed to send response for COV notification");
         }
     }
 
     pub(super) async fn send_received_reply_apdu(
-        network: &Arc<NetworkLayer<T>>,
+        link: &ReplyLink<'_, T>,
         buf: &[u8],
         reply_mac: &[u8],
         reply_network: &Option<NpduAddress>,
@@ -115,7 +116,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         if !route.requires_direct_response()
             && let Some(reply_tx) = reply.reply_tx
         {
-            let npdu = network.encode_response_for_handoff(
+            let _noted = link.sending(reply_mac, destination);
+            let npdu = link.network.encode_response_for_handoff(
                 IssuedApdu {
                     apdu: buf,
                     next_hop: reply_mac,
@@ -130,7 +132,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             }
         }
         if route.requires_original_route() {
-            return network
+            let _noted = link.sending(reply_mac, destination);
+            return link
+                .network
                 .send_response_apdu_on_issuance(
                     IssuedApdu {
                         apdu: buf,
@@ -145,6 +149,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 .await;
         }
 
-        Self::send_reply_apdu(network, buf, reply_mac, reply_network).await
+        Self::send_reply_apdu(link, buf, reply_mac, reply_network).await
     }
 }

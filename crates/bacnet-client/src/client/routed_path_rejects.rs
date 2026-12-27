@@ -38,10 +38,22 @@
 //! However a request ends, the next one on its path goes out at once. A
 //! request ended by a reject says whether the device can have received it
 //! ([`NetworkReject::single_frame`]). It can't have when the request sent
-//! one frame and the reject was that frame's. It may have after several (a
-//! retry or segments), since an earlier one may have crossed the path, and
-//! after one while the reject may have been for an earlier request's
-//! frame: nobody is to repeat a write for a reject that wasn't its own.
+//! one frame and the reject was that frame's. It may have:
+//!
+//! - after several frames (a retry or segments), since an earlier one may
+//!   have crossed the path;
+//! - after one, while the reject may have been for an earlier request's
+//!   frame ([`frames`]);
+//! - after one, while the reject may have been for another frame of this
+//!   client to that network, such as the acknowledgment of a notification or
+//!   an unconfirmed request ([`other_frames`], #3244);
+//! - once a segment of the device's answer was taken: the request reached
+//!   it, and the reject was for a SegmentACK or an Abort. The transaction
+//!   says so, whatever the time ([`Tsm::answer_has_begun`]).
+//!
+//! Nobody is to repeat a write for a reject that wasn't its own. None of
+//! this decides whether a reject ends the request, which the list above
+//! does.
 //!
 //! What stays possible: any station that can send through the router can
 //! address a reject to this station (DNET this client's network, DADR its
@@ -168,12 +180,21 @@ impl RoutedPathLimits {
         }
     }
 
+    /// Out of line, as [`Self::refused`] is: inlined into the client's
+    /// dispatch task, the two cost every frame it takes 5 instructions
+    /// (#3244).
+    #[inline(never)]
     fn too_long(&self, tsm: &Arc<SyncMutex<Tsm>>, control: &ReceivedNetworkControl, dnet: u16) {
         let Some((active, attempted_npdu, changed)) =
             self.claim_active(&control.source_mac, dnet, control.ingress_sequence)
         else {
             return;
         };
+        // This error claims nothing of the device. The next request's may,
+        // so this one's frame is noted when the reject may have been for
+        // another.
+        let _ =
+            (self.others).may_have_drawn_it(&active.path.immediate_router_mac, active.path.dnet);
         let outcome = tsm.lock().complete_network_refusal_for_owner(
             &active.tsm_mac,
             active.invoke_id,
@@ -191,6 +212,7 @@ impl RoutedPathLimits {
     /// End the active request on the path through the reject's source to
     /// its network with the reject, when [`Self::claim_refused`] ties it to
     /// one.
+    #[inline(never)]
     fn refused(&self, tsm: &Arc<SyncMutex<Tsm>>, reject: &Reject<'_>) {
         let control = reject.control;
         let Some((active, one_frame)) = self.claim_refused(
@@ -200,6 +222,13 @@ impl RoutedPathLimits {
         ) else {
             return;
         };
+        // #3240's record has nothing against the one frame. What else shows
+        // that the device may have it: an answer that has begun, or another
+        // frame the refusal may have been for.
+        let one_frame = one_frame
+            && !(tsm.lock()).answer_has_begun(&active.tsm_mac, active.invoke_id, &active.owner)
+            && !(self.others)
+                .may_have_drawn_it(&active.path.immediate_router_mac, active.path.dnet);
         let refusal = reject.report(&active.path.immediate_router_mac, one_frame);
         tracing::debug!(%refusal, "Routed request ended by its router's reject");
         let _ = tsm.lock().complete_network_refusal_for_owner(
