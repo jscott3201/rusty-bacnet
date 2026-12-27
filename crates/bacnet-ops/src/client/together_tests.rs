@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::test_transport::TestTransport;
-use bacnet_types::enums::AbortReason;
+use bacnet_types::enums::{AbortReason, RejectReason};
 
 use super::read_many_tests::{Script, Service, forwards, rps, scripted};
 use super::tests::{lab_device, lab_on, stop};
@@ -100,4 +100,58 @@ async fn an_object_list_cut_off_by_the_longest_time_says_so() {
     assert_eq!(rps(client.low_level().transport()), 3);
     drop(device);
     stop(client, server).await;
+}
+
+/// Rejects every ReadPropertyMultiple as a service it doesn't have.
+fn refuses_rpm(inner: LoopbackTransport) -> TestTransport {
+    scripted(inner, |service, _, _| match service {
+        Service::Rpm => Script::Reject(RejectReason::UNRECOGNIZED_SERVICE),
+        Service::Rp => Script::Forward,
+    })
+}
+
+/// A bulk read cut short by the longest time gives what it read before and
+/// the refusal as why it stopped: none of the properties it didn't get to
+/// reads as having no value, which is what the device's answer leaving one
+/// out means (#3158). For one cut between two batches, one in the middle of
+/// an object read property by property, and, as the read's own error, one
+/// that got nothing.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_read_cut_short_leaves_no_property_without_a_value() {
+    let wanted = [
+        "ai:1 pv",
+        "ai:1 units",
+        "ai:1 object-name",
+        "ai:1 oos",
+        "ao:1 pv",
+    ];
+    // Twenty rows, sixteen of them in the first request.
+    let two_batches = ["ai:1 pv", "ao:1 pv"].repeat(10);
+    type Link = fn(LoopbackTransport) -> TestTransport;
+    // The requests go a second apart: the refused RPM first, if there is one.
+    let cases: [(Link, &[&str], u64, Option<usize>); 4] = [
+        (forwards, &two_batches, 500, Some(16)),
+        (refuses_rpm, &wanted, 2_500, Some(2)),
+        (refuses_rpm, &wanted, 4_500, Some(4)),
+        (refuses_rpm, &wanted, 500, None),
+    ];
+    for (link, wanted, longest, read) in cases {
+        let (client, server) = lab_on(link).await;
+        let device = lab_device(&client).await;
+        one_a_second(&client);
+        let options = TogetherOptions::new().with_longest(Duration::from_millis(longest));
+        let got = device.together(options, device.read_many(wanted.iter().copied()));
+        match (got.await, read) {
+            (Ok(got), Some(read)) => {
+                assert!(got.stopped.as_ref().is_some_and(time_over), "{got:?}");
+                assert_eq!(got.readings.len(), read, "{got:?}");
+                let values = got.readings.iter().all(|reading| reading.value.is_ok());
+                assert!(values, "{got:?}");
+            }
+            (Err(error), None) => assert!(time_over(&error), "{error:?}"),
+            (got, _) => panic!("{longest} ms: {got:?}"),
+        }
+        drop(device);
+        stop(client, server).await;
+    }
 }
