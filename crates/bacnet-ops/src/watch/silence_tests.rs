@@ -20,6 +20,7 @@ use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 
 mod back;
 mod device;
+mod held_back;
 mod object;
 mod random;
 mod size;

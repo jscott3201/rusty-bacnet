@@ -80,3 +80,7 @@ impl Tries {
         sent
     }
 }
+
+#[cfg(test)]
+#[path = "tries_tests.rs"]
+mod tests;

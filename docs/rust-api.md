@@ -15017,8 +15017,9 @@ An `Update` (`#[non_exhaustive]`) carries:
   and `Lapsed` (a renewal failed), each asked again after a backoff,
   `Unanswered` (the device answers, but not for this point: see "When a
   device stops answering"),
-  `Missing` for a remote address with no router known, `Moved { to }` (a
-  pinned point's device answers there now), `Replaced { watched, found }`
+  `Missing` for a remote address no router was ever known for,
+  `Moved { to }` (a pinned point's device answers there now),
+  `Replaced { watched, found }`
   (another device answers at the point's address now; a following point is
   `Unreachable` for it while the hub looks for its device), `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
