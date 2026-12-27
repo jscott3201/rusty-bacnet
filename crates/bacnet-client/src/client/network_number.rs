@@ -269,9 +269,12 @@ pub(super) struct Discovery {
     /// task checks the path (#2823).
     pub(super) route_cue: Notify,
     /// I-Ams heard with a Max APDU Length Accepted below 50 octets
-    /// ([`BACnetClient::below_minimum_max_apdu_i_ams`], #3159). Last, so
-    /// nothing before it moves.
+    /// ([`BACnetClient::below_minimum_max_apdu_i_ams`], #3159). The I-Am
+    /// counters come last, so nothing before them moves.
     pub(super) below_minimum_i_ams: std::sync::atomic::AtomicU64,
+    /// I-Ams the table had no room for
+    /// ([`BACnetClient::device_table_drops`], #3253).
+    pub(super) no_room_i_ams: std::sync::atomic::AtomicU64,
 }
 
 impl Discovery {
@@ -287,6 +290,7 @@ impl Discovery {
             whole_first_window: SyncMutex::new(None),
             route_cue: Notify::new(),
             below_minimum_i_ams: std::sync::atomic::AtomicU64::new(0),
+            no_room_i_ams: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }

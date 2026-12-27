@@ -2,15 +2,18 @@
 //! behind a router through the router the low-level client's discovery
 //! table holds for it (Clause 6.2.2), never through an instance. A routed
 //! address the table has no row for has no route, and fails with
-//! [`Error::UnknownDevice`] before anything is sent. The requests are the
-//! client's own typed calls to the [`Station`] found here (#2588).
+//! [`Error::UnknownDevice`] before anything is sent, which a handle pinned
+//! to the address puts down to the table when that is full
+//! ([`Device::failed_at`]). The requests are the client's own typed calls to
+//! the [`Station`] found here (#2588).
 
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
 
-use super::DeviceAddress;
+use super::{Device, DeviceAddress};
+use crate::error::OpsError;
 
 /// The station a request to `address` goes to: its MAC for a local one
 /// (one on `client`'s own network too, once it knows the number), and for
@@ -63,5 +66,32 @@ async fn routed_from<T: TransportPort + 'static>(
         None => Err(Error::UnknownDevice {
             device: address.to_string(),
         }),
+    }
+}
+
+impl<T: TransportPort + 'static> Device<T> {
+    /// The low-level client's `error` for this handle's request to `at`, as
+    /// [`OpsError::at`] has it, but for a routed address with no row for
+    /// want of room in the discovery table ([`OpsError::NoRoomForRoute`],
+    /// #3248). A handle pinned there can't get its route back while the
+    /// table is full. A following one has just looked for its device, whose
+    /// answer the table keeps room for (#2833): only when that lookup's may
+    /// have been dropped. Either is asked only for that error.
+    ///
+    /// The last failed lookup at `at` is remembered for
+    /// [`MISS_MEMORY`](super::MISS_MEMORY), so for a following handle whose
+    /// request looked for nothing (a write, say) an earlier lookup within
+    /// that time can be the one this speaks of.
+    pub(crate) fn failed_at(&self, at: &DeviceAddress, error: Error) -> OpsError {
+        let no_room = || match self.follows() {
+            true => self.client.answer_dropped_recently(at),
+            false => self.client.low_level().device_table_full(),
+        };
+        if matches!(error, Error::UnknownDevice { .. }) && !at.is_local() && no_room() {
+            return OpsError::NoRoomForRoute {
+                address: at.clone(),
+            };
+        }
+        OpsError::at(at, error)
     }
 }

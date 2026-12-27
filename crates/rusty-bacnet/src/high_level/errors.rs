@@ -152,6 +152,12 @@ pub(crate) fn ops_err(error: OpsError, style: AddressStyle) -> PyErr {
         OpsError::TableFull { instance } => {
             lookup_error(message, Lookup::unknown(instance.to_string()))
         }
+        // A station behind a router the full table has no row for (#3248):
+        // a lookup that failed too. Only this variant says so: a send that
+        // ran into a limit is the link's own error, as above.
+        OpsError::NoRoomForRoute { address } => {
+            lookup_error(message, Lookup::unknown(address.to_string()))
+        }
         OpsError::UnknownDevice { target, asked } => lookup_error(
             match asked {
                 // Ops' own text names the Rust call that widens the scope.
