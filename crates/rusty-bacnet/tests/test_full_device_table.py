@@ -131,12 +131,23 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
         async def first_point():
             return await anext(await handle.points(["ai:1"]))
 
+        # Before any other lookup, so no miss is remembered: the first read
+        # asks the station and then its network, and the others join it.
         target = rb.RoutedTarget(5, self.STATION)
+        asked = len(self.who_is)
+        async with asyncio.timeout(20):
+            joined = await asyncio.gather(*(
+                self.client.read_property(target, AI_1, P.PRESENT_VALUE) for _ in range(3)),
+                return_exceptions=True)
+        self.assertEqual(len(self.who_is), asked + 2)
+        for error in joined:
+            with self.subTest(way="RoutedTarget, asking or joined", error=error):
+                self.assertIsInstance(error, LookupError)
+                self.assertIs(type(error), rb.BacnetLookupError)
+                self.assertRegex(str(error), "table is full, or was during the lookup")
+
         ways = {
             "device()": lambda: self.client.device("5:0x0a"),
-            # The first asks, and the others join its lookup.
-            "RoutedTarget": lambda: asyncio.gather(*(
-                self.client.read_property(target, AI_1, P.PRESENT_VALUE) for _ in range(3))),
             "RoutedTarget, not asked again": lambda: self.client.read_property_multiple(
                 target, [(AI_1, [(P.PRESENT_VALUE, None)])]),
             "a handle's read": lambda: handle.read("ai:1"),

@@ -166,11 +166,14 @@ pub enum OpsError {
     /// the station may be there or silent; or a request through a handle
     /// pinned to the address found its row gone and the table full; or one
     /// through a handle following an instance looked for its device there
-    /// again, and the rows kept for its answer were taken too. Nothing
-    /// but the lookup's Who-Is was sent. Make room in the table, or name the
-    /// router too, in a request of the low-level client's
-    /// ([`Station::routed`](crate::Station::routed)). A Who-Is that couldn't
-    /// be sent is not this error, but the link's own.
+    /// again, and the rows kept for its answer were taken too. Nothing of
+    /// the request that failed so was sent but a lookup's Who-Is. Requests
+    /// before it in the same call may have gone: this can end a read part
+    /// way, or be the source of a [`ReadBack`](Self::ReadBack) or a
+    /// [`ScPortFault::VerdictUnread`], whose write went through. Make room
+    /// in the table, or name the router too, in a request of the low-level
+    /// client's ([`Station::routed`](crate::Station::routed)). A Who-Is
+    /// that couldn't be sent is not this error, but the link's own.
     NoRoomForRoute {
         /// The station's address.
         address: DeviceAddress,

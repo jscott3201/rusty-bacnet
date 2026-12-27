@@ -77,6 +77,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// table is full. A following one has just looked for its device, whose
     /// answer the table keeps room for (#2833): only when that lookup's may
     /// have been dropped. Either is asked only for that error.
+    ///
+    /// The last failed lookup at `at` is remembered for
+    /// [`MISS_MEMORY`](super::MISS_MEMORY), so for a following handle whose
+    /// request looked for nothing (a write, say) an earlier lookup within
+    /// that time can be the one this speaks of.
     pub(crate) fn failed_at(&self, at: &DeviceAddress, error: Error) -> OpsError {
         let no_room = || match self.follows() {
             true => self.client.answer_dropped_recently(at),
