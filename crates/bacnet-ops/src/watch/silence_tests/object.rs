@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use super::super::Why;
 use super::super::hub::{Lease, Phase, Source, WatchOptions};
 use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, lab_at, settle};
+use super::starts::holds;
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, asks_between, is_live, is_unreachable, live, polling,
     unanswered, values, wait,
@@ -187,10 +188,10 @@ async fn many_silent_objects_are_asked_one_after_each_poll() {
                 })
         })
         .await;
-        // One start between two polls that both took their budget, or as
-        // many short ones as fit.
-        let each = case.budget + 2 * case.one + EVERY;
-        assert!(found <= 21 * each, "{requests:?} {found:?}");
+        // Each start is one in full, as two healthy points were just read,
+        // and holds up the next until the poll after it at most.
+        let each = holds(case.budget + case.one, EVERY);
+        assert!(found <= 20 * each + TICK, "{requests:?} {found:?}");
         let polls = leases[0].snapshot().polls;
         let fit = EVERY.as_nanos() / (case.budget + case.one).as_nanos();
         let fewest = 20 / u64::try_from(fit).unwrap().max(1) - 1;

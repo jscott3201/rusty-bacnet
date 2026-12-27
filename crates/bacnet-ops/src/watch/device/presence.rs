@@ -68,9 +68,10 @@
 //! they wait only if another as long would not be over by then
 //! ([`Device::starts_wait`]). So requests to silent objects never hold up
 //! the healthy points one after another; and where the polls are far apart,
-//! or no point is polled yet, the healthy ones behind them start soon: the
-//! start right after a lost one isn't sent with all the client's attempts
-//! either ([`Line::start_goes`]).
+//! or no point is polled yet, the healthy ones behind them start soon. Nor
+//! are the starts behind a lost one sent with all the client's attempts,
+//! whatever polls go between them, until one is answered
+//! ([`Line::start_goes`]).
 //!
 //! [`WatchOptions::silent_after`]: super::super::hub::WatchOptions::silent_after
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
@@ -176,16 +177,6 @@ struct Target {
     ask: Ask<u32>,
 }
 
-/// What is known of the next start before it goes.
-#[derive(Debug, Clone, Copy)]
-struct NextStart {
-    /// How long it may take: it goes only if it would be over before the
-    /// next poll.
-    takes: Duration,
-    /// How often its first read is sent.
-    attempts: Attempts,
-}
-
 /// A device's presence, and what waits for it.
 #[derive(Debug, Default)]
 pub(super) struct Line {
@@ -214,9 +205,13 @@ pub(super) struct Line {
     cancel_turn: bool,
     /// No start or cancel goes before the next poll.
     held: bool,
-    /// What the last start says of the next, if it went unanswered, or the
-    /// ask that brought a silent object back; `None` once a poll went.
-    next_start: Option<NextStart>,
+    /// How long the next start may take, by the last if that went
+    /// unanswered, or by the ask that brought a silent object back: it goes
+    /// only if that is over before the next poll. `None` once one went.
+    start_takes: Option<Duration>,
+    /// A start went unanswered, the device being there, and none that waited
+    /// behind it was answered yet.
+    starts_short: bool,
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
@@ -262,40 +257,41 @@ impl Line {
     }
 
     /// A start goes: how often its first read is sent. All the client's
-    /// settings allow, but right after one that went unanswered on a device
-    /// that is there, as often as the device's requests have to be: the
-    /// next points may never answer either, and each is asked alone too
-    /// before it counts as silent.
+    /// settings allow, but behind one that went unanswered on a device that
+    /// is there, as often as the device's requests have to be: the next
+    /// points may never answer either, and each is asked alone too before
+    /// it counts as silent. That lasts until one is answered, the device
+    /// was silent, or no start waits any more ([`Line::starts_whole`]).
     pub(super) fn start_goes(&mut self) -> Attempts {
-        let next = self.next_start.take();
-        next.map_or(Attempts::Budget, |next| next.attempts)
+        self.start_takes = None;
+        match self.starts_short {
+            true => Attempts::Most(self.tries.needed()),
+            false => Attempts::Budget,
+        }
     }
 
     /// The start that went took `took` and was left unanswered, the device
     /// being `there` as a probe told: the next may be too.
     pub(super) fn start_lost(&mut self, took: Duration, there: bool) {
-        self.next_start = Some(NextStart {
-            takes: took,
-            attempts: match there {
-                true => Attempts::Most(self.tries.needed()),
-                false => Attempts::Budget,
-            },
-        });
+        self.start_takes = Some(took);
+        self.starts_short = there;
+    }
+
+    /// The next start has every attempt the client's settings allow.
+    pub(super) fn starts_whole(&mut self) {
+        self.starts_short = false;
     }
 
     /// A silent object answered an ask that took `took`, and starts again:
     /// its first read and its subscription may each take as long.
     pub(super) fn start_again(&mut self, took: Duration) {
-        self.next_start = Some(NextStart {
-            takes: 2 * took,
-            attempts: Attempts::Budget,
-        });
+        self.start_takes = Some(2 * took);
     }
 
     /// A poll goes, or there is nothing to poll now.
     pub(super) fn polls(&mut self) {
         self.held = false;
-        self.next_start = None;
+        self.start_takes = None;
         self.gap = true;
     }
 
@@ -461,6 +457,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.unanswered = 0;
         self.line.early = false;
         self.line.cancel_turn = false;
+        self.line.starts_whole();
         self.line.hold();
         self.schedule.idle();
         for row in self.rows.values_mut() {
@@ -539,8 +536,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Whether starts and cancels wait for the next poll: it tells whether
     /// the device is there, or the next start may hold it up.
     pub(super) fn starts_wait(&self) -> bool {
-        let next = self.line.next_start;
-        let held = self.line.held || next.is_some_and(|next| !self.in_time(next.takes));
+        let takes = self.line.start_takes;
+        let held = self.line.held || takes.is_some_and(|takes| !self.in_time(takes));
         held && !self.rows.is_empty()
     }
 

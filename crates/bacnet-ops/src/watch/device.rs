@@ -449,6 +449,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
         self.cancels_first();
+        // With none waiting, a later start holds up no other.
+        if !self.ops.iter().any(|op| matches!(op, Op::Start(_))) {
+            self.line.starts_whole();
+        }
         if self.line.is_silent() && self.rows.is_empty() {
             self.drop_cancels();
         }
@@ -662,6 +666,10 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         let read_first = first.is_ok();
+        let unread = |error: &Error| unreachable(error) || failed_locally(error);
+        if !first.as_ref().is_err_and(unread) {
+            self.line.starts_whole();
+        }
         let read_at = started
             .read_at
             .unwrap_or_else(|| (Instant::now(), std::time::SystemTime::now()));

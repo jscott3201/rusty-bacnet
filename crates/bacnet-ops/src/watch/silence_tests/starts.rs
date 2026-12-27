@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use super::super::PointOptions;
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::{Lost, RPM, ai, settle};
+use super::super::test_lab::{Lost, RPM, ai, object, settle};
 use super::{
     Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
 };
@@ -19,6 +20,9 @@ const DEFAULTS: (u64, u8) = REQUESTS[2];
 
 /// A poll interval much longer than any start.
 const SELDOM: Duration = Duration::from_secs(300);
+
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(3600);
 
 /// A watch start.
 struct Start {
@@ -89,6 +93,16 @@ impl Start {
     }
 }
 
+/// How long a lost start that takes `takes`, sent right after a poll, holds
+/// up the next behind a point polled `every` so often: that waits for the
+/// next poll unless one as long would be over by then.
+pub(super) fn holds(takes: Duration, every: Duration) -> Duration {
+    match 2 * takes <= every {
+        true => takes,
+        false => takes.max(every),
+    }
+}
+
 /// Two silent points hold up those behind them for two lost starts, the
 /// second a short one, however far apart the polls are. So they do behind a
 /// point polled already, unless the next poll is due sooner.
@@ -107,14 +121,36 @@ async fn healthy_points_start_soon_behind_silent_ones() {
 
             let behind = Start::new(6, 2..=3, every, requests).await;
             let took = behind.values().await;
-            let most = match 2 * first <= every {
-                true => first + next,
-                // Each after a poll, which the start before it made late.
-                false => (2 * first).max(2 * every),
-            };
+            let most = holds(first, every) + holds(next, every);
             assert!(took <= most + TICK, "{requests:?}, {every:?}: {took:?}");
             behind.stop().await;
         }
+    }
+}
+
+/// Eight silent points between one polled at the default interval and twenty
+/// others: a poll goes after each lost start, and the next is a short one all
+/// the same. So the twenty have their values within five request budgets at
+/// the client's defaults, and only the first start makes a poll late by more
+/// than what a short one takes past the interval.
+#[tokio::test(start_paused = true)]
+async fn the_polls_between_lost_starts_make_none_longer() {
+    for requests in REQUESTS {
+        let start = Start::new(29, 2..=9, EVERY, requests).await;
+        let from = Instant::now();
+        let (first, next) = start.lost();
+        let took = start.values().await;
+        let most = holds(first, EVERY) + 7 * holds(next, EVERY);
+        assert!(took <= most + TICK, "{requests:?}: {took:?}");
+        if requests == DEFAULTS {
+            assert!(took <= 5 * start.case.budget, "{took:?}");
+        }
+        let polls = start.case.polls(from);
+        let late: Vec<_> = polls.windows(2).map(|two| two[1] - two[0]).collect();
+        assert!(late[0] <= EVERY.max(first) + TICK, "{requests:?}: {late:?}");
+        let most = EVERY.max(next) + TICK;
+        assert!(late[1..].iter().all(|late| *late <= most), "{late:?}");
+        start.stop().await;
     }
 }
 
@@ -196,6 +232,73 @@ async fn a_start_after_a_lost_one_has_the_attempts_the_device_needs() {
         [asked[0].1, asked[1].1]
     });
     assert_eq!(silent, [[4, 2], [2, 2], [2, 2], [4, 2]]);
+    start.stop().await;
+}
+
+/// The number of attempts is what the device needs when the start goes. It
+/// got slow as the last one was lost, all but for the question which device
+/// it is, which is the probe; so the poll between the two told.
+#[tokio::test(start_paused = true)]
+async fn a_start_after_a_poll_has_the_attempts_that_poll_needed() {
+    let start = Start::new(4, 2..=4, EVERY, DEFAULTS).await;
+    let lab = &start.case.lab;
+    let from = Instant::now();
+    let asked = |n| attempts(&lab.lost(from), n, start.case.one);
+    wait(MINUTE, "asked alone", || asked(3).len() == 2).await;
+    {
+        let mut late = lab.quirks.late.lock().unwrap();
+        late.all = start.case.one * 3 / 2;
+        late.question = Some(Duration::ZERO);
+    }
+    wait(5 * MINUTE, "all lost", || {
+        start.leases[1..].iter().all(unanswered)
+    })
+    .await;
+    let first = [2, 3, 4].map(|n| asked(n)[0].1);
+    assert_eq!(first, [4, 1, 2]);
+    start.stop().await;
+}
+
+/// Once no start waits behind a lost one, the next has every attempt: that of
+/// a point added an hour later, which holds up no other start. The one added
+/// with it, behind it, is a short one again.
+#[tokio::test(start_paused = true)]
+async fn a_start_long_after_a_lost_one_has_every_attempt() {
+    let case = Case::start(5, polling(), DEFAULTS).await;
+    case.lab
+        .silent(|quirk| quirk.objects = (2..=5).map(ai).collect());
+    let first = case.watch(3);
+    let from = Instant::now();
+    tokio::time::sleep(HOUR).await;
+    let later = [4, 5].map(|n| (object(ai(n)), PointOptions::default()));
+    let later = case.lab.hub.watch_all(later.into()).unwrap();
+    wait(5 * MINUTE, "lost", || later.iter().all(unanswered)).await;
+    let lost = case.lab.lost(from);
+    let sent = [2, 3, 4, 5].map(|n| attempts(&lost, n, case.one)[0].1);
+    assert_eq!(sent, [4, 1, 4, 1]);
+    assert!(is_live(&first[0]));
+    drop((first, later));
+    case.lab.stop().await;
+}
+
+/// The device is silent for a while between two lost starts: the first once
+/// it is back has every attempt, as at the start of the watch, and those
+/// behind it only what the device needs.
+#[tokio::test(start_paused = true)]
+async fn a_start_after_a_silence_has_every_attempt() {
+    let start = Start::new(7, 2..=7, EVERY, DEFAULTS).await;
+    let lab = &start.case.lab;
+    let lost = |n: usize| unanswered(&start.leases[n - 1]);
+    wait(5 * MINUTE, "two lost", || lost(3)).await;
+    lab.silent(|quirk| quirk.reads = true);
+    let silent = || lab.hub.inner.registry.turns.silent_since().is_some();
+    wait(5 * MINUTE, "silent", silent).await;
+    lab.silent(|quirk| quirk.reads = false);
+    let back = Instant::now();
+    wait(5 * MINUTE, "all lost", || (2..=7).all(lost)).await;
+    let after = lab.lost(back);
+    let sent = [4, 5, 6, 7].map(|n| attempts(&after, n, start.case.one)[0].1);
+    assert_eq!(sent, [4, 1, 1, 1]);
     start.stop().await;
 }
 

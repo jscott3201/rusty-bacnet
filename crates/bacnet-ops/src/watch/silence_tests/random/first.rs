@@ -15,6 +15,10 @@ use super::*;
 
 const SEEDS: Range<u64> = 0..60;
 
+/// Those of the first 600 that found a poll between two lost starts to make
+/// the second as long as the first.
+const FOUND: [u64; 3] = [124, 130, 453];
+
 /// How long until the points that answer have their first values.
 fn within(
     case: &Case,
@@ -23,22 +27,24 @@ fn within(
     lost: usize,
     subscribes: bool,
 ) -> Duration {
-    // A silent object's start is asked in full, and then alone; or, right
-    // after another's, once each. One that would not be over by the next
-    // poll waits for it, and is in full after it: at the shortest interval,
-    // that may be each. So may the first healthy one.
+    // A silent object's start is asked in full, and then alone; behind
+    // another's, once each, until one is answered.
     let full = case.budget + case.one;
-    let start = |input: &u32| match dead.contains(&(input - 1)) {
-        _ if every == EVERY => full + every,
+    let takes = |input: &u32| match dead.contains(&(input - 1)) {
         true => 2 * case.one,
         false => full,
     };
-    let starts = dead.iter().map(start).sum::<Duration>() + 2 * TICK;
-    let mut within = starts;
-    let mut waits = 0;
-    while every > EVERY && within + full >= every * (waits + 1) {
-        within += full;
-        waits += 1;
+    let mut within = dead.iter().map(takes).sum::<Duration>() + 2 * TICK;
+    // The next waits for a poll if one as long would not be over by then:
+    // for less than that, and than what is left of the interval.
+    let wait = |takes: Duration| takes.min(every.saturating_sub(takes));
+    let mut waits: Vec<Duration> = dead.iter().map(|input| wait(takes(input))).collect();
+    waits.sort_unstable();
+    for (poll, wait) in (1..).zip(waits.into_iter().rev()) {
+        if within + full < every * poll {
+            break;
+        }
+        within += wait;
     }
     if lost > 0 {
         // The device may count as silent, each question to it be lost, and
@@ -146,5 +152,5 @@ async fn run(seed: u64) {
 
 #[test]
 fn points_behind_silent_ones_have_their_first_values_soon() {
-    passes(SEEDS, run);
+    passes(FOUND.into_iter().chain(SEEDS), run);
 }
