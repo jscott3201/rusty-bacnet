@@ -6,8 +6,8 @@
 //! **Not a supported API.** Everything here is outside this crate's semver
 //! promise: it changes with the crates that use it, in any release.
 //! Applications start a client with
-//! [`BACnetClient`](crate::client::BACnetClient)'s builders, or a node with
-//! `bacnet-endpoint`, and use their public API instead.
+//! [`BACnetClient`]'s builders, or a node with `bacnet-endpoint`, and use
+//! their public API instead.
 //!
 //! [`NodeClient`] is sealed: only this crate's client implements it.
 //! [`SourceAuditor`] is a callback, which the node implements.
@@ -19,9 +19,15 @@
 //!   request, what it names, and what it came back with.
 //! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
 //!   reads under it, so their request records name them (#3164).
+//! - [`device_table_full_for`] and [`device_answer_dropped`]: how
+//!   `bacnet-ops`'s placement of a device by its instance tells an answer
+//!   the full discovery table dropped from a device that didn't answer, and
+//!   learns of one dropped after it placed the device (#2833).
 
 use std::future::Future;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Instant;
 
 use bacnet_endpoint_core::seat::ClientSeat;
 use bacnet_transport::port::TransportPort;
@@ -30,7 +36,7 @@ use bacnet_types::error::Error;
 use crate::client::outcome::Origin;
 pub use crate::client::source_audit::{AuditedRequest, SourceAuditor};
 pub use crate::client::source_audit_targets::{AuditTarget, AuditedOutcome};
-use crate::client::{ClientConfig, ClientOptions};
+use crate::client::{BACnetClient, ClientConfig, ClientOptions};
 
 /// Run `request`, work the stack does for itself, so that the record of
 /// every request the client sends while polling it names `origin`
@@ -43,6 +49,40 @@ use crate::client::{ClientConfig, ClientOptions};
 /// under.
 pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
     crate::client::outcome::own(origin, request)
+}
+
+/// Whether an answer to `client`'s Who-Is for `instance` alone, sent at
+/// `since` or later, may have been dropped because the discovery table had
+/// no row for it: one was, though rows may have gone since, or the table is
+/// full
+/// ([`BACnetClient::device_table_full`]), and so are the rows it keeps for
+/// such answers, or it keeps none for this Who-Is (sent more than 30
+/// seconds ago, or while 256 other instances were looked for). `since` is
+/// by the discovery table's clock, `bacnet_transport::runtime_clock`.
+pub fn device_table_full_for<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    instance: u32,
+    since: Instant,
+) -> bool {
+    client.device_table_full_for(instance, since)
+}
+
+/// Whether an I-Am for `instance`, which `client` looked for by a Who-Is for
+/// it alone, was dropped `within` a window because the discovery table had
+/// no row for it: a fifth new address, one past the 1,024 rows kept for such
+/// answers, or one later than they are kept. No device event tells of it.
+///
+/// The table remembers the first drop since the latest such Who-Is, and the
+/// last one. For a window that began no later than that Who-Is the answer is
+/// exact, however late it is asked. After another Who-Is for the instance, a
+/// drop from before it is missed once another follows. The window is by the
+/// clock [`device_table_full_for`] names.
+pub fn device_answer_dropped<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    instance: u32,
+    within: &RangeInclusive<Instant>,
+) -> bool {
+    client.device_answer_dropped(instance, within)
 }
 
 /// Keeps [`NodeClient`] to this crate's own client.

@@ -1062,6 +1062,8 @@ mod device_events_tests;
 #[cfg(test)]
 mod device_identity_tests;
 #[cfg(test)]
+mod discovery_reserve_tests;
+#[cfg(test)]
 mod dispatch_turn_tests;
 #[cfg(test)]
 mod event_notification_tests;

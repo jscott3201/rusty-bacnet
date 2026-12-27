@@ -12,8 +12,10 @@ use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, DeviceEventKind};
 use bacnet_client::discovery::DiscoveredDevice;
+use bacnet_client::host::device_table_full_for;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+use bacnet_transport::runtime_clock::now;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::DeviceAddress;
@@ -30,6 +32,9 @@ pub struct Look {
     /// Where the Who-Is goes.
     pub scope: Scope,
     /// The wait for a first answer when no address claims the instance.
+    /// With the discovery table full, an answer later than 30 seconds after
+    /// the Who-Is takes no row there, as for
+    /// [`Client::with_resolve_wait`](crate::Client::with_resolve_wait).
     pub wait: Duration,
 }
 
@@ -148,6 +153,7 @@ pub async fn place_instance<T: TransportPort + 'static>(
             Err(error) => return Ok(failed(error.into())),
         };
         let mut events = client.device_events();
+        let sent = now();
         // A Who-Is the link can't send places nothing: no claim is asked
         // without one, as a handle's placement asks none.
         if let Err(error) = crate::raw::who_is(client, &look.scope, Some(range)).await {
@@ -191,9 +197,10 @@ pub async fn place_instance<T: TransportPort + 'static>(
         } else {
             tokio::time::sleep(settle).await;
         }
-        // A full table drops an I-Am from an address it holds no row for:
-        // the device's own answer may be missing from the claims.
-        if client.device_table_full() {
+        // A full table keeps room for the answers to a Who-Is for one
+        // instance (#2833), but not without end: with none left, the
+        // device's own answer may be missing from the claims.
+        if device_table_full_for(client, instance, sent) {
             return Ok(failed(OpsError::TableFull { instance }));
         }
         claims = self::claims(client, instance, scoped).await;

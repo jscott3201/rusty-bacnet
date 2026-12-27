@@ -131,7 +131,8 @@ async fn a_1000_per_second_burst_stays_bounded_and_counts_every_drop() {
 
 #[test]
 fn drawing_a_full_device_table_at_120x40_fits_the_frame_budget() {
-    // The client's discovery table holds at most 4,096 devices.
+    // What the client's discovery table holds before it drops the devices
+    // nobody asked for.
     let mut app = connected_app();
     for instance in 0..4_096u32 {
         let address = format!(
