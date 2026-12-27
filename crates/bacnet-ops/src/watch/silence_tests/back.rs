@@ -109,7 +109,7 @@ async fn a_question_refused_in_a_poll_and_ignored_alone_hides_no_device() {
 
 /// A device that needs longer than one APDU timeout, and less than two, is
 /// back after a silence as soon as any other: an ask of it gets as many
-/// attempts as its last answer needed.
+/// attempts as its polls needed.
 #[tokio::test(start_paused = true)]
 async fn a_slow_device_is_back_after_a_silence() {
     for requests in RETRIED {

@@ -177,13 +177,14 @@ pub struct WatchOptions {
     ///
     /// These times hold for a device that answers within one APDU timeout. A
     /// slower one's probes, and its points asked alone, are sent as often as
-    /// the last request it answered needed, so each takes that many timeouts
+    /// the requests of its last answered poll had to be, or as any it
+    /// answered since if that is more. So each takes that many timeouts
     /// unanswered, and a slow one is found again as any other. Every fourth
     /// in a row left unanswered goes with more, for a device that got slow
     /// in its silence: a probe of a silent device with all the client's
     /// settings allow; an ask of a silent point with as many as end one
     /// timeout after the next poll is due, if the device has other points to
-    /// poll or to check, and never fewer than its last answer needed. So at
+    /// poll or to check, and never fewer than its other requests need. So at
     /// the defaults, with 10 s between polls, a point whose object alone
     /// takes two attempts to answer is found again, and one that takes three
     /// isn't while others are polled.

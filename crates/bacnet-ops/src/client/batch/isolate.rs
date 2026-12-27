@@ -23,18 +23,16 @@
 //! nothing was answered since the last verdict: none of them answered, the
 //! device is silent, and what was found since its last answer is taken back.
 //!
-//! Every ask here has as many attempts as the last request that the device
-//! answered needed, before this read or in it ([`Tries`]): one for nearly
-//! every device, so it waits one APDU timeout at most, from when it goes
-//! out. After [`MOST_UNANSWERED`] unanswered ones the read ends, the rows it
-//! didn't come to unread and named ([`Found::unasked`]), so a device with
-//! many silent objects doesn't hold up the rest for long.
+//! Every ask here has as many attempts as the device's requests need
+//! ([`Tries`], which learn that from a read answered throughout): one for
+//! nearly every device, so it waits one APDU timeout at most, from when it
+//! goes out. After [`MOST_UNANSWERED`] unanswered ones the read ends, the
+//! rows it didn't come to unread and named ([`Found::unasked`]), so a device
+//! with many silent objects doesn't hold up the rest for long.
 //!
 //! On a device that takes no ReadPropertyMultiple nothing asks a property
 //! in two ways, so one that goes unanswered is asked once more: one lost
 //! answer never makes it silent.
-
-use std::num::NonZeroU8;
 
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_transport::port::TransportPort;
@@ -91,7 +89,7 @@ pub(crate) struct Probes<K> {
     /// How many unanswered in a row make the device silent.
     pub(crate) count: usize,
     /// Each has every attempt the client's settings allow, and not as many
-    /// as the device needed last.
+    /// as the device needs.
     pub(crate) in_full: bool,
     /// How often the device's requests have to be sent, for whatever the
     /// caller asks it beside the probes.
@@ -157,9 +155,6 @@ pub(crate) struct Way<'a, T: TransportPort + 'static> {
     device: &'a DeviceAddress,
     path: Station,
     tries: &'a Tries,
-    /// As many attempts as the device needed when the read began. A probe
-    /// answered at once says nothing of an object that is slower.
-    needed: NonZeroU8,
 }
 
 impl<'a, T: TransportPort + 'static> Way<'a, T> {
@@ -181,14 +176,12 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
             device,
             path: path_to(client, device).await?,
             tries,
-            needed: tries.needed(),
         })
     }
 
-    /// As many attempts as the device needed last, before this read or in
-    /// it.
+    /// As many attempts as the device's requests need.
     pub(crate) fn needed(&self) -> Attempts {
-        Attempts::Most(self.needed.max(self.tries.needed()))
+        Attempts::Most(self.tries.needed())
     }
 
     /// The limits, and what learns from a request sent with `attempts`.
@@ -245,15 +238,18 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         Probed { missed, end }
     }
 
-    /// One ReadPropertyMultiple for `batch`, sent as often as the device
-    /// needed last.
+    /// One ReadPropertyMultiple for `batch`, sent with `attempts`.
     ///
     /// # Errors
     ///
     /// The device's, the way's or the client's failure of the request.
-    pub(crate) async fn batch<K: Copy>(&self, batch: &[BatchRow<K>]) -> Result<Read<K>, Error> {
+    pub(crate) async fn batch<K: Copy>(
+        &self,
+        batch: &[BatchRow<K>],
+        attempts: Attempts,
+    ) -> Result<Read<K>, Error> {
         let at = (self.device, &self.path);
-        let sending = self.sending(self.needed());
+        let sending = self.sending(attempts);
         rpm_batch(self.client, sending, at, batch, None).await
     }
 }
@@ -273,8 +269,12 @@ pub(crate) async fn read<K: Copy + PartialEq, T: TransportPort + 'static>(
     probes: &Probes<K>,
 ) -> Result<Isolated<K>, Error> {
     let at = (way.device, &way.path);
-    let sending = way.sending(Attempts::Budget);
-    let mut read = read_within(way.client, sending, at, room, rows, rpm, &NEVER_STOPPED).await?;
+    let poll = way.tries.of_a_poll();
+    let sending = (way.limits, Some((&poll, Attempts::Budget)));
+    let read = read_within(way.client, sending, at, room, rows, rpm, &NEVER_STOPPED).await;
+    let answered = read.as_ref().is_ok_and(|read| read.stopped.is_none());
+    way.tries.learn(&poll, answered);
+    let mut read = read?;
     let Some(unanswered) = read.unanswered.take() else {
         return Ok(Isolated { read, found: None });
     };
@@ -533,7 +533,11 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
         let mut whole = before.whole;
         let fits = row.wanted.len() <= self.room;
         if self.rpm && fits && !whole {
-            match self.way.batch(std::slice::from_ref(row)).await {
+            match self
+                .way
+                .batch(std::slice::from_ref(row), self.way.needed())
+                .await
+            {
                 Ok(mut read) => {
                     self.answered();
                     let read = read.pop().map_or(Err(Missing), |(_, read)| read);

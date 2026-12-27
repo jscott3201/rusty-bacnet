@@ -124,8 +124,9 @@ async fn a_size_learnt_holds_for_every_hub_of_the_client() {
 }
 
 /// One hour after a size was learnt, one larger request tests it after a
-/// poll. Answered, full batches come back; unanswered, no point changes
-/// state, no poll is late, and it is tested once an hour.
+/// poll. Answered, full batches come back; unanswered, with as many attempts
+/// as end one timeout after the next poll is due, no point changes state, no
+/// poll is later than that, and it is tested once an hour.
 #[tokio::test(start_paused = true)]
 async fn a_size_learnt_is_tested_an_hour_later() {
     for requests in LONG {
@@ -143,9 +144,13 @@ async fn a_size_learnt_is_tested_an_hour_later() {
             }
             let from = Instant::now();
             let oldest = live(&all, HOUR + 2 * EVERY).await;
-            assert!(oldest <= EVERY + TICK, "{oldest:?}");
+            // With the client's defaults that is two attempts.
+            let attempts = if requests.1 > 0 { 2 } else { 1 };
+            let late = if takes { 0 } else { attempts - 1 };
+            assert!(oldest <= EVERY + case.one * late + TICK, "{oldest:?}");
             let lost = case.lab.lost(from);
-            assert_eq!(lost.len(), usize::from(!takes), "{lost:?}");
+            let expected = if takes { 0 } else { attempts as usize };
+            assert_eq!(lost.len(), expected, "{lost:?}");
             assert_eq!(case.lab.sent(RP, from), 0);
             let after = Instant::now();
             live(&all, 6 * EVERY).await;
@@ -223,4 +228,39 @@ async fn the_question_left_out_is_asked_an_hour_later() {
     );
     drop(leases);
     case.lab.stop().await;
+}
+
+/// A device that dropped large requests takes them again, but only at the
+/// second attempt, and small ones at once, or so too: the test of the size
+/// an hour later has the attempts for that, even where slow polls leave no
+/// room for them, so the limit goes, and doesn't come back.
+#[tokio::test(start_paused = true)]
+async fn a_size_that_takes_longer_comes_back() {
+    let timings = [((1, 3), false), ((6, 3), false), ((6, 3), true)];
+    for (requests, all_slow) in timings {
+        let case = Case::start(16, values(), requests).await;
+        let leases = case.watch(16);
+        let all: Vec<&Lease> = leases.iter().collect();
+        tokio::time::sleep(EVERY / 2).await;
+        let above = NAME + 8 * ROW;
+        case.lab.silent(|silent| silent.above = Some(above));
+        live(&all, 3 * (EVERY + case.budget + case.one)).await;
+        assert!(case.lab.client.rpm_limit(&lab_at()).is_some());
+        case.lab.silent(|silent| silent.above = None);
+        let slow = case.one * 3 / 2;
+        {
+            let mut late = case.lab.quirks.late.lock().unwrap();
+            late.above = Some((above, slow));
+            late.all = if all_slow { slow } else { Duration::ZERO };
+        }
+        let from = Instant::now();
+        live(&all, HOUR + 2 * EVERY).await;
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{requests:?}");
+        // Nothing was lost, and nothing more was asked than the test.
+        assert_eq!((case.lab.lost(from), case.lab.sent(RP, from)), (vec![], 0));
+        live(&all, 6 * EVERY).await;
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{requests:?}");
+        drop(leases);
+        case.lab.stop().await;
+    }
 }

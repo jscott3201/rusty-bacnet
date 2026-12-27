@@ -15122,7 +15122,8 @@ has answered before, once and without retries (but see "Slower devices").
 - **Every point answered alone.** Twice in a row, and the size of the request
   was the fault: the client halves the most properties it asks that address for
   at a time, tests the larger size once an hour, and keeps what it learned for
-  every hub and for paged reads.
+  every hub and for paged reads. That test may take until one timeout after the
+  next poll is due, as a large request may need longer than the others.
 
 One poll sends at most four such requests that go unanswered, so an object
 that never answers doesn't hold up the others for long. The points it didn't
@@ -15133,9 +15134,11 @@ doesn't do any of this.
 timeout; for one, no other point waits longer than the poll interval and one
 timeout for an ask of a silent point. A slower device is read with the client's
 retries, so the hub gives its probes and its asks of one point as many attempts
-as the last request the device answered needed. One that takes a timeout and a
-half has two: it is reported one timeout later when it is gone, and found again
-as any other. The next answer in time sets that back to one.
+as the requests of its last answered poll needed, or any it answered since if
+that is more. One that takes a timeout and a half has two: it is reported one
+timeout later when it is gone, and found again as any other. A poll answered in
+time sets that back to one. A quick answer to anything else doesn't, as a
+gateway may name itself at once and need longer for its points.
 
 Every fourth of those in a row left unanswered goes with more, so one that got
 slow during its silence is found too. For a silent device that is every attempt

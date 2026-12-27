@@ -2,8 +2,8 @@
 //! device's polls and starts, to tell a silent device from a silent object
 //! or a request too large for it.
 //!
-//! Each has as many attempts as the device needed last ([`Tries`]) unless
-//! the scheduler says how many, one for nearly every device, so it waits one
+//! Each has as many attempts as the device needs ([`Tries`]) unless the
+//! scheduler says how many, one for nearly every device, so it waits one
 //! APDU timeout at most from when it goes out. It is charged to the hub and
 //! recorded as [`Origin::WatchPoll`], whatever job it belongs to.
 //! [`isolate`] says how a device's answers and silences are read.
@@ -101,8 +101,9 @@ pub(super) async fn alone<T: TransportPort + 'static>(
     found
 }
 
-/// Send the device at `address` one ReadPropertyMultiple for `rows`: the
-/// test of a limit its silence taught. The values are dropped.
+/// Send the device at `address` one ReadPropertyMultiple for `rows` with
+/// `attempts`: the test of a limit its silence taught. The values are
+/// dropped.
 ///
 /// # Errors
 ///
@@ -110,13 +111,13 @@ pub(super) async fn alone<T: TransportPort + 'static>(
 pub(super) async fn large<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
-    rows: Vec<BatchRow<u32>>,
+    (rows, attempts): (Vec<BatchRow<u32>>, Attempts),
     tries: Tries,
 ) -> Result<(), Error> {
     let client = &inner.client;
     let ask = async {
         let way = Way::to(client.low_level(), client.limits(), &address, &tries).await?;
-        way.batch(&rows).await.map(drop)
+        way.batch(&rows, attempts).await.map(drop)
     };
     with_origin(Origin::WatchPoll, ask).await
 }

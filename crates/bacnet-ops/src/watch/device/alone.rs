@@ -34,12 +34,14 @@
 //! of one kind don't keep the other waiting. Whatever comes of the ask, the
 //! next goes an interval later at the earliest.
 //!
-//! **How often each is sent.** As often as the last request the device
-//! answered had to be, which is once for nearly every device; each fourth in
-//! a row left unanswered, as often as the client's settings allow, for one
-//! that got slow meanwhile. But no more often than ends one APDU timeout
-//! after the next poll is due: the healthy points are read first, and wait
-//! no longer than that for an ask still out. Only a device whose own polls
+//! **How often each is sent.** As often as the device's requests have to be
+//! ([`Tries`](crate::client::tries::Tries)), which is once for nearly every
+//! device; each fourth in a row left unanswered, as often as the client's
+//! settings allow, for one that got slow meanwhile, and so is each test of a
+//! size, as a large request may take longer than any other. But no more
+//! often than ends one APDU timeout after the next poll is due: the healthy
+//! points are read first, and wait no longer than that for an ask still
+//! out. Only a device whose own polls
 //! take most of the interval may have them wait longer, for each fourth ask
 //! of one, which goes as often as its polls do at least: a point that
 //! answers as the others do is never out for good ([`Device::attempts`]).
@@ -240,7 +242,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if !unproven.is_empty() {
             return Some(self.alone_job(Purpose::Proof, unproven, now));
         }
-        if let Some(job) = self.size_job() {
+        if let Some(job) = self.size_job(now) {
             return Some(job);
         }
         // What waits by poll instants is due at the one its wait ends at.
@@ -310,7 +312,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// How many attempts an ask of the point `process` gets, sent for
-    /// `purpose` at `at`: as many as the device's last answer needed, or, as
+    /// `purpose` at `at`: as many as the device's requests need, or, as
     /// each fourth in a row left unanswered, all the client's settings
     /// allow; but no more than fit before the next poll. A fourth has what
     /// the device needed in any case: where a slow device's polls leave no
@@ -367,9 +369,13 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The test of the limit the device's silence taught, if it is due: one
-    /// request larger than that, of the points polled together. `None` too
-    /// when they make none.
-    fn size_job(&mut self) -> Option<Job> {
+    /// request larger than that, of the points polled together, sent `at`
+    /// then. `None` too when they make none.
+    ///
+    /// It has all the attempts that fit before the next poll, as the limit
+    /// may be all that keeps the device quick: one that needs two for a
+    /// large request and one for each small one would seem not to take it.
+    fn size_job(&mut self, at: Instant) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         let client = &inner.client;
         if client.refused_rpm(&self.address) {
@@ -381,11 +387,12 @@ impl<T: TransportPort + 'static> Device<T> {
         if !client.take_size_test(&self.address, size) {
             return None;
         }
-        let rows = batch.to_vec();
+        let attempts = Attempts::Most(tries.needed()).max(self.fitting(at));
+        let test = (batch.to_vec(), attempts);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
         Some(Box::pin(async move {
-            let test = asks::large(inner, address, rows, tries);
+            let test = asks::large(inner, address, test, tries);
             Done::Sized(size, charged(account, test).await)
         }))
     }

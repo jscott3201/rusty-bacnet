@@ -122,6 +122,12 @@ impl Silent {
 pub(in crate::watch) struct Late {
     /// Every confirmed request.
     pub(in crate::watch) all: Duration,
+    /// In place of that, a ReadProperty of its Device object by the
+    /// wildcard instance, as from a gateway that answers for itself at once.
+    pub(in crate::watch) question: Option<Duration>,
+    /// At least this for each ReadPropertyMultiple with more than so many
+    /// octets of service data.
+    pub(in crate::watch) above: Option<(usize, Duration)>,
     /// Those that name this object.
     pub(in crate::watch) object: Option<(ObjectIdentifier, Duration)>,
     /// How late the requests out are answered, by invoke ID.
@@ -132,11 +138,21 @@ impl Late {
     /// Request `invoke` of `service`, with service data `data`, goes to the
     /// device.
     pub(super) fn asked(&mut self, invoke: u8, service: u8, data: &[u8]) {
-        let slow = self.object.filter(|(object, _)| {
-            let named = named(service, data);
-            named.iter().any(|(asked, _)| asked == object)
-        });
-        let late = slow.map_or(self.all, |(_, late)| late.max(self.all));
+        let named = named(service, data);
+        let names = |object: &ObjectIdentifier| named.iter().any(|(asked, _)| asked == object);
+        let wildcard = |(object, _): &(ObjectIdentifier, _)| {
+            object.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE
+        };
+        let question = self
+            .question
+            .filter(|_| service == RP && named.iter().any(wildcard));
+        let large = self
+            .above
+            .filter(|(most, _)| service == RPM && data.len() > *most);
+        let slow = self.object.filter(|(object, _)| names(object));
+        let late = [large.map(|(_, late)| late), slow.map(|(_, late)| late)];
+        let late = late.into_iter().flatten().max().unwrap_or_default();
+        let late = late.max(question.unwrap_or(self.all));
         self.out.insert(invoke, late);
     }
 

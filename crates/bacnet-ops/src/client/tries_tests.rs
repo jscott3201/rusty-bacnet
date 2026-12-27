@@ -20,7 +20,7 @@ async fn after(tries: &Tries, resent: u8, ended: Result<(), Error>) -> u8 {
 }
 
 #[tokio::test]
-async fn only_an_answer_says_how_often_a_device_must_be_asked() {
+async fn any_answer_raises_how_often_a_device_must_be_asked() {
     let tries = Tries::default();
     assert_eq!(tries.needed().get(), 1);
     assert_eq!(after(&tries, 1, Ok(())).await, 2);
@@ -32,12 +32,32 @@ async fn only_an_answer_says_how_often_a_device_must_be_asked() {
     for held in [TogetherError::TimeOver, TogetherError::GateHeld] {
         assert_eq!(after(&tries, 0, Err(held.into())).await, 2);
     }
-    // Its refusal is an answer, and one in time says that one is enough.
+    // Its refusal is an answer. One in time says nothing of what else may
+    // be asked.
     let refused = Error::Remote(RemoteError::Abort {
         reason: AbortReason::OTHER,
     });
     assert_eq!(after(&tries, 2, Err(refused)).await, 3);
-    assert_eq!(after(&tries, 0, Ok(())).await, 1);
+    assert_eq!(after(&tries, 0, Ok(())).await, 3);
+}
+
+/// To the most that a request of it needed, and no less while one of them
+/// went unanswered.
+#[tokio::test]
+async fn only_an_answered_poll_lowers_it() {
+    let tries = Tries::default();
+    assert_eq!(after(&tries, 3, Ok(())).await, 4);
+    let poll = tries.of_a_poll();
+    assert_eq!(after(&poll, 1, Ok(())).await, 2);
+    assert_eq!(after(&poll, 0, Ok(())).await, 2);
+    tries.learn(&poll, false);
+    assert_eq!(tries.needed().get(), 4);
+    tries.learn(&poll, true);
+    assert_eq!(tries.needed().get(), 2);
+    // One that wasn't raises it all the same.
+    assert_eq!(after(&poll, 2, Ok(())).await, 3);
+    tries.learn(&poll, false);
+    assert_eq!(tries.needed().get(), 3);
 }
 
 /// The fewer attempts are the smaller, so a cap is the lesser of two.

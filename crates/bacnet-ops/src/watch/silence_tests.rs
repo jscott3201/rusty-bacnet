@@ -21,6 +21,7 @@ use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 mod alone;
 mod back;
 mod device;
+mod gateway;
 mod held_back;
 mod object;
 mod random;
