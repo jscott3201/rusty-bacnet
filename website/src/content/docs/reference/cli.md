@@ -195,7 +195,7 @@ Options:
 - `--log-file <FILE>`: Also write log lines to this file (the in-app log pane is `L`).
 - `--max-rate <N>`: Most confirmed requests a second the device browser and the watch list send together, across all devices (0 for no cap). Each device has at most one outstanding at a time either way. Default: `20`.
 - `--cov-lifetime <SECS>`: Lifetime of the watch list's COV subscriptions, in seconds. They are renewed before it runs out and cancelled on exit. Default: `300`.
-- `--poll-interval <SECS>`: Least time between two polls of a watched point a device won't report by COV, in seconds. Default: `10`.
+- `--poll-interval <SECS>`: Time from the start of one poll to the start of the next, for the watched points a device won't report by COV, in seconds. Default: `10`.
 - `--capture-ring <N>`: Frames the Capture screen keeps; past that the oldest go. Default: `50000`.
 - `--capture-device <DEVICE>`: Also capture B/IP traffic on the -p port from this network device with libpcap, for the Capture screen (needs the pcap feature and capture rights).
 
@@ -635,6 +635,7 @@ Arguments:
 Options:
 
 - `--start <START>`: Start position. Default: `0`.
+- `--profile <NAME>`: The profile whose transport sends it and whose audit log records it first. A File on a device whose Network Ports can't be read goes only with one, from a person at a terminal (#3117); transport flags are refused with it.
 
 ### bacnet mstp-ports
 

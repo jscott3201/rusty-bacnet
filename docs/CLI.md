@@ -639,7 +639,7 @@ flag for the other transport (say `--port` on an SC profile) is an error.
 | `--log-file <FILE>` | | Append log lines to this file as well as the in-app log pane |
 | `--max-rate <N>` | `20` | Confirmed requests a second across the browser and the watch list; 0 for no cap |
 | `--cov-lifetime <SECS>` | `300` | Lifetime of the watch list's COV subscriptions, 10 to 28800 |
-| `--poll-interval <SECS>` | `10` | Least time between two polls of a watched point, 1 to 3600 |
+| `--poll-interval <SECS>` | `10` | Time from the start of one poll of the watched points to the start of the next, 1 to 3600 |
 | `--capture-ring <N>` | `50000` | Frames the Capture screen keeps, 1 to 1000000, at about 0.5 to 1 KB each; the oldest go first |
 | `--capture-device <DEVICE>` | | Also capture B/IP datagrams on the `-p` port from this network device with libpcap (the `pcap` feature; capture rights needed) |
 
@@ -1058,10 +1058,11 @@ subscriptions the session holds. A renewal that fails turns the row to
 polling and it subscribes again later, waiting longer each time it fails.
 Routed rows subscribe too (#1790). A device that refuses COV is polled instead: one
 ReadPropertyMultiple per device for up to 16 rows (asked again a row at a
-time when the answer would be too large), a point at most every
-`--poll-interval` seconds (default 10) counted from the end of its last
-poll, and within the shared `--max-rate`; a device that stops answering is
-polled again after a wait that doubles up to a minute. The watch list keeps
+time when the answer would be too large), a point every
+`--poll-interval` seconds (default 10) counted from the start of a poll,
+skipping one due while the last still runs, and within the shared
+`--max-rate`; a device that stops answering is polled again after a wait
+that doubles up to a minute. The watch list keeps
 at most one of its own requests outstanding per device. The browser keeps
 its own one-per-device limit, so a device you browse while watching can
 have one of each, and the renewals are sent by the client outside both

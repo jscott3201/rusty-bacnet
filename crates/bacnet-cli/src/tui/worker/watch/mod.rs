@@ -64,7 +64,7 @@ pub(crate) const DEFAULT_REQUEST_BUDGET: Duration = Duration::from_secs(24);
 pub(crate) struct WatchOptions {
     /// Subscription lifetime in seconds.
     pub(crate) lifetime: u32,
-    /// Least time between two polls of a device.
+    /// The time from the start of one poll of a device to the next.
     pub(crate) poll_every: Duration,
     /// The profile workspace, where CSV logs go.
     pub(crate) workspace: Option<PathBuf>,

@@ -573,7 +573,8 @@ impl PyWatch {
         u64::from(self.settings.lifetime.secs()) * 1000
     }
 
-    /// The least time between two polls of the device, in milliseconds.
+    /// The time from the start of one poll of the device to the start of
+    /// the next, in milliseconds.
     #[getter]
     fn poll_interval_ms(&self) -> u64 {
         u64::try_from(self.settings.poll_every.as_millis()).unwrap_or(u64::MAX)

@@ -7,7 +7,8 @@ use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleACK};
 use bacnet_transport::port::ReceivedNpdu;
 use bytes::BytesMut;
 
-use super::{Quirks, RPM, is_ack_of};
+use super::link::is_ack_of;
+use super::{Quirks, RPM};
 
 /// What is done to an answer's results.
 pub(in crate::watch) type Alter = fn(&mut Vec<ReadAccessResult>);
