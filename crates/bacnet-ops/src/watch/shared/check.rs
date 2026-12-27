@@ -21,13 +21,14 @@
 //! disagrees with any number.
 //!
 //! One disagreeing read marks the point suspect; its value is delivered
-//! as any check read's is. The point's next poll turn reads it again, and
-//! only a second read that still disagrees, with no notification of the
-//! point processed in between, finds the subscription silent. Any
-//! notification of the subscription counts, whichever properties it
-//! carries: one processed after a read was asked keeps that read from
-//! disagreeing, and one processed after the first read clears the
-//! suspicion, as does a confirming read that agrees or gives no value.
+//! as any check read's is. The point is read again once a poll interval has
+//! passed since that read came back, and only a second read that still
+//! disagrees, with no notification of the point processed in between, finds
+//! the subscription silent. Any notification of the subscription counts,
+//! whichever properties it carries: one processed after a read was asked
+//! keeps that read from disagreeing, and one processed after the first read
+//! clears the suspicion, as does a confirming read that agrees or gives no
+//! value.
 //!
 //! A notification of the watched property that came while a read was out
 //! is newer than the read: the read says nothing then, and leaves the rows
@@ -176,7 +177,7 @@ pub(in crate::watch) enum Verdict {
     /// Nothing against the subscription: the read agreed, gave no value,
     /// or a notification came while it was out.
     Agrees,
-    /// The read disagreed, the first to: read again at the next poll turn.
+    /// The read disagreed, the first to: read again a poll interval later.
     Suspect,
     /// The read that followed a disagreeing one disagreed too, with no
     /// notification processed since the first was asked.

@@ -7,8 +7,13 @@
 //! - A poll that runs past an instant skips it, and the next goes at the
 //!   first instant after its end. No two polls are out at once, and none
 //!   follows another without a wait.
-//! - A poll that goes late, the device's other work or its gate having
-//!   held it up, moves no instant.
+//! - A poll that starts late, the device's other work having held it up,
+//!   has the instants counted from its own start, so the next is still an
+//!   interval away. Up to one tick of the scheduler isn't late: the
+//!   instants stay where they are, and don't drift by what a wake-up takes.
+//! - A wait at the device's gate, or for a place at the client's rate, lies
+//!   inside the poll, which started before it: it is time the poll takes,
+//!   and no late start.
 //! - The first poll after a silence starts the instants again, and so does
 //!   the first after an instant with nothing to read. A polled point's
 //!   first read stands in for a poll while there are no instants.
@@ -16,6 +21,8 @@
 use std::time::Duration;
 
 use tokio::time::Instant;
+
+use super::TICK;
 
 /// The instants a device's polls are due at.
 #[derive(Debug, Default)]
@@ -31,6 +38,12 @@ impl Schedule {
         self.due.is_none_or(|due| due <= now)
     }
 
+    /// The instant after `now` the next poll is due at, for the scheduler to
+    /// wake at; `None` when one is due already.
+    pub(super) fn next(&self, now: Instant) -> Option<Instant> {
+        self.due.filter(|due| *due > now)
+    }
+
     /// Nothing was there to read at an instant: the next poll starts them
     /// again.
     pub(super) fn idle(&mut self) {
@@ -38,13 +51,11 @@ impl Schedule {
     }
 
     /// A poll that is due starts at `now`, the first since a silence if
-    /// `anew`; polls are `every` apart. Returns the instant it is for, the
-    /// last one before it.
-    pub(super) fn started(&mut self, now: Instant, every: Duration, anew: bool) -> Instant {
-        let due = match self.due {
-            Some(due) if !anew => due + every * passed(due, now, every),
-            _ => now,
-        };
+    /// `anew`. Returns the instant it is for: the one it was due at, or its
+    /// start when that is later by more than a tick.
+    pub(super) fn started(&mut self, now: Instant, anew: bool) -> Instant {
+        let in_time = |due: &Instant| now.saturating_duration_since(*due) <= TICK;
+        let due = self.due.filter(|due| !anew && in_time(due)).unwrap_or(now);
         self.due = Some(due);
         due
     }

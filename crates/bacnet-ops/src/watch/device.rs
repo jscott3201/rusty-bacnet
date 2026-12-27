@@ -122,6 +122,9 @@ struct Row {
     /// When its subscription was made or its last check read was due
     /// ([`polls`]).
     checked: Option<Instant>,
+    /// When the check read that last disagreed came back, if the last one
+    /// did ([`polls`]).
+    suspected: Option<Instant>,
     /// When a check read last found its subscription silent, and the wait
     /// before it subscribed again ([`polls`]).
     silenced: Option<(Instant, Duration)>,
@@ -288,6 +291,11 @@ pub(super) async fn run<T: TransportPort + 'static>(
             }
             continue;
         }
+        // A poll goes at its instant, not at the tick after it.
+        let poll = device
+            .schedule
+            .next(Instant::now())
+            .filter(|_| job.is_none());
         // Unbiased: a flood of wake-ups can't keep the job or the tick
         // unpolled. Any order is safe, as each turn takes in everything
         // noted before it waits, and a wake-up not taken stays stored.
@@ -299,6 +307,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
                 job = None;
                 device.done(done);
             }
+            () = tokio::time::sleep_until(poll.unwrap_or_else(Instant::now)), if poll.is_some() => {}
             _ = tick.tick() => device.tick(),
         }
     }
@@ -323,6 +332,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 resubscribe: None,
                 capped: false,
                 checked: None,
+                suspected: None,
                 silenced: None,
             };
             self.ops.push_back(Op::Start(process));

@@ -2,7 +2,7 @@
 //! ride in them (#3137).
 //!
 //! A poll reads every polled point of the device together, one `poll_every`
-//! after the last poll was due ([`schedule`]), or after the backoff of a
+//! after the last poll started ([`schedule`]), or after the backoff of a
 //! device that stopped answering. With [`WatchOptions::check_every`] set, a
 //! subscribed point whose last check was due (or its subscription made)
 //! that long ago is read in the same poll, under the same limits: the
@@ -13,11 +13,15 @@
 //! A check read's answer goes to its point if the point is still
 //! subscribed when it comes ([`Shared::check`]); one that comes after the
 //! point was capped, lapsed or removed changes nothing. One that disagrees
-//! with what the device last reported marks the point suspect, and the
-//! device's next poll, not the next check, reads it again. Only that read
+//! with what the device last reported marks the point suspect. The first of
+//! the device's polls to go a `poll_every` or more after that read came back
+//! reads the point again, and the polls before it leave the point out,
+//! whether or not a check is due: two polls can lie close together, and a
+//! notification still under way has that long to come. Only that read
 //! disagreeing too, with no notification of the point in between, finds
 //! the subscription silent: silence is seen within one check interval and
-//! one poll interval. That stops its renewals and polls the point with
+//! two poll intervals, beside the time the reads take. That stops its
+//! renewals and polls the point with
 //! [`Why::Silent`], subscribed again after `retry_cov`'s first wait, and
 //! after its next each time the point is found silent again with no
 //! notification of it in between but its subscription's first (longer only
@@ -84,12 +88,16 @@ impl<T: TransportPort + 'static> Device<T> {
             .filter(|(_, row)| matches!(row.mode, Mode::Polled))
             .map(|(process, row)| jobs::poll_row(reads, *process, &row.shared.point, None))
             .collect();
-        // A point whose last check disagreed is read again at once.
         let checked = |row: &Row| {
             let every = options.check_every?;
-            let since = now.saturating_duration_since(row.checked?);
-            let cov = matches!(row.mode, Mode::Cov(..));
-            (cov && (since >= every || row.shared.suspect())).then_some(())
+            // A point whose last check disagreed is read again without
+            // waiting for its next, but not before a notification of what
+            // that read found has had a poll interval to come.
+            let due = match row.suspected.filter(|_| row.shared.suspect()) {
+                Some(back) => back + options.poll_every,
+                None => row.checked? + every,
+            };
+            (matches!(row.mode, Mode::Cov(..)) && due <= now).then_some(())
         };
         let processes: BTreeSet<u32> = self
             .rows
@@ -108,7 +116,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // Still set, a backoff that is over: no poll was answered since.
         let silent = self.retry_at.is_some();
         let asked = Asked {
-            due: self.schedule.started(now, options.poll_every, silent),
+            due: self.schedule.started(now, silent),
             at: now,
         };
         self.checking = (!processes.is_empty()).then_some(Checking { asked, processes });
@@ -212,10 +220,12 @@ impl<T: TransportPort + 'static> Device<T> {
         // Counted from when it was due, as the polls are: a check as often
         // as the polls rides in each, however long they take.
         row.checked = Some(asked.due);
-        if row.shared.check(seq, read, asked.at) != Verdict::Silent {
+        let verdict = row.shared.check(seq, read, asked.at);
+        let now = Instant::now();
+        row.suspected = (verdict == Verdict::Suspect).then_some(now);
+        if verdict != Verdict::Silent {
             return;
         }
-        let now = Instant::now();
         // Silent again, with no notification since: a longer wait.
         let previous = match row.silenced {
             Some((at, wait)) if !row.shared.renotified_since(at) => wait,

@@ -76,6 +76,52 @@ async fn a_poll_longer_than_the_interval_skips_an_instant() {
     assert_apart(&polls, 2 * EVERY);
 }
 
+/// A poll goes at the instant it is due, not at the scheduler's next look:
+/// between looks no poll is late, so none moves the instants.
+#[tokio::test(start_paused = true)]
+async fn a_poll_goes_at_its_instant() {
+    let takes = Duration::from_millis(100);
+    let lab = lab(takes, WatchOptions::default()).await;
+    let _lease = lab.hub.watch(object(nc(1))).unwrap();
+    tokio::time::sleep(Duration::from_secs(21)).await;
+    let reads = lab.sent_at(RPM);
+    // The first read stands in for a poll when it is answered.
+    let answered = reads[0] + takes;
+    let after: Vec<Duration> = reads[1..]
+        .iter()
+        .map(|at| at.duration_since(answered))
+        .collect();
+    assert_eq!(after, [1, 2, 3, 4].map(|n| EVERY * n));
+    lab.stop().await;
+}
+
+/// A poll the device's other work holds up starts late, and the next goes a
+/// whole interval after its start, not at the instant it would have had.
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_starts_late_is_followed_an_interval_later() {
+    let takes = Duration::from_secs(3);
+    let lab = lab(takes, WatchOptions::default()).await;
+    let _polled = lab.hub.watch(object(nc(1))).unwrap();
+    while lab.sent_at(RPM).len() < 2 {
+        settle().await;
+    }
+    // Its first read runs from 4 s to 7 s, past the instant at 5 s.
+    let first = lab.sent_at(RPM)[1];
+    tokio::time::sleep_until(first + Duration::from_secs(4)).await;
+    let _later = lab.hub.watch(object(nc(2))).unwrap();
+    tokio::time::sleep_until(first + Duration::from_secs(13)).await;
+    let after: Vec<Duration> = lab.sent_at(RPM)[2..]
+        .iter()
+        .map(|at| at.duration_since(first))
+        .collect();
+    let at = [4, 7, 12].map(Duration::from_secs);
+    assert_eq!(after.len(), at.len(), "{after:?}");
+    for (after, at) in after.iter().zip(at) {
+        assert!(after.abs_diff(at) <= TICK, "{after:?} for {at:?}");
+    }
+    lab.stop().await;
+}
+
 /// A device that comes back is polled every interval from the first poll
 /// it answers, not at the instants from before its silence.
 #[tokio::test(start_paused = true)]

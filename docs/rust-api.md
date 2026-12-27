@@ -15029,7 +15029,7 @@ an hour; a poll still running when the next is due skips it, #3188), whether to
 subscribe at all (`false` polls every point, `Why::PollOnly`), the most
 points of one device subscribed at once (see "Sharing a device" below) and
 how often to read a subscribed point again (see "What silence means"). The
-default is five-minute subscriptions, polls at most every 10 s, COV where the
+default is five-minute subscriptions, polls every 10 s, COV where the
 device takes it, no cap and no check reads. A client's defaults are its connect builder's
 (`Client::bip().watch_settings(..)`, refused by `connect` before anything
 is bound when no hub takes them) or a clone's
@@ -15081,7 +15081,9 @@ read, so a value wandering within the increment never adds up to a silence. A
 read further from that value than the subscription's increment (the point's
 own, else the object's COV_Increment, read once with the first read, else any
 change; any change of the decoded value for a binary, multi-state or other
-value) is delivered, and the device's next poll reads the point again. If that
+value) is delivered, and the point is read again in the device's first poll
+from a poll interval after that read came back, which gives a notification
+under way that long to arrive. If that
 read disagrees too and no notification came in between, the device stopped
 notifying: `silences` counts it, and the point is polled with `Why::Silent` and
 subscribed again after the wait a failed renewal takes. That wait grows only
@@ -15092,7 +15094,8 @@ subscription. A notification of any property of the point counts. The first
 read of each subscription is the new value to judge by, unless a notification
 of that subscription came first, and a first read that failed leaves none
 until a notification comes. A silence is seen
-within one check interval and one poll interval. A notification that crossed
+within one check interval and two poll intervals, beside the time the reads
+take. A notification that crossed
 the first read, or a second read back within the increment, clears it. A check
 read that gets no value is counted in `check_failures` and changes nothing
 else: the point stays subscribed while its notifications come. Each poll and check read

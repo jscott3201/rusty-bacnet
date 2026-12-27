@@ -286,6 +286,8 @@ mod state_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
+mod suspect_tests;
+#[cfg(test)]
 mod takeover_tests;
 #[cfg(test)]
 mod test_lab;

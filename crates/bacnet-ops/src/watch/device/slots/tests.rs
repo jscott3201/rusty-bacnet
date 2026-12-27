@@ -71,6 +71,7 @@ fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode)
         resubscribe: None,
         capped: false,
         checked: None,
+        suspected: None,
         silenced: None,
     };
     device.rows.insert(process, row);

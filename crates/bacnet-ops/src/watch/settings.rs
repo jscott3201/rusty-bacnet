@@ -78,7 +78,7 @@ impl Lifetime {
 ///
 /// The default is a client's own unless its builder set others
 /// ([`BipConnect::watch_settings`](crate::client::BipConnect::watch_settings)):
-/// five-minute subscriptions, polls at most every 10 s, COV where the
+/// five-minute subscriptions, polls every 10 s, COV where the
 /// device takes it. Equal settings share one hub
 /// ([`Client::watch_with`](crate::Client::watch_with));
 /// [`validate`](Self::validate) says whether a hub takes them.
@@ -104,8 +104,9 @@ pub struct WatchSettings {
     pub lifetime: Lifetime,
     /// The time from the start of one poll of a device to the start of the
     /// next, all its polled points read together: 1 s to an hour. A poll
-    /// still running when the next is due skips it. One held up goes as
-    /// soon as it can, and the next is due when it was.
+    /// still running when the next is due skips it. One held up by the
+    /// device's other work goes as soon as it can, and the next is due this
+    /// long after it starts.
     pub poll_every: Duration,
     /// Subscribe each point for COV where its device takes it; `false`
     /// polls every point and sends no subscription
@@ -125,9 +126,8 @@ pub struct WatchSettings {
     /// notifications, to see that its subscription still notifies (#3137);
     /// `None`, the default, for no check reads. A check read rides in the
     /// device's next poll, batched with its polled points under the same
-    /// limits (the device's gate and the client's rate), so it comes at
-    /// most every [`poll_every`](Self::poll_every). It is the poll interval
-    /// to an hour.
+    /// limits (the device's gate and the client's rate), so a point has at
+    /// most one in a poll. It is the poll interval to an hour.
     ///
     /// Without it, a subscribed point that goes quiet is current only as
     /// far as its device keeps notifying: silence means no change past the
@@ -140,14 +140,17 @@ pub struct WatchSettings {
     /// a value further from it than the subscription's increment (the
     /// point's own, else the object's COV_Increment, else any change; any
     /// change for a value without an increment, such as a binary or
-    /// multi-state one) disagrees, and the device's next poll reads the
-    /// point again. That read disagreeing too, with no notification in
+    /// multi-state one) disagrees, and the point is read again in the
+    /// device's first poll from a poll interval after that read came back,
+    /// so a notification under way has that long to arrive. That read
+    /// disagreeing too, with no notification in
     /// between, marks the subscription silent
     /// ([`Why::Silent`](super::Why::Silent)): the point is polled and
     /// subscribed again after a backoff. A silence is seen within one check
-    /// interval and one poll interval. A check read that gets no value is
-    /// counted ([`check_failures`](super::Update::check_failures)) and
-    /// changes nothing else.
+    /// interval and two poll intervals, beside the time the reads take. A
+    /// check read that gets no value is counted
+    /// ([`check_failures`](super::Update::check_failures)) and changes
+    /// nothing else.
     pub check_every: Option<Duration>,
 }
 

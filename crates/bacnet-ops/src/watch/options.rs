@@ -11,8 +11,8 @@ use super::WatchError;
 use super::hub::{Lifetime, POINT_PROPERTIES};
 use crate::limits::TokenBucket;
 
-/// The default shortest time between two polls of a device, the MCP
-/// server's floor.
+/// The default [`WatchOptions::poll_every`] and
+/// [`WatchOptions::poll_floor`]: the MCP server's floor.
 pub const MIN_POLL: Duration = Duration::from_secs(10);
 
 /// The lowest [`WatchOptions::poll_floor`] a hub takes.
@@ -148,8 +148,8 @@ pub struct WatchOptions {
     /// The time from the start of one poll of a device to the start of the
     /// next, all its polled points read together; at least
     /// [`poll_floor`](Self::poll_floor). A poll still running when the next
-    /// is due skips it. One held up goes as soon as it can, and the next is
-    /// due when it was.
+    /// is due skips it. One held up by the device's other work goes as soon
+    /// as it can, and the next is due this long after it starts.
     pub poll_every: Duration,
     /// The shortest [`poll_every`](Self::poll_every) taken; at least
     /// [`POLL_FLOOR`].
@@ -194,9 +194,11 @@ pub struct WatchOptions {
     /// notifications (#3137), to see that its subscription still
     /// notifies; `None` for no check reads. A check read goes in the
     /// device's next poll, batched with its polled points under the same
-    /// limits, so it comes at most every
-    /// [`poll_every`](Self::poll_every); [`poll_every`](Self::poll_every) to
-    /// [`MAX_POLL`]. See [`WatchSettings::check_every`](super::WatchSettings::check_every).
+    /// limits, so a point has at most one in a poll; after one that
+    /// disagreed, the next comes no sooner than
+    /// [`poll_every`](Self::poll_every) after that one came back.
+    /// [`poll_every`](Self::poll_every) to [`MAX_POLL`]. See
+    /// [`WatchSettings::check_every`](super::WatchSettings::check_every).
     pub check_every: Option<Duration>,
     /// The hub's own rate, taken by each request it sends but cancels;
     /// `None` for none beyond the client's limits.
