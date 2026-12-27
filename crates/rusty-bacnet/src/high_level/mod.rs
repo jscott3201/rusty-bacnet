@@ -29,15 +29,12 @@ use std::sync::Arc;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
-use bacnet_ops::target::AddressStyle;
-use bacnet_ops::{OpsError, Priority, ResolveScope, WritePolicy};
-use bacnet_types::error::Error;
+use bacnet_ops::{Priority, ResolveScope, WritePolicy};
 use bacnet_types::primitives::ObjectIdentifier;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::app_transport::AppTransport;
-use crate::errors::{Lookup, lookup_error};
 
 pub(crate) use device::PyDevice;
 pub(crate) use discovered::PyDiscovered;
@@ -138,31 +135,12 @@ pub(crate) async fn device(client: &OpsClient, named: &specs::Named) -> PyResult
     let device = client
         .device(named.as_ref())
         .await
-        .map_err(|error| not_placed(named, error, style))?;
+        .map_err(|error| ops_err(error, style))?;
     let address = device.address();
     if router && address.is_local() {
         return Err(no_one_network(&address.styled(style)));
     }
     Ok(device)
-}
-
-/// What `device()` raises for `error`. A station behind a router whose
-/// answer the full discovery table may have dropped (#3248) is a lookup that
-/// failed, as every other device that couldn't be placed is; the rest raise
-/// what they raise anywhere.
-fn not_placed(named: &specs::Named, error: OpsError, style: AddressStyle) -> PyErr {
-    let target = match named {
-        specs::Named::Text(text) => Some(text.clone()),
-        specs::Named::Address(address) => Some(address.to_string()),
-        _ => None,
-    };
-    if let (OpsError::Client(Error::LimitReached(why)), Some(target)) = (&error, target) {
-        let lookup = Lookup::unknown(target);
-        if lookup.instance.is_none() {
-            return lookup_error(why.to_string(), lookup);
-        }
-    }
-    ops_err(error, style)
 }
 
 /// [`Device::relinquish`](bacnet_ops::Device::relinquish) of `object` at

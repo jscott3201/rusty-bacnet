@@ -5,15 +5,19 @@
 //! the table is full, not that the station is silent. On the handle tests'
 //! bus, with paused time.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bacnet_types::enums::ConfirmedServiceChoice;
+use bacnet_encoding::apdu::Apdu;
+use bacnet_transport::test_transport::{SendMode, TestTransport};
+use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
 use bacnet_types::error::Error;
 
 use super::first_contact_tests::lab_with;
 use super::full_table_tests::{fill, watched_on};
 use super::routed_tests::Routed;
-use super::test_bus::{at, mac, name_of, requests, settle, stop, who_is};
+use super::test_bus::{Bus, at, mac, name_of, past_provisional, requests, settle, stop, who_is};
 use super::*;
 use crate::watch::{Binding, State};
 
@@ -28,9 +32,10 @@ fn far() -> DeviceAddress {
 fn assert_full<D>(made: Result<D, OpsError>) {
     let error = made.map(drop).expect_err("no row, no route");
     assert!(
-        matches!(error, OpsError::Client(Error::LimitReached(_))),
+        matches!(&error, OpsError::NoRoomForRoute { address } if *address == far()),
         "{error:?}"
     );
+    assert!(!error.failed_locally() && !error.unreachable(), "{error:?}");
     let text = error.to_string();
     assert!(text.contains(FAR), "{text}");
     assert!(text.contains("the discovery table is full"), "{text}");
@@ -86,7 +91,10 @@ async fn a_routed_address_without_a_row_names_the_full_table() {
     assert_full(client.device(FAR).await);
     assert_eq!(who_is(&lab.sent), 2, "to the station, then to its network");
     assert!(client.unanswered_recently(&far()));
+    assert!(client.answer_dropped_recently(&far()));
 
+    // The watch's own note still says only that the table knows no router
+    // to the network: it doesn't name the full table yet.
     let update = watched_on(client, Binding::At(far())).await;
     assert!(
         matches!(update.state, State::Unreachable { .. }),
@@ -119,7 +127,9 @@ async fn a_silent_routed_station_is_unknown_with_the_table_full() {
         matches!(&error, OpsError::UnknownDevice { asked: Some(_), .. }),
         "{error:?}"
     );
+    // The table is full now, and still nothing was dropped for it.
     assert!(client.unanswered_recently(&silent));
+    assert!(!client.answer_dropped_recently(&silent));
     low.clear_devices().await;
     assert!(client.unanswered_recently(&silent));
     lab.stop().await;
@@ -142,6 +152,107 @@ async fn a_table_full_for_part_of_a_lookup_is_named() {
     assert_full(made);
     assert!(!low.device_table_full());
     assert!(!client.unanswered_recently(&far()));
+    assert!(client.answer_dropped_recently(&far()), "what it met");
     client.device(FAR).await.unwrap();
+    lab.stop().await;
+}
+
+/// What the link of [`refusing`] says of the send it refuses, as a B/IP
+/// foreign device with no room to hold a broadcast does.
+const REFUSED: &str = "no room to hold a broadcast until registration";
+
+/// Station 1 of `near`, whose link refuses the Who-Is that `turn` counts
+/// down to: the next at 1, and none at 0.
+fn refusing(near: &Arc<Bus>, turn: Arc<AtomicUsize>) -> TestTransport {
+    TestTransport::builder()
+        .inner(near.port(1))
+        .unicast(SendMode::Forward)
+        .broadcast(SendMode::Forward)
+        .on_send(move |frame| {
+            let who_is = frame.broadcast
+                && matches!(frame.apdu(), Apdu::UnconfirmedRequest(request)
+                    if request.service_choice == UnconfirmedServiceChoice::WHO_IS);
+            // At 0 it wraps, which no test counts down from.
+            let refused = who_is && turn.fetch_sub(1, Ordering::SeqCst) == 1;
+            async move {
+                match refused {
+                    true => Err(Error::limit_reached(REFUSED)),
+                    false => Ok(()),
+                }
+            }
+        })
+        .build()
+}
+
+/// The link refuses one of the lookup's own Who-Is for want of room, the
+/// one to the station or the one to its network after it: the caller gets
+/// the link's error, not the table's, though the table is full and dropped
+/// the answer to the first. It is no miss, so the station is asked again at
+/// once.
+#[tokio::test(start_paused = true)]
+async fn a_who_is_that_cannot_be_sent_keeps_the_links_error() {
+    for nth in [1, 2] {
+        let turn = Arc::new(AtomicUsize::new(0));
+        let lab = Routed::new(|near| refusing(near, Arc::clone(&turn))).await;
+        let (client, low) = (&lab.client, lab.client.low_level());
+        fill(&lab.near, low).await;
+        lab.sent.clear();
+        turn.store(nth, Ordering::SeqCst);
+        let error = client.device(FAR).await.map(drop).unwrap_err();
+        assert!(
+            matches!(&error, OpsError::Client(Error::LimitReached(why))
+                if why.to_string() == REFUSED),
+            "{nth}: {error:?}"
+        );
+        assert_eq!(who_is(&lab.sent), nth);
+        assert!(!client.unanswered_recently(&far()));
+        assert!(!client.answer_dropped_recently(&far()));
+
+        assert_full(client.device(FAR).await);
+        lab.stop().await;
+    }
+}
+
+/// A handle pinned to a station whose row went has no route to it. With
+/// room in the table it says that the client doesn't know the station; with
+/// the table full, that this is why, for a read and a write alike. Nothing
+/// is sent. A handle following an instance finds its device as ever, as the
+/// table keeps room for that answer, and doesn't blame the table when the
+/// device is gone.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_handle_whose_row_went_names_the_full_table() {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    lab.discover().await;
+    let on_two = lab.servers.remove(0);
+    let (client, low) = (&lab.client, lab.client.low_level());
+    let pinned = client.device(FAR).await.unwrap();
+    let following = client.device("2:1001").await.unwrap();
+    assert!(!pinned.follows() && following.follows());
+    past_provisional().await;
+
+    low.clear_devices().await;
+    let error = name_of(&pinned).await.unwrap_err();
+    assert!(
+        matches!(&error, OpsError::UnknownDevice { asked: None, .. }),
+        "{error:?}"
+    );
+    fill(&lab.near, low).await;
+    lab.sent.clear();
+    assert_full(name_of(&pinned).await);
+    assert_full(pinned.write("ai:1 oos", "true", None).await);
+    assert!(lab.sent.is_empty());
+
+    assert_eq!(name_of(&following).await.unwrap(), "on two");
+    assert_eq!(name_of(&pinned).await.unwrap(), "on two", "its row is back");
+
+    stop(vec![on_two]).await;
+    low.clear_devices().await;
+    fill(&lab.near, low).await;
+    let error = name_of(&following).await.unwrap_err();
+    assert!(
+        matches!(&error, OpsError::UnknownDevice { .. }),
+        "{error:?}"
+    );
+    assert_full(name_of(&pinned).await);
     lab.stop().await;
 }

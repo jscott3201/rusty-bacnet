@@ -2,15 +2,18 @@
 //! behind a router through the router the low-level client's discovery
 //! table holds for it (Clause 6.2.2), never through an instance. A routed
 //! address the table has no row for has no route, and fails with
-//! [`Error::UnknownDevice`] before anything is sent. The requests are the
-//! client's own typed calls to the [`Station`] found here (#2588).
+//! [`Error::UnknownDevice`] before anything is sent, which a handle pinned
+//! to the address puts down to the table when that is full
+//! ([`Device::failed_at`]). The requests are the client's own typed calls to
+//! the [`Station`] found here (#2588).
 
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
 
-use super::DeviceAddress;
+use super::{Device, DeviceAddress};
+use crate::error::OpsError;
 
 /// The station a request to `address` goes to: its MAC for a local one
 /// (one on `client`'s own network too, once it knows the number), and for
@@ -63,5 +66,27 @@ async fn routed_from<T: TransportPort + 'static>(
         None => Err(Error::UnknownDevice {
             device: address.to_string(),
         }),
+    }
+}
+
+impl<T: TransportPort + 'static> Device<T> {
+    /// The low-level client's `error` for this handle's request to `at`, as
+    /// [`OpsError::at`] has it, but for a routed address with no row while
+    /// the discovery table is full: a handle pinned there can't get its route
+    /// back until there is room, so that is the cause
+    /// ([`OpsError::NoRoomForRoute`], #3248). The table is asked only for
+    /// that error. A following handle asks for its instance by a Who-Is,
+    /// whose answer the table keeps room for (#2833), so its error stays.
+    pub(crate) fn failed_at(&self, at: &DeviceAddress, error: Error) -> OpsError {
+        if matches!(error, Error::UnknownDevice { .. })
+            && !self.follows()
+            && !at.is_local()
+            && self.client.low_level().device_table_full()
+        {
+            return OpsError::NoRoomForRoute {
+                address: at.clone(),
+            };
+        }
+        OpsError::at(at, error)
     }
 }

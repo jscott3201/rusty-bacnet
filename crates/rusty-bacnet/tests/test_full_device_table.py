@@ -118,6 +118,56 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await read(target), rb.PropertyValue.unsigned(7))
             self.assertEqual(len(self.who_is), asked + 1)
 
+    async def test_a_silent_station_is_called_silent_in_a_full_table(self):
+        # Nothing on network 6 answers, so no I-Am was dropped: the table
+        # isn't named, at once or while the client asks no more.
+        for _ in range(2):
+            async with asyncio.timeout(20):
+                with self.assertRaisesRegex(rb.BacnetLookupError, "answered neither") as caught:
+                    await self.client.read_property(
+                        rb.RoutedTarget(6, self.STATION), AI_1, P.PRESENT_VALUE)
+            self.assertNotIn("discovery table", str(caught.exception))
+
+
+class UnsentWhoIsTests(unittest.IsolatedAsyncioTestCase):
+    """A lookup whose own Who-Is the link refuses for want of room raises
+    the link's error: the discovery table has nothing to do with it, and no
+    station was asked in vain."""
+    REFUSED = "no room to hold a broadcast until registration"
+
+    async def test_a_refused_who_is_is_not_called_a_dropped_answer(self):
+        # A foreign device whose BBMD's name never resolves holds its first
+        # broadcasts for good, and refuses the ones past its room for them.
+        client = rb.BACnetClient(
+            interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+            foreign_device=rb.ForeignDevice("bbmd.invalid", ttl=60))
+        await client.__aenter__()
+        self.addAsyncCleanup(finish, client.stop)
+        target = rb.RoutedTarget(5, b"\x0a")
+
+        def read():
+            return client.read_property(target, AI_1, P.PRESENT_VALUE)
+
+        async with asyncio.timeout(20):
+            # One of these holds the lookup's Who-Is to the station and the
+            # others join it. Its second, to the network, comes three seconds
+            # later and finds no room; those that joined then ask themselves.
+            joined = asyncio.gather(read(), read(), read(), return_exceptions=True)
+            await asyncio.sleep(0.5)
+            with self.assertRaisesRegex(rb.BacnetError, self.REFUSED):
+                for _ in range(64):
+                    await client.who_is()
+            results = await joined
+            results += await asyncio.gather(
+                read(), client.device("5:0x0a"), client.device((5, b"\x0a")),
+                return_exceptions=True)
+        self.assertEqual(await client.discovered_devices(), [])
+        for error in results:
+            with self.subTest(error=error):
+                self.assertIs(type(error), rb.BacnetError)
+                self.assertIn(self.REFUSED, str(error))
+                self.assertNotIn("discovery table", str(error))
+
 
 if __name__ == "__main__":
     unittest.main()

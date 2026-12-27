@@ -5435,17 +5435,17 @@ class BacnetLookupError(BacnetError, LookupError):
     """Raised when no device could be placed for the name a call gave
     (#2561): no address in the discovery table claims the instance and none
     answered a Who-Is for it, or no router is known for a routed address's
-    network, which the message puts down to the discovery table when that is
-    full (#3248). Also a ``LookupError``. Nothing was sent to the device. The
-    typed ``_from_device`` and ``_to_device`` calls raise it for an
-    instance the table doesn't hold. ``client.device(instance)`` raises it
-    when the one address claiming the instance, asked which device answers
-    there, didn't answer as it (#2824); ``at`` is that address and
-    ``answer`` says what it did. A write or relinquish through a handle
-    made from an instance raises it when the device isn't taken for the
-    instance at the address the handle holds (#2795): a write never goes to
-    another address on its own. Read through the handle to have it look
-    for the device, then write again.
+    network, which the message puts down to the discovery table when that was
+    full and may have dropped its answer (#3248). Also a ``LookupError``.
+    Nothing was sent to the device. The typed ``_from_device`` and
+    ``_to_device`` calls raise it for an instance the table doesn't hold.
+    ``client.device(instance)`` raises it when the one address claiming the
+    instance, asked which device answers there, didn't answer as it (#2824);
+    ``at`` is that address and ``answer`` says what it did. A write or
+    relinquish through a handle made from an instance raises it when the
+    device isn't taken for the instance at the address the handle holds
+    (#2795): a write never goes to another address on its own. Read through
+    the handle to have it look for the device, then write again.
 
     Attributes:
         target: The device as it was named: an instance (``"1234"``,
@@ -12515,8 +12515,10 @@ class RoutedTarget:
     raises at once without asking again, unless an I-Am from it arrives
     first; calls made together for one station share one lookup. While the
     discovery table is full (4,096 addresses) it has no room for a new
-    station's route: the error then names the table, and passing ``router``
-    works (#3248). To scan
+    station's route. When it dropped an announcement during the lookup, the
+    station's own or another's, the error names the table; passing ``router``
+    works all the same (#3248). A Who-Is the link can't send raises the
+    link's own error, and the next call asks again. To scan
     stations that never announce themselves, such as MS/TP slaves with no
     proxy, pass ``router`` from ``BACnetClient.discover_routers()``: without
     it each costs two 3-second Who-Is waits. A station on the client's own network,

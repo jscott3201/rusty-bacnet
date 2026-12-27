@@ -247,17 +247,17 @@ Attributes:
 Raised when no device could be placed for the name a call gave
 (#2561): no address in the discovery table claims the instance and none
 answered a Who-Is for it, or no router is known for a routed address's
-network, which the message puts down to the discovery table when that is
-full (#3248). Also a `LookupError`. Nothing was sent to the device. The
-typed `_from_device` and `_to_device` calls raise it for an
-instance the table doesn't hold. `client.device(instance)` raises it
-when the one address claiming the instance, asked which device answers
-there, didn't answer as it (#2824); `at` is that address and
-`answer` says what it did. A write or relinquish through a handle
-made from an instance raises it when the device isn't taken for the
-instance at the address the handle holds (#2795): a write never goes to
-another address on its own. Read through the handle to have it look
-for the device, then write again.
+network, which the message puts down to the discovery table when that was
+full and may have dropped its answer (#3248). Also a `LookupError`.
+Nothing was sent to the device. The typed `_from_device` and
+`_to_device` calls raise it for an instance the table doesn't hold.
+`client.device(instance)` raises it when the one address claiming the
+instance, asked which device answers there, didn't answer as it (#2824);
+`at` is that address and `answer` says what it did. A write or
+relinquish through a handle made from an instance raises it when the
+device isn't taken for the instance at the address the handle holds
+(#2795): a write never goes to another address on its own. Read through
+the handle to have it look for the device, then write again.
 
 Attributes:
 target: The device as it was named: an instance (`"1234"`,

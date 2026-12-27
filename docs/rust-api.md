@@ -14810,14 +14810,15 @@ the Who-Is settles, a placement fails as `OpsError::TableFull`, asking
 nothing, as the device's own answer may have been dropped. Name the device by
 its address then: one on this network needs no row, for a handle or a watch.
 One behind a router serves only while the table holds a row for it, which
-names the router; without one, `client.device(address)` fails as
-`OpsError::Client` with `Error::LimitReached`, whose text names the full
-table (#3248). An answer dropped while a handle's place is still provisional clears
-its confirmation as a second claim does. A placement costs about half a
-second on this network (about 3 s for a routed target) and a read a claim,
-about the resolve wait when nothing claims the instance, and the client's
-timeout and retries (about 24 s at the default timers) for a claim that
-doesn't answer.
+names the router. Without one, `client.device(address)` fails as
+`OpsError::NoRoomForRoute { address }` when the table dropped an I-Am during
+the lookup, and so does a request through a handle pinned to the address once
+its row has gone and the table is full (#3248). An answer dropped while a
+handle's place is still provisional clears its confirmation as a second claim
+does. A placement costs about half a second on this network (about 3 s for a
+routed target) and a read a claim, about the resolve wait when nothing claims
+the instance, and the client's timeout and retries (about 24 s at the default
+timers) for a claim that doesn't answer.
 A device's answer is remembered for its address and spares its read the
 next time, nothing more: once the last handle following the instance is
 dropped, the next is placed again, Who-Is included. An I-Am, even one
@@ -14915,7 +14916,7 @@ station's own address answers, as a slave proxy sends for its MS/TP slave
 asks its network first next time; `Client::unanswered_recently(&address)`
 says whether neither form drew an answer within `bacnet_ops::device::MISS_MEMORY`
 (one the full discovery table may have dropped counts only while the table
-stays full, #3248).
+stays full, #3248; `Client::answer_dropped_recently` tells it apart).
 Nothing goes further, and never to every network. Each of the two Who-Is
 waits the resolve wait, so a silent remote address takes up to twice it
 (6 s with the default `RESOLVE_WAIT`), plus any wait for the Who-Is rate

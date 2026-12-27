@@ -2150,8 +2150,10 @@ from then on). A station that answers neither raises
 raises at once without asking again, unless an I-Am from it arrives
 first; calls made together for one station share one lookup. While the
 discovery table is full (4,096 addresses) it has no room for a new
-station's route: the error then names the table, and passing `router`
-works (#3248). To scan
+station's route. When it dropped an announcement during the lookup, the
+station's own or another's, the error names the table; passing `router`
+works all the same (#3248). A Who-Is the link can't send raises the
+link's own error, and the next call asks again. To scan
 stations that never announce themselves, such as MS/TP slaves with no
 proxy, pass `router` from `BACnetClient.discover_routers()`: without
 it each costs two 3-second Who-Is waits. A station on the client's own network,

@@ -166,9 +166,9 @@ macro_rules! sent {
         {
             Some(to) => {
                 let $at = &to;
-                ($body).map_err(|error| $crate::error::OpsError::at(&to, error))
+                ($body).map_err(|error| $device.failed_at(&to, error))
             }
-            None => result.map_err(|error| $crate::error::OpsError::at(&address, error)),
+            None => result.map_err(|error| $device.failed_at(&address, error)),
         }
     }};
 }
@@ -420,7 +420,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let instance = reader
             .instance()
             .await
-            .map_err(|halt| OpsError::at(&address, crate::client::device_error(halt)))?;
+            .map_err(|halt| self.failed_at(&address, crate::client::device_error(halt)))?;
         self.client.remember(address, instance);
         Ok(instance)
     }

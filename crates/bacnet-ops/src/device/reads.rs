@@ -149,7 +149,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let rpm = !client.refused_rpm(at);
         let read = batch::read(client.low_level(), client.limits(), at, rows, rpm)
             .await
-            .map_err(|error| OpsError::at(at, error))?;
+            .map_err(|error| self.failed_at(at, error))?;
         if read.refused_rpm {
             client.refuse_rpm(at);
         }

@@ -770,9 +770,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// Compare it from before a Who-Is with after the wait for its answers.
     /// If it moved, the scan missed something: the I-Am of at least one
     /// device, though not necessarily of one the Who-Is asked. If it didn't
-    /// move, no answer that reached the client was dropped for want of
-    /// room, but a device may still have been missed, as its answer can be
-    /// lost on the way.
+    /// move, a device may still have been missed: its answer can be lost on
+    /// the way, or claim a Max APDU below 50 octets, which only the counter
+    /// named below counts.
     ///
     /// It counts messages, not devices: one that announces itself again is
     /// counted again. An I-Am that refreshed or took a row isn't counted,

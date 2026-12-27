@@ -24,14 +24,14 @@ pub(super) struct Routed {
     pub(super) near: Arc<Bus>,
     three: Arc<Bus>,
     router: BACnetRouter,
-    servers: Vec<BACnetServer<TestTransport>>,
+    pub(super) servers: Vec<BACnetServer<TestTransport>>,
     pub(super) client: Client<TestTransport>,
     pub(super) sent: SendLog,
 }
 
 impl Routed {
     /// The lab, its client's port made by `port` on the near network.
-    pub(super) async fn new(port: fn(&Arc<Bus>) -> TestTransport) -> Self {
+    pub(super) async fn new(port: impl FnOnce(&Arc<Bus>) -> TestTransport) -> Self {
         let (near, two, three) = (Bus::new(), Bus::new(), Bus::new());
         let ports = [(&near, 1), (&two, 2), (&three, 3)]
             .into_iter()
