@@ -118,6 +118,9 @@ pub(in crate::watch) struct Quirks {
     /// sending without end keeps the paused clock from moving, so a test's
     /// bounded waits never fire; this stops it, and they do.
     pub(in crate::watch) budget: AtomicUsize,
+    /// Something for the device comes: a request, or a test's own call. One
+    /// at rest ([`Lab::rest`](super::Lab::rest)) wakes for it.
+    pub(in crate::watch) called: tokio::sync::Notify,
 }
 
 impl Quirks {
