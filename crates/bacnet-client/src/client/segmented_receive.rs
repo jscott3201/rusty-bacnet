@@ -579,3 +579,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 #[cfg(test)]
 #[path = "segmented_receive_first_ack_tests.rs"]
 mod first_ack_tests;
+
+#[cfg(test)]
+#[path = "segmented_receive_handshake_tests.rs"]
+mod handshake_tests;
