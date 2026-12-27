@@ -683,6 +683,10 @@ impl RoutedPathLease {
 /// the path remembers it first ([`frames`] lists the cases): the next
 /// request's lease then finds the record in place.
 impl Drop for RoutedPathLease {
+    // Out of line: every confirmed request drops an `Option` of a lease, `None`
+    // unless it goes through a router. Inlined, this body makes that drop a
+    // function of its own that every request calls (+18 instructions, #3240).
+    #[inline(never)]
     fn drop(&mut self) {
         let mut state = self.limits.state();
         let mut ended = (None, None);
