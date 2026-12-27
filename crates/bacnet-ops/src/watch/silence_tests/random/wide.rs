@@ -8,8 +8,8 @@
 
 use std::ops::Range;
 
-use super::super::super::PointOptions;
 use super::super::super::test_lab::{RPM, lab_at, object};
+use super::super::super::{PointOptions, Why};
 use super::*;
 
 /// The seeds of these runs, beside those that found a fault.
@@ -19,10 +19,12 @@ const SEEDS: Range<u64> = 0..12;
 /// faults were fixed: a quick answer that had healthy points taken for
 /// silent objects, and, by the last of a line, a limit that stayed; and then
 /// a silent device probed first for the very object that had just left a
-/// request unanswered.
-const FOUND: [u64; 8] = [
+/// request unanswered, or, by the last line, for the one that had just left
+/// a probe unanswered too.
+const FOUND: [u64; 10] = [
     83, 230, 344, 386, 390, 418, 463, //
-    405,
+    405, //
+    617, 797,
 ];
 
 const PHASES: usize = 5;
@@ -244,13 +246,14 @@ async fn run(seed: u64) {
     let step = if step > case.one { 2 * case.one } else { step };
     // One silent object, found by a poll it loses: the probes, one of which
     // may be for the object itself, so that the device seems silent for a
-    // first wait, or for two more if it ignores the question, and the next
-    // poll is lost too; then each point asked alone, the silent one in both
-    // ways, and the probes that prove it.
-    let waits = if matches!(manner.name, Name::Ignored) {
-        7
-    } else {
-        1
+    // first wait, for a second if it ignores the question asked alone, or for
+    // two more if it always does, and the next poll is lost too; then each
+    // point asked alone, the silent one in both ways, and the probes that
+    // prove it.
+    let waits = match manner.name {
+        Name::Ignored => 1 + 2 + 4,
+        Name::RefusedInPolls => 1 + 2,
+        _ => 1,
     };
     let silent_after = u32::from(case.lab.hub.inner.options.silent_after);
     let finding = 2 * TICK
@@ -390,9 +393,20 @@ async fn run(seed: u64) {
             // A silent device gets no poll before it is known to be back.
             if found.is_none() && case.lab.sent(RPM, healed) > 0 {
                 found = Some(Instant::now());
+                // One whose ask alone was lost as the outage ended is taken
+                // for silent, and may not be read before its fourth ask.
+                for held in &mut watched.held {
+                    let why = held.lease.snapshot().why;
+                    held.fresh |= matches!(why, Some(Why::Unanswered));
+                }
             }
             let late = known && found.is_some_and(|found| found.elapsed() > finding);
-            let read = |held: &mut Held| held.fresh || held.read(healed);
+            // One whose slot another took since is read by the next poll.
+            let read = |held: &mut Held| {
+                let age = held.age();
+                let capped = held.polled > Some(healed) && age <= longest;
+                held.fresh || capped || held.read(healed)
+            };
             assert!(
                 !late || watched.others(dead).all(read),
                 "{what}: found, but not read within {finding:?}: {:?}",

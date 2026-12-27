@@ -666,6 +666,9 @@ impl<T: TransportPort + 'static> Device<T> {
             .read_at
             .unwrap_or_else(|| (Instant::now(), std::time::SystemTime::now()));
         let first_at = read_at.0;
+        if read_first {
+            row.alone.answered = Some(first_at);
+        }
         // Handed on as this returns, whichever way.
         let _first_sample = FirstSample {
             shared: &shared,
@@ -756,7 +759,6 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         row.mode = Mode::Polled;
         if read_first {
-            row.alone.answered = Some(first_at);
             // The first read stands in for a poll.
             let every = self.inner.options.poll_every;
             self.schedule.read_first(Instant::now(), every);

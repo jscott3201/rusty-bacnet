@@ -40,6 +40,7 @@ use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
+use tokio::time::Instant;
 
 use super::{
     Asked, BatchRow, Batched, Missing, Read, Room, Sending, read_within, riding, rpm_batch, send,
@@ -179,8 +180,9 @@ pub(crate) struct Found<K> {
     /// unanswered request found, and then those that went before a verdict,
     /// if any did.
     pub(crate) probed: Vec<Probed<K>>,
-    /// The rows the unanswered request asked for, its riders among them.
-    pub(crate) asked: Vec<K>,
+    /// The rows the unanswered request asked for, its riders among them,
+    /// and when it was given up.
+    pub(crate) asked: (Vec<K>, Instant),
     /// The unanswered request asked for rows that only ride with others.
     pub(crate) rode: bool,
     /// The rows that went unanswered both ways.
@@ -401,6 +403,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     probes: &Probes<K>,
 ) -> Isolated<K> {
     let batch = &left[..failed.0];
+    let given_up = Instant::now();
     let asked = |key: &K| batch.iter().any(|row| row.key == *key);
     let probed = way.probe(probes, asked).await;
     let there = match probed.end {
@@ -409,7 +412,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     };
     let mut found = Found {
         probed: vec![probed],
-        asked: batch.iter().map(|row| row.key).collect(),
+        asked: (batch.iter().map(|row| row.key).collect(), given_up),
         rode: riding(batch) > 0,
         silent: Vec::new(),
         mute: Vec::new(),

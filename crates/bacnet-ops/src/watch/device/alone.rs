@@ -470,7 +470,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         self.line.doubt();
         if matches!(purpose, Purpose::Proof | Purpose::Object) {
-            self.missed(&[process], Instant::now());
+            self.missed(&[process], at);
         }
         let probed = found.probed.map(|probed| self.take_probes(probed));
         match probed.unwrap_or(Some(true)) {

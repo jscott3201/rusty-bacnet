@@ -35,13 +35,10 @@ fn within(
     };
     let starts = dead.iter().map(start).sum::<Duration>() + 2 * TICK;
     let mut within = starts;
-    while every > EVERY {
-        let polls = (within + full).as_secs() / every.as_secs();
-        let then = starts + full * u32::try_from(polls).unwrap();
-        if then == within {
-            break;
-        }
-        within = then;
+    let mut waits = 0;
+    while every > EVERY && within + full >= every * (waits + 1) {
+        within += full;
+        waits += 1;
     }
     if lost > 0 {
         // The device may count as silent, each question to it be lost, and

@@ -506,9 +506,7 @@ impl<T: TransportPort + 'static> Device<T> {
     ) -> Option<Silence> {
         let found = started.found.take()?;
         self.line.doubt();
-        if !matches!(started.first, Some(Ok(_))) {
-            self.missed(&found.asked, Instant::now());
-        }
+        self.missed(&found.asked.0, found.asked.1);
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);
             row.alone.silence(mute, Instant::now() + REMEMBERED_FOR);
@@ -525,9 +523,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// A request that asked for the points of `processes` was found
-    /// unanswered `at` then, and one of them may be why: the probes go to
-    /// others first. One read since isn't doubtful for it ([`doubtful`]).
+    /// A request that asked for the points of `processes` was given up `at`
+    /// then, or sent, and one of them may be why: the probes go to others
+    /// first. That is before the probes that followed it, so one of these
+    /// points that a probe asked for too comes last. One read since isn't
+    /// doubtful for it ([`doubtful`]).
     pub(super) fn missed(&mut self, processes: &[u32], at: Instant) {
         for process in processes {
             if let Some(row) = self.rows.get_mut(process) {

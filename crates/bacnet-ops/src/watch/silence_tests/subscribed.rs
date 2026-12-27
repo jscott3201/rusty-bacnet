@@ -396,29 +396,40 @@ async fn one_check_unanswered_changes_nothing() {
 }
 
 /// A device that ignores the question which instance it is, not known for
-/// that yet, counts as silent as the one polled object dies. The first probe
-/// after the wait asks for a
-/// point other than the one just left unanswered, so the subscribed points,
+/// that yet, counts as silent as a polled object of it dies: the only one
+/// polled, or the one that the probe after the question went to as well.
+/// The first probe after the wait asks for another point, so all of them,
 /// unreachable with it, are live again after that one wait.
 #[tokio::test(start_paused = true)]
 async fn an_object_that_dies_costs_the_others_one_wait_at_most() {
     for requests in REQUESTS {
-        let case = Case::start(4, first(3, None), requests).await;
-        let leases = watched(&case, 4, 3).await;
-        case.lab.silent(|silent| {
-            silent.wildcard = true;
-            silent.objects.push(ai(4));
-        });
-        wait(MINUTE, "silent", || together(&leases)).await;
-        // The wait, the first poll, lost for the same object, and each point
-        // of it asked alone.
-        let within = EVERY + case.budget + 4 * case.one + 2 * TICK;
-        let back = || leases[..3].iter().all(is_live);
-        wait(within, "the others", back).await;
-        live(&leases[..3].iter().collect::<Vec<_>>(), 10 * MINUTE).await;
-        assert!(unanswered(&leases[3]));
-        drop(leases);
-        settle().await;
-        case.lab.stop().await;
+        for (subscribed, silent_after, dies) in [(3, 1, 4), (0, 2, 1)] {
+            let options = WatchOptions {
+                silent_after,
+                subscribe: subscribed > 0,
+                ..first(subscribed.max(1), None)
+            };
+            let case = Case::start(4, options, requests).await;
+            let leases = watched(&case, 4, subscribed).await;
+            case.lab.silent(|silent| {
+                silent.wildcard = true;
+                silent.objects.push(ai(dies));
+            });
+            wait(MINUTE, "silent", || together(&leases)).await;
+            let mut others: Vec<_> = leases.iter().collect();
+            let dead = others.remove(dies as usize - 1);
+            // The wait, the first poll, lost for the same object, and each
+            // point of it asked alone.
+            let within = EVERY + case.budget + 5 * case.one + 2 * TICK;
+            wait(within, "the others", || {
+                others.iter().all(|lease| is_live(lease))
+            })
+            .await;
+            live(&others, 10 * MINUTE).await;
+            assert!(unanswered(dead));
+            drop(leases);
+            settle().await;
+            case.lab.stop().await;
+        }
     }
 }
