@@ -983,6 +983,7 @@ mod segmented_request;
 mod send_checks;
 pub use send_checks::RemoteBroadcast;
 mod service;
+pub(crate) mod single_attempt;
 pub(crate) mod source_audit;
 pub(crate) mod source_audit_targets;
 mod station;

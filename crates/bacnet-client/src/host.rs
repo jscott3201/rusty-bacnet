@@ -19,6 +19,8 @@
 //!   request, what it names, and what it came back with.
 //! - [`with_origin`]: `bacnet-ops`'s watch hub runs its polls and check
 //!   reads under it, so their request records name them (#3164).
+//! - [`single_attempt`]: the watch hub's probes and its asks of one object
+//!   run under it, so each ends after one APDU timeout (#3188).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -43,6 +45,23 @@ use crate::client::{ClientConfig, ClientOptions};
 /// under.
 pub fn with_origin<F: Future>(origin: Origin, request: F) -> impl Future<Output = F::Output> {
     crate::client::outcome::own(origin, request)
+}
+
+/// Run `requests` with a single attempt each: a confirmed request the client
+/// sends while polling it is not sent again when its timer runs out, and
+/// ends as a timeout then, however many retries the client's
+/// [`RequestSettings`](crate::client::RequestSettings) allow (#3188).
+///
+/// The timer runs from the moment the frame is out, so a wait before that
+/// (for the client's pacing, or for the path to a network behind a router)
+/// is no part of it. An answer that comes in segments is not cut off, and a
+/// router that says it is busy is named in the error as for any request. A
+/// request that is answered in time costs what it costs without the scope.
+///
+/// For the workspace's own crates: how often an application's requests are
+/// sent again is its client's setting.
+pub fn single_attempt<F: Future>(requests: F) -> impl Future<Output = F::Output> {
+    crate::client::single_attempt::scope(requests)
 }
 
 /// Keeps [`NodeClient`] to this crate's own client.

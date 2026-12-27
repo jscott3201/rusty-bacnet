@@ -188,3 +188,21 @@ async fn a_request_waiting_for_its_turn_keeps_no_one_out_of_its_lane() {
     drop((source, queued, other));
     endpoint.stop().await;
 }
+
+/// A read its caller sends once (#3188) goes out once from the node's own
+/// task too, and is audited like any other.
+#[tokio::test(start_paused = true)]
+async fn an_audited_read_sent_once_is_not_sent_again() {
+    let mut endpoint = source(false).await;
+    let from = Instant::now();
+    let read = endpoint.read_once(Station::local(&mac(SILENT)));
+    assert_eq!(endpoint.request().await.0, local(SILENT));
+    let timeout = endpoint.node.client_config.requests.apdu_timeout();
+    assert!(bounded_for(2 * timeout, read).await.unwrap().is_err());
+    assert_eq!(from.elapsed(), timeout);
+    let sent = endpoint.next().await;
+    assert_eq!(record(sent, SINK).operation, AuditOperation::READ);
+    tokio::time::sleep(10 * timeout).await;
+    assert!(endpoint.sent.try_recv().is_err(), "sent once");
+    endpoint.stop().await;
+}

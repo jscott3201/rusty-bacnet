@@ -359,6 +359,22 @@ impl Endpoint {
         })
     }
 
+    /// [`read`](Self::read), sent once whatever retries the client allows.
+    fn read_once(
+        &self,
+        station: Station,
+    ) -> tokio::task::JoinHandle<Result<ReadPropertyACK, Error>> {
+        let client = Arc::clone(
+            self.client
+                .get_or_init(|| Arc::new(self.node.client().unwrap())),
+        );
+        tokio::spawn(async move {
+            let value = PropertyIdentifier::PRESENT_VALUE;
+            let read = client.read_property(&station, analog(), value, None);
+            bacnet_client::host::single_attempt(read).await
+        })
+    }
+
     /// The confirmed request the node sends next, and where it went.
     async fn request(&mut self) -> (Route, ConfirmedRequest) {
         let sent = self.next().await;

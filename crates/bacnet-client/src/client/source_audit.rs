@@ -348,12 +348,18 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // The node runs the request in a task of its own, so it owns the
         // data attributes its caller made it with (#2723).
         let attributes = attributes.cloned();
-        let run: Run = Box::pin(async move {
+        let run = async move {
             let result = runner
                 .confirmed_request_with(&station, service_choice, &data, attributes.as_ref())
                 .await;
             (result, invoke_id.get().copied())
-        });
+        };
+        // So the caller's word that it is sent once goes with it (#3188).
+        let run: Run = if single_attempt::is_set() {
+            Box::pin(single_attempt::scope(run))
+        } else {
+            Box::pin(run)
+        };
         // The turn it takes on admission (#2652): on the caller's pacer, by
         // the key the request path would have used.
         let turn = (self.pacer.paces())
