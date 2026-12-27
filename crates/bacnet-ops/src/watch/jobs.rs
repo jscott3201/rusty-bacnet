@@ -42,8 +42,11 @@ use crate::device::{DeviceAddress, Settled, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::reading::owned_octets;
 
-/// How long one cancel may wait for its device's turn, and then how long it
-/// may take, before it is given up.
+/// How long a cancel waits, twice over: this long at most for its device's
+/// turn, and then, once it has that, this long at most for its answer. The
+/// two are kept apart, up to a minute in all, because they end apart
+/// ([`CancelEnd`]): without a turn nothing was sent, and the device isn't
+/// silent.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
 
 /// How a point's start went.
@@ -687,9 +690,10 @@ pub(super) enum CancelEnd {
 /// Cancel `point`'s subscription, held or possibly made: stop renewing it,
 /// then send a subscription of the service it `sends` with neither a
 /// lifetime nor the confirmed flag, which the device takes as a
-/// cancellation, to `target`, the way the subscription went. It takes the device's turn first, so no renewal
-/// is in flight when the renewals stop. Not charged to the hub's bucket.
-/// How it ended.
+/// cancellation, to `target`, the way the subscription went. It takes the
+/// device's turn first, so no renewal is in flight when the renewals stop.
+/// It waits [`CANCEL_WAIT`] for that turn, then as long again for the
+/// answer. Not charged to the hub's bucket. How it ended.
 pub(super) async fn cancel<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     process: u32,

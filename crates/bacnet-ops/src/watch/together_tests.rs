@@ -2,12 +2,17 @@
 //! device: its polls, renewals and cancels wait for the end, and none of
 //! that waiting is taken for the device's silence.
 
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bacnet_client::client::{ClientOptions, Station};
 use tokio::time::Instant;
 
+use super::Watched;
 use super::hub::{Lifetime, Phase, Snapshot, WatchOptions};
-use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, nc, object, settle};
+use super::jobs::{self, CancelEnd};
+use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, settle};
 use crate::error::OpsError;
 use crate::limits::{TogetherError, TogetherOptions};
 use crate::write::Priority;
@@ -150,8 +155,76 @@ async fn a_cancel_that_never_got_its_turn_starts_no_backoff() {
     assert_eq!(lab.sent(RPM, from) + lab.sent(SUBSCRIBE_COV, from), 0);
     settle().await;
     assert_eq!(lab.sent(RPM, from), 1, "the poll went as the unit ended");
+    assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0, "the cancel never does");
     assert_eq!(polled.snapshot().state, Phase::Live);
     drop((polled, device));
+    lab.stop().await;
+}
+
+/// The cancel's two waits, each of 30 s: a cancel whose turn doesn't come
+/// in the first ends as unsent, with nothing sent then or later, and one
+/// whose turn comes after 29 s has the whole second one for its answer.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_waits_for_its_turn_and_then_as_long_for_its_answer() {
+    let options = ClientOptions::default();
+    let lab = Lab::start_patient(polled_every_second(), options, Duration::from_secs(90)).await;
+    lab.quirks.muted.store(true, Ordering::Relaxed);
+    for (turn, end, took, sent) in [
+        (45, CancelEnd::Unsent, 30, 0),
+        (29, CancelEnd::Unanswered, 59, 1),
+    ] {
+        let limits = lab.client.limits();
+        let device = lab_at();
+        let from = Instant::now();
+        let held = limits.together(&device, Duration::from_secs(90), async {
+            drop(limits.turn(&device).await.unwrap());
+            tokio::time::sleep(Duration::from_secs(turn)).await;
+        });
+        let cancel = async {
+            settle().await;
+            let from = Instant::now();
+            let inner = Arc::clone(&lab.hub.inner);
+            let point = (object(ai(1)), Watched::Object, lab_at());
+            let ended = jobs::cancel(inner, 7, point, Station::local(&[2]), None).await;
+            (ended, from.elapsed())
+        };
+        let ((), (ended, waited)) = tokio::join!(held, cancel);
+        assert_eq!(ended, end);
+        // It came a moment after the unit, whose end it waits for.
+        let settled = Duration::from_secs(took) - waited;
+        assert!(settled <= Duration::from_millis(200), "{waited:?}");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(lab.sent(SUBSCRIBE_COV, from), sent);
+    }
+    lab.stop().await;
+}
+
+/// A shutdown ends after the time its caller gives, though a cancel waits
+/// for its turn behind a unit; that one is given up with nothing sent, and
+/// the shutdown says that not every cancel finished.
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_keeps_to_its_wait_with_a_cancel_behind_a_unit() {
+    let lab = Lab::start(polled_every_second()).await;
+    let dropped = lab.hub.watch(object(ai(2))).unwrap();
+    settle().await;
+    let device = lab.client.device(LAB).await.unwrap();
+    let options = TogetherOptions::new().with_longest(Duration::from_secs(90));
+    device
+        .together(options, async {
+            device.read("bv:1 pv").await.unwrap();
+            let from = Instant::now();
+            drop(dropped);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(lab.hub.stats().cancelling, 1);
+            let wait = Duration::from_secs(2);
+            assert!(!lab.hub.shutdown(wait).await, "the cancel didn't finish");
+            assert_eq!(from.elapsed(), Duration::from_secs(3));
+            assert_eq!(lab.hub.stats().cancelling, 0);
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0);
+        })
+        .await;
+    drop(device);
     lab.stop().await;
 }
 

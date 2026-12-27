@@ -644,6 +644,16 @@ impl Lab {
 
     /// [`start`](Self::start), the low-level client taking `client`.
     pub(super) async fn start_with(options: WatchOptions, client: ClientOptions) -> Self {
+        Self::start_patient(options, client, Duration::from_secs(1)).await
+    }
+
+    /// [`start_with`](Self::start_with), the client waiting `patience` for
+    /// an answer.
+    pub(super) async fn start_patient(
+        options: WatchOptions,
+        client: ClientOptions,
+        patience: Duration,
+    ) -> Self {
         let identity = DeviceIdentity::new(LAB, 42).unwrap();
         let mut objects: Vec<Box<dyn BACnetObject>> = Vec::new();
         for instance in 1..=3 {
@@ -675,7 +685,7 @@ impl Lab {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let config = ClientConfig {
             requests: bacnet_types::request_settings::RequestSettings::new()
-                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_timeout(patience)
                 .with_apdu_retries(0),
             ..ClientConfig::default()
         };
