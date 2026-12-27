@@ -44,10 +44,14 @@
 //! one ends the request on the path. A reason 2 ends none, so it is ignored
 //! while the allowance is unused and leaves it as it is; a reason 4 is
 //! judged by size and never touches it. Once used it stays used until a
-//! device behind the path answers, or two APDU timeouts have passed since
-//! the last request that was cut off: requests cut off one after the other
-//! don't each get one. While an answered request's window has every refusal
-//! ignored, none uses it up: each may be a late one of that request.
+//! device behind the path answers a request still waiting for it, or two
+//! APDU timeouts have passed since the last request that was cut off:
+//! requests cut off one after the other don't each get one. An answer that
+//! comes after its caller gave up doesn't count. With no retries the window
+//! is shorter than the two timeouts, so a full table can reclaim the path's
+//! entry before they have passed, and the used allowance goes with it.
+//! While an answered request's window has every refusal ignored, none uses
+//! the allowance up: each may be a late one of that request.
 //!
 //! A segmented request can time out on its segment timer. When that is set
 //! shorter than the APDU timeout, its last frame may not have been out for
@@ -80,12 +84,18 @@
 //!   while the one before it is remembered, and is remembered in turn.
 //! - A caller that gives its requests less time than the APDU timeout hears
 //!   that a router refuses the network at the second refusal at the latest,
-//!   however it spaces them. The same goes for segmented requests when the
-//!   segment timeout times the attempts is shorter than the APDU timeout.
-//! - In exchange, a late refusal can end the next request early, when it is
-//!   the second since a device behind the path answered. The router has then
-//!   refused the network twice, and the error says that the device may have
-//!   the request.
+//!   as long as no device behind the path answers in between and no request
+//!   answered after several frames is still remembered. The same goes for
+//!   segmented requests when the segment timeout times the attempts is
+//!   shorter than the APDU timeout. When the router refuses only the
+//!   requests to one device, and another behind the path answers between
+//!   them, such a caller may never hear it: each answer gives the allowance
+//!   back.
+//! - In exchange, a late refusal can end the next request early, when one
+//!   was ignored before it and no request has been answered since. That one
+//!   can be any time ago, while requests keep being cut off less than two
+//!   APDU timeouts apart. The error says that the device may have the
+//!   request.
 //!
 //! Only the frames of confirmed requests that take a path are counted here.
 //! The client's other frames to the network (its unconfirmed requests, its

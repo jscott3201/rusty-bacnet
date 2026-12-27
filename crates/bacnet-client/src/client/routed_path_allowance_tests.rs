@@ -1,7 +1,9 @@
 //! After a request that was dropped or cut off, a path ignores one refusal
 //! with no size, and the next one ends the request on the path (#3252). A
 //! caller that gives its requests less time than the APDU timeout therefore
-//! hears that the router refuses the network, however it spaces them.
+//! hears that the router refuses the network at the second refusal at the
+//! latest, as long as no device behind the path answers in between and no
+//! request answered after several frames is still remembered.
 //!
 //! On the wire and on paused time. The router's refusals name the network
 //! and no request, so a test counts the calls that end with one and says
@@ -129,7 +131,9 @@ impl Path {
 /// Calls for ten minutes, one every `every`, each dropped at `deadline`. The
 /// router says nothing to the first and refuses each frame of the others
 /// after `late`. Returns how many heard it, of how many, and the most in a
-/// row after the first that did not.
+/// row after the first that did not. A refused call must say that the device
+/// may have it while an earlier call's frame is remembered, and that the
+/// device never got it otherwise.
 async fn ten_minutes(
     timing: Timing,
     deadline: Duration,
@@ -141,6 +145,7 @@ async fn ten_minutes(
     let (mut heard, mut calls) = (0, 1);
     let (mut missed, mut most_missed) = (0, 0);
     assert_eq!(path.call(1, deadline, None).await.0, End::GivenUp);
+    let mut remembered_until = Instant::now() + timing.window();
     loop {
         sleep_until(begun + every * calls as u32).await;
         if begun.elapsed() >= 600 * SECOND {
@@ -148,12 +153,19 @@ async fn ten_minutes(
         }
         calls += 1;
         match path.call(1, deadline, Some(late)).await.0 {
-            REFUSED => (heard, missed) = (heard + 1, 0),
             End::GivenUp => missed += 1,
-            // The call's own: the one before it is no longer remembered.
-            End::Refused { .. } if every >= timing.window() => (heard, missed) = (heard + 1, 0),
+            End::Refused { single_frame } => {
+                (heard, missed) = (heard + 1, 0);
+                let own = Instant::now() >= remembered_until;
+                assert_eq!(single_frame, own, "call {calls}, {deadline:?}, {every:?}");
+                if own {
+                    // Refused for its one frame: nothing is remembered of it.
+                    continue;
+                }
+            }
             other => panic!("{other:?}"),
         }
+        remembered_until = Instant::now() + timing.window();
         most_missed = most_missed.max(missed);
     }
     path.stop().await;
@@ -271,7 +283,7 @@ async fn segmented_requests_that_time_out_early_hear_the_refusal() {
 }
 
 /// The price: a second late refusal ends a request it isn't for, when a
-/// first was ignored and no device has answered since. The two can be more
+/// first was ignored and no request was answered since. The two can be more
 /// than an APDU timeout apart, here up to nearly three, when requests were
 /// cut off in between. The error says that the device may have the request.
 /// Two timeouts after the last of them one is ignored again.

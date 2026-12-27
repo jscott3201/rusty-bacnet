@@ -11175,14 +11175,20 @@ the defaults), and the next requests go out in the meantime:
   reject within an APDU timeout, and the next one ends the request on the
   path (#3252). A caller that gives its requests less time than the APDU
   timeout therefore hears that a router refuses the network at the second
-  reject at the latest. So do segmented requests when the segment timeout
-  times the attempts is shorter than the APDU timeout.
-- The path ignores one again once a device behind it has answered, or two
-  APDU timeouts after the last request that was cut off. A reason 4 is judged
+  reject at the latest, as long as no device behind the path answers in
+  between and no request answered after several frames is still remembered.
+  So do segmented requests when the segment timeout times the attempts is
+  shorter than the APDU timeout.
+- The path ignores one again once a device behind it has answered a request
+  still waiting for it, or two APDU timeouts after the last request that was
+  cut off. With no retries, a full table of 256 paths can drop the path's
+  entry before that, and it then ignores one again too. A reason 4 is judged
   by size and is never the one. Neither is a reason 2 (busy), which ends no
-  request; it is ignored too until the one has come. A second late reject can
-  therefore end the next request early: the router has then refused the
-  network twice with no answer in between.
+  request; it is ignored too until the one has come.
+- A late reject can therefore end the next request early, when one was
+  ignored before it and no request has been answered since. That one can be
+  any time ago, while requests keep being cut off less than two APDU timeouts
+  apart. An answer that comes after its caller gave up doesn't count.
 - While the path remembers a frame, a request a reject ends always says that
   the device may have it (`single_frame` is `false`), and its own frame is
   remembered in turn. Requests that follow each other to a network its router
