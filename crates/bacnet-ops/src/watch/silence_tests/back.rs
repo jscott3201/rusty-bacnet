@@ -283,6 +283,38 @@ async fn a_point_of_a_slow_device_is_found_where_its_polls_leave_no_room() {
     case.lab.stop().await;
 }
 
+/// The asks of an object that never answers, on a device whose polls take
+/// most of the interval: once each, however often the device's own answers
+/// needed, as the other points wait for them, and twice each fourth time.
+#[tokio::test(start_paused = true)]
+async fn a_silent_object_takes_little_of_a_slow_devices_time() {
+    let case = Case::start(3, polling(), (6, 3)).await;
+    let late = slow(case.one);
+    case.lab.quirks.late.lock().unwrap().all = late;
+    case.lab.silent(|silent| silent.objects = vec![ai(2)]);
+    let leases = case.watch(3);
+    wait(5 * MINUTE, "known", || unanswered(&leases[1])).await;
+    // A wait of a minute at most from here on.
+    tokio::time::sleep(5 * MINUTE).await;
+    let from = Instant::now();
+    tokio::time::sleep(30 * MINUTE).await;
+    // The frames of each ask.
+    let mut asks: Vec<usize> = Vec::new();
+    let mut last = None;
+    for lost in case.lab.lost(from) {
+        match last.replace(lost.at) {
+            Some(before) if lost.at - before == case.one => *asks.last_mut().unwrap() += 1,
+            _ => asks.push(1),
+        }
+    }
+    assert!(asks.len() >= 20, "{asks:?}");
+    let longer = |four: &[usize]| four.iter().filter(|frames| **frames == 2).count();
+    assert!(asks.iter().all(|frames| *frames <= 2), "{asks:?}");
+    assert!(asks.windows(4).all(|four| longer(four) == 1), "{asks:?}");
+    drop(leases);
+    case.lab.stop().await;
+}
+
 /// One answer that came late, and the next in time: a silent object is asked
 /// as before, once and each fourth time as often as fits before the next
 /// poll, and so is the device probed once it is silent.
