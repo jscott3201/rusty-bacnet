@@ -22,9 +22,10 @@
 //! - it isn't one that may be for an earlier request on the path. Such a
 //!   request ended, but a frame of it may still draw a reject, which
 //!   nothing tells from the next request's own: a reason 4 is then judged
-//!   by size, and any other reason by how long ago the earlier request
-//!   ended and how. [`frames`] lists every way a request can end, what the
-//!   path remembers of it and for how long (#3240).
+//!   by size, and any other reason by how the earlier request ended, how
+//!   long ago, and whether one was ignored for it already. [`frames`] lists
+//!   every way a request can end, what the path remembers of it and for how
+//!   long (#3240, #3252).
 //!
 //! What a reason does with a reject taken that way:
 //!
@@ -78,6 +79,7 @@ use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::AbortReason;
 use bacnet_types::error::NetworkReject;
 
+use super::frames::Sizeless;
 use super::*;
 use crate::tsm::CompletionOutcome;
 
@@ -348,11 +350,12 @@ impl RoutedPathLimits {
     /// Take the active request a reject that ends one at once ([`Action::Fail`])
     /// from `router_mac` for `dnet` is for, under the rules [`claimable`]
     /// keeps, with whether the reject was for the one frame it has sent.
-    /// While the path ignores the reasons that carry no size
-    /// ([`InDoubt::sizeless`]), none is taken: nothing says it isn't for an
-    /// earlier request's frame, and, unlike a size, a reason for one frame
-    /// says nothing of another to the same network. The request then runs
-    /// on to its own answer, retry or timeout.
+    /// While the path ignores the reasons that carry no size, or the first
+    /// of them ([`InDoubt::sizeless`]), none is taken: nothing says it isn't
+    /// for an earlier request's frame, and, unlike a size, a reason for one
+    /// frame says nothing of another to the same network. The request then
+    /// runs on to its own answer, retry or timeout, or to the next refusal
+    /// where only one is ignored (#3252).
     pub(super) fn claim_refused(
         &self,
         router_mac: &[u8],
@@ -363,7 +366,13 @@ impl RoutedPathLimits {
         let mut state = self.state();
         let entry = claimable(&mut state, &key, ingress_sequence)?;
         let in_doubt = entry.in_doubt();
-        if in_doubt.is_some_and(|in_doubt| in_doubt.sizeless) {
+        let sizeless = in_doubt.map_or(Sizeless::Taken, |in_doubt| in_doubt.sizeless);
+        if sizeless != Sizeless::Taken {
+            if sizeless == Sizeless::OneIgnored
+                && let Some(earlier) = &mut entry.earlier
+            {
+                earlier.use_allowance();
+            }
             drop(state);
             tracing::debug!(
                 router_mac = ?router_mac,
@@ -458,7 +467,8 @@ impl RoutedPathEntry {
     /// Whether a refusal that carries no size may be for an ended
     /// request's frame, so that none is taken now.
     fn ignores_sizeless(&self) -> bool {
-        self.in_doubt().is_some_and(|in_doubt| in_doubt.sizeless)
+        self.in_doubt()
+            .is_some_and(|in_doubt| in_doubt.sizeless != Sizeless::Taken)
     }
 
     /// A router's refusal was taken for the generation. Returns whether it
