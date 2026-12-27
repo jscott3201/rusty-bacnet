@@ -11133,7 +11133,7 @@ the defaults), and the next requests go out in the meantime:
 | was answered after one frame, or refused for its one frame | nothing | is the next request's own | is the next request's own |
 | was answered after several, a retry or segments | its largest frame | judged by size | ends nothing |
 | timed out | its largest frame | judged by size | is the next request's own |
-| was dropped by its caller, failed on a send, or was refused after several frames | its largest frame | judged by size | ends nothing for one APDU timeout, then is the next request's own |
+| was dropped by its caller, cut off by a stop or DeviceCommunicationControl, failed on a send, or was refused after several frames | its largest frame | judged by size | ends nothing for one APDU timeout, then is the next request's own |
 
 - An answer is an acknowledgment, or the device's own Error, Reject or Abort.
 - Judged by size: a reason 4 fails a request only if that request has sent a
@@ -11148,7 +11148,17 @@ the defaults), and the next requests go out in the meantime:
 - A reject of another reason says nothing of size, so time decides. After a
   timeout the ended request's last frame had been out for a whole APDU
   timeout with no reject, so the next one is taken at once: when a router
-  loses its route, each request is told so and none waits.
+  loses its route, each request is told so and none waits. When the segment
+  timeout is set shorter than the APDU timeout, every segmented request that
+  times out counts as cut off instead.
+- A caller that gives its requests less time than the APDU timeout therefore
+  hears no such reject once it has given one up, for as long as its requests
+  follow each other: every request it drops has them ignored for another APDU
+  timeout, so it sees only its own deadline, not that the router has no
+  route. The same goes for segmented requests that follow each other when the
+  segment timeout times the attempts is shorter than the APDU timeout. A
+  request that runs for longer than the APDU timeout hears the reject at a
+  retry.
 - While the path remembers a frame, a request a reject ends always says that
   the device may have it (`single_frame` is `false`), and its own frame is
   remembered in turn. Requests that follow each other to a network its router

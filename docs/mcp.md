@@ -892,9 +892,10 @@ Nothing that needs traffic is offered.
   `network`, `reason` in kebab case, `reason_number`, and `reached_device`,
   `no` when the reject was for the request's one frame and `unknown` once a
   retry or a segment went first, or while the reject may have been for an
-  earlier request, #2724, #3240), `timeout` (with `router_busy`, the router and
-  network, when a router said it was busy before the request timed out)
-  and `failed` did. An unknown tool or arguments outside the schema are
+  earlier request, #2724, #3240; after one got no answer, requests that
+  follow each other to a network its router refuses all say `unknown`),
+  `timeout` (with `router_busy`, the router and network, when a router said
+  it was busy before the request timed out) and `failed` did. An unknown tool or arguments outside the schema are
   JSON-RPC errors (-32602), and so is a tool this configuration doesn't
   list (a passive server's read tools). A test checks every tool's
   results, success and error, against its output schema. A cancelled call

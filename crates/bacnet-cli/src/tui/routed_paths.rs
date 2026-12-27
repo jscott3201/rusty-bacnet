@@ -10,8 +10,8 @@
 //! (Table 6-1), so a router that really carries less shows as timeouts until
 //! its path's limit is set. A limit is a setting of this session's client: it
 //! sends nothing to any device, so no write level guards it, as `:csv` and
-//! `:mstp` are not guarded. It applies at once, also to a request waiting out
-//! the hold a timeout left on the path (#2683).
+//! `:mstp` are not guarded. It applies at once, also to a request waiting its
+//! turn on the path (#2683).
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::target::{AddressStyle, Target, parse_target_on};

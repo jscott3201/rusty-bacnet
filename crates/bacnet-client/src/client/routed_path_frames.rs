@@ -27,7 +27,7 @@
 //! | was answered by the device after one frame | nothing: that frame crossed the path | its own | its own |
 //! | was answered after several (a retry, or segments) | its largest frame, for the window | by size | ignored for the window |
 //! | timed out | its largest frame, for the window | by size | taken at once: its last frame had been out for an APDU timeout, longer than the client waits for anything |
-//! | was dropped by its caller, or cut off by a stop, with a frame out, one segment or many | its largest frame, for the window | by size | ignored for one APDU timeout |
+//! | was dropped by its caller, cut off by a stop, or ended by DeviceCommunicationControl withholding its retry, with a frame out, one segment or many | its largest frame, for the window | by size | ignored for one APDU timeout |
 //! | failed on a send, its first or a later one | its largest frame, the failed one included, for the window | by size | ignored for one APDU timeout |
 //! | was refused after several frames, for reason 4 or another | its largest frame, for the window | by size | ignored for one APDU timeout |
 //! | was refused after one frame, with no other to be remembered | nothing: the refusal was that frame's | its own | its own |
@@ -40,10 +40,13 @@
 //! that small draws no reason 4, so it puts none in doubt.
 //!
 //! A segmented request can time out on its segment timer. When that is set
-//! shorter than the APDU timeout, its last frame had not been out for as
-//! long as the third row says, and it counts as cut off. A request whose
-//! segmented answer stopped arriving timed out: its last frame had been out
-//! for four segment timeouts, and the answer had begun to cross the path.
+//! shorter than the APDU timeout, its last frame may not have been out for
+//! as long as the third row says. Its end doesn't say which timer ran out,
+//! so every segmented request that times out then counts as cut off, also
+//! one that waited an APDU timeout for its answer and one whose answer
+//! stopped arriving. An unsegmented request whose segmented answer stopped
+//! arriving timed out: its last frame had been out for four segment
+//! timeouts, and the answer had begun to cross the path.
 //!
 //! What follows for the request on the path:
 //!
@@ -61,11 +64,24 @@
 //!   asks for. A timeout asks for none. Two sizes are kept, the largest and
 //!   the largest since, so of three or more the middle ones can count for
 //!   longer than their own window, though never for two.
+//! - Requests that keep following each other to a network its router
+//!   refuses keep saying that the device may have them: each is refused
+//!   while the one before it is remembered, and is remembered in turn.
+//! - A caller that gives its requests less time than the APDU timeout hears
+//!   no refusal with no size once it has given one up, for as long as its
+//!   requests follow each other: every request it drops has them ignored
+//!   for another APDU timeout, so it sees only its own deadline. The same
+//!   goes for segmented requests that follow each other when the segment
+//!   timeout times the attempts is shorter than the APDU timeout: they only
+//!   time out. A request that runs for longer than the APDU timeout hears
+//!   one at a retry.
 //!
-//! Only confirmed requests' own frames are counted. Other traffic of this
-//! station to the network sits outside, as it always has: its unconfirmed
-//! requests, the SegmentACKs and Aborts it sends for its transactions, and
-//! a node's server replies and notifications. So does another router to the
+//! Only the frames of confirmed requests that take a path are counted.
+//! Other traffic of this station to the network sits outside, as it always
+//! has: its unconfirmed requests, its confirmed requests sent as a local
+//! broadcast, which name no router, the SegmentACKs and Aborts it sends for
+//! its transactions, its acknowledgements of confirmed notifications, and a
+//! node's server replies and notifications. So does another router to the
 //! same network, which is another path.
 
 use std::time::Duration;

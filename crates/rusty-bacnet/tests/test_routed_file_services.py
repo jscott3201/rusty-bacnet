@@ -320,8 +320,8 @@ class RoutedFileWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await endpoint.status())["active_leases"], 1)
             self.wire.script = lambda request, invoke, service, body: [
                 bytes([0x30, invoke, service]) + stream_ack(0, b"ok", True)]
-            # A cancelled routed request holds its route for the APDU window.
-            # Address the same peer directly to check immediate socket reuse.
+            # The next read, to the same peer addressed directly, uses the
+            # socket at once.
             result = await asyncio.wait_for(
                 client.atomic_read_file(self.router.address, FILE_1, "stream", requested_octet_count=2), 5)
             self.assertEqual(result["data"], b"ok")

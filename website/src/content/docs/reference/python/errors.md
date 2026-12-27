@@ -229,7 +229,9 @@ request had sent, so the device never received it. `None`
 when the device may have it, and a write may have taken
 effect: once a retry or a segment went first, and when the
 reject may have been for an earlier request to that network,
-since a reject names no request (#3240).
+since a reject names no request (#3240). After a request to
+that network got no answer, the ones that follow each other to
+a router that refuses it all say `None`.
 
 Attributes:
 
