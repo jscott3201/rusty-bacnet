@@ -53,7 +53,7 @@
 //!
 //! # Where the judgement ends
 //!
-//! The turn is under the client's [`RequestLimits`](crate::RequestLimits):
+//! The turn is under the client's [`RequestLimits`](crate::limits::RequestLimits):
 //! behind a router it is one at the path too (#3188). The low-level client
 //! may hold a request back after it, and nothing announced then is judged:
 //! while a request made without a turn holds that path, as the renewal of a
