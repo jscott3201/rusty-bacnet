@@ -325,12 +325,12 @@ async fn a_unit_doesnt_wait_for_a_place_given_up() {
     let left = async {
         tokio::time::sleep(ms(500)).await;
         // It books the place at 1 s, and is left again.
-        polled(left)
+        let left = polled(left);
+        tokio::time::sleep(20 * SECOND).await;
+        drop(left);
     };
-    let (unit, left) = tokio::join!(unit, left);
+    let (unit, ()) = tokio::join!(unit, left);
     unit.unwrap();
     assert_eq!(log.when("unit"), [2_000]);
-    drop(left);
-    tokio::time::sleep(20 * SECOND).await;
     nothing_left(&limits);
 }
