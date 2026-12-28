@@ -76,6 +76,13 @@ impl<T: TransportPort + 'static> Device<T> {
     ///   to check;
     /// - one that isn't goes with no priority.
     ///
+    /// Through a handle following an instance it goes only where the handle
+    /// holds the device as the write's turn there comes, by what was
+    /// announced until then (#3268). What comes later isn't looked at,
+    /// while the low-level client holds the write back: behind a router, as
+    /// a request made without these limits, or a managed subscription's
+    /// renewal, has the path, or for its least time between two requests.
+    ///
     /// # Errors
     ///
     /// With nothing sent: [`OpsError::Parse`] for text that doesn't read

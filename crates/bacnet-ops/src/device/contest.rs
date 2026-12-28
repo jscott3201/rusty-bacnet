@@ -50,6 +50,15 @@
 //! instance, and is written to all the same. A row that went while the change
 //! waited is no such word: it names no device, and with none there the place
 //! stands for a change that doesn't wait too.
+//!
+//! # Where the judgement ends
+//!
+//! The turn is under the client's [`RequestLimits`](crate::RequestLimits):
+//! behind a router it is one at the path too (#3188). The low-level client
+//! may hold a request back after it, and nothing announced then is judged:
+//! while a request made without a turn holds that path, as the renewal of a
+//! managed subscription does (#3241), or for the least time between two
+//! requests, where the client has one set.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -342,20 +351,24 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The device's turn for a change's next request, after one `to`. With
-    /// the change half done it doesn't start over: it ends as the second
-    /// turn of [`change_turn`](Self::change_turn) does.
+    /// `turn`, in which a change went `to` its device, for the change's next
+    /// request, kept meanwhile with the path there: no other of ours goes to
+    /// the device between the two, nor to its network behind a router, where
+    /// one a silent device doesn't answer takes long. With the change half
+    /// done it doesn't start over: it ends as the second turn of
+    /// [`change_turn`](Self::change_turn) does.
     ///
     /// # Errors
     ///
-    /// With nothing of this request sent: those of the wait for the turn,
-    /// and of [`undisputed`](Self::undisputed).
+    /// With nothing of this request sent: [`OpsError::Together`] once the
+    /// time of the requests kept [`together`](Self::together) is over, and
+    /// those of [`undisputed`](Self::undisputed).
     #[cfg(feature = "sc-tls")]
-    pub(super) async fn next_turn(&self, to: &Target) -> Result<(Station, Turn), OpsError> {
-        let turned = self.turn_at(&to.at).await;
-        let turned = self.change_sent(&to.at, turned).await?;
+    pub(super) async fn next_turn(&self, to: &Target, turn: Turn) -> Result<Turn, OpsError> {
+        let kept = self.client.limits().again_keeping_path(turn).await;
+        let kept = self.change_sent(&to.at, kept.map_err(Error::from)).await?;
         self.undisputed(to, true).await?;
-        Ok(turned)
+        Ok(kept)
     }
 
     /// Whether a change may go `to` its device now that it has its turn:

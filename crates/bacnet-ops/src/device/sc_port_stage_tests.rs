@@ -18,13 +18,15 @@ use bacnet_types::enums::{ConfirmedServiceChoice, EngineeringUnits, ObjectType};
 use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::test_bus::{Bus, N, TurnAway, at, client, name_of, requests, settle, stop};
+use super::routed_tests::Routed;
+use super::test_bus::{Bus, N, TurnAway, at, client, mac, name_of, requests, settle, stop};
 use super::{Answer, DeviceAddress, QUIET};
 use crate::client::RESOLVE_WAIT;
 use crate::error::OpsError;
 use crate::limits::{Overlay, TogetherError, TogetherOptions};
 use crate::sc_port::{CertificateSlot, ScPortFault, ScPortFiles};
 
+const READ: ConfirmedServiceChoice = ConfirmedServiceChoice::READ_PROPERTY;
 const WRITE: ConfirmedServiceChoice = ConfirmedServiceChoice::WRITE_PROPERTY;
 const AWF: ConfirmedServiceChoice = ConfirmedServiceChoice::ATOMIC_WRITE_FILE;
 const SLOT: CertificateSlot = CertificateSlot::Operational;
@@ -334,6 +336,12 @@ impl Claim {
     async fn during_a_turn(self, bus: &Bus, client: &crate::Client<TestTransport>) {
         let busy = client.limits().turn(&at(3)).await.unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
+        self.comes(bus);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(busy);
+    }
+
+    fn comes(self, bus: &Bus) {
         match self {
             Self::Device => {
                 bus.unsilence(2);
@@ -343,8 +351,6 @@ impl Claim {
             Self::Another => bus.i_am(3, N + 1),
             Self::Burst => (100..200).for_each(|n| bus.i_am(n, 2_000 + u32::from(n))),
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        drop(busy);
     }
 }
 
@@ -417,11 +423,17 @@ async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
         let bus = Bus::new();
         let (client, sent, servers, device) = placed(&bus).await;
         let (pem, files) = (certificate(1), files_at(at(3)));
-        let (staged, ()) = tokio::join!(
-            device.stage_sc_certificate(&files, SLOT, &pem),
-            // Behind File_Size 0, which has the turn, and before the rest.
-            claim.during_a_turn(&bus, &client)
-        );
+        // A second between two requests, which the certificate waits for.
+        client.limits().set_overlay(Some(&Overlay {
+            global: 1,
+            network: 0,
+            rates: Vec::new(),
+        }));
+        let (staged, ()) = tokio::join!(device.stage_sc_certificate(&files, SLOT, &pem), async {
+            settle().await;
+            assert_eq!((requests(&sent, WRITE, 3), requests(&sent, AWF, 3)), (1, 0));
+            claim.comes(&bus);
+        });
         assert_eq!(requests(&sent, WRITE, 3), 1, "{claim:?}");
         let went = requests(&sent, AWF, 3);
         if claim == Claim::Burst {
@@ -451,6 +463,45 @@ async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
         }
         stop(servers).await;
     }
+}
+
+/// Behind a router a request to a silent station holds the path for as long
+/// as the client waits for its answer. One that came while File_Size 0 was
+/// out goes after the certificate, so the File isn't empty meanwhile.
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_to_the_network_between_the_writes_of_a_stage() {
+    let mut lab = Routed::new(|near| near.port(1)).await;
+    stop(vec![lab.servers.remove(1)]).await;
+    lab.servers.push(filed(lab.three.port(6), "filed").await);
+    let (client, router) = (&lab.client, mac(254));
+    let low = client.low_level();
+    low.configure_routed_path_max_npdu(&router, 3, 1497)
+        .unwrap();
+    lab.near.i_am_from(254, Some((3, &mac(9))), 900);
+    settle().await;
+    let device = client.device("3:1001").await.unwrap();
+    let silent = DeviceAddress::new(3, &mac(9)).unwrap();
+    let silent = client.device(silent).await.unwrap();
+    let (pem, files) = (certificate(1), files_at(device.address()));
+    let read = requests(&lab.sent, READ, 254);
+    let (staged, ()) = tokio::join!(
+        async {
+            let staged = device.stage_sc_certificate(&files, SLOT, &pem).await;
+            assert_eq!(requests(&lab.sent, READ, 254), read, "one came between");
+            staged
+        },
+        async {
+            // File_Size 0 is out, and the read waits for the path.
+            tokio::task::yield_now().await;
+            assert_eq!(requests(&lab.sent, WRITE, 254), 1);
+            assert_eq!(requests(&lab.sent, AWF, 254), 0);
+            assert!(name_of(&silent).await.unwrap_err().timed_out());
+        }
+    );
+    assert_eq!(staged.unwrap().device, device.address());
+    assert_eq!(requests(&lab.sent, AWF, 254), 1);
+    assert_eq!(requests(&lab.sent, READ, 254), read + 1);
+    lab.stop().await;
 }
 
 /// A read through another handle moves the place while File_Size 0 waits

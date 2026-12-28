@@ -49,11 +49,14 @@ impl<T: TransportPort + 'static> Device<T> {
     /// from the start. Before the first, the second is checked with the
     /// client's own rules
     /// ([`BACnetClient::check_request_size`](bacnet_client::client::BACnetClient::check_request_size)),
-    /// so the File is not emptied for a write that could not go.
+    /// so the File is not emptied for a write that could not go. The two go
+    /// in one turn at the device, with nothing under the same
+    /// [`RequestLimits`](crate::limits::RequestLimits) sent to it, or to its
+    /// network behind a router, between them.
     ///
-    /// One stager per File: two stages to one File at once can interleave,
-    /// one's File_Size 0 landing after the other's write, and nothing here
-    /// stops that.
+    /// One stager per File: stages by clients with limits of their own can
+    /// interleave, one's File_Size 0 landing after the other's write, and
+    /// nothing here stops that.
     ///
     /// # Errors
     ///
@@ -77,7 +80,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// back as another address claimed the instance while it waited
     /// ([`OpsError::Ambiguous`]) or the device there announced itself as
     /// another ([`OpsError::NotConfirmed`]): each of the two requests goes
-    /// only where the handle holds the device then, as a write does.
+    /// only where the handle holds the device as its turn comes, as a
+    /// [`write`](Self::write) does.
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
     pub async fn stage_sc_certificate(
@@ -133,7 +137,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 source: Box::new(source),
             })
         };
-        let to = {
+        // One turn for both: the File is empty between them.
+        let (to, path, turn) = {
             let (to, path, turn) = self.change_turn().await?;
             if to.at != files.device {
                 return Err(other(to.at));
@@ -142,9 +147,8 @@ impl<T: TransportPort + 'static> Device<T> {
             let sent = client
                 .write_property(&path, file, P::FILE_SIZE, None, empty, None)
                 .await;
-            drop(turn);
             match self.change_sent(&to.at, sent).await {
-                Ok(()) => to,
+                Ok(()) => (to, path, turn),
                 Err(refused) if answered(&refused) => return Err(refused),
                 Err(source) => return Err(may_be_empty(false, source)),
             }
@@ -158,7 +162,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let AtomicWriteFileRequest { access, .. } = request;
         // Not sent: the place is contested by now (#3268), say.
-        let (path, turn) = self.next_turn(&to).await.map_err(emptied)?;
+        let turn = self.next_turn(&to, turn).await.map_err(emptied)?;
         let sent = client.atomic_write_file(&path, file, access).await;
         drop(turn);
         match self.change_sent(&to.at, sent).await {
