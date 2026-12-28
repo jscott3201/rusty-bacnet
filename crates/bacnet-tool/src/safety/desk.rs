@@ -853,8 +853,8 @@ impl Desk {
     /// that turn (#2968: one that holds neither what the entry wrote nor the old
     /// value was changed by someone since, and is left), ask the discovery table
     /// again whether the address is still the device's once the write may go,
-    /// record that it goes (one that can't be recorded doesn't, #2969), then
-    /// write.
+    /// record that it goes (one that can't be recorded doesn't, #2969), ask
+    /// that table once more as the record may take long, then write.
     async fn revert_entry<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
@@ -899,6 +899,10 @@ impl Desk {
             return Outcome::NotSent(format!(
                 "it could not be recorded first, so the entry stays: {error}"
             ));
+        }
+        // The record may have waited for another front end's.
+        if let Err(moved) = still_there(client, &at, entry.device).await {
+            return Outcome::NotSent(moved.to_string());
         }
         let target = (object, entry.property(), entry.index);
         let result = write_property(client, &at, target, undo.bytes, entry.priority).await;

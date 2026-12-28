@@ -266,14 +266,27 @@ impl Tickets {
         }
     }
 
-    /// Those of one more request, taking its places as `class`, in the turn
-    /// on its path that one asked for as `ask`: it goes ahead of all that
-    /// came after that one.
-    pub(super) fn after(class: Class, ask: Ask) -> Self {
+    /// Those of one more request in the turn that one asked for as `ask`, on
+    /// its path if it has any. It goes ahead at the rates as a unit's later
+    /// requests do, for the network waits meanwhile, and among those of all
+    /// that came after that one.
+    pub(super) fn keeping(ask: Option<Ask>) -> Self {
+        let number = ask.map(|ask| ask.number);
         Self {
-            class,
-            network: Some(ask.number),
-            global: Some(ask.number),
+            class: Class::Later,
+            network: number,
+            global: number,
+        }
+    }
+
+    /// Those it books its places with while a unit `waits` for the turn on
+    /// the path that it has: as a unit's first request would, so that one
+    /// isn't held up by it for want of a place.
+    fn hurried(&self, waits: bool) -> Self {
+        let class = if waits { Class::First } else { self.class };
+        Self {
+            class: class.min(self.class),
+            ..*self
         }
     }
 
@@ -406,7 +419,8 @@ impl RequestLimits {
 
     /// [`placed`](Self::placed) on `path`. A request that loses the turn to
     /// one that goes before it, as it hasn't gone, gives its place back and
-    /// waits for both again.
+    /// waits for both again. As a unit begins to wait for the turn it gives
+    /// that back too, for an earlier one.
     async fn routed(
         &self,
         path: &Arc<Path>,
@@ -418,15 +432,19 @@ impl RequestLimits {
         let ask = tickets.on_path(&self.tickets);
         loop {
             let turn = path.turn(ask).await;
-            let layer = self.layer();
-            let on = (Some(network), Some(&turn));
-            let places = self.places(layer.as_deref(), on, tickets, agent, until());
-            let places = unless(pin!(places), pin!(turn.lost())).await;
-            if let Some(places) = places.transpose()?
-                && turn.goes()
-            {
-                places.go();
-                return Ok(turn);
+            while !turn.is_lost() {
+                let waits = turn.unit_waits();
+                let mut tickets = tickets.hurried(waits);
+                let layer = self.layer();
+                let on = (Some(network), Some(&turn));
+                let places = self.places(layer.as_deref(), on, &mut tickets, agent, until());
+                let places = unless(pin!(places), pin!(turn.interrupted(!waits))).await;
+                if let Some(places) = places.transpose()?
+                    && turn.goes()
+                {
+                    places.go();
+                    return Ok(turn);
+                }
             }
         }
     }
