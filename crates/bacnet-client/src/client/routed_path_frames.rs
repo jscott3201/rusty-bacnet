@@ -27,9 +27,9 @@
 //! | was answered by the device after one frame | nothing: that frame crossed the path | its own | its own |
 //! | was answered after several (a retry, or segments) | its largest frame, for the window | by size | ignored for the window |
 //! | timed out | its largest frame, for the window | by size | taken at once: its last frame had been out for an APDU timeout, longer than the client waits for anything |
-//! | was dropped by its caller, cut off by a stop, or ended by DeviceCommunicationControl withholding its retry, with a frame out, one segment or many | its largest frame, for the window | by size | ignored for one APDU timeout |
-//! | failed on a send, its first or a later one | its largest frame, the failed one included, for the window | by size | ignored for one APDU timeout |
-//! | was refused after several frames, for reason 4 or another | its largest frame, for the window | by size | ignored for one APDU timeout |
+//! | was dropped by its caller, cut off by a stop, or ended by DeviceCommunicationControl withholding its retry, with a frame out, one segment or many | its largest frame, for the window | by size | one is ignored within an APDU timeout |
+//! | failed on a send, its first or a later one | its largest frame, the failed one included, for the window | by size | one is ignored within an APDU timeout |
+//! | was refused after several frames, for reason 4 or another | its largest frame, for the window | by size | one is ignored within an APDU timeout |
 //! | was refused after one frame, with no other to be remembered | nothing: the refusal was that frame's | its own | its own |
 //! | was refused after one frame, while the refusal may have been for a remembered one | its frame, for the window: it may yet draw its own | by size | taken at once, so a router that refuses the network ends each request that follows |
 //! | never sent a frame | nothing | its own | its own |
@@ -38,6 +38,20 @@
 //! checks a refusal passes first, and no refusal is taken for a request of
 //! 228 octets or fewer as too long. For the same reason a remembered frame
 //! that small draws no reason 4, so it puts none in doubt.
+//!
+//! *One is ignored* (#3252) is an allowance of the path, not of each frame.
+//! A refusal with no size that would end a request uses it up, and the next
+//! one ends the request on the path. A reason 2 ends none, so it is ignored
+//! while the allowance is unused and leaves it as it is; a reason 4 is
+//! judged by size and never touches it. Once used it stays used until a
+//! device behind the path answers a request still waiting for it, or two
+//! APDU timeouts have passed since the last request that was cut off:
+//! requests cut off one after the other don't each get one. An answer that
+//! comes after its caller gave up doesn't count. With no retries the window
+//! is shorter than the two timeouts, so a full table can reclaim the path's
+//! entry before they have passed, and the used allowance goes with it.
+//! While an answered request's window has every refusal ignored, none uses
+//! the allowance up: each may be a late one of that request.
 //!
 //! A segmented request can time out on its segment timer. When that is set
 //! shorter than the APDU timeout, its last frame may not have been out for
@@ -59,22 +73,29 @@
 //!   timeout, and no change of the path's limit, clears or shortens it, and
 //!   the path's entry is not reclaimed for another path before it has gone.
 //! - A later end adds to it and lengthens nothing that was there: the
-//!   frames of each request count for that request's window, and the time
-//!   the reasons with no size are ignored is the longest any one request
-//!   asks for. A timeout asks for none. Two sizes are kept, the largest and
-//!   the largest since, so of three or more the middle ones can count for
-//!   longer than their own window, though never for two.
+//!   frames of each request count for that request's window, and the times
+//!   in which the reasons with no size are ignored, all of them or one, each
+//!   run from the last request that asks for it. A timeout asks for none.
+//!   Two sizes are kept, the largest and the largest since, so of three or
+//!   more the middle ones can count for longer than their own window, though
+//!   never for two.
 //! - Requests that keep following each other to a network its router
 //!   refuses keep saying that the device may have them: each is refused
 //!   while the one before it is remembered, and is remembered in turn.
 //! - A caller that gives its requests less time than the APDU timeout hears
-//!   no refusal with no size once it has given one up, for as long as its
-//!   requests follow each other: every request it drops has them ignored
-//!   for another APDU timeout, so it sees only its own deadline. The same
-//!   goes for segmented requests that follow each other when the segment
-//!   timeout times the attempts is shorter than the APDU timeout: they only
-//!   time out. A request that runs for longer than the APDU timeout hears
-//!   one at a retry.
+//!   that a router refuses the network at the second refusal at the latest,
+//!   as long as no device behind the path answers in between and no request
+//!   answered after several frames is still remembered. The same goes for
+//!   segmented requests when the segment timeout times the attempts is
+//!   shorter than the APDU timeout. When the router refuses only the
+//!   requests to one device, and another behind the path answers between
+//!   them, such a caller may never hear it: each answer gives the allowance
+//!   back.
+//! - In exchange, a late refusal can end the next request early, when one
+//!   was ignored before it and no request has been answered since. That one
+//!   can be any time ago, while requests keep being cut off less than two
+//!   APDU timeouts apart. The error says that the device may have the
+//!   request.
 //!
 //! Only the frames of confirmed requests that take a path are counted here.
 //! The client's other frames to the network (its unconfirmed requests, its
@@ -118,6 +139,17 @@ struct Frames {
     until: TokioInstant,
 }
 
+/// The one refusal with no size a path ignores after a request was cut off
+/// (#3252).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Allowance {
+    /// One APDU timeout after the last request that was cut off: nothing is
+    /// ignored for it later.
+    until: TokioInstant,
+    /// Whether the one has come, so that the next is taken.
+    used: bool,
+}
+
 /// The frames of ended requests that may still draw a refusal: what the
 /// [module's list](self) calls remembered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,9 +158,23 @@ pub(super) struct EarlierFrames {
     largest: Frames,
     /// Those of requests that ended after the largest's, all smaller.
     since: Option<Frames>,
-    /// Until when a refusal that carries no size is ignored; a time gone by
-    /// when it isn't.
-    sizeless_until: TokioInstant,
+    /// Until when every refusal with no size is ignored: the end of the
+    /// window of the last request answered after several frames.
+    answered_until: Option<TokioInstant>,
+    /// What the requests that were cut off have ignored.
+    allowance: Option<Allowance>,
+}
+
+/// What a path does with a refusal that carries no size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sizeless {
+    /// It is the request's own.
+    Taken,
+    /// It is ignored, and so is every other.
+    Ignored,
+    /// It is ignored, and one that would have ended the request is the only
+    /// one: [`EarlierFrames::use_allowance`].
+    OneIgnored,
 }
 
 /// What the frames of ended requests put in doubt at one moment.
@@ -136,21 +182,21 @@ pub(super) struct EarlierFrames {
 pub(super) struct InDoubt {
     /// The largest of them: a reason 4 may be for it.
     pub(super) largest_npdu: u16,
-    /// Whether a refusal that carries no size is ignored.
-    pub(super) sizeless: bool,
+    /// What becomes of a refusal that carries no size.
+    pub(super) sizeless: Sizeless,
 }
 
 impl EarlierFrames {
     /// What `earlier` becomes once a request whose largest frame is
-    /// `largest_npdu` ended at `now`. `window` is how long its frames
-    /// count, and `sizeless_for` how long the refusals with no size are
-    /// ignored for it, never longer than the window.
+    /// `largest_npdu` ended at `now` as `end` says. `window` is how long its
+    /// frames count, never shorter than the `apdu_timeout`.
     pub(super) fn after(
         earlier: Option<Self>,
         largest_npdu: u16,
+        end: GenerationEnd,
         now: TokioInstant,
+        apdu_timeout: Duration,
         window: Duration,
-        sizeless_for: Duration,
     ) -> Self {
         let until = now + window;
         let sent = Frames {
@@ -171,13 +217,44 @@ impl EarlierFrames {
             }
             _ => (sent, None),
         };
-        let sizeless_until = now + sizeless_for;
+        let mut answered_until = earlier.and_then(|earlier| earlier.answered_until);
+        let mut allowance = earlier.and_then(|earlier| earlier.allowance);
+        match end {
+            GenerationEnd::Answered => answered_until = Some(until),
+            GenerationEnd::Open => {
+                // A used one is back two timeouts after the last such end.
+                // With one, a caller that pauses between its calls would
+                // have a new one for each, and never hear a refusal.
+                let used = allowance.is_some_and(|allowance| {
+                    allowance.used && allowance.until + apdu_timeout > now
+                });
+                allowance = Some(Allowance {
+                    until: now + apdu_timeout,
+                    used,
+                });
+            }
+            GenerationEnd::TimedOut | GenerationEnd::Refused | GenerationEnd::RefusedInDoubt => {}
+        }
         Self {
             largest,
             since,
-            sizeless_until: earlier.map_or(sizeless_until, |earlier| {
-                earlier.sizeless_until.max(sizeless_until)
-            }),
+            answered_until,
+            allowance,
+        }
+    }
+
+    /// The refusal that [`Sizeless::OneIgnored`] is for has come.
+    pub(super) fn use_allowance(&mut self) {
+        if let Some(allowance) = &mut self.allowance {
+            allowance.used = true;
+        }
+    }
+
+    /// A device behind the path answered a request: one more refusal may
+    /// be ignored. It reads no clock, as every routed answer comes here.
+    pub(super) fn renew_allowance(&mut self) {
+        if let Some(allowance) = &mut self.allowance {
+            allowance.used = false;
         }
     }
 
@@ -196,8 +273,19 @@ impl EarlierFrames {
     pub(super) fn in_doubt(&self, now: TokioInstant) -> Option<InDoubt> {
         self.at(now).map(|(largest, _)| InDoubt {
             largest_npdu: largest.largest_npdu,
-            sizeless: self.sizeless_until > now,
+            sizeless: self.sizeless(now),
         })
+    }
+
+    /// What becomes at `now` of a refusal that carries no size.
+    fn sizeless(&self, now: TokioInstant) -> Sizeless {
+        if self.answered_until.is_some_and(|until| until > now) {
+            return Sizeless::Ignored;
+        }
+        match self.allowance {
+            Some(allowance) if allowance.until > now && !allowance.used => Sizeless::OneIgnored,
+            _ => Sizeless::Taken,
+        }
     }
 }
 
@@ -226,3 +314,7 @@ pub(in crate::client) fn clock_reads() -> u64 {
 #[cfg(test)]
 #[path = "routed_path_frames_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "routed_path_allowance_tests.rs"]
+mod allowance_tests;

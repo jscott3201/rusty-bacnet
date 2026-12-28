@@ -156,19 +156,13 @@ impl RoutedPathEntry {
     /// frame is only the check that leads here.
     #[inline(never)]
     fn remember_frames(&mut self, apdu_timeout: Duration, window: Duration) {
-        let sizeless_for = match self.generation_end {
-            GenerationEnd::Answered => window,
-            GenerationEnd::Open => apdu_timeout,
-            GenerationEnd::TimedOut | GenerationEnd::Refused | GenerationEnd::RefusedInDoubt => {
-                Duration::ZERO
-            }
-        };
         self.earlier = Some(EarlierFrames::after(
             self.earlier,
             self.generation_largest_npdu,
+            self.generation_end,
             frames::now(),
+            apdu_timeout,
             window,
-            sizeless_for,
         ));
     }
 
@@ -690,7 +684,8 @@ impl RoutedPathLease {
 
     /// Mark the current generation answered by the device: an
     /// acknowledgment, or its Error, Reject or Abort, never a router's
-    /// refusal ([`answered_by_peer`]).
+    /// refusal ([`answered_by_peer`]). The path may then ignore one refusal
+    /// again for a request that was cut off ([`frames`], #3252).
     pub(super) fn mark_answered(&self) {
         let mut state = self.limits.state();
         let entry = state
@@ -699,6 +694,9 @@ impl RoutedPathLease {
             .expect("path entry remains present while its gate is held");
         entry.generation_end = GenerationEnd::Answered;
         entry.busy = None;
+        if let Some(earlier) = &mut entry.earlier {
+            earlier.renew_allowance();
+        }
     }
 }
 
