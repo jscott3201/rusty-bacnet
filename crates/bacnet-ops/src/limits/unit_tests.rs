@@ -373,8 +373,14 @@ async fn no_request_begins_after_the_longest_time() {
             let late = ask(&limits, &log, device, "late", ms(10)).await;
             assert_eq!(late, Err(TogetherError::TimeOver));
         }
-        assert_eq!(limits.slot(None).await, Err(TogetherError::TimeOver));
-        assert_eq!(limits.acquire().await, Err(TogetherError::TimeOver));
+        assert_eq!(
+            limits.without_turn(None).await,
+            Err(TogetherError::TimeOver)
+        );
+        assert_eq!(
+            limits.without_turn(None).await,
+            Err(TogetherError::TimeOver)
+        );
         log.put("end");
     });
     let next = async {

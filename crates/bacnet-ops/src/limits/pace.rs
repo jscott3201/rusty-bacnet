@@ -18,7 +18,7 @@ use bacnet_types::sync::MutexExt;
 use tokio::time::Instant;
 
 use super::gate::DeviceGate;
-use super::path::{Path, PathTurn};
+use super::path::{Ask, Path, PathTurn, Rank};
 use super::schedule::{Class, Place, Schedule, Ticket};
 use super::{METER_WINDOW, RequestLimits, TogetherError, Turn};
 
@@ -227,9 +227,9 @@ impl Drop for Hold<'_> {
 
 /// One request's tickets, one a rate and one for the turn on its path. Each
 /// is drawn as the request first books under that rate, in the lock of its
-/// schedule, or first waits for that turn, so while no unit goes ahead of
-/// any, requests go in the order they do so. A request that gives its place
-/// or its turn back for a unit keeps them, and with them its order.
+/// schedule, or first waits for that turn, so requests that rank alike
+/// go in the order they do so. One that gives its place or its turn back to
+/// another keeps them, and with them its order.
 pub(super) struct Tickets {
     class: Class,
     path: Option<u64>,
@@ -248,10 +248,13 @@ impl Tickets {
         }
     }
 
-    /// The one for the turn on its path, drawn from `next` if there is none
-    /// yet.
-    pub(super) fn on_path(&mut self, next: &AtomicU64) -> Ticket {
-        ticket(self.class, &mut self.path, next)
+    /// What it asks for the turn on its path as, its number drawn from
+    /// `next` if there is none yet.
+    pub(super) fn on_path(&mut self, next: &AtomicU64) -> Ask {
+        Ask {
+            rank: Rank::of(self.class),
+            number: ticket(self.class, &mut self.path, next).number,
+        }
     }
 }
 
@@ -370,7 +373,7 @@ impl RequestLimits {
     }
 
     /// [`placed`](Self::placed) on `path`. A request that loses the turn to
-    /// one that ranks before it, as it hasn't gone, gives its place back and
+    /// one that goes before it, as it hasn't gone, gives its place back and
     /// waits for both again.
     async fn routed(
         &self,
@@ -380,9 +383,9 @@ impl RequestLimits {
         agent: bool,
         until: impl Fn() -> Option<Instant>,
     ) -> Result<PathTurn, TogetherError> {
-        let ticket = tickets.on_path(&self.tickets);
+        let ask = tickets.on_path(&self.tickets);
         loop {
-            let turn = path.turn(ticket).await;
+            let turn = path.turn(ask).await;
             let layer = self.layer();
             let places = self.places(layer.as_deref(), Some(network), tickets, agent, until());
             let places = unless(pin!(places), pin!(turn.lost())).await;

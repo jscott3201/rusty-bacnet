@@ -9,6 +9,7 @@ use std::task::{Context, Poll, Waker};
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
+use super::{Ask, Rank};
 
 /// The network behind a router that the devices are on.
 const ROUTED: u16 = 5;
@@ -151,7 +152,7 @@ async fn a_broadcast_doesnt_wait_behind_a_silent_device() {
         poll(&limits, &log, there(device), "behind".into()).await;
     }
     for network in [Some(ROUTED), None, Some(0)] {
-        limits.slot(network).await.unwrap();
+        limits.without_turn(network).await.unwrap();
     }
     assert_eq!(log.elapsed(), ms(300));
 }
@@ -282,6 +283,125 @@ async fn a_unit_goes_first_on_the_path_and_doesnt_keep_it() {
     ];
     assert_eq!(log.all(), log_of(&expected));
     nothing_left(&limits);
+}
+
+/// A watch's request to `device`, polled by a task until it goes: it is out
+/// for 20 ms.
+async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32, name: &str) {
+    let (limits, log, name) = (Arc::clone(limits), log.clone(), name.to_string());
+    let asked = async move { ask(&limits, &log, &there(device), &name, ms(20)).await };
+    tokio::spawn(for_a_watch(asked));
+    tokio::task::yield_now().await;
+}
+
+/// The application's own requests go ahead of a watch's that wait for the
+/// path, though those came first, but no two of them in a row: else a scan
+/// would stop the watch. What was out before counts, and a unit's doesn't.
+#[tokio::test(start_paused = true)]
+async fn own_requests_go_ahead_of_a_watchs_but_not_twice_in_a_row() {
+    for (own_out, expected) in [
+        (true, ["unit", "w1", "own 1", "w2", "own 2", "w3", "own 3"]),
+        (false, ["unit", "own 1", "w1", "own 2", "w2", "own 3", "w3"]),
+    ] {
+        let limits = Arc::new(RequestLimits::new(0));
+        let log = Log::new();
+        match own_out {
+            true => out(&limits, &log, ms(100)).await,
+            false => watched(&limits, &log, 1, "out").await,
+        }
+        for device in [2, 3, 4] {
+            watched(&limits, &log, device, &format!("w{}", device - 1)).await;
+        }
+        for device in [5, 6, 7] {
+            poll(&limits, &log, there(device), format!("own {}", device - 4)).await;
+        }
+        let device = there(9);
+        let unit = ask(&limits, &log, &device, "unit", ms(20));
+        limits.together(&device, SECOND, unit).await.unwrap();
+        tokio::time::sleep(SECOND).await;
+        assert_eq!(log.names()[1..], expected, "{own_out}");
+        nothing_left(&limits);
+    }
+}
+
+/// A scan, whose next request comes as the last is answered, has the path to
+/// itself while no watch wants it. One of a watch's waits for one of the
+/// scan's at most, wherever that is: out, or waiting for its place.
+#[tokio::test(start_paused = true)]
+async fn a_watchs_request_waits_for_one_of_a_scan() {
+    // When the watch's comes, and when it goes.
+    for (comes, goes) in [
+        (50, 200),
+        (510, 600),
+        (519, 600),
+        (521, 700),
+        (590, 700),
+        (1_000, 1_100),
+    ] {
+        let limits = Arc::new(RequestLimits::new(10));
+        let log = Log::new();
+        let scan = async {
+            for device in 10..30 {
+                let device = there(device);
+                ask(&limits, &log, &device, "scan", ms(20)).await.unwrap();
+            }
+        };
+        let watch = async {
+            tokio::time::sleep(ms(comes)).await;
+            watched(&limits, &log, 1, "watch").await;
+        };
+        tokio::join!(scan, watch);
+        assert_eq!(log.when("watch"), [goes], "{comes}");
+        // The scan loses that one place.
+        assert_eq!(log.when("scan").last(), Some(&2_000), "{comes}");
+        nothing_left(&limits);
+    }
+}
+
+/// An own request takes the turn from a watch's that waits for its place, and
+/// that place too, and the watch's goes right after it.
+#[tokio::test(start_paused = true)]
+async fn an_own_request_takes_the_turn_from_a_watchs_that_hasnt_gone() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    watched(&limits, &log, 1, "out").await;
+    tokio::time::sleep(ms(500)).await;
+    watched(&limits, &log, 2, "watch").await;
+    watched(&limits, &log, 3, "behind").await;
+    poll(&limits, &log, there(4), "own".into()).await;
+    poll(&limits, &log, there(5), "own 2".into()).await;
+    tokio::time::sleep(10 * SECOND).await;
+    let expected = [
+        ("out", 0),
+        ("own", 1_000),
+        ("watch", 2_000),
+        ("own 2", 3_000),
+        ("behind", 4_000),
+    ];
+    assert_eq!(log.all(), log_of(&expected));
+    nothing_left(&limits);
+}
+
+/// On the local network, and at the rates, a watch's requests and the
+/// application's go in the order they come.
+#[tokio::test(start_paused = true)]
+async fn only_the_path_puts_own_requests_first() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    for (device, watch) in [(1, false), (2, true), (3, false), (4, true)] {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        let name = format!("{device}");
+        let asked = async move { ask(&limits, &log, &at(0, device), &name, ms(0)).await };
+        tokio::spawn(async move {
+            match watch {
+                true => for_a_watch(asked).await.0,
+                false => asked.await,
+            }
+        });
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(5 * SECOND).await;
+    assert_eq!(log.names(), ["1", "2", "3", "4"]);
 }
 
 /// A request that has the turn and only waits for its place loses both to a
@@ -416,7 +536,7 @@ async fn an_unpolled_unit_frees_its_device_and_the_path_in_time() {
         let device = there(9);
         if rate > 0 {
             for _ in 0..10 {
-                limits.slot(None).await.unwrap();
+                limits.without_turn(None).await.unwrap();
             }
         }
         let log = if rate > 0 { Log::new() } else { log };
@@ -527,6 +647,48 @@ async fn a_turn_taken_again_lets_other_devices_go_between() {
     nothing_left(&limits);
 }
 
+/// In a unit too: the device stays the unit's, each request goes ahead of
+/// the others that wait, and one whose caller drops it as it waits again
+/// gives the path and its place back once, and leaves the unit its device.
+#[tokio::test(start_paused = true)]
+async fn a_turn_taken_again_in_a_unit_keeps_its_device() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    let device = there(9);
+    let account = Arc::new(Account::new(None));
+    let unit = limits.together(&device, 60 * SECOND, async {
+        let turn = limits.turn(&device).await?;
+        log.put("page");
+        poll(&limits, &log, device.clone(), "own device".into()).await;
+        poll(&limits, &log, there(2), "2".into()).await;
+        let turn = limits.again(turn).await?;
+        log.put("page");
+        let again = tokio::time::timeout(ms(500), limits.again(turn)).await;
+        assert!(again.is_err(), "it waits for its place");
+        assert!(limits.device_gate(&device).claimed());
+        let turn = limits.turn(&device).await?;
+        log.put("after");
+        drop(turn);
+        // The others' time.
+        tokio::time::sleep(1_500 * ms(1)).await;
+        ask(&limits, &log, &device, "last", ms(0)).await
+    });
+    let unit = charged(Arc::clone(&account), unit);
+    unit.await.unwrap();
+    tokio::time::sleep(5 * SECOND).await;
+    let expected = [
+        ("page", 0),
+        ("page", 1_000),
+        ("after", 2_000),
+        ("2", 3_000),
+        ("last", 4_000),
+        ("own device", 5_000),
+    ];
+    assert_eq!(log.all(), log_of(&expected));
+    assert_eq!(account.requests(), 4);
+    nothing_left(&limits);
+}
+
 /// A turn taken again is dropped with its wait, and in a unit it ends with
 /// the unit's time, polled or not: the device is free then.
 #[tokio::test(start_paused = true)]
@@ -547,8 +709,8 @@ async fn a_turn_taken_again_and_dropped_or_over_time_frees_the_device() {
     for polled in [true, false] {
         let limits = Arc::new(RequestLimits::new(0));
         // One that ranks before the later requests of any other unit.
-        let ahead = Ticket {
-            class: Class::Later,
+        let ahead = Ask {
+            rank: Rank::Later,
             number: 0,
         };
         let path = limits.path(ROUTED).unwrap();

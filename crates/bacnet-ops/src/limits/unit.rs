@@ -36,8 +36,8 @@ use tokio::time::Instant;
 
 use super::gate::{Claim, DeviceGate, Family, Member};
 use super::pace::{Tickets, unless};
-use super::path::{Path, PathTurn};
-use super::schedule::{Class, Ticket};
+use super::path::{Ask, Path, PathTurn};
+use super::schedule::Class;
 use super::{Gates, RequestLimits, TogetherError, Turn};
 use crate::device::DeviceAddress;
 
@@ -91,7 +91,7 @@ struct State {
     out: bool,
     /// What the latest of its requests to its device behind a router has or
     /// waits for on the path there.
-    asks: Option<(Arc<Path>, Ticket)>,
+    asks: Option<(Arc<Path>, Ask)>,
     /// Its longest time has ended.
     over: bool,
 }
@@ -228,7 +228,7 @@ impl Unit {
     /// The places of a request to no device, on the heap as
     /// [`turn`](Self::turn) is.
     #[inline(never)]
-    pub(super) fn slot<'a>(
+    pub(super) fn without_turn<'a>(
         self: &'a Arc<Self>,
         limits: &'a RequestLimits,
         network: Option<u16>,
@@ -318,8 +318,8 @@ impl Unit {
     ) -> Result<Option<PathTurn>, TogetherError> {
         let mut tickets = Tickets::new(self.class());
         let asks = limits.path(network).map(|path| {
-            let ticket = tickets.on_path(&limits.tickets);
-            (path, ticket)
+            let ask = tickets.on_path(&limits.tickets);
+            (path, ask)
         });
         self.state.locked().asks = asks;
         let until = || {
@@ -408,17 +408,17 @@ impl Unit {
     }
 
     /// Wait until the unit's claim with `number` holds its gate, and then
-    /// until a request with the ticket of `first` could have the turn on the
-    /// path there: the unit's longest time begins. It ends early with the
+    /// until the request of `first` could have the turn on the path
+    /// there: the unit's longest time begins. It ends early with the
     /// unit, or with the claim.
-    async fn wait(unit: Weak<Self>, number: u64, first: Option<(Arc<Path>, Ticket)>) {
+    async fn wait(unit: Weak<Self>, number: u64, first: Option<(Arc<Path>, Ask)>) {
         let held = |cx: &mut Context<'_>| match unit.upgrade() {
             Some(unit) => unit.poll_gate(number, first.is_none(), cx),
             None => Poll::Ready(()),
         };
         poll_fn(held).await;
-        if let Some((path, ticket)) = &first {
-            path.could_take(*ticket).await;
+        if let Some((path, ask)) = &first {
+            path.could_take(*ask).await;
             if let Some(unit) = unit.upgrade() {
                 unit.begins();
             }
@@ -502,8 +502,8 @@ impl Unit {
         let asks = state.asks.take();
         drop(state);
         drop(kept);
-        if let Some((path, ticket)) = asks {
-            path.withdraw(ticket);
+        if let Some((path, ask)) = asks {
+            path.withdraw(ask);
         }
         self.family.changed.notify_waiters();
     }

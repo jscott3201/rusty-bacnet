@@ -186,7 +186,7 @@ async fn a_later_request_under_the_units_turn_goes_as_the_units() {
             log.put("page");
             let turn = limits.again(turn).await.unwrap();
             log.put("more");
-            limits.slot(Some(0)).await.unwrap();
+            limits.without_turn(Some(0)).await.unwrap();
             log.put("broadcast");
             drop(turn);
         })

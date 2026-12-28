@@ -244,7 +244,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits");
-    device.done(Done::Probes(probed(ProbeEnd::Silent(None))));
+    device.done(Done::Probes(probed(ProbeEnd::Silent(None))), None);
     assert!(device.launch().is_none(), "the next wait, twice as long");
     tokio::time::sleep(2 * WAIT).await;
     assert!(device.launch().is_some(), "the cancel goes");
@@ -254,7 +254,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     assert!(device.launch().is_some(), "the probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits");
     let value = Ok(Bytes::from_static(&[0x44, 0, 0, 0, 0]));
-    device.done(Done::Probes(probed(ProbeEnd::Answered(2, value))));
+    device.done(Done::Probes(probed(ProbeEnd::Answered(2, value))), None);
     assert!(!device.line.is_silent(), "the device answers");
     device.went_silent("no answer", None);
     tokio::time::sleep(WAIT).await;
@@ -277,7 +277,7 @@ async fn a_cancel_left_unanswered_is_followed_by_a_probe() {
         let Some(Op::Cancel { holder, .. }) = device.ops.pop_front() else {
             panic!("the cancel queued");
         };
-        device.done(Done::Cancelled(1, holder, end));
+        device.done(Done::Cancelled(1, holder, end), None);
     };
     ended(&mut device, CancelEnd::Unsent);
     assert!(device.launch().is_none(), "nothing went out unanswered");
@@ -286,7 +286,7 @@ async fn a_cancel_left_unanswered_is_followed_by_a_probe() {
     cancel(&mut device, 1);
     assert!(device.launch().is_some(), "the probe");
     assert_eq!(device.ops.len(), 1, "before the next cancel");
-    device.done(Done::Probes(probed(ProbeEnd::Silent(None))));
+    device.done(Done::Probes(probed(ProbeEnd::Silent(None))), None);
     assert!(device.line.is_silent(), "left unanswered too");
     drop(device);
     lab.stop().await;

@@ -35,7 +35,7 @@ async fn ask(device: &mut Device<TestTransport>) -> bool {
         return false;
     };
     let done = job.await;
-    device.done(done);
+    device.done(done, None);
     true
 }
 
@@ -108,7 +108,7 @@ async fn no_way_after_a_failed_renewal_is_the_devices_silence() {
     let job = device.next_alone(Instant::now()).unwrap();
     let done = job.await;
     assert!(matches!(done, super::Done::Alone(Purpose::Proof, ..)));
-    device.done(done);
+    device.done(done, None);
     assert!(device.line.is_silent());
     assert_eq!(states(&device), [Phase::Unreachable; 2]);
     assert_eq!(device.rows[&1].shared.snapshot().why, Some(why));

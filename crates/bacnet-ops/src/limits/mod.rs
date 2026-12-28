@@ -22,7 +22,8 @@
 //! The devices behind a router share the path to their network, which the
 //! client gives to one confirmed request at a time. So a request to one of
 //! them waits for its turn there too, between the device's gate and the
-//! rates (#3188): it takes a place at a rate only once it can leave.
+//! rates (#3188): it takes a place at a rate only once it can leave. The
+//! application's own requests go ahead of a watch's there.
 
 mod account;
 mod gate;
@@ -50,6 +51,7 @@ use tokio::time::Instant;
 
 use self::gate::DeviceGate;
 use self::pace::{Layer, Networks, Slots, Tickets, spacing};
+pub(crate) use self::path::for_a_watch;
 use self::path::{Path, PathTurn};
 use self::schedule::{Class, Ticket};
 pub(crate) use self::unit::kept_together;
@@ -272,7 +274,9 @@ impl RequestLimits {
     /// waits for the path without holding it up. While requests kept
     /// [`together`](Self::together) wait for the gate or the path, this one
     /// lets them go first, giving up what they wait for and its slot if it
-    /// had them and hasn't gone.
+    /// had them and hasn't gone. On the path a watch [`Hub`](crate::watch::Hub)'s
+    /// requests let the others go first in the same way, but no two in a
+    /// row while one of its own waits.
     ///
     /// # Errors
     ///
@@ -346,22 +350,24 @@ impl RequestLimits {
         Ok(turn)
     }
 
-    /// A slot for a request that is no one device's, as a Who-Is is: the
-    /// caller's token, then `network`'s rate and the global rate. It waits
-    /// for no device and for no path, so a device that doesn't answer holds
-    /// up none of these. A request to a device takes a [`turn`](Self::turn),
-    /// and a later one in the same turn takes it [`again`](Self::again).
+    /// Wait for the slot of a request that is no one device's, as a Who-Is
+    /// is, and so takes no turn: the caller's token, then the rate of the
+    /// `network` it goes to, if that is a single one, and the global rate. It
+    /// waits for no device and for no path, so a device that doesn't answer
+    /// holds up none of these. A request to a device takes a
+    /// [`turn`](Self::turn), and a later one in the same turn takes it
+    /// [`again`](Self::again).
     ///
     /// # Errors
     ///
     /// Only inside [`together`](Self::together), and with nothing sent or
     /// charged: [`TogetherError::TimeOver`] once its longest time is over.
-    pub async fn slot(&self, network: Option<u16>) -> Result<(), TogetherError> {
+    pub async fn without_turn(&self, network: Option<u16>) -> Result<(), TogetherError> {
         let inside = unit::current();
         let account = account::current();
         let agent = account.as_deref().is_some_and(Account::is_agent);
         if let Some(unit) = &inside {
-            let mut wait = unit.slot(self, network, agent);
+            let mut wait = unit.without_turn(self, network, agent);
             return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
         }
         let mut tickets = Tickets::new(Class::Other);
@@ -371,7 +377,8 @@ impl RequestLimits {
 
     /// Wait until `device`'s gate is free and a request could go at once as
     /// far as the global rate goes, taking neither; whether the path to a
-    /// network behind a router is free isn't asked. See [`wait_free`](Self::wait_free) for why. Inside
+    /// network behind a router is free isn't asked. See
+    /// [`wait_free`](Self::wait_free) for why. Inside
     /// [`together`](Self::together) it never waits for requests kept
     /// together: for the device they are kept at it returns at once, as
     /// the next request takes the next place ahead of the others, and it
@@ -393,30 +400,19 @@ impl RequestLimits {
         layer.map_or(self.interval, |layer| layer.interval.max(self.interval))
     }
 
-    /// Wait for this request's slot under the rate cap alone; a request to
-    /// a device takes a [`turn`](Self::turn), which includes one. The call's
-    /// [`Account`], if any, is charged as by [`slot`](Self::slot).
-    ///
-    /// # Errors
-    ///
-    /// As [`slot`](Self::slot).
-    pub async fn acquire(&self) -> Result<(), TogetherError> {
-        self.slot(None).await
-    }
-
     /// Wait until a request could go at once, without reserving a slot: a
     /// caller that decides only then what to send (the name reads) spends
     /// no slot on work withdrawn while it waited.
     ///
-    /// That holds only while the caller doesn't await between this and its
-    /// [`acquire`](Self::acquire): deciding what to send must be
+    /// That holds only while the caller doesn't await between this and the
+    /// request's [`turn`](Self::turn): deciding what to send must be
     /// synchronous (the TUI's name reads take their batch under a std
     /// mutex). An await there lets other jobs book the free slot first, and
     /// the caller's request then waits for a later one, for rows that may
     /// have been withdrawn meanwhile.
     ///
     /// Inside [`together`](Self::together) it ends, at the latest, when the
-    /// longest time does: [`acquire`](Self::acquire) then says so.
+    /// longest time does: [`turn`](Self::turn) then says so.
     pub async fn wait_free(&self) {
         match unit::current() {
             Some(unit) => drop(Box::pin(unit.within(self.place_free())).await),
@@ -491,6 +487,7 @@ async fn paid<R>(
         account.count_request();
         account::waited(account, start.elapsed());
     }
+    path::goes_now();
     Ok(granted)
 }
 

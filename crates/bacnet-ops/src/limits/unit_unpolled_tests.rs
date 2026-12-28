@@ -344,7 +344,10 @@ async fn an_inner_units_end_leaves_the_outer_ones_requests() {
         let turn = limits.again(turn).await.unwrap();
         log.put("more");
         drop(turn);
-        assert_eq!(limits.slot(Some(5)).await, Err(TogetherError::TimeOver));
+        assert_eq!(
+            limits.without_turn(Some(5)).await,
+            Err(TogetherError::TimeOver)
+        );
     };
     let unit = limits.together(&own, 9 * SECOND, async {
         ask(&limits, &log, &own, "own", ms(10)).await.unwrap();

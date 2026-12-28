@@ -18,33 +18,113 @@
 //! the client's gate for the path (#2759): one left in a `select!` or a
 //! stream while its caller awaits something else would else have it and hold
 //! up the whole network. As the turn comes free every waiter is woken, and
-//! the first in the order of their [`Ticket`]s takes it. Another that is
-//! polled before leaves it that one for [`GRACE`], as it may only be slow to
-//! be polled, and takes it then. One that didn't come in that time is passed
-//! over from then on, until it is polled again: so each that nobody polls
-//! costs the others that time once.
+//! the first in order takes it. Another that is polled before leaves it that
+//! one for [`GRACE`], as it may only be slow to be polled, and takes it
+//! then. One that didn't come in that time is passed over from then on,
+//! until it is polled again: so each that nobody polls costs the others that
+//! time once.
+//!
+//! **The order** ([`Rank`]): a unit's requests, then the application's own,
+//! then those a watch hub sends for its watches, and among equals the one
+//! that came first. A person or a routine may wait for an own one, and a
+//! watch can do with an older value. But a scan of many devices would then
+//! stop every watch behind that router, so no two own ones go in a row while
+//! a watch's waits: once the first has ended, the watch's is owed the turn.
+//! Only this turn has that rank. At the rates an own request and a watch's
+//! are alike, first come, first served.
 //!
 //! **A request that hasn't gone yet**, as it waits for its place, loses the
-//! turn to one that ranks before it, a unit's, and gives that place back, so
-//! a unit doesn't wait at the rate behind a request that only waits itself.
-//! Whether it goes or loses the turn is settled in one step
-//! ([`PathTurn::goes`]). One that has gone keeps the turn until it is
-//! dropped, polled or not.
+//! turn to one that goes before it, and gives that place back, so none waits
+//! at the rate behind a request that only waits itself. Whether it goes or
+//! loses the turn is settled in one step ([`PathTurn::goes`]). One that has
+//! gone keeps the turn until it is dropped, polled or not. The one that took
+//! the turn lets the other's task run before it asks for a place, so it can
+//! have that very one ([`Path::turn`]); a place of a request nobody polls
+//! stays empty.
 
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bacnet_types::sync::MutexExt;
 use tokio::time::{Instant, Sleep};
 
-use super::schedule::Ticket;
+use super::schedule::Class;
 
 /// How long the turn, come free, is left to the first of those that wait.
 const GRACE: Duration = Duration::from_millis(1);
+
+tokio::task_local! {
+    /// When the first request of a watch's job went.
+    static WATCH: OnceLock<Instant>;
+}
+
+/// Run `future`, whose requests are a watch's: behind a router they let the
+/// application's own go first. With its output, when the first of them went,
+/// as it may have waited for long before; `None` if none did.
+pub(crate) async fn for_a_watch<F: Future>(future: F) -> (F::Output, Option<Instant>) {
+    let run = async {
+        let output = future.await;
+        let went = WATCH.with(|went| went.get().copied());
+        (output, went)
+    };
+    WATCH.scope(OnceLock::new(), run).await
+}
+
+/// A request of the running code goes now, wherever to.
+pub(super) fn goes_now() {
+    // Of a watch's, the first counts.
+    let _ = WATCH.try_with(|went| went.set(Instant::now()));
+}
+
+/// What a request takes the turn as, first served first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Rank {
+    /// A later request of a unit that has begun.
+    Later,
+    /// The first request of a unit.
+    First,
+    /// Another of the application's own.
+    Own,
+    /// A watch's ([`for_a_watch`]).
+    Watch,
+}
+
+impl Rank {
+    /// That of a request the running code makes, which takes its places at
+    /// the rates as `class`.
+    pub(super) fn of(class: Class) -> Self {
+        match class {
+            Class::Later => Self::Later,
+            Class::First => Self::First,
+            Class::Other if WATCH.try_with(|_| ()).is_ok() => Self::Watch,
+            Class::Other => Self::Own,
+        }
+    }
+}
+
+/// A request that asks for the turn: its rank, and among equals its number,
+/// the order they came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Ask {
+    pub(super) rank: Rank,
+    /// Unique among the limits' tickets.
+    pub(super) number: u64,
+}
+
+impl Ask {
+    /// Where it stands among the others: a watch's before the own ones if
+    /// one is `owed` the turn.
+    fn order(self, owed: bool) -> (Rank, bool, u64) {
+        match self.rank {
+            Rank::Watch if owed => (Rank::Own, false, self.number),
+            rank => (rank, true, self.number),
+        }
+    }
+}
 
 /// The path to one network. Its lock is held for a few steps and never
 /// across an await; wakers are woken and dropped once it is let go.
@@ -58,13 +138,16 @@ struct State {
     holder: Option<Holder>,
     /// Until when the turn that is free is left to the first in order.
     left_until: Option<Instant>,
-    /// The requests that wait, by rank.
-    waiting: BTreeMap<Ticket, Waiter>,
+    /// The requests that wait.
+    waiting: BTreeMap<Ask, Waiter>,
+    /// The application's own request went last, but for units', and a
+    /// watch's waited as it ended.
+    owed: bool,
 }
 
 /// The request that has the turn.
 struct Holder {
-    ticket: Ticket,
+    ask: Ask,
     /// It went, or is about to.
     gone: bool,
     /// Wakes it as it loses the turn.
@@ -80,20 +163,33 @@ struct Waiter {
 }
 
 impl State {
-    /// Whose the turn is for a request with `ticket` that is polled `now`.
-    fn whose(&mut self, ticket: Ticket, now: Instant) -> Whose {
+    /// Whose the turn is for `ask`, which is polled `now`.
+    fn whose(&mut self, ask: Ask, now: Instant) -> Whose {
+        let owed = self.owed;
+        let goes_before = |other: &Ask| other.order(owed) < ask.order(owed);
         match &self.holder {
-            Some(holder) if holder.gone || holder.ticket <= ticket => return Whose::Held,
+            Some(holder) if holder.gone || holder.ask == ask => return Whose::Held,
+            Some(holder) if goes_before(&holder.ask) => return Whose::Held,
             Some(_) => return Whose::Mine,
             None => {}
         }
-        let mut before = self.waiting.range_mut(..ticket).filter(|(_, w)| !w.absent);
+        let waiting = self.waiting.iter_mut();
+        let mut before = waiting.filter(|(other, w)| !w.absent && goes_before(other));
         match self.left_until.filter(|until| *until > now) {
             Some(until) if before.next().is_some() => Whose::Another(until),
             _ => {
                 before.for_each(|(_, waiter)| waiter.absent = true);
                 Whose::Mine
             }
+        }
+    }
+
+    /// The request `ask`, which went, has ended.
+    fn ended(&mut self, ask: Ask) {
+        match ask.rank {
+            Rank::Later | Rank::First => {}
+            Rank::Own => self.owed = self.waiting.keys().any(|other| other.rank == Rank::Watch),
+            Rank::Watch => self.owed = false,
         }
     }
 
@@ -108,69 +204,77 @@ impl State {
 enum Whose {
     /// Its own.
     Mine,
-    /// Free, and until then that of one that ranks before it.
+    /// Free, and until then that of one that goes before it.
     Another(Instant),
     /// Another request's, which doesn't lose it.
     Held,
 }
 
 impl Path {
-    /// Wait for the turn, for the request with `ticket`.
-    pub(super) async fn turn(self: &Arc<Self>, ticket: Ticket) -> PathTurn {
-        self.wait(ticket, true).await;
-        PathTurn {
+    /// Wait for the turn, for `ask`. Taken from another request, that has
+    /// had the time to give its place back.
+    pub(super) async fn turn(self: &Arc<Self>, ask: Ask) -> PathTurn {
+        let taken = self.wait(ask, true).await;
+        let turn = PathTurn {
             path: Arc::clone(self),
-            ticket,
+            ask,
+        };
+        if taken {
+            tokio::task::yield_now().await;
         }
+        turn
     }
 
-    /// Wait until a request with `ticket` could take the turn, and leave it.
-    pub(super) async fn could_take(&self, ticket: Ticket) {
-        self.wait(ticket, false).await;
+    /// Wait until `ask` could take the turn, and leave it.
+    pub(super) async fn could_take(&self, ask: Ask) {
+        self.wait(ask, false).await;
     }
 
-    async fn wait(&self, ticket: Ticket, take: bool) {
-        let leaves = Leaves { path: self, ticket };
+    /// Wait until the turn is that of `ask`, and `take` it if so. Whether
+    /// another lost it.
+    async fn wait(&self, ask: Ask, take: bool) -> bool {
+        let leaves = Leaves { path: self, ask };
         let mut timer = None;
-        poll_fn(|cx| self.poll_turn(cx, (ticket, take), &mut timer)).await;
+        let taken = poll_fn(|cx| self.poll_turn(cx, (ask, take), &mut timer)).await;
         // No waiter any more, and maybe the holder.
         std::mem::forget(leaves);
+        taken
     }
 
     fn poll_turn(
         &self,
         cx: &mut Context<'_>,
-        (ticket, take): (Ticket, bool),
+        (ask, take): (Ask, bool),
         timer: &mut Option<Pin<Box<Sleep>>>,
-    ) -> Poll<()> {
+    ) -> Poll<bool> {
         loop {
             let mut state = self.state.locked();
-            let until = match state.whose(ticket, Instant::now()) {
+            let until = match state.whose(ask, Instant::now()) {
                 Whose::Mine => {
-                    let waited = state.waiting.remove(&ticket);
-                    let woken = match take {
-                        // Who loses the turn to this one, if anybody does.
+                    let waited = state.waiting.remove(&ask);
+                    let (lost, woken) = match take {
                         true => {
                             let holder = Holder {
-                                ticket,
+                                ask,
                                 gone: false,
                                 waker: None,
                             };
-                            let lost = state.holder.replace(holder);
-                            lost.and_then(|holder| holder.waker).into_iter().collect()
+                            (state.holder.replace(holder), Vec::new())
                         }
                         // They may have left the turn to this one.
-                        false => state.asleep(),
+                        false => (None, state.asleep()),
                     };
                     drop(state);
                     drop(waited);
-                    woken.into_iter().for_each(Waker::wake);
-                    return Poll::Ready(());
+                    let taken = lost.is_some();
+                    let lost = lost.and_then(|holder| holder.waker);
+                    woken.into_iter().chain(lost).for_each(Waker::wake);
+                    return Poll::Ready(taken);
                 }
                 Whose::Another(until) => Some(until),
                 Whose::Held => None,
             };
-            let waiter = state.waiting.entry(ticket).or_default();
+            let waiter = state.waiting.entry(ask).or_default();
             waiter.absent = false;
             let waited = waiter.waker.replace(cx.waker().clone());
             drop(state);
@@ -188,17 +292,20 @@ impl Path {
         }
     }
 
-    /// The request with `ticket` gives up what it has here: its wait, or
-    /// the turn, unless it is `kept` by one that has gone. Everyone who
-    /// waits is woken if the turn is free.
-    fn give_up(&self, ticket: Ticket, kept: bool) {
+    /// `ask` gives up what it has here: its wait, or the turn, unless it is
+    /// `kept` by one that has gone. Everyone who waits is woken if the turn
+    /// is free.
+    fn give_up(&self, ask: Ask, kept: bool) {
         let mut state = self.state.locked();
-        let waited = state.waiting.remove(&ticket);
+        let waited = state.waiting.remove(&ask);
         let held = state
             .holder
-            .take_if(|holder| holder.ticket == ticket && !(kept && holder.gone));
-        if held.is_some() {
+            .take_if(|holder| holder.ask == ask && !(kept && holder.gone));
+        if let Some(holder) = &held {
             state.left_until = Some(Instant::now() + GRACE);
+            if holder.gone {
+                state.ended(ask);
+            }
         }
         let woken = match state.holder.is_none() && (held.is_some() || waited.is_some()) {
             true => state.asleep(),
@@ -210,29 +317,29 @@ impl Path {
         woken.into_iter().chain(lost).for_each(Waker::wake);
     }
 
-    /// Take the wait or the turn of the request with `ticket` from it,
-    /// polled or not, unless it has gone.
-    pub(super) fn withdraw(&self, ticket: Ticket) {
-        self.give_up(ticket, true);
+    /// Take the wait or the turn of `ask` from it, polled or not, unless it
+    /// has gone.
+    pub(super) fn withdraw(&self, ask: Ask) {
+        self.give_up(ask, true);
     }
 }
 
 /// A waiter, until its wait ends: dropped before, it leaves.
 struct Leaves<'a> {
     path: &'a Path,
-    ticket: Ticket,
+    ask: Ask,
 }
 
 impl Drop for Leaves<'_> {
     fn drop(&mut self) {
-        self.path.give_up(self.ticket, true);
+        self.path.give_up(self.ask, true);
     }
 }
 
 /// A request's turn on its path, given back as this is dropped.
 pub(super) struct PathTurn {
     path: Arc<Path>,
-    ticket: Ticket,
+    ask: Ask,
 }
 
 impl PathTurn {
@@ -240,7 +347,7 @@ impl PathTurn {
     /// lost it.
     pub(super) fn goes(&self) -> bool {
         let mut state = self.path.state.locked();
-        let held = state.holder.as_mut().filter(|h| h.ticket == self.ticket);
+        let held = state.holder.as_mut().filter(|h| h.ask == self.ask);
         held.map(|holder| holder.gone = true).is_some()
     }
 
@@ -248,7 +355,7 @@ impl PathTurn {
     pub(super) fn lost(&self) -> impl Future<Output = ()> {
         poll_fn(|cx| {
             let mut state = self.path.state.locked();
-            let held = state.holder.as_mut().filter(|h| h.ticket == self.ticket);
+            let held = state.holder.as_mut().filter(|h| h.ask == self.ask);
             let Some(holder) = held else {
                 return Poll::Ready(());
             };
@@ -262,7 +369,7 @@ impl PathTurn {
 
 impl Drop for PathTurn {
     fn drop(&mut self) {
-        self.path.give_up(self.ticket, false);
+        self.path.give_up(self.ask, false);
     }
 }
 
