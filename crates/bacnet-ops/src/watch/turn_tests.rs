@@ -124,3 +124,71 @@ async fn a_start_is_timed_from_when_it_went() {
         site.stop().await;
     }
 }
+
+/// An application's request goes before the hub's that already wait for the
+/// path, though those came first, and the hub's after it: neither a poll nor
+/// a start holds up an order for longer than the one that is out.
+#[tokio::test(start_paused = true)]
+async fn an_own_request_goes_before_the_hubs_that_wait() {
+    for subscribe in [false, true] {
+        let options = WatchOptions {
+            subscribe,
+            reads: Reads::value(),
+            poll_every: EVERY,
+            ..WatchOptions::default()
+        };
+        let site = Site::start(5, options, RequestSettings::new(), RequestLimits::new(0)).await;
+        let late = Duration::from_secs(2);
+        for n in 1..=4 {
+            site.device(n, |device| device.late = late);
+        }
+        let from = Instant::now();
+        let leases: Vec<_> = (1..=4).map(|n| site.lease(n, 1)).collect();
+        // One of theirs is out, and the others wait.
+        tokio::time::sleep(STEP).await;
+        assert_eq!(site.sent(from).len(), 1, "{subscribe}");
+        let turn = site.client.limits().turn(&station(5)).await.unwrap();
+        assert_eq!(from.elapsed(), late, "{subscribe}");
+        assert_eq!(site.sent(from).len(), 1, "{subscribe}");
+        drop(turn);
+        tokio::time::sleep(20 * late).await;
+        stay(&leases, &[Phase::Live], EVERY, "after it").await;
+        drop(leases);
+        site.stop().await;
+    }
+}
+
+/// An ask of a silent object that waits for the path nearly until the next
+/// poll, each fourth with all the client's attempts among them, has as many
+/// attempts as still fit before that poll as it goes, not as it was made: no
+/// other value gets older than an interval and one APDU timeout.
+#[tokio::test(start_paused = true)]
+async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
+    let every = Duration::from_secs(60);
+    for requests in REQUESTS {
+        let one = Duration::from_secs(requests.0);
+        let site = site(false, every, requests).await;
+        site.device(1, |device| device.loses.objects.push(ai(1)));
+        let leases = site.watch(1, 3);
+        // The start of the others, and the object is known to be silent.
+        tokio::time::sleep(2 * every).await;
+        stay(&leases[1..], &[Phase::Live], STEP, "started").await;
+        let from = Instant::now();
+        let updated = || leases[1].snapshot().updated.unwrap();
+        for _ in 0..20 {
+            let last = updated();
+            while updated() == last {
+                assert!(last.elapsed() <= every + one + STEP, "{requests:?}");
+                tokio::time::sleep(STEP).await;
+            }
+            let turn = hold(&site).await;
+            tokio::time::sleep_until(updated() + every - 2 * STEP).await;
+            drop(turn);
+        }
+        let sent = site.sent(from);
+        let asked = sent.iter().filter(|sent| sent.lost).count();
+        assert!(asked >= 8, "{requests:?}: {asked}");
+        drop(leases);
+        site.stop().await;
+    }
+}
