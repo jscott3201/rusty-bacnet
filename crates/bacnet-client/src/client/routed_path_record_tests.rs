@@ -13,7 +13,7 @@ use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::error::Error;
 use bytes::Bytes;
 use tokio::sync::mpsc;
-use tokio::time::{Duration, Instant, sleep, timeout};
+use tokio::time::{Duration, Instant, sleep};
 
 use super::routed_path_answered_tests::{
     DADR, LARGE, Path, ROUTER, SMALL, WINDOW, timed_out, too_long,
@@ -214,43 +214,6 @@ async fn a_request_whose_segmented_answer_stalled_timed_out_like_any_other() {
         assert!(!path.refused_at_once().await.single_frame);
         path.stop().await;
     }
-}
-
-/// A caller that gives its requests less time than the APDU timeout, gave
-/// one up and sends the next ones back to back never hears that the router
-/// has no route: each request it drops has the refusals with no size
-/// ignored for another APDU timeout. A request that runs for longer hears
-/// it at its retry. This pins what the rules lead to today, not what serves
-/// such a caller best.
-#[tokio::test(start_paused = true)]
-async fn a_caller_with_a_deadline_under_the_apdu_timeout_never_hears_a_refusal() {
-    let deadline = Duration::from_secs(5);
-    let mut path = Path::at(DEFAULTS, None).await;
-    // Silence first, so the caller drops this one with a frame out.
-    path.dropped(1).await;
-    for _ in 0..8 {
-        let started = Instant::now();
-        let client = Arc::clone(&path.client);
-        let call = tokio::spawn(async move {
-            let to = Station::routed(&ROUTER, DNET, &DADR);
-            let write = ConfirmedServiceChoice::WRITE_PROPERTY;
-            timeout(deadline, client.confirmed_request(&to, write, &[0x42])).await
-        });
-        path.next_frame().await;
-        path.refuse(NO_ROUTE).await;
-        assert!(call.await.unwrap().is_err(), "the deadline ended it");
-        assert_eq!(started.elapsed(), deadline);
-    }
-
-    let started = Instant::now();
-    let task = path.request(1, 0x43);
-    for _ in 0..2 {
-        path.next_frame().await;
-        path.refuse(NO_ROUTE).await;
-    }
-    assert!(!refused(task.await.unwrap()).single_frame);
-    assert_eq!(started.elapsed(), DEFAULTS.timeout);
-    path.stop().await;
 }
 
 /// A segmented request that ran out of time on a segment timer shorter

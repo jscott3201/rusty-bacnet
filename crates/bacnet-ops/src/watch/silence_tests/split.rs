@@ -2,32 +2,34 @@
 //! them alone and other requests of that size (#3188): its answer to them is
 //! what is too large.
 
-use std::ops::RangeInclusive;
 use std::sync::atomic::Ordering;
 
+use bacnet_transport::test_transport::TestTransport;
+
 use super::super::PointOptions;
-use super::super::hub::{Hub, POINT_PROPERTIES, Source};
+use super::super::hub::{Hub, POINT_PROPERTIES};
 use super::super::test_lab::lab_at;
 use super::*;
+use crate::client::Client;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// The device leaves requests unanswered that name more than `most` of AI
 /// `inputs`.
-fn drops(case: &Case, (inputs, most): (impl Iterator<Item = u32>, usize)) {
+pub(super) fn drops(case: &Case, (inputs, most): (impl Iterator<Item = u32>, usize)) {
     let inputs = inputs.map(ai).collect();
     case.lab
         .silent(|silent| silent.together = vec![(inputs, most)]);
 }
 
 /// The device answers them all again.
-fn cured(case: &Case) {
+pub(super) fn cured(case: &Case) {
     case.lab.silent(|silent| silent.together.clear());
 }
 
 /// How long `misses` polls take that lose a request each, at most, with the
 /// asks of points one by one that lose one too.
-fn finding(case: &Case, misses: u32) -> Duration {
+pub(super) fn finding(case: &Case, misses: u32) -> Duration {
     (EVERY + case.budget + 4 * case.one) * (misses + 1)
 }
 
@@ -36,7 +38,7 @@ const LOOK: Duration = Duration::from_secs(600);
 
 /// For ten minutes the device leaves nothing unanswered, every point is read
 /// in each poll, and each poll takes so many requests, of both services.
-async fn costs(case: &Case, leases: &[&Lease], (rpm, rp): (usize, usize), what: &str) {
+pub(super) async fn costs(case: &Case, leases: &[&Lease], (rpm, rp): (usize, usize), what: &str) {
     let from = Instant::now();
     let oldest = live(leases, LOOK).await;
     assert!(oldest <= EVERY + TICK, "{what}: {oldest:?}");
@@ -172,6 +174,41 @@ async fn a_miss_that_halves_the_size_splits_no_points() {
 #[tokio::test(start_paused = true)]
 async fn a_miss_that_halves_the_size_at_the_defaults_splits_no_points() {
     a_miss_halves_the_size_alone(LONG[1]).await;
+}
+
+/// A limit that ends though this hub didn't test it, by another's test or as
+/// the client forgets the address's sizes, ends the misses that made it: one
+/// more lost answer is a first one, and splits no points.
+#[tokio::test(start_paused = true)]
+async fn a_limit_ended_elsewhere_ends_the_misses_that_made_it() {
+    type End = fn(&Client<TestTransport>);
+    let tested: End = |client| client.size_tested(&lab_at(), 32, false);
+    let forgotten: End = |client| {
+        for instance in [1, 2] {
+            client.forget_sizes(&[(lab_at(), Some(instance))], false);
+        }
+    };
+    for (end, what) in [(tested, "tested"), (forgotten, "forgotten")] {
+        let case = Case::start(16, values(), REQUESTS[1]).await;
+        let leases = case.watch(16);
+        let all: Vec<&Lease> = leases.iter().collect();
+        tokio::time::sleep(EVERY / 2).await;
+        drops(&case, (1..=16, 8));
+        live(&all, finding(&case, 2)).await;
+        let client = &case.lab.client;
+        assert_eq!(client.rpm_limit(&lab_at()), Some(16), "{what}");
+        cured(&case);
+        end(client);
+        assert_eq!(client.rpm_limit(&lab_at()), None, "{what}");
+
+        let from = Instant::now();
+        case.lab.silent(|silent| silent.next = 1);
+        live(&all, finding(&case, 1)).await;
+        assert_eq!(case.budgets_lost(from), 1, "{what}");
+        costs(&case, &all, (1, 0), what).await;
+        drop(leases);
+        case.lab.stop().await;
+    }
 }
 
 /// The device was silent for an hour, so the tests of three splits are due at
@@ -313,91 +350,6 @@ async fn a_point_that_goes_ends_its_split() {
         assert_eq!(case.lab.lost(from).len(), 2 * tries, "{what}: again");
         costs(&case, &all, (3, 0), &what).await;
         drop(leases);
-        case.lab.stop().await;
-    }
-}
-
-/// Two dozen subscribed points, of which eight are checked in each poll, and
-/// as many polled, for which no subscription is left: each poll takes two
-/// requests, the last eight polled points with the checks.
-async fn checked_and_polled(requests: (u64, u8)) -> (Case, Vec<Lease>, Vec<Lease>) {
-    let options = WatchOptions {
-        subscribe: true,
-        max_subscriptions: Some(24),
-        check_every: Some(3 * EVERY),
-        ..values()
-    };
-    let case = Case::start(48, options, requests).await;
-    let points = |inputs: RangeInclusive<u32>| {
-        let points = inputs.map(|n| (object(ai(n)), PointOptions::default()));
-        case.lab.hub.watch_all(points.collect()).unwrap()
-    };
-    let mut checked = Vec::new();
-    for first in [1, 9, 17] {
-        checked.extend(points(first..=first + 7));
-        // Each is due by the poll after the last group's.
-        tokio::time::sleep(EVERY - TICK).await;
-    }
-    let polled = points(25..=48);
-    tokio::time::sleep(3 * EVERY).await;
-    let all: Vec<&Lease> = polled.iter().collect();
-    costs(&case, &all, (2, 0), "checks ride").await;
-    (case, checked, polled)
-}
-
-/// No check failed, and each subscription stands.
-fn all_checked(checked: &[Lease], what: &str) {
-    for lease in checked {
-        let snapshot = lease.snapshot();
-        assert_eq!(snapshot.check_failures, 0, "{what}: {snapshot:?}");
-        assert_eq!(snapshot.source, Some(Source::Cov), "{what}: {snapshot:?}");
-    }
-}
-
-/// Where check reads ride with polled points, other ones in each poll, the
-/// polled points are asked apart from them first: that alone is one request
-/// more a poll, and no check fails.
-#[tokio::test(start_paused = true)]
-async fn polled_points_are_asked_apart_from_check_reads() {
-    // With the client's defaults a poll that loses a request runs past the
-    // next two, whose checks then ride with the one after them.
-    for requests in [REQUESTS[0], REQUESTS[1]] {
-        let (case, checked, polled) = checked_and_polled(requests).await;
-        let all: Vec<&Lease> = polled.iter().collect();
-        let what = format!("{requests:?}");
-        let from = Instant::now();
-        drops(&case, ((1..=24).chain(41..=48), 8));
-        live(&all, finding(&case, 2)).await;
-        let lost = case.lab.lost(from).len();
-        assert_eq!(lost, 2 * (usize::from(requests.1) + 1), "{what}");
-        costs(&case, &all, (3, 0), &what).await;
-        all_checked(&checked, &what);
-        drop((polled, checked));
-        case.lab.stop().await;
-    }
-}
-
-/// Such a request lost now and then is no reason for that: the polls between
-/// are answered for the same polled points with other checks.
-#[tokio::test(start_paused = true)]
-async fn single_losses_with_check_reads_split_no_points() {
-    for requests in [REQUESTS[0], REQUESTS[1]] {
-        let (case, checked, polled) = checked_and_polled(requests).await;
-        let all: Vec<&Lease> = polled.iter().collect();
-        let tries = usize::from(requests.1) + 1;
-        for polls in [1, 2, 3, 7] {
-            let what = format!("{requests:?}, {polls} polls between");
-            let from = Instant::now();
-            drops(&case, ((1..=24).chain(41..=48), 8));
-            let once = || case.lab.lost(from).len() == tries;
-            wait(finding(&case, 1), &what, once).await;
-            cured(&case);
-            // This poll ends, and so many go.
-            live(&all, case.budget + 2 * case.one + polls * EVERY).await;
-        }
-        costs(&case, &all, (2, 0), "none split").await;
-        all_checked(&checked, "none split");
-        drop((polled, checked));
         case.lab.stop().await;
     }
 }

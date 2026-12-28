@@ -11172,7 +11172,7 @@ the defaults), and the next requests go out in the meantime:
 | was answered after one frame, or refused for its one frame | nothing | is the next request's own | is the next request's own |
 | was answered after several, a retry or segments | its largest frame | judged by size | ends nothing |
 | timed out | its largest frame | judged by size | is the next request's own |
-| was dropped by its caller, cut off by a stop or DeviceCommunicationControl, failed on a send, or was refused after several frames | its largest frame | judged by size | ends nothing for one APDU timeout, then is the next request's own |
+| was dropped by its caller, cut off by a stop or DeviceCommunicationControl, failed on a send, or was refused after several frames | its largest frame | judged by size | the first within one APDU timeout ends nothing; any other is the next request's own |
 
 - An answer is an acknowledgment, or the device's own Error, Reject or Abort.
 - Judged by size: a reason 4 fails a request only if that request has sent a
@@ -11190,14 +11190,24 @@ the defaults), and the next requests go out in the meantime:
   loses its route, each request is told so and none waits. When the segment
   timeout is set shorter than the APDU timeout, every segmented request that
   times out counts as cut off instead.
-- A caller that gives its requests less time than the APDU timeout therefore
-  hears no such reject once it has given one up, for as long as its requests
-  follow each other: every request it drops has them ignored for another APDU
-  timeout, so it sees only its own deadline, not that the router has no
-  route. The same goes for segmented requests that follow each other when the
-  segment timeout times the attempts is shorter than the APDU timeout. A
-  request that runs for longer than the APDU timeout hears the reject at a
-  retry.
+- After a request that was dropped or cut off, the path ignores one such
+  reject within an APDU timeout, and the next one ends the request on the
+  path (#3252). A caller that gives its requests less time than the APDU
+  timeout therefore hears that a router refuses the network at the second
+  reject at the latest, as long as no device behind the path answers in
+  between and no request answered after several frames is still remembered.
+  So do segmented requests when the segment timeout times the attempts is
+  shorter than the APDU timeout.
+- The path ignores one again once a device behind it has answered a request
+  still waiting for it, or two APDU timeouts after the last request that was
+  cut off. With no retries, a full table of 256 paths can drop the path's
+  entry before that, and it then ignores one again too. A reason 4 is judged
+  by size and is never the one. Neither is a reason 2 (busy), which ends no
+  request; it is ignored too until the one has come.
+- A late reject can therefore end the next request early, when one was
+  ignored before it and no request has been answered since. That one can be
+  any time ago, while requests keep being cut off less than two APDU timeouts
+  apart. An answer that comes after its caller gave up doesn't count.
 - While the path remembers a frame, a request a reject ends always says that
   the device may have it (`single_frame` is `false`), and its own frame is
   remembered in turn. Requests that follow each other to a network its router
@@ -15308,9 +15318,11 @@ it was last asked; the next asks for one of its points, and so on by turns.
 - **Every point answered alone, and the size wasn't the fault.** A device may
   answer other requests as large and still never these points together, for
   example because their answer is too long for it. Left unanswered together
-  twice in a row, they are asked in two halves from then on, and a half in two
-  again if it fares the same, down to the single properties of one point. This
-  holds for the points of one hub. It costs one request more in a poll for each
+  twice within an hour, and not answered so in between, they are asked in two
+  halves from then on, and a half in two again if it fares the same, down to
+  the single properties of one point. A request that is lost only with the
+  check reads of some polls is found so too. This holds for the points of one
+  hub. It costs one request more in a poll for each
   time they were halved, and ends when one of these points goes, falls silent or
   is read for other properties. Once an hour they are asked together again,
   after a poll and with as much time as the test of a size has: answered, they
