@@ -320,6 +320,7 @@ async fn an_ask_goes_where_the_polls_leave_no_time() {
         assert!(from.elapsed() <= 60 * EVERY);
         tokio::time::sleep(STEP).await;
     }
+    let mut back = Duration::ZERO;
     for _ in 0..5 {
         site.device(1, |device| device.loses.objects.clear());
         let from = Instant::now();
@@ -327,11 +328,14 @@ async fn an_ask_goes_where_the_polls_leave_no_time() {
             assert!(from.elapsed() <= 60 * EVERY, "not back");
             tokio::time::sleep(STEP).await;
         }
+        back += from.elapsed();
         site.device(1, |device| device.loses.objects.push(ai(1)));
         tokio::time::sleep(100 * EVERY).await;
         assert!(silent(&leases[0]) && silent(&leases[2]));
         stay(&leases[1..2], &[Phase::Live], EVERY, "beside it").await;
     }
+    // Each ask has the two attempts that it needs, and not only a fourth.
+    assert!(back <= 5 * 25 * EVERY, "{back:?} for five");
     drop((leases, gone));
     assert!(another.shutdown(LONG).await);
     drop(another);

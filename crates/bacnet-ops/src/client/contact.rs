@@ -383,7 +383,8 @@ where
         }
         let attempts = match whole.most(contact.budget) > short && turn.unit_waits() {
             true => {
-                job.cut_short.store(true, Ordering::Relaxed);
+                // One that goes in several turns has the others later.
+                job.cut_short.fetch_or(turns.is_none(), Ordering::Relaxed);
                 Attempts::Most(short)
             }
             false => whole,

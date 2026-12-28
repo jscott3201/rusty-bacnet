@@ -122,3 +122,54 @@ fn grid() -> impl Iterator<Item = (u32, u32, u32, u32)> {
         (1..=3).flat_map(move |same| (0..=4).map(move |others| (silent, rate, same, others)))
     })
 }
+
+/// One in doubt may go before its wait is over, as nobody uses the path, but
+/// a unit has the device's gate between its requests until after that. So it
+/// waits for the gate past the end of the wait, and then has the watches'
+/// turn: right after what went meanwhile, and not after the next wait too.
+#[tokio::test(start_paused = true)]
+async fn one_that_waits_for_the_gate_has_its_turn_as_its_wait_ends() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let start = Instant::now();
+    let silent = |device: u32| {
+        let limits = Arc::clone(&limits);
+        tokio::spawn(async move {
+            let turn = limits.hub_turn(&there(device), SILENT).await.unwrap();
+            let went = start.elapsed();
+            tokio::time::sleep(SECOND).await;
+            drop(turn);
+            went
+        })
+    };
+    let first = silent(30);
+    assert_eq!(first.await.unwrap(), Duration::ZERO);
+    let unit = {
+        let limits = Arc::clone(&limits);
+        tokio::spawn(async move {
+            let unit = async {
+                drop(limits.turn(&there(1)).await.unwrap());
+                tokio::time::sleep_until(start + ms(4500)).await;
+            };
+            limits.together(&there(1), 9 * SECOND, unit).await;
+        })
+    };
+    tokio::time::sleep(ms(100)).await;
+    let asked = {
+        let limits = Arc::clone(&limits);
+        tokio::spawn(async move {
+            drop(limits.hub_turn(&there(1), DOUBT).await.unwrap());
+            start.elapsed()
+        })
+    };
+    tokio::time::sleep(ms(100)).await;
+    // It goes as the wait ends, for a second, and three more follow.
+    let second = silent(31);
+    tokio::time::sleep_until(start + ms(4200)).await;
+    let reads = Tasks::start(&limits, 0, 2, 0);
+    assert_eq!(second.await.unwrap(), 4 * SECOND);
+    let went = asked.await.unwrap();
+    assert!((5 * SECOND..=ms(5200)).contains(&went), "{went:?}");
+    unit.await.unwrap();
+    reads.stop().await;
+    nothing_left(&limits);
+}

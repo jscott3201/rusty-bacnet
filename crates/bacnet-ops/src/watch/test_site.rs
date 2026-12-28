@@ -43,6 +43,11 @@ const NETWORK: u16 = 5;
 /// The routers there are to it. A device is behind one of them.
 const ROUTERS: [[u8; 6]; 2] = [[10, 0, 0, 9, 0xBA, 0xC0], [10, 0, 0, 8, 0xBA, 0xC0]];
 
+/// The one of [`ROUTERS`] that is `via`.
+pub(super) fn router(via: usize) -> MacAddr {
+    MacAddr::from_slice(&ROUTERS[via])
+}
+
 /// Where device `n` answers, from 1.
 pub(super) fn station(n: u8) -> DeviceAddress {
     DeviceAddress::new(NETWORK, &[n]).unwrap()
@@ -320,8 +325,7 @@ fn no_way(via: usize) -> ReceivedNpdu {
 fn from_router(via: usize, npdu: &Npdu) -> ReceivedNpdu {
     let mut buf = BytesMut::new();
     encode_npdu(&mut buf, npdu).unwrap();
-    let router = MacAddr::from_slice(&ROUTERS[via]);
-    ReceivedNpdu::unverified(buf.freeze(), router, false, Vec::new(), None)
+    ReceivedNpdu::unverified(buf.freeze(), router(via), false, Vec::new(), None)
 }
 
 /// Device `n`'s value of `property` of `object`, and the object as it names

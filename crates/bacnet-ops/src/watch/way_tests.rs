@@ -3,16 +3,22 @@
 //! announces itself through another router. Neither changes the state of a
 //! device that answers, and each request goes the way last known.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
 use super::hub::{Lease, Lifetime, Phase, Source, WatchOptions};
 use super::options::{MissingDevice, Reads};
 use super::test_lab::{RP, SUBSCRIBE_COV, ai};
-use super::test_site::{Sent, Site, point};
+use super::test_site::{Sent, Site, point, router, station};
 use super::{PointOptions, Why};
+use crate::client::batch::isolate::{self, Ask, Probes, Reply, Way};
+use crate::client::batch::{BatchRow, Cut, Room};
+use crate::client::contact::{Contact, Job};
+use crate::client::tries::Tries;
 use crate::limits::RequestLimits;
 
 /// The APDU timeouts, in seconds, and their retries.
@@ -216,6 +222,89 @@ async fn a_row_that_outlives_its_router_doesnt_keep_the_old_way() {
             site.stop().await;
         }
     }
+}
+
+/// A start waits for its turn behind another request there, and meanwhile the
+/// device goes behind another router and says so. The start goes that way.
+#[tokio::test(start_paused = true)]
+async fn a_start_takes_the_way_there_is_as_its_turn_comes() {
+    for reads in [Reads::value(), Reads::points()] {
+        let options = WatchOptions {
+            reads,
+            ..options(false)
+        };
+        let site = site(2, options, REQUESTS[0]).await;
+        let other = station(2);
+        let turn = site.client.limits().turn(&other).await.unwrap();
+        let from = Instant::now();
+        let lease = site.lease(1, 1);
+        tokio::time::sleep(STEP).await;
+        site.forget().await;
+        site.device(1, |device| device.via = 1);
+        site.announce(1).await;
+        tokio::time::sleep(STEP).await;
+        assert_eq!(site.sent(from), []);
+        drop(turn);
+        tokio::time::sleep(STEP).await;
+        live(&[lease], MINUTE, "started").await;
+        let sent = site.sent(from);
+        assert!(!sent.is_empty() && lost(&sent) == 0, "{sent:?}");
+        site.stop().await;
+    }
+}
+
+/// A poll's batches go by the way that was found before the first. If one is
+/// answered that is the way kept, though another was shown and looked up
+/// since. What is asked alone goes the way there is as its turn comes.
+#[tokio::test(start_paused = true)]
+async fn an_answer_shows_the_way_its_own_request_went() {
+    let value = (PropertyIdentifier::PRESENT_VALUE, None);
+    let row = |input| BatchRow {
+        key: input,
+        object: ai(input),
+        wanted: vec![value],
+        one_by_one: 1,
+        origin: None,
+        cut: Cut::No,
+    };
+    let ask = Ask {
+        key: 1,
+        object: ai(1),
+        property: value,
+    };
+    let site = site(1, options(false), REQUESTS[0]).await;
+    let (low, limits, device) = (site.client.low_level(), site.client.limits(), station(1));
+    let contact = Arc::new(Contact::of(low, device.clone()));
+    let [old, new] = [0, 1].map(router);
+    let tries = Tries::default();
+    let probes = Probes {
+        question: None,
+        targets: Vec::new(),
+        doubtful: Vec::new(),
+        count: 0,
+        in_full: false,
+        tries: tries.clone(),
+    };
+    let asked = async {
+        let way = Way::to(low, limits, &device, &tries).await.unwrap();
+        site.forget().await;
+        for rpm in [true, false] {
+            contact.learn(&new);
+            // Looked up for something else, as for a cancel.
+            Way::to(low, limits, &device, &tries).await.unwrap();
+            let rows = [row(1), row(2)];
+            let read = isolate::read(&way, Room::default(), &rows, rpm, &probes).await;
+            assert!(read.unwrap().found.is_none(), "{rpm}");
+            assert_eq!(contact.router().as_ref(), Some(&old), "{rpm}");
+        }
+        site.device(1, |device| device.via = 1);
+        contact.learn(&new);
+        let reply = way.ask(&ask, way.needed()).await;
+        assert!(matches!(reply, Reply::Answer(Ok(_))), "{reply:?}");
+        assert_eq!(contact.router().as_ref(), Some(&new));
+    };
+    Job::new(Arc::clone(&contact), false).run(asked).await;
+    site.stop().await;
 }
 
 /// A subscribed point loses its slot to one of a higher priority: its cancel

@@ -1,6 +1,8 @@
 //! What a hub learns of a device from one of its requests, on requests that
 //! end as told (#3188).
 
+use std::time::Duration;
+
 use bacnet_types::error::{RemoteError, SegmentationError};
 
 use super::*;
@@ -48,5 +50,49 @@ async fn only_an_answer_says_something_of_the_device() {
         assert_eq!(contact.in_doubt(), !answers, "{what}");
         let way = if answers { 8 } else { 9 };
         assert_eq!(contact.router(), Some(router(way)), "{what}");
+    }
+}
+
+/// Units follow each other to another device there. A request in one turn
+/// that was to have all three attempts goes with the one that the device
+/// needs, and says so. One that goes in turns has the others in its next.
+#[tokio::test(start_paused = true)]
+async fn an_ask_is_cut_short_only_if_it_has_no_other_turn() {
+    let one = Duration::from_secs(1);
+    let limits = Arc::new(RequestLimits::new(0));
+    let [device, other] = [1, 2].map(|n| DeviceAddress::new(5, &[n]).unwrap());
+    let units = [(); 2].map(|()| {
+        let (limits, other) = (Arc::clone(&limits), other.clone());
+        tokio::spawn(async move {
+            loop {
+                let unit = async {
+                    let turn = limits.turn(&other).await.unwrap();
+                    tokio::time::sleep(one / 10).await;
+                    drop(turn);
+                };
+                limits.together(&other, 9 * one, unit).await;
+            }
+        })
+    });
+    tokio::time::sleep(one).await;
+    let budget = NonZeroU8::new(3).unwrap();
+    for (attempts, sent) in [(Attempts::InOne, 1), (Attempts::Budget, 3)] {
+        let contact = Arc::new(Contact::new(device.clone(), budget));
+        let tries = contact.tries.clone();
+        let mut asked = 0;
+        let request = in_turns(&limits, &device, || {
+            asked += 1;
+            async move {
+                tokio::time::sleep(one).await;
+                Err::<(), _>(Error::Timeout(one))
+            }
+        });
+        let job = Job::new(contact, false);
+        let end = job.run(tries.within(attempts, request)).await;
+        assert!(end.is_err());
+        assert_eq!((asked, job.cut_short()), (sent, sent == 1), "{attempts:?}");
+    }
+    for unit in units {
+        unit.abort();
     }
 }

@@ -8,8 +8,11 @@ use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
 use super::hub::{Lease, Phase, WatchOptions};
-use super::name_refusal_tests::{EVERY, HOUR, LATE, REQUESTS, waits_for_its_name};
+use super::name_refusal_tests::{
+    EVERY, HOUR, LATE, REQUESTS, following as follows_lab, polling, start_at, waits_for_its_name,
+};
 use super::options::Reads;
+use super::test_lab::Place;
 use super::test_site::{Sent, Site, point, station};
 use super::{Binding, Point};
 use crate::device::test_bus::failure::Failure;
@@ -249,27 +252,56 @@ async fn an_ignored_question_holds_the_first_value_back_by_one_timeout() {
 }
 
 /// A healthy device loses its answer to the question of a start. Its point
-/// runs without a name, and it is asked once more after the first wait: then
-/// it is named, and not an hour later.
+/// runs without a name, and it is asked once more after the first wait, also
+/// if the next poll comes much later: then it is named, and not an hour
+/// later.
 #[tokio::test(start_paused = true)]
 async fn one_lost_answer_doesnt_cost_a_device_its_name() {
-    for requests in REQUESTS {
-        let site = site(2, EVERY, requests).await;
+    for (requests, every) in REQUESTS
+        .into_iter()
+        .flat_map(|r| [(r, EVERY), (r, HOUR / 12)])
+    {
+        let what = format!("{requests:?}, polled each {every:?}");
+        let site = site(2, every, requests).await;
         site.device(1, |device| device.loses.wildcard = true);
         let from = Instant::now();
         let lease = site.hub.watch(following(1)).unwrap();
         while !is_live(&lease) {
-            assert!(from.elapsed() <= EVERY, "{requests:?}");
+            assert!(from.elapsed() <= EVERY, "{what}");
             tokio::time::sleep(LATE / 2).await;
         }
-        assert_eq!(site.client.said(&station(1)), None, "{requests:?}");
+        assert_eq!(site.client.said(&station(1)), None, "{what}");
         site.device(1, |device| device.loses.wildcard = false);
         let first = site.hub.options().poll_backoff.first;
         tokio::time::sleep(first + EVERY + LATE).await;
-        assert_eq!(site.client.said(&station(1)), Some(2001), "{requests:?}");
-        assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
-        assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
+        assert_eq!(site.client.said(&station(1)), Some(2001), "{what}");
+        assert_eq!(lost(&site, from).0.len(), 1, "{what}");
+        assert!(is_live(&lease), "{what}: {:?}", lease.snapshot());
         drop(lease);
         site.stop().await;
+    }
+}
+
+/// On the local network a start asks the question as often as the client's
+/// settings allow. Left unanswered so, it isn't asked again until the first
+/// poll is over.
+#[tokio::test(start_paused = true)]
+async fn a_local_start_asks_with_every_attempt() {
+    for (timeout, retries) in REQUESTS {
+        let options = WatchOptions {
+            poll_every: HOUR / 12,
+            ..polling()
+        };
+        let lab = start_at(options, ((timeout, retries), Place::Local)).await;
+        lab.silent(|silent| silent.wildcard = true);
+        let from = Instant::now();
+        let lease = lab.hub.watch(follows_lab(1)).unwrap();
+        tokio::time::sleep(HOUR / 15).await;
+        assert!(is_live(&lease), "{:?}", lease.snapshot());
+        assert_eq!(lab.lost(from).len(), usize::from(retries) + 1);
+        tokio::time::sleep(HOUR / 12).await;
+        assert!(lab.lost(from).len() > usize::from(retries) + 1);
+        drop(lease);
+        lab.stop().await;
     }
 }
