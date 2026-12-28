@@ -203,8 +203,8 @@ pub(super) struct Line {
     /// two or in smaller requests, not for a silent object: one of those
     /// goes next, if it is due.
     pub(super) asked_left_out: bool,
-    /// Since when the ask of a gap is put off to leave the next poll its
-    /// time, with none sent ([`job`](super::job)).
+    /// Since when the asks of the gaps are put off, with none sent
+    /// ([`job`](super::job)).
     pub(super) made_room: Option<Instant>,
     /// What is known of how it answers the question which instance it is.
     pub(super) name: Naming,

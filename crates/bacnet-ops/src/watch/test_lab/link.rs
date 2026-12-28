@@ -88,10 +88,9 @@ pub(super) struct Answers {
 }
 
 /// The client's link to the lab device: `inner`, behind a router if so,
-/// relayed through a channel
-/// the link can also inject answers into, recording each confirmed request
-/// in `sent` and playing `quirks`; with a handle a test injects frames from
-/// the lab device's MAC through.
+/// relayed through a channel the link can also inject answers into,
+/// recording each confirmed request in `sent` and playing `quirks`; with a
+/// handle a test injects frames from the lab device's MAC through.
 pub(super) fn link(
     (inner, routed): (LoopbackTransport, bool),
     quirks: Arc<Quirks>,

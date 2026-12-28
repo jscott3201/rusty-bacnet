@@ -285,6 +285,8 @@ mod name_refusal_tests;
 #[cfg(test)]
 mod name_start_tests;
 #[cfg(test)]
+mod name_turn_tests;
+#[cfg(test)]
 mod name_waits_tests;
 #[cfg(test)]
 mod naming_tests;

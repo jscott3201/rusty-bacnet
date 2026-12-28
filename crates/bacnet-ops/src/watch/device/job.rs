@@ -17,10 +17,14 @@
 //! also just before the next poll, which would be late for it, and with it
 //! every one after that. So a quiet job that hasn't gone by the time that
 //! leaves room for its request is put off until that poll is over
-//! ([`Quiet::by`]). Its turn may never come in that time, as other devices
-//! are asked too. So once those of the gaps were put off for a minute, the
-//! next goes whenever its turn comes, and the poll after it is late by that
-//! ask at most.
+//! ([`Quiet::by`]).
+//!
+//! **It goes in the end.** Its turn may never come between two polls, as
+//! other devices are asked too, or as the polls of a slow one leave no time
+//! for it. So once those of the gaps were put off for a minute, the next has
+//! no such limit, and a poll that comes due doesn't put it off any more if it
+//! waits for no other silent one's time. That poll is late by the ask and
+//! what goes before it.
 //!
 //! On the local network nothing but the device's own requests holds a job
 //! up, so none is put off.
@@ -29,6 +33,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
@@ -36,6 +41,10 @@ use tokio::time::Instant;
 use super::alone::Tested;
 use super::{Device, Done, Op};
 use crate::client::contact;
+
+/// How long the asks of the gaps behind a router are put off, one after
+/// another, before one goes whenever its turn comes.
+const MAKES_ROOM: Duration = Duration::from_secs(60);
 
 /// A job of the scheduler's.
 pub(super) struct Job {
@@ -129,19 +138,28 @@ impl<T: TransportPort + 'static> Device<T> {
     /// as it would hold the next poll up.
     pub(super) fn gives_way(&self, job: &Job) -> bool {
         let late = || self.waits_until(job).is_some_and(|by| by <= Instant::now());
-        self.may_put_off(job) && (self.better_waits() || late())
+        self.may_put_off(job) && (self.better_waits(job) || late())
     }
 
-    /// Whether something better than a quiet job is to go now.
-    fn better_waits(&self) -> bool {
+    /// Whether the asks of the gaps were put off for long enough.
+    pub(super) fn made_room(&self) -> bool {
+        let since = self.line.made_room;
+        since.is_some_and(|since| since.elapsed() >= MAKES_ROOM)
+    }
+
+    /// Whether something better than the quiet `job` is to go now.
+    fn better_waits(&self, job: &Job) -> bool {
         if self.line.is_silent() {
             let goes = |op: &Op| !op.waits();
             return !self.watches() || self.ops.iter().any(goes);
         }
         let held = self.starts_wait();
         let goes = |op: &Op| !held || !op.waits();
+        let of_a_gap = job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some());
+        let limits = self.inner.client.limits();
+        let next = of_a_gap && self.made_room() && limits.asks_silent(self.address.network());
         let polls = self.schedule.is_due(Instant::now()) && self.reads_any();
-        polls || self.ops.iter().any(goes)
+        (polls && !next) || self.ops.iter().any(goes)
     }
 
     /// When the first request of `job`, which is over, went.
@@ -162,11 +180,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(asked_left_out) = quiet.gap {
             // One too late for this gap goes in the next poll's.
             let now = Instant::now();
-            let late = quiet.by.is_some_and(|by| by <= now);
-            if late {
-                self.line.made_room.get_or_insert(now);
-            }
-            self.line.gap = !late;
+            self.line.made_room.get_or_insert(now);
+            self.line.gap = quiet.by.is_none_or(|by| by > now);
             self.line.asked_left_out = asked_left_out;
         }
         match quiet.test {

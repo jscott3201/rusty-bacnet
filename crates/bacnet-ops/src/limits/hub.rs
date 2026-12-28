@@ -102,6 +102,13 @@ impl RequestLimits {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Whether a hub's request for what is known not to answer needn't wait
+    /// on `network` for the last such one: its turn comes among those of the
+    /// hubs.
+    pub(crate) fn asks_silent(&self, network: u16) -> bool {
+        self.path(network).is_none_or(|path| !path.is_quiet())
+    }
+
     /// A silent device on `network` answers again: said to all that asked
     /// to be told ([`back`](Self::back)). Nobody on the local network does.
     pub(crate) fn answers_again(&self, network: u16) {

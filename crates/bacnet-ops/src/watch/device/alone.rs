@@ -104,10 +104,6 @@ use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unr
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
 
-/// How long the asks of the gaps are put off at the most, one after another,
-/// to leave each poll its time.
-const MAKES_ROOM: Duration = Duration::from_secs(60);
-
 /// How a point's object answers: see the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Standing {
@@ -292,13 +288,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let now = Instant::now();
         let asked_left_out = self.line.asked_left_out;
+        let made_room = self.made_room();
         let mut job = self.next_alone(now)?;
         if let Some(quiet) = &mut job.quiet {
             quiet.gap = Some(asked_left_out);
-            let since = self.line.made_room;
-            quiet.by = quiet
-                .by
-                .filter(|_| since.is_none_or(|since| now < since + MAKES_ROOM));
+            quiet.by = quiet.by.filter(|_| !made_room);
         }
         let every = self.inner.options.poll_every;
         self.schedule.read_first(now, every);
@@ -437,9 +431,15 @@ impl<T: TransportPort + 'static> Device<T> {
             let asked = asks::alone(inner, address, (asks, attempts, after), probes);
             Done::Alone(purpose, charged(account, asked).await)
         };
-        match purpose {
-            Purpose::Proof => self.job(ask),
-            Purpose::Object | Purpose::Mute(_) | Purpose::Name => self.quiet_job(ask),
+        let quiet = match purpose {
+            Purpose::Proof => false,
+            Purpose::Object | Purpose::Mute(_) => true,
+            // Unless it answered that the last time, if with no name.
+            Purpose::Name => self.line.name_doubtful().is_some(),
+        };
+        match quiet {
+            true => self.quiet_job(ask),
+            false => self.job(ask),
         }
     }
 
@@ -467,6 +467,8 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         match in_full(unanswered) {
             true => self.fitting(at, needed..=NonZeroU8::MAX),
+            // Put off for long, it goes though a poll waits for it.
+            false if self.made_room() => Attempts::Most(needed),
             false => self.fitting(at, NonZeroU8::MIN..=needed),
         }
     }

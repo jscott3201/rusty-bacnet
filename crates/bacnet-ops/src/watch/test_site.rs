@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::hub::{Hub, Lease, WatchOptions};
-use super::test_lab::{RP, RPM, SUBSCRIBE_COV, Silent, ai, oid};
+use super::test_lab::{RP, RPM, SUBSCRIBE_COV, Silent, Unnamed, ai, oid};
 use super::{Binding, Point, PointOptions, Watched};
 use crate::DeviceAddress;
 use crate::client::Client;
@@ -65,6 +65,8 @@ pub(super) struct Device {
     pub(super) silent: bool,
     /// What it leaves unanswered otherwise.
     pub(super) loses: Silent,
+    /// How it fails the question which instance it is.
+    pub(super) unnamed: Unnamed,
     /// It answers this late.
     pub(super) late: Duration,
     /// It refuses every subscription, but no cancel.
@@ -253,6 +255,10 @@ impl Devices {
         }
         if lost {
             return None;
+        }
+        if let Some(failure) = device.unnamed.fails(service, data) {
+            let apdu = failure.apdu(invoke, service).into();
+            return Some((device.late, from_station(n, via, apdu)));
         }
         let mut apdu = BytesMut::from(&[0x30, invoke, service][..]);
         match service {

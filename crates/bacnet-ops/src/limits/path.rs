@@ -399,6 +399,12 @@ impl Path {
         Some(turn)
     }
 
+    /// Whether the wait after a request to what may not answer is on.
+    pub(super) fn is_quiet(&self) -> bool {
+        let until = self.state.locked().quiet_until;
+        until.is_some_and(|until| until > Instant::now())
+    }
+
     /// A silent device there answers again.
     pub(super) fn answers_again(&self) {
         self.back.send_replace(());

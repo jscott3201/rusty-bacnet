@@ -44,6 +44,7 @@ use link::{Answers, link};
 pub(super) use quirks::Quirks;
 pub(super) use silent::{Lost, Silent};
 pub(super) use turns::Turns;
+pub(super) use unnamed::Unnamed;
 
 pub(super) const LAB: u32 = 1001;
 

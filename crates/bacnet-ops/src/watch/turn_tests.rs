@@ -7,10 +7,10 @@ use std::time::Duration;
 use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
-use super::hub::{Lease, Phase, WatchOptions};
+use super::hub::{Hub, Lease, Phase, WatchOptions};
 use super::options::Reads;
 use super::test_lab::{SUBSCRIBE_COV, ai};
-use super::test_site::{Site, station};
+use super::test_site::{Site, point, station};
 use crate::DeviceAddress;
 use crate::limits::{RequestLimits, Turn};
 
@@ -199,6 +199,52 @@ async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
         drop(leases);
         site.stop().await;
     }
+}
+
+/// A device that needs one and a half timeouts, polled by two hubs, so its
+/// polls alone take more time than there is. Another device is silent. An
+/// object that didn't answer for a while is found again all the same: its ask
+/// is put off for each poll that comes due, but not for longer than a minute.
+#[tokio::test(start_paused = true)]
+async fn an_ask_goes_where_the_polls_leave_no_time() {
+    let (requests, one) = ((6, 3), Duration::from_secs(6));
+    let site = site(false, EVERY, requests).await;
+    site.device(1, |device| device.late = one * 3 / 2);
+    let options = WatchOptions {
+        subscribe: false,
+        reads: Reads::value(),
+        ..WatchOptions::default()
+    };
+    let another = Hub::new(site.client.clone(), options).unwrap();
+    let mut leases = site.watch(1, 2);
+    leases.extend([1, 2].map(|input| another.watch(point(1, input)).unwrap()));
+    let gone = site.lease(2, 1);
+    tokio::time::sleep(6 * EVERY).await;
+    stay(&leases, &[Phase::Live], EVERY, "started").await;
+    site.device(2, |device| device.silent = true);
+    site.device(1, |device| device.loses.objects.push(ai(1)));
+    let silent = |lease: &Lease| lease.snapshot().state == Phase::Unreachable;
+    let from = Instant::now();
+    while !silent(&leases[0]) || !silent(&leases[2]) || !silent(&gone) {
+        assert!(from.elapsed() <= 60 * EVERY);
+        tokio::time::sleep(STEP).await;
+    }
+    for _ in 0..5 {
+        site.device(1, |device| device.loses.objects.clear());
+        let from = Instant::now();
+        while silent(&leases[0]) || silent(&leases[2]) {
+            assert!(from.elapsed() <= 60 * EVERY, "not back");
+            tokio::time::sleep(STEP).await;
+        }
+        site.device(1, |device| device.loses.objects.push(ai(1)));
+        tokio::time::sleep(100 * EVERY).await;
+        assert!(silent(&leases[0]) && silent(&leases[2]));
+        stay(&leases[1..2], &[Phase::Live], EVERY, "beside it").await;
+    }
+    drop((leases, gone));
+    assert!(another.shutdown(LONG).await);
+    drop(another);
+    site.stop().await;
 }
 
 /// Fifty local devices, read one after another without a pause, use up the
