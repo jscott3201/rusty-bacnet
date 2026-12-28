@@ -125,7 +125,8 @@ async fn run((seed, _): Run) {
     let what = format!("{what}: {sets:?}");
     start(&case);
     // More at first, for some runs.
-    if rng.chance(50) {
+    let more = rng.chance(50);
+    if more {
         let fault = Fault::draw(&mut rng, points, tries);
         println!("{what}, at first {fault:?}");
         fault.start(&case);
@@ -172,9 +173,17 @@ async fn run((seed, _): Run) {
     live(&leases, 5 * MINUTE, every + TICK, &what).await;
     assert_eq!(case.lab.lost(known), [], "{what}: known by now");
 
-    // Each split and limit is tested by now, once an hour, and still stands:
-    // the polls lose nothing for it, and one is at most as late as the last
-    // attempt of a test that began in time.
+    // What the other faults at first left behind ends within the hour, and a
+    // point that went ends what was known of others. The requests then ask
+    // for points together that weren't before.
+    if more || leases.len() != inputs {
+        live(&leases, 35 * MINUTE, most, &what).await;
+        println!("lost since: {:?}", lost_together(&case, known));
+    }
+
+    // Each split and limit is tested meanwhile, and still stands: the polls
+    // lose nothing for it, and one is at most as late as the last attempt of
+    // a test that began in time.
     let late = if tries > 1 { case.one } else { Duration::ZERO };
     let tested = Instant::now();
     live(&leases, 70 * MINUTE, every + late + TICK, &what).await;
