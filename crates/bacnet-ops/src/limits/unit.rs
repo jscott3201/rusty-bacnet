@@ -225,17 +225,17 @@ impl Unit {
         }
     }
 
-    /// The places of a request to no device, on the heap as
-    /// [`turn`](Self::turn) is.
+    /// The places of a request that waits for nothing else, to no device
+    /// or in a turn it has, on the heap as [`turn`](Self::turn) is.
     #[inline(never)]
-    pub(super) fn without_turn<'a>(
+    pub(super) fn paced<'a>(
         self: &'a Arc<Self>,
         limits: &'a RequestLimits,
         network: Option<u16>,
+        mut tickets: Tickets,
         agent: bool,
     ) -> Pin<Box<impl Future<Output = Result<(), TogetherError>> + 'a>> {
         Box::pin(async move {
-            let mut tickets = Tickets::new(Class::Other);
             let paced = limits.pace(network, &mut tickets, agent, self.deadline());
             self.within(paced).await?
         })

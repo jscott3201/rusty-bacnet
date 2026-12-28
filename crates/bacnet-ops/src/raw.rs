@@ -45,7 +45,9 @@ use crate::limits::{RequestLimits, Turn};
 
 /// The turn at `device`'s gate under `limits`, for a request the caller
 /// sends itself: what [`Reader::turn`] takes, with no stop flag to halt it.
-/// Hold it for the one request (see [`RequestLimits::turn`]).
+/// Hold it for the one request: a job that holds it and takes another, for
+/// this device or for one on the same network behind a router, waits for
+/// ever (see [`RequestLimits::turn`]).
 ///
 /// # Errors
 ///

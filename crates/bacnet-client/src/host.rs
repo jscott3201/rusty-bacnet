@@ -22,12 +22,12 @@
 //! - [`with_attempts`]: the watch hub's probes and its asks of one object
 //!   run under it, so each ends after an APDU timeout or two, and the hub
 //!   learns how often a device had to be asked (#3188).
-//! - [`with_known_router`]: the watch hub's subscriptions start by it, so
-//!   one goes the way the hub kept when the client has forgotten the device
-//!   (#3188).
-//! - [`renewal_error`]: by it the hub tells a device that refused a renewal
-//!   from one that didn't answer it, and from a renewal that never went out
-//!   (#3188).
+//! - [`with_known_router`]: a subscription started by it goes a way that
+//!   its owner kept, though the client has forgotten the device. It is there
+//!   for the watch hub (#3188).
+//! - [`renewal_error`]: it tells a device that refused a renewal from one
+//!   that didn't answer it, and from a renewal that never went out. It is
+//!   there for the watch hub (#3188).
 //! - [`device_table_full_for`] and [`device_answer_dropped`]: how
 //!   `bacnet-ops`'s placement of a device by its instance tells an answer
 //!   the full discovery table dropped from a device that didn't answer, and

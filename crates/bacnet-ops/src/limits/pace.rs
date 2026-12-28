@@ -172,11 +172,20 @@ impl<'a> Hold<'a> {
     }
 
     /// Wait for the place's instant, `at` as booked, or later where a unit
-    /// goes ahead of it. One at or past `until` isn't waited for.
-    async fn come(&mut self, mut at: Instant, until: Option<Instant>) -> Result<(), TogetherError> {
+    /// goes ahead of it. One at or past `until` isn't waited for. The `path`
+    /// whose turn the request has learns when it is to go.
+    async fn come(
+        &mut self,
+        mut at: Instant,
+        until: Option<Instant>,
+        path: Option<&PathTurn>,
+    ) -> Result<(), TogetherError> {
         loop {
             if until.is_some_and(|until| at >= until) {
                 return Err(TogetherError::TimeOver);
+            }
+            if let Some(path) = path {
+                path.comes(at);
             }
             tokio::time::sleep_until(at).await;
             match self.on(|schedule| schedule.due(Instant::now(), self.ticket)) {
@@ -225,14 +234,24 @@ impl Drop for Hold<'_> {
     }
 }
 
-/// One request's tickets, one a rate and one for the turn on its path. Each
-/// is drawn as the request first books under that rate, in the lock of its
-/// schedule, or first waits for that turn, so requests that rank alike
-/// go in the order they do so. One that gives its place or its turn back to
-/// another keeps them, and with them its order.
+/// One request's tickets, one a rate, by whose numbers requests that rank
+/// alike go in order there.
+///
+/// To the local network a number is drawn as the request first books under
+/// that rate, in the lock of its schedule, so there they go in the order
+/// they book: one that waited for its network's rate goes behind those
+/// booked at the global rate meanwhile.
+///
+/// One to a device behind a router draws a single number as it first waits
+/// for the turn on its path, and has it there and at both rates: it goes in
+/// the order it came, though it can't book before it has the turn. Else
+/// those that wait for one path would share one seat in the global rate's
+/// queue, each going to the end of it as the one before has gone.
+///
+/// One that gives its place or its turn back to another keeps its numbers,
+/// and with them its order.
 pub(super) struct Tickets {
     class: Class,
-    path: Option<u64>,
     network: Option<u64>,
     global: Option<u64>,
 }
@@ -242,18 +261,30 @@ impl Tickets {
     pub(super) fn new(class: Class) -> Self {
         Self {
             class,
-            path: None,
             network: None,
             global: None,
+        }
+    }
+
+    /// Those of one more request, taking its places as `class`, in the turn
+    /// on its path that one asked for as `ask`: it goes ahead of all that
+    /// came after that one.
+    pub(super) fn after(class: Class, ask: Ask) -> Self {
+        Self {
+            class,
+            network: Some(ask.number),
+            global: Some(ask.number),
         }
     }
 
     /// What it asks for the turn on its path as, its number drawn from
     /// `next` if there is none yet.
     pub(super) fn on_path(&mut self, next: &AtomicU64) -> Ask {
+        let number = ticket(self.class, &mut self.network, next).number;
+        self.global = Some(number);
         Ask {
             rank: Rank::of(self.class),
-            number: ticket(self.class, &mut self.path, next).number,
+            number,
         }
     }
 }
@@ -306,18 +337,19 @@ impl RequestLimits {
         until: Option<Instant>,
     ) -> Result<(), TogetherError> {
         let layer = self.layer();
-        let places = self.places(layer.as_deref(), network, tickets, agent, until);
+        let places = self.places(layer.as_deref(), (network, None), tickets, agent, until);
         places.await?.go();
         Ok(())
     }
 
     /// [`pace`](Self::pace) up to the instant the request may go, under
-    /// `layer`, the overlay in force. Dropped, or for a request that doesn't
-    /// go, the places go back.
+    /// `layer`, the overlay in force, to `network` and with the turn on the
+    /// `path` there. Dropped, or for a request that doesn't go, the places
+    /// go back.
     async fn places<'a>(
         &'a self,
         layer: Option<&'a Layer>,
-        network: Option<u16>,
+        (network, path): (Option<u16>, Option<&PathTurn>),
         tickets: &mut Tickets,
         agent: bool,
         until: Option<Instant>,
@@ -339,13 +371,13 @@ impl RequestLimits {
                 ticket(tickets.class, &mut tickets.network, &self.tickets)
             })
         {
-            hold.come(at, until).await?;
+            hold.come(at, until, path).await?;
             places.network = Some(hold);
         }
         let interval = self.global_spacing(layer);
         if !interval.is_zero() {
             let (mut hold, at) = self.book(interval, tickets, agent);
-            hold.come(at, until).await?;
+            hold.come(at, until, path).await?;
             places.global = Some(hold);
         }
         Ok(places)
@@ -387,7 +419,8 @@ impl RequestLimits {
         loop {
             let turn = path.turn(ask).await;
             let layer = self.layer();
-            let places = self.places(layer.as_deref(), Some(network), tickets, agent, until());
+            let on = (Some(network), Some(&turn));
+            let places = self.places(layer.as_deref(), on, tickets, agent, until());
             let places = unless(pin!(places), pin!(turn.lost())).await;
             if let Some(places) = places.transpose()?
                 && turn.goes()

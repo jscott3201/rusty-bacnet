@@ -41,7 +41,7 @@ use super::audit::{Audit, Context, utc_now};
 use super::certs::CertFiles;
 use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin};
 use super::lock::{Marker, WorkspaceLock, lock, serving};
-use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
+use super::place::{Asked, Unsent, revert_address, still_there, turn, turn_asking};
 use super::plan;
 use super::send::{item_json, revert_json, send, write_property};
 use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
@@ -851,8 +851,10 @@ impl Desk {
     /// refuse that address, take the turn there (asking a local address with no
     /// row which device it is, once per address in `asked`), read the target in
     /// that turn (#2968: one that holds neither what the entry wrote nor the old
-    /// value was changed by someone since, and is left), record that the write
-    /// goes (one that can't be recorded doesn't, #2969), then write.
+    /// value was changed by someone since, and is left), ask the discovery table
+    /// again whether the address is still the device's once the write may go,
+    /// record that it goes (one that can't be recorded doesn't, #2969), then
+    /// write.
     async fn revert_entry<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
@@ -882,12 +884,16 @@ impl Desk {
         if let Some(why) = super::undo::changed(client, &at, (entry, object), &undo).await {
             return Outcome::NotSent(why);
         }
-        // The write is a request of its own, with no other of ours to the
-        // device between the two.
-        let held = match rate.again(held).await {
+        // The write is a request of its own, but no other of ours goes to the
+        // device between the two, nor to its network behind a router: that
+        // could take long, and what the read showed gets old.
+        let held = match rate.again_keeping_path(held).await {
             Ok(held) => held,
             Err(error) => return Outcome::NotSent(error.to_string()),
         };
+        if let Err(moved) = still_there(client, &at, entry.device).await {
+            return Outcome::NotSent(moved.to_string());
+        }
         let recorded = self.recorded(caller, "sending", revert_json(entry)).await;
         if let Err(error) = recorded {
             return Outcome::NotSent(format!(

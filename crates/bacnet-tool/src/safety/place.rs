@@ -314,8 +314,24 @@ pub(super) async fn turn_asking<T: TransportPort + 'static>(
     }
     let held = raw::turn(client, rate, address).await?;
     // Again once the turn is held: the row may have changed while it waited.
-    claimed(client, address, instance, style).await?;
+    still_there(client, address, instance).await?;
     Ok(held)
+}
+
+/// Whether nothing says that another device than `instance` is at `address`
+/// by now, asked after the last wait before a write goes there. Sends
+/// nothing: a row that is gone, or never was, says nothing.
+///
+/// # Errors
+///
+/// [`Unsent::OtherDevice`] when the row there claims another instance.
+pub(super) async fn still_there<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    address: &DeviceAddress,
+    instance: u32,
+) -> Result<(), Unsent> {
+    let style = AddressStyle::of(client.transport());
+    claimed(client, address, instance, style).await.map(drop)
 }
 
 /// Whether the discovery table has a row at `address` claiming `instance`:

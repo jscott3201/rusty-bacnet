@@ -12,25 +12,30 @@ use super::super::*;
 use super::{Ask, Rank};
 
 /// The network behind a router that the devices are on.
-const ROUTED: u16 = 5;
+pub(super) const ROUTED: u16 = 5;
 
 /// Device `device` behind the router.
-fn there(device: u32) -> DeviceAddress {
+pub(super) fn there(device: u32) -> DeviceAddress {
     at(ROUTED, device)
 }
 
 /// A wait polled when the test says so.
-type Wait<'a, T = ()> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(super) type Wait<'a, T = ()> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// `wait` polled once, which doesn't end it.
-fn polled<T>(mut wait: Wait<'_, T>) -> Wait<'_, T> {
+pub(super) fn polled<T>(mut wait: Wait<'_, T>) -> Wait<'_, T> {
     let once = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     assert!(once.is_pending(), "it waits");
     wait
 }
 
 /// [`ask`] of `device`, answered at once, as a wait.
-fn waits<'a>(limits: &'a RequestLimits, log: &'a Log, device: u32, name: &'a str) -> Wait<'a> {
+pub(super) fn waits<'a>(
+    limits: &'a RequestLimits,
+    log: &'a Log,
+    device: u32,
+    name: &'a str,
+) -> Wait<'a> {
     let wait = async move {
         ask(limits, log, &there(device), name, ms(0)).await.unwrap();
     };
@@ -38,7 +43,7 @@ fn waits<'a>(limits: &'a RequestLimits, log: &'a Log, device: u32, name: &'a str
 }
 
 /// A request to device 1 that is out for `time` from now.
-async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) {
+pub(super) async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) {
     let (limits, log) = (Arc::clone(limits), log.clone());
     tokio::spawn(async move { ask(&limits, &log, &there(1), "out", time).await });
     tokio::task::yield_now().await;
@@ -46,7 +51,7 @@ async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) {
 
 /// Nobody has the turn on the path or waits for it, no gate is held, and no
 /// place is booked.
-fn nothing_left(limits: &RequestLimits) {
+pub(super) fn nothing_left(limits: &RequestLimits) {
     for path in limits.paths.locked().values() {
         assert!(path.is_idle());
     }
@@ -58,7 +63,7 @@ fn nothing_left(limits: &RequestLimits) {
     assert_eq!(limits.state.locked().schedule.begun(later).count(), 0);
 }
 
-fn log_of(expected: &[(&str, u128)]) -> Vec<(String, u128)> {
+pub(super) fn log_of(expected: &[(&str, u128)]) -> Vec<(String, u128)> {
     let expected = expected.iter();
     expected.map(|(n, at)| ((*n).to_string(), *at)).collect()
 }
@@ -289,7 +294,7 @@ async fn a_unit_goes_first_on_the_path_and_doesnt_keep_it() {
 
 /// A watch's request to `device`, polled by a task until it goes: it is out
 /// for 20 ms.
-async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32, name: &str) {
+pub(super) async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32, name: &str) {
     let (limits, log, name) = (Arc::clone(limits), log.clone(), name.to_string());
     let asked = async move { ask(&limits, &log, &there(device), &name, ms(20)).await };
     tokio::spawn(for_a_watch(asked));
