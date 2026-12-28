@@ -103,6 +103,16 @@ fn i_am(from: [u8; 6]) -> ReceivedNpdu {
 /// A client that heard 1234 announced from each of `claims`, station 3
 /// answering as `three`.
 async fn site(claims: &[[u8; 6]], three: Option<u32>) -> (BACnetClient<TestTransport>, SendLog) {
+    site_with(claims, three, None).await
+}
+
+/// [`site`], where station `late` announces 1234 once station 3 is asked,
+/// just before that answers.
+async fn site_with(
+    claims: &[[u8; 6]],
+    three: Option<u32>,
+    late: Option<[u8; 6]>,
+) -> (BACnetClient<TestTransport>, SendLog) {
     let (inbox, inbound) = mpsc::channel(32);
     for claim in claims {
         inbox.send(i_am(*claim)).await.unwrap();
@@ -113,6 +123,9 @@ async fn site(claims: &[[u8; 6]], three: Option<u32>) -> (BACnetClient<TestTrans
         .on_send(move |frame| {
             let inbox = inbox.clone();
             async move {
+                if let Some(late) = late.filter(|_| frame.mac.as_slice() == THREE) {
+                    let _ = inbox.send(i_am(late)).await;
+                }
                 if let Some(reply) = answer(&frame, three) {
                     let _ = inbox.send(reply).await;
                 }
@@ -204,6 +217,27 @@ async fn a_shared_claim_goes_where_the_device_answers() {
             && refused.contains("10.0.0.3:47808 (it answered as device 1234)"),
         "{refused}"
     );
+}
+
+/// Station 3 claims 1234 alone and answers as it, but station 2 claims it
+/// too while station 3 is asked (#3268): the target is refused, naming both,
+/// with station 2 asked nothing. A station that announces itself again
+/// changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_claim_while_the_first_is_asked_is_refused() {
+    let wait = Duration::from_secs(1);
+    let (client, sent) = site_with(&[THREE], Some(INSTANCE), Some(TWO)).await;
+    let refused = resolve(&client, "1234", wait).await.unwrap_err();
+    assert!(
+        refused.contains("answered at 10.0.0.3:47808")
+            && refused.contains("10.0.0.2:47808 claimed it since"),
+        "{refused}"
+    );
+    assert_eq!((asked(&sent, TWO), asked(&sent, THREE)), (0, 1));
+    let (client, sent) = site_with(&[THREE], Some(INSTANCE), Some(THREE)).await;
+    let to = resolve(&client, "1234", wait).await.unwrap();
+    assert_eq!(to.address, DeviceAddress::local(&THREE).unwrap());
+    assert_eq!((asked(&sent, TWO), asked(&sent, THREE)), (0, 1));
 }
 
 /// The device's own claim alone: one question, and the destination is its

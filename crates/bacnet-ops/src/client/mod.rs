@@ -342,8 +342,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// handles, after a request times out, ask once where the device went
     /// and give the answers that long (see [`QUIET`](crate::device::QUIET)).
     /// A first placement by instance gives its Who-Is's answers `wait`
-    /// where it goes beyond this network or a claim is routed, and a
-    /// handle placed on a lone claim stays provisional that long (#2824).
+    /// where it goes beyond this network or a claim is routed, and the
+    /// place it gives stays provisional that long: another claim to the
+    /// instance by then has the next handle or write ask again (#2824).
     ///
     /// With the discovery table full (4,096 addresses), an answer later than
     /// 30 seconds after the Who-Is takes no row there (#2833), so a

@@ -591,6 +591,9 @@ async fn a_revert_after_a_restart_goes_to_the_entrys_address() {
     assert!(lab.sent.unicasts().is_empty());
 }
 
+#[path = "desk_contest_tests.rs"]
+mod contest;
+
 #[path = "desk_identity_tests.rs"]
 mod identity;
 

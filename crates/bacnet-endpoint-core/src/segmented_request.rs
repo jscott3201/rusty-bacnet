@@ -26,6 +26,11 @@
 //!   INVALID_APDU_IN_THIS_STATE, as does a segment whose transfer opened
 //!   from another trust context or through another local route; the transfer
 //!   then ends (RB-07, fail closed).
+//! - A segment that names another service than its transfer's first segment,
+//!   whatever its sequence number, draws INVALID_APDU_IN_THIS_STATE too, and
+//!   the transfer ends: neither request is handed on (#3257). A requester
+//!   that restarted and reuses the invoke ID for another service meets this
+//!   once, and its next try opens a transfer.
 //! - Every Segment-ACK and Abort here has the server bit set: the side that
 //!   reassembles a request is the one answering it.
 //!
@@ -334,6 +339,10 @@ impl SegmentedRequests {
         if !transfer.opening.route.same_origin(segment.route) {
             let transfer = self.remove(&key).expect("transfer looked up above");
             return Receipt::Retired(Box::new(transfer.opening));
+        }
+        if request.service_choice != transfer.header.service_choice {
+            self.remove(&key);
+            return Receipt::Abort(AbortReason::INVALID_APDU_IN_THIS_STATE);
         }
         self.next_segment(key, sequence, request, now)
     }

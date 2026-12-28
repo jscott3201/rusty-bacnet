@@ -24,8 +24,9 @@ use tokio::sync::OwnedMutexGuard;
 use super::DeviceAddress;
 use super::confirm::{Answer, every, left_silence, over_cap, placed};
 use super::follow::{FollowKey, Joining, keep_room};
+use super::raw_place::alone;
 use super::resolve::SETTLE;
-use crate::client::{Client, RESOLVE_WAIT, ResolveScope, Scope, lock};
+use crate::client::{Client, ResolveScope, Scope, lock};
 use crate::error::OpsError;
 
 /// The turns of the resolutions of each instance, by follow key, while one
@@ -116,55 +117,6 @@ impl<T: TransportPort + 'static> Client<T> {
         self.resolve_wait().map_or(SETTLE, |wait| wait.max(SETTLE))
     }
 
-    /// The window during which a placement of `instance` at `address`, with
-    /// what each claim `asked` answered, by a resolution that began at
-    /// `since`, stays provisional (#2824): for one on a lone claim not
-    /// registered by hand, from `since` until the resolve wait after now,
-    /// as a device slower than the settle time may claim the instance
-    /// elsewhere yet, seen or dropped by a full discovery table (#2833).
-    pub(super) async fn provisional(
-        &self,
-        instance: u32,
-        address: &DeviceAddress,
-        asked: &[(DeviceAddress, Answer)],
-        since: Instant,
-    ) -> Option<(Instant, Instant)> {
-        if asked.len() != 1 || self.registered(address, instance).await {
-            return None;
-        }
-        let window = self.resolve_wait().unwrap_or(RESOLVE_WAIT);
-        Some((since, now() + window))
-    }
-
-    /// Place `key`'s instance (named on `named`) again, for a write through
-    /// handles whose place lost its confirmation ([`Place::provisional`]),
-    /// as a new handle is placed, under the instance's turn: it never moves
-    /// the handles.
-    ///
-    /// # Errors
-    ///
-    /// As a new handle's placement: [`OpsError::Ambiguous`] when another
-    /// address answers as the instance too, [`OpsError::NotConfirmed`] when
-    /// the device at the handles' place doesn't.
-    ///
-    /// [`Place::provisional`]: super::follow::Place
-    pub(super) async fn reconfirm(
-        &self,
-        key: FollowKey,
-        named: Option<u16>,
-    ) -> Result<(), OpsError> {
-        let since = now();
-        let mut turn = self.resolving(key).await;
-        if let Joining::Ask(live) = self.joining(key).await {
-            let (address, asked) = self
-                .resolve_claims((key, named), live, (&mut turn, since))
-                .await?;
-            let provisional = self.provisional(key.1, &address, &asked, since).await;
-            self.place_confirmed(key, address, &asked, provisional)?;
-        }
-        Ok(())
-    }
-
     /// Whether any of `claims` is [`registered`](Self::registered) for
     /// `instance`.
     async fn any_registered(&self, claims: &[DeviceAddress], instance: u32) -> bool {
@@ -250,18 +202,27 @@ impl<T: TransportPort + 'static> Client<T> {
     /// claims alone are asked, and no Who-Is is sent. A claim whose device
     /// confirmed it before, or a row registered by hand, isn't asked again;
     /// over [`MAX_ASKED`](super::MAX_ASKED) claims, only a row registered by
-    /// hand places it.
+    /// hand places it. `claims` are all that the discovery table has, on
+    /// `network` where the device is named on one: another that it has by
+    /// the end came meanwhile, and is told of rather than asked (#3268).
     ///
     /// # Errors
     ///
     /// As [`placed`]: [`OpsError::NotConfirmed`] for one claim that didn't
-    /// confirm it, [`OpsError::Ambiguous`] for several.
+    /// confirm it, [`OpsError::Ambiguous`] for several, or for the one that
+    /// did and a claim that isn't among them; [`OpsError::TableFull`] when
+    /// the table had no room for such a claim.
     pub async fn confirm_among(
         &self,
         instance: u32,
+        network: Option<u16>,
         claims: &[DeviceAddress],
     ) -> Result<DeviceAddress, OpsError> {
-        self.confirm(instance, claims, None).await.0
+        let since = now();
+        let at = self.confirm(instance, claims, None).await.0?;
+        let named = (instance, network);
+        alone(self.low_level(), named, (&at, claims.iter()), since).await?;
+        Ok(at)
     }
 
     /// The instance the device at `address` confirmed to one of this
@@ -444,11 +405,9 @@ impl<T: TransportPort + 'static> Client<T> {
         let settled = if self.claims_and(instance, network, Some(here)).await == [here.clone()] {
             Settled::Open
         } else {
-            let resolved = self
-                .resolve_claims((key, key.0), live, (&mut turn, since))
+            let placed = self
+                .place_by_asking((key, key.0), live, (&mut turn, since))
                 .await;
-            let placed = resolved
-                .and_then(|(address, asked)| self.place_confirmed(key, address, &asked, None));
             match placed {
                 Ok(place) if self.place_of(&place) == *here => Settled::Here,
                 Err(OpsError::Ambiguous { .. }) => Settled::Ambiguous,

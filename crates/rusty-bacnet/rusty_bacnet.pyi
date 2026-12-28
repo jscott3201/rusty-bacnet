@@ -4712,9 +4712,10 @@ class Device:
         and ``BacnetCertificateUnsendableError`` when the certificate's
         write could not go (too long for a device that takes no segments,
         say). The device's Error or Reject to File_Size 0 raises as a
-        write's, the File as it was; to the certificate's write,
+        write's, the File as it was; to the certificate's write, or when
+        that never went, as another device claimed the instance in between,
         ``BacnetFileEmptiedError``, the File empty. Any other end of either
-        write (no answer, an Abort, a failure before it went) raises
+        write (no answer, an Abort, a failure as it was sent) raises
         ``BacnetFileMayBeEmptyError``, whose ``emptied`` says whether
         File_Size 0 was confirmed: stage the certificate again.
 
@@ -5503,11 +5504,12 @@ class BacnetLookupError(BacnetError, LookupError):
             the table takes I-Ams nobody asked for.
         answer: What the device at ``at`` did, asked which device it is:
             ``"silent"``, ``"another-device"`` (``answer_instance`` names
-            it), ``"no-device-object"``, ``"refused"`` or ``"failed"``;
-            None when it wasn't asked (no route to it is known), or for
-            another lookup error.
-        answer_instance: The instance the device at ``at`` answered as, for
-            ``"another-device"``; else None.
+            it, also when it announced itself so while a write waited for
+            its turn there), ``"no-device-object"``, ``"refused"`` or
+            ``"failed"``; None when it wasn't asked (no route to it is
+            known), or for another lookup error.
+        answer_instance: The instance the device at ``at`` answered as, or
+            announced, for ``"another-device"``; else None.
     """
     target: Optional[str]
     instance: Optional[int]
@@ -5655,8 +5657,10 @@ class BacnetCertificateUnsendableError(BacnetScPortError):
 
 class BacnetFileEmptiedError(BacnetScPortError):
     """The device took File_Size 0, then answered the certificate's write
-    with its Error or Reject (the ``__cause__``): the File is empty, and
-    stays so until a certificate is staged again.
+    with its Error or Reject, or that write never went, as when another
+    device claimed the instance in between or the device there announced
+    itself as another one (the ``__cause__``): the File is empty, and stays
+    so until a certificate is staged again.
 
     Attributes:
         slot: ``"operational"``, ``"issuer-1"`` or ``"issuer-2"``.
@@ -5667,7 +5671,7 @@ class BacnetFileEmptiedError(BacnetScPortError):
 
 class BacnetFileMayBeEmptyError(BacnetScPortError):
     """A write of the stage ended without the device's answer: no answer,
-    an Abort, or a failure before it went (the ``__cause__``). Whether the
+    an Abort, or a failure as it was sent (the ``__cause__``). Whether the
     device carried it out is not known, so stage the certificate again.
 
     Attributes:
@@ -7575,10 +7579,11 @@ class BACnetClient:
           about 24 seconds at the defaults). A placement so costs about
           half a second on this network. While a handle follows the
           instance a new one joins it; once the last is dropped the next is
-          placed again. A handle placed on a lone claim is so only
-          provisionally for 3 seconds: another address claiming the
-          instance then makes the next handle or write ask again. An I-Am
-          confirms nothing, as anyone can send one;
+          placed again. A place given so is provisional for 3 seconds:
+          another address claiming the instance by then makes the next
+          handle or write ask again, also a write that is waiting for its
+          turn at the device. An I-Am confirms nothing, as anyone can send
+          one;
         - a ``discover()`` row or a ``DiscoveredDevice`` pins the handle to
           its address, knowing its instance.
 

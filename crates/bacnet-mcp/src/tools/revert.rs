@@ -430,6 +430,7 @@ async fn attached<T: TransportPort + 'static>(
             Some(
                 revert_address(client, ops.limits(), entry, false, &gate)
                     .await
+                    .map(|to| to.at)
                     .map_err(|unsent| match unsent {
                         // The policy's own refusal, with its reason.
                         Unsent::Withheld { at, why } => ctx

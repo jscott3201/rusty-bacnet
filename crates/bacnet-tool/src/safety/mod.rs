@@ -50,7 +50,7 @@ use bacnet_types::hex;
 /// What a write does to Present_Value: `bacnet-ops`' analysis, which the
 /// planner builds on.
 pub use bacnet_ops::write::Effect;
-pub use place::{Unsent, reach, revert_address, turn};
+pub use place::{RevertTo, Unsent, reach, revert_address, turn};
 pub use send::item_json;
 
 /// Default write session length, in minutes.

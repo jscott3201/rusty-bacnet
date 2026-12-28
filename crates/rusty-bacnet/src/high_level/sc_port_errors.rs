@@ -11,9 +11,10 @@
 //! - BacnetOtherDeviceError, BacnetCertificateUnsendableError: nothing was
 //!   sent, so the File is as it was;
 //! - BacnetFileEmptiedError: the device took File_Size 0 and refused the
-//!   certificate with its Error or Reject, so the File is empty;
+//!   certificate with its Error or Reject, or that never went, so the File
+//!   is empty;
 //! - BacnetFileMayBeEmptyError: a write ended any other way (no answer, an
-//!   Abort, a failure before it went), so whether the device carried it
+//!   Abort, a failure as it was sent), so whether the device carried it
 //!   out is not known; `emptied` says whether File_Size 0 was confirmed;
 //! - BacnetVerdictUnreadError: the device took VALIDATE_CHANGES and the
 //!   verdict's read failed;

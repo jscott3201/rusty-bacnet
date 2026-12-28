@@ -286,11 +286,12 @@ discovery table has the instance at, an unconfirmed hint, as
 the table takes I-Ams nobody asked for.
 answer: What the device at `at` did, asked which device it is:
 `"silent"`, `"another-device"` (`answer_instance` names
-it), `"no-device-object"`, `"refused"` or `"failed"`;
-None when it wasn't asked (no route to it is known), or for
-another lookup error.
-answer\_instance: The instance the device at `at` answered as, for
-`"another-device"`; else None.
+it, also when it announced itself so while a write waited for
+its turn there), `"no-device-object"`, `"refused"` or
+`"failed"`; None when it wasn't asked (no route to it is
+known), or for another lookup error.
+answer\_instance: The instance the device at `at` answered as, or
+announced, for `"another-device"`; else None.
 
 Attributes:
 
@@ -491,8 +492,10 @@ Attributes:
 `class BacnetFileEmptiedError(BacnetScPortError)`
 
 The device took File\_Size 0, then answered the certificate's write
-with its Error or Reject (the `__cause__`): the File is empty, and
-stays so until a certificate is staged again.
+with its Error or Reject, or that write never went, as when another
+device claimed the instance in between or the device there announced
+itself as another one (the `__cause__`): the File is empty, and stays
+so until a certificate is staged again.
 
 Attributes:
 slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
@@ -508,7 +511,7 @@ Attributes:
 `class BacnetFileMayBeEmptyError(BacnetScPortError)`
 
 A write of the stage ended without the device's answer: no answer,
-an Abort, or a failure before it went (the `__cause__`). Whether the
+an Abort, or a failure as it was sent (the `__cause__`). Whether the
 device carried it out is not known, so stage the certificate again.
 
 Attributes:

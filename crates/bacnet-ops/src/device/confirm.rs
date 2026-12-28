@@ -62,6 +62,10 @@ pub enum Answer {
     Failed,
     /// It didn't answer.
     Silent,
+    /// It wasn't asked: it announced itself as this instance, another than
+    /// the one a write was for, while that waited for its turn there
+    /// (#3268). No question ends so.
+    Announced(u32),
     /// The question wasn't sent: it was held back from the requests its
     /// caller keeps [`together`](super::Device::together) (#3231), so
     /// nothing is known of the device. A placement ([`placed`]), and a read

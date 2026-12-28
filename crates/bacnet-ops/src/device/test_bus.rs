@@ -81,9 +81,9 @@ pub(crate) async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
-/// Wait out the provisional window of a handle placed on a lone claim
-/// (#2824), the resolve wait: a claim elsewhere after it is judged by the
-/// handles' own rules (#2795) rather than clearing the placement.
+/// Wait out the window of a handle's placement (#2824), the resolve wait: a
+/// claim elsewhere after it is judged by the handles' own rules (#2795)
+/// rather than contesting the place.
 pub(crate) async fn past_provisional() {
     tokio::time::sleep(crate::client::RESOLVE_WAIT + Duration::from_millis(100)).await;
 }
@@ -124,6 +124,19 @@ pub(crate) fn at(n: u8) -> DeviceAddress {
     DeviceAddress::local(&mac(n)).unwrap()
 }
 
+/// A frame sent on the link, as [`Bus::log`] keeps it.
+#[derive(Clone, Debug)]
+pub(super) struct Logged {
+    /// When it was sent.
+    pub(super) at: tokio::time::Instant,
+    pub(super) from: MacAddr,
+    /// `None` for a broadcast.
+    pub(super) to: Option<MacAddr>,
+    /// It never arrives.
+    pub(super) lost: bool,
+    pub(super) npdu: Bytes,
+}
+
 struct Port {
     mac: MacAddr,
     inbox: mpsc::Sender<ReceivedNpdu>,
@@ -151,6 +164,8 @@ pub(crate) struct Bus {
     /// How each station fails a request that asks which instance it is, by
     /// the wildcard instance (#2833).
     unnamed: Mutex<std::collections::HashMap<u8, Failure>>,
+    /// The frames sent, once a test has them kept.
+    log: Mutex<Option<Vec<Logged>>>,
 }
 
 /// How a station turns a confirmed request away: it says nothing of which
@@ -166,6 +181,29 @@ pub(crate) enum TurnAway {
 impl Bus {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Keep every frame the stations' ports send from now on, and every
+    /// I-Am a test sends for one: what an observer on the link would see.
+    pub(super) fn keep_log(&self) {
+        *self.log.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// The frames kept since [`Self::keep_log`].
+    pub(super) fn log(&self) -> Vec<Logged> {
+        self.log.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn keep(&self, from: &MacAddr, npdu: &[u8], to: Option<&[u8]>, lost: bool) {
+        if let Some(log) = self.log.lock().unwrap().as_mut() {
+            log.push(Logged {
+                at: tokio::time::Instant::now(),
+                from: from.clone(),
+                to: to.map(MacAddr::from_slice),
+                lost,
+                npdu: Bytes::copy_from_slice(npdu),
+            });
+        }
     }
 
     /// A port at station `n`.
@@ -201,8 +239,9 @@ impl Bus {
                     let broken = bus.broken.lock().unwrap();
                     broken.iter().any(|n| mac(*n) == to)
                 });
-                if !broken
-                    && !bus.lost(to)
+                let lost = broken || bus.lost(to);
+                bus.keep(&source, &frame.npdu, to, lost);
+                if !lost
                     && !bus.restart_time_answered(&source, &frame.npdu, to)
                     && !bus.turned_away(&source, &frame.npdu, to)
                 {
@@ -454,6 +493,7 @@ impl Bus {
             ..Npdu::default()
         };
         encode_npdu(&mut npdu, &frame).unwrap();
+        self.keep(&MacAddr::from_slice(&mac(n)), &npdu, None, false);
         self.deliver(&MacAddr::from_slice(&mac(n)), &npdu, None);
     }
 
