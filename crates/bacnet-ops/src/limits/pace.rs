@@ -504,7 +504,7 @@ impl RequestLimits {
     pub(super) async fn single(
         &self,
         (network, gate): (u16, &DeviceGate),
-        mut tickets: Tickets,
+        tickets: &mut Tickets,
         agent: bool,
         inside: bool,
         until: Option<Instant>,
@@ -523,7 +523,7 @@ impl RequestLimits {
             let mut arrival = pin!(gate.arrival());
             arrival.as_mut().enable();
             if !gate.claimed() {
-                let placed = pin!(self.placed(network, &mut tickets, agent, || until));
+                let placed = pin!(self.placed(network, tickets, agent, || until));
                 if let Some(placed) = unless(placed, arrival).await {
                     return placed.map(|path| turn(path, permit));
                 }
@@ -533,7 +533,7 @@ impl RequestLimits {
             }
             let Some(held) = permit.take() else {
                 // Closed by somebody: no gate, so nothing to give back.
-                let placed = self.placed(network, &mut tickets, agent, || until);
+                let placed = self.placed(network, tickets, agent, || until);
                 return placed.await.map(|path| turn(path, None));
             };
             // The turn has gone back, with the wait for the places: none is
@@ -552,7 +552,7 @@ impl RequestLimits {
         &self,
         path: &Arc<Path>,
         (network, gate): (u16, &DeviceGate),
-        mut tickets: Tickets,
+        tickets: &mut Tickets,
         agent: bool,
     ) -> Result<Turn, TogetherError> {
         let ask = tickets.on_path(&self.tickets);
@@ -568,7 +568,7 @@ impl RequestLimits {
             let Some(turn) = path.turn_now(ask).await else {
                 continue;
             };
-            let goes = pin!(self.goes(turn, network, &mut tickets, agent, None));
+            let goes = pin!(self.goes(turn, network, tickets, agent, None));
             if let Some(path) = unless(goes, arrival).await.transpose()?.flatten() {
                 return Ok(Turn {
                     path: Some(path),

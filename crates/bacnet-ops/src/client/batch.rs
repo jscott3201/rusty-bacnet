@@ -501,15 +501,14 @@ async fn send<R, F: Future<Output = Result<R, Error>>>(
     (limits, tries): Sending<'_>,
     device: &DeviceAddress,
     origin: Option<Origin>,
-    mut request: impl FnMut() -> F,
+    request: impl Fn() -> F,
 ) -> Result<R, Error> {
-    let sent = in_turns(limits, device, || {
-        let request = request();
-        async move {
-            match origin {
-                Some(origin) => with_origin(origin, request).await,
-                None => request.await,
-            }
+    // Made where it is awaited: one the block was given, it would hold twice.
+    let request = &request;
+    let sent = in_turns(limits, device, || async move {
+        match origin {
+            Some(origin) => with_origin(origin, request()).await,
+            None => request().await,
         }
     });
     match tries {

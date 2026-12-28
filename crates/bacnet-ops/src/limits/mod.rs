@@ -320,8 +320,8 @@ impl RequestLimits {
             let mut wait = unit.elsewhere(self, (network, &gate), agent);
             return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
         }
-        let tickets = Tickets::new(Class::Other);
-        let wait = pin!(self.single((network, &gate), tickets, agent, false, None));
+        let mut tickets = Tickets::new(Class::Other);
+        let wait = pin!(self.single((network, &gate), &mut tickets, agent, false, None));
         paid(account.as_deref(), None, wait).await
     }
 

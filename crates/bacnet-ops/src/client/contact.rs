@@ -205,6 +205,12 @@ pub(crate) fn went() -> Option<Instant> {
     Job::current()?.went()
 }
 
+/// Whether the running code belongs to a hub's job, whose requests go by
+/// [`in_turns`].
+pub(crate) fn of_a_hub() -> bool {
+    JOB.try_with(|_| ()).is_ok()
+}
+
 /// The client's table names `router` for `device`, for a request there: a
 /// hub's job keeps it.
 pub(crate) fn takes_router(device: &DeviceAddress, router: &MacAddr) {

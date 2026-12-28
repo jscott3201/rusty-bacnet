@@ -12,6 +12,7 @@
 //!   element in turn (Clause 12.11.16).
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -23,7 +24,7 @@ use bacnet_types::error::{Error, RangeError, RemoteError, SegmentationError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
-use super::contact::in_turns;
+use super::contact::{in_turns, of_a_hub};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow, decode_all};
 use crate::limits::{RequestLimits, Turn};
@@ -379,34 +380,47 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         index: Option<u32>,
     ) -> Result<Vec<u8>, Halt> {
         let path = self.path().await?;
-        let ack = self
-            .send(|| self.client.read_property(&path, object, property, index))
-            .await?;
-        Ok(ack.property_value)
+        if of_a_hub() {
+            let request = || self.client.read_property(&path, object, property, index);
+            return self.in_turns(request).await.map(|ack| ack.property_value);
+        }
+        let _turn = self.take_turn().await?;
+        self.client
+            .read_property(&path, object, property, index)
+            .await
+            .map(|ack| ack.property_value)
+            .map_err(Halt::Device)
     }
 
-    /// Send `request` in a turn of its own ([`in_turns`]), unless the job was
-    /// stopped before it goes.
-    async fn send<R, F: Future<Output = Result<R, Error>>>(
-        &self,
-        mut request: impl FnMut() -> F,
-    ) -> Result<R, Halt> {
-        let stopped = || self.cancel.load(Ordering::Relaxed);
-        if stopped() {
-            return Err(Halt::Cancelled);
-        }
-        let gate = self.gate();
-        let sent = in_turns(self.rate, &gate, || {
-            let request = (!stopped()).then(&mut request);
-            async {
-                match request {
-                    Some(request) => request.await.map(Some),
-                    None => Ok(None),
-                }
+    /// Send a hub's `request` ([`in_turns`]), unless the job was stopped
+    /// before it goes. On the heap, as the application's own reads would have
+    /// its size too.
+    fn in_turns<'a, R, F>(
+        &'a self,
+        request: impl Fn() -> F + 'a,
+    ) -> Pin<Box<impl Future<Output = Result<R, Halt>> + 'a>>
+    where
+        R: 'a,
+        F: Future<Output = Result<R, Error>> + 'a,
+    {
+        Box::pin(async move {
+            let stopped = &|| self.cancel.load(Ordering::Relaxed);
+            if stopped() {
+                return Err(Halt::Cancelled);
             }
-        });
-        let answer = sent.await.map_err(Halt::Device)?;
-        answer.ok_or(Halt::Cancelled)
+            let gate = self.gate();
+            // Made where it is awaited: one the block was given, it would
+            // hold twice.
+            let request = &request;
+            let sent = in_turns(self.rate, &gate, || async move {
+                match stopped() {
+                    true => Ok(None),
+                    false => request().await.map(Some),
+                }
+            });
+            let answer = sent.await.map_err(Halt::Device)?;
+            answer.ok_or(Halt::Cancelled)
+        })
     }
 
     /// ReadPropertyMultiple of `specs`, in the turn the caller holds
@@ -444,10 +458,17 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 .collect(),
         };
         let path = self.path().await?;
-        let specs = || vec![spec.clone()];
+        if of_a_hub() {
+            let specs = || vec![spec.clone()];
+            let request = || self.client.read_property_multiple(&path, specs());
+            return self.in_turns(request).await.map(rpm_rows);
+        }
+        let _turn = self.take_turn().await?;
         let ack = self
-            .send(|| self.client.read_property_multiple(&path, specs()))
-            .await?;
+            .client
+            .read_property_multiple(&path, vec![spec])
+            .await
+            .map_err(Halt::Device)?;
         Ok(rpm_rows(ack))
     }
 

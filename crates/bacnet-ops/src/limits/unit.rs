@@ -249,8 +249,8 @@ impl Unit {
         agent: bool,
     ) -> Pin<Box<impl Future<Output = Result<Turn, TogetherError>> + 'a>> {
         Box::pin(async move {
-            let tickets = Tickets::new(Class::Other);
-            let single = limits.single(at, tickets, agent, true, self.deadline());
+            let mut tickets = Tickets::new(Class::Other);
+            let single = limits.single(at, &mut tickets, agent, true, self.deadline());
             self.within(single).await?
         })
     }
