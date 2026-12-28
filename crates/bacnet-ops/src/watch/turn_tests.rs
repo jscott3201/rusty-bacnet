@@ -11,6 +11,7 @@ use super::hub::{Lease, Phase, WatchOptions};
 use super::options::Reads;
 use super::test_lab::{SUBSCRIBE_COV, ai};
 use super::test_site::{Site, station};
+use crate::DeviceAddress;
 use crate::limits::{RequestLimits, Turn};
 
 /// An APDU timeout and its retries.
@@ -190,5 +191,61 @@ async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
         assert!(asked >= 8, "{requests:?}: {asked}");
         drop(leases);
         site.stop().await;
+    }
+}
+
+/// Fifty local devices, read one after another without a pause, use up the
+/// rate. A request behind the router has its place there from when it first
+/// waited for the path, not from when it got it. So the devices there are
+/// polled as if each had the path to itself: whatever their number, no value
+/// gets older than it does without the others.
+#[tokio::test(start_paused = true)]
+async fn a_busy_rate_doesnt_make_polls_behind_a_router_late() {
+    let (local, rate) = (50, 10);
+    for networks_rate in [0, rate] {
+        for devices in [1, 5, 10, 20] {
+            let what = format!("{devices} devices, their network's rate {networks_rate}");
+            let options = WatchOptions {
+                subscribe: false,
+                reads: Reads::value(),
+                poll_every: EVERY,
+                ..WatchOptions::default()
+            };
+            let limits = RequestLimits::new(rate).with_network_rates(0, [(5, networks_rate)]);
+            let site = Site::start(devices, options, RequestSettings::new(), limits).await;
+            let readers: Vec<_> = (0..local)
+                .map(|n| {
+                    let client = site.client.clone();
+                    let device = DeviceAddress::new(0, &[10, 0, 1, n, 0xBA, 0xC0]).unwrap();
+                    tokio::spawn(async move {
+                        loop {
+                            let turn = client.limits().turn(&device).await.unwrap();
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                            drop(turn);
+                        }
+                    })
+                })
+                .collect();
+            // Each place at the rate is taken 5 s before it comes.
+            tokio::time::sleep(EVERY).await;
+            let leases: Vec<_> = (1..=devices).map(|n| site.lease(n, 1)).collect();
+            // Until each device's polls have a place that comes in time.
+            tokio::time::sleep(3 * EVERY).await;
+            let until = Instant::now() + 6 * EVERY;
+            while Instant::now() < until {
+                for lease in &leases {
+                    let updated = lease.snapshot().updated.expect("a first value");
+                    let old = updated.elapsed();
+                    assert!(old <= EVERY + STEP, "{what}: {old:?}");
+                }
+                tokio::time::sleep(STEP).await;
+            }
+            for reader in readers {
+                reader.abort();
+                assert!(reader.await.unwrap_err().is_cancelled(), "{what}");
+            }
+            drop(leases);
+            site.stop().await;
+        }
     }
 }
