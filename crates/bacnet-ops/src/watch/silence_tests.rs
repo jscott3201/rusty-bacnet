@@ -111,6 +111,42 @@ impl Case {
         }
     }
 
+    /// Whether the device is behind a router.
+    fn is_routed(&self) -> bool {
+        !self.lab.at.is_local()
+    }
+
+    /// How long the first request to a device that nobody has heard yet
+    /// goes unanswered: behind a router it is sent once, and then as often
+    /// as any other.
+    fn first(&self) -> Duration {
+        match self.is_routed() && self.budget > self.one {
+            true => self.budget + self.one,
+            false => self.budget,
+        }
+    }
+
+    /// How long after an ask of what doesn't answer, sent once, the next
+    /// goes, if it waits for `wait`: behind a router three times as long as
+    /// the ask took, at the least.
+    fn waits(&self, wait: Duration) -> Duration {
+        match self.is_routed() {
+            true => wait.max(3 * self.one),
+            false => wait,
+        }
+    }
+
+    /// The records of a request that has every attempt and no answer to
+    /// any: how many, and the retries in each. Behind a router the hub
+    /// itself repeats it.
+    fn in_full(&self) -> (usize, u8) {
+        let attempts = (self.budget.as_nanos() / self.one.as_nanos()) as usize;
+        match self.is_routed() {
+            true => (attempts, 0),
+            false => (1, u8::try_from(attempts - 1).unwrap()),
+        }
+    }
+
     /// Leases on AI 1 to `inputs`, in order.
     fn watch(&self, inputs: u32) -> Vec<Lease> {
         let points = (1..=inputs).map(|n| (self.lab.object(ai(n)), super::PointOptions::default()));

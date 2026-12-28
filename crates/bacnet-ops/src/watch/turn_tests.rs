@@ -162,7 +162,8 @@ async fn an_own_request_goes_before_the_hubs_that_wait() {
 /// An ask of a silent object that waits for the path nearly until the next
 /// poll, each fourth with all the client's attempts among them, has as many
 /// attempts as still fit before that poll as it goes, not as it was made: no
-/// other value gets older than an interval and one APDU timeout.
+/// other value gets older than an interval and one APDU timeout. It is put
+/// off for a minute first, to leave each poll its time, and then goes.
 #[tokio::test(start_paused = true)]
 async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
     let every = Duration::from_secs(60);
@@ -194,7 +195,7 @@ async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
         }
         let sent = site.sent(from);
         let asked = sent.iter().filter(|sent| sent.lost).count();
-        assert!(asked >= 8, "{requests:?}: {asked}");
+        assert!(asked >= 4, "{requests:?}: {asked}");
         drop(leases);
         site.stop().await;
     }

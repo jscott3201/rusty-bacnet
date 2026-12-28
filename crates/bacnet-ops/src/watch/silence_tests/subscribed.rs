@@ -467,8 +467,16 @@ async fn an_object_that_dies_costs_the_others_one_wait_at_most() {
             let mut others: Vec<_> = leases.iter().collect();
             let dead = others.remove(dies as usize - 1);
             // The wait, the first poll, lost for the same object, and each
-            // point of it asked alone.
-            let within = EVERY + case.budget + 5 * case.one + 2 * TICK;
+            // point of it asked alone. Behind a router the wait counts from
+            // the question that the device's answer to the search for it
+            // brought up, in vain.
+            let waits = match case.is_routed() {
+                true => case
+                    .waits(EVERY)
+                    .max(case.budget + case.waits(Duration::ZERO)),
+                false => EVERY,
+            };
+            let within = waits + case.budget + 5 * case.one + 2 * TICK;
             wait(within, "the others", || {
                 others.iter().all(|lease| is_live(lease))
             })

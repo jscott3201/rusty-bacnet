@@ -41,7 +41,8 @@ async fn a_silent_device_takes_every_point_at_once() {
                 wait(EVERY, "a poll", || case.lab.sent(RPM, from) > 0).await;
                 from = case.polls(from)[0];
             }
-            let within = case.budget + case.one * u32::from(silent_after);
+            let request = if answered { case.budget } else { case.first() };
+            let within = request + case.one * u32::from(silent_after);
             wait(within + EVERY, "silent", || together(&leases)).await;
             let took = from.elapsed();
             assert!(took <= within + 2 * TICK, "{requests:?} {took:?}");
@@ -78,9 +79,11 @@ async fn a_silent_device_takes_every_point_at_once() {
             let probes = probes
                 .iter()
                 .filter(|read| read.origin == Origin::WatchPoll);
-            // Waits of 10, 20, 40 s and then a minute.
+            // Waits of 10, 20, 40 s and then a minute, but behind a router
+            // three times what a fourth, with every attempt, took.
             let probes = probes.count();
-            assert!((10..=12).contains(&probes), "{requests:?}");
+            let fewest = if case.is_routed() { 9 } else { 10 };
+            assert!((fewest..=12).contains(&probes), "{requests:?}: {probes}");
             assert!(together(&leases));
             // The last probe may be out still.
             for failed in failed(from) {

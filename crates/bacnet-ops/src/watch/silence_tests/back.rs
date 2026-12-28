@@ -105,7 +105,8 @@ async fn a_question_refused_in_a_poll_and_ignored_alone_hides_no_device() {
             .silent(|silent| silent.next = usize::from(requests.1) + 1);
         let silent = || leases.iter().any(is_unreachable);
         wait(EVERY + case.budget + case.one + TICK, "silent", silent).await;
-        wait(EVERY + TICK, "back", || all_live(&leases)).await;
+        let within = case.waits(EVERY) + TICK;
+        wait(within, "back", || all_live(&leases)).await;
         drop(leases);
         case.lab.stop().await;
     }
@@ -175,14 +176,17 @@ async fn a_device_that_got_slow_in_its_silence_is_found() {
 
 /// An object slower than the rest of its device: a lost poll, looked into
 /// one point at a time, doesn't make it a silent one, though the probe
-/// before it was answered in time.
+/// before it was answered in time. On a device behind a router, whose other
+/// points were just answered at once, it starts as the first longer ask of
+/// it goes, the fourth.
 #[tokio::test(start_paused = true)]
 async fn a_slow_object_survives_a_lost_poll() {
     for requests in RETRIED {
         let case = Case::start(3, polling(), requests).await;
         case.lab.quirks.late.lock().unwrap().object = Some((ai(2), slow(case.one)));
         let leases = case.watch(3);
-        wait(MINUTE, "started", || all_live(&leases)).await;
+        let within = if case.is_routed() { 5 * MINUTE } else { MINUTE };
+        wait(within, "started", || all_live(&leases)).await;
         tokio::time::sleep(2 * EVERY).await;
         for _ in 0..3 {
             case.lab
@@ -556,12 +560,10 @@ async fn a_way_that_goes_is_kept() {
         let leases = [lease, case.lab.hub.watch(point(2)).unwrap()];
         settle().await;
         for _ in 0..600 {
-            for lease in &leases {
-                let snapshot = lease.snapshot();
-                assert!(answered(lease), "{snapshot:?}");
-                let old = snapshot.updated.unwrap().elapsed();
-                assert!(old <= EVERY + TICK, "{old:?}");
-            }
+            assert!(leases.iter().all(answered));
+            // A poll has no value for the other.
+            let old = leases[0].snapshot().updated.unwrap().elapsed();
+            assert!(old <= EVERY + TICK, "{old:?}");
             tokio::time::sleep(TICK).await;
         }
         case.lab.silent(|silent| silent.next = usize::MAX);

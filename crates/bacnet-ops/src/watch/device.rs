@@ -272,8 +272,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         device.heard();
         device.reap();
         device.rebalance();
-        if job.as_ref().is_some_and(|job| device.may_put_off(job))
-            && device.better_waits()
+        if job.as_ref().is_some_and(|job| device.gives_way(job))
             && let Some(job) = job.take()
         {
             device.put_off(job);
@@ -328,6 +327,8 @@ pub(super) async fn run<T: TransportPort + 'static>(
             false => device.schedule.next(now),
         };
         let next = next.filter(|_| job.as_ref().is_none_or(|job| device.may_put_off(job)));
+        let room = job.as_ref().and_then(|job| device.waits_until(job));
+        let next = room.or(next);
         // Only what is told while it is silent matters.
         if let Some(back) = back.as_mut().filter(|_| !silent) {
             back.mark_unchanged();
@@ -340,7 +341,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
             done = async { job.as_mut().expect("guarded by the arm's condition").await },
                 if job.is_some() =>
             {
-                let went = job.take().and_then(|job| job.went());
+                let went = job.take().and_then(|job| device.went(&job));
                 device.done(done, went);
             }
             told = async { back.as_mut().expect("guarded by the arm's condition").changed().await },
@@ -529,7 +530,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 let row = self.rows.get_mut(&process)?;
                 row.alone.restart();
                 let asking = Asking {
-                    attempts: self.line.start_goes(row.alone.answers()),
+                    attempts: self
+                        .line
+                        .start_goes(row.alone.answers(), row.alone.needed.take()),
                     slot,
                     name,
                     probes,

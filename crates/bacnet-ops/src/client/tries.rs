@@ -39,6 +39,9 @@ pub(crate) enum Attempts {
     /// As often as those allow. Behind a router a hub's request has several
     /// turns for them ([`in_turns`](super::contact::in_turns)).
     Budget,
+    /// The same, and so often in each of those turns at least: what it asks
+    /// for was heard only then.
+    Turns(NonZeroU8),
     /// As often as those allow, in one turn.
     InOne,
     /// As often as there is time for, as it goes: it may have waited for its
@@ -61,7 +64,7 @@ impl Attempts {
     /// client's settings allow.
     fn now(self) -> Option<NonZeroU8> {
         let before = match self {
-            Self::Budget | Self::InOne => return None,
+            Self::Budget | Self::Turns(_) | Self::InOne => return None,
             Self::Most(most) => return Some(most),
             Self::Before(before) => before,
         };
@@ -76,7 +79,7 @@ impl Attempts {
     /// allow.
     pub(crate) fn most(self, budget: NonZeroU8) -> NonZeroU8 {
         match self {
-            Self::Budget | Self::InOne => budget,
+            Self::Budget | Self::Turns(_) | Self::InOne => budget,
             Self::Most(most) => most.min(budget),
             Self::Before(before) => before.most.max(before.least).min(budget),
         }

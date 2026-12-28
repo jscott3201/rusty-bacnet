@@ -52,9 +52,12 @@ async fn a_silent_object_leaves_the_others_live_and_on_time() {
             assert!(found <= late, "{requests:?} {found:?}");
             // The records of what found it.
             let lost: Vec<_> = case.reads().into_iter().filter(|r| r.timed_out).collect();
-            assert_eq!(lost[0].retries, requests.1, "the poll's own request");
-            assert!(lost.len() >= 2, "{lost:?}");
-            for read in &lost[1..] {
+            let (own, retries) = case.in_full();
+            assert!(lost.len() > own, "{lost:?}");
+            let (polls, asks) = lost.split_at(own);
+            let own = polls.iter().all(|read| read.retries == retries);
+            assert!(own, "the poll's own request: {polls:?}");
+            for read in asks {
                 assert_eq!((read.retries, read.origin), (0, Origin::WatchPoll));
             }
 

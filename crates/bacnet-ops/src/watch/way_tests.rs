@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::hub::{Lease, Lifetime, Phase, Source, WatchOptions};
 use super::options::{MissingDevice, Reads};
-use super::test_lab::{SUBSCRIBE_COV, ai};
+use super::test_lab::{RP, SUBSCRIBE_COV, ai};
 use super::test_site::{Sent, Site, point};
 use super::{PointOptions, Why};
 use crate::limits::RequestLimits;
@@ -127,12 +127,23 @@ async fn the_next_request_takes_a_new_way() {
                 }
                 live(&leases, QUARTER - wait, &what).await;
                 let sent = site.sent(from);
-                assert_eq!((sent.len(), lost(&sent)), (1, 0), "{what}: {sent:?}");
+                // Beside the question which device announced itself there.
+                let own = sent.iter().filter(|sent| sent.service != RP).count();
+                if subscribe && early {
+                    // The client itself renews, with no way but its last:
+                    // the ask that follows goes the way the hub kept.
+                    let tries = usize::from(requests.1) + 1;
+                    assert_eq!(lost(&sent), tries, "{what}: {sent:?}");
+                    assert!(sent[..tries].iter().all(|sent| sent.via == 0), "{what}");
+                } else {
+                    assert_eq!((own, lost(&sent)), (1, 0), "{what}: {sent:?}");
+                }
                 drop(leases);
                 tokio::time::sleep(STEP).await;
                 assert_eq!(held(&site, 1), 0, "{what}");
                 let sent = site.sent(from);
-                assert!(sent.iter().all(|sent| sent.via == 1), "{what}: {sent:?}");
+                let old = sent.iter().filter(|sent| sent.via == 0).count();
+                assert_eq!(old, lost(&sent), "{what}: {sent:?}");
                 site.stop().await;
             }
         }
@@ -177,9 +188,13 @@ async fn a_slot_is_freed_the_way_last_used() {
         let first = site.lease(1, 1);
         tokio::time::sleep(STEP).await;
         assert_eq!(held(&site, 1), 1);
+        tokio::time::sleep(QUARTER - 5 * MINUTE).await;
+        // While the client has the device's row it holds to the router there,
+        // and looks into it first.
+        site.forget().await;
         site.device(1, |device| device.via = 1);
         site.announce(1).await;
-        tokio::time::sleep(QUARTER + MINUTE).await;
+        tokio::time::sleep(6 * MINUTE).await;
         let from = Instant::now();
         let better = PointOptions {
             priority: 1,

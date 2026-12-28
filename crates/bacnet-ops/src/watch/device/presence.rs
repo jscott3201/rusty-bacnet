@@ -77,6 +77,7 @@
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
 
 use std::cmp::Reverse;
+use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -217,6 +218,9 @@ pub(super) struct Line {
     /// two or in smaller requests, not for a silent object: one of those
     /// goes next, if it is due.
     pub(super) asked_left_out: bool,
+    /// Since when the ask of a gap is put off to leave the next poll its
+    /// time, with none sent ([`job`](super::job)).
+    pub(super) made_room: Option<Instant>,
     name: Name,
     /// When a request that asked which instance it is last went unanswered,
     /// the device being there or not.
@@ -280,14 +284,17 @@ impl Line {
     /// points may never answer either, and each is asked alone too before
     /// it counts as silent. That lasts until one is answered, the device
     /// was silent, or no start waits any more ([`Line::starts_whole`]), and
-    /// isn't for a point that `answers` ([`Alone::answers`]).
+    /// isn't for a point that `answers` ([`Alone::answers`]). Behind a
+    /// router the hub repeats the read, sent once at a time for a quick
+    /// device; a point that was just `heard` after so many attempts has as
+    /// many at a time.
     ///
     /// [`Alone::answers`]: super::alone::Alone::answers
-    pub(super) fn start_goes(&mut self, answers: bool) -> Attempts {
+    pub(super) fn start_goes(&mut self, answers: bool, heard: Option<NonZeroU8>) -> Attempts {
         self.start_takes = None;
         match self.starts_short && !answers {
             true => Attempts::Most(self.tries.needed()),
-            false => Attempts::Budget,
+            false => heard.map_or(Attempts::Budget, Attempts::Turns),
         }
     }
 
@@ -577,6 +584,13 @@ impl<T: TransportPort + 'static> Device<T> {
         let takes = self.line.start_takes;
         let held = self.line.held || takes.is_some_and(|takes| !self.in_time(takes));
         held && !self.rows.is_empty()
+    }
+
+    /// How long an ask that is left unanswered takes, sent as often as the
+    /// device's requests have to be.
+    pub(super) fn one_ask(&self) -> Duration {
+        let needed = u32::from(self.line.tries.needed().get());
+        self.inner.client.low_level().apdu_timeout() * needed
     }
 
     /// Whether something that takes `takes`, going now, is over before the

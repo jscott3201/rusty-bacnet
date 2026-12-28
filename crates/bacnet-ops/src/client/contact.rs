@@ -247,22 +247,26 @@ where
     let (tries, attempts) = sending.unwrap_or_else(|| (contact.tries.clone(), Attempts::Budget));
     let unheard = contact.standing() == Standing::Unheard;
     let budget = contact.budget.get();
+    // Of a request that goes in turns, how often it is sent in each.
+    let turns = match attempts {
+        Attempts::Budget => Some(NonZeroU8::MIN),
+        Attempts::Turns(least) => Some(least),
+        _ => None,
+    };
     let mut sent = 0;
     loop {
         // Not of `tries`, which may be a poll's own.
         let needed = contact.tries.needed();
-        let (attempts, last) = match attempts {
-            Attempts::Budget if unheard && sent == 0 => {
-                (Attempts::Most(NonZeroU8::MIN), budget == 1)
-            }
-            Attempts::Budget if unheard => (Attempts::InOne, true),
-            Attempts::Budget => {
+        let (attempts, last) = match turns {
+            Some(_) if unheard && sent == 0 => (Attempts::Most(NonZeroU8::MIN), budget == 1),
+            Some(_) if unheard => (Attempts::InOne, true),
+            Some(least) => {
                 let left = NonZeroU8::new(budget - sent).unwrap_or(NonZeroU8::MIN);
-                let most = needed.min(left);
+                let most = needed.max(least).min(left);
                 (Attempts::Most(most), most == left)
             }
             // A number of them, or all: that many in this turn.
-            given => (given, true),
+            None => (attempts, true),
         };
         let quiet = job.quiet && job.went().is_none();
         let to = match contact.standing() {
@@ -272,7 +276,7 @@ where
         };
         let asks = HubAsk {
             to,
-            long: attempts.most(contact.budget) > needed,
+            long: attempts.most(contact.budget) > needed.max(turns.unwrap_or(needed)),
             number: quiet.then(|| contact.line(|| limits.number())),
         };
         let turn = limits.hub_turn(device, asks).await?;

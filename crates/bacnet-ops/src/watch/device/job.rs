@@ -12,6 +12,16 @@
 //! ([`Contact`](crate::client::contact::Contact)). Once its request went, a
 //! job runs to its end.
 //!
+//! **It leaves the next poll its time.** On the local network such a job
+//! goes right after a poll. Behind a router the wait may end at any moment,
+//! also just before the next poll, which would be late for it, and with it
+//! every one after that. So a quiet job that hasn't gone by the time that
+//! leaves room for its request is put off until that poll is over
+//! ([`Quiet::by`]). Its turn may never come in that time, as other devices
+//! are asked too. So once those of the gaps were put off for a minute, the
+//! next goes whenever its turn comes, and the poll after it is late by that
+//! ask at most.
+//!
 //! On the local network nothing but the device's own requests holds a job
 //! up, so none is put off.
 
@@ -46,6 +56,9 @@ pub(super) struct Quiet {
     pub(super) gap: Option<bool>,
     /// The test it is.
     pub(super) test: Option<Tested>,
+    /// It goes no later than this, before the next poll; `None` when it may
+    /// at any time.
+    pub(super) by: Option<Instant>,
 }
 
 impl Job {
@@ -79,6 +92,10 @@ impl<T: TransportPort + 'static> Device<T> {
         run: impl Future<Output = Done> + Send + 'static,
         quiet: Option<Quiet>,
     ) -> Job {
+        let quiet = quiet.map(|quiet| Quiet {
+            by: self.leaves_room(),
+            ..quiet
+        });
         let of = contact::Job::new(Arc::clone(&self.slot.contact), quiet.is_some());
         Job {
             run: Box::pin(of.run(run)),
@@ -93,8 +110,30 @@ impl<T: TransportPort + 'static> Device<T> {
         job.quiet.is_some() && job.went().is_none() && !self.address.is_local()
     }
 
+    /// When an ask has to go at the latest to be over before the next poll.
+    /// `None` where no poll waits for it, and where it is too late for that.
+    fn leaves_room(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let polls = !self.line.is_silent() && self.reads_any() && !self.address.is_local();
+        let next = self.schedule.next(now).filter(|_| polls)?;
+        next.checked_sub(self.one_ask()).filter(|by| *by > now)
+    }
+
+    /// When `job`, if it still waits for its turn, is put off at the latest.
+    pub(super) fn waits_until(&self, job: &Job) -> Option<Instant> {
+        let by = job.quiet.as_ref()?.by;
+        by.filter(|_| self.may_put_off(job))
+    }
+
+    /// Whether `job` is put off now: for something better that is to go, or
+    /// as it would hold the next poll up.
+    pub(super) fn gives_way(&self, job: &Job) -> bool {
+        let late = || self.waits_until(job).is_some_and(|by| by <= Instant::now());
+        self.may_put_off(job) && (self.better_waits() || late())
+    }
+
     /// Whether something better than a quiet job is to go now.
-    pub(super) fn better_waits(&self) -> bool {
+    fn better_waits(&self) -> bool {
         if self.line.is_silent() {
             let goes = |op: &Op| !op.waits();
             return !self.watches() || self.ops.iter().any(goes);
@@ -105,6 +144,15 @@ impl<T: TransportPort + 'static> Device<T> {
         polls || self.ops.iter().any(goes)
     }
 
+    /// When the first request of `job`, which is over, went.
+    pub(super) fn went(&mut self, job: &Job) -> Option<Instant> {
+        let went = job.went();
+        if job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some()) && went.is_some() {
+            self.line.made_room = None;
+        }
+        went
+    }
+
     /// `job` doesn't go: what it stood for is due again.
     pub(super) fn put_off(&mut self, job: Job) {
         let Some(quiet) = job.quiet else {
@@ -112,7 +160,13 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         self.line.probe_put_off();
         if let Some(asked_left_out) = quiet.gap {
-            self.line.gap = true;
+            // One too late for this gap goes in the next poll's.
+            let now = Instant::now();
+            let late = quiet.by.is_some_and(|by| by <= now);
+            if late {
+                self.line.made_room.get_or_insert(now);
+            }
+            self.line.gap = !late;
             self.line.asked_left_out = asked_left_out;
         }
         match quiet.test {

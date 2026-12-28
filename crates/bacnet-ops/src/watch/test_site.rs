@@ -189,8 +189,8 @@ impl Site {
         sent.await.expect("the client runs");
     }
 
-    /// The client forgets every device, as it does 10 minutes after the last
-    /// word of each. Those are minutes of the real clock, so none pass here.
+    /// The client forgets every device, as it does 10 to 15 minutes after the
+    /// last word of each.
     pub(super) async fn forget(&self) {
         self.client.low_level().clear_devices().await;
     }

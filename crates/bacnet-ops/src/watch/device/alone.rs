@@ -100,6 +100,10 @@ use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unr
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
 
+/// How long the asks of the gaps are put off at the most, one after another,
+/// to leave each poll its time.
+const MAKES_ROOM: Duration = Duration::from_secs(60);
+
 /// How a point's object answers: see the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Standing {
@@ -131,6 +135,9 @@ pub(super) struct Alone {
     /// The device turned silent while the point was subscribed
     /// ([`Row::cut_off`]).
     pub(super) cut: bool,
+    /// How often the ask that brought it back was sent, for the start that
+    /// follows.
+    pub(super) needed: Option<NonZeroU8>,
     /// The properties it reads that never answer.
     mute: Vec<Mute>,
 }
@@ -283,6 +290,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut job = self.next_alone(now)?;
         if let Some(quiet) = &mut job.quiet {
             quiet.gap = Some(asked_left_out);
+            let since = self.line.made_room;
+            quiet.by = quiet
+                .by
+                .filter(|_| since.is_none_or(|since| now < since + MAKES_ROOM));
         }
         let every = self.inner.options.poll_every;
         self.schedule.read_first(now, every);
@@ -309,9 +320,12 @@ impl<T: TransportPort + 'static> Device<T> {
         });
         let (_, row) = found.min_by_key(|(asked, _)| *asked)?;
         let ask = self.watched_ask(row);
-        let needed = u32::from(self.line.tries.needed().get());
-        let takes = self.inner.client.low_level().apdu_timeout() * needed;
-        let in_time = self.in_time(takes);
+        // Behind a router it may have to wait for its turn, if not for long.
+        let turn = match self.address.is_local() {
+            true => Duration::ZERO,
+            false => super::TICK,
+        };
+        let in_time = self.in_time(self.one_ask() + turn);
         in_time.then(|| self.alone_job(Purpose::Object, vec![ask], now))
     }
 
@@ -614,6 +628,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.checked_read(process, read, polls::Asked { due: at, at });
             }
             Purpose::Object | Purpose::Name => {
+                row.alone.needed = Some(self.line.tries.needed());
                 self.point_answered(process, now);
                 self.line.start_again(now - at);
             }
