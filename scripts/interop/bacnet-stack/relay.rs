@@ -13,9 +13,12 @@ use tokio::task::JoinHandle;
 
 use crate::exchange::{Datagram, End};
 
-/// How long the last datagrams of an exchange may take to pass, after the
-/// call at our end returned.
-const SETTLE: Duration = Duration::from_secs(1);
+/// An exchange is over when nothing has passed for this long. The call at our
+/// end can return before its last acknowledgement has passed, and one too many
+/// would come later still.
+const QUIET: Duration = Duration::from_millis(200);
+/// The longest wait for that.
+const SETTLE: Duration = Duration::from_secs(2);
 
 /// The relay, and what passed it.
 pub struct Relay {
@@ -53,17 +56,17 @@ impl Relay {
         self.read = self.noted.borrow().len();
     }
 
-    /// Run `check` over what passed since the last call. The call at our end
-    /// can return before its last acknowledgement has passed, so this waits
-    /// a moment for a check that fails.
+    /// Run `check` over what passed since the last call, once it is quiet.
     pub async fn check<T>(
         &mut self,
-        check: impl Fn(&[Datagram]) -> Result<T, String>,
+        check: impl FnOnce(&[Datagram]) -> Result<T, String>,
     ) -> Result<T, String> {
+        let quiet = async {
+            while let Ok(Ok(())) = tokio::time::timeout(QUIET, self.noted.changed()).await {}
+        };
+        // Quiet or not, the check below says what is there now.
+        let _ = tokio::time::timeout(SETTLE, quiet).await;
         let from = self.read;
-        let passes = |noted: &Vec<Datagram>| check(&noted[from..]).is_ok();
-        // Late or not, the check below says what is there now.
-        drop(tokio::time::timeout(SETTLE, self.noted.wait_for(passes)).await);
         let noted = self.noted.borrow();
         self.read = noted.len();
         check(&noted[from..])

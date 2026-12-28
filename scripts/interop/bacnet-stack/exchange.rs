@@ -88,7 +88,7 @@ impl Segments {
             }
             None => {}
         }
-        if self.whole || usize::from(number) != self.count {
+        if self.whole || usize::from(number) != self.count % 256 {
             return Err(format!(
                 "segment {number} came after {} segments",
                 self.count
@@ -115,7 +115,7 @@ impl Segments {
                 self.owed
             ));
         }
-        if window == 0 || window > self.proposed {
+        if window > self.proposed {
             return Err(format!(
                 "segment {number} was acknowledged with window {window}, proposed was {}",
                 self.proposed

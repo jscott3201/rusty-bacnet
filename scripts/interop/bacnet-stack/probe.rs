@@ -35,8 +35,11 @@ use relay::Relay;
 type Fault = Box<dyn std::error::Error>;
 type Client = BACnetClient<BipTransport>;
 
-/// How long a notification may take. The server looks for changes in every
-/// turn of its loop, so this is ample.
+/// How long a read may take. The peer sends a segment again after 5 seconds, so
+/// an acknowledgement just before that shows in the time only.
+const TIMELY: Duration = Duration::from_secs(2);
+/// How long a notification may take. The server goes through its subscriptions
+/// a millisecond each, which takes it about half a second, so this is ample.
 const NOTIFIED: Duration = Duration::from_secs(5);
 /// Our subscriber process identifier.
 const PROCESS: u32 = 7;
@@ -169,9 +172,12 @@ async fn cases(
         .await;
     let seen = list
         .as_ref()
-        .map(|list| format!("{} of {length} objects in {took:.1?}", list.len()))
+        .map(|list| format!("{} of {length} objects", list.len()))
         .map_err(String::clone);
-    report("object list".into(), join(seen, wire.map(described)));
+    report(
+        "object list".into(),
+        join(timely(seen, took), wire.map(described)),
+    );
 
     // The server's own objects, or a guess that lets the other cases run.
     let inputs: Vec<ObjectIdentifier> = match &list {
@@ -180,12 +186,14 @@ async fn cases(
             .filter(|object| object.object_type() == ObjectType::ANALOG_INPUT)
             .copied()
             .collect(),
-        Err(_) => (1..=200)
+        Err(_) => (1..=500)
             .map(|instance| ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance))
             .collect::<Result<_, _>>()?,
     };
     // The requests that don't fit one APDU of this size go in segments.
-    for (objects, in_segments) in [(100, max_apdu == 480), (200, true)] {
+    for (objects, in_segments) in [(100, max_apdu == 480), (200, true), (500, true)] {
+        // The one answer with more segments than the first and a window.
+        let fills_a_window = objects == 500 && max_apdu == 480;
         let asked = inputs
             .get(..objects)
             .ok_or("the server has too few Analog Inputs")?;
@@ -199,14 +207,22 @@ async fn cases(
                 if in_segments == (read.request_segments < 2) {
                     return Err(format!("request in {} segments", read.request_segments));
                 }
+                if fills_a_window && read.acknowledged.len() < 3 {
+                    return Err(format!("no window was filled: {}", described(read)));
+                }
                 Ok(read)
             })
             .await;
-        let of = objects * ASKED.len();
-        let seen = values.map(|count| format!("{count} of {of} values in {took:.1?}"));
+        let seen = match values {
+            Ok(values) => same_alone(client, &relay.mac, asked, &values)
+                .await
+                .map(|()| format!("{0} of {0} values", objects * ASKED.len())),
+            Err(wrong) => Err(wrong),
+        };
+        relay.skip();
         report(
             format!("ReadPropertyMultiple of {objects} objects"),
-            join(seen, wire.map(described)),
+            join(timely(seen, took), wire.map(described)),
         );
     }
 
@@ -228,6 +244,17 @@ async fn cases(
         ),
     );
     Ok(failed)
+}
+
+/// What a read brought, with the time it took, which is wrong when it is long.
+fn timely(seen: Result<String, String>, took: Duration) -> Result<String, String> {
+    let (Ok(text) | Err(text)) = &seen;
+    let text = format!("{text} in {took:.1?}");
+    match seen {
+        Ok(_) if took <= TIMELY => Ok(text),
+        Ok(_) => Err(format!("{text}, more than {TIMELY:?}")),
+        Err(_) => Err(text),
+    }
 }
 
 /// What our end saw and what the wire showed; what is wrong with either.
@@ -293,14 +320,14 @@ async fn object_list(
     Ok(list)
 }
 
-/// Read two properties of each of `objects` with one ReadPropertyMultiple,
-/// and count the values: each in the place it was asked for, a Real for the
-/// value and a name no other object has.
+/// Read two properties of each of `objects` with one ReadPropertyMultiple:
+/// each value in the place it was asked for, a Real for the value and a name
+/// no other object has.
 async fn values_of(
     client: &Client,
     to: &[u8; 6],
     objects: &[ObjectIdentifier],
-) -> Result<usize, String> {
+) -> Result<Vec<Vec<PropertyValue>>, String> {
     let request = objects
         .iter()
         .map(|&object_identifier| ReadAccessSpecification {
@@ -321,7 +348,7 @@ async fn values_of(
     if results.len() != objects.len() {
         return Err(format!("results for {} objects", results.len()));
     }
-    let mut names = HashSet::new();
+    let (mut all, mut names) = (Vec::new(), HashSet::new());
     for (result, object) in results.iter().zip(objects) {
         let properties = result.list_of_results.iter();
         if result.object_identifier != *object
@@ -338,11 +365,40 @@ async fn values_of(
         }
         match values.as_slice() {
             [PropertyValue::Real(_), PropertyValue::CharacterString(name)]
-                if names.insert(name.clone()) => {}
+                if names.insert(name.clone()) =>
+            {
+                all.push(values);
+            }
             _ => return Err(format!("{object} has {values:?}")),
         }
     }
-    Ok(results.len() * ASKED.len())
+    Ok(all)
+}
+
+/// Read the first, the middle and the last of `objects` again, each property
+/// alone, and compare.
+async fn same_alone(
+    client: &Client,
+    to: &[u8; 6],
+    objects: &[ObjectIdentifier],
+    values: &[Vec<PropertyValue>],
+) -> Result<(), String> {
+    for at in [0, objects.len() / 2, objects.len() - 1] {
+        for (property, together) in ASKED.into_iter().zip(&values[at]) {
+            let answer = client
+                .read_property(to, objects[at], property, None)
+                .await
+                .map_err(|error| error.to_string())?;
+            let alone = single(&answer.property_value)?;
+            if alone != *together {
+                return Err(format!(
+                    "{property} of {} is {together:?} among others and {alone:?} alone",
+                    objects[at]
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Subscribe to an Analog Value with confirmed notifications, take the one

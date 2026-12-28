@@ -29,6 +29,13 @@ done
 
 cd "$(dirname "$0")/../../.."
 
+# With an exported GIT_DIR, as a git hook has one, the commands below would
+# work on the caller's repository instead of the script's own.
+git_variables=$(git rev-parse --local-env-vars)
+for name in $git_variables; do
+  unset "$name"
+done
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/bacnet-stack.XXXXXX")
 server=
 cleanup() {
@@ -64,10 +71,14 @@ if [ "$fetched" != "$pin" ]; then
 fi
 
 echo "--- build its server"
+# It sends an answer in at most 32 segments by default, and the first window
+# of 32 to fill after segment 0 needs 33.
 cmake -S "$work/src" -B "$work/build" \
+  -DCMAKE_C_FLAGS=-DBACNET_MAX_SEGMENTS_ACCEPTED=64 \
   -DBACNET_SEGMENTATION_ENABLED=ON -DBACDL_BIP=ON \
   -DBACDL_BIP6=OFF -DBACDL_ZIGBEE=OFF -DBACDL_MSTP=OFF >"$work/log" 2>&1
 cmake --build "$work/build" --target server >"$work/log" 2>&1
+: >"$work/log"
 
 echo "--- build the probe"
 probe=(--locked -p bacnet-integration-tests --example interop-bacnet-stack)
