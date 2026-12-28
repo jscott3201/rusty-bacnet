@@ -16,13 +16,24 @@ use tokio::time::Instant;
 use super::hub::*;
 use super::support::{NameAnswer, refuses_wildcard};
 use super::takeover_tests::{present, set, wait_for};
-use super::test_lab::{LAB, Lab, READ_PROPERTY, RPM, SUBSCRIBE_COV, ai, lab_at, object, settle};
+use super::test_lab::{
+    LAB, Lab, Place, READ_PROPERTY, RPM, SUBSCRIBE_COV, ai, lab_at, object, settle,
+};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
 /// The APDU timeouts, in seconds, and the retries: a short pair without
 /// retries, and the client's defaults.
 pub(super) const REQUESTS: [(u64, u8); 2] = [(3, 0), (6, 3)];
+
+/// [`REQUESTS`] to a device on the client's network, and to one behind a
+/// router, where each request takes its turn on the path (#3188).
+pub(super) const PLACED: [((u64, u8), Place); 4] = [
+    (REQUESTS[0], Place::Local),
+    (REQUESTS[1], Place::Local),
+    (REQUESTS[0], Place::Routed),
+    (REQUESTS[1], Place::Routed),
+];
 
 /// The poll interval, the default, which the first wait is too.
 pub(super) const EVERY: Duration = Duration::from_secs(10);
@@ -58,11 +69,22 @@ const KINDS: [(Failure, bool); 10] = [
     ),
 ];
 
-pub(super) async fn start(options: WatchOptions, (timeout, retries): (u64, u8)) -> Lab {
+/// The lab device on the client's network, its requests sent so.
+pub(super) async fn start(options: WatchOptions, requests: (u64, u8)) -> Lab {
+    start_at(options, (requests, Place::Local)).await
+}
+
+/// [`start`], the device at `place`.
+pub(super) async fn start_at(
+    options: WatchOptions,
+    ((timeout, retries), place): ((u64, u8), Place),
+) -> Lab {
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_secs(timeout))
         .with_apdu_retries(retries);
-    Lab::start_asking(options, ClientOptions::default(), requests).await
+    let mut lab = Lab::start_holding((3, place), options, ClientOptions::default(), requests).await;
+    lab.rest();
+    lab
 }
 
 /// [`start`], and nothing names the device at the address.
@@ -134,8 +156,8 @@ pub(super) fn waits_for_its_name(lease: &Lease) -> bool {
 /// is: both start, without a new watch.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_aborted_the_question_is_confirmed_at_a_later_one() {
-    for requests in REQUESTS {
-        let lab = start(WatchOptions::default(), requests).await;
+    for requests in PLACED {
+        let lab = start_at(WatchOptions::default(), requests).await;
         fails(&lab, Some(Failure::BUSY));
         let from = Instant::now();
         let leases = [1, 2].map(|n| lab.hub.watch(following(n)).unwrap());
@@ -145,7 +167,7 @@ async fn a_device_that_aborted_the_question_is_confirmed_at_a_later_one() {
             assert!(present(lease).is_none());
         }
         assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0);
-        assert!(!lab.client.wildcard_refused(&lab_at()));
+        assert!(!lab.client.wildcard_refused(&lab.at));
         fails(&lab, None);
         tokio::time::sleep(EVERY / 2 + 2 * LATE).await;
         for lease in &leases {
@@ -194,13 +216,13 @@ async fn a_pinned_point_is_polled_until_its_device_says_its_name() {
 /// question after that hour confirms it, and the point starts.
 #[tokio::test(start_paused = true)]
 async fn a_refused_question_goes_once_an_hour_for_a_following_point() {
-    for requests in REQUESTS {
-        let lab = start(WatchOptions::default(), requests).await;
+    for requests in PLACED {
+        let lab = start_at(WatchOptions::default(), requests).await;
         fails(&lab, Some(Failure::UNKNOWN_OBJECT));
         let from = Instant::now();
         let lease = lab.hub.watch(following(1)).unwrap();
         settle().await;
-        assert!(lab.client.wildcard_refused(&lab_at()));
+        assert!(lab.client.wildcard_refused(&lab.at));
         tokio::time::sleep(HOUR - Duration::from_secs(1)).await;
         as_wanted(&asked(&lab, from), &[Duration::ZERO], "within the hour");
         let sent = lab.services().len();
@@ -295,14 +317,14 @@ async fn a_refused_question_goes_alone_after_the_hour_where_no_poll_asks() {
 /// refuses it marks the address, and no other does.
 #[tokio::test(start_paused = true)]
 async fn each_answer_to_the_question_alone() {
-    for ((how, refuses), requests) in KINDS.into_iter().flat_map(|k| REQUESTS.map(|r| (k, r))) {
-        let lab = start(WatchOptions::default(), requests).await;
+    for ((how, refuses), requests) in KINDS.into_iter().flat_map(|k| PLACED.map(|r| (k, r))) {
+        let lab = start_at(WatchOptions::default(), requests).await;
         fails(&lab, Some(how));
         let from = Instant::now();
         let lease = lab.hub.watch(following(1)).unwrap();
         settle().await;
         assert!(waits_for_its_name(&lease));
-        assert_eq!(lab.client.wildcard_refused(&lab_at()), refuses, "{how:?}");
+        assert_eq!(lab.client.wildcard_refused(&lab.at), refuses, "{how:?}");
         tokio::time::sleep(HOUR / 5).await;
         let asked = asked(&lab, from);
         match refuses {
@@ -325,8 +347,8 @@ async fn each_answer_to_the_question_alone() {
 /// where it isn't polled at all. One it refused goes as that hour ends.
 #[tokio::test(start_paused = true)]
 async fn the_question_goes_by_its_own_time_between_polls_far_apart() {
-    let far = REQUESTS.map(|r| (r, 300, true));
-    let further = [false, true].map(|polled| (REQUESTS[0], 3600, polled));
+    let far = PLACED.map(|r| (r, 300, true));
+    let further = [false, true].map(|polled| (PLACED[0], 3600, polled));
     for (requests, every, polled) in far.into_iter().chain(further) {
         let every = Duration::from_secs(every);
         let what = format!("{requests:?}, polls {every:?}, polled {polled}");
@@ -334,11 +356,11 @@ async fn the_question_goes_by_its_own_time_between_polls_far_apart() {
             poll_every: every,
             ..polling()
         };
-        let lab = start(options, requests).await;
+        let lab = start_at(options, requests).await;
         lab.unnamed(|unnamed| unnamed.alone = Some(Failure::BUSY));
         // A device without ReadPropertyMultiple, so no poll asks it.
         lab.quirks.refuse_rpm.store(true, Ordering::Relaxed);
-        let polls = polled.then(|| lab.hub.watch(object(ai(2))).unwrap());
+        let polls = polled.then(|| lab.hub.watch(lab.object(ai(2))).unwrap());
         settle().await;
         let from = Instant::now();
         let lease = lab.hub.watch(following(1)).unwrap();
@@ -398,7 +420,7 @@ async fn the_question_holds_up_no_poll() {
 /// alone.
 #[tokio::test(start_paused = true)]
 async fn each_answer_to_the_question_in_a_poll() {
-    for ((how, refuses), requests) in KINDS.into_iter().flat_map(|k| REQUESTS.map(|r| (k, r))) {
+    for ((how, refuses), requests) in KINDS.into_iter().flat_map(|k| PLACED.map(|r| (k, r))) {
         let row = match how {
             Failure::Error(class, code) => Some((class, code)),
             _ => None,
@@ -406,14 +428,14 @@ async fn each_answer_to_the_question_in_a_poll() {
         let ways = [Some((None, Some(how))), row.map(|row| (Some(row), None))];
         for (row, polls) in ways.into_iter().flatten() {
             let what = format!("{requests:?}, {how:?}, row {}", row.is_some());
-            let lab = start(polling(), requests).await;
-            let lease = lab.hub.watch(object(ai(1))).unwrap();
+            let lab = start_at(polling(), requests).await;
+            let lease = lab.hub.watch(lab.object(ai(1))).unwrap();
             settle().await;
             lab.unnamed(|unnamed| (unnamed.row, unnamed.polls) = (row, polls));
             let from = Instant::now();
             tokio::time::sleep(EVERY + LATE).await;
             assert_eq!(lab.asked(from).1.len(), 1, "{what}");
-            assert_eq!(lab.client.wildcard_refused(&lab_at()), refuses, "{what}");
+            assert_eq!(lab.client.wildcard_refused(&lab.at), refuses, "{what}");
             let snapshot = lease.snapshot();
             assert_eq!((snapshot.state, snapshot.polls), (Phase::Live, 1), "{what}");
             assert_eq!(present(&lease), Some(10.0), "{what}");
@@ -494,15 +516,15 @@ async fn a_poll_that_fails_without_the_question_too_refuses_nothing() {
 /// device is never silent, and its point is live throughout.
 #[tokio::test(start_paused = true)]
 async fn an_answer_in_a_poll_makes_no_probe_of_the_question() {
-    for requests in REQUESTS {
+    for requests in PLACED {
         let options = WatchOptions {
             silent_after: 1,
             ..polling()
         };
-        let lab = start(options, requests).await;
+        let lab = start_at(options, requests).await;
         lab.unnamed(|unnamed| unnamed.polls = Some(Failure::BUSY));
         lab.silent(|silent| silent.wildcard_alone = true);
-        let lease = lab.hub.watch(object(ai(1))).unwrap();
+        let lease = lab.hub.watch(lab.object(ai(1))).unwrap();
         settle().await;
         for _ in 0..360 {
             tokio::time::sleep(EVERY).await;
@@ -607,8 +629,8 @@ async fn a_device_that_says_it_is_another_later_gives_the_point_up() {
 /// is asked again, and the point starts.
 #[tokio::test(start_paused = true)]
 async fn a_point_waits_for_its_name_through_a_silence() {
-    for requests in REQUESTS {
-        let lab = start(WatchOptions::default(), requests).await;
+    for requests in PLACED {
+        let lab = start_at(WatchOptions::default(), requests).await;
         fails(&lab, Some(Failure::BUSY));
         let lease = lab.hub.watch(following(1)).unwrap();
         settle().await;

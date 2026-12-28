@@ -99,7 +99,10 @@ pub(super) async fn run(
             change = devices.recv(), if announcing => match change {
                 Ok(change) => note_change(&registry, &change, own()),
                 // Announcements missed: each scheduler reads the table.
-                Err(RecvError::Lagged(_)) => registry.missed(),
+                Err(RecvError::Lagged(_)) => {
+                    registry.missed_routers();
+                    registry.missed();
+                }
                 Err(RecvError::Closed) => announcing = false,
             },
             () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
@@ -118,8 +121,9 @@ pub(super) async fn run(
 }
 
 /// Tell the scheduler at a watched address that a device announced itself
-/// there; a loss (a row aged out, or replaced, which an announcement
-/// follows) says nothing of who answers there now.
+/// there, and those on its network which router that came through; a loss (a
+/// row aged out, or replaced, which an announcement follows) says nothing of
+/// who answers there now.
 fn note_change(registry: &Registry, change: &DeviceEvent, own: Option<u16>) {
     if change.kind == DeviceEventKind::Lost {
         return;
@@ -127,7 +131,11 @@ fn note_change(registry: &Registry, change: &DeviceEvent, own: Option<u16>) {
     if let Some(at) = DeviceAddress::of(&change.device) {
         let instance = change.device.object_identifier.instance_number();
         let when = change.device.last_announced;
-        registry.announced(&at.localized(own), instance, when);
+        let at = at.localized(own);
+        if !at.is_local() {
+            registry.announced_through(&at, &change.device.mac_address);
+        }
+        registry.announced(&at, instance, when);
     }
 }
 

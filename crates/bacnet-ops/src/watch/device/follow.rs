@@ -34,8 +34,9 @@ use std::sync::Arc;
 use bacnet_transport::port::TransportPort;
 
 use super::super::Binding;
-use super::super::shared::{Arrival, DeviceSlot, Shared};
+use super::super::shared::{Arrival, Shared};
 use super::{Device, Mode, Row};
+use crate::client::contact::Contact;
 use crate::device::{DeviceAddress, FollowKey, Followed};
 
 /// Whether `shared` follows the device of `instance` on a network `to` is
@@ -121,13 +122,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 }
             }
             if !going.is_empty() {
-                let slot = Arc::clone(table.devices.entry(to.clone()).or_insert_with(|| {
-                    let slot = Arc::new(DeviceSlot::new());
-                    fresh = Some(Arc::clone(&slot));
-                    slot
-                }));
+                let contact = || Contact::of(inner.client.low_level(), to.clone());
+                let (slot, new) = table.device(to, contact);
                 slot.inbox().extend(going);
                 slot.wake.notify_one();
+                fresh = new.then_some(slot);
             }
             places
         };

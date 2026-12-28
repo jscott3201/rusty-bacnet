@@ -27,15 +27,16 @@
 //! the question which instance the device is, for a device that leaves it
 //! unanswered ([`presence`](super::presence)).
 //!
-//! **The gap.** All of these asks go one job at a time after a poll, or at
-//! the instant of one with nothing to read, once nothing else is queued:
-//! first the unproven points, all in one job, and then by two turns, so that
-//! many of one kind don't keep the other waiting. One turn is the silent
-//! points'. The other is that of what the polls leave out, ask in two or in
-//! smaller requests: the properties, the question, the test of the request
-//! size ([`Client::take_size_test`]) and those of points asked in two
-//! ([`splits`]). Whatever comes of the ask, the next goes an interval later
-//! at the earliest.
+//! **The gap.** All of these asks go one job at a time after a poll, or at the
+//! instant of one with nothing to read, once nothing else is queued. Behind a
+//! router one may wait there for its turn, until the next poll has to go
+//! before it ([`job`](super::job)). The unproven points go first, all in one
+//! job. Then there are two turns, so that many of one kind don't keep the
+//! other waiting. One turn is the silent points'. The other is that of what
+//! the polls leave out, ask in two or in smaller requests: the properties, the
+//! question, the test of the request size ([`Client::take_size_test`]) and
+//! those of points asked in two ([`splits`]). Whatever comes of the ask, the
+//! next goes an interval later at the earliest.
 //!
 //! **The longest wait.** Within a turn the one that has waited longest goes,
 //! and once it went it is due again only later than those waiting. So each
@@ -69,7 +70,15 @@
 //! them wait longer, for each fourth ask of one and each test of a size,
 //! which go as often as its polls do at least: a point that answers as the
 //! others do is never out for good ([`Device::attempts`]), nor is a size it
-//! takes.
+//! takes. The same goes for an ask that found no turn behind a router for a
+//! minute ([`Device::made_room`]).
+//!
+//! **What is known not to answer** goes as a quiet job, which behind a router
+//! leaves the path to the others: an ask of a silent object or property, and
+//! the question if the device left it unanswered the last time. An unproven
+//! point may be healthy, and a device that answered the question, if with no
+//! name, will answer it again, while following points wait for that. Both go
+//! in the watches' turn there, as a poll does.
 //!
 //! [`splits`]: super::splits
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
@@ -135,6 +144,9 @@ pub(super) struct Alone {
     /// The device turned silent while the point was subscribed
     /// ([`Row::cut_off`]).
     pub(super) cut: bool,
+    /// How often the ask that brought it back was sent, for the start that
+    /// follows.
+    pub(super) needed: Option<NonZeroU8>,
     /// The properties it reads that never answer.
     mute: Vec<Mute>,
 }
@@ -234,7 +246,7 @@ impl Alone {
 
 /// What a larger request than the polls' finds out: whether the device's
 /// silence still teaches it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Tested {
     /// The limit of its request size, with so many properties, those of
     /// these points if their miss made it.
@@ -284,7 +296,13 @@ impl<T: TransportPort + 'static> Device<T> {
             return None;
         }
         let now = Instant::now();
-        let job = self.next_alone(now)?;
+        let asked_left_out = self.line.asked_left_out;
+        let made_room = self.made_room();
+        let mut job = self.next_alone(now)?;
+        if let Some(quiet) = &mut job.quiet {
+            quiet.gap = Some(asked_left_out);
+            quiet.by = quiet.by.filter(|_| !made_room);
+        }
         let every = self.inner.options.poll_every;
         self.schedule.read_first(now, every);
         Some(job)
@@ -296,8 +314,12 @@ impl<T: TransportPort + 'static> Device<T> {
     /// of the one found first.
     pub(super) fn early_job(&mut self) -> Option<Job> {
         let now = Instant::now();
-        let needed = u32::from(self.line.tries.needed().get());
-        if !self.in_time(self.inner.client.low_level().apdu_timeout() * needed) {
+        // Behind a router it may have to wait for its turn, if not for long.
+        let turn = match self.address.is_local() {
+            true => Duration::ZERO,
+            false => super::TICK,
+        };
+        if !self.in_time(self.one_ask() + turn) {
             return None;
         }
         self.name_wanted(now, false);
@@ -404,11 +426,6 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Ask `asks` alone, for `purpose`, from `at`.
     fn alone_job(&mut self, purpose: Purpose, asks: Vec<Ask<u32>>, at: Instant) -> Job {
         let after = match (purpose, self.line.presence()) {
-            // A renewal that the device refused was an answer, but its event
-            // doesn't tell that: with the way forgotten meanwhile, a device
-            // that is there counts as silent here. The routed part of #3188
-            // keeps the way, and ends that.
-            (Purpose::Proof, _) => After::Unanswered,
             // That a silent object leaves another unanswered is no news.
             (Purpose::Object, Presence::Answering) => After::Known,
             _ => After::Answers,
@@ -419,10 +436,20 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        Box::pin(async move {
+        let ask = async move {
             let asked = asks::alone(inner, address, (asks, attempts, after), probes);
             Done::Alone(purpose, charged(account, asked).await)
-        })
+        };
+        let quiet = match purpose {
+            Purpose::Proof => false,
+            Purpose::Object | Purpose::Mute(_) => true,
+            // Unless it answered that the last time, if with no name.
+            Purpose::Name => self.line.name_doubtful().is_some(),
+        };
+        match quiet {
+            true => self.quiet_job(ask),
+            false => self.job(ask),
+        }
     }
 
     /// How many attempts an ask of the point `process` gets, sent for
@@ -449,6 +476,8 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         match in_full(unanswered) {
             true => self.fitting(at, needed..=NonZeroU8::MAX),
+            // Put off for long, it goes though a poll waits for it.
+            false if self.made_room() => Attempts::Most(needed),
             false => self.fitting(at, NonZeroU8::MIN..=needed),
         }
     }
@@ -493,17 +522,28 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        Box::pin(async move {
+        let test = tested.clone();
+        let mut job = self.quiet_job(async move {
             let test = asks::large(inner, address, (rows, attempts), tries);
             Done::Tested(tested, charged(account, test).await)
-        })
+        });
+        if let Some(quiet) = &mut job.quiet {
+            quiet.test = Some(test);
+        }
+        job
     }
 
     /// The test of `tested` came back.
     pub(super) fn tested(&mut self, tested: Tested, came: Result<(), Error>) {
         let refused = match &came {
             // Still too large, or lost: it stands until the next.
-            Err(error) if unreachable(error) => return self.line.doubt(),
+            Err(error) if unreachable(error) => {
+                if self.line.short {
+                    let first = self.inner.options.poll_backoff.first;
+                    self.test_again(&tested, Instant::now() + first);
+                }
+                return self.line.doubt();
+            }
             Err(error) if failed_locally(error) => return,
             Err(error) => rpm_failure(error) == RpmFailure::TooLarge,
             Ok(()) => false,
@@ -546,10 +586,7 @@ impl<T: TransportPort + 'static> Device<T> {
         match probed.unwrap_or(Some(true)) {
             Some(true) => {}
             // The device's silence, not the object's.
-            Some(false) => {
-                let no_room = self.no_room(&error);
-                return self.went_silent(&error.to_string(), no_room);
-            }
+            Some(false) => return self.went_silent(&error.to_string()),
             None => return self.ask_failed(purpose, process, at),
         }
         match purpose {
@@ -560,7 +597,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 let row = self.rows.get_mut(&process);
                 if let Some(mute) = row.and_then(|row| row.alone.muted(property)) {
                     mute.until = Instant::now() + REMEMBERED_FOR;
-                    mute.unanswered += 1;
+                    mute.unanswered = self.line.one_more(mute.unanswered);
                 }
             }
         }
@@ -627,6 +664,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.checked_read(process, read, polls::Asked { due: at, at });
             }
             Purpose::Object | Purpose::Name => {
+                row.alone.needed = Some(self.line.tries.needed());
                 self.point_answered(process, now);
                 self.line.start_again(now - at);
             }
@@ -700,7 +738,7 @@ impl<T: TransportPort + 'static> Device<T> {
         {
             *asked = at;
             *wait = backoff.next(*wait);
-            *unanswered += 1;
+            *unanswered = self.line.one_more(*unanswered);
         }
         if matches!(row.mode, Mode::Cov(..)) {
             let note = format!("the device answers, but not for this point: {UNANSWERED}");

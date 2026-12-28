@@ -9,13 +9,17 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::{RP, RPM, ai};
-use super::{Case, EVERY, TICK, is_live, is_unreachable, polling, unanswered, wait};
+use super::super::test_lab::{Place, RP, RPM, ai};
+use super::{Case, EVERY, Requests, TICK, is_live, is_unreachable, polling, unanswered, wait};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// The timings under which its late answers are taken at all.
-const RETRIED: [(u64, u8); 2] = [(1, 3), (6, 3)];
+const RETRIED: [Requests; 3] = [
+    (1, 3, Place::Local),
+    (6, 3, Place::Local),
+    (6, 3, Place::Routed),
+];
 
 /// Its points answer after one and a half timeouts, and the question which
 /// instance it is at once.
@@ -88,7 +92,7 @@ async fn a_quick_answer_between_two_polls_keeps_the_healthy_points() {
         let case = Case::start(8, polling(), requests).await;
         gateway(&case);
         case.lab.silent(|silent| silent.wildcard = true);
-        case.lab.client.low_level().clear_devices().await;
+        case.lab.strange().await;
         let leases = case.watch(8);
         wait(5 * MINUTE, "started", || leases.iter().all(is_live)).await;
         tokio::time::sleep(3 * EVERY).await;

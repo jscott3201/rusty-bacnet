@@ -38,6 +38,11 @@
 //! listeners, and notifications cost nothing. Renewals take the device's
 //! gate but no rate slot; cancels skip the hub's bucket so a shutdown
 //! isn't held to it.
+//!
+//! A cancel waits 30 seconds at most for its turn, and isn't sent if none
+//! came: the subscription ends with its lifetime then. So it can be when
+//! the last lease is dropped, or the hub shut down, while five or more
+//! devices behind the device's router have just gone silent.
 
 pub mod first;
 pub(crate) mod ranges;
@@ -65,6 +70,7 @@ pub use super::settings::Lifetime;
 use super::shared::{Arrival, DeviceSlot, Registry, Running, Shared};
 use super::{Binding, Point, PointOptions, WatchError, device, dispatch, shared};
 use crate::client::Client;
+use crate::client::contact::Contact;
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::limits::Account;
 
@@ -591,11 +597,8 @@ impl<T: TransportPort + 'static> Hub<T> {
             },
         );
         table.by_process.insert(process, Arc::clone(&shared));
-        let mut started = false;
-        let device = Arc::clone(table.devices.entry(at.clone()).or_insert_with(|| {
-            started = true;
-            Arc::new(DeviceSlot::new())
-        }));
+        let contact = || Contact::of(self.inner.client.low_level(), at.clone());
+        let (device, started) = table.device(&at, contact);
         device.inbox().push(Arrival {
             shared: Arc::clone(&shared),
             running: Running::new(registry),
@@ -681,7 +684,10 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// Every [`Watch`](super::Watch) taken from the hub ends first, its
     /// stream giving `None` at once, so none sees a point stop. True when
     /// every cancel finished in time; the subscriptions of those that
-    /// didn't lapse with their lifetime.
+    /// didn't lapse with their lifetime. One that got no turn within 30
+    /// seconds, as behind a router where five or more devices have just gone
+    /// silent, counts as finished and isn't sent: its subscription lapses so
+    /// too.
     pub async fn shutdown(&self, wait: Duration) -> bool {
         let (entries, devices): (Vec<Arc<Shared>>, Vec<Arc<DeviceSlot>>) = {
             let mut table = self.inner.registry.table();

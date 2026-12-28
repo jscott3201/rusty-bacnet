@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use bacnet_client::client::Station;
 use bacnet_transport::test_transport::TestTransport;
 use bytes::Bytes;
 use tokio::time::Instant;
@@ -30,8 +29,7 @@ use crate::client::batch::isolate::{ProbeEnd, Probed};
 fn cancel(device: &mut Device<TestTransport>, process: u32) {
     let shared = entry(process, 0);
     let running = Running::new(&device.inner.registry);
-    let target = Station::local(&[2]);
-    device.queue_cancel(&shared, Holder::Alone(running), target, None);
+    device.queue_cancel(&shared, Holder::Alone(running), None);
 }
 
 /// A start keeps its slot until it ends, its point removed meanwhile.
@@ -234,7 +232,7 @@ async fn a_cancel_waits_out_the_silence_holding_nothing_up() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
-    device.went_silent("no answer", None);
+    device.went_silent("no answer");
     cancel(&mut device, 1);
     device.ops.push_back(Op::Locate(LAB));
     assert!(device.launch().is_some(), "the locate goes");
@@ -267,9 +265,8 @@ async fn a_start_drops_its_points_queued_cancel() {
     add(&mut device, 1, 0, Mode::Queued);
     let shared = Arc::clone(&device.rows[&1].shared);
     let running = Running::new(&device.inner.registry);
-    let target = Station::local(&[2]);
     device.ops.push_back(Op::Start(1));
-    device.queue_cancel(&shared, Holder::Alone(running), target, None);
+    device.queue_cancel(&shared, Holder::Alone(running), None);
     let job = device.launch();
     assert!(job.is_some());
     assert!(device.ops.is_empty(), "its cancel is gone");
@@ -286,7 +283,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
-    device.went_silent("no answer", None);
+    device.went_silent("no answer");
     cancel(&mut device, 1);
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the probe goes first");
@@ -303,7 +300,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let value = Ok(Bytes::from_static(&[0x44, 0, 0, 0, 0]));
     device.done(Done::Probes(probed(ProbeEnd::Answered(2, value))), None);
     assert!(!device.line.is_silent(), "the device answers");
-    device.went_silent("no answer", None);
+    device.went_silent("no answer");
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the next one's probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits again");

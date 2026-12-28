@@ -9,9 +9,8 @@ use tokio::time::Instant;
 
 use super::super::Device;
 use super::super::bare::{add, bare, lab, subscribed};
-use super::{Mode, Purpose};
+use super::Mode;
 use crate::client::REMEMBERED_FOR;
-use crate::watch::Why;
 use crate::watch::hub::{Phase, Source};
 use crate::watch::test_lab::{Lab, RP, routed_at};
 
@@ -92,26 +91,26 @@ async fn an_ask_with_no_way_to_go_is_put_off() {
     }
 }
 
-/// The ask of a point whose renewal just went unanswered is another matter:
-/// with no way left the device is gone.
+/// Nor is the ask of a point whose renewal went unanswered, which stays
+/// unreachable for that, and is asked after the next poll again.
 #[tokio::test(start_paused = true)]
-async fn no_way_after_a_failed_renewal_is_the_devices_silence() {
+async fn no_way_after_a_failed_renewal_says_nothing() {
     let lab = lab(None).await;
     let mut device = forgotten(&lab).await;
     let row = device.rows.get_mut(&1).unwrap();
     row.mode = Mode::Polled;
     row.alone.unproven();
-    let why = Why::Lapsed(Some("no answer".to_string()));
-    row.shared.lock().snapshot.why = Some(why.clone());
     let (seq, polled) = (&lab.hub.inner.registry.seq, Some(Source::Poll));
     row.shared.set_state(seq, polled, Phase::Unreachable, None);
-    let job = device.next_alone(Instant::now()).unwrap();
-    let done = job.await;
-    assert!(matches!(done, super::Done::Alone(Purpose::Proof, ..)));
-    device.done(done, None);
-    assert!(device.line.is_silent());
-    assert_eq!(states(&device), [Phase::Unreachable; 2]);
-    assert_eq!(device.rows[&1].shared.snapshot().why, Some(why));
+    for _ in 0..3 {
+        assert!(ask(&mut device).await);
+        assert!(!device.line.is_silent());
+        assert_eq!(states(&device), [Phase::Unreachable, Phase::Live]);
+    }
+    lab.route().await;
+    assert!(ask(&mut device).await);
+    assert_eq!(states(&device), [Phase::Live; 2]);
+    assert!(!ask(&mut device).await);
     drop(device);
     lab.stop().await;
 }

@@ -62,7 +62,7 @@ impl Shared {
 
     /// The device of the subscribed point turned silent, as `error` says,
     /// and `note` in the point's own. One sample says so too.
-    pub(in crate::watch) fn cut(&self, seq: &AtomicU64, error: &str, note: &str) {
+    pub(in crate::watch) fn cut(&self, seq: &AtomicU64, error: &str) {
         let mut entry = self.lock();
         if entry.ended() || entry.snapshot.state == Phase::Unreachable {
             return;
@@ -72,7 +72,7 @@ impl Shared {
         snapshot
             .why
             .get_or_insert_with(|| Why::NoAnswer(error.to_string()));
-        *entry.own_note() = Some(note.to_string());
+        *entry.own_note() = Some(error.to_string());
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
         self.sample(Err(error.to_string()), Via::Check);

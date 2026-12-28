@@ -36,8 +36,14 @@ use super::{failed_locally, unreachable};
 pub(crate) enum Attempts {
     /// So often at most, and no more often than the client's settings allow.
     Most(NonZeroU8),
-    /// As often as those allow.
+    /// As often as those allow. Behind a router a hub's request has several
+    /// turns for them ([`in_turns`](super::contact::in_turns)).
     Budget,
+    /// The same, and so often in each of those turns at least: what it asks
+    /// for was heard only then.
+    Turns(NonZeroU8),
+    /// As often as those allow, in one turn.
+    InOne,
     /// As often as there is time for, as it goes: it may have waited for its
     /// turn for long.
     Before(Before),
@@ -58,7 +64,7 @@ impl Attempts {
     /// client's settings allow.
     fn now(self) -> Option<NonZeroU8> {
         let before = match self {
-            Self::Budget => return None,
+            Self::Budget | Self::Turns(_) | Self::InOne => return None,
             Self::Most(most) => return Some(most),
             Self::Before(before) => before,
         };
@@ -68,6 +74,27 @@ impl Attempts {
         let fit = NonZeroU8::MIN.saturating_add(whole);
         Some(fit.min(before.most).max(before.least))
     }
+
+    /// The most it may come to, of `budget` that the client's settings
+    /// allow.
+    pub(crate) fn most(self, budget: NonZeroU8) -> NonZeroU8 {
+        match self {
+            Self::Budget | Self::Turns(_) | Self::InOne => budget,
+            Self::Most(most) => most.min(budget),
+            Self::Before(before) => before.most.max(before.least).min(budget),
+        }
+    }
+}
+
+tokio::task_local! {
+    /// How the requests of the running code are sent.
+    static SENDING: (Tries, Attempts);
+}
+
+/// How the requests of the running code are sent, if anything says so:
+/// what counts them, and how often each is.
+pub(crate) fn sending() -> Option<(Tries, Attempts)> {
+    SENDING.try_with(Clone::clone).ok()
 }
 
 /// How often one device's requests have to be sent, as its answers showed.
@@ -86,13 +113,30 @@ impl Tries {
         NonZeroU8::MIN.saturating_add(self.needed.load(Ordering::Relaxed))
     }
 
-    /// Poll `requests`, each sent with `attempts`, as many as those are now.
+    /// Whether the request that is out, or the last one that was, was sent
+    /// again.
+    pub(crate) fn sent_again(&self) -> bool {
+        self.resent.load(Ordering::Relaxed) > 0
+    }
+
+    /// Poll `requests`, each of which has its turn and is sent with
+    /// `attempts` ([`sending`]).
     pub(crate) fn within<F: Future>(
         &self,
         attempts: Attempts,
         requests: F,
+    ) -> impl Future<Output = F::Output> + use<F> {
+        SENDING.scope((self.clone(), attempts), requests)
+    }
+
+    /// Poll `request`, which goes now, sent with `attempts`, as many as those
+    /// are now, and count them.
+    pub(crate) fn count<F: Future>(
+        &self,
+        attempts: Attempts,
+        request: F,
     ) -> impl Future<Output = F::Output> {
-        with_attempts(attempts.now(), &self.resent, requests)
+        with_attempts(attempts.now(), &self.resent, request)
     }
 
     /// Send `request` with `attempts`, and remember how often it was sent if

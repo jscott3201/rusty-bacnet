@@ -45,7 +45,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::ManagedCovSubscription;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
@@ -329,11 +328,10 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             }
             let wants = wants_slot(row);
-            let managed: Option<ManagedCovSubscription> =
-                match std::mem::replace(&mut row.mode, Mode::Polled) {
-                    Mode::Cov(managed, _) => Some(*managed),
-                    _ => None,
-                };
+            let managed = match std::mem::replace(&mut row.mode, Mode::Polled) {
+                Mode::Cov(managed, events) => Some((managed, events)),
+                _ => None,
+            };
             if wants {
                 row.capped = true;
                 row.resubscribe = None;
@@ -345,15 +343,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 let note = Why::Capped.note(&self.address);
                 row.shared.set_state(seq, Some(Source::Poll), state, note);
             }
-            match row.target.clone() {
-                Some(target) => cancels.push((Arc::clone(&row.shared), target, managed)),
-                None if managed.is_some() => self.lingering.lapses(*process),
-                None => {}
-            }
+            cancels.push((Arc::clone(&row.shared), managed));
         }
-        for (shared, target, managed) in cancels {
+        for (shared, managed) in cancels {
             let running = Running::new(&inner.registry);
-            self.queue_cancel(&shared, Holder::Alone(running), target, managed);
+            self.queue_cancel(&shared, Holder::Alone(running), managed);
             // Ahead of anything queued: the slot waits for it.
             if let Some(cancel) = self.ops.pop_back() {
                 self.ops.push_front(cancel);

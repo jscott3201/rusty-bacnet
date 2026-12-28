@@ -33,6 +33,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 
+use super::contact::{self, in_turns};
 use super::tries::{Attempts, Tries};
 use super::{ReadVia, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::{DeviceAddress, path_to};
@@ -495,24 +496,24 @@ fn origin_of<K>(batch: &[BatchRow<K>]) -> Option<Origin> {
 }
 
 /// Send `request`, a read of the device at `device` recorded as made by
-/// `origin`, in a turn of its own. The one place that says how a read is
-/// repeated.
-async fn send<R>(
+/// `origin`, in a turn of its own ([`in_turns`]).
+async fn send<R, F: Future<Output = Result<R, Error>>>(
     (limits, tries): Sending<'_>,
     device: &DeviceAddress,
     origin: Option<Origin>,
-    request: impl Future<Output = Result<R, Error>>,
+    request: impl Fn() -> F,
 ) -> Result<R, Error> {
-    let _turn = limits.turn(device).await?;
-    let request = async {
+    // Made where it is awaited: one the block was given, it would hold twice.
+    let request = &request;
+    let sent = in_turns(limits, device, || async move {
         match origin {
-            Some(origin) => with_origin(origin, request).await,
-            None => request.await,
+            Some(origin) => with_origin(origin, request()).await,
+            None => request().await,
         }
-    };
+    });
     match tries {
-        Some((tries, attempts)) => tries.send(attempts, request).await,
-        None => request.await,
+        Some((tries, attempts)) => tries.send(attempts, sent).await,
+        None => sent.await,
     }
 }
 
@@ -542,7 +543,10 @@ async fn one_by_one<K, T: TransportPort + 'static>(
         if stop.load(Ordering::Relaxed) {
             return (rows, Some(End::Cancelled));
         }
-        let request = client.read_property(path, row.object, property, index);
+        let request = || {
+            contact::goes_by(device, path);
+            client.read_property(path, row.object, property, index)
+        };
         let read = send(sending, device, row.origin, request).await;
         let value = match read {
             // The client's owned value becomes the row's without a copy.
@@ -565,9 +569,8 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     batch: &[BatchRow<K>],
     origin: Option<Origin>,
 ) -> Result<Read<K>, Error> {
-    let specs = batch
-        .iter()
-        .map(|row| ReadAccessSpecification {
+    let specs = || {
+        let specs = batch.iter().map(|row| ReadAccessSpecification {
             object_identifier: row.object,
             list_of_property_references: row
                 .wanted
@@ -579,9 +582,13 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
                     },
                 )
                 .collect(),
-        })
-        .collect();
-    let request = client.read_property_multiple(path, specs);
+        });
+        specs.collect()
+    };
+    let request = || {
+        contact::goes_by(device, path);
+        client.read_property_multiple(path, specs())
+    };
     let ack = send(sending, device, origin, request).await?;
     Ok(matching::matched(batch, ack.list_of_read_access_results))
 }

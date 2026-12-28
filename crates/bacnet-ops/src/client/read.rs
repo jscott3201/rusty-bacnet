@@ -11,6 +11,8 @@
 //!   lacks, say), read element 0, which holds the length, and then each
 //!   element in turn (Clause 12.11.16).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -22,6 +24,7 @@ use bacnet_types::error::{Error, RangeError, RemoteError, SegmentationError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
+use super::contact::{in_turns, of_a_hub};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow, decode_all};
 use crate::limits::{RequestLimits, Turn};
@@ -363,9 +366,13 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// The path to the device, from the client's discovery table for one
     /// behind a router.
     async fn path(&self) -> Result<Station, Halt> {
-        path_to(self.client, &self.device)
-            .await
-            .map_err(Halt::Device)
+        self.path_now().await.map_err(Halt::Device)
+    }
+
+    /// The same for a hub's request whose turn has come: that may have taken
+    /// minutes, and another way be known since.
+    async fn path_now(&self) -> Result<Station, Error> {
+        path_to(self.client, &self.device).await
     }
 
     /// ReadProperty, routed if the device is. The path comes first, so a
@@ -377,12 +384,51 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         index: Option<u32>,
     ) -> Result<Vec<u8>, Halt> {
         let path = self.path().await?;
+        if of_a_hub() {
+            let request = move || async move {
+                let path = self.path_now().await?;
+                let read = self.client.read_property(&path, object, property, index);
+                read.await
+            };
+            return self.in_turns(request).await.map(|ack| ack.property_value);
+        }
         let _turn = self.take_turn().await?;
         self.client
             .read_property(&path, object, property, index)
             .await
             .map(|ack| ack.property_value)
             .map_err(Halt::Device)
+    }
+
+    /// Send a hub's `request` ([`in_turns`]), unless the job was stopped
+    /// before it goes. On the heap, as the application's own reads would have
+    /// its size too.
+    fn in_turns<'a, R, F>(
+        &'a self,
+        request: impl Fn() -> F + 'a,
+    ) -> Pin<Box<impl Future<Output = Result<R, Halt>> + 'a>>
+    where
+        R: 'a,
+        F: Future<Output = Result<R, Error>> + 'a,
+    {
+        Box::pin(async move {
+            let stopped = &|| self.cancel.load(Ordering::Relaxed);
+            if stopped() {
+                return Err(Halt::Cancelled);
+            }
+            let gate = self.gate();
+            // Made where it is awaited: one the block was given, it would
+            // hold twice.
+            let request = &request;
+            let sent = in_turns(self.rate, &gate, || async move {
+                match stopped() {
+                    true => Ok(None),
+                    false => request().await.map(Some),
+                }
+            });
+            let answer = sent.await.map_err(Halt::Device)?;
+            answer.ok_or(Halt::Cancelled)
+        })
     }
 
     /// ReadPropertyMultiple of `specs`, in the turn the caller holds
@@ -420,6 +466,14 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 .collect(),
         };
         let path = self.path().await?;
+        if of_a_hub() {
+            let request = || async {
+                let path = self.path_now().await?;
+                let specs = vec![spec.clone()];
+                self.client.read_property_multiple(&path, specs).await
+            };
+            return self.in_turns(request).await.map(rpm_rows);
+        }
         let _turn = self.take_turn().await?;
         let ack = self
             .client

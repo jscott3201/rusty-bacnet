@@ -9,9 +9,11 @@ use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
 use super::super::hub::{Backoff, Fallback, Lease, Phase, Reads, WatchOptions};
-use super::super::test_lab::{RP, ai, settle};
+use super::super::test_cases::by_case;
+use super::super::test_lab::{Place, RP, ai, settle};
 use super::{
-    Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, values, wait,
+    Case, EVERY, REQUESTS, Requests, TICK, is_live, is_unreachable, live, polling, unanswered,
+    values, wait,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -33,8 +35,8 @@ async fn an_ask_that_failed_waits_as_the_backoff_says() {
             poll_backoff: Backoff::fixed(MINUTE),
             ..WatchOptions::default()
         };
-        let case = Case::start(3, options, (3, 0)).await;
-        case.lab.client.low_level().clear_devices().await;
+        let case = Case::start(3, options, REQUESTS[1]).await;
+        case.lab.strange().await;
         case.lab.silent(|silent| match kind {
             "question" => silent.wildcard = true,
             "object" => silent.objects = vec![ai(2)],
@@ -68,7 +70,7 @@ async fn an_ask_that_failed_waits_as_the_backoff_says() {
 #[tokio::test(start_paused = true)]
 async fn one_ask_an_interval_goes_with_nothing_polled() {
     for objects in [true, false] {
-        let case = Case::start(6, WatchOptions::default(), (3, 0)).await;
+        let case = Case::start(6, WatchOptions::default(), REQUESTS[1]).await;
         case.lab.silent(|silent| match objects {
             true => silent.objects = (3..=6).map(ai).collect(),
             false => silent.every = Some(FLAGS),
@@ -95,7 +97,7 @@ async fn one_ask_an_interval_goes_with_nothing_polled() {
 #[tokio::test(start_paused = true)]
 async fn what_is_left_out_and_what_is_silent_are_asked_in_turn() {
     let (there, all) = (20, 28);
-    let case = Case::start(all, values(), (1, 0)).await;
+    let case = Case::start(all, values(), REQUESTS[0]).await;
     case.lab.silent(|silent| {
         silent.objects = (there + 1..=all).map(ai).collect();
         silent.every = Some(FLAGS);
@@ -167,9 +169,9 @@ async fn a_link_that_fails_before_the_proof_makes_no_point_silent() {
 /// isn't silent for that.
 #[tokio::test(start_paused = true)]
 async fn a_probe_refused_after_a_lost_question_makes_no_device_silent() {
-    let case = Case::start(3, polling(), (3, 0)).await;
+    let case = Case::start(3, polling(), REQUESTS[1]).await;
     case.lab.silent(|silent| silent.wildcard = true);
-    case.lab.client.low_level().clear_devices().await;
+    case.lab.strange().await;
     let leases = case.watch(3);
     tokio::time::sleep(30 * MINUTE).await;
     let from = Instant::now();
@@ -256,7 +258,7 @@ async fn a_question_that_rode_with_a_lost_poll_is_a_probe_if_it_was_answered() {
 /// first three of a later one go once each, wherever the last one ended.
 #[tokio::test(start_paused = true)]
 async fn each_silence_counts_its_own_probes() {
-    let case = Case::start(3, polling(), (1, 3)).await;
+    let case = Case::start(3, polling(), (1, 3, Place::Local)).await;
     let leases = case.watch(3);
     wait(EVERY, "started", || all_live(&leases)).await;
     for silence in 1..=3 {
@@ -280,7 +282,7 @@ async fn each_silence_counts_its_own_probes() {
 /// time, so the second of them finds it.
 #[tokio::test(start_paused = true)]
 async fn the_probes_in_full_take_the_targets_in_turn() {
-    let case = Case::start(3, polling(), (1, 3)).await;
+    let case = Case::start(3, polling(), (1, 3, Place::Local)).await;
     let leases = case.watch(3);
     wait(EVERY, "started", || all_live(&leases)).await;
     tokio::time::sleep(2 * EVERY).await;
@@ -305,42 +307,44 @@ async fn the_probes_in_full_take_the_targets_in_turn() {
 /// that finds them, which the question follows; but not for an ask of one of
 /// them later, which is no doubt that the device is there: the ask of the
 /// other, before the next poll, needs no probe either.
-#[tokio::test(start_paused = true)]
-async fn asks_of_two_silent_objects_make_no_device_silent() {
-    for requests in REQUESTS {
-        for every in [20, 60, 300].map(Duration::from_secs) {
-            let options = WatchOptions {
-                silent_after: 1,
-                poll_every: every,
-                ..values()
-            };
-            // Two requests a poll: the question rides with the first, and
-            // the silent ones are in the second.
-            let case = Case::start(20, options, requests).await;
-            let leases = case.watch(20);
-            let polled = || leases.iter().all(|lease| lease.snapshot().polls > 0);
-            wait(4 * every, "polled", polled).await;
-            case.lab.silent(|silent| {
-                silent.objects = vec![ai(19), ai(20)];
-                silent.wildcard_alone = true;
-            });
-            let silent = || case.lab.hub.inner.registry.turns.silent_since();
-            let within = every + case.budget + 2 * case.one;
-            wait(within, "silent", || silent().is_some()).await;
-            let found = silent();
-            let known = || leases[18..].iter().all(unanswered);
-            wait(every + 2 * MINUTE, "known", known).await;
-            let from = Instant::now();
-            while from.elapsed() < 10 * every {
-                tokio::time::sleep(TICK).await;
-                assert!(silent().is_none_or(|at| Some(at) == found), "{requests:?}");
-                assert!(leases[..18].iter().all(is_live), "{requests:?}, {every:?}");
-            }
-            drop(leases);
-            case.lab.stop().await;
+async fn asks_of_two_silent_objects_make_no_device_silent(requests: Requests) {
+    for every in [20, 60, 300].map(Duration::from_secs) {
+        let options = WatchOptions {
+            silent_after: 1,
+            poll_every: every,
+            ..values()
+        };
+        // Two requests a poll: the question rides with the first, and
+        // the silent ones are in the second.
+        let case = Case::start(20, options, requests).await;
+        let leases = case.watch(20);
+        let polled = || leases.iter().all(|lease| lease.snapshot().polls > 0);
+        wait(4 * every, "polled", polled).await;
+        case.lab.silent(|silent| {
+            silent.objects = vec![ai(19), ai(20)];
+            silent.wildcard_alone = true;
+        });
+        let silent = || case.lab.hub.inner.registry.turns.silent_since();
+        let within = every + case.budget + 2 * case.one;
+        wait(within, "silent", || silent().is_some()).await;
+        let found = silent();
+        let known = || leases[18..].iter().all(unanswered);
+        wait(every + 2 * MINUTE, "known", known).await;
+        let from = Instant::now();
+        while from.elapsed() < 10 * every {
+            tokio::time::sleep(TICK).await;
+            assert!(silent().is_none_or(|at| Some(at) == found), "{requests:?}");
+            assert!(leases[..18].iter().all(is_live), "{requests:?}, {every:?}");
         }
+        drop(leases);
+        case.lab.stop().await;
     }
 }
+
+by_case!(
+    asks_of_two_silent_objects_make_no_device_silent in REQUESTS:
+    the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// With nothing polled, the asks of a silent object are all that is sent
 /// between two renewals, or two check reads far apart. So the one after an

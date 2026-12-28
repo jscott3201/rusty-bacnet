@@ -45,8 +45,9 @@ pub const MAX_WATCHED: usize = 4096;
 /// the point's last request was answered, but for a subscribed point's check
 /// read ([`Update::check_failures`] counts those that gave no value). They
 /// don't say that its value is fresh: a device that answers slowly, or one
-/// with many points, is read less often than asked for. [`Update::updated`]
-/// gives the value's age; compare it with the poll interval.
+/// with many points, is read less often than asked for, and one behind a
+/// router waits while others there go silent. [`Update::updated`] gives the
+/// value's age; compare it with the poll interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum State {

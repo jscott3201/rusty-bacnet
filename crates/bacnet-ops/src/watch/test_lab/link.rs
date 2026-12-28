@@ -21,7 +21,8 @@ use tokio::time::Instant;
 
 use super::quirks::take;
 use super::{
-    ELSEWHERE, LAB, Quirks, READ_PROPERTY, RPM, SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY, altered, oid,
+    ELSEWHERE, LAB, NETWORK, Quirks, READ_PROPERTY, RPM, SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY,
+    altered, oid,
 };
 use crate::device::test_bus::failure::asks_name;
 
@@ -79,21 +80,30 @@ fn renamed(mut npdu: ReceivedNpdu, named: u32) -> ReceivedNpdu {
     npdu
 }
 
-/// The client's link to the lab device: `inner`, relayed through a channel
-/// the link can also inject answers into, recording each confirmed request
-/// in `sent` and playing `quirks`; with a handle a test injects frames from
-/// the lab device's MAC through.
+/// What answers in the device's place, through the client's link.
+pub(super) struct Answers {
+    link: TestTransportHandle,
+    /// The device is behind a router, and so are they.
+    routed: bool,
+}
+
+/// The client's link to the lab device: `inner`, behind a router if so,
+/// relayed through a channel the link can also inject answers into,
+/// recording each confirmed request in `sent` and playing `quirks`; with a
+/// handle a test injects frames from the lab device's MAC through.
 pub(super) fn link(
-    inner: LoopbackTransport,
+    (inner, routed): (LoopbackTransport, bool),
     quirks: Arc<Quirks>,
     sent: Arc<Mutex<Vec<(u8, Instant, u8)>>>,
-) -> (TestTransport, TestTransportHandle) {
+) -> (TestTransport, Answers) {
     let builder = TestTransport::builder()
         .inner(inner)
         .unicast(SendMode::Forward)
         .broadcast(SendMode::Forward)
         .start(StartMode::Relay(256));
-    let (late, injecting, test) = (builder.handle(), builder.handle(), builder.handle());
+    let late = builder.handle();
+    let [injecting, test] =
+        [builder.handle(), builder.handle()].map(|link| Answers { link, routed });
     let inbound_quirks = Arc::clone(&quirks);
     let send_quirks = Arc::clone(&quirks);
     let sent_before = Arc::clone(&sent);
@@ -188,7 +198,7 @@ pub(super) fn link(
 }
 
 /// Answer request `invoke` with `apdu`'s tail, as the device would.
-fn answer(handle: &TestTransportHandle, apdu: Vec<u8>) {
+fn answer(handle: &Answers, apdu: Vec<u8>) {
     let mut frame = vec![1, 0];
     frame.extend(apdu);
     inject(handle, frame);
@@ -196,20 +206,29 @@ fn answer(handle: &TestTransportHandle, apdu: Vec<u8>) {
 
 /// Answer a request to [`routed_at`] with `apdu`, from that station
 /// through the lab device's MAC.
-fn answer_routed(handle: &TestTransportHandle, apdu: Vec<u8>) {
+fn answer_routed(handle: &Answers, apdu: Vec<u8>) {
     // SNET 9, SADR 7.
     let mut frame = vec![1, 0x08, 0, 9, 1, 7];
     frame.extend(apdu);
     inject(handle, frame);
 }
 
-pub(super) fn inject(handle: &TestTransportHandle, frame: Vec<u8>) {
+pub(super) fn inject(handle: &Answers, frame: Vec<u8>) {
+    let from_device = frame.starts_with(&[1, 0]) && handle.routed;
+    let frame = match from_device {
+        // From MAC 2 of its network.
+        true => {
+            let [high, low] = NETWORK.to_be_bytes();
+            [&[1, 0x08, high, low, 1, 2], &frame[2..]].concat()
+        }
+        false => frame,
+    };
     inject_from(handle, frame, 2);
 }
 
 /// `frame` from the station at MAC `station`.
-fn inject_from(handle: &TestTransportHandle, frame: Vec<u8>, station: u8) {
-    if let Some(inject) = handle.inbound() {
+fn inject_from(handle: &Answers, frame: Vec<u8>, station: u8) {
+    if let Some(inject) = handle.link.inbound() {
         let _ = inject.try_send(ReceivedNpdu::unverified(
             Bytes::from(frame),
             MacAddr::from_slice(&[station]),
@@ -222,7 +241,7 @@ fn inject_from(handle: &TestTransportHandle, frame: Vec<u8>, station: u8) {
 
 /// Answer request `invoke`, a read of the lab device's own Device object's
 /// Object_Identifier, as [`Quirks::own_device`] says.
-fn answer_own(handle: &TestTransportHandle, invoke: u8, own: Result<u32, ErrorCode>) {
+fn answer_own(handle: &Answers, invoke: u8, own: Result<u32, ErrorCode>) {
     let read = READ_PROPERTY;
     let code = match own {
         Ok(instance) => {
@@ -321,7 +340,7 @@ fn forwards(
     frame: &bacnet_transport::test_transport::SentFrame,
     quirks: &Quirks,
     sent: &Mutex<Vec<(u8, Instant, u8)>>,
-    handle: &TestTransportHandle,
+    handle: &Answers,
 ) -> bool {
     let Ok(decoded) = decode_npdu(frame.npdu.clone()) else {
         return true;
@@ -336,7 +355,9 @@ fn forwards(
             sent.len()
         };
         quirks.tried(count + quirks.unsent.load(Ordering::Relaxed));
-        if frame.mac.as_slice() == [2] && decoded.destination.is_none() {
+        let to = decoded.destination.as_ref();
+        let beyond = to.is_some_and(|to| to.network != NETWORK);
+        if frame.mac.as_slice() == [2] && !beyond {
             let mut held = quirks.held.lock().unwrap();
             held.asked((station, invoke), service, &apdu[4..]);
         }
@@ -356,7 +377,7 @@ fn forwards(
             .lock()
             .unwrap()
             .asked(invoke, service, &apdu[4..]);
-        if decoded.destination.is_some() {
+        if beyond {
             // The lab device routes nothing. For the station behind it, an
             // RPM gets AI 1's Present_Value (10.0) as if from the station,
             // any other read the station's refusal of the object, but its

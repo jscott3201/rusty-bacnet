@@ -199,7 +199,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
-        Some(Box::pin(async move {
+        Some(self.job(async move {
             let asked = charged(account, jobs::name(inner, to.clone())).await;
             Done::Arrived(instance, to, asked.instance())
         }))
@@ -293,7 +293,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        Some(Box::pin(async move {
+        Some(self.job(async move {
             let answer = charged(account, jobs::still_there(inner, address, instance)).await;
             Done::Left(instance, answer)
         }))

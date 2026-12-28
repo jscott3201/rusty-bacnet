@@ -269,13 +269,13 @@ impl<T: TransportPort + 'static> Client<T> {
         }
     }
 
-    /// The device at `device` answered the test of the limit silence taught,
-    /// but another request it left unanswered made that limit too: this one
-    /// is asked next.
-    pub(crate) fn test_size_again(&self, device: &DeviceAddress) {
+    /// The test of the limit silence taught didn't tell whether it stands
+    /// still: it didn't go, say, or another request the device at `device`
+    /// left unanswered made that limit too. The next is due `at` then.
+    pub(crate) fn test_size_again(&self, device: &DeviceAddress, at: Instant) {
         let mut all = lock(&self.shared.sizes);
         if let Some(learnt) = all.get_mut(device).and_then(|sizes| sizes.silent.as_mut()) {
-            learnt.until = Instant::now();
+            learnt.until = at;
         }
     }
 

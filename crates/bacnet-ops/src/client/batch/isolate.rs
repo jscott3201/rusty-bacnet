@@ -213,6 +213,8 @@ pub(crate) struct Way<'a, T: TransportPort + 'static> {
     client: &'a BACnetClient<T>,
     limits: &'a RequestLimits,
     device: &'a DeviceAddress,
+    /// As it was found first: what a poll asks for together goes by that
+    /// one, until a request goes unanswered.
     path: Station,
     tries: &'a Tries,
 }
@@ -252,9 +254,12 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
     /// One ReadProperty, sent with `attempts`.
     pub(crate) async fn ask<K>(&self, ask: &Ask<K>, attempts: Attempts) -> Reply {
         let (property, index) = ask.property;
-        let request = self
-            .client
-            .read_property(&self.path, ask.object, property, index);
+        // Its turn may come minutes later, and another way be known by then.
+        let request = || async {
+            let path = path_to(self.client, self.device).await?;
+            let read = self.client;
+            read.read_property(&path, ask.object, property, index).await
+        };
         match send(self.sending(attempts), self.device, None, request).await {
             // The client's owned value becomes the row's without a copy.
             Ok(ack) => Reply::Answer(Ok(Bytes::from(ack.property_value))),
@@ -282,7 +287,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         let mut last = None;
         for target in &targets {
             let attempts = match probes.in_full {
-                true => Attempts::Budget,
+                true => Attempts::InOne,
                 false => self.needed(),
             };
             let end = match self.ask(target, attempts).await {
@@ -310,7 +315,9 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         batch: &[BatchRow<K>],
         attempts: Attempts,
     ) -> Result<Read<K>, Error> {
-        let at = (self.device, &self.path);
+        // An ask since the poll began may have found another way.
+        let path = path_to(self.client, self.device).await?;
+        let at = (self.device, &path);
         let sending = self.sending(attempts);
         rpm_batch(self.client, sending, at, batch, None).await
     }

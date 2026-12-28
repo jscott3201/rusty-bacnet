@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::super::hub::{Hub, Lease};
-use super::super::test_lab::{RP, RPM, ai, lab_at, object};
+use super::super::test_lab::{Place, RP, RPM, ai};
 use super::{Case, EVERY, LONG, REQUESTS, TICK, live, values};
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -54,7 +54,7 @@ async fn a_size_the_device_drops_is_found_with_every_point_live() {
             let tries = usize::from(requests.1) + 1;
             let late = lost.iter().filter(|lost| lost.objects.len() > 1).count();
             assert_eq!(late, misses * tries, "{requests:?} {above}: {lost:?}");
-            assert!(case.lab.client.rpm_limit(&lab_at()).is_some());
+            assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
 
             let from = Instant::now();
             let oldest = live(&all, HOUR / 12).await;
@@ -94,7 +94,7 @@ async fn single_losses_leave_the_request_size() {
             live(&all, minute).await;
             assert_eq!(case.sent(after), normal, "{requests:?}");
         }
-        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
         drop(leases);
         case.lab.stop().await;
     }
@@ -104,24 +104,31 @@ async fn single_losses_leave_the_request_size() {
 /// polls lose nothing.
 #[tokio::test(start_paused = true)]
 async fn a_size_learnt_holds_for_every_hub_of_the_client() {
-    let case = Case::start(16, values(), (3, 0)).await;
-    let leases = case.watch(16);
-    tokio::time::sleep(EVERY / 2).await;
-    case.lab
-        .silent(|silent| silent.above = Some(NAME + 2 * ROW));
-    tokio::time::sleep(EVERY * 8).await;
-    assert!(case.lab.client.rpm_limit(&lab_at()).is_some());
-    let other = Hub::new(case.lab.client.clone(), values()).unwrap();
-    let from = Instant::now();
-    let points = (1..=16).map(|n| (object(ai(n)), super::super::PointOptions::default()));
-    let more = other.watch_all(points.collect()).unwrap();
-    tokio::time::sleep(EVERY * 3).await;
-    live(&more.iter().collect::<Vec<_>>(), EVERY * 6).await;
-    assert_eq!(case.lab.lost(from), [], "nothing lost");
-    drop((leases, more));
-    assert!(other.shutdown(Duration::from_secs(30)).await);
-    drop(other);
-    case.lab.stop().await;
+    for requests in [REQUESTS[1], REQUESTS[3]] {
+        let case = Case::start(16, values(), requests).await;
+        let leases = case.watch(16);
+        tokio::time::sleep(EVERY / 2).await;
+        case.lab
+            .silent(|silent| silent.above = Some(NAME + 2 * ROW));
+        tokio::time::sleep(EVERY * 8).await;
+        assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
+        let other = Hub::new(case.lab.client.clone(), values()).unwrap();
+        let from = Instant::now();
+        let points = (1..=16).map(|n| {
+            (
+                case.lab.object(ai(n)),
+                super::super::PointOptions::default(),
+            )
+        });
+        let more = other.watch_all(points.collect()).unwrap();
+        tokio::time::sleep(EVERY * 3).await;
+        live(&more.iter().collect::<Vec<_>>(), EVERY * 6).await;
+        assert_eq!(case.lab.lost(from), [], "nothing lost");
+        drop((leases, more));
+        assert!(other.shutdown(Duration::from_secs(30)).await);
+        drop(other);
+        case.lab.stop().await;
+    }
 }
 
 /// One hour after a size was learnt, one larger request tests it after a
@@ -140,7 +147,7 @@ async fn a_size_learnt_is_tested_an_hour_later() {
             case.lab
                 .silent(|silent| silent.above = Some(NAME + 8 * ROW));
             live(&all, 3 * (EVERY + case.budget + case.one)).await;
-            assert!(case.lab.client.rpm_limit(&lab_at()).is_some());
+            assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
             if takes {
                 case.lab.silent(|silent| silent.above = None);
             }
@@ -160,7 +167,7 @@ async fn a_size_learnt_is_tested_an_hour_later() {
             let each = 2 - usize::from(takes);
             let sent = case.lab.sent(RPM, after);
             assert!(sent.abs_diff(6 * each) <= each, "{requests:?} {sent}");
-            let known = case.lab.client.rpm_limit(&lab_at()).is_some();
+            let known = case.lab.client.rpm_limit(&case.lab.at).is_some();
             assert_eq!(known, !takes);
             drop(leases);
             case.lab.stop().await;
@@ -178,7 +185,7 @@ async fn an_unanswered_identity_row_is_left_out() {
             let case = Case::start(3, values(), requests).await;
             case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
             case.lab.silent(|silent| silent.wildcard = true);
-            case.lab.client.low_level().clear_devices().await;
+            case.lab.strange().await;
             let leases = case.watch(3);
             let all: Vec<&Lease> = leases.iter().collect();
             tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
@@ -186,8 +193,8 @@ async fn an_unanswered_identity_row_is_left_out() {
             let oldest = live(&all, HOUR / 6).await;
             assert!(oldest <= EVERY + TICK, "{requests:?} {oldest:?}");
             assert_eq!(case.lab.lost(from), [], "{requests:?} {rpm}");
-            assert!(!case.lab.client.wildcard_refused(&lab_at()));
-            assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+            assert!(!case.lab.client.wildcard_refused(&case.lab.at));
+            assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
             drop(leases);
             case.lab.stop().await;
         }
@@ -198,12 +205,12 @@ async fn an_unanswered_identity_row_is_left_out() {
 /// stays out for another; answered, it rides in the polls again.
 #[tokio::test(start_paused = true)]
 async fn the_question_left_out_is_asked_an_hour_later() {
-    let mut case = Case::start(3, values(), (3, 0)).await;
+    let mut case = Case::start(3, values(), REQUESTS[1]).await;
     case.lab.rest();
     let device = ObjectIdentifier::WILDCARD_INSTANCE;
     let device = ObjectIdentifier::new(ObjectType::DEVICE, device).unwrap();
     case.lab.silent(|silent| silent.wildcard = true);
-    case.lab.client.low_level().clear_devices().await;
+    case.lab.strange().await;
     let leases = case.watch(3);
     let all: Vec<&Lease> = leases.iter().collect();
     tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
@@ -239,7 +246,12 @@ async fn the_question_left_out_is_asked_an_hour_later() {
 /// room for them, so the limit goes, and doesn't come back.
 #[tokio::test(start_paused = true)]
 async fn a_size_that_takes_longer_comes_back() {
-    let timings = [((1, 3), false), ((6, 3), false), ((6, 3), true)];
+    let timings = [
+        ((1, 3, Place::Local), false),
+        (REQUESTS[2], false),
+        (REQUESTS[2], true),
+        (REQUESTS[4], false),
+    ];
     for (requests, all_slow) in timings {
         let mut case = Case::start(16, values(), requests).await;
         case.lab.rest();
@@ -249,7 +261,7 @@ async fn a_size_that_takes_longer_comes_back() {
         let above = NAME + 8 * ROW;
         case.lab.silent(|silent| silent.above = Some(above));
         live(&all, 3 * (EVERY + case.budget + case.one)).await;
-        assert!(case.lab.client.rpm_limit(&lab_at()).is_some());
+        assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
         case.lab.silent(|silent| silent.above = None);
         let slow = case.one * 3 / 2;
         {
@@ -259,11 +271,19 @@ async fn a_size_that_takes_longer_comes_back() {
         }
         let from = Instant::now();
         live(&all, HOUR + 2 * EVERY).await;
-        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{requests:?}");
+        assert_eq!(
+            case.lab.client.rpm_limit(&case.lab.at),
+            None,
+            "{requests:?}"
+        );
         // Nothing was lost, and nothing more was asked than the test.
         assert_eq!((case.lab.lost(from), case.lab.sent(RP, from)), (vec![], 0));
         live(&all, 6 * EVERY).await;
-        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{requests:?}");
+        assert_eq!(
+            case.lab.client.rpm_limit(&case.lab.at),
+            None,
+            "{requests:?}"
+        );
         drop(leases);
         case.lab.stop().await;
     }

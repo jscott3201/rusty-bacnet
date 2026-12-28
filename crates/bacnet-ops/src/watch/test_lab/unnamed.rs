@@ -24,7 +24,7 @@ pub(in crate::watch) struct Unnamed {
 impl Unnamed {
     /// The device has the request `apdu` of `service`: how it fails it, if
     /// that asks its name and it doesn't take that.
-    pub(super) fn fails(&mut self, service: u8, apdu: &[u8]) -> Option<Failure> {
+    pub(in crate::watch) fn fails(&mut self, service: u8, apdu: &[u8]) -> Option<Failure> {
         if !asks_name(apdu) || ![READ_PROPERTY, RPM].contains(&service) {
             return None;
         }

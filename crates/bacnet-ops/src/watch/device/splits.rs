@@ -4,12 +4,26 @@
 //! that says nothing of the size of a request, but something of these points.
 //!
 //! **Two misses in a row.** When the same points go unanswered together
-//! twice within an hour, not answered in one request in between, and each
-//! of them answers alone each time ([`Found::missed`]), they are asked in two
-//! halves from the next poll on. A half goes the same way, down to one point,
-//! which is then read property by property. So the polls cost no request
-//! budget any more, but one request more for each split; or, for a point
-//! read by itself, one for each property.
+//! twice, not answered in one request in between, and each of them answers
+//! alone each time ([`Found::missed`]), they are asked in two halves from the
+//! next poll on. So the polls cost no request budget any more, but one
+//! request more for each split, or two in a poll where the checks of two
+//! groups (below) come to ride together.
+//!
+//! **One miss of a half** is enough to halve that too, as the fault is known
+//! to be in there, down to one point, which is then read property by
+//! property, a request for each. So one point at fault among 16 costs six
+//! late polls. It is seven for one of 9 to 15 checks beside polled points: the
+//! first split parts those from the checks, and to part these too at once
+//! would cost each poll two requests more
+//! (`a_check_never_answered_with_others_is_found_in_a_few_polls_of_its_group`
+//! has both). A half lost by chance costs a request more a poll for an hour.
+//!
+//! **How long a miss is known.** The second may come as late as the points
+//! are asked together again. So the first is kept for an hour, or for
+//! [`check_every`], two poll intervals and the time of one request with its
+//! retries, if that is longer: check reads due once an hour ride in a poll
+//! that goes up to an interval later.
 //!
 //! **After the first miss they go last**, in a request of their own, until
 //! they are answered or split. What is lost first in a poll says nothing of
@@ -48,21 +62,20 @@
 //! points. But after such an answer the next miss counts only if it shares a
 //! check with the first: with two groups they are two single losses. Each is
 //! kept then, as both groups may be at fault, with others between them that
-//! aren't. In doubt a miss stands: a needless split costs one request more a
-//! poll for an hour, and a fault that is never found a request budget again
-//! and again. A split of the polled points from the checks of one group
-//! parts them from every other's too: they go by themselves.
+//! aren't. In doubt a miss stands: a needless split costs a request or two
+//! more a poll for an hour, and a fault that is never found a request budget
+//! again and again. A split of the polled points from the checks of one
+//! group parts them from every other's too: they go by themselves.
 //!
 //! So of any point one miss is kept, or of a polled one several for the same
 //! polled points, each with checks of its own; beside those that made a
 //! limit. There is little more to keep than there are points.
 //!
 //! A split belongs to this watch and ends when one of its points leaves the
-//! polls, by being removed or moved, silent, or subscribed and not checked,
-//! or is read for other properties; and so does what is known of a miss,
-//! which ends an hour later too. A point that only starts again stays one of
-//! them, and one added to the watch isn't one: it is asked with the points
-//! of no split.
+//! polls, by being removed or moved, silent, or subscribed and not checked, or
+//! is read for other properties; and so does what is known of a miss. A point
+//! that only starts again stays one of them, and one added to the watch isn't
+//! one: it is asked with the points of no split.
 //!
 //! **After an hour** ([`REMEMBERED_FOR`]) all points of a split are asked
 //! together once more, in the gap after a poll, as the test of a size is
@@ -72,9 +85,11 @@
 //!
 //! [`Found::missed`]: crate::client::batch::isolate::Found::missed
 //! [`Client::batch_missed`]: crate::client::Client::batch_missed
+//! [`check_every`]: super::super::hub::WatchOptions::check_every
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
@@ -222,6 +237,19 @@ struct Halved {
     until: Instant,
 }
 
+impl Halved {
+    /// Whether `points` are some of one of the halves, and not all there is.
+    fn has_part(&self, points: &Together) -> bool {
+        let all = &self.points.points;
+        let (first, second) = all.split_at(self.points.middle());
+        let of = |half: &[Point]| {
+            let one = |process| half.iter().any(|(of, _)| *of == process);
+            points.processes().all(one)
+        };
+        points.points.len() < all.len() && (of(first) || of(second))
+    }
+}
+
 /// Which others a point is asked with, in the order of the requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Place {
@@ -238,19 +266,22 @@ enum Place {
 }
 
 impl Splits {
-    /// `points` went unanswered together at `now`, though each answered
-    /// alone, and that made a limit for the address if it `limits`. Whether
-    /// they are asked in halves from here.
-    fn missed(&mut self, points: Together, limits: bool, now: Instant) -> bool {
+    /// `points` just went unanswered together, though each answered alone,
+    /// and that made a limit for the address if it `limits`. Whether they are
+    /// asked in halves from here; if not, the miss is `kept` so long.
+    fn missed(&mut self, points: Together, limits: bool, kept: Duration) -> bool {
+        let now = Instant::now();
         let before = self.missed.iter().filter(|other| other.again(&points));
-        // The polled ones by themselves, if one of the two was for those.
-        let halved = before
-            .max_by_key(|before| before.points.is_polled())
-            .filter(|_| !limits)
-            .map(|before| match before.points.is_polled() {
-                true => before.points.clone(),
-                false => points.clone(),
-            });
+        let halved = match before.max_by_key(|before| before.points.is_polled()) {
+            // The polled ones by themselves, if one of the two was for those.
+            Some(before) if before.points.is_polled() => Some(before.points.clone()),
+            Some(_) => Some(points.clone()),
+            None => {
+                let part = self.halved.iter().any(|split| split.has_part(&points));
+                part.then(|| points.clone())
+            }
+        };
+        let halved = halved.filter(|_| !limits);
         if limits {
             // So were those lost before, if they are too large for it.
             let limit = points.size() / 2;
@@ -271,7 +302,7 @@ impl Splits {
                 points,
                 others: false,
                 limits,
-                until: now + REMEMBERED_FOR,
+                until: now + kept,
             });
             return false;
         };
@@ -324,6 +355,18 @@ impl Splits {
     fn joined(&mut self, points: &Together) {
         self.missed.retain(|other| !other.points.within(points));
         self.halved.retain(|split| !split.points.within(points));
+    }
+
+    /// The test of the split of `points` told nothing: the next is due `at`
+    /// then.
+    pub(super) fn test_again(&mut self, points: &Together, at: Instant) {
+        let split = self
+            .halved
+            .iter_mut()
+            .find(|split| split.points.same(points));
+        if let Some(split) = split {
+            split.until = at;
+        }
     }
 
     /// Whether a limit stands for points known here.
@@ -423,7 +466,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// End what is known of points of which one left the polls, or is read
-    /// for other properties, and the misses of more than an hour ago.
+    /// for other properties, and the misses that are over.
     fn points_changed(&mut self) {
         if self.splits.missed.is_empty() && self.splits.halved.is_empty() {
             return;
@@ -493,13 +536,23 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         let count = points.points.len();
-        if self.splits.missed(points, limits, Instant::now()) {
+        let kept = self.miss_kept();
+        if self.splits.missed(points, limits, kept) {
             tracing::info!(
                 "device at {}: a request for {count} of its points goes unanswered, though each \
                  is answered alone; asking for them in two",
                 self.address
             );
         }
+    }
+
+    /// How long a miss is known: until its points were due together once
+    /// more, whatever their checks wait for, and an hour at least.
+    fn miss_kept(&self) -> Duration {
+        let options = &self.inner.options;
+        let checks = options.check_every.unwrap_or_default();
+        let again = checks + 2 * options.poll_every + self.inner.client.request_budget();
+        REMEMBERED_FOR.max(again)
     }
 
     /// The points of `processes` as they are asked for now; `None` if one is
@@ -625,7 +678,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(points) = points.filter(|_| !refused) {
             self.splits.joined(points);
             if self.splits.limits() {
-                return self.inner.client.test_size_again(&self.address);
+                let now = Instant::now();
+                return self.inner.client.test_size_again(&self.address, now);
             }
         }
         self.splits.limit_over();

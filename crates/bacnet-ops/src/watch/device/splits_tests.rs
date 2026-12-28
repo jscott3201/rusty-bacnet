@@ -35,7 +35,7 @@ fn with_checks(
 impl Splits {
     /// Whether a miss of `points`, which makes no limit, splits them.
     fn miss(&mut self, points: Together) -> bool {
-        self.missed(points, false, Instant::now())
+        self.missed(points, false, REMEMBERED_FOR)
     }
 
     /// The device answered requests for each of `requests`, polled points.
@@ -115,22 +115,20 @@ async fn the_same_points_missed_twice_are_split() {
 #[tokio::test(start_paused = true)]
 async fn a_half_is_split_again_down_to_one_point() {
     let mut splits = Splits::default();
-    let twice = |splits: &mut Splits, points: &[u32]| {
-        assert_eq!(misses(splits, &[points, points]), [false, true]);
-    };
-    twice(&mut splits, &[1, 2, 3, 4, 5]);
-    twice(&mut splits, &[3, 4, 5]);
-    twice(&mut splits, &[4, 5]);
+    let whole: &[u32] = &[1, 2, 3, 4, 5];
+    assert_eq!(misses(&mut splits, &[whole, whole]), [false, true]);
+    // One miss of a half is enough.
+    assert_eq!(misses(&mut splits, &[&[3, 4, 5], &[4, 5]]), [true; 2]);
     assert_eq!(
         halves(&splits, &[1, 2, 3, 4, 5]),
         [vec![1, 2], vec![3], vec![4], vec![5]]
     );
     assert!(!splits.single(5));
-    twice(&mut splits, &[5]);
+    assert_eq!(misses(&mut splits, &[&[5]]), [true]);
     assert!(splits.single(5) && !splits.single(4));
 
     // All answered together end every split among them, but no other.
-    twice(&mut splits, &[8, 9]);
+    assert_eq!(misses(&mut splits, &[&[8, 9], &[8, 9]]), [false, true]);
     splits.joined(&points([3, 4, 5]));
     assert_eq!(
         halves(&splits, &[1, 2, 3, 4, 5]),
@@ -139,6 +137,27 @@ async fn a_half_is_split_again_down_to_one_point() {
     splits.joined(&points([1, 2, 3, 4, 5]));
     assert_eq!(halves(&splits, &[1, 2, 3, 4, 5]), [[1, 2, 3, 4, 5]]);
     assert_eq!(halves(&splits, &[8, 9]), [[8], [9]]);
+}
+
+/// One miss splits a part of a half too, as a size makes a half into
+/// several. But one that made a limit is the size's, and one for points of
+/// both halves is no part of either.
+#[tokio::test(start_paused = true)]
+async fn one_miss_splits_a_part_of_a_half() {
+    let split = || {
+        let mut splits = Splits::default();
+        splits.miss(with_checks([1, 2, 3, 4], [11, 12, 13]));
+        assert!(splits.miss(with_checks([1, 2, 3, 4], [11, 12, 13])));
+        splits
+    };
+    for part in [&[1, 2, 3, 4][..], &[2, 3], &[4], &[11, 12, 13], &[12, 13]] {
+        assert!(split().miss(points(part.iter().copied())), "{part:?}");
+    }
+    let mut splits = split();
+    assert!(!splits.missed(points([1, 2, 3, 4]), true, REMEMBERED_FOR));
+    assert!(splits.limits());
+    assert!(!split().miss(points([4, 11])));
+    assert!(!split().miss(points([4, 5])));
 }
 
 /// However the requests are made up that go unanswered, no point is kept
@@ -194,10 +213,7 @@ async fn polled_points_are_asked_apart_from_the_checks_first() {
         [vec![1, 9], vec![4, 5, 6], vec![2, 3]]
     );
     // By themselves they go as any others.
-    assert_eq!(
-        misses(&mut splits, &[&[4, 5, 6], &[4, 5, 6]]),
-        [false, true]
-    );
+    assert_eq!(misses(&mut splits, &[&[4, 5, 6]]), [true]);
     assert_eq!(
         halves(&splits, &[2, 4, 5, 6]),
         [vec![2], vec![4], vec![5, 6]]
@@ -357,7 +373,7 @@ async fn a_miss_is_over_after_an_hour() {
         }
         let mut splits = Splits::default();
         let missed = with_checks([1, 2], checks.iter().copied());
-        splits.missed(missed, true, Instant::now());
+        splits.missed(missed, true, REMEMBERED_FOR);
         tokio::time::advance(2 * REMEMBERED_FOR).await;
         splits.lapse(Instant::now());
         assert!(splits.limits());
@@ -380,13 +396,13 @@ async fn the_points_whose_misses_made_a_limit_are_what_its_test_asks() {
     };
     assert_eq!(misses(&mut splits, &[&[1, 2, 3, 4], &[8, 9]]), [false; 2]);
     assert!(!splits.limits());
-    assert!(!splits.missed(points([5, 6, 7, 10]), true, Instant::now()));
+    assert!(!splits.missed(points([5, 6, 7, 10]), true, REMEMBERED_FOR));
     assert!(splits.limits());
     // Two of them fit in the limit.
     let limits: Vec<bool> = splits.missed.iter().map(|missed| missed.limits).collect();
     assert_eq!(limits, [true, false, true]);
     // And a half that made it smaller still, too small for those as well.
-    assert!(!splits.missed(points([5, 6]), true, Instant::now()));
+    assert!(!splits.missed(points([5, 6]), true, REMEMBERED_FOR));
     assert!(splits.missed.iter().all(|missed| missed.limits));
     assert_eq!(limiting(&splits, &[]), Some(vec![5, 6, 7, 10]));
     assert_eq!(limiting(&splits, &[7]), Some(vec![1, 2, 3, 4]));
@@ -430,6 +446,34 @@ async fn a_poll_of_an_hour_later_knows_no_miss() {
     lab.stop().await;
 }
 
+/// Points whose checks go less often than once an hour are asked for
+/// together later than that: a miss is known until then.
+#[tokio::test(start_paused = true)]
+async fn a_miss_is_known_until_its_checks_go_again() {
+    let every = Duration::from_secs;
+    for (poll, check, kept) in [
+        (10, None, REMEMBERED_FOR),
+        (60, Some(1800), REMEMBERED_FOR),
+        (420, Some(3600), every(3600 + 840)),
+        (3600, None, every(7200)),
+    ] {
+        let lab = Lab::start(WatchOptions {
+            poll_every: every(poll),
+            check_every: check.map(every),
+            ..WatchOptions::default()
+        });
+        let lab = lab.await;
+        let device = bare(&lab);
+        let budget = match kept {
+            REMEMBERED_FOR => Duration::ZERO,
+            _ => lab.client.request_budget(),
+        };
+        assert_eq!(device.miss_kept(), kept + budget, "{poll}, {check:?}");
+        drop(device);
+        lab.stop().await;
+    }
+}
+
 /// `due` as [`Splits::order`] has it, each with its cut: `first` are those
 /// the last poll didn't come to, and `checks` those subscribed.
 fn order(splits: &Splits, due: &[u32], first: &[u32], checks: &[u32]) -> Vec<(u32, Cut)> {
@@ -452,7 +496,7 @@ fn order(splits: &Splits, due: &[u32], first: &[u32], checks: &[u32]) -> Vec<(u3
 #[tokio::test(start_paused = true)]
 async fn a_limit_stands_for_polled_points_answered_with_other_checks() {
     let mut splits = Splits::default();
-    splits.missed(with_checks([1], [11, 12, 13]), true, Instant::now());
+    splits.missed(with_checks([1], [11, 12, 13]), true, REMEMBERED_FOR);
     splits.answer_with(&[&[1, 14], &[11, 12]], &[11, 12, 13, 14]);
     assert!(splits.limits());
     splits.answer_with(&[&[1, 11, 12, 13]], &[11, 12, 13, 14]);
@@ -466,7 +510,7 @@ async fn a_limit_stands_for_polled_points_answered_with_other_checks() {
 #[tokio::test(start_paused = true)]
 async fn a_half_the_last_poll_did_not_come_to_goes_first() {
     let mut splits = Splits::default();
-    misses(&mut splits, &[&[1, 2, 3, 4], &[1, 2, 3, 4], &[4], &[4]]);
+    misses(&mut splits, &[&[1, 2, 3, 4], &[1, 2, 3, 4], &[4]]);
     let order = |first: &[u32]| order(&splits, &[3, 7, 1, 4, 6, 2], first, &[]);
     let (no, before, apart) = (Cut::No, Cut::Before, Cut::Apart);
     let (one, other) = ([(1, no), (2, no)], [(7, no), (6, no)]);
@@ -503,7 +547,7 @@ async fn points_missed_once_go_last() {
 
     // Once that made a limit they go last still, and no check with them.
     let mut splits = Splits::default();
-    splits.missed(with_checks([1, 2], [21]), true, Instant::now());
+    splits.missed(with_checks([1, 2], [21]), true, REMEMBERED_FOR);
     let order = super::tests::order(&splits, &[1, 2, 3, 20, 21], &[], &[20, 21]);
     let expected = [(3, no), (20, no), (1, before), (2, no), (21, no)];
     assert_eq!(order, expected);
@@ -520,7 +564,7 @@ async fn a_point_that_leaves_the_polls_ends_what_is_known_of_it() {
         let alone = &mut device.rows.get_mut(&1).unwrap().alone;
         alone.silence([(PropertyIdentifier::UNITS, None)], Instant::now());
     };
-    let cut: Change = |device| device.went_silent("no answer", None);
+    let cut: Change = |device| device.went_silent("no answer");
     // Whether AI 1 is subscribed, whether checks go, what happens, and
     // whether they are still asked in two.
     let nothing: Change = |_| {};

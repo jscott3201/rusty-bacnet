@@ -5,10 +5,11 @@
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms};
 use super::super::*;
+use super::doubt_tests::LIVE;
 use super::tests::{ROUTED, log_of, nothing_left, there};
 
-/// `future`, whose requests are of a `kind`: a unit's to `device`, the
-/// application's own, or a watch's.
+/// `future`, whose requests to `device` are of a `kind`: a unit's, or others
+/// by themselves.
 async fn of<F: Future>(
     limits: &RequestLimits,
     (kind, device): (&str, &DeviceAddress),
@@ -16,9 +17,17 @@ async fn of<F: Future>(
 ) -> F::Output {
     match kind {
         "unit" => limits.together(device, 9 * SECOND, future).await,
-        "watch" => for_a_watch(future).await.0,
         _ => future.await,
     }
+}
+
+/// The turn for a request of a `kind`: a watch's, or the application's.
+async fn turn(limits: &RequestLimits, (kind, device): (&str, &DeviceAddress)) -> Turn {
+    let turn = match kind {
+        "watch" => limits.hub_turn(device, LIVE).await,
+        _ => limits.turn(device).await,
+    };
+    turn.unwrap()
 }
 
 /// One request of a `kind` to `device`, out for `time`, polled by a task
@@ -32,8 +41,13 @@ async fn one(
     let (limits, log) = (Arc::clone(limits), log.clone());
     tokio::spawn(async move {
         let device = there(device);
-        let asked = ask(&limits, &log, &device, kind, time);
-        of(&limits, (kind, &device), asked).await.unwrap();
+        let asked = async {
+            let turn = turn(&limits, (kind, &device)).await;
+            log.put(kind);
+            tokio::time::sleep(time).await;
+            drop(turn);
+        };
+        of(&limits, (kind, &device), asked).await;
     });
     tokio::task::yield_now().await;
 }
@@ -58,7 +72,7 @@ fn row(
                     log.put("asks");
                 }
                 let from = Instant::now();
-                let turn = limits.turn(&device).await.unwrap();
+                let turn = turn(&limits, (kind, &device)).await;
                 waits.locked().push(from.elapsed());
                 log.put(kind);
                 tokio::time::sleep(ms(*time)).await;

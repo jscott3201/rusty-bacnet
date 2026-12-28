@@ -13,16 +13,16 @@
 //! subscription's renewals, sent by its own task once per lifetime, take
 //! the same gate, though no rate slot. No lock is held across an await.
 
+mod subscription;
+
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use tokio::time::Instant;
 
+use bacnet_client::client::ManagedCovSubscription;
 use bacnet_client::client::outcome::Origin;
-use bacnet_client::client::{
-    CovPropertySubscription, ManagedCovSubscription, ManagedCovSubscriptionOptions, Station,
-};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
@@ -44,19 +44,11 @@ use crate::device::confirm::{left_silence, named, silence, unnamed};
 use crate::device::{DeviceAddress, Settled, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::reading::owned_octets;
-
-/// How long a cancel waits, twice over: this long at most for its device's
-/// turn, and then, once it has that, this long at most for its answer. The
-/// two are kept apart, up to a minute in all, because they end apart
-/// ([`CancelEnd`]): without a turn nothing was sent, and the device isn't
-/// silent.
-const CANCEL_WAIT: Duration = Duration::from_secs(30);
+use subscription::subscribe;
+pub(super) use subscription::{CancelEnd, Renewing, cancel, renewals};
 
 /// How a point's start went.
 pub(super) struct Started {
-    /// Where the device is; `None` when no route to its address is known,
-    /// and then nothing was sent.
-    pub(super) target: Option<Station>,
     /// The instance at the address as the start began: what the device
     /// last named itself to the client, else the discovery table's row,
     /// else one read by the wildcard instance once the first read was
@@ -78,6 +70,9 @@ pub(super) struct Started {
     pub(super) increment: Option<f64>,
     /// The subscription, or why there is none.
     pub(super) outcome: Outcome,
+    /// The subscription was asked for again after the device left that
+    /// unanswered: whatever it said then, it may hold one.
+    pub(super) asked_again: bool,
     /// What is known of the point's COV now.
     pub(super) cov: CovSupport,
     /// A following point's device was asked which it is before anything
@@ -96,7 +91,6 @@ impl Started {
     /// device `before` names, by its own word if `vouched`.
     fn nothing(before: Option<u32>, vouched: bool, cov: CovSupport) -> Self {
         Self {
-            target: None,
             before,
             vouched,
             instance: before,
@@ -104,6 +98,7 @@ impl Started {
             read_at: None,
             increment: None,
             outcome: Outcome::NotAsked,
+            asked_again: false,
             cov,
             skipped: None,
             found: None,
@@ -262,7 +257,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // Before anything is sent: the device may notify as soon as it takes
     // the subscription, before this job is back with the scheduler, and
     // the receiver only takes notifications from where the device is.
-    shared.lock().target = Some(target.clone());
+    shared.lock().target = Some(target);
     let wanted = First::of(&inner.options, point, shared.increment, asking.mute);
     let tries = &asking.probes.tries;
     let mut found = None;
@@ -320,7 +315,17 @@ pub(super) async fn start<T: TransportPort + 'static>(
         // It didn't name itself, now or before, and is asked again later.
         _ if ask && unknown && answered && (probed.is_some() || !asking.name) => (None, true),
         _ if ask && unknown && answered => {
-            let asked = NameAnswer::from(&client.ask_instance(address).await);
+            let question = client.ask_instance(address);
+            let asked = match address.is_local() {
+                true => question.await,
+                // The values just read wait for it, and behind a router a
+                // request may take many turns.
+                false => {
+                    let once = Attempts::Most(tries.needed());
+                    tries.within(once, question).await
+                }
+            };
+            let asked = NameAnswer::from(&asked);
             nameless = match asked {
                 NameAnswer::Named(_) => false,
                 NameAnswer::Refused | NameAnswer::Unsaid => true,
@@ -351,13 +356,13 @@ pub(super) async fn start<T: TransportPort + 'static>(
     };
     if skipped.is_some() {
         return Started {
-            target: Some(target),
             skipped,
             found,
             naming,
             ..Started::nothing(before, vouched, known)
         };
     }
+    let mut asked_again = false;
     let (outcome, observed, cov) = if first.as_ref().is_err_and(unreachable) {
         // Subscribing would only time out too.
         (Outcome::NotAsked, None, known)
@@ -368,8 +373,9 @@ pub(super) async fn start<T: TransportPort + 'static>(
     } else if !asking.slot {
         (Outcome::Capped, None, known)
     } else {
-        let subscribe = subscribe(&inner, (target.clone(), address), &shared);
-        let outcome = tries.send(Attempts::Budget, subscribe).await;
+        let subscribe = subscribe(&inner, address, &shared, tries);
+        let (outcome, again) = subscribe.await;
+        asked_again = again;
         let (observed, cov) = match &outcome {
             Ok(_) => (Some(true), CovSupport::Accepted),
             // Not the device's last word: it is asked again. A request
@@ -391,7 +397,6 @@ pub(super) async fn start<T: TransportPort + 'static>(
         client.cov_observed(address, sends, accepted, before.or(instance));
     }
     Started {
-        target: Some(target),
         before,
         vouched,
         instance,
@@ -399,6 +404,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
         read_at,
         increment,
         outcome,
+        asked_again,
         cov,
         skipped: None,
         found,
@@ -562,55 +568,6 @@ pub(super) fn kept(rows: Vec<RawRow>) -> Vec<RawRow> {
     rows.into_iter()
         .map(|(property, value)| (property, value.map(|raw| Bytes::from(owned_octets(raw)))))
         .collect()
-}
-
-/// Ask for the managed subscription: SubscribeCOV for an object,
-/// SubscribeCOVProperty for one property, or for an object's Present_Value
-/// with the point's own increment ([`Shared::sends`]), unconfirmed and
-/// finite.
-async fn subscribe<T: TransportPort + 'static>(
-    inner: &Inner<T>,
-    (target, address): (Station, &DeviceAddress),
-    shared: &Shared,
-) -> Result<ManagedCovSubscription, Error> {
-    let (process, point) = (shared.process, &shared.point);
-    let options = &inner.options;
-    let client = inner.client.low_level();
-    let limits = inner.client.limits();
-    let managed = ManagedCovSubscriptionOptions::default()
-        .with_renewal_margin(options.renewal_margin)
-        .with_renewal_gate(limits.gate(address));
-    // The first request goes under this turn; renewals take the gate
-    // themselves.
-    let _turn = limits.turn(address).await?;
-    match shared.sends() {
-        Watched::Object => {
-            Arc::clone(client)
-                .manage_cov_subscription(
-                    &target,
-                    process,
-                    point.object,
-                    false,
-                    options.lifetime.secs(),
-                    managed,
-                )
-                .await
-        }
-        Watched::Property { property, index } => {
-            let subscription = CovPropertySubscription {
-                subscriber_process_identifier: process,
-                monitored_object_identifier: point.object,
-                monitored_property_identifier: property,
-                monitored_property_array_index: index,
-                confirmed: false,
-                lifetime: options.lifetime.0,
-                cov_increment: shared.increment,
-            };
-            Arc::clone(client)
-                .manage_cov_property_subscription(&target, subscription, managed)
-                .await
-        }
-    }
 }
 
 /// One poll of a device's rows.
@@ -893,83 +850,6 @@ pub(super) async fn restart_time<T: TransportPort + 'static>(
             }
             _ => Restart::Absent,
         },
-    }
-}
-
-/// How a [`cancel`] ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CancelEnd {
-    /// The device answered it, taking it or refusing it: it holds nothing.
-    Answered,
-    /// It went out and the device left it unanswered: the device may hold
-    /// the subscription still, and backs off.
-    Unanswered,
-    /// Nothing went out, the client or its link failing it here: the
-    /// device holds what it held, and said nothing to back off for.
-    Unsent,
-}
-
-/// Cancel `point`'s subscription, held or possibly made: stop renewing it,
-/// then send a subscription of the service it `sends` with neither a
-/// lifetime nor the confirmed flag, which the device takes as a
-/// cancellation, to `target`, the way the subscription went. It takes the
-/// device's turn first, so no renewal is in flight when the renewals stop.
-/// It waits [`CANCEL_WAIT`] for that turn, then as long again for the
-/// answer. Not charged to the hub's bucket. How it ended.
-pub(super) async fn cancel<T: TransportPort + 'static>(
-    inner: Arc<Inner<T>>,
-    process: u32,
-    (point, sends, address): (Point, Watched, DeviceAddress),
-    target: Station,
-    managed: Option<ManagedCovSubscription>,
-) -> CancelEnd {
-    let client = inner.client.low_level();
-    let limits = inner.client.limits();
-    // A turn that doesn't come is no silence of the device's: requests kept
-    // together may hold it for longer than this waits (#3231).
-    let turn = tokio::time::timeout(CANCEL_WAIT, limits.turn(&address)).await;
-    let Ok(Ok(_turn)) = turn else {
-        tracing::debug!(
-            "watch of {point}: the cancel didn't get its turn; it ends with its lifetime"
-        );
-        return CancelEnd::Unsent;
-    };
-    let cancel = async {
-        if let Some(managed) = managed {
-            managed.stop().await;
-        }
-        match sends {
-            Watched::Object => client.unsubscribe_cov(&target, process, point.object).await,
-            Watched::Property { property, index } => {
-                client
-                    .unsubscribe_cov_property(&target, process, point.object, property, index)
-                    .await
-            }
-        }
-    };
-    match tokio::time::timeout(CANCEL_WAIT, cancel).await {
-        Ok(Ok(())) => {
-            tracing::debug!("watch of {point}: COV subscription cancelled");
-            CancelEnd::Answered
-        }
-        Ok(Err(error)) => {
-            tracing::debug!(
-                "watch of {point}: the cancel failed ({error}); it ends with its lifetime"
-            );
-            if unreachable(&error) {
-                CancelEnd::Unanswered
-            } else if failed_locally(&error) {
-                CancelEnd::Unsent
-            } else {
-                CancelEnd::Answered
-            }
-        }
-        Err(_) => {
-            tracing::debug!(
-                "watch of {point}: the cancel took too long; it ends with its lifetime"
-            );
-            CancelEnd::Unanswered
-        }
     }
 }
 

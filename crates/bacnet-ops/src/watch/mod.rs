@@ -44,6 +44,13 @@
 //! device for less at a time; or, if it answered a request as large before
 //! that one, the watch asks for those points in two.
 //!
+//! One request at a time goes to a network behind a router. So the hub sends
+//! one attempt a turn there, and its requests that may go unanswered leave the
+//! path to all others for three times as long as each took: however many
+//! devices are silent, those that answer are read on time. The client forgets
+//! a device behind a router, and the way to it, ten minutes after its last
+//! word; the hub goes on by the way it last knew.
+//!
 //! A device that refuses the COV service itself is remembered by its
 //! address ([`CovSupport`]), as an RPM refusal is: its later points are
 //! polled without asking, until the discovery table loses its row there
@@ -137,6 +144,7 @@ mod shared;
 mod slot;
 mod stream;
 mod support;
+mod ways;
 
 pub use self::control::WatchControl;
 pub use self::point::{Binding, Moved, Point, PointOptions, Watched, Why};
@@ -254,6 +262,8 @@ mod altered_answer_tests;
 #[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
+mod busy_tests;
+#[cfg(test)]
 mod cap_tests;
 #[cfg(test)]
 mod check_tests;
@@ -274,6 +284,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod linger_tests;
 #[cfg(test)]
+mod many_tests;
+#[cfg(test)]
 mod move_cue_tests;
 #[cfg(test)]
 mod moves_tests;
@@ -281,6 +293,8 @@ mod moves_tests;
 mod name_refusal_tests;
 #[cfg(test)]
 mod name_start_tests;
+#[cfg(test)]
+mod name_turn_tests;
 #[cfg(test)]
 mod name_waits_tests;
 #[cfg(test)]
@@ -310,6 +324,8 @@ mod suspect_tests;
 #[cfg(test)]
 mod takeover_tests;
 #[cfg(test)]
+mod test_cases;
+#[cfg(test)]
 mod test_lab;
 #[cfg(test)]
 mod test_site;
@@ -319,3 +335,5 @@ mod tests;
 mod together_tests;
 #[cfg(test)]
 mod turn_tests;
+#[cfg(test)]
+mod way_tests;

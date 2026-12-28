@@ -10,10 +10,13 @@ use tokio::time::Instant;
 
 use super::hub::*;
 use super::name_refusal_tests::{
-    EVERY, HOUR, LATE, REQUESTS, asked, fails, following, polling, start, waits_for_its_name,
+    EVERY, HOUR, LATE, PLACED, REQUESTS, asked, fails, following, polling, start, start_at,
+    waits_for_its_name,
 };
 use super::takeover_tests::present;
-use super::test_lab::{LAB, Lab, READ_PROPERTY, RPM, SUBSCRIBE_COV, ai, lab_at, object, settle};
+use super::test_lab::{
+    LAB, Lab, Place, READ_PROPERTY, RPM, SUBSCRIBE_COV, ai, lab_at, object, settle,
+};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
@@ -26,6 +29,14 @@ fn is_live(lease: &Lease) -> bool {
     lease.snapshot().state == Phase::Live
 }
 
+/// How often the first request to the device goes if none is answered:
+/// behind a router once more than the client sends one, as nobody has heard
+/// the device yet.
+fn attempts(((_, retries), place): ((u64, u8), Place)) -> usize {
+    let once_more = place != Place::Local && retries > 0;
+    usize::from(retries) + 1 + usize::from(once_more)
+}
+
 /// The device aborted the question or refused it, so the first point waits.
 /// It announces itself, which ends the client's mark, and loses the next
 /// answer to the question. A second point that starts then waits too, and
@@ -34,20 +45,20 @@ fn is_live(lease: &Lease) -> bool {
 /// while: that the answer is lost is then the question's alone.
 #[tokio::test(start_paused = true)]
 async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
-    for (requests, how, beside) in REQUESTS
+    for (requests, how, beside) in PLACED
         .into_iter()
         .flat_map(|r| [Failure::BUSY, Failure::UNKNOWN_OBJECT].map(|how| (r, how, false)))
-        .chain([(REQUESTS[0], Failure::BUSY, true)])
+        .chain([(PLACED[0], Failure::BUSY, true)])
     {
         let what = format!("{requests:?}, {how:?}, beside {beside}");
         let options = match beside {
             true => polling(),
             false => WatchOptions::default(),
         };
-        let lab = start(options, requests).await;
+        let lab = start_at(options, requests).await;
         lab.quirks.refuse_rpm.store(beside, Ordering::Relaxed);
         fails(&lab, Some(how));
-        let beside = beside.then(|| lab.hub.watch(object(ai(3))).unwrap());
+        let beside = beside.then(|| lab.hub.watch(lab.object(ai(3))).unwrap());
         let from = Instant::now();
         let first = lab.hub.watch(following(1)).unwrap();
         settle().await;
@@ -55,7 +66,7 @@ async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
         drops_the_question(&lab, true);
         lab.announce(LAB);
         settle().await;
-        assert!(!lab.client.wildcard_refused(&lab_at()), "{what}");
+        assert!(!lab.client.wildcard_refused(&lab.at), "{what}");
         // With nothing else to ask, the device may count as silent by a
         // lost answer, until the second point's first read finds it there.
         tokio::time::sleep(EVERY * 8).await;
@@ -100,25 +111,30 @@ async fn an_answer_to_a_probe_is_the_start_s_own() {
         (Some(Failure::UNKNOWN_OBJECT), None),
         (None, Some(other)),
     ];
-    let runs = REQUESTS
+    let runs = PLACED
         .into_iter()
         .flat_map(|requests| answers.map(|answer| (requests, answer)));
     // The point's ten properties are read alone between the two questions.
     for ((requests, (how, named)), kept) in runs.flat_map(|run| (0..16).map(move |k| (run, k))) {
         let what = format!("{requests:?}, {how:?}, {named:?}, {kept} answered between");
-        let lab = start(WatchOptions::default(), requests).await;
+        let lab = start_at(WatchOptions::default(), requests).await;
         fails(&lab, how);
         *lab.quirks.named.lock().unwrap() = named;
         // Every attempt of each of the two.
-        let attempts = usize::from(requests.1) + 1;
+        let ((_, retries), _) = requests;
+        let again = usize::from(retries) + 1;
         lab.silent(|silent| {
-            silent.next = attempts;
-            let lost = std::iter::repeat_n(true, attempts);
+            silent.next = attempts(requests);
+            let lost = std::iter::repeat_n(true, again);
             silent.then = std::iter::repeat_n(false, kept).chain(lost).collect();
         });
         let from = Instant::now();
         let lease = lab.hub.watch(following(1)).unwrap();
-        while from.elapsed() < EVERY * 12 {
+        // One that lost both starts again, behind a router later.
+        let undecided =
+            |lease: &Lease| matches!(lease.snapshot().why, None | Some(Why::NoAnswer(_)));
+        while from.elapsed() < EVERY * 12 || undecided(&lease) {
+            assert!(from.elapsed() < HOUR / 4, "{what}: {:?}", lease.snapshot());
             tokio::time::sleep(LATE / 2).await;
             assert!(!is_live(&lease), "{what}: {:?}", lease.snapshot());
             assert!(present(&lease).is_none(), "{what}");
@@ -139,17 +155,17 @@ async fn an_answer_to_a_probe_is_the_start_s_own() {
 /// start: the question goes once, and the point runs, confirmed.
 #[tokio::test(start_paused = true)]
 async fn a_start_doesnt_ask_again_what_its_probe_was_told() {
-    for (requests, how) in REQUESTS
+    for (requests, how) in PLACED
         .into_iter()
         .flat_map(|r| [None, Some(Failure::BUSY)].map(|how| (r, how)))
     {
         let what = format!("{requests:?}, {how:?}");
-        let lab = start(WatchOptions::default(), requests).await;
+        let lab = start_at(WatchOptions::default(), requests).await;
         fails(&lab, how);
-        lab.silent(|silent| silent.next = usize::from(requests.1) + 1);
+        lab.silent(|silent| silent.next = attempts(requests));
         let from = Instant::now();
         let lease = lab.hub.watch(following(1)).unwrap();
-        while from.elapsed() < EVERY * 3 {
+        while from.elapsed() < EVERY * 4 {
             tokio::time::sleep(LATE / 10).await;
             let waits = waits_for_its_name(&lease);
             assert!(!waits || how.is_some(), "{what}: not for a moment");
@@ -164,7 +180,7 @@ async fn a_start_doesnt_ask_again_what_its_probe_was_told() {
                 assert_eq!(lease.shared.confirmed(), Some(LAB), "{what}");
                 // The point started once: the first read lost, then the
                 // question, its ten properties and the restart time.
-                let lost = usize::from(requests.1) + 1;
+                let lost = attempts(requests);
                 assert_eq!(lab.sent(RPM, from), lost, "{what}");
                 assert_eq!(lab.sent(READ_PROPERTY, from), 12, "{what}");
             }
@@ -412,10 +428,10 @@ async fn a_name_told_to_a_start_outweighs_one_lost_answer() {
 /// subscribed, and decides.
 #[tokio::test(start_paused = true)]
 async fn a_point_whose_first_read_fails_is_asked_for_all_the_same() {
-    for requests in REQUESTS {
+    for requests in PLACED {
         for how in [Some(Failure::BUSY), Some(Failure::UNKNOWN_OBJECT), None] {
             let what = format!("{requests:?}, {how:?}");
-            let lab = start(WatchOptions::default(), requests).await;
+            let lab = start_at(WatchOptions::default(), requests).await;
             fails(&lab, how);
             lab.quirks.fail_rpm.store(true, Ordering::Relaxed);
             let from = Instant::now();
@@ -521,9 +537,15 @@ async fn a_start_the_client_failed_is_asked_for_once_the_link_is_back() {
 /// device that gave no name before: it waits as the first one does.
 #[tokio::test(start_paused = true)]
 async fn a_point_whose_start_was_lost_waits_as_the_others_do() {
-    for (requests, rpm) in [(3, 0), (1, 0)].map(|r| [(r, true), (r, false)]).concat() {
+    let places = [Place::Local, Place::Routed];
+    let requests = places.map(|place| [((3, 0), place), ((1, 0), place)]);
+    for (requests, rpm) in requests
+        .concat()
+        .into_iter()
+        .flat_map(|r| [(r, true), (r, false)])
+    {
         let what = format!("{requests:?}, rpm {rpm}");
-        let lab = start(polling(), requests).await;
+        let lab = start_at(polling(), requests).await;
         lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
         fails(&lab, Some(Failure::BUSY));
         let first = lab.hub.watch(following(1)).unwrap();
@@ -604,10 +626,9 @@ async fn spells_one_after_another(n: usize, spells: &[Treats]) {
         poll_every: EVERY * 30,
         ..WatchOptions::default()
     };
-    let mut lab = start(options, REQUESTS[0]).await;
+    let lab = start(options, REQUESTS[0]).await;
     let rpm = !n.is_multiple_of(3);
     lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
-    lab.rest();
     // Whether its last answer was a name, once it gave one.
     let mut named = None;
     // How long the next question may take to come.

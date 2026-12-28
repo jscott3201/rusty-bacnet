@@ -7,10 +7,10 @@ use std::time::Duration;
 use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
-use super::hub::{Lease, Phase, WatchOptions};
+use super::hub::{Backoff, Hub, Lease, Phase, WatchOptions};
 use super::options::Reads;
 use super::test_lab::{SUBSCRIBE_COV, ai};
-use super::test_site::{Site, station};
+use super::test_site::{Site, point, station};
 use crate::DeviceAddress;
 use crate::limits::{RequestLimits, Turn};
 
@@ -19,19 +19,25 @@ const REQUESTS: [(u64, u8); 2] = [(6, 3), (3, 0)];
 
 const EVERY: Duration = Duration::from_secs(10);
 
+const MINUTE: Duration = Duration::from_secs(60);
+
 const STEP: Duration = Duration::from_millis(500);
 
 /// Longer than any request of the hub's may take, with all its attempts,
 /// and than a cancel waits for its turn and its answer.
 const LONG: Duration = Duration::from_secs(100);
 
-async fn site(subscribe: bool, every: Duration, (timeout, retries): (u64, u8)) -> Site {
+async fn site(subscribe: bool, every: Duration, requests: (u64, u8)) -> Site {
     let options = WatchOptions {
         subscribe,
         reads: Reads::value(),
         poll_every: every,
         ..WatchOptions::default()
     };
+    site_with(options, requests).await
+}
+
+async fn site_with(options: WatchOptions, (timeout, retries): (u64, u8)) -> Site {
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_secs(timeout))
         .with_apdu_retries(retries);
@@ -162,7 +168,8 @@ async fn an_own_request_goes_before_the_hubs_that_wait() {
 /// An ask of a silent object that waits for the path nearly until the next
 /// poll, each fourth with all the client's attempts among them, has as many
 /// attempts as still fit before that poll as it goes, not as it was made: no
-/// other value gets older than an interval and one APDU timeout.
+/// other value gets older than an interval and one APDU timeout. It is put
+/// off for a minute first, to leave each poll its time, and then goes.
 #[tokio::test(start_paused = true)]
 async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
     let every = Duration::from_secs(60);
@@ -194,10 +201,145 @@ async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
         }
         let sent = site.sent(from);
         let asked = sent.iter().filter(|sent| sent.lost).count();
-        assert!(asked >= 8, "{requests:?}: {asked}");
+        assert!(asked >= 4, "{requests:?}: {asked}");
         drop(leases);
         site.stop().await;
     }
+}
+
+/// Beside a silent device, a silent object is asked for between two polls of
+/// its own device only if that is over before the second: whenever the wait
+/// after the other's probe ends, no poll waits for that ask. One that found
+/// no such time for a minute may hold a poll up.
+#[tokio::test(start_paused = true)]
+async fn an_ask_leaves_the_next_poll_its_time() {
+    for requests in REQUESTS {
+        let one = Duration::from_secs(requests.0);
+        // Each is due again soon after its last, and waits for the path.
+        let options = WatchOptions {
+            subscribe: false,
+            reads: Reads::value(),
+            poll_backoff: Backoff {
+                first: EVERY,
+                longest: EVERY,
+            },
+            ..WatchOptions::default()
+        };
+        let site = site_with(options, requests).await;
+        let leases = site.watch(1, 2);
+        let gone = site.lease(2, 1);
+        tokio::time::sleep(EVERY).await;
+        site.device(2, |device| device.silent = true);
+        site.device(1, |device| device.loses.objects.push(ai(1)));
+        tokio::time::sleep(60 * EVERY).await;
+        let from = Instant::now();
+        stay(&leases[1..], &[Phase::Live], 720 * EVERY, "beside it").await;
+        let sent = site.sent(from);
+        let own: Vec<_> = sent.iter().filter(|sent| sent.to == 1).collect();
+        let asked = own.iter().filter(|sent| sent.lost).count();
+        assert!(asked >= 60, "{requests:?}: {asked}");
+        let mut asked = from;
+        for three in own.windows(3).filter(|three| three[1].lost) {
+            let [last, ask, next] = three else {
+                unreachable!("they are three")
+            };
+            let waited = ask.at.duration_since(asked) >= MINUTE;
+            asked = ask.at;
+            let late = next.at.saturating_duration_since(last.at + EVERY);
+            let held_up = ask.at + one > last.at + EVERY && late > STEP;
+            // One with more attempts may hold the poll up for a timeout.
+            let more = last.lost || next.lost;
+            assert!(waited || more || !held_up, "{requests:?}: {three:?}");
+        }
+        drop((leases, gone));
+        site.stop().await;
+    }
+}
+
+/// An ask that waits for the path between two polls far apart is put off as
+/// a point is added, whose start goes first. It goes after that, and not
+/// only after the next poll.
+#[tokio::test(start_paused = true)]
+async fn an_ask_put_off_goes_between_the_same_polls() {
+    let every = Duration::from_secs(300);
+    for requests in REQUESTS {
+        let one = Duration::from_secs(requests.0);
+        let site = site(false, every, requests).await;
+        site.device(1, |device| {
+            device.loses.objects.push(ai(1));
+            device.late = 2 * STEP;
+        });
+        let mut leases = site.watch(1, 2);
+        tokio::time::sleep(4 * every).await;
+        let before = Instant::now();
+        while !site.sent(before).iter().any(|sent| !sent.lost) {
+            tokio::time::sleep(STEP / 5).await;
+        }
+        // The poll is out; the ask waits behind this one.
+        let turn = hold(&site).await;
+        tokio::time::sleep(STEP).await;
+        let from = Instant::now();
+        leases.push(site.lease(1, 3));
+        tokio::time::sleep(STEP).await;
+        drop(turn);
+        tokio::time::sleep(4 * one).await;
+        let lost: Vec<_> = site.sent(from).iter().map(|sent| sent.lost).collect();
+        let ask = lost.iter().position(|lost| *lost);
+        assert!(ask.is_some_and(|ask| ask > 0), "{requests:?}: {lost:?}");
+        assert_eq!(leases[2].snapshot().state, Phase::Live, "{requests:?}");
+        drop(leases);
+        site.stop().await;
+    }
+}
+
+/// A device that needs one and a half timeouts, polled by two hubs, so its
+/// polls alone take more time than there is. Another device is silent. An
+/// object that didn't answer for a while is found again all the same: its ask
+/// is put off for each poll that comes due, but not for longer than a minute.
+#[tokio::test(start_paused = true)]
+async fn an_ask_goes_where_the_polls_leave_no_time() {
+    let (requests, one) = ((6, 3), Duration::from_secs(6));
+    let site = site(false, EVERY, requests).await;
+    site.device(1, |device| device.late = one * 3 / 2);
+    let options = WatchOptions {
+        subscribe: false,
+        reads: Reads::value(),
+        ..WatchOptions::default()
+    };
+    let another = Hub::new(site.client.clone(), options).unwrap();
+    let mut leases = site.watch(1, 2);
+    leases.extend([1, 2].map(|input| another.watch(point(1, input)).unwrap()));
+    let gone = site.lease(2, 1);
+    tokio::time::sleep(6 * EVERY).await;
+    stay(&leases, &[Phase::Live], EVERY, "started").await;
+    site.device(2, |device| device.silent = true);
+    site.device(1, |device| device.loses.objects.push(ai(1)));
+    let silent = |lease: &Lease| lease.snapshot().state == Phase::Unreachable;
+    let from = Instant::now();
+    while !silent(&leases[0]) || !silent(&leases[2]) || !silent(&gone) {
+        assert!(from.elapsed() <= 60 * EVERY);
+        tokio::time::sleep(STEP).await;
+    }
+    let mut back = Duration::ZERO;
+    for _ in 0..5 {
+        site.device(1, |device| device.loses.objects.clear());
+        let from = Instant::now();
+        while silent(&leases[0]) || silent(&leases[2]) {
+            assert!(from.elapsed() <= 60 * EVERY, "not back");
+            tokio::time::sleep(STEP).await;
+        }
+        back += from.elapsed();
+        site.device(1, |device| device.loses.objects.push(ai(1)));
+        tokio::time::sleep(100 * EVERY).await;
+        assert!(silent(&leases[0]) && silent(&leases[2]));
+        stay(&leases[1..2], &[Phase::Live], EVERY, "beside it").await;
+    }
+    // Each ask has the two attempts that it needs, and not only a fourth.
+    assert!(back <= 5 * 25 * EVERY, "{back:?} for five");
+    drop((leases, gone));
+    assert!(another.shutdown(LONG).await);
+    drop(another);
+    site.stop().await;
 }
 
 /// Fifty local devices, read one after another without a pause, use up the

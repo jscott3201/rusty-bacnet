@@ -8,6 +8,7 @@ use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
 use super::GRACE;
+use super::doubt_tests::{LIVE, hub_ask};
 use super::tests::{ROUTED, log_of, nothing_left, out, polled, there, waits};
 
 /// Units of three requests to `device`, each answered in 20 ms and named
@@ -32,10 +33,10 @@ fn reader(limits: &Arc<RequestLimits>, log: &Log, device: DeviceAddress, watch: 
     let (limits, log) = (Arc::clone(limits), log.clone());
     tokio::spawn(async move {
         loop {
-            let asked = ask(&limits, &log, &device, "reader", ms(20));
+            let (name, time) = ("reader", ms(20));
             match watch {
-                true => for_a_watch(asked).await.0.unwrap(),
-                false => asked.await.unwrap(),
+                true => hub_ask(&limits, &log, (&device, LIVE), name, time).await,
+                false => ask(&limits, &log, &device, name, time).await.unwrap(),
             }
         }
     });

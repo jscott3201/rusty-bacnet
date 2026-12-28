@@ -153,8 +153,7 @@ async fn a_waiting_point_doesnt_make_its_address_a_failing_one() {
 async fn the_note_of_a_waiting_point_goes_by_the_last_answer() {
     let (busy, refuses) = (Failure::BUSY, Failure::UNKNOWN_OBJECT);
     for order in [[busy, refuses, busy], [refuses, busy, refuses]] {
-        let mut lab = start(polling(), REQUESTS[0]).await;
-        lab.rest();
+        let lab = start(polling(), REQUESTS[0]).await;
         fails(&lab, Some(order[0]));
         let lease = lab.hub.watch(following(1)).unwrap();
         settle().await;
@@ -223,9 +222,8 @@ async fn a_note_goes_by_the_last_answer_though_the_mark_is_gone() {
 async fn a_device_that_never_says_its_name_keeps_every_point_waiting() {
     for (rpm, pinned, hours) in [(true, false, 5), (true, true, 2), (false, true, 2)] {
         let what = format!("rpm {rpm}, pinned {pinned}");
-        let mut lab = start(polling(), REQUESTS[0]).await;
+        let lab = start(polling(), REQUESTS[0]).await;
         lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
-        lab.rest();
         fails(&lab, Some(Failure::BUSY));
         let beside = pinned.then(|| lab.hub.watch(object(ai(3))).unwrap());
         let from = Instant::now();

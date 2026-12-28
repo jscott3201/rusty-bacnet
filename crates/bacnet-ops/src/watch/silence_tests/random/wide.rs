@@ -8,9 +8,10 @@
 
 use std::ops::Range;
 
-use super::super::super::test_lab::{RPM, lab_at, object};
+use super::super::super::test_lab::{RPM, object_at};
 use super::super::super::{PointOptions, Why};
 use super::*;
+use crate::DeviceAddress;
 
 /// The seeds of these runs, beside those that found a fault.
 const SEEDS: Range<u64> = 0..4;
@@ -95,6 +96,8 @@ impl Held {
 
 /// What the hubs of a run watch: at most `inputs` points each.
 struct Watched {
+    /// The device.
+    at: DeviceAddress,
     hubs: Vec<Hub<TestTransport>>,
     inputs: u32,
     held: Vec<Held>,
@@ -103,7 +106,7 @@ struct Watched {
 impl Watched {
     fn add(&mut self, hub: usize, inputs: impl IntoIterator<Item = u32>) {
         for input in inputs {
-            let point = vec![(object(ai(input)), PointOptions::default())];
+            let point = vec![(object_at(&self.at, ai(input)), PointOptions::default())];
             let lease = self.hubs[hub].watch_all(point).unwrap().remove(0);
             self.held.push(Held {
                 hub,
@@ -210,7 +213,8 @@ fn manner(rng: &mut Rng, one: Duration, may_be_slow: bool, octets: usize) -> Man
 async fn run((seed, last): Run) {
     // Not the runs the same seeds make elsewhere.
     let mut rng = Rng::new(seed, u64::MAX);
-    let requests = [(6, 3), (6, 3), (1, 3), (3, 0)][rng.below(4)];
+    let (timeout, retries) = [(6, 3), (6, 3), (1, 3), (3, 0)][rng.below(4)];
+    let requests = (timeout, retries, place(seed, FOUND.contains(&(seed, last))));
     let inputs = 4 + rng.below(5);
     let subscribed = match rng.below(10) {
         0 | 1 => inputs,
@@ -233,7 +237,7 @@ async fn run((seed, last): Run) {
     case.lab.rest();
     case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
     if rng.chance(60) {
-        case.lab.client.low_level().clear_devices().await;
+        case.lab.strange().await;
     }
     let mut hubs = vec![case.lab.hub.clone()];
     if rng.chance(30) {
@@ -293,6 +297,7 @@ async fn run((seed, last): Run) {
     );
     look(within, &what);
     let mut watched = Watched {
+        at: case.lab.at.clone(),
         hubs,
         inputs: points,
         held: Vec::new(),
@@ -470,11 +475,11 @@ async fn run((seed, last): Run) {
     }
     // The device takes every size again, so within the hour the test of a
     // limit its silence taught is answered, if the points still fill it.
-    if case.lab.client.rpm_limit(&lab_at()).is_some() {
+    if case.lab.client.rpm_limit(&case.lab.at).is_some() {
         let hour = 60 * MINUTE + 2 * finding;
         look(hour, &what);
         tokio::time::sleep(hour).await;
-        let limit = case.lab.client.rpm_limit(&lab_at());
+        let limit = case.lab.client.rpm_limit(&case.lab.at);
         assert_eq!(limit, None, "{what}: a limit stays");
     }
     let Watched { hubs, held, .. } = watched;

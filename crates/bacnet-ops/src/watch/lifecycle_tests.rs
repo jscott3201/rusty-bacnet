@@ -15,6 +15,7 @@ use super::hub::Phase;
 use super::hub::*;
 use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, routed_at, settle};
 use super::*;
+use crate::client::contact::Contact;
 
 /// The device notifies as soon as it takes a subscription, which can be
 /// before the start job is back with its scheduler: the receiver must
@@ -60,7 +61,8 @@ async fn shutdown_keeps_to_its_wait_with_a_poll_in_flight() {
 async fn no_scheduler_starts_after_the_shutdown() {
     let lab = Lab::start(WatchOptions::default()).await;
     assert!(lab.hub.shutdown(Duration::from_secs(1)).await);
-    let slot = Arc::new(super::shared::DeviceSlot::new());
+    let contact = Contact::of(lab.client.low_level(), lab_at());
+    let slot = Arc::new(super::shared::DeviceSlot::new(contact));
     lab.hub.inner.spawn_device(lab_at(), slot);
     let started = lab.hub.inner.tasks.lock().unwrap().close();
     assert!(started.is_empty(), "nothing started");

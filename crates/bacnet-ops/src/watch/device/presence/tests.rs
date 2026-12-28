@@ -1,7 +1,16 @@
 //! What a silent device makes of its points, on a scheduler built bare
 //! (#3188).
 
-use super::super::bare::{bare, lab, subscribed};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::MacAddr;
+
+use super::super::bare::{add, bare, lab, subscribed};
+use super::{IDENTITY_ROW, Mode, Presence, Probed};
+use crate::client::batch::isolate::ProbeEnd;
+use crate::client::contact::Kind;
 use crate::watch::Why;
 use crate::watch::hub::{Phase, Source};
 
@@ -10,7 +19,6 @@ use crate::watch::hub::{Phase, Source};
 /// One whose object is silent by itself keeps saying that.
 #[tokio::test(start_paused = true)]
 async fn a_point_cut_off_twice_says_what_the_device_did_last() {
-    const FULL: &str = "the table is full";
     let lab = lab(None).await;
     let mut device = bare(&lab);
     subscribed(&lab, &mut device, 1).await;
@@ -22,28 +30,149 @@ async fn a_point_cut_off_twice_says_what_the_device_did_last() {
     };
     let silent = |error: &str| Why::NoAnswer(error.to_string());
 
-    device.went_silent("no answer", Some(FULL.to_string()));
-    assert_eq!(shown(&device), (silent("no answer"), FULL.to_string()));
+    device.went_silent("no answer");
+    assert_eq!(shown(&device), (silent("no answer"), "no answer".into()));
     device.answered();
-    device.went_silent("timed out", None);
+    device.went_silent("timed out");
     assert_eq!(shown(&device).1, "timed out");
-    // While it stays silent, only whether the table is full counts.
-    device.went_silent("timed out again", None);
+    // While it stays silent, nothing changes.
+    device.went_silent("timed out again");
     assert_eq!(shown(&device).1, "timed out");
-    device.went_silent("no answer", Some(FULL.to_string()));
-    assert_eq!(shown(&device).1, FULL);
-    device.went_silent("timed out again", Some("still full".to_string()));
-    assert_eq!(shown(&device).1, FULL);
+    // Answered in between, it says it anew.
     device.answered();
-    device.went_silent("no answer", Some(FULL.to_string()));
-    assert_eq!(shown(&device).1, FULL);
+    device.went_silent("timed out again");
+    assert_eq!(shown(&device).1, "timed out again");
 
     device.answered();
     device.object_silent(1, "not for it");
     let own = shown(&device);
     assert_eq!(own.0, Why::Unanswered);
-    device.went_silent("timed out", None);
+    device.went_silent("timed out");
     assert_eq!(shown(&device), own);
     drop(device);
+    lab.stop().await;
+}
+
+/// A renewal goes by the client's own request, and not as one of the hub's:
+/// unanswered, it leaves the device in doubt for the hub's next requests all
+/// the same.
+#[tokio::test(start_paused = true)]
+async fn a_renewal_left_unanswered_puts_the_device_in_doubt() {
+    let lab = lab(None).await;
+    let mut device = bare(&lab);
+    subscribed(&lab, &mut device, 1).await;
+    device.answered();
+    lab.silent(|silent| silent.next = 100);
+    tokio::time::sleep(Duration::from_secs(320)).await;
+    assert!(!device.slot.contact.in_doubt());
+    device.tick();
+    assert!(device.slot.contact.in_doubt());
+    assert_eq!(device.line.presence(), Presence::InDoubt);
+    drop(device);
+    lab.stop().await;
+}
+
+/// Which way it goes, whether it is the question which instance the device
+/// is, and whether it has all the client's attempts.
+type Asked = (u8, bool, bool);
+
+/// The next `count` probes of the silent `device`, none of them answered.
+/// Where a unit waits each time (`units`) none goes with more attempts than
+/// any other.
+fn probed(device: &mut super::Device<TestTransport>, count: usize, units: bool) -> Vec<Asked> {
+    let asked = (0..count).map(|_| {
+        let probes = device.silent_probe();
+        let way = device.slot.contact.kept(Kind::Quiet).unwrap();
+        device.slot.contact.missed(Kind::Quiet);
+        let (point, question) = (probes.targets.first(), probes.question.is_some());
+        assert_eq!(point.is_none(), question);
+        let missed = vec![point.map_or(IDENTITY_ROW, |point| point.key)];
+        device.line.short = units && probes.in_full;
+        let end = ProbeEnd::Silent(None);
+        device.probes_done(Probed { missed, end });
+        (way[0], question, probes.in_full && !units)
+    });
+    asked.collect()
+}
+
+/// A silent device two ways may lead to: any 16 probes in a row, from
+/// whichever on, are all eight that differ in the way, in what they ask for
+/// and in how long. So they are while units keep the longer ones short: then
+/// there are four. The first after the announcement goes the way that named,
+/// and the next the other.
+#[tokio::test(start_paused = true)]
+async fn sixteen_probes_ask_for_everything_both_ways_at_both_lengths() {
+    let lab = lab(None).await;
+    let [old, new] = [1, 2].map(|n| MacAddr::from_slice(&[n]));
+    for units in [false, true] {
+        // How many went before that one, and what the last request before
+        // the silence was.
+        for before in 0..16 {
+            for name_last in [false, true] {
+                let mut device = bare(&lab);
+                for process in [1, 2] {
+                    add(&mut device, process, process.into(), Mode::Polled);
+                }
+                device.slot.contact.learn(&old);
+                device.slot.contact.kept(Kind::Usual);
+                device.slot.contact.answered();
+                device.line.name_last = name_last;
+                device.went_silent("no answer");
+                probed(&mut device, before, false);
+                device.slot.contact.learn(&new);
+                let asked = probed(&mut device, 80, units);
+                let what = format!("{before} before, {name_last}, {units}: {asked:?}");
+                assert_eq!((asked[0].0, asked[1].0), (2, 1), "{what}");
+                for some in asked.windows(16) {
+                    let all: BTreeSet<_> = some.iter().collect();
+                    assert_eq!(all.len(), if units { 4 } else { 8 }, "{what}");
+                }
+            }
+        }
+    }
+    lab.stop().await;
+}
+
+/// Its points take the longer ones among those in turn, each both ways one
+/// after another; and one after another where one way leads there.
+#[tokio::test(start_paused = true)]
+async fn each_point_has_a_longer_probe_each_way() {
+    let lab = lab(None).await;
+    for ways in [1, 2] {
+        for points in 1..=4 {
+            let mut device = bare(&lab);
+            for process in 1..=points {
+                add(&mut device, process, process.into(), Mode::Polled);
+            }
+            for n in 1..=ways {
+                device.slot.contact.learn(&MacAddr::from_slice(&[n]));
+                device.slot.contact.kept(Kind::Usual);
+                if n == 1 {
+                    device.slot.contact.answered();
+                }
+            }
+            device.went_silent("no answer");
+            let mut asked = Vec::new();
+            while asked.len() < 2 * usize::try_from(points).unwrap() {
+                let probes = device.silent_probe();
+                let point = probes.targets.first().filter(|_| probes.in_full);
+                let point = point.map(|point| point.key);
+                let [(way, ..)] = probed(&mut device, 1, false)[..] else {
+                    unreachable!("one was asked for");
+                };
+                asked.extend(point.map(|point| (point, way)));
+            }
+            let round = |times| (1..=points).flat_map(move |point| vec![point; times]);
+            let order: Vec<_> = asked.iter().map(|(point, _)| *point).collect();
+            let expected: Vec<_> = match ways {
+                1 => round(1).chain(round(1)).collect(),
+                _ => round(2).collect(),
+            };
+            assert_eq!(order, expected, "{asked:?}");
+            let different: BTreeSet<_> = asked.iter().collect();
+            let count = usize::from(ways) * usize::try_from(points).unwrap();
+            assert_eq!(different.len(), count, "{asked:?}");
+        }
+    }
     lab.stop().await;
 }

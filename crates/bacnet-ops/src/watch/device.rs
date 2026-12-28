@@ -57,6 +57,7 @@ mod alone;
 mod bare;
 mod follow;
 mod identity;
+mod job;
 mod missing;
 mod moves;
 mod naming;
@@ -67,16 +68,15 @@ mod slots;
 mod splits;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent, Station};
+use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent};
+use bacnet_client::host::renewal_error;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
-use tokio::sync::broadcast::{self, error::TryRecvError};
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::Why;
@@ -90,7 +90,8 @@ use crate::client::batch::isolate::Probed;
 use crate::client::{failed_locally, unreachable};
 use crate::device::DeviceAddress;
 use crate::format::PropertyError;
-use crate::limits::{charged, for_a_watch};
+use crate::limits::charged;
+use job::Job;
 use presence::Silence;
 
 /// How often the scheduler looks at renewals and what is due.
@@ -123,8 +124,6 @@ struct Row {
     shared: Arc<Shared>,
     running: Running,
     mode: Mode,
-    /// Where its device is, once a start has looked it up.
-    target: Option<Station>,
     /// Removed while starting: cancel once the start ends.
     removing: bool,
     /// Given up because the device of this instance answers elsewhere
@@ -167,9 +166,15 @@ enum Op {
         shared: Arc<Shared>,
         /// What the cancel keeps counted until it ends.
         holder: Holder,
-        target: Station,
-        managed: Option<ManagedCovSubscription>,
+        managed: Option<jobs::Renewing>,
     },
+}
+
+impl Op {
+    /// Whether it goes only while the device answers: a start or a cancel.
+    fn waits(&self) -> bool {
+        matches!(self, Self::Start(_) | Self::Cancel { .. })
+    }
 }
 
 /// What a cancel holds until it ends.
@@ -203,8 +208,6 @@ enum Done {
     /// What came of a request sent to test what the device's silence taught.
     Tested(alone::Tested, Result<(), Error>),
 }
-
-type Job = Pin<Box<dyn Future<Output = Done> + Send>>;
 
 struct Device<T: TransportPort + 'static> {
     inner: Arc<Inner<T>>,
@@ -251,13 +254,15 @@ pub(super) async fn run<T: TransportPort + 'static>(
         moves: moves::Moves::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
-        line: presence::Line::default(),
+        line: presence::Line::new(slot.contact.tries()),
         schedule: schedule::Schedule::default(),
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
         splits: splits::Splits::default(),
     };
-    let mut job = None;
+    let mut job: Option<Job> = None;
+    // Told of silent devices behind the same router that answer again.
+    let mut back = device.inner.client.limits().back(device.address.network());
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -271,9 +276,13 @@ pub(super) async fn run<T: TransportPort + 'static>(
         device.heard();
         device.reap();
         device.rebalance();
+        if job.as_ref().is_some_and(|job| device.gives_way(job))
+            && let Some(job) = job.take()
+        {
+            device.put_off(job);
+        }
         if job.is_none() {
-            // Each request the hub sends goes in one of these.
-            job = device.launch().map(|job| Box::pin(for_a_watch(job)));
+            job = device.launch();
         }
         if job.is_none() && device.rows.is_empty() && device.ops.is_empty() {
             #[cfg(test)]
@@ -316,21 +325,36 @@ pub(super) async fn run<T: TransportPort + 'static>(
         // A poll, or a silent device's probe, goes at its instant, not at
         // the tick after it.
         let now = Instant::now();
-        let next = match device.line.is_silent() {
+        let silent = device.line.is_silent();
+        let next = match silent {
             true => device.line.next(now),
             false => device.schedule.next(now),
         };
-        let next = next.filter(|_| job.is_none());
+        let next = next.filter(|_| job.as_ref().is_none_or(|job| device.may_put_off(job)));
+        let room = job.as_ref().and_then(|job| device.waits_until(job));
+        let next = room.or(next);
+        // Only what is told while it is silent matters.
+        if let Some(back) = back.as_mut().filter(|_| !silent) {
+            back.mark_unchanged();
+        }
         // Unbiased: a flood of wake-ups can't keep the job or the tick
         // unpolled. Any order is safe, as each turn takes in everything
         // noted before it waits, and a wake-up not taken stays stored.
         tokio::select! {
             () = slot.wake.notified() => {}
-            (done, went) = async { job.as_mut().expect("guarded by the arm's condition").await },
+            done = async { job.as_mut().expect("guarded by the arm's condition").await },
                 if job.is_some() =>
             {
-                job = None;
+                let went = job.take().and_then(|job| device.went(&job));
                 device.done(done, went);
+            }
+            told = async { back.as_mut().expect("guarded by the arm's condition").changed().await },
+                if silent && back.is_some() =>
+            {
+                match told {
+                    Ok(()) => device.line.probe_now(),
+                    Err(_) => back = None,
+                }
             }
             () = tokio::time::sleep_until(next.unwrap_or(now)), if next.is_some() => {}
             _ = tick.tick() => device.tick(),
@@ -351,7 +375,6 @@ impl<T: TransportPort + 'static> Device<T> {
                 shared,
                 running,
                 mode: Mode::Queued,
-                target: None,
                 removing: false,
                 moved: None,
                 unsaid: false,
@@ -401,7 +424,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         let managed = match std::mem::replace(&mut row.mode, Mode::Gone) {
-            Mode::Cov(managed, _) => Some(*managed),
+            Mode::Cov(managed, events) => Some((managed, events)),
             _ => None,
         };
         self.cancel(row, managed);
@@ -409,23 +432,19 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Queue `row`'s cancel if it holds or may hold a subscription;
     /// otherwise it is done.
-    fn cancel(&mut self, row: Row, managed: Option<ManagedCovSubscription>) {
-        let held = managed.is_some() || self.lingering.uncancelled(row.shared.process);
-        match (held, row.target.clone()) {
-            (true, Some(target)) => {
-                let shared = Arc::clone(&row.shared);
-                self.queue_cancel(&shared, Holder::Row(Box::new(row)), target, managed);
-            }
-            _ => self.finish(row),
+    fn cancel(&mut self, row: Row, managed: Option<jobs::Renewing>) {
+        if managed.is_none() && !self.lingering.uncancelled(row.shared.process) {
+            return self.finish(row);
         }
+        let shared = Arc::clone(&row.shared);
+        self.queue_cancel(&shared, Holder::Row(Box::new(row)), managed);
     }
 
     fn queue_cancel(
         &mut self,
         shared: &Arc<Shared>,
         holder: Holder,
-        target: Station,
-        managed: Option<ManagedCovSubscription>,
+        managed: Option<jobs::Renewing>,
     ) {
         self.lingering.cancelling(shared.process, managed.is_some());
         self.inner
@@ -435,7 +454,6 @@ impl<T: TransportPort + 'static> Device<T> {
         self.ops.push_back(Op::Cancel {
             shared: Arc::clone(shared),
             holder,
-            target,
             managed,
         });
     }
@@ -465,9 +483,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.line.is_silent() && self.rows.is_empty() {
             self.drop_cancels();
         }
-        let waits = |op: &Op| matches!(op, Op::Start(_) | Op::Cancel { .. });
         if self.line.is_silent() {
-            if let Some(op) = self.take_op(|op| !waits(op)) {
+            if let Some(op) = self.take_op(|op| !op.waits()) {
                 return self.run(op);
             }
             if self.cancel_goes()
@@ -482,7 +499,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         loop {
             let held = self.starts_wait();
-            if let Some(op) = self.take_op(|op| !held || !waits(op)) {
+            if let Some(op) = self.take_op(|op| !held || !op.waits()) {
                 return self.run(op);
             }
             if let Some(job) = self.poll_job() {
@@ -518,7 +535,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 let row = self.rows.get_mut(&process)?;
                 row.alone.restart();
                 let asking = Asking {
-                    attempts: self.line.start_goes(row.alone.answers()),
+                    attempts: self
+                        .line
+                        .start_goes(row.alone.answers(), row.alone.needed.take()),
                     slot,
                     name,
                     unsaid: self.line.unsaid(),
@@ -534,7 +553,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.shared.lock().reference.restart();
                 let shared = Arc::clone(&row.shared);
                 let address = self.address.clone();
-                Some(Box::pin(async move {
+                Some(self.job(async move {
                     let start = jobs::start(inner, shared, address, asking);
                     let started = charged(account, start).await;
                     Done::Started(process, Box::new(started))
@@ -542,7 +561,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             Op::Locate(instance) => {
                 let address = self.address.clone();
-                Some(Box::pin(async move {
+                Some(self.job(async move {
                     Done::Located(instance, jobs::locate(inner, address, instance).await)
                 }))
             }
@@ -552,13 +571,12 @@ impl<T: TransportPort + 'static> Device<T> {
             Op::Cancel {
                 shared,
                 holder,
-                target,
                 managed,
             } => {
                 let process = shared.process;
                 let point = (shared.point.clone(), shared.sends(), self.address.clone());
-                Some(Box::pin(async move {
-                    let ended = jobs::cancel(inner, process, point, target, managed).await;
+                Some(self.job(async move {
+                    let ended = jobs::cancel(inner, process, point, managed).await;
                     Done::Cancelled(process, holder, ended)
                 }))
             }
@@ -628,8 +646,6 @@ impl<T: TransportPort + 'static> Device<T> {
 
     fn started(&mut self, process: u32, mut started: Started, took: Duration) {
         self.asked_along(started.naming, true);
-        // Whatever becomes of the point.
-        self.line.placed |= started.target.is_some();
         let silence = self.first_unanswered(process, &mut started);
         if self.started_elsewhere(process, &started) {
             return;
@@ -652,14 +668,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let shared = Arc::clone(&row.shared);
         let leaving = row.removing || shared.is_stopped();
         // An unanswered subscription may have reached the device.
-        if may_hold(&started.outcome) && !matches!(started.outcome, Outcome::Asked(Ok(_))) {
+        let unheld = !matches!(started.outcome, Outcome::Asked(Ok(_)));
+        if unheld && (started.asked_again || may_hold(&started.outcome)) {
             self.lingering.lapses(process);
-        }
-        // The job noted the address for the receiver. A retry can fail
-        // before finding the device; keep the address a cancel of an
-        // earlier attempt's subscription needs.
-        if let Some(target) = &started.target {
-            row.target = Some(target.clone());
         }
         {
             let mut entry = shared.lock();
@@ -737,7 +748,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let refusal = match started.outcome {
             Outcome::Asked(Ok(managed)) if leaving => {
                 let row = self.rows.remove(&process).expect("looked up above");
-                self.cancel(row, Some(managed));
+                let events = managed.events();
+                self.cancel(row, Some((Box::new(managed), events)));
                 return;
             }
             Outcome::Asked(Ok(managed)) => {
@@ -833,29 +845,29 @@ impl<T: TransportPort + 'static> Device<T> {
             let Mode::Cov(managed, events) = &mut row.mode else {
                 continue;
             };
-            loop {
-                match events.try_recv() {
-                    Ok(ManagedCovSubscriptionEvent::Renewed { .. }) => {
-                        row.shared.lock().snapshot.renewals += 1;
-                    }
-                    Ok(_) | Err(TryRecvError::Lagged(_)) => {}
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                }
+            let renewals = jobs::renewals(events);
+            if renewals > 0 {
+                row.shared.lock().snapshot.renewals += renewals;
+                self.slot.contact.renewed(&managed.station());
             }
             if !managed.is_finished() {
                 continue;
             }
             let failed = match managed.last_event() {
-                Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) => {
-                    // Its text doesn't say whether the device was silent,
-                    // or its object: the point is asked alone first
-                    // ([`alone`]).
-                    row.alone.unproven();
-                    self.line.doubt();
-                    Some(error.to_string())
-                }
+                Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) => Some(error),
                 _ => None,
             };
+            // Refused by the device, which is an answer, or failed by the
+            // client, it says nothing of whether the device is there.
+            let unanswered = renewal_error(managed).is_some_and(unreachable);
+            let stays = failed.is_some() && !unanswered;
+            if unanswered {
+                // The device was silent, or its object: the point is asked
+                // alone first ([`alone`]).
+                row.alone.unproven();
+                self.line.doubt();
+                self.slot.contact.doubt();
+            }
             let why = Why::Lapsed(failed);
             let note = why.note(&self.address);
             let wait = retry_cov.first;
@@ -869,9 +881,15 @@ impl<T: TransportPort + 'static> Device<T> {
             // The failed renewal may have reached the device.
             self.lingering.lapses(*process);
             row.resubscribe = Some((now + wait, wait));
-            row.shared.lock().snapshot.why = Some(why);
-            row.shared
-                .set_state(seq, Some(Source::Poll), Phase::Unreachable, note);
+            let state = {
+                let mut entry = row.shared.lock();
+                entry.snapshot.why = Some(why);
+                match stays {
+                    true => entry.snapshot.state,
+                    false => Phase::Unreachable,
+                }
+            };
+            row.shared.set_state(seq, Some(Source::Poll), state, note);
         }
     }
 }

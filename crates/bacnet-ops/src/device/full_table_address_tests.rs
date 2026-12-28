@@ -478,94 +478,65 @@ async fn a_watch_names_the_full_table_while_it_is_full() {
     lab.stop().await;
 }
 
-/// The lab with [`far`]'s row in the table and then gone, with the station,
-/// so nothing brings it back: what `watched` watches while the row is there,
-/// and the table `filled` after that or left empty.
-async fn row_gone<W>(
-    filled: bool,
-    watched: impl FnOnce(&Client<TestTransport>) -> W,
-) -> (Routed, W) {
-    let mut lab = Routed::new(|near| near.port(1)).await;
-    let on_two = lab.servers.remove(0);
-    lab.discover().await;
-    let watched = watched(&lab.client);
-    past_provisional().await;
-    stop(vec![on_two]).await;
-    lab.client.low_level().clear_devices().await;
-    if filled {
-        fill(&lab.near, lab.client.low_level()).await;
-    }
-    (lab, watched)
-}
-
-/// The station's row goes while its points are watched, one subscribed and
-/// one polled. They turn unreachable alike with the table full and with
-/// room, for the same reasons; only the note differs, and changes as the
-/// table fills and empties. A point that follows the instance isn't told of
-/// the table, which keeps room for the answer of its device.
+/// The station's row goes while its points are watched, polled and
+/// subscribed: the hub kept the way there. So every poll and renewal goes and
+/// is answered, whether the table is full by then or not, a point added now
+/// is read, and none changes state. Once the station is gone they are
+/// unreachable for that, and no note blames the table.
 #[tokio::test(start_paused = true)]
-async fn a_watched_station_whose_row_goes_names_the_full_table() {
-    let mut after = Vec::new();
+async fn a_watched_station_whose_row_goes_is_asked_the_way_it_was() {
     for filled in [false, true] {
-        let (lab, (hubs, leases)) = row_gone(filled, |client| {
-            // The second point of the first hub finds no subscription left.
-            let one = WatchOptions {
-                max_subscriptions: Some(1),
-                ..WatchOptions::default()
-            };
-            let hubs = [one, WatchOptions::default()]
-                .map(|options| Hub::new(client.clone(), options).unwrap());
-            let follows = Binding::Follows {
-                instance: N,
-                network: Some(2),
-            };
-            let leases = [
-                hubs[0].watch(point(Binding::At(far()))).unwrap(),
-                hubs[0].watch(property(PropertyIdentifier::UNITS)).unwrap(),
-                hubs[1].watch(point(follows)).unwrap(),
-            ];
-            (hubs, leases)
-        })
-        .await;
-        let low = lab.client.low_level();
-        let notes = || {
-            leases.each_ref().map(|lease| {
-                let snapshot = lease.snapshot();
-                (snapshot.state == Phase::Unreachable).then(|| names_the_table(snapshot.note))
-            })
+        let mut lab = Routed::new(|near| near.port(1)).await;
+        let on_two = lab.servers.remove(0);
+        lab.discover().await;
+        // The second point of the first hub finds no subscription left.
+        let one = WatchOptions {
+            max_subscriptions: Some(1),
+            ..WatchOptions::default()
         };
-        // One added now has no reason of its own from before.
+        let hubs = [one, WatchOptions::default()]
+            .map(|options| Hub::new(lab.client.clone(), options).unwrap());
+        let follows = Binding::Follows {
+            instance: N,
+            network: Some(2),
+        };
+        let mut leases = vec![
+            hubs[0].watch(point(Binding::At(far()))).unwrap(),
+            hubs[0].watch(property(PropertyIdentifier::UNITS)).unwrap(),
+            hubs[1].watch(point(follows)).unwrap(),
+        ];
+        past_provisional().await;
+        let low = lab.client.low_level();
+        low.clear_devices().await;
+        if filled {
+            fill(&lab.near, low).await;
+        }
         let added = property(PropertyIdentifier::OUT_OF_SERVICE);
-        let added = hubs[0].watch(added).unwrap();
-        while leases[1].snapshot().state == Phase::Live {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        leases.push(hubs[0].watch(added).unwrap());
+        settle().await;
+        // Two lifetimes.
+        for _ in 0..600 {
+            for lease in &leases {
+                assert_eq!(lease.snapshot().state, Phase::Live, "{filled}");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        // Nothing asks for the following one before its next renewal.
-        assert_eq!(notes(), [Some(filled), Some(filled), None]);
-        let stands = leases.each_ref().map(standing);
-        match filled {
-            true => low.clear_devices().await,
-            false => fill(&lab.near, low).await,
+        let renewed = [0, 2].map(|at| leases[at].snapshot().renewals);
+        assert!(renewed.iter().all(|renewed| *renewed >= 2), "{renewed:?}");
+        let silent = low.get_device_at(2, far().mac()).await;
+        assert!(silent.is_none(), "nothing brought the row back");
+
+        stop(vec![on_two]).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        for lease in &leases {
+            let snapshot = lease.snapshot();
+            assert_eq!(snapshot.state, Phase::Unreachable, "{snapshot:?}");
+            let note = snapshot.note.expect("why it is unreachable");
+            assert!(!note.contains("table"), "{note}");
         }
-        tokio::time::sleep(Duration::from_secs(61)).await;
-        assert_eq!(notes(), [Some(!filled), Some(!filled), None]);
-        assert_eq!(leases.each_ref().map(standing), stands);
-        let added = standing(&added);
-        assert!(matches!(added.2, Some(Why::NoAnswer(_))), "{added:?}");
-        after.push((stands, added));
-        // Past that, when each is polled.
-        if !filled {
-            tokio::time::sleep(Duration::from_secs(300)).await;
-            assert_eq!(notes(), [Some(true), Some(true), Some(false)]);
-        }
-        drop(hubs);
+        drop((leases, hubs));
         lab.stop().await;
     }
-    assert_eq!(after[0], after[1]);
-    let [cov, polled, _] = &after[0].0;
-    let unreachable = Phase::Unreachable;
-    assert_eq!((cov.0, cov.1), (unreachable, Some(Source::Cov)));
-    assert_eq!((polled.0, polled.1), (unreachable, Some(Source::Poll)));
 }
 
 /// A silent station whose row the full table holds has a way there: the
@@ -591,42 +562,4 @@ async fn a_silent_station_with_a_row_is_silent_in_a_full_table() {
     let note = snapshot.note.expect("why it is unreachable");
     assert!(!note.contains("table"), "{note}");
     lab.stop().await;
-}
-
-/// A point with no other beside it. Polled, the next poll finds no way to
-/// its device. Subscribed, its next renewal fails, and asked alone then it
-/// has no way there either: that is the device's silence, as in a poll. So
-/// the note says at once what is known of the table, not first at the next
-/// probe or when the point is subscribed again.
-#[tokio::test(start_paused = true)]
-async fn a_lone_point_with_no_way_left_names_the_full_table() {
-    for (subscribe, filled) in [(false, false), (false, true), (true, false), (true, true)] {
-        let (lab, (hub, lease)) = row_gone(filled, |client| {
-            let options = WatchOptions {
-                subscribe,
-                ..WatchOptions::default()
-            };
-            let hub = Hub::new(client.clone(), options).unwrap();
-            let lease = hub.watch(point(Binding::At(far()))).unwrap();
-            (hub, lease)
-        })
-        .await;
-        let tenth = Duration::from_millis(100);
-        while lease.snapshot().state == Phase::Live {
-            tokio::time::sleep(tenth).await;
-        }
-        let failed = standing(&lease);
-        match &failed.2 {
-            Some(Why::PollOnly) => assert!(!subscribe),
-            Some(Why::Lapsed(Some(_))) => assert!(subscribe),
-            why => panic!("{why:?}"),
-        }
-        while lease.snapshot().note.unwrap().contains("renewal failed") {
-            tokio::time::sleep(tenth).await;
-        }
-        assert_eq!(names_the_table(lease.snapshot().note), filled);
-        assert_eq!(standing(&lease), failed);
-        drop(hub);
-        lab.stop().await;
-    }
 }

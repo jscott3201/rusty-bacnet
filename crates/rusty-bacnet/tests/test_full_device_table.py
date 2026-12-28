@@ -32,6 +32,7 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.who_is = []
+        self.reads = 0
 
         def handle(datagram, source):
             if datagram[:2] == b"\x81\x05":  # Register-Foreign-Device: accept
@@ -45,6 +46,7 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
             if datagram[:2] != b"\x81\x0a":
                 return None
             request = request_of(datagram)
+            self.reads += request["dnet"] == 5
             reply = answer(request["dnet"], request["dadr"], request, value=7)
             return reply and [reply]
 
@@ -182,6 +184,11 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
                 if update.state == "unreachable" and ("is full" in update.note) == full:
                     return update
 
+        async def unreachable(watch):
+            async for update in watch:
+                if update.state == "unreachable":
+                    return update
+
         async def read(watch):
             """The reason and the note of the next update of the point polled
             and read."""
@@ -205,14 +212,17 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
             # note is the one of the reason.
             await self.client.device("5:0x0a")
             self.assertEqual(await read(watch), ("poll-only", self.POLLS))
-            # The way goes while the point is live. Back by a poll, it says
-            # the same.
+            # The client forgets the way while the point is live. The watch
+            # keeps it, so the point is polled on, and nothing asks for the
+            # station again.
             await self.client.clear_devices()
-            update = await noted(watch, False)
-            self.assertIn("5:0x0A is not known", update.note)
-            self.assertEqual(update.why.kind, "poll-only")
-            await self.client.device("5:0x0a")
-            self.assertEqual(await read(watch), ("poll-only", self.POLLS))
+            asked, read_by_now = len(self.who_is), self.reads
+            gone = asyncio.create_task(unreachable(watch))
+            while self.reads < read_by_now + 3:
+                await asyncio.sleep(0.05)
+            self.assertFalse(gone.done())
+            gone.cancel()
+            self.assertEqual((await self.rows(), len(self.who_is)), ({}, asked))
 
     async def test_a_silent_station_is_called_silent_in_a_full_table(self):
         # Nothing on network 6 answers, so no I-Am was dropped: the table

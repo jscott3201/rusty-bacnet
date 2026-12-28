@@ -27,6 +27,7 @@
 
 mod account;
 mod gate;
+mod hub;
 mod pace;
 mod path;
 pub mod records;
@@ -51,8 +52,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use self::gate::DeviceGate;
+pub(crate) use self::hub::{HubAsk, Went, Whom};
 use self::pace::{Layer, Networks, Slots, Tickets, spacing};
-pub(crate) use self::path::for_a_watch;
 use self::path::{Path, PathTurn};
 use self::schedule::{Class, Ticket};
 pub(crate) use self::unit::kept_together;
@@ -319,7 +320,8 @@ impl RequestLimits {
             let mut wait = unit.elsewhere(self, (network, &gate), agent);
             return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
         }
-        let wait = pin!(self.single((network, &gate), agent, false, None));
+        let mut tickets = Tickets::new(Class::Other);
+        let wait = pin!(self.single((network, &gate), &mut tickets, agent, false, None));
         paid(account.as_deref(), None, wait).await
     }
 
@@ -554,7 +556,7 @@ fn went(account: Option<&Account>, token: Option<Refund<'_>>, start: Instant) {
         account.count_request();
         account::waited(account, start.elapsed());
     }
-    path::goes_now();
+    hub::goes_now();
 }
 
 #[cfg(test)]

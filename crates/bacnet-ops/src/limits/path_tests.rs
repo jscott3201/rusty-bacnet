@@ -9,6 +9,7 @@ use std::task::{Context, Poll, Waker};
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
+use super::doubt_tests::{LIVE, hub_ask};
 use super::{Ask, Rank};
 
 /// The network behind a router that the devices are on.
@@ -296,8 +297,8 @@ async fn a_unit_goes_first_on_the_path_and_doesnt_keep_it() {
 /// for 20 ms.
 pub(super) async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32, name: &str) {
     let (limits, log, name) = (Arc::clone(limits), log.clone(), name.to_string());
-    let asked = async move { ask(&limits, &log, &there(device), &name, ms(20)).await };
-    tokio::spawn(for_a_watch(asked));
+    let asked = async move { hub_ask(&limits, &log, (&there(device), LIVE), &name, ms(20)).await };
+    tokio::spawn(asked);
     tokio::task::yield_now().await;
 }
 
@@ -368,11 +369,11 @@ async fn only_the_path_puts_own_requests_first() {
     for (device, watch) in [(1, false), (2, true), (3, false), (4, true)] {
         let (limits, log) = (Arc::clone(&limits), log.clone());
         let name = format!("{device}");
-        let asked = async move { ask(&limits, &log, &at(0, device), &name, ms(0)).await };
         tokio::spawn(async move {
+            let device = at(0, device);
             match watch {
-                true => for_a_watch(asked).await.0,
-                false => asked.await,
+                true => hub_ask(&limits, &log, (&device, LIVE), &name, ms(0)).await,
+                false => ask(&limits, &log, &device, &name, ms(0)).await.unwrap(),
             }
         });
         tokio::task::yield_now().await;

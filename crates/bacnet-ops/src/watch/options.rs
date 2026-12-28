@@ -70,10 +70,9 @@ impl Backoff {
 
 /// What a watch does with a point whose device no way was ever known to: one
 /// on a remote network the discovery table has held no router for since the
-/// point was watched. A device whose way was known once and went is silent,
-/// whichever this is: its points stay
-/// [`Phase::Unreachable`](super::hub::Phase::Unreachable) and are read again
-/// once it answers (#3188).
+/// point was watched. Of a device whose way was known once the hub keeps that,
+/// whichever this is, as the client forgets it ten minutes after the device's
+/// last word (#3188).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingDevice {
     /// Give the point up: [`Phase::Gone`](super::hub::Phase::Gone).
@@ -190,6 +189,14 @@ pub struct WatchOptions {
     /// the defaults, with 10 s between polls, a point whose object alone
     /// takes two attempts to answer is found again, and one that takes three
     /// isn't while others are polled.
+    ///
+    /// Behind a router all that is silent there shares a quarter of the
+    /// network's time, so the next probe of a device can come far later than
+    /// `poll_backoff` says: at the client's default timeout and retries about
+    /// 40 s later for each silent device or point there, and 96 s at the
+    /// most. That is more than the default wait from the second one on; with
+    /// ten it is 7 minutes, and up to 16. With a timeout of 3 s and no
+    /// retries it is 12 s for each, more than that wait from the sixth on.
     pub silent_after: u8,
     /// After a subscription failed for want of an answer (rather than a
     /// refusal), a renewal failed, or a check read found a subscription

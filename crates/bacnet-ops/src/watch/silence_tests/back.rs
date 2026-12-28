@@ -10,11 +10,12 @@ use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
 use super::super::hub::{Backoff, Hub, Lease, MissingDevice, Phase, Source, WatchOptions};
-use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, object, routed_at, settle};
+use super::super::test_cases::by_case;
+use super::super::test_lab::{Place, RP, RPM, SUBSCRIBE_COV, ai, object, routed_at, settle};
 use super::super::{Binding, Point, PointOptions, Why};
 use super::{
-    Case, EVERY, REQUESTS, TICK, asks_between, is_live, is_unreachable, live, polling, unanswered,
-    values, wait,
+    Case, EVERY, REQUESTS, Requests, TICK, asks_between, is_live, is_unreachable, live, polling,
+    unanswered, values, wait,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -26,7 +27,11 @@ fn slow(one: Duration) -> Duration {
 }
 
 /// The timings under which a slow device's answer is taken at all.
-const RETRIED: [(u64, u8); 2] = [(1, 3), (6, 3)];
+const RETRIED: [Requests; 3] = [
+    (1, 3, Place::Local),
+    (6, 3, Place::Local),
+    (6, 3, Place::Routed),
+];
 
 /// Stops a hub that asks without end, `more` requests from now.
 fn stop_after(case: &Case, more: usize) {
@@ -55,9 +60,9 @@ async fn a_question_refused_when_asked_alone_is_settled() {
             subscribe,
             ..WatchOptions::default()
         };
-        let case = Case::start(3, options, (3, 0)).await;
+        let case = Case::start(3, options, REQUESTS[1]).await;
         case.lab.silent(|silent| silent.wildcard = true);
-        case.lab.client.low_level().clear_devices().await;
+        case.lab.strange().await;
         let leases = case.watch(3);
         wait(MINUTE, "started", || all_live(&leases)).await;
         tokio::time::sleep(HOUR - 2 * MINUTE).await;
@@ -101,7 +106,8 @@ async fn a_question_refused_in_a_poll_and_ignored_alone_hides_no_device() {
             .silent(|silent| silent.next = usize::from(requests.1) + 1);
         let silent = || leases.iter().any(is_unreachable);
         wait(EVERY + case.budget + case.one + TICK, "silent", silent).await;
-        wait(EVERY + TICK, "back", || all_live(&leases)).await;
+        let within = case.waits(EVERY) + TICK;
+        wait(within, "back", || all_live(&leases)).await;
         drop(leases);
         case.lab.stop().await;
     }
@@ -171,14 +177,17 @@ async fn a_device_that_got_slow_in_its_silence_is_found() {
 
 /// An object slower than the rest of its device: a lost poll, looked into
 /// one point at a time, doesn't make it a silent one, though the probe
-/// before it was answered in time.
+/// before it was answered in time. On a device behind a router, whose other
+/// points were just answered at once, it starts as the first longer ask of
+/// it goes, the fourth.
 #[tokio::test(start_paused = true)]
 async fn a_slow_object_survives_a_lost_poll() {
     for requests in RETRIED {
         let case = Case::start(3, polling(), requests).await;
         case.lab.quirks.late.lock().unwrap().object = Some((ai(2), slow(case.one)));
         let leases = case.watch(3);
-        wait(MINUTE, "started", || all_live(&leases)).await;
+        let within = if case.is_routed() { 5 * MINUTE } else { MINUTE };
+        wait(within, "started", || all_live(&leases)).await;
         tokio::time::sleep(2 * EVERY).await;
         for _ in 0..3 {
             case.lab
@@ -212,7 +221,7 @@ async fn a_silent_object_that_got_slow_is_found_between_the_polls() {
             poll_every: every,
             ..polling()
         };
-        let case = Case::start(3, options, (6, 3)).await;
+        let case = Case::start(3, options, REQUESTS[2]).await;
         case.lab.silent(|silent| silent.objects = vec![ai(2)]);
         let leases = if polled {
             case.watch(3)
@@ -254,7 +263,7 @@ async fn a_silent_object_that_got_slow_is_found_between_the_polls() {
 /// ask as long as it needs; each fourth has it all the same.
 #[tokio::test(start_paused = true)]
 async fn a_point_of_a_slow_device_is_found_where_its_polls_leave_no_room() {
-    let case = Case::start(3, polling(), (6, 3)).await;
+    let case = Case::start(3, polling(), REQUESTS[2]).await;
     let late = slow(case.one);
     case.lab.quirks.late.lock().unwrap().all = late;
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
@@ -288,7 +297,7 @@ async fn a_point_of_a_slow_device_is_found_where_its_polls_leave_no_room() {
 /// needed, as the other points wait for them, and twice each fourth time.
 #[tokio::test(start_paused = true)]
 async fn a_silent_object_takes_little_of_a_slow_devices_time() {
-    let case = Case::start(3, polling(), (6, 3)).await;
+    let case = Case::start(3, polling(), REQUESTS[2]).await;
     let late = slow(case.one);
     case.lab.quirks.late.lock().unwrap().all = late;
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
@@ -320,7 +329,7 @@ async fn a_silent_object_takes_little_of_a_slow_devices_time() {
 /// poll, and so is the device probed once it is silent.
 #[tokio::test(start_paused = true)]
 async fn one_busy_moment_makes_no_later_ask_longer() {
-    let case = Case::start(3, polling(), (6, 3)).await;
+    let case = Case::start(3, polling(), REQUESTS[2]).await;
     let leases = case.watch(3);
     tokio::time::sleep(EVERY / 2).await;
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
@@ -360,7 +369,7 @@ async fn one_busy_moment_makes_no_later_ask_longer() {
 async fn an_ask_of_a_silent_object_holds_up_no_renewal_for_long() {
     let options = WatchOptions::default();
     let lifetime = options.lifetime.duration();
-    let case = Case::start(6, options, (6, 3)).await;
+    let case = Case::start(6, options, REQUESTS[2]).await;
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
     let leases = case.watch(6);
     let healthy: Vec<&Lease> = [0, 2, 3, 4, 5].iter().map(|n| &leases[*n]).collect();
@@ -404,11 +413,11 @@ async fn an_ask_the_link_refuses_is_tried_once_an_interval() {
             check_every: property.then_some(Duration::from_secs(1800)),
             ..WatchOptions::default()
         };
-        let case = Case::start(3, options, (3, 0)).await;
+        let case = Case::start(3, options, REQUESTS[1]).await;
         let flags = PropertyIdentifier::STATUS_FLAGS;
         if !property {
             case.lab.silent(|silent| silent.wildcard = true);
-            case.lab.client.low_level().clear_devices().await;
+            case.lab.strange().await;
         }
         let leases = case.watch(3);
         wait(MINUTE, "started", || all_live(&leases)).await;
@@ -448,50 +457,52 @@ async fn an_ask_the_link_refuses_is_tried_once_an_interval() {
 /// unreachable together, and all are back at once with the device. The same
 /// as it dies while a watch starts, and while a point is asked alone after
 /// its renewal failed.
-#[tokio::test(start_paused = true)]
-async fn a_device_that_dies_after_its_probe_makes_no_point_silent() {
-    for requests in REQUESTS {
-        for answered in 1..=4 {
-            for started in [true, false] {
-                for rpm in [true, false] {
-                    let case = Case::start(3, polling(), requests).await;
-                    case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
-                    // The reads of a client that knows it, if it takes no
-                    // ReadPropertyMultiple.
-                    let first = case.watch(1);
-                    tokio::time::sleep(EVERY / 2).await;
-                    if !started {
-                        drop(first);
-                        tokio::time::sleep(MINUTE).await;
-                    }
-                    let leases = if started { case.watch(3) } else { Vec::new() };
-                    tokio::time::sleep(EVERY / 5).await;
-                    let from = Instant::now();
-                    case.lab.silent(|silent| {
-                        silent.next = usize::from(requests.1) + 1;
-                        silent.then = [vec![false; answered], vec![true; 10_000]].concat().into();
-                    });
-                    let leases = if started { leases } else { case.watch(3) };
-                    let within = EVERY + 2 * case.budget + 8 * case.one;
-                    let mut seen = Vec::new();
-                    while from.elapsed() < within + 5 * MINUTE {
-                        seen.extend(leases.iter().filter(|l| unanswered(l)).map(Lease::point));
-                        tokio::time::sleep(TICK).await;
-                    }
-                    let what = format!("{requests:?} {answered} {started} {rpm}");
-                    assert!(seen.is_empty(), "{what}: {:?}", seen.first());
-                    assert!(leases.iter().all(is_unreachable), "{what}");
-                    case.lab.silent(|silent| silent.then.clear());
-                    let within = MINUTE + 2 * case.one + 2 * TICK;
-                    wait(within, "back", || all_live(&leases)).await;
-                    drop(leases);
-                    settle().await;
-                    case.lab.stop().await;
+async fn a_device_that_dies_after_its_probe_makes_no_point_silent(requests: Requests) {
+    for answered in 1..=4 {
+        for started in [true, false] {
+            for rpm in [true, false] {
+                let case = Case::start(3, polling(), requests).await;
+                case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
+                // The reads of a client that knows it, if it takes no
+                // ReadPropertyMultiple.
+                let first = case.watch(1);
+                tokio::time::sleep(EVERY / 2).await;
+                if !started {
+                    drop(first);
+                    tokio::time::sleep(MINUTE).await;
                 }
+                let leases = if started { case.watch(3) } else { Vec::new() };
+                tokio::time::sleep(EVERY / 5).await;
+                let from = Instant::now();
+                case.lab.silent(|silent| {
+                    silent.next = usize::from(requests.1) + 1;
+                    silent.then = [vec![false; answered], vec![true; 10_000]].concat().into();
+                });
+                let leases = if started { leases } else { case.watch(3) };
+                let within = EVERY + 2 * case.budget + 8 * case.one;
+                let mut seen = Vec::new();
+                while from.elapsed() < within + 5 * MINUTE {
+                    seen.extend(leases.iter().filter(|l| unanswered(l)).map(Lease::point));
+                    tokio::time::sleep(TICK).await;
+                }
+                let what = format!("{requests:?} {answered} {started} {rpm}");
+                assert!(seen.is_empty(), "{what}: {:?}", seen.first());
+                assert!(leases.iter().all(is_unreachable), "{what}");
+                case.lab.silent(|silent| silent.then.clear());
+                let within = MINUTE + 2 * case.one + 2 * TICK;
+                wait(within, "back", || all_live(&leases)).await;
+                drop(leases);
+                settle().await;
+                case.lab.stop().await;
             }
         }
     }
 }
+
+by_case!(
+    a_device_that_dies_after_its_probe_makes_no_point_silent in REQUESTS:
+    the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// A device that dies between a poll it answered and the ask of a point
 /// whose renewal failed: that point is no silent object either.
@@ -527,55 +538,49 @@ async fn a_device_that_dies_before_a_point_is_asked_alone_makes_it_no_silent_one
     }
 }
 
-/// The only way to a polled device goes, as the client forgets the router to
-/// it: its point is unreachable, not failed, for the reason it had; and one
-/// that starts then, by a poll that was or by its own start, is neither
-/// missing nor given up. Both are read once a way is known again.
+/// The client forgets the only way to a device that is polled: the hub goes
+/// on asking there. Its point keeps its interval, and one that starts then
+/// is read, whatever becomes of missing devices. Silent, both are unreachable
+/// for that, and not missing; and they are read again once it answers.
 #[tokio::test(start_paused = true)]
-async fn a_way_that_goes_leaves_its_points_unreachable() {
+async fn a_way_that_goes_is_kept() {
+    // It has AI 1 alone, and answers for that whatever it is asked.
     let point = |n| Point {
         device: Binding::At(routed_at()),
         ..object(ai(n))
     };
+    let answered = |lease: &Lease| [Phase::Live, Phase::Failed].contains(&lease.snapshot().state);
     for missing in [MissingDevice::Poll, MissingDevice::Fail] {
-        for polled in [true, false] {
-            let options = WatchOptions {
-                missing,
-                ..polling()
-            };
-            let case = Case::start(2, options, (1, 0)).await;
-            case.lab.route().await;
-            let lease = case.lab.hub.watch(point(1)).unwrap();
-            let started = || lease.snapshot().updated.is_some();
-            wait(MINUTE, "read", started).await;
-            tokio::time::sleep(EVERY * 3 / 2).await;
-            let why = lease.snapshot().why;
-            case.lab.client.low_level().clear_devices().await;
-            let within = if polled { EVERY } else { Duration::ZERO };
-            tokio::time::sleep(within).await;
-            // By the poll itself, before a start looks for the way too.
-            assert_eq!(is_unreachable(&lease), polled);
-            let later = case.lab.hub.watch(point(2)).unwrap();
-            settle().await;
-            for _ in 0..600 {
-                for lease in [&lease, &later] {
-                    let snapshot = lease.snapshot();
-                    assert_eq!(snapshot.state, Phase::Unreachable, "{snapshot:?}");
-                }
-                assert_eq!(lease.snapshot().why, why, "the reason it had");
-                let why = later.snapshot().why;
-                assert!(matches!(why, Some(Why::NoAnswer(_))), "{why:?}");
-                tokio::time::sleep(TICK).await;
-            }
-            case.lab.route().await;
-            let from = Instant::now();
-            let read = |lease: &Lease| lease.snapshot().updated >= Some(from);
-            let both = || read(&lease) && read(&later);
-            wait(MINUTE + EVERY, "read again", both).await;
-            drop((lease, later));
-            settle().await;
-            case.lab.stop().await;
+        let options = WatchOptions {
+            missing,
+            ..polling()
+        };
+        let case = Case::start(2, options, REQUESTS[0]).await;
+        case.lab.route().await;
+        let lease = case.lab.hub.watch(point(1)).unwrap();
+        wait(MINUTE, "read", || lease.snapshot().updated.is_some()).await;
+        case.lab.client.low_level().clear_devices().await;
+        let leases = [lease, case.lab.hub.watch(point(2)).unwrap()];
+        settle().await;
+        for _ in 0..600 {
+            assert!(leases.iter().all(answered));
+            // A poll has no value for the other.
+            let old = leases[0].snapshot().updated.unwrap().elapsed();
+            assert!(old <= EVERY + TICK, "{old:?}");
+            tokio::time::sleep(TICK).await;
         }
+        case.lab.silent(|silent| silent.next = usize::MAX);
+        let silent = || leases.iter().all(is_unreachable);
+        wait(MINUTE, "silent", silent).await;
+        for _ in 0..600 {
+            assert!(silent());
+            tokio::time::sleep(TICK).await;
+        }
+        case.lab.silent(|silent| silent.next = 0);
+        wait(MINUTE + EVERY, "read again", || leases.iter().all(answered)).await;
+        drop(leases);
+        settle().await;
+        case.lab.stop().await;
     }
     // To a device no way was ever known to: as before.
     for (missing, state) in [
@@ -586,7 +591,7 @@ async fn a_way_that_goes_leaves_its_points_unreachable() {
             missing,
             ..WatchOptions::default()
         };
-        let case = Case::start(1, options, (1, 0)).await;
+        let case = Case::start(1, options, REQUESTS[0]).await;
         let lease = case.lab.hub.watch(point(1)).unwrap();
         settle().await;
         let snapshot = lease.snapshot();
@@ -677,10 +682,10 @@ async fn a_probe_the_link_refuses_makes_no_device_silent() {
 /// them counts of a silent object is its own.
 #[tokio::test(start_paused = true)]
 async fn two_hubs_on_a_slow_device_both_come_back() {
-    let case = Case::start(3, polling(), (1, 3)).await;
+    let case = Case::start(3, polling(), (1, 3, Place::Local)).await;
     let other = Hub::new(case.lab.client.clone(), polling()).unwrap();
     case.lab.quirks.late.lock().unwrap().all = slow(case.one);
-    let points = (1..=3).map(|n| (object(ai(n)), PointOptions::default()));
+    let points = (1..=3).map(|n| (case.lab.object(ai(n)), PointOptions::default()));
     let mut leases = other.watch_all(points.collect()).unwrap();
     leases.extend(case.watch(3));
     wait(2 * MINUTE, "started", || all_live(&leases)).await;
