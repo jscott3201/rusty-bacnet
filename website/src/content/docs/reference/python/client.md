@@ -469,10 +469,11 @@ doesn't answer holds it for the client's timeout and retries,
 about 24 seconds at the defaults). A placement so costs about
 half a second on this network. While a handle follows the
 instance a new one joins it; once the last is dropped the next is
-placed again. A handle placed on a lone claim is so only
-provisionally for 3 seconds: another address claiming the
-instance then makes the next handle or write ask again. An I-Am
-confirms nothing, as anyone can send one;
+placed again. A place given so is provisional for 3 seconds:
+another address claiming the instance by then makes the next
+handle or write ask again, also a write that is waiting for its
+turn at the device. An I-Am confirms nothing, as anyone can send
+one;
 - a `discover()` row or a `DiscoveredDevice` pins the handle to
 its address, knowing its instance.
 

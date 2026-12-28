@@ -263,31 +263,45 @@ async fn a_watch_on_a_registered_place_reads_with_the_table_full() {
     stop(servers).await;
 }
 
-/// The device at station 2 is quiet, an impostor at station 3 claims N, and
-/// the table has one row left. A handle is placed at station 3 on that lone
-/// claim, provisionally for the resolve wait; then another lookup's answer
-/// takes the row, and the client has seen every change of the table's.
-async fn placed_on_the_impostor() -> (
+/// The client, its sends, and a handle placed at an impostor.
+type Placed = (
     Arc<Bus>,
     Client<TestTransport>,
     SendLog,
     Vec<BACnetServer<TestTransport>>,
     Device<TestTransport>,
-) {
+);
+
+/// The device at station 2 is quiet, an impostor at station 3 claims N, and
+/// the table has `left` rows left. A handle is placed at station 3 on that
+/// lone claim, provisionally for the resolve wait.
+async fn placed_with_rows_left(left: usize) -> Placed {
     let (bus, client, sent, servers) = lab_with(true, true).await;
     bus.i_am(3, N);
     bus.silence(2);
     let low = client.low_level();
     fill(&bus, low).await;
-    fill_reserve(&bus, low, 1).await;
+    fill_reserve(&bus, low, left).await;
     let device = client.device(N).await.unwrap();
     assert_eq!(device.address(), at(3));
+    (bus, client, sent, servers, device)
+}
 
+/// Another lookup's answer takes the table's last row.
+async fn last_row_taken(bus: &Bus, client: &Client<TestTransport>) {
+    let low = client.low_level();
     let other = DeviceInstanceRange::single(N + 1).unwrap();
     low.who_is(Broadcast::Local, Some(other)).await.unwrap();
     bus.i_am_from(3, Some((9, &[1])), N + 1);
     settle().await;
     assert_eq!(low.discovered_devices().await.len(), 5_120);
+}
+
+/// [`placed_with_rows_left`], and then the last row is taken; the client has
+/// seen every change of the table's.
+async fn placed_on_the_impostor() -> Placed {
+    let (bus, client, sent, servers, device) = placed_with_rows_left(1).await;
+    last_row_taken(&bus, &client).await;
     client.sweep();
     (bus, client, sent, servers, device)
 }
@@ -349,6 +363,95 @@ async fn a_dropped_claim_contests_a_place_a_lone_claim_gave() {
             );
             assert_eq!(writes(&sent), 0, "{next}");
         }
+        stop(servers).await;
+    }
+}
+
+/// The claim is dropped while a write waits for its turn at the impostor
+/// (#3268). It asks again, and with no row left for the device's answer that
+/// says the table is full: nothing was sent.
+#[tokio::test(start_paused = true)]
+async fn a_claim_dropped_while_a_write_waits_holds_it_back() {
+    let (bus, client, sent, servers, device) = placed_on_the_impostor().await;
+    let looked = who_is(&sent);
+    let write = async { device.write("ai:1 oos", "true", None).await.map(drop) };
+    let busy = client.limits().turn(&at(3)).await.unwrap();
+    let (wrote, ()) = tokio::join!(write, async {
+        settle().await;
+        claim_dropped(&bus, &client, N).await;
+        assert_eq!(who_is(&sent), looked);
+        drop(busy);
+    });
+    assert!(
+        matches!(wrote, Err(OpsError::TableFull { instance: N })),
+        "{wrote:?}"
+    );
+    assert_eq!((who_is(&sent), writes(&sent)), (looked + 1, 0));
+    stop(servers).await;
+}
+
+/// So is one dropped while the low-level placement asks the impostor: with
+/// no address to name, it says that the table is full.
+#[tokio::test(start_paused = true)]
+async fn a_claim_dropped_while_the_first_is_asked_places_nothing() {
+    for dropped in [true, false] {
+        let (bus, client, sent, servers, _) = placed_with_rows_left(1).await;
+        let (low, limits) = (client.low_level(), client.limits());
+        let asked = requests(&sent, READ, 3);
+        let busy = limits.turn(&at(3)).await.unwrap();
+        let place = place_instance(low, limits, N, None, look(), &|_| None);
+        let (placement, ()) = tokio::join!(place, async {
+            tokio::time::sleep(RESOLVE_WAIT).await;
+            last_row_taken(&bus, &client).await;
+            if dropped {
+                claim_dropped(&bus, &client, N).await;
+            }
+            assert_eq!(requests(&sent, READ, 3), asked, "the question waits");
+            drop(busy);
+        });
+        let placed = placement.unwrap().placed;
+        if dropped {
+            let full = matches!(placed, Err(OpsError::TableFull { instance: N }));
+            assert!(full, "{placed:?}");
+        } else {
+            assert_eq!(placed.unwrap(), at(3));
+        }
+        stop(servers).await;
+    }
+}
+
+/// The same in a write's second wait: the first claim, which had it ask
+/// again, was another station's, which is silent, and there was a row left
+/// then. The device's own claim is dropped, so no address of it could be
+/// named, and the write ends as the table is full, nothing sent.
+#[tokio::test(start_paused = true)]
+async fn a_claim_dropped_before_a_writes_second_turn_ends_it() {
+    for dropped in [true, false] {
+        let (bus, client, sent, servers, device) = placed_with_rows_left(2).await;
+        let write = async { device.write("ai:1 oos", "true", None).await.map(drop) };
+        let busy = client.limits().turn(&at(3)).await.unwrap();
+        let (wrote, ()) = tokio::join!(write, async {
+            settle().await;
+            bus.i_am(4, N);
+            settle().await;
+            drop(busy);
+            let busy = client.limits().turn(&at(3)).await.unwrap();
+            // Station 4's silence is over, and the new window still open.
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
+            assert_eq!(requests(&sent, READ, 4), 1);
+            last_row_taken(&bus, &client).await;
+            if dropped {
+                claim_dropped(&bus, &client, N).await;
+            }
+            drop(busy);
+        });
+        if dropped {
+            let full = matches!(wrote, Err(OpsError::TableFull { instance: N }));
+            assert!(full, "{wrote:?}");
+        } else {
+            wrote.unwrap();
+        }
+        assert_eq!(writes(&sent), usize::from(!dropped));
         stop(servers).await;
     }
 }

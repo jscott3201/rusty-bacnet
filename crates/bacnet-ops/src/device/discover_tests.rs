@@ -10,9 +10,9 @@ use bacnet_encoding::npdu::NpduAddress;
 use bacnet_transport::test_transport::{SendLog, SentFrame};
 use bacnet_types::enums::UnconfirmedServiceChoice;
 
-use super::test_bus::{Bus, N, at, client, mac, server, stop};
-use crate::OpsError;
+use super::test_bus::{Bus, N, at, client, mac, server, settle, stop};
 use crate::client::{DISCOVER_WAIT, Discover, Scope};
+use crate::{DeviceAddress, OpsError};
 
 /// The Who-Is frames in `log`, broadcast or not.
 pub(super) fn who_is_frames(log: &SendLog) -> Vec<SentFrame> {
@@ -413,4 +413,43 @@ async fn a_router_discovery_broadcasts_unless_it_names_a_router() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// More devices answer at once than the client's channel of device events
+/// holds, so a lookup reads the table for those it missed (#2833): a device
+/// that announced itself before the question, and is gone, answers nothing,
+/// for a discovery and for a lookup of its station.
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_answers_counts_no_row_from_before_the_question() {
+    const BURST: u8 = 100;
+    let bus = Bus::new();
+    let (client, _sent) = client(&bus).await;
+    // Behind a router at station 3, on network 7.
+    let i_am = |station: u8, instance| bus.i_am_from(3, Some((7, &[station])), instance);
+    let station = |station: u8| DeviceAddress::new(7, &[station]).unwrap();
+    let burst = async || {
+        settle().await;
+        for station in 0..BURST {
+            i_am(100 + station, 2_000 + u32::from(station));
+        }
+    };
+    i_am(9, N);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let request = Discover::network(7).wait(Duration::from_millis(500));
+    let (found, ()) = tokio::join!(client.discover(request), burst());
+    let found = found.unwrap();
+    assert_eq!(found.len(), usize::from(BURST));
+    assert!(
+        found.iter().all(|one| one.address != station(9)),
+        "{found:?}"
+    );
+    let (gone, there) = (station(9), station(150));
+    let (found, ()) = tokio::join!(client.find_station(&gone, None), burst());
+    assert!(
+        matches!(found, Err(OpsError::UnknownDevice { .. })),
+        "{found:?}"
+    );
+    let (found, ()) = tokio::join!(client.find_station(&there, None), burst());
+    let found = found.unwrap().object_identifier.instance_number();
+    assert_eq!(found, 2_050, "one of the burst");
 }

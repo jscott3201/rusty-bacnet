@@ -20,7 +20,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
 
 use super::ledger::Entry;
-use bacnet_ops::device::{Answer, Gate, Look, Withheld, place_instance};
+use bacnet_ops::device::{Answer, Gate, Look, Placement, Withheld, place_instance};
 use bacnet_ops::limits::{RequestLimits, Turn};
 use bacnet_ops::raw::{self, Halt, Reader};
 use bacnet_ops::target::AddressStyle;
@@ -325,13 +325,55 @@ pub(super) async fn turn_asking<T: TransportPort + 'static>(
 /// # Errors
 ///
 /// [`Unsent::OtherDevice`] when the row there claims another instance.
-pub(super) async fn still_there<T: TransportPort + 'static>(
+async fn still_there<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     address: &DeviceAddress,
     instance: u32,
 ) -> Result<(), Unsent> {
     let style = AddressStyle::of(client.transport());
     claimed(client, address, instance, style).await.map(drop)
+}
+
+/// Where a revert goes ([`revert_address`]).
+#[derive(Debug)]
+pub struct RevertTo {
+    /// The address, in its local form once the client knows its own
+    /// network's number.
+    pub at: DeviceAddress,
+    /// For an entry kept without an address: how its device was placed.
+    placed: Option<Placement>,
+}
+
+impl RevertTo {
+    /// Whether `instance` is still to be found there: [`still_there`], and
+    /// for an entry kept without an address no other address claims it by
+    /// now that wasn't asked, as which of them the entry changed is unknown
+    /// then (#3268). Sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`still_there`]; [`Unsent::Contested`] with both addresses;
+    /// and [`Unsent::Unplaced`] when the full discovery table dropped such a
+    /// claim.
+    pub(super) async fn stands<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+        instance: u32,
+    ) -> Result<(), Unsent> {
+        still_there(client, &self.at, instance).await?;
+        let Some(placed) = &self.placed else {
+            return Ok(());
+        };
+        let contested = placed.uncontested(client).await;
+        contested.map_err(|error| match error {
+            OpsError::Ambiguous { candidates, .. } => Unsent::Contested {
+                instance,
+                claims: candidates,
+                style: AddressStyle::of(client.transport()),
+            },
+            error => Unsent::Unplaced(error),
+        })
+    }
 }
 
 /// Whether the discovery table has a row at `address` claiming `instance`:
@@ -367,7 +409,8 @@ async fn claimed<T: TransportPort + 'static>(
 /// placed as a handle by instance is (#2824), each address claiming its
 /// instance asked which device answers there (each at its gate under
 /// `rate`), after one Who-Is for it on every network when `look` and no
-/// row registered by hand claims it.
+/// row registered by hand claims it. The desk looks again, as the revert's
+/// turn comes, whether another address has claimed it since.
 ///
 /// # Errors
 ///
@@ -386,7 +429,7 @@ pub async fn revert_address<T: TransportPort + 'static>(
     entry: &Entry,
     look: bool,
     gate: Gate<'_>,
-) -> Result<DeviceAddress, Unsent> {
+) -> Result<RevertTo, Unsent> {
     let own = client.network_number();
     let style = AddressStyle::of(client.transport());
     let instance = entry.device;
@@ -400,7 +443,10 @@ pub async fn revert_address<T: TransportPort + 'static>(
             .map_err(|Withheld { at, why }| Unsent::Withheld { at, why })?;
         let said = placement.refusal(&instance.to_string(), &|at| at.styled(style));
         return match placement.placed {
-            Ok(at) => Ok(at.localized(own)),
+            Ok(ref at) => Ok(RevertTo {
+                at: at.clone().localized(own),
+                placed: Some(placement),
+            }),
             Err(OpsError::Ambiguous { candidates, .. }) => Err(Unsent::Contested {
                 instance,
                 claims: candidates,
@@ -440,7 +486,7 @@ pub async fn revert_address<T: TransportPort + 'static>(
         }
         reach(client, &at, instance).await;
     }
-    Ok(at)
+    Ok(RevertTo { at, placed: None })
 }
 
 /// Make sure the client has a route to `address` before a write to the

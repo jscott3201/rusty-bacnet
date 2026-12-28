@@ -346,10 +346,13 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// What a device did, asked which device it is (#2824), as
 /// `BacnetLookupError.answer` and `answer_instance` say it: `None` when it
-/// wasn't asked (no route to it is known).
+/// wasn't asked (no route to it is known). One that announced itself as
+/// another device while a write waited says so too (#3268).
 fn answered(answer: Option<Answer>) -> (Option<&'static str>, Option<u32>) {
     match answer {
-        Some(Answer::Is(found) | Answer::Has(found)) => (Some("another-device"), Some(found)),
+        Some(Answer::Is(found) | Answer::Has(found) | Answer::Announced(found)) => {
+            (Some("another-device"), Some(found))
+        }
         Some(Answer::Not) => (Some("no-device-object"), None),
         Some(Answer::Unclear) => (Some("refused"), None),
         Some(Answer::Silent) => (Some("silent"), None),

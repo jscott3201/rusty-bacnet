@@ -116,9 +116,10 @@ impl PyDevice {
     /// was read at another address than the handle sends to now, and
     /// BacnetCertificateUnsendableError when the certificate's write could
     /// not go. The device's Error or Reject to File_Size 0 raises as a
-    /// write's, the File as it was; to the certificate's write,
+    /// write's, the File as it was; to the certificate's write, or when
+    /// that never went, as another device claimed the instance in between,
     /// BacnetFileEmptiedError, the File empty. Any other end of either
-    /// write (no answer, an Abort, a failure before it went) raises
+    /// write (no answer, an Abort, a failure as it was sent) raises
     /// BacnetFileMayBeEmptyError, whose `emptied` says whether File_Size 0
     /// was confirmed: stage the certificate again. A cancelled call raises
     /// CancelledError or TimeoutError in place of these, with what the File

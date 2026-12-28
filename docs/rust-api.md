@@ -14853,10 +14853,18 @@ first read isn't sent it again for an hour, #2833). The handle goes to the one
 address that confirms it while no other is left open by an unclear answer;
 one claim that doesn't fails as `OpsError::NotConfirmed { instance, at,
 candidate, answer, placing }`, `answer` what it did, and several, or two
-left open, as `OpsError::Ambiguous`. A handle placed on a lone claim is so
-only provisionally for the resolve wait: another address claiming the
-instance in that time clears its confirmation, so the next handle made for
-it, or write through it, is placed again (both answering: ambiguous). More
+left open, as `OpsError::Ambiguous`. A place given so is provisional until
+the resolve wait after it: another address, one that wasn't asked, claiming
+the instance from the placement's start until then contests it, so the next
+handle made for it, or write through it, asks again first (both answering:
+ambiguous). A write, relinquish or command judges its place once more when
+its turn at the device comes, and with a new claim meanwhile starts over,
+once; with yet another by its second turn it fails as `Ambiguous`, nothing
+sent (#3268). It starts over, too, when the device there announced itself as
+another instance while the change waited, at any time after the placement: that
+device is asked which one it is, and a second time the change fails as
+`NotConfirmed` with `Answer::Announced`. A change that starts over has used a
+place at the request rate, for which its account is charged. More
 claims needing a question than `MAX_ASKED` are ambiguous unasked, unless a
 single row registered by hand is among them. A full discovery table (4,096
 addresses; `BACnetClient::device_table_full`) drops the I-Am of any new
@@ -14872,10 +14880,13 @@ names the router. Without one, `client.device(address)` fails as
 `OpsError::NoRoomForRoute { address }` when the table dropped an I-Am during
 the lookup, and so does a request through a handle pinned to the address once
 its row has gone and the table is full, or through one following an instance
-there when the rows kept for its answer are taken too (#3248). An answer
+there when the rows kept for its answer are taken too (#3248); that one stays
+where it is, as a dropped answer is no silence. An answer
 dropped while a handle's place is still provisional clears its confirmation as
-a second claim does. A placement costs about half a second on this network (about 3 s for a
-routed target) and a read a claim, about the resolve wait when nothing claims
+a second claim does, and so does a burst of announcements the client's events
+fell behind on, as one in that time may be among them; noticed only later, the
+burst does so just when the table has such a claim. A placement costs about
+half a second on this network (about 3 s for a routed target) and a read a claim, about the resolve wait when nothing claims
 the instance, and the client's timeout and retries (about 24 s at the default
 timers) for a claim that doesn't answer.
 A device's answer is remembered for its address and spares its read the
@@ -14892,7 +14903,11 @@ low-level client places an instance the same way with
 `bacnet_ops::device::place_instance` (the CLI, the TUI's command bar and
 the desk's revert of an old ledger entry do), each claim passing the
 caller's `Gate` before any is asked (MCP's policy), the first refused
-returned as `Withheld` with nothing asked. The handle's async reads are
+returned as `Withheld` with nothing asked. A claim that comes while they are
+asked isn't asked, and leaves the instance `Ambiguous` with both addresses; a
+caller that waits before it uses the place looks again with
+`Placement::uncontested`, which sends nothing, as the desk does before each
+revert of an entry without an address (#3268). The handle's async reads are
 `read` (one property, as a `Value`), `read_many` (a bulk read, as
 `Readings`), `read_object` (an object's properties, all or a list),
 `list_objects`, `describe_device`, `read_trend` (trend, event and audit log
@@ -14951,7 +14966,7 @@ as the instance at its own address, while the device itself hasn't claimed
 it by the time the claims are asked, can't be told from the device having
 moved there, and is placed (#2824). That class takes in a device absent or
 silent to the Who-Is; one slower to answer it than the settle time, and
-than the resolve wait after a lone claim's placement; one beyond the
+than the resolve wait after the placement; one beyond the
 Who-Is's reach (a bare instance asks the resolve scope, this network alone
 by default: name its network, or widen the scope); a clone that sends no
 Who-Is (`with_resolve_wait(None)`), whose placements ask the claims as they

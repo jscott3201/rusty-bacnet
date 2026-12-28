@@ -97,8 +97,10 @@ pub enum OpsError {
     /// Two or more addresses claim the instance named, so which device is
     /// meant is unknown: none of them confirmed it, asked which device
     /// answers there, or two or more did or said nothing either way
-    /// (#2824). Nothing but those questions was sent. Name one of
-    /// `candidates` by its address instead.
+    /// (#2824). So fails a write or command, too, when an address nobody
+    /// asked yet claimed the instance during each of its two waits for its
+    /// turn at the device (#3268). Nothing but those questions was sent.
+    /// Name one of `candidates` by its address instead.
     Ambiguous {
         /// The Device instance named.
         instance: u32,
@@ -115,7 +117,9 @@ pub enum OpsError {
     /// following it was refused (#2795), as its table row names another
     /// device at the address the handle holds and, asked, the device there
     /// is silent or another, or no route to it is known, and a write never
-    /// goes to another address on its own. A read through a following
+    /// goes to another address on its own; or as that device announced
+    /// itself as another during each of the write's two waits for its turn
+    /// (#3268). A read through a following
     /// handle looks for the device, asking its address first; a write after
     /// it goes where the read moved the handle.
     NotConfirmed {
@@ -133,8 +137,9 @@ pub enum OpsError {
         candidate: Option<DeviceAddress>,
         /// What the device at `at` did when asked which device it is:
         /// silent, another instance, no such Device object, or the question
-        /// turned away; `None` when it wasn't asked, as no route to it is
-        /// known.
+        /// turned away; or, not asked, that it announced itself as another
+        /// while the write waited ([`Answer::Announced`]). `None` when it
+        /// wasn't asked, as no route to it is known.
         answer: Option<Answer>,
         /// A handle's first placement by instance (#2824), rather than a
         /// write through a following handle (#2795).
@@ -148,7 +153,11 @@ pub enum OpsError {
     /// other instances were looked for, or none was sent. An answer dropped
     /// during the placement counts though rows went since. The device's own
     /// answer may have been dropped unheard, so the claims the table holds
-    /// may leave it out. Nothing but the Who-Is was sent. Name the device by
+    /// may leave it out. A write or command through handles whose place is
+    /// contested fails so as well, when it asks again, or when such an
+    /// answer was dropped as it waited for its turn at the device a second
+    /// time (#3268). Nothing but the Who-Is, and then the questions which
+    /// device answers, was sent. Name the device by
     /// its address, or make room in the table. An address behind a router
     /// serves only while the table holds a row for it, which names the
     /// router: with none, the station is looked for by a Who-Is that names
@@ -311,10 +320,13 @@ impl OpsError {
                  the handle again once the device answers, after a discovery if it moved"
             ),
             (false, candidate) => {
+                let when = match answer {
+                    Some(Answer::Announced(_)) => "while the write waited for its turn",
+                    _ => "asked which device answers there",
+                };
                 let mut text = format!(
                     "device {instance} isn't confirmed at {at}, where the handle reaches it: \
-                     asked which device answers there, {said}, and a write never goes \
-                     elsewhere on its own"
+                     {when}, {said}, and a write never goes elsewhere on its own"
                 );
                 if let Some(candidate) = candidate {
                     text.push_str(&format!(
@@ -549,8 +561,8 @@ impl fmt::Display for OpsError {
                 f,
                 "device {instance} isn't placed: the discovery table is full, or was during \
                  the lookup (4,096 addresses, and no room left for its answers), so the device's \
-                 own answer to the Who-Is for it may have been dropped unheard; nothing was \
-                 asked: name the device by its address (one behind a router serves only \
+                 own answer to the Who-Is for it may have been dropped unheard; nothing more \
+                 was sent: name the device by its address (one behind a router serves only \
                  while the table holds it)"
             ),
             Self::NoRoomForRoute { address } => write!(
@@ -684,6 +696,7 @@ pub(crate) fn said(answer: Option<Answer>) -> String {
         Some(Answer::Unclear) => "it turned the question away".into(),
         Some(Answer::Failed | Answer::Together(_)) => "the question couldn't be sent".into(),
         Some(Answer::Silent) => "it didn't answer".into(),
+        Some(Answer::Announced(found)) => format!("it announced itself as device {found}"),
         None => "no route to it is known".into(),
     }
 }

@@ -16,7 +16,7 @@ use crate::safety::ledger::{FILE, VERSION};
 
 const NULL: &[u8] = &[0x00];
 const FOUR: &[u8] = &[0x44, 0x40, 0x80, 0, 0];
-const FIVE: &[u8] = &[0x44, 0x40, 0xA0, 0, 0];
+pub(super) const FIVE: &[u8] = &[0x44, 0x40, 0xA0, 0, 0];
 const SIX: &[u8] = &[0x44, 0x40, 0xC0, 0, 0];
 
 /// Present_Value `value` at priority 12 on AO:1 of device 7 at A.
@@ -40,7 +40,7 @@ async fn write(desk: &mut Desk, lab: &Lab, value: &str) -> Outcome {
 
 /// The WriteProperty requests sent: where each went, its priority and the
 /// value it carried.
-fn writes(sent: &SendLog) -> Vec<(Vec<u8>, Option<u8>, Vec<u8>)> {
+pub(super) fn writes(sent: &SendLog) -> Vec<(Vec<u8>, Option<u8>, Vec<u8>)> {
     sent.unicasts()
         .iter()
         .filter_map(|frame| match frame.apdu() {
@@ -56,19 +56,19 @@ fn writes(sent: &SendLog) -> Vec<(Vec<u8>, Option<u8>, Vec<u8>)> {
 }
 
 /// Slot 12 of AO:1 on the scripted device at `mac`.
-fn slot12(lab: &Lab, mac: &[u8]) -> Vec<u8> {
+pub(super) fn slot12(lab: &Lab, mac: &[u8]) -> Vec<u8> {
     slots_at(&lab.slots, mac)[11].clone()
 }
 
 /// Slot 12 at `mac` holding `value`, as an earlier write left it.
-fn hold(lab: &Lab, mac: &[u8], value: &[u8]) {
+pub(super) fn hold(lab: &Lab, mac: &[u8], value: &[u8]) {
     let mut slots = slots_at(&lab.slots, mac);
     slots[11] = value.to_vec();
     lab.slots.lock().unwrap().insert(mac.to_vec(), slots);
 }
 
 /// A workspace whose ledger holds `entries`.
-fn workspace(entries: &[Value]) -> tempfile::TempDir {
+pub(super) fn workspace(entries: &[Value]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let file = json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.path().join(FILE), file.to_string()).unwrap();
@@ -76,7 +76,7 @@ fn workspace(entries: &[Value]) -> tempfile::TempDir {
 }
 
 /// [`LEDGER_BEFORE_ADDRESSES`]'s entry (slot 12 was empty, 5 written).
-fn old_entry() -> Value {
+pub(super) fn old_entry() -> Value {
     let file: Value = serde_json::from_str(LEDGER_BEFORE_ADDRESSES).unwrap();
     file["entries"][0].clone()
 }
@@ -388,7 +388,7 @@ async fn an_old_entry_whose_question_was_held_back_is_not_unknown() {
     );
     assert_eq!(unsent.to_string(), why.to_string());
     assert!(lab.sent.is_empty());
-    assert_eq!(place().await.unwrap(), at(&A));
+    assert_eq!(place().await.unwrap().at, at(&A));
 }
 
 /// A caller that refuses where a revert would go.
