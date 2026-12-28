@@ -561,8 +561,8 @@ impl fmt::Display for OpsError {
                 f,
                 "device {instance} isn't placed: the discovery table is full, or was during \
                  the lookup (4,096 addresses, and no room left for its answers), so the device's \
-                 own answer to the Who-Is for it may have been dropped unheard; nothing was \
-                 asked: name the device by its address (one behind a router serves only \
+                 own answer to the Who-Is for it may have been dropped unheard; nothing more \
+                 was sent: name the device by its address (one behind a router serves only \
                  while the table holds it)"
             ),
             Self::NoRoomForRoute { address } => write!(
