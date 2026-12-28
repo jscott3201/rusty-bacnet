@@ -285,30 +285,16 @@ impl<T: TransportPort + 'static> Device<T> {
         // before the device is looked up, as the encoding itself refuses it.
         check_property_value(order.property.property, &order.value.raw, 3)
             .map_err(|refused| OpsError::Client(refused.within("WriteProperty").into()))?;
-        let address = self.write_target().await?;
-        let result = self.write_at(&address, order).await;
-        // No route: nothing was sent, and a write never goes elsewhere on
-        // its own (#2795). A timeout is never sent again.
-        if self.follows() && matches!(result, Err(Error::UnknownDevice { .. })) {
-            return Err(self.not_confirmed(address, None).await);
-        }
-        result
-            .map(|()| address.clone())
-            .map_err(|error| self.failed_at(&address, error))
-    }
-
-    /// One WriteProperty of `order` to `at`, in the device's turn, encoded
-    /// once by the client. Its priority is a checked one and
-    /// [`Self::send_write`] has checked its value, so the encoding refuses
-    /// nothing here.
-    async fn write_at(&self, at: &DeviceAddress, order: &Order) -> Result<(), Error> {
-        let (path, _turn) = self.turn_at(at).await?;
+        let (to, path, _turn) = self.change_turn().await?;
         let PropertyRef {
             object,
             property,
             index,
         } = order.property;
-        self.client
+        // Encoded once by the client: the priority is a checked one, so the
+        // encoding refuses nothing here. A timeout is never sent again.
+        let sent = self
+            .client
             .low_level()
             .write_property(
                 &path,
@@ -318,7 +304,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 order.value.raw.clone(),
                 order.priority.map(Priority::get),
             )
-            .await
+            .await;
+        self.change_sent(&to.at, sent).await?;
+        Ok(to.at)
     }
 }
 

@@ -4,7 +4,6 @@
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{NetworkPortCommand, PropertyIdentifier as P, ReinitializedState};
-use bacnet_types::error::Error;
 use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
 
@@ -91,14 +90,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 sends_to,
             })
         };
-        // Before a following handle confirms its device, which may ask it.
+        // Before a following handle confirms its device, which may ask it,
+        // and before the wait for the device's turn.
         let here = self.address();
         if here != files.device {
             return Err(other(here));
-        }
-        let at = self.write_target().await?;
-        if at != files.device {
-            return Err(other(at));
         }
         let request = AtomicWriteFileRequest {
             file_identifier: file,
@@ -110,10 +106,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut service_data = BytesMut::new();
         request.encode(&mut service_data);
         let client = self.client.low_level();
-        let path = super::path_to(client, &at).await;
-        let path = self.change_sent(&at, path).await?;
+        let path = super::path_to(client, &here).await;
+        let path = self.change_sent(&here, path).await?;
         if let Err(error) = client.check_request_size(&path, &service_data) {
-            let source = Box::new(OpsError::at(&at, error));
+            let source = Box::new(OpsError::at(&here, error));
             return Err(OpsError::ScPort(ScPortFault::Unsendable {
                 slot,
                 file,
@@ -129,39 +125,39 @@ impl<T: TransportPort + 'static> Device<T> {
             })
         };
         let empty = encoded(&PropertyValue::Unsigned(0))?;
-        let sent = async {
-            let (path, _turn) = self.turn_at(&at).await?;
-            client
-                .write_property(&path, file, P::FILE_SIZE, None, empty, None)
-                .await
-        };
-        match self.change_sent(&at, sent.await).await {
+        let (to, path, turn) = self.change_turn().await?;
+        if to.at != files.device {
+            return Err(other(to.at));
+        }
+        let sent = client
+            .write_property(&path, file, P::FILE_SIZE, None, empty, None)
+            .await;
+        drop(turn);
+        match self.change_sent(&to.at, sent).await {
             Ok(()) => {}
             Err(refused) if answered(&refused) => return Err(refused),
-            // Held back here with nothing sent (#3231): the File is as it was.
-            Err(held @ OpsError::Together(_)) => return Err(held),
             Err(source) => return Err(may_be_empty(false, source)),
         }
-        let AtomicWriteFileRequest { access, .. } = request;
-        let sent = async {
-            let (path, _turn) = self.turn_at(&at).await?;
-            client.atomic_write_file(&path, file, access).await
+        let emptied = |source| {
+            OpsError::ScPort(ScPortFault::Emptied {
+                slot,
+                file,
+                source: Box::new(source),
+            })
         };
-        match self.change_sent(&at, sent.await).await {
+        let AtomicWriteFileRequest { access, .. } = request;
+        // Not sent: the place is contested by now (#3268), say.
+        let (path, turn) = self.next_turn(&to).await.map_err(emptied)?;
+        let sent = client.atomic_write_file(&path, file, access).await;
+        drop(turn);
+        match self.change_sent(&to.at, sent).await {
             Ok(_) => {}
-            // Refused, or held back here (#3231): it changed nothing.
-            Err(source) if answered(&source) || matches!(source, OpsError::Together(_)) => {
-                let source = Box::new(source);
-                return Err(OpsError::ScPort(ScPortFault::Emptied {
-                    slot,
-                    file,
-                    source,
-                }));
-            }
+            // Refused: it changed nothing.
+            Err(source) if answered(&source) => return Err(emptied(source)),
             Err(source) => return Err(may_be_empty(true, source)),
         }
         Ok(crate::sc_port::Staged {
-            device: at,
+            device: to.at,
             port: files.port,
             slot,
             file,
@@ -183,15 +179,16 @@ impl<T: TransportPort + 'static> Device<T> {
     /// when the verdict's read fails.
     pub async fn validate_sc_port(&self, port: impl IntoObject) -> Result<Validation, OpsError> {
         let port = network_port(port.into_object()?)?;
-        let at = self.write_target().await?;
         let command = NetworkPortCommand::VALIDATE_CHANGES.to_raw();
         let command = encoded(&PropertyValue::Enumerated(command))?;
-        let sent = async {
-            let (path, _turn) = self.turn_at(&at).await?;
-            let client = self.client.low_level();
-            (client.write_property(&path, port, P::COMMAND, None, command, None)).await
-        };
-        self.change_sent(&at, sent.await).await?;
+        let (to, path, turn) = self.change_turn().await?;
+        let client = self.client.low_level();
+        let sent = client
+            .write_property(&path, port, P::COMMAND, None, command, None)
+            .await;
+        drop(turn);
+        let at = to.at;
+        self.change_sent(&at, sent).await?;
         let read = async {
             let (path, _turn) = self.turn_at(&at).await?;
             let client = self.client.low_level();
@@ -228,33 +225,14 @@ impl<T: TransportPort + 'static> Device<T> {
         &self,
         password: Option<&str>,
     ) -> Result<DeviceAddress, OpsError> {
-        let at = self.write_target().await?;
-        let sent = async {
-            let (path, _turn) = self.turn_at(&at).await?;
-            let state = ReinitializedState::ACTIVATE_CHANGES;
-            let password = password.map(str::to_owned);
-            (self
-                .client
-                .low_level()
-                .reinitialize_device(&path, state, password))
-            .await
-        };
-        self.change_sent(&at, sent.await).await?;
-        Ok(at)
-    }
-
-    /// `result`, a change's request to `at`, as the call fails: one that
-    /// found no route was not sent, and a following handle's device is not
-    /// confirmed there, as for a write (#2795).
-    async fn change_sent<R>(
-        &self,
-        at: &DeviceAddress,
-        result: Result<R, Error>,
-    ) -> Result<R, OpsError> {
-        if self.follows() && matches!(result, Err(Error::UnknownDevice { .. })) {
-            return Err(self.not_confirmed(at.clone(), None).await);
-        }
-        result.map_err(|error| self.failed_at(at, error))
+        let (to, path, turn) = self.change_turn().await?;
+        let state = ReinitializedState::ACTIVATE_CHANGES;
+        let password = password.map(str::to_owned);
+        let client = self.client.low_level();
+        let sent = client.reinitialize_device(&path, state, password).await;
+        drop(turn);
+        self.change_sent(&to.at, sent).await?;
+        Ok(to.at)
     }
 }
 

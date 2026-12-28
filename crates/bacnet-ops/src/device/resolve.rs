@@ -218,9 +218,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// the handles already following it are, once confirmed there and
     /// still the instance's ([`Client::joining`]); otherwise where its
     /// claims, asked after one Who-Is for it unless a row registered by
-    /// hand claims it, say it is ([`Client::resolve_claims`]), for a lone
-    /// claim provisionally ([`Client::provisional`]). One resolution of an
-    /// instance runs at a time. A new handle never moves the handles
+    /// hand claims it, say it is ([`Client::place_by_asking`]). One
+    /// resolution of an instance runs at a time. A new handle never moves the handles
     /// already following it: placed elsewhere than they are, it fails as
     /// [`OpsError::NotConfirmed`] naming where they are, and a read through
     /// them moves them (#2795).
@@ -232,11 +231,8 @@ impl<T: TransportPort + 'static> Client<T> {
         let at = match self.joining(key).await {
             Joining::Join(at) => at,
             Joining::Ask(live) => {
-                let (address, asked) = self
-                    .resolve_claims((key, named), live, (&mut turn, since))
-                    .await?;
-                let provisional = self.provisional(instance, &address, &asked, since).await;
-                self.place_confirmed(key, address, &asked, provisional)?
+                self.place_by_asking((key, named), live, (&mut turn, since))
+                    .await?
             }
         };
         drop(turn);
@@ -413,7 +409,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// then up to `settle` more, within that wait, for one at another
     /// address, which ends the wait at once. The first such row; `None`
     /// when none came, or the client sends no Who-Is. A caller that wants
-    /// every answer reads the table after.
+    /// every answer reads the table after. Answers missed in a burst of the
+    /// table's changes are taken from the table, and shorten no wait
+    /// (#3268).
     async fn wait_for(
         &self,
         asked: &Scope,
@@ -432,37 +430,30 @@ impl<T: TransportPort + 'static> Client<T> {
         // Boxed, so that a lookup's future, which this is held in, stays small.
         let mut first: Option<Box<DiscoveredDevice>> = None;
         loop {
-            let row = match tokio::time::timeout_at(deadline, events.recv()).await {
+            let answers = match tokio::time::timeout_at(deadline, events.recv()).await {
                 Err(_) | Ok(Err(RecvError::Closed)) => return Ok(first.map(|row| *row)),
-                Ok(Ok(event)) if event.kind != DeviceEventKind::Lost && wanted(&event.device) => {
-                    event.device
-                }
+                Ok(Ok(event)) if event.kind != DeviceEventKind::Lost => vec![event.device],
                 Ok(Ok(_)) => continue,
-                // Missed answers are in the table: the first, or a second
-                // for the caller to read there. A row from before the
+                // Missed answers are in the table. A row from before the
                 // question answers nothing.
                 Ok(Err(RecvError::Lagged(_))) => {
-                    if first.is_some() {
-                        return Ok(first.map(|row| *row));
-                    }
-                    let table = self.low_level().discovered_devices().await;
-                    let mut answers = table.into_iter().filter(|row| announced(row, since));
-                    match answers.find(|row| wanted(row)) {
-                        Some(row) => row,
-                        None => continue,
-                    }
+                    let mut table = self.low_level().discovered_devices().await;
+                    table.retain(|row| announced(row, since));
+                    table
                 }
             };
-            match &first {
-                None if settle.is_zero() => return Ok(Some(row)),
-                None => {
-                    deadline = deadline.min(tokio::time::Instant::now() + settle);
-                    first = Some(Box::new(row));
+            for row in answers.into_iter().filter(&wanted) {
+                match &first {
+                    None if settle.is_zero() => return Ok(Some(row)),
+                    None => {
+                        deadline = deadline.min(tokio::time::Instant::now() + settle);
+                        first = Some(Box::new(row));
+                    }
+                    Some(seen) if DeviceAddress::of(seen) != DeviceAddress::of(&row) => {
+                        return Ok(first.map(|row| *row));
+                    }
+                    Some(_) => {}
                 }
-                Some(seen) if DeviceAddress::of(seen) != DeviceAddress::of(&row) => {
-                    return Ok(first.map(|row| *row));
-                }
-                Some(_) => {}
             }
         }
     }

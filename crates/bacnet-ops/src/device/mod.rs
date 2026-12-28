@@ -180,6 +180,7 @@ pub(crate) use sent;
 
 mod address;
 pub(crate) mod confirm;
+mod contest;
 mod first;
 mod follow;
 mod misses;
