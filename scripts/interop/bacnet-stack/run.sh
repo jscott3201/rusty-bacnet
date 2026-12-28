@@ -72,9 +72,10 @@ fi
 
 echo "--- build its server"
 # It sends an answer in at most 32 segments by default, and the first window
-# of 32 to fill after segment 0 needs 33.
+# of 32 to fill after segment 0 needs 33. 44 is enough for the 41 of the largest
+# answer here, and the most whose buffer size still fits the server's 16 bits.
 cmake -S "$work/src" -B "$work/build" \
-  -DCMAKE_C_FLAGS=-DBACNET_MAX_SEGMENTS_ACCEPTED=64 \
+  -DCMAKE_C_FLAGS=-DBACNET_MAX_SEGMENTS_ACCEPTED=44 \
   -DBACNET_SEGMENTATION_ENABLED=ON -DBACDL_BIP=ON \
   -DBACDL_BIP6=OFF -DBACDL_ZIGBEE=OFF -DBACDL_MSTP=OFF >"$work/log" 2>&1
 cmake --build "$work/build" --target server >"$work/log" 2>&1

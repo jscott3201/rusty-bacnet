@@ -144,10 +144,16 @@ neither `master` nor release 1.8.0 can send an answer in segments. When one can,
 move the pin there. If the commit can no longer be fetched, say so on #3263.
 
 This is not that commit's default build. Besides turning segments on, the script
-sets `BACNET_MAX_SEGMENTS_ACCEPTED` to 64, in place of 32. An answer of 32
+sets `BACNET_MAX_SEGMENTS_ACCEPTED` to 44, in place of 32. An answer of 32
 segments ends before the first window after segment 0 is full, so with the
 default no case could show the acknowledgement at the end of a window. The
 window the server proposes stays 32.
+
+Why 44: the largest answer here has 41 segments, and the server's buffer for an
+answer grows with the setting, by 1,476 octets for each segment. Where it
+answers a ReadPropertyMultiple it holds the size of that buffer in 16 bits.
+With 44 the size is 64,970 octets, which fits; from 45 on it doesn't, and the
+server would take its buffer for a much smaller one.
 
 Nothing of that stack is in this repository, linked to our crates or shipped
 with them. The script fetches it when it runs, builds it as a program of its
