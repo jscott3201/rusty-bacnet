@@ -32,10 +32,10 @@ pub enum Phase {
     /// watch reads one property or several (#2610). See
     /// [`Snapshot::note`], which holds the error's text.
     Failed,
-    /// The device is silent, or no way to it is known any more, a subscribed
-    /// point then keeping its subscription ([`Source::Cov`]); it answers
-    /// but not for this point ([`Why::Unanswered`]); or no way to it was ever
-    /// known ([`Why::Missing`]).
+    /// The device is silent, a subscribed point then keeping its
+    /// subscription ([`Source::Cov`]); it answers but not for this point
+    /// ([`Why::Unanswered`]); or no way to it was ever known
+    /// ([`Why::Missing`]).
     Unreachable,
     /// The watch ended (the hub shut down).
     Stopped,

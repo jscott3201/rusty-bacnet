@@ -70,10 +70,9 @@ impl Backoff {
 
 /// What a watch does with a point whose device no way was ever known to: one
 /// on a remote network the discovery table has held no router for since the
-/// point was watched. A device whose way was known once and went is silent,
-/// whichever this is: its points stay
-/// [`Phase::Unreachable`](super::hub::Phase::Unreachable) and are read again
-/// once it answers (#3188).
+/// point was watched. Of a device whose way was known once the hub keeps that,
+/// whichever this is, as the client forgets it ten minutes after the device's
+/// last word (#3188).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingDevice {
     /// Give the point up: [`Phase::Gone`](super::hub::Phase::Gone).

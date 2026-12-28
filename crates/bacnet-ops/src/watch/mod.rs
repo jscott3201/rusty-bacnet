@@ -44,6 +44,13 @@
 //! device for less at a time; or, if it answered a request as large before
 //! that one, the watch asks for those points in two.
 //!
+//! One request at a time goes to a network behind a router. So the hub sends
+//! one attempt a turn there, and its requests that may go unanswered leave the
+//! path to all others for three times as long as each took: however many
+//! devices are silent, those that answer are read on time. The client forgets
+//! a device behind a router, and the way to it, ten minutes after its last
+//! word; the hub goes on by the way it last knew.
+//!
 //! A device that refuses the COV service itself is remembered by its
 //! address ([`CovSupport`]), as an RPM refusal is: its later points are
 //! polled without asking, until the discovery table loses its row there

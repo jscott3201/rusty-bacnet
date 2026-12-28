@@ -189,7 +189,9 @@ async fn run((seed, last): Run) {
                 let polled = snapshot.source == Some(Source::Poll);
                 snapshot.state == Phase::Live && (!polled || snapshot.updated >= Some(healed))
             };
-            while !leases.iter().flatten().all(read) {
+            // One sent before that may be found unanswered yet.
+            let known = || healed.elapsed() > one + SECOND;
+            while !known() || !leases.iter().flatten().all(read) {
                 let states = || -> Vec<_> {
                     let snapshots = leases.iter().flatten().map(Lease::snapshot);
                     snapshots
