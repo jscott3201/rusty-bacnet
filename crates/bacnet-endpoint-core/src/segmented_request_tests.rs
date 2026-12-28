@@ -583,6 +583,78 @@ fn a_stated_segment_count_caps_a_request_but_never_past_the_sequence_space() {
     assert_eq!(none.limits.segments, 1);
 }
 
+#[test]
+fn a_different_service_retires_the_open_transfer() {
+    let mut table = SegmentedRequests::new(TSEG);
+    let peer = Peer::new(3);
+    let now = Instant::now();
+    acked(
+        peer.send(&mut table, &segment(2, 0, 2, true, &[1]), now),
+        false,
+        0,
+        2,
+    );
+    let mut changed = segment(2, 1, 2, false, &[2]);
+    changed.service_choice = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
+    aborted(
+        peer.send(&mut table, &changed, now),
+        AbortReason::INVALID_APDU_IN_THIS_STATE,
+    );
+    assert!(table.is_empty());
+    assert_eq!(table.saved_bytes(), 0);
+}
+
+/// Whatever the segment would be under its transfer's own service: segment
+/// zero of a new request, a repeat, the next in order or one past a gap.
+/// Nothing of the transfer is left, another peer's goes on, and the invoke
+/// ID is free for either service.
+#[test]
+fn another_service_is_refused_at_every_sequence_number_and_the_next_try_opens() {
+    let now = Instant::now();
+    for sequence in 0..=4 {
+        let mut table = SegmentedRequests::new(TSEG);
+        let (peer, bystander) = (Peer::new(1), Peer::new(2));
+        for sender in [&peer, &bystander] {
+            sender.send(&mut table, &segment(2, 0, 4, true, b"a"), now);
+            sender.send(&mut table, &segment(2, 1, 4, true, b"b"), now);
+        }
+        let mut changed = segment(2, sequence, 4, true, b"c");
+        changed.service_choice = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
+        aborted(
+            peer.send(&mut table, &changed, now),
+            AbortReason::INVALID_APDU_IN_THIS_STATE,
+        );
+        assert_eq!(
+            (table.len(), table.saved_bytes()),
+            (1, 2),
+            "segment {sequence}: only the other peer's is left"
+        );
+        // The rest of the first request finds no transfer.
+        aborted(
+            peer.send(&mut table, &segment(2, 2, 4, false, b"c"), now),
+            AbortReason::INVALID_APDU_IN_THIS_STATE,
+        );
+        for service in [
+            ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
+            ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION_MULTIPLE,
+        ] {
+            let mut again = segment(2, 0, 1, true, b"new");
+            again.service_choice = service;
+            acked(peer.send(&mut table, &again, now), false, 0, 1);
+            again = segment(2, 1, 1, false, b"er");
+            again.service_choice = service;
+            let whole = completed(peer.send(&mut table, &again, now), 1, b"newer");
+            assert_eq!(whole.service_choice, service);
+        }
+        completed(
+            bystander.send(&mut table, &segment(2, 2, 4, false, b"c"), now),
+            2,
+            b"abc",
+        );
+        assert_eq!((table.len(), table.saved_bytes()), (0, 0));
+    }
+}
+
 #[path = "segmented_request_budget_tests.rs"]
 mod budget;
 

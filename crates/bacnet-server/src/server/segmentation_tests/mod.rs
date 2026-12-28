@@ -330,6 +330,7 @@ mod request_progress_expiry;
 mod request_reassembly;
 mod request_receive_timeout;
 mod request_repeat_while_executing;
+mod request_service_change;
 mod request_window_interop;
 mod routing_overlap;
 

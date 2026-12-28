@@ -58,7 +58,11 @@ once. After that it acknowledges each full window, counted from its last
 acknowledgment, positive or negative (Clause 5.4.5.2), and the last segment.
 A requester that sends its whole first window without waiting still
 completes: the segments it sends again after segment zero's acknowledgment
-are duplicates and are discarded. While the whole request still executes, a
+are duplicates and are discarded. A segment that names another service than
+its transfer's first segment, whatever its sequence number, ends the transfer
+with an Abort (INVALID_APDU_IN_THIS_STATE): neither request is executed, and
+the next segment zero opens a fresh transfer (#3257). While the whole request
+still executes, a
 segment of it sent again by the same requester, in the same trust context
 and by a route of the same origin, is acknowledged again with the last
 sequence number and window instead (Clause 5.4.5.3, #2751). So does a
