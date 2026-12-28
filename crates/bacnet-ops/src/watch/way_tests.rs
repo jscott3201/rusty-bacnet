@@ -284,9 +284,12 @@ async fn a_question_and_a_subscription_take_the_way_there_is_too() {
     tokio::time::sleep(STEP).await;
     let turn = limits.turn(&other).await.unwrap();
     assert_eq!(site.sent(from).len(), 1, "its first read alone");
+    // The client has no row of it, which would be taken first.
     site.forget().await;
-    site.device(1, |device| device.via = 1);
-    site.announce(1).await;
+    for n in [1, 2] {
+        site.device(n, |device| device.via = 1);
+    }
+    site.announce(2).await;
     tokio::time::sleep(STEP).await;
     drop(turn);
     tokio::time::sleep(4 * STEP).await;
