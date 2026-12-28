@@ -15463,8 +15463,8 @@ address looked like before (a renewal or poll may fail for many reasons,
 and a router's reject for a routed address can be forged). The ask is
 skipped only when no route to the address is known, or when the cue came
 from the hub's own look, after its own request there went unanswered, and
-the address is failing (its device silent, or a point there
-unreachable). Still that device, the two addresses are two claimants (a
+the address is failing (its device silent, or a point it still watches
+there unreachable). Still that device, the two addresses are two claimants (a
 duplicate, or a responder on an impostor's own host), and nothing
 changes, logged as a warning once a lifetime for each instance and other
 address; the ask timing out (a router's reject or the client's own
@@ -15524,10 +15524,16 @@ The hub asks the device again later (below), and starts the point once it
 names itself, without a new watch (#2833); watch a device that never does by
 its address. That holds for every following point there that no answer has
 confirmed, whenever it starts and whatever went unanswered since, as long as
-the device's last answer to the question named nothing. A question that was never answered, or that the
+the device's last answer to the question named nothing; its note says when the
+device is asked again. A question that was never answered, or that the
 client itself couldn't send, says nothing against the device: the point runs,
 unconfirmed, and the question goes on; if the first answer to it names
-nothing, the point is `Why::Unconfirmed` from there. Meanwhile the hub looks
+nothing, the point is `Why::Unconfirmed` from there, and its values, which may
+be another device's, are dropped. A point the device's answer confirmed runs on
+whatever it answers next. If it has to start again, though (its subscription
+wasn't taken, say), after another device was announced at the address, that one
+may be there now: the point needs the name again, and waits for it as the
+others do, its values kept. Meanwhile the hub looks
 for its device elsewhere, as for one that runs, if the address falls silent
 or the device announces itself at another; it stays while the address answers
 and the discovery table still has the device there. A following point is

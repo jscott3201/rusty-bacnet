@@ -272,12 +272,14 @@ pub enum Why {
     /// point was placed at (#2795): the device there didn't name itself when
     /// asked, a read of the instance's own Device object names nothing
     /// on its own (a gateway answers for any instance), and no address the
-    /// device left was asked. Nothing it answers is taken and nothing is subscribed there: the
-    /// point is [`State::Unreachable`](super::State::Unreachable). The
-    /// device is asked again later, a while after an answer that may pass
-    /// (it was short of resources, say) or an hour after it refused the
-    /// question, and the point starts once it names itself (#2833). Watch a
-    /// device that never does by its address ([`Binding::At`]).
+    /// device left was asked. Nothing it answers is taken and nothing is
+    /// subscribed there, and the values it answered while the point ran
+    /// without a name are dropped: the point is
+    /// [`State::Unreachable`](super::State::Unreachable). The device is asked
+    /// again later, as the point's note says: a while after an answer that
+    /// may pass (it was short of resources, say) or an hour after it refused
+    /// the question, and the point starts once it names itself (#2833).
+    /// Watch a device that never does by its address ([`Binding::At`]).
     Unconfirmed,
     /// The watch subscribes at most
     /// [`max_subscriptions`](super::WatchSettings::max_subscriptions) points

@@ -106,7 +106,7 @@ pub(super) fn asked(lab: &Lab, from: Instant) -> Vec<Duration> {
 /// `asked` are as many as `wanted`, each that long after the watch started,
 /// or a tick earlier for each wait before it, or up to `late` later, and a
 /// tick more for each before it.
-fn within(asked: &[Duration], wanted: &[Duration], late: Duration, what: &str) {
+pub(super) fn within(asked: &[Duration], wanted: &[Duration], late: Duration, what: &str) {
     let near = |(before, (asked, wanted)): (usize, (&Duration, &Duration))| {
         let ticks = LATE / 2 * u32::try_from(before).unwrap();
         *asked + ticks >= *wanted && *asked <= *wanted + late + ticks

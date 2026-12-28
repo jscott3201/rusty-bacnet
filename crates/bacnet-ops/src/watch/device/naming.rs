@@ -24,7 +24,9 @@
 //! that may pass starts from the first again only once a poll that had the
 //! question was answered with a name. So a device that says its name alone,
 //! and fails each poll that asks for it, is asked no more often than one
-//! that never says it.
+//! that never says it. Where no poll asks it, as the device takes no
+//! ReadPropertyMultiple or nothing there is polled, its name given alone
+//! does that.
 //!
 //! Alone, the question goes by its own time, however far apart the polls
 //! are, if it is over before the next is due ([`Device::early_job`]), and in
@@ -45,6 +47,11 @@
 //! ([`moves`](super::moves)). It stays, as others do, while the address
 //! answers and the discovery table still has the device there too: that
 //! another address claims it says nothing of which one has it.
+//!
+//! A confirmed point that has to start again, as its subscription wasn't
+//! taken, say, needs that name again if the client has forgotten it. It does
+//! once another device is announced at the address, and then another may be
+//! there: with no name for its last answer, the point waits too.
 //!
 //! What a start does, nothing having named the device to the client before:
 //!
@@ -177,7 +184,7 @@ impl Line {
     /// in them.
     pub(super) fn named_in_poll(&mut self, at: Instant) {
         self.named(at);
-        self.name.wait = Duration::ZERO;
+        self.wait_anew();
     }
 
     /// The device answered the question with an error that may pass: it is
@@ -194,6 +201,12 @@ impl Line {
             until: now + self.name.wait,
             unanswered: 0,
         });
+        self.name.refused = None;
+    }
+
+    /// The next error that may pass is followed by the first wait again.
+    pub(super) fn wait_anew(&mut self) {
+        self.name.wait = Duration::ZERO;
     }
 
     /// How often in a row it left the question unanswered, asked alone.
@@ -273,10 +286,29 @@ impl<T: TransportPort + 'static> Device<T> {
         self.nameless_wait();
     }
 
+    /// The device named itself now, in a poll or alone. Where no poll asks
+    /// it, none would bring the first wait back: this does.
+    pub(super) fn name_told(&mut self) {
+        self.line.named(Instant::now());
+        if !self.reads_any() || self.inner.client.refused_rpm(&self.address) {
+            self.line.wait_anew();
+        }
+    }
+
+    /// Whether the device refused the question and doesn't have it for an
+    /// hour, as its address is marked or as this scheduler keeps to it.
+    pub(super) fn name_refuses(&self) -> bool {
+        let until = self.line.name.refused;
+        until.is_some_and(|until| until > Instant::now())
+            || self.inner.client.wildcard_refused(&self.address)
+    }
+
     /// The device was asked and gave no name: the following points that run
-    /// without one wait for it from here.
+    /// without one wait for it from here, and those that wait already note
+    /// when it is asked again.
     fn nameless_wait(&mut self) {
-        let rows = self.rows.iter().filter(|(_, row)| row.lacks_name());
+        let nameless = |row: &Row| row.lacks_name() || row.waits_for_name();
+        let rows = self.rows.iter().filter(|(_, row)| nameless(row));
         let nameless: Vec<u32> = rows.map(|(process, _)| *process).collect();
         for process in nameless {
             self.unconfirmed(process, Skipped::Unconfirmed);
@@ -284,14 +316,15 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// What came of the question asked along with a start, which asks it
-    /// `alone`, or in a poll, if it was. An answer that names the device is
-    /// theirs to use.
+    /// `alone`, or in a poll, if it was. A poll's answer that names the
+    /// device is its own to use.
     pub(super) fn asked_along(&mut self, asked: Option<NameAnswer>, alone: bool) {
         match asked {
             Some(NameAnswer::Silent) => self.line.nameless(),
             Some(NameAnswer::Unsaid) => self.name_unsaid(alone),
             Some(NameAnswer::Refused) => self.name_refused(alone),
-            Some(NameAnswer::Named(_) | NameAnswer::Unasked) | None => {}
+            Some(NameAnswer::Named(found)) => self.settle(found, None),
+            Some(NameAnswer::Unasked) | None => {}
         }
     }
 
@@ -309,8 +342,16 @@ impl<T: TransportPort + 'static> Device<T> {
     /// following point waits for the answer, or runs without it; or, in the
     /// `gap` after a poll that didn't ask it, no answer names the device.
     /// Refused, it goes once that hour is over, and so does one left out
-    /// whose address was marked since.
+    /// whose address was marked since. It doesn't go for a point if the
+    /// device named itself to the client meanwhile, to a handle or another
+    /// hub: that is the answer.
     pub(super) fn name_wanted(&mut self, now: Instant, gap: bool) {
+        let nameless = |row: &Row| row.waits_for_name() || row.lacks_name();
+        let waits = self.rows.values().any(nameless);
+        if waits && let Some(found) = self.inner.client.said(&self.address) {
+            self.settle(found, None);
+            return;
+        }
         let marked = |device: &Self| device.inner.client.wildcard_refused_until(&device.address);
         if !self.line.may_name() {
             if self.line.name_due(now + TICK)
@@ -320,8 +361,6 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return;
         }
-        let nameless = |row: &Row| row.waits_for_name() || row.lacks_name();
-        let waits = self.rows.values().any(nameless);
         if !waits && (!gap || self.known().is_some() || !self.rows.values().any(live)) {
             return;
         }

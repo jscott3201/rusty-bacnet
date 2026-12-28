@@ -384,9 +384,10 @@ impl Shared {
 
     /// Give the watch up `why` at its address, unless it stopped: its
     /// notifications are no longer taken (nothing from its address is the
-    /// point's now), and a point given up before takes the newer reason. A
-    /// pinned point is [`Phase::Gone`]; a following one
-    /// [`Phase::Unreachable`] while the hub looks for its device (#2795).
+    /// point's now), and a point given up before takes the newer reason, or
+    /// the newer `note` for the same one. A pinned point is [`Phase::Gone`];
+    /// a following one [`Phase::Unreachable`] while the hub looks for its
+    /// device (#2795).
     pub(super) fn gone(&self, seq: &AtomicU64, why: Why, note: String) {
         let phase = match self.point.device.instance() {
             Some(_) => Phase::Unreachable,
@@ -395,13 +396,16 @@ impl Shared {
         let mut entry = self.lock();
         entry.target = None;
         let snapshot = &entry.snapshot;
-        let same = snapshot.state == phase && snapshot.why.as_ref() == Some(&why);
-        if same || snapshot.state == Phase::Stopped {
+        let same = (snapshot.state, snapshot.why.as_ref()) == (phase, Some(&why));
+        if (same && snapshot.note.as_ref() == Some(&note)) || snapshot.state == Phase::Stopped {
             return;
         }
         // Values read before another device was found at the address may
-        // be that device's: none is kept as the point's.
-        if matches!(why, Why::Replaced { .. }) {
+        // be that device's: none is kept as the point's. Nor is one of a
+        // following point that ran, as its `source` says, with no answer
+        // naming its device.
+        let nameless = !entry.confirmed && snapshot.source.is_some();
+        if matches!(why, Why::Replaced { .. }) || (why == Why::Unconfirmed && nameless) {
             entry.snapshot.rows.clear();
             entry.failure = None;
         }
