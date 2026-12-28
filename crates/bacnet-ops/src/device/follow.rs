@@ -246,13 +246,15 @@ impl<T: TransportPort + 'static> Device<T> {
         let confirmed = lock(own).confirmed;
         let place = Some(match confirmed {
             true => Arc::clone(own),
-            false => self.client.reconfirm((key, *network), own).await?,
+            // Boxed, as the question below: seldom needed, and every
+            // write's future would hold it.
+            false => Box::pin(self.client.reconfirm((key, *network), own)).await?,
         });
         let at = self.address();
         if self.client.holds(&at, *instance).await {
             return Ok(Target { at, place });
         }
-        let answer = self.client.which_at(&at, *instance, left_silence).await;
+        let answer = Box::pin(self.client.which_at(&at, *instance, left_silence)).await;
         if stays_on(answer, *instance)? {
             return Ok(Target { at, place });
         }

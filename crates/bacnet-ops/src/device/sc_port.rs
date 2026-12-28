@@ -94,12 +94,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 sends_to,
             })
         };
-        // Before a following handle confirms its device, which may ask it,
-        // and before the wait for the device's turn.
-        let here = self.address();
-        if here != files.device {
-            return Err(other(here));
-        }
+        let client = self.client.low_level();
         let request = AtomicWriteFileRequest {
             file_identifier: file,
             access: FileWriteAccessMethod::Stream {
@@ -107,18 +102,27 @@ impl<T: TransportPort + 'static> Device<T> {
                 file_data: pem.to_vec(),
             },
         };
-        let mut service_data = BytesMut::new();
-        request.encode(&mut service_data);
-        let client = self.client.low_level();
-        let path = super::path_to(client, &here).await;
-        let path = self.change_sent(&here, path).await?;
-        if let Err(error) = client.check_request_size(&path, &service_data) {
-            let source = Box::new(OpsError::at(&here, error));
-            return Err(OpsError::ScPort(ScPortFault::Unsendable {
-                slot,
-                file,
-                source,
-            }));
+        // Each step's own values end with it, or the call's future would
+        // hold them through the ones after it.
+        {
+            // Before a following handle confirms its device, which may ask
+            // it, and before the wait for the device's turn.
+            let here = self.address();
+            if here != files.device {
+                return Err(other(here));
+            }
+            let path = super::path_to(client, &here).await;
+            let path = self.change_sent(&here, path).await?;
+            let mut service_data = BytesMut::new();
+            request.encode(&mut service_data);
+            if let Err(error) = client.check_request_size(&path, &service_data) {
+                let source = Box::new(OpsError::at(&here, error));
+                return Err(OpsError::ScPort(ScPortFault::Unsendable {
+                    slot,
+                    file,
+                    source,
+                }));
+            }
         }
         let may_be_empty = |emptied, source| {
             OpsError::ScPort(ScPortFault::MayBeEmpty {
@@ -128,20 +132,22 @@ impl<T: TransportPort + 'static> Device<T> {
                 source: Box::new(source),
             })
         };
-        let empty = encoded(&PropertyValue::Unsigned(0))?;
-        let (to, path, turn) = self.change_turn().await?;
-        if to.at != files.device {
-            return Err(other(to.at));
-        }
-        let sent = client
-            .write_property(&path, file, P::FILE_SIZE, None, empty, None)
-            .await;
-        drop(turn);
-        match self.change_sent(&to.at, sent).await {
-            Ok(()) => {}
-            Err(refused) if answered(&refused) => return Err(refused),
-            Err(source) => return Err(may_be_empty(false, source)),
-        }
+        let to = {
+            let (to, path, turn) = self.change_turn().await?;
+            if to.at != files.device {
+                return Err(other(to.at));
+            }
+            let empty = encoded(&PropertyValue::Unsigned(0))?;
+            let sent = client
+                .write_property(&path, file, P::FILE_SIZE, None, empty, None)
+                .await;
+            drop(turn);
+            match self.change_sent(&to.at, sent).await {
+                Ok(()) => to,
+                Err(refused) if answered(&refused) => return Err(refused),
+                Err(source) => return Err(may_be_empty(false, source)),
+            }
+        };
         let emptied = |source| {
             OpsError::ScPort(ScPortFault::Emptied {
                 slot,
