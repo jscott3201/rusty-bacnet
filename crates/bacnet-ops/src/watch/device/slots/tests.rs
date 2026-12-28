@@ -5,7 +5,7 @@
 //! cancels wait without holding other requests up, nor for more than one
 //! unanswered probe after its wait.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -15,70 +15,15 @@ use bacnet_transport::test_transport::TestTransport;
 use bytes::Bytes;
 use tokio::time::Instant;
 
-use super::super::super::hub::WatchOptions;
+use super::super::super::Why;
 use super::super::super::jobs::CancelEnd;
-use super::super::super::shared::{DeviceSlot, Running, Shared};
-use super::super::super::test_lab::{LAB, Lab, ai, lab_at, object};
-use super::super::super::{PointOptions, Why};
+use super::super::super::shared::Running;
+use super::super::super::test_lab::LAB;
+use super::super::bare::{add, bare, entry, lab};
 use super::super::moves::give_up;
-use super::super::{Device, Done, Holder, Mode, Op, Row};
+use super::super::{Device, Done, Holder, Mode, Op};
 use super::Lingering;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
-
-/// A lab whose hub subscribes at most `max` points of a device, or any
-/// number with `None`.
-async fn lab(max: Option<usize>) -> Lab {
-    let options = WatchOptions {
-        max_subscriptions: max,
-        ..WatchOptions::default()
-    };
-    Lab::start(options).await
-}
-
-/// A scheduler at the lab device's address with no points.
-fn bare(lab: &Lab) -> Device<TestTransport> {
-    Device {
-        inner: Arc::clone(&lab.hub.inner),
-        address: lab_at(),
-        slot: Arc::new(DeviceSlot::new()),
-        locating: BTreeSet::new(),
-        ids: Default::default(),
-        moves: Default::default(),
-        rows: BTreeMap::new(),
-        ops: VecDeque::new(),
-        line: Default::default(),
-        schedule: Default::default(),
-        checking: None,
-        lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
-        splits: Default::default(),
-    }
-}
-
-/// The entry of AI `process`, the hub's `order`th point.
-fn entry(process: u32, order: u64) -> Arc<Shared> {
-    let point = (object(ai(process)), PointOptions::default());
-    Arc::new(Shared::new(point, (process, order), 4, lab_at()))
-}
-
-/// Add AI `process`'s point, the hub's `order`th, to `device` in `mode`.
-fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode) -> &mut Row {
-    let row = Row {
-        shared: entry(process, order),
-        running: Running::new(&device.inner.registry),
-        mode,
-        target: Some(Station::local(&[2])),
-        removing: false,
-        moved: None,
-        resubscribe: None,
-        capped: false,
-        checked: None,
-        suspected: None,
-        silenced: None,
-        alone: Default::default(),
-    };
-    device.rows.insert(process, row);
-    device.rows.get_mut(&process).unwrap()
-}
 
 /// Queue the cancel of AI `process`'s subscription, a point that stays.
 fn cancel(device: &mut Device<TestTransport>, process: u32) {

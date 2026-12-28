@@ -4,34 +4,48 @@
 //! that says nothing of the size of a request, but something of these points.
 //!
 //! **Two misses in a row.** When the same points go unanswered together
-//! twice, with no answer to them in the polls between, and each of them
-//! answers alone each time ([`Found::missed`]), they are asked in two halves
-//! from the next poll on. A half goes the same way, down to one point, which
-//! is then read property by property. So the polls cost no request budget
-//! any more, but one request more for each split; or, for a point read by
+//! twice, not answered in one request in between, and each of them answers
+//! alone each time ([`Found::missed`]), they are asked in two halves from
+//! the next poll on. A half goes the same way, down to one point, which is
+//! then read property by property. So the polls cost no request budget any
+//! more, but one request more for each split; or, for a point read by
 //! itself, one for each property.
+//!
+//! **After the first miss they go last**, in a request of their own, until
+//! they are answered or split. What is lost first in a poll says nothing of
+//! the requests after it, as those are then read a row at a time. So
+//! another as large goes before, and tells whether the size may be why.
 //!
 //! **One miss, one consequence.** A miss counts for the size of the
 //! device's requests too, and that comes first: it is the client's to know,
-//! for the address ([`Client::batch_missed`]). Only one that made no new limit there counts
-//! here, so the two never act on the same miss: a device that drops by size
-//! has its requests halved once for each two misses, and no points split.
-//! Where a batch is dropped beside others of its size, that memory never
-//! makes a limit: each batch answered that is as large clears the address's
-//! count. Those are the misses that split it here.
+//! for the address ([`Client::batch_missed`]). Only one that made no new
+//! limit there counts here, so the two never act on the same miss: a device
+//! that drops by size has its requests halved once for each two misses, and
+//! no points split. Where a batch is dropped beside others of its size, that
+//! memory makes no limit: each batch answered that is as large clears the
+//! address's count. Those are the misses that split it here.
+//!
+//! **The points whose misses made a limit** are kept here for its test, an
+//! hour later: that asks for them, as another request may be answered
+//! though theirs never is, and the polls would lose it again each hour. The
+//! limit goes once all that made it are answered. Two requests that are
+//! both always dropped, with none as large between them, make one too.
 //!
 //! **The same points** are the same set, whatever their order, each read
 //! for the same properties. A subscribed point's check read rides only in
 //! some polls, so beside polled points it doesn't count: two requests for
 //! the same polled points and other checks are the same. If both had checks,
-//! it is those that are asked apart first. At most one miss is kept of any
-//! point, so there is never more to keep than there are points.
+//! it is those that are asked apart first. So after a miss with checks, the
+//! checks due ride with those polled points: answered so, the miss is over,
+//! and answered with none it stands, as the checks may be why. At most one
+//! miss is kept of any point, beside those that made a limit, so there is
+//! little more to keep than there are points.
 //!
 //! A split belongs to this watch and ends when one of its points leaves the
 //! polls, by being removed or moved, silent, or subscribed and not checked,
-//! or is read for other properties. A point that only starts again stays one
-//! of them, and one added to the watch isn't one: it is asked with the
-//! points of no split.
+//! or is read for other properties; and so does what is known of a miss. A
+//! point that only starts again stays one of them, and one added to the
+//! watch isn't one: it is asked with the points of no split.
 //!
 //! **After an hour** ([`REMEMBERED_FOR`]) all points of a split are asked
 //! together once more, in the gap after a poll, as the test of a size is
@@ -42,14 +56,17 @@
 //! [`Found::missed`]: crate::client::batch::isolate::Found::missed
 //! [`Client::batch_missed`]: crate::client::Client::batch_missed
 
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
+
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
 use super::super::jobs::{self, IDENTITY_ROW, Polled};
 use super::alone::Tested;
 use super::{Device, Job, Mode, Row};
-use crate::client::REMEMBERED_FOR;
-use crate::client::batch::{Asked, BatchRow, Cut};
+use crate::client::batch::{Asked, BatchRow, Cut, largest};
+use crate::client::{REMEMBERED_FOR, Tester};
 
 /// A point asked for with others: its process, and the properties it is read
 /// for.
@@ -80,6 +97,14 @@ impl Together {
         self.points.iter().map(|(process, _)| *process)
     }
 
+    /// The polled points, or the checks where none is polled.
+    fn core(&self) -> &[Point] {
+        match self.polled {
+            0 => &self.points,
+            polled => &self.points[..polled],
+        }
+    }
+
     fn has(&self, process: u32) -> bool {
         self.processes().any(|other| other == process)
     }
@@ -88,11 +113,15 @@ impl Together {
         self.processes().all(|process| other.has(process))
     }
 
+    /// Whether they share no point with `other`.
+    fn apart(&self, other: &Self) -> bool {
+        !self.processes().any(|process| other.has(process))
+    }
+
     /// Whether they are the points of `other`: the polled ones, if both have
     /// any.
     fn same(&self, other: &Self) -> bool {
-        let (polled, others) = (&self.points[..self.polled], &other.points[..other.polled]);
-        polled == others && (self.polled > 0 || self.points == other.points)
+        self.polled == other.polled && self.core() == other.core()
     }
 
     /// Whether no check is among them.
@@ -100,25 +129,45 @@ impl Together {
         self.polled == self.points.len()
     }
 
+    /// Whether they are polled points and checks.
+    fn is_mixed(&self) -> bool {
+        self.polled > 0 && !self.is_polled()
+    }
+
     /// Where the second half starts: the checks, beside polled points.
     fn middle(&self) -> usize {
-        match self.polled {
-            0 => self.points.len() / 2,
-            polled if self.is_polled() => polled / 2,
-            polled => polled,
+        match self.is_mixed() {
+            true => self.polled,
+            false => self.points.len() / 2,
         }
+    }
+
+    /// How many properties a request for all of them asks for.
+    fn size(&self) -> usize {
+        self.points.iter().map(|(_, wanted)| wanted.len()).sum()
     }
 }
 
 /// What a scheduler knows of the points its device never answers together.
 #[derive(Debug, Default)]
 pub(super) struct Splits {
-    /// Those left unanswered together when they were last asked so, once. No
-    /// point is in two.
-    missed: Vec<Together>,
+    /// Those left unanswered together when they were last asked so, the
+    /// latest last. Of two that share a point one made a limit.
+    missed: Vec<Missed>,
     /// Those asked in two halves. Of two that share a point one holds the
     /// other: a half that was split too.
     halved: Vec<Halved>,
+    /// What the client knows this scheduler by.
+    tester: Tester,
+}
+
+/// Points left unanswered together, once.
+#[derive(Debug)]
+struct Missed {
+    points: Together,
+    /// That made the limit of the device's request size, or was one of the
+    /// misses that did: they are what its test asks for.
+    limits: bool,
 }
 
 /// Points asked in two halves.
@@ -129,30 +178,46 @@ struct Halved {
     until: Instant,
 }
 
-/// The points of one half of one split: which, and whether it is the second.
+/// Which others a point is asked with, in the order of the requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Half {
-    split: usize,
-    second: bool,
-    /// It is one point, the only one of its split.
-    single: bool,
+enum Place {
+    /// Those of the same half of the same split.
+    Half {
+        split: usize,
+        second: bool,
+        /// It is one point, the only one of its split.
+        single: bool,
+    },
+    /// Those it went unanswered with.
+    Missed(usize),
 }
 
 impl Splits {
     /// `points` went unanswered together at `now`, though each answered
-    /// alone, and that made no limit for the address. Whether they are asked
-    /// in halves from here.
-    fn missed(&mut self, points: Together, now: Instant) -> bool {
-        let before = self.missed.iter().find(|other| other.same(&points));
+    /// alone, and that made a limit for the address if it `limits`. Whether
+    /// they are asked in halves from here.
+    fn missed(&mut self, points: Together, limits: bool, now: Instant) -> bool {
+        let before = self.missed.iter().find(|other| other.points.same(&points));
         // The polled ones by themselves, if one of the two was for those.
-        let halved = before.map(|before| match before.is_polled() {
-            true => before.clone(),
-            false => points.clone(),
+        let halved = before
+            .filter(|_| !limits)
+            .map(|before| match before.points.is_polled() {
+                true => before.points.clone(),
+                false => points.clone(),
+            });
+        if limits {
+            // So were those lost before, if they are too large for it.
+            let limit = points.size() / 2;
+            for missed in &mut self.missed {
+                missed.limits |= missed.points.size() > limit;
+            }
+        }
+        self.missed.retain(|other| {
+            let limits = other.limits && !other.points.same(&points);
+            limits || other.points.apart(&points)
         });
-        let apart = |other: &Together| !other.processes().any(|process| points.has(process));
-        self.missed.retain(apart);
         let Some(halved) = halved else {
-            self.missed.push(points);
+            self.missed.push(Missed { points, limits });
             return false;
         };
         self.halved.push(Halved {
@@ -162,66 +227,116 @@ impl Splits {
         true
     }
 
-    /// The device answered the polls' requests for the points `read`: none
-    /// of those missed counts any more whose points all are among them.
-    fn answered(&mut self, read: &[u32]) {
-        let missed = |points: &Together| !points.processes().all(|one| read.contains(&one));
-        self.missed.retain(missed);
+    /// The device answered the polls' `requests`, each for these points, of
+    /// which some are `checks`: what one of them answered whole doesn't count
+    /// as missed any more, nor what it answered with other checks. Those that
+    /// made a limit take a whole answer: a smaller one was never in doubt.
+    fn answered(&mut self, requests: &[Vec<u32>], checks: impl Fn(u32) -> bool) {
+        if self.missed.is_empty() {
+            return;
+        }
+        let mut of = HashMap::new();
+        for (at, request) in requests.iter().enumerate() {
+            of.extend(request.iter().map(|process| (*process, at)));
+        }
+        self.missed.retain(|missed| {
+            let points = &missed.points;
+            let needed = match missed.limits {
+                true => &points.points,
+                false => points.core(),
+            };
+            let mut needed = needed.iter().map(|(process, _)| of.get(process));
+            let Some(Some(at)) = needed.next() else {
+                return true;
+            };
+            let whole = needed.all(|other| other == Some(at));
+            let rode = || requests[*at].iter().any(|process| checks(*process));
+            !(whole && (!points.is_mixed() || rode()))
+        });
     }
 
     /// The device answered one request for all of `points`: they, and any
     /// of them, go together.
     fn joined(&mut self, points: &Together) {
-        self.missed.retain(|other| !other.within(points));
+        self.missed.retain(|other| !other.points.within(points));
         self.halved.retain(|split| !split.points.within(points));
     }
 
-    /// The half the point of `process` is asked with: that of the smallest
-    /// split that holds it.
-    fn half(&self, process: u32) -> Option<Half> {
-        let halves = self
-            .halved
-            .iter()
-            .enumerate()
-            .filter_map(|(split, halved)| {
-                let points = &halved.points;
-                let count = points.points.len();
-                let half = Half {
-                    split,
-                    second: points.processes().position(|other| other == process)?
-                        >= points.middle(),
-                    single: count == 1,
-                };
-                Some((count, half))
-            });
-        let smallest = halves.min_by_key(|(count, _)| *count);
-        smallest.map(|(_, half)| half)
+    /// Whether a limit stands for points known here.
+    fn limits(&self) -> bool {
+        self.missed.iter().any(|missed| missed.limits)
+    }
+
+    /// The largest of those that made a limit whose points are all to be
+    /// `read`: with an answer to them those within are answered too.
+    fn limiting(&self, read: impl Fn(u32) -> bool) -> Option<&Together> {
+        let limiting = self.missed.iter().filter(|missed| missed.limits);
+        let points = limiting.map(|missed| &missed.points);
+        let points = points.filter(|points| points.processes().all(&read));
+        points.max_by_key(|points| points.size())
+    }
+
+    /// Which others each point known here is asked with: by the smallest set
+    /// that holds it.
+    fn places(&self) -> HashMap<u32, Place> {
+        let halved = self.halved.iter().enumerate();
+        let halved = halved.map(|(split, halved)| {
+            let single = halved.points.points.len() == 1;
+            let half = |second| Place::Half {
+                split,
+                second,
+                single,
+            };
+            (&halved.points, [half(false), half(true)])
+        });
+        let missed = self.missed.iter().enumerate();
+        let missed = missed.map(|(at, missed)| (&missed.points, [Place::Missed(at); 2]));
+        let mut sets: Vec<_> = halved.chain(missed).collect();
+        sets.sort_by_key(|(points, _)| Reverse(points.points.len()));
+        let mut places = HashMap::new();
+        for (points, [first, second]) in sets {
+            for (at, process) in points.processes().enumerate() {
+                let place = if at < points.middle() { first } else { second };
+                places.insert(process, place);
+            }
+        }
+        places
     }
 
     /// Order `due`, the rows of one read, by the requests they go in, and
-    /// cut it where one ends: the points of no split in their order, then
-    /// each half, but before them one with a point the last poll didn't come
-    /// to, which is `first`.
-    fn order(&self, due: &mut [BatchRow<u32>], first: impl Fn(u32) -> bool) {
-        let firsts: Vec<Half> = due
-            .iter()
-            .filter(|row| first(row.key))
-            .filter_map(|row| self.half(row.key))
-            .collect();
-        due.sort_by_cached_key(|row| match self.half(row.key) {
+    /// cut it where one ends: the points nothing is known of in their order,
+    /// then each half, and last those of each miss. But before them all goes
+    /// what holds a point the last poll didn't come to, which is `first`.
+    /// With the points of a miss that had `checks` go the checks due.
+    fn order(
+        &self,
+        due: &mut [BatchRow<u32>],
+        first: impl Fn(u32) -> bool,
+        checks: impl Fn(u32) -> bool,
+    ) {
+        let places = self.places();
+        let mixed = |missed: &Missed| !missed.limits && missed.points.is_mixed();
+        let mixed = self.missed.iter().position(mixed).map(Place::Missed);
+        let place = |row: &BatchRow<u32>| {
+            let known = places.get(&row.key).copied();
+            known.or_else(|| mixed.filter(|_| checks(row.key)))
+        };
+        let firsts = due.iter().filter(|row| first(row.key));
+        let firsts: Vec<Place> = firsts.filter_map(place).collect();
+        due.sort_by_cached_key(|row| match place(row) {
             None => (1, None),
-            Some(half) if firsts.contains(&half) => (0, Some(half)),
-            half => (2, half),
+            Some(place) if firsts.contains(&place) => (0, Some(place)),
+            place => (2, place),
         });
-        let mut before = due.first().and_then(|row| self.half(row.key));
+        let mut before = due.first().and_then(place);
         for row in due {
-            let half = self.half(row.key);
-            row.cut = match half {
-                Some(half) if half.single => Cut::Apart,
-                _ if half != before => Cut::Before,
+            let place = place(row);
+            row.cut = match place {
+                Some(Place::Half { single: true, .. }) => Cut::Apart,
+                _ if place != before => Cut::Before,
                 _ => Cut::No,
             };
-            before = half;
+            before = place;
         }
     }
 }
@@ -241,7 +356,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.splits.missed.is_empty() && self.splits.halved.is_empty() {
             return;
         }
-        let mut splits = std::mem::take(&mut self.splits);
+        let missed = std::mem::take(&mut self.splits.missed);
+        let halved = std::mem::take(&mut self.splits.halved);
         let checks = self.inner.options.check_every.is_some();
         let stays = |row: &Row| match row.mode {
             _ if row.removing || row.alone.is_silent() => false,
@@ -255,53 +371,44 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.is_some_and(|row| self.read_for(row) == *wanted)
             })
         };
-        splits.missed.retain(same);
-        splits.halved.retain(|split| same(&split.points));
-        self.splits = splits;
+        let missed = missed.into_iter().filter(|missed| same(&missed.points));
+        let halved = halved.into_iter().filter(|split| same(&split.points));
+        (self.splits.missed, self.splits.halved) = (missed.collect(), halved.collect());
     }
 
     /// Order and cut `due`, the rows of one read, as [`Splits::order`] has
     /// it.
     pub(super) fn split(&mut self, due: &mut [BatchRow<u32>]) {
         self.points_changed();
-        if self.splits.halved.is_empty() {
+        if self.splits.halved.is_empty() && self.splits.missed.is_empty() {
             return;
         }
-        let first = |process| {
-            let row = self.rows.get(&process);
-            row.is_some_and(|row| row.alone.first)
-        };
-        self.splits.order(due, first);
+        let rows = &self.rows;
+        let first = |process| rows.get(&process).is_some_and(|row| row.alone.first);
+        self.splits
+            .order(due, first, |process| is_check(rows, process));
     }
 
     /// Take in what `polled` says of the points asked together.
     pub(super) fn asked_together(&mut self, polled: &Polled) {
-        let Some(found) = &polled.found else {
-            if !self.splits.missed.is_empty() {
-                let read: Vec<u32> = polled.rows.iter().map(|(process, _)| *process).collect();
-                self.splits.answered(&read);
-            }
+        let rows = &self.rows;
+        let checks = |process| is_check(rows, process);
+        self.splits.answered(&polled.together, checks);
+        let Some((found, size)) = polled
+            .found
+            .as_ref()
+            .and_then(|found| Some((found, found.missed?)))
+        else {
             return;
         };
-        self.splits.answered(&found.before);
-        if found.missed.is_none() {
+        let limits = self.batch_missed(size);
+        let asked = found.asked.0.iter().filter(|key| **key != IDENTITY_ROW);
+        // One given up meanwhile: they aren't the same any more.
+        let Some(points) = self.those(asked.copied()) else {
             return;
-        }
-        let (mut polled, mut checks) = (Vec::new(), Vec::new());
-        for process in found.asked.0.iter().filter(|key| **key != IDENTITY_ROW) {
-            // One given up meanwhile: they aren't the same any more.
-            let Some(row) = self.rows.get(process) else {
-                return;
-            };
-            let point = (*process, self.read_for(row));
-            match row.mode {
-                Mode::Cov(..) => checks.push(point),
-                _ => polled.push(point),
-            }
-        }
-        let count = polled.len() + checks.len();
-        let points = Together::new(polled, checks);
-        if self.splits.missed(points, Instant::now()) {
+        };
+        let count = points.points.len();
+        if self.splits.missed(points, limits, Instant::now()) {
             tracing::info!(
                 "device at {}: a request for {count} of its points goes unanswered, though each \
                  is answered alone; asking for them in two",
@@ -310,41 +417,114 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The test of the split due longest `at` then, if any is and its points
-    /// are all read: one request for all of them.
-    pub(super) fn split_job(&mut self, at: Instant) -> Option<Job> {
-        self.points_changed();
-        if self.inner.client.refused_rpm(&self.address) {
-            return None;
+    /// The points of `processes` as they are asked for now; `None` if one is
+    /// gone.
+    fn those(&self, processes: impl Iterator<Item = u32>) -> Option<Together> {
+        let (mut polled, mut checks) = (Vec::new(), Vec::new());
+        for process in processes {
+            let row = self.rows.get(&process)?;
+            let point = (process, self.read_for(row));
+            match row.mode {
+                Mode::Cov(..) => checks.push(point),
+                _ => polled.push(point),
+            }
         }
-        let read = |process: u32| {
-            self.rows.get(&process).is_some_and(|row| {
-                matches!(row.mode, Mode::Polled | Mode::Cov(..)) && row.alone.joins()
-            })
-        };
-        let due = self
-            .splits
-            .halved
-            .iter_mut()
-            .filter(|split| split.until <= at && split.points.processes().all(read));
-        let split = due.min_by_key(|split| split.until)?;
-        split.until = at + REMEMBERED_FOR;
-        let points = split.points.clone();
+        Some(Together::new(polled, checks))
+    }
+
+    /// The device left a request for `size` properties unanswered, though
+    /// it answered each of its rows alone. Whether that makes a new limit for
+    /// the address.
+    pub(super) fn batch_missed(&self, size: usize) -> bool {
+        let client = &self.inner.client;
+        client.batch_missed(&self.address, size, &self.splits.tester)
+    }
+
+    /// Whether the point of `process` is read with others.
+    fn is_read(&self, process: u32) -> bool {
+        self.rows.get(&process).is_some_and(|row| {
+            matches!(row.mode, Mode::Polled | Mode::Cov(..)) && row.alone.joins()
+        })
+    }
+
+    /// The rows of one request for all of `points`.
+    fn whole(&self, points: &Together) -> Vec<BatchRow<u32>> {
         let reads = &self.inner.options.reads;
         let rows = points.processes().filter_map(|process| {
             let row = self.rows.get(&process)?;
             let read = jobs::poll_row(reads, process, &row.shared.point, None);
             Some(row.alone.heard(read))
         });
-        let rows = rows.collect();
+        rows.collect()
+    }
+
+    /// When the test of the split due longest goes.
+    pub(super) fn split_due(&self) -> Option<Instant> {
+        self.next_split().map(|(_, until)| until)
+    }
+
+    /// The split tested next, of those whose points are all read, and when.
+    fn next_split(&self) -> Option<(usize, Instant)> {
+        if self.inner.client.refused_rpm(&self.address) {
+            return None;
+        }
+        let read = |process| self.is_read(process);
+        let splits = self.splits.halved.iter().enumerate();
+        let read = splits.filter(|(_, split)| split.points.processes().all(read));
+        let read = read.map(|(at, split)| (at, split.until));
+        read.min_by_key(|(_, until)| *until)
+    }
+
+    /// The test of the split due longest, sent `at` then: one request for
+    /// all of its points.
+    pub(super) fn split_job(&mut self, at: Instant) -> Option<Job> {
+        let (split, _) = self.next_split()?;
+        let split = &mut self.splits.halved[split];
+        split.until = at + REMEMBERED_FOR;
+        let points = split.points.clone();
+        let rows = self.whole(&points);
         Some(self.test_job(Tested::Split(points), rows, at))
+    }
+
+    /// When the limit the device's silence taught is tested, if this hub
+    /// does it.
+    pub(super) fn size_due(&self) -> Option<Instant> {
+        let client = &self.inner.client;
+        if client.refused_rpm(&self.address) {
+            return None;
+        }
+        client.size_test_due(&self.address, &self.splits.tester)
+    }
+
+    /// The test of the limit the device's silence taught, sent `at` then,
+    /// that being due by `soon`: one request larger than that, for points
+    /// whose miss made it. With none known, any of those polled and checked:
+    /// they were never lost here, or one of them left. `None` when they make
+    /// none, or it is to wait for those that did.
+    pub(super) fn size_job(&mut self, at: Instant, soon: Instant) -> Option<Job> {
+        let room = self.inner.client.test_room(&self.address);
+        let (rows, points) = if self.splits.limits() {
+            let points = self.splits.limiting(|process| self.is_read(process))?;
+            (self.whole(points), Some(points.clone()))
+        } else {
+            let checks = self.inner.options.check_every.is_some();
+            let mut rows = self.together(checks);
+            self.split(&mut rows);
+            (rows, None)
+        };
+        let (batch, size) = largest(&rows, room)?;
+        let points = points.filter(|_| batch.len() == rows.len());
+        let client = &self.inner.client;
+        let due = client.take_size_test(&self.address, (size, soon), &self.splits.tester);
+        due.then(|| self.test_job(Tested::Size(size, points), batch.to_vec(), at))
     }
 
     /// The device answered the test of the split of `points`, a request for
     /// all of them: they go together again.
     pub(super) fn split_over(&mut self, points: &Together) {
-        let size = points.points.iter().map(|(_, wanted)| wanted.len()).sum();
-        self.inner.client.batch_answered(&self.address, size);
+        self.inner
+            .client
+            .batch_answered(&self.address, points.size());
         self.splits.joined(points);
         tracing::info!(
             "device at {} answers a request for {} of its points again",
@@ -352,6 +532,26 @@ impl<T: TransportPort + 'static> Device<T> {
             points.points.len()
         );
     }
+
+    /// The device answered the test of the limit its silence taught, for
+    /// `size` properties, or `refused` it as too large. The limit goes,
+    /// unless others than `points` made it too: those are asked next.
+    pub(super) fn size_over(&mut self, size: usize, points: Option<&Together>, refused: bool) {
+        if let Some(points) = points.filter(|_| !refused) {
+            self.splits.joined(points);
+            if self.splits.limits() {
+                return self.inner.client.test_size_again(&self.address);
+            }
+        }
+        self.splits.missed.retain(|missed| !missed.limits);
+        self.inner.client.size_tested(&self.address, size, refused);
+    }
+}
+
+/// Whether the point of `process` is subscribed, so a read of it is a check.
+fn is_check(rows: &BTreeMap<u32, Row>, process: u32) -> bool {
+    let row = rows.get(&process);
+    row.is_some_and(|row| matches!(row.mode, Mode::Cov(..)))
 }
 
 #[cfg(test)]

@@ -57,14 +57,30 @@ pub(super) async fn probe<T: TransportPort + 'static>(
     with_origin(Origin::WatchPoll, probe).await
 }
 
+/// What an ask of a point alone follows: so what it says of the device that
+/// nothing comes, or that the client knows no way to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum After {
+    /// A request the device left unanswered. No way to it is its silence
+    /// too.
+    Unanswered,
+    /// Answers, for all that is known. Nothing back is silence, and probed.
+    /// But the way to a quiet device may be forgotten though it is there:
+    /// then the ask wasn't sent, and says nothing.
+    Answers,
+    /// The silence of this object, the device being there. Nothing back is
+    /// no news, and no way says nothing.
+    Known,
+}
+
 /// Send `asks` to the device at `address` one after another, each with
 /// `attempts`, up to the first left unanswered. That one is followed by
 /// `probes`, as the device may have gone since its last answer, unless it is
-/// `known` to be the object's silence.
+/// known to be the object's silence. `after` says what they follow.
 pub(super) async fn alone<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
-    (asks, attempts, known): (Vec<Ask<u32>>, Attempts, bool),
+    (asks, attempts, after): (Vec<Ask<u32>>, Attempts, After),
     probes: Probes<u32>,
 ) -> Alone {
     let client = &inner.client;
@@ -79,7 +95,7 @@ pub(super) async fn alone<T: TransportPort + 'static>(
             Err(error) => {
                 let reply = match error {
                     // As in [`probe`]: the device is gone.
-                    Error::UnknownDevice { .. } => {
+                    Error::UnknownDevice { .. } if after == After::Unanswered => {
                         found.probed = Some(Probed {
                             missed: Vec::new(),
                             end: ProbeEnd::Silent(None),
@@ -99,7 +115,7 @@ pub(super) async fn alone<T: TransportPort + 'static>(
             let go_on = matches!(reply, Reply::Answer(_));
             let silent = matches!(reply, Reply::Nothing(_));
             found.replies.push((ask.key, reply));
-            if silent && !known {
+            if silent && after != After::Known {
                 found.probed = Some(way.probe(&probes, |key| *key == ask.key).await);
             }
             if !go_on {
@@ -157,9 +173,6 @@ pub(super) async fn rescue<T: TransportPort + 'static>(
         let way = Way::to(client.low_level(), client.limits(), address, &probes.tries).await?;
         let mut alone = isolate::row(&way, &row, whole, probes).await;
         let found = alone.found.take().expect("an unanswered request was given");
-        if whole && let Some(size) = found.missed {
-            client.batch_missed(address, size);
-        }
         let read = alone.read.rows.pop().and_then(|(_, rows)| rows.ok());
         let Some(mut rows) = read else {
             let first = Err(alone.read.stopped.unwrap_or(error));

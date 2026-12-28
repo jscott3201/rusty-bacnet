@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::outcome::Origin;
@@ -165,6 +166,9 @@ pub(crate) struct Batched<K> {
     /// The largest batch answered, in properties, its riders aside; 0 when
     /// none was.
     pub(crate) answered: usize,
+    /// The rows of each ReadPropertyMultiple answered, by their places in
+    /// the read: those asked for together.
+    pub(crate) together: Vec<Range<usize>>,
     /// The request that went unanswered, when that ended the read.
     unanswered: Option<Unanswered>,
     /// Some rows were read by ReadPropertyMultiple.
@@ -199,6 +203,7 @@ impl<K> Batched<K> {
             cancelled: false,
             riders_refused: false,
             answered: 0,
+            together: Vec::new(),
             unanswered: None,
             by_rpm: false,
             by_rp: false,
@@ -302,6 +307,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                 Ok(rows) => {
                     read.by_rpm = true;
                     read.answered = read.answered.max(size(batch));
+                    read.together.push(from..from + batch.len());
                     read.rows.extend(rows);
                     continue;
                 }
@@ -407,8 +413,9 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
 
 /// `rows` in batches of at most [`MAX_BATCH`] rows and [`Room::batch`]
 /// properties, and where the rows are [`Cut`]; a row asking for more is a
-/// batch of its own. Rows that only ride with others ([`BatchRow::one_by_one`] 0) count toward neither, join
-/// the batch they start, and left over at the end make no batch.
+/// batch of its own. Rows that only ride with others
+/// ([`BatchRow::one_by_one`] 0) count toward neither, join the batch they
+/// start, and left over at the end make no batch.
 fn batches<K>(rows: &[BatchRow<K>], room: Room) -> impl Iterator<Item = &[BatchRow<K>]> {
     let mut start = 0;
     std::iter::from_fn(move || {

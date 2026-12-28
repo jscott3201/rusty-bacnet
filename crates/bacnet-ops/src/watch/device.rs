@@ -52,6 +52,8 @@
 //! again is subscribed again early.
 
 mod alone;
+#[cfg(test)]
+mod bare;
 mod follow;
 mod identity;
 mod missing;

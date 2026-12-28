@@ -2,11 +2,14 @@
 
 use std::time::Duration;
 
+use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
-use super::{BatchRow, Cut, Half, Splits, Together};
-use crate::watch::test_lab::ai;
+use super::super::bare::{add, bare, subscribed};
+use super::{BatchRow, Cut, Device, Mode, Place, Splits, Together};
+use crate::watch::hub::WatchOptions;
+use crate::watch::test_lab::{Lab, ai};
 
 /// The points `processes`, each polled for its value.
 fn points(processes: impl IntoIterator<Item = u32>) -> Together {
@@ -23,19 +26,44 @@ fn with_checks(
     Together::new(polled.collect(), checks.into_iter().map(value).collect())
 }
 
+impl Splits {
+    /// Whether a miss of `points`, which makes no limit, splits them.
+    fn miss(&mut self, points: Together) -> bool {
+        self.missed(points, false, Instant::now())
+    }
+
+    /// The device answered requests for each of `requests`, polled points.
+    fn answer(&mut self, requests: &[&[u32]]) {
+        self.answer_with(requests, &[]);
+    }
+
+    /// The same, `checks` being among them.
+    fn answer_with(&mut self, requests: &[&[u32]], checks: &[u32]) {
+        let requests: Vec<Vec<u32>> = requests.iter().map(|of| of.to_vec()).collect();
+        self.answered(&requests, |process| checks.contains(&process));
+    }
+
+    /// Whether the point of `process` is read property by property.
+    fn single(&self, process: u32) -> bool {
+        let place = self.places().get(&process).copied();
+        matches!(place, Some(Place::Half { single: true, .. }))
+    }
+}
+
 /// Whether a miss of each of `misses`, one after another, splits it.
 fn misses(splits: &mut Splits, misses: &[&[u32]]) -> Vec<bool> {
-    let now = Instant::now();
     let missed = misses.iter().map(|missed| points(missed.iter().copied()));
-    missed.map(|missed| splits.missed(missed, now)).collect()
+    missed.map(|missed| splits.miss(missed)).collect()
 }
 
 /// The points of `processes` by the half each is asked with, in the order of
 /// the halves; those of none first.
 fn halves(splits: &Splits, processes: &[u32]) -> Vec<Vec<u32>> {
-    let mut halves: Vec<(Option<Half>, Vec<u32>)> = Vec::new();
+    let places = splits.places();
+    let mut halves: Vec<(Option<Place>, Vec<u32>)> = Vec::new();
     for process in processes {
-        let half = splits.half(*process);
+        let half = places.get(process).copied();
+        let half = half.filter(|place| matches!(place, Place::Half { .. }));
         match halves.iter_mut().find(|(other, _)| *other == half) {
             Some((_, of)) => of.push(*process),
             None => halves.push((half, vec![*process])),
@@ -46,14 +74,14 @@ fn halves(splits: &Splits, processes: &[u32]) -> Vec<Vec<u32>> {
 }
 
 /// The same points missed twice are split, in whatever order they went, but
-/// not with an answer to them all between; nor are others, or they read for
+/// not with one answer to them all between; nor are others, or they read for
 /// other properties.
 #[tokio::test(start_paused = true)]
 async fn the_same_points_missed_twice_are_split() {
     let mut splits = Splits::default();
     assert_eq!(misses(&mut splits, &[&[1, 2, 3, 4]]), [false]);
-    splits.answered(&[1, 2, 3]);
-    assert_eq!(misses(&mut splits, &[&[4, 2, 1, 3]]), [true], "but for one");
+    splits.answer(&[&[1, 2, 3], &[4, 5]]);
+    assert_eq!(misses(&mut splits, &[&[4, 2, 1, 3]]), [true], "in two");
     assert_eq!(
         halves(&splits, &[1, 2, 3, 4, 5]),
         [vec![5], vec![1, 2], vec![3, 4]]
@@ -61,7 +89,7 @@ async fn the_same_points_missed_twice_are_split() {
 
     let mut splits = Splits::default();
     assert_eq!(misses(&mut splits, &[&[1, 2, 3]]), [false]);
-    splits.answered(&[9, 3, 2, 1]);
+    splits.answer(&[&[7], &[9, 3, 2, 1]]);
     assert_eq!(misses(&mut splits, &[&[1, 2, 3]]), [false], "answered");
     assert_eq!(
         misses(&mut splits, &[&[1, 2]]),
@@ -72,7 +100,7 @@ async fn the_same_points_missed_twice_are_split() {
     let mut other = points([1, 2, 3]);
     let flags = (PropertyIdentifier::STATUS_FLAGS, None);
     other.points[1].1.push(flags);
-    assert!(!splits.missed(other, Instant::now()), "read for more");
+    assert!(!splits.miss(other), "read for more");
     assert_eq!(halves(&splits, &[1, 2, 3]), [[1, 2, 3]]);
 }
 
@@ -91,10 +119,9 @@ async fn a_half_is_split_again_down_to_one_point() {
         halves(&splits, &[1, 2, 3, 4, 5]),
         [vec![1, 2], vec![3], vec![4], vec![5]]
     );
-    assert!(!splits.half(5).unwrap().single);
+    assert!(!splits.single(5));
     twice(&mut splits, &[5]);
-    assert!(splits.half(5).unwrap().single);
-    assert!(!splits.half(4).unwrap().single);
+    assert!(splits.single(5) && !splits.single(4));
 
     // All answered together end every split among them, but no other.
     twice(&mut splits, &[8, 9]);
@@ -114,10 +141,14 @@ async fn a_half_is_split_again_down_to_one_point() {
 async fn a_miss_takes_the_place_of_those_it_shares_a_point_with() {
     let mut splits = Splits::default();
     for first in 0..50 {
-        splits.missed(points(first..first + 1 + first % 7), Instant::now());
+        splits.miss(points(first..first + 1 + first % 7));
         tokio::time::advance(Duration::from_secs(10)).await;
     }
-    let mut kept: Vec<u32> = splits.missed.iter().flat_map(Together::processes).collect();
+    let kept = splits
+        .missed
+        .iter()
+        .flat_map(|missed| missed.points.processes());
+    let mut kept: Vec<u32> = kept.collect();
     let count = kept.len();
     kept.sort_unstable();
     kept.dedup();
@@ -130,11 +161,10 @@ async fn a_miss_takes_the_place_of_those_it_shares_a_point_with() {
 #[tokio::test(start_paused = true)]
 async fn polled_points_are_asked_apart_from_the_checks_first() {
     let mut splits = Splits::default();
-    let now = Instant::now();
-    assert!(!splits.missed(with_checks([4, 5, 6], [1, 9]), now));
+    assert!(!splits.miss(with_checks([4, 5, 6], [1, 9])));
     // Answered without those checks, they may still not be with them.
-    splits.answered(&[4, 5, 6]);
-    assert!(splits.missed(with_checks([4, 5, 6], [2, 3]), now));
+    splits.answer(&[&[4, 5, 6]]);
+    assert!(splits.miss(with_checks([4, 5, 6], [2, 3])));
     assert_eq!(
         halves(&splits, &[1, 2, 3, 4, 5, 6, 9]),
         [vec![1, 9], vec![4, 5, 6], vec![2, 3]]
@@ -153,8 +183,8 @@ async fn polled_points_are_asked_apart_from_the_checks_first() {
     for (first, second) in [(&[][..], &[2, 3][..]), (&[2, 3], &[])] {
         let mut splits = Splits::default();
         let missed = |checks: &[u32]| with_checks([4, 5, 6], checks.iter().copied());
-        assert!(!splits.missed(missed(first), now));
-        assert!(splits.missed(missed(second), now));
+        assert!(!splits.miss(missed(first)));
+        assert!(splits.miss(missed(second)));
         assert_eq!(
             halves(&splits, &[2, 3, 4, 5, 6]),
             [vec![2, 3], vec![4], vec![5, 6]]
@@ -165,11 +195,115 @@ async fn polled_points_are_asked_apart_from_the_checks_first() {
     // Checks alone are the same only if all are, and one polled point
     // answers its own request.
     let mut splits = Splits::default();
-    assert!(!splits.missed(with_checks([], [1, 2]), now));
-    assert!(!splits.missed(with_checks([], [2, 3]), now));
-    assert!(!splits.missed(with_checks([7], [2, 3]), now));
-    assert!(splits.missed(with_checks([7], [2, 5]), now));
-    assert!(!splits.half(7).unwrap().single);
+    assert!(!splits.miss(with_checks([], [1, 2])));
+    assert!(!splits.miss(with_checks([], [2, 3])));
+    assert!(!splits.miss(with_checks([7], [2, 3])));
+    assert!(splits.miss(with_checks([7], [2, 5])));
+    assert!(!splits.single(7));
+}
+
+/// What ends a miss of polled points and checks: one answer to those points
+/// with checks, the same or others. Not with none, nor apart from each other,
+/// nor an answer to the checks. Of checks alone it takes one to them all.
+#[tokio::test(start_paused = true)]
+async fn polled_points_answered_with_other_checks_are_not_missed_any_more() {
+    let checks = [1, 2, 3, 8, 9];
+    for (answered, over) in [
+        (&[&[4, 5, 6, 2][..], &[1, 9]][..], true),
+        (&[&[7, 6, 5, 4, 1, 9]], true),
+        (&[&[4, 5, 6], &[2, 3], &[1, 9]], false),
+        (&[&[4, 5, 6, 7]], false),
+        (&[&[4, 5, 2], &[6, 3]], false),
+        (&[&[4, 5, 2]], false),
+        (&[], false),
+    ] {
+        let mut splits = Splits::default();
+        splits.miss(with_checks([4, 5, 6], [1, 9]));
+        splits.answer_with(answered, &checks);
+        let again = splits.miss(with_checks([4, 5, 6], [2, 3]));
+        assert_eq!(again, !over, "{answered:?}");
+    }
+    for (answered, over) in [(&[&[1, 2, 7][..]][..], true), (&[&[1, 7], &[2]], false)] {
+        let mut splits = Splits::default();
+        splits.miss(with_checks([], [1, 2]));
+        splits.answer_with(answered, &checks);
+        let again = splits.miss(with_checks([], [1, 2]));
+        assert_eq!(again, !over, "{answered:?}");
+    }
+}
+
+/// The misses that made a limit are kept for its test, those before the one
+/// that did too if the limit is too small for them: the largest is asked
+/// first, and with it answered those within it are. Others are split
+/// meanwhile, in halves of the limit's requests too, and without a limit any
+/// more, so are these.
+#[tokio::test(start_paused = true)]
+async fn the_points_whose_misses_made_a_limit_are_what_its_test_asks() {
+    let mut splits = Splits::default();
+    let limiting = |splits: &Splits, unread: &[u32]| {
+        let points = splits.limiting(|process| !unread.contains(&process));
+        points.map(|points| points.processes().collect::<Vec<_>>())
+    };
+    assert_eq!(misses(&mut splits, &[&[1, 2, 3, 4], &[8, 9]]), [false; 2]);
+    assert!(!splits.limits());
+    assert!(!splits.missed(points([5, 6, 7, 10]), true, Instant::now()));
+    assert!(splits.limits());
+    // Two of them fit in the limit.
+    let limits: Vec<bool> = splits.missed.iter().map(|missed| missed.limits).collect();
+    assert_eq!(limits, [true, false, true]);
+    // And a half that made it smaller still, too small for those as well.
+    assert!(!splits.missed(points([5, 6]), true, Instant::now()));
+    assert!(splits.missed.iter().all(|missed| missed.limits));
+    assert_eq!(limiting(&splits, &[]), Some(vec![5, 6, 7, 10]));
+    assert_eq!(limiting(&splits, &[7]), Some(vec![1, 2, 3, 4]));
+    assert_eq!(limiting(&splits, &[7, 1]), Some(vec![5, 6]));
+    assert_eq!(limiting(&splits, &[5, 1, 9]), None);
+
+    // One of its requests is split as any.
+    assert_eq!(misses(&mut splits, &[&[1, 2], &[1, 2]]), [false, true]);
+    assert_eq!(
+        halves(&splits, &[1, 2, 3, 4]),
+        [vec![3, 4], vec![1], vec![2]]
+    );
+    assert!(limiting(&splits, &[5]).is_some(), "and the rest stays");
+
+    // Answers to a limit's smaller requests say nothing of them.
+    splits.answer(&[&[5, 6], &[7, 10], &[1, 2, 3], &[4, 8]]);
+    assert_eq!(limiting(&splits, &[]), Some(vec![5, 6, 7, 10]));
+    splits.joined(&points([5, 6, 7, 10]));
+    splits.joined(&points([8, 9]));
+    assert_eq!(limiting(&splits, &[]), Some(vec![1, 2, 3, 4]));
+    assert_eq!(misses(&mut splits, &[&[1, 2, 3, 4]]), [true], "again");
+    assert!(!splits.limits());
+}
+
+/// `due` as [`Splits::order`] has it, each with its cut: `first` are those
+/// the last poll didn't come to, and `checks` those subscribed.
+fn order(splits: &Splits, due: &[u32], first: &[u32], checks: &[u32]) -> Vec<(u32, Cut)> {
+    let row = |process: &u32| BatchRow {
+        key: *process,
+        object: ai(*process),
+        wanted: vec![(PropertyIdentifier::PRESENT_VALUE, None)],
+        one_by_one: 1,
+        origin: None,
+        cut: Cut::No,
+    };
+    let mut due: Vec<_> = due.iter().map(row).collect();
+    let among = |of: &[u32], process| of.contains(&process);
+    splits.order(&mut due, |one| among(first, one), |one| among(checks, one));
+    due.into_iter().map(|row| (row.key, row.cut)).collect()
+}
+
+/// So it is where their polled points were lost with checks: answered with
+/// others, in a smaller request, the limit still stands for them.
+#[tokio::test(start_paused = true)]
+async fn a_limit_stands_for_polled_points_answered_with_other_checks() {
+    let mut splits = Splits::default();
+    splits.missed(with_checks([1], [11, 12, 13]), true, Instant::now());
+    splits.answer_with(&[&[1, 14], &[11, 12]], &[11, 12, 13, 14]);
+    assert!(splits.limits());
+    splits.answer_with(&[&[1, 11, 12, 13]], &[11, 12, 13, 14]);
+    assert!(!splits.limits());
 }
 
 /// A read asks for the points of no split first, in their order, and then
@@ -180,21 +314,7 @@ async fn polled_points_are_asked_apart_from_the_checks_first() {
 async fn a_half_the_last_poll_did_not_come_to_goes_first() {
     let mut splits = Splits::default();
     misses(&mut splits, &[&[1, 2, 3, 4], &[1, 2, 3, 4], &[4], &[4]]);
-    let order = |first: &[u32]| {
-        let row = |process| BatchRow {
-            key: process,
-            object: ai(process),
-            wanted: vec![(PropertyIdentifier::PRESENT_VALUE, None)],
-            one_by_one: 1,
-            origin: None,
-            cut: Cut::No,
-        };
-        let mut due: Vec<_> = [3, 7, 1, 4, 6, 2].map(row).into();
-        splits.order(&mut due, |process| first.contains(&process));
-        due.into_iter()
-            .map(|row| (row.key, row.cut))
-            .collect::<Vec<_>>()
-    };
+    let order = |first: &[u32]| order(&splits, &[3, 7, 1, 4, 6, 2], first, &[]);
     let (no, before, apart) = (Cut::No, Cut::Before, Cut::Apart);
     let (one, other) = ([(1, no), (2, no)], [(7, no), (6, no)]);
     let cut = [[(1, before), (2, no)], [(7, before), (6, no)]];
@@ -207,4 +327,96 @@ async fn a_half_the_last_poll_did_not_come_to_goes_first() {
         order(&[4]),
         [&[(4, apart)][..], &cut[1], &cut[0], &rest[..1]].concat()
     );
+}
+
+/// Points missed once go last, after every half, each miss in a request of
+/// its own, the oldest first, and the checks due with those that had checks.
+/// But one with a point the last poll didn't come to goes first.
+#[tokio::test(start_paused = true)]
+async fn points_missed_once_go_last() {
+    let mut splits = Splits::default();
+    misses(&mut splits, &[&[1, 2], &[1, 2], &[3, 4]]);
+    splits.miss(with_checks([5, 6], [21]));
+    let due = [1, 2, 3, 4, 5, 6, 7, 8, 20];
+    let order = |first: &[u32]| order(&splits, &due, first, &[20, 21]);
+    let (no, before) = (Cut::No, Cut::Before);
+    let halves = [(1, before), (2, before)];
+    let one = [(3, before), (4, no)];
+    let mixed = [(5, before), (6, no), (20, no)];
+    let expected = [&[(7, no), (8, no)][..], &halves, &one, &mixed].concat();
+    assert_eq!(order(&[]), expected);
+    let one = [(3, no), (4, no), (7, before), (8, no)];
+    assert_eq!(order(&[4]), [&one[..], &halves, &mixed].concat());
+
+    // Once that made a limit they go last still, and no check with them.
+    let mut splits = Splits::default();
+    splits.missed(with_checks([1, 2], [21]), true, Instant::now());
+    let order = super::tests::order(&splits, &[1, 2, 3, 20, 21], &[], &[20, 21]);
+    let expected = [(3, no), (20, no), (1, before), (2, no), (21, no)];
+    assert_eq!(order, expected);
+}
+
+/// What ends a split, and a miss: a point that stays watched but isn't read
+/// in the polls any more, or for other properties.
+#[tokio::test(start_paused = true)]
+async fn a_point_that_leaves_the_polls_ends_what_is_known_of_it() {
+    type Change = fn(&mut Device<TestTransport>);
+    const EVERY: Duration = Duration::from_secs(30);
+    let silent: Change = |device| device.object_silent(1, "no answer");
+    let mute: Change = |device| {
+        let alone = &mut device.rows.get_mut(&1).unwrap().alone;
+        alone.silence([(PropertyIdentifier::UNITS, None)], Instant::now());
+    };
+    let cut: Change = |device| device.went_silent("no answer", None);
+    // Whether AI 1 is subscribed, whether checks go, what happens, and
+    // whether they are still asked in two.
+    let nothing: Change = |_| {};
+    let queued: Change = |device| device.rows.get_mut(&1).unwrap().mode = Mode::Queued;
+    let starting: Change = |device| device.rows.get_mut(&1).unwrap().mode = Mode::Starting;
+    let held: Change = |device| device.rows.get_mut(&1).unwrap().mode = Mode::Held;
+    let waiting: Change = |device| device.rows.get_mut(&1).unwrap().mode = Mode::Waiting;
+    let gone: Change = |device| device.rows.get_mut(&1).unwrap().mode = Mode::Gone;
+    let removing: Change = |device| device.rows.get_mut(&1).unwrap().removing = true;
+    let removed: Change = |device| drop(device.rows.remove(&1));
+    for (what, cov, checks, change, stays) in [
+        ("polled", false, false, nothing, true),
+        ("starts again", false, false, queued, true),
+        ("starting", false, false, starting, true),
+        ("a silent object", false, false, silent, false),
+        ("a silent object, checked", true, true, silent, false),
+        ("without a property", false, false, mute, false),
+        ("held", false, false, held, false),
+        ("waiting for a way", false, false, waiting, false),
+        ("given up", false, false, gone, false),
+        ("going", false, false, removing, false),
+        ("removed", false, false, removed, false),
+        ("checked", true, true, nothing, true),
+        ("subscribed, not checked", true, false, nothing, false),
+        ("subscribed, and cut off", true, false, cut, true),
+    ] {
+        let options = WatchOptions {
+            check_every: checks.then_some(EVERY),
+            ..WatchOptions::default()
+        };
+        let lab = Lab::start(options).await;
+        for misses in [1, 2] {
+            let mut device = bare(&lab);
+            match cov {
+                true => subscribed(&lab, &mut device, 1).await,
+                false => drop(add(&mut device, 1, 1, Mode::Polled)),
+            }
+            for process in 2..=4 {
+                add(&mut device, process, u64::from(process), Mode::Polled);
+            }
+            for _ in 0..misses {
+                let points = device.those(1..=4).unwrap();
+                device.splits.miss(points);
+            }
+            change(&mut device);
+            device.points_changed();
+            let known = device.splits.missed.len() + device.splits.halved.len();
+            assert_eq!(known, usize::from(stays), "{what}, {misses} misses");
+        }
+        lab.stop().await;
+    }
 }

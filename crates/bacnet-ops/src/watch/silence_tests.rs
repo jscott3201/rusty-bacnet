@@ -19,6 +19,7 @@ use super::origin_tests::Records;
 use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 
 mod alone;
+mod anywhere;
 mod back;
 mod device;
 mod gateway;
@@ -30,6 +31,7 @@ mod size;
 mod split;
 mod starts;
 mod subscribed;
+mod turns;
 
 /// The APDU timeouts, in seconds, and the retries each claim is tested
 /// with: the lab's, a short pair without retries, and the client's

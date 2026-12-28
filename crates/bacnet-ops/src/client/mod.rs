@@ -44,7 +44,7 @@ mod receive_end;
 pub(crate) mod routed_paths;
 mod sizes;
 pub(crate) mod tries;
-pub(crate) use sizes::REMEMBERED_FOR;
+pub(crate) use sizes::{REMEMBERED_FOR, Tester};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;

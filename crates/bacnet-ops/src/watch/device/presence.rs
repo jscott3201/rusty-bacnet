@@ -218,8 +218,9 @@ pub(super) struct Line {
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
-    /// The last ask in a gap was for something the polls leave out or ask in
-    /// two, not for a silent object: one of those goes next, if it is due.
+    /// The last ask in a gap was for something the polls leave out, ask in
+    /// two or in smaller requests, not for a silent object: one of those
+    /// goes next, if it is due.
     pub(super) asked_left_out: bool,
     name: Name,
     /// When a request that asked which instance it is last went unanswered,
@@ -319,9 +320,12 @@ impl Line {
         !matches!(self.name, Name::LeftOut(..))
     }
 
-    /// Whether it is to be asked that alone, by `now`.
-    pub(super) fn name_due(&self, now: Instant) -> bool {
-        matches!(self.name, Name::LeftOut(until, _) if until <= now)
+    /// When it is asked that alone, if the polls leave the question out.
+    pub(super) fn name_due(&self) -> Option<Instant> {
+        match self.name {
+            Name::LeftOut(until, _) => Some(until),
+            _ => None,
+        }
     }
 
     /// The device named itself `at` then, or refused to: it answers the
@@ -520,6 +524,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let found = started.found.take()?;
         self.line.doubt();
         self.missed(&found.asked.0, found.asked.1);
+        if let Some(size) = found.missed {
+            self.batch_missed(size);
+        }
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);
             row.alone.silence(mute, Instant::now() + REMEMBERED_FOR);

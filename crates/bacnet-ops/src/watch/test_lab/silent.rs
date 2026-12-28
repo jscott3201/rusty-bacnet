@@ -1,7 +1,8 @@
 //! What the lab device leaves unanswered while it answers the rest (#3188):
 //! requests that name an object, reads of a property, requests above a
-//! size, those for some objects together, or the next few. Those requests are noted, and never arrive. And
-//! how late it answers the others ([`Late`]).
+//! size, those for some objects together, or the next few. Those requests
+//! are noted, and never arrive. And how late it answers the others
+//! ([`Late`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
