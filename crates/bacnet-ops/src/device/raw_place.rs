@@ -8,8 +8,9 @@
 //! claim is asked which device answers there, all at once, and the answers
 //! decide ([`placed`]). A claim that comes while they are asked leaves it
 //! ambiguous, asked nothing more (#3268); one that comes later is found by
-//! [`Placement::uncontested`], which a caller that waits before it uses the
-//! place looks at again.
+//! [`Placement::uncontested`], for a caller that waits before it uses the
+//! place. The desk's revert calls it; the CLI and the TUI's command bar don't
+//! yet, though a person confirms their writes after the placement (#3280).
 
 use std::time::{Duration, Instant};
 

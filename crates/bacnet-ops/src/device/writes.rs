@@ -8,7 +8,8 @@
 //! the client's [`WritePolicy`](crate::WritePolicy). A write goes at the
 //! device's gate, like a read. One that found no route was not sent and
 //! goes again where a following handle's device went; one that timed out
-//! may have been applied, so it is never sent again.
+//! may have been applied, so no handle sends it again. By then the low-level
+//! client has repeated it as often as its retries say.
 
 use bacnet_encoding::constructed::check_property_value;
 use bacnet_encoding::primitives::encode_property_value;
@@ -78,10 +79,13 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// Through a handle following an instance it goes only where the handle
     /// holds the device as the write's turn there comes, by what was
-    /// announced until then (#3268). What comes later isn't looked at,
-    /// while the low-level client holds the write back: behind a router, as
-    /// a request made without these limits, or a managed subscription's
-    /// renewal, has the path, or for its least time between two requests.
+    /// announced until then (#3268). What comes later isn't looked at. The
+    /// low-level client may hold the write back after that: behind a router,
+    /// as a request made without these limits, or a managed subscription's
+    /// renewal, has the path; for its least time between two requests; or for
+    /// a node's source Audit. And it repeats a write that gets no answer, up
+    /// to its number of retries, even if another device has the address by
+    /// then (#3279).
     ///
     /// # Errors
     ///

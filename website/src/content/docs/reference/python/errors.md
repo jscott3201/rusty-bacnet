@@ -493,8 +493,9 @@ Attributes:
 
 The device took File\_Size 0, then answered the certificate's write
 with its Error or Reject, or that write never went, as when another
-device claimed the instance in between (the `__cause__`): the File is
-empty, and stays so until a certificate is staged again.
+device claimed the instance in between or the device there announced
+itself as another one (the `__cause__`): the File is empty, and stays
+so until a certificate is staged again.
 
 Attributes:
 slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.

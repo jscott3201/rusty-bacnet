@@ -359,8 +359,9 @@ pub enum ScPortFault {
     /// write with its Error or Reject, or that write never went: it was held
     /// back from the requests kept [`together`](crate::Device::together),
     /// another address claimed the handle's instance since File_Size 0
-    /// ([`OpsError::Ambiguous`], #3268), or there was no turn or way to the
-    /// device any more. The File is empty, and the port's validation fails
+    /// ([`OpsError::Ambiguous`], #3268), the device there announced itself as
+    /// another one ([`OpsError::NotConfirmed`]), or there was no turn or way
+    /// to it any more. The File is empty, and the port's validation fails
     /// until it holds a certificate again. Nothing is in force until an
     /// activation.
     Emptied {

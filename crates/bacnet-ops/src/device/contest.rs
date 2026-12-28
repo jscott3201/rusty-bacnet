@@ -27,7 +27,9 @@
 //!
 //! A station behind a router that announces another instance through another
 //! router than its row names leaves no trace here: the table keeps the row
-//! (#2823), and nothing tells of the claim (#3275).
+//! (#2823), and nothing tells of the claim (#3275). Nor does anything when
+//! the device at a place has no row and announces itself as another one to a
+//! full table.
 //!
 //! # What a change does
 //!
@@ -54,11 +56,15 @@
 //! # Where the judgement ends
 //!
 //! The turn is under the client's [`RequestLimits`](crate::limits::RequestLimits):
-//! behind a router it is one at the path too (#3188). The low-level client
-//! may hold a request back after it, and nothing announced then is judged:
-//! while a request made without a turn holds that path, as the renewal of a
-//! managed subscription does (#3241), or for the least time between two
-//! requests, where the client has one set.
+//! behind a router it is one at the path too (#3188). Nothing announced
+//! after it is judged, and the low-level client may still
+//!
+//! - hold the request back: while a request made without a turn holds that
+//!   path, as the renewal of a managed subscription does (#3241), for the
+//!   least time between two requests, where the client has one set, and on a
+//!   node with source Audit for a free slot and the node's database;
+//! - send it again when no answer comes, to whichever station is at the
+//!   address by then (#3279).
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
