@@ -67,12 +67,16 @@ impl<T: TransportPort + 'static> Device<T> {
     /// device answers the certificate's write with its Error or Reject, the
     /// File then empty; and [`ScPortFault::MayBeEmpty`] when either request
     /// ends any other way, the File's state then not known: no answer, as a
-    /// timeout, an Abort, or a failure here before the request went. A
-    /// request held back from the ones kept [`together`](Self::together)
-    /// never went, so the File's state is known: [`OpsError::Together`] for
-    /// File_Size 0, the File as it was, and `Emptied` for the certificate's
-    /// write. A following handle sends only where it holds the device, as a
-    /// write does.
+    /// timeout, an Abort, or a failure here as the request was sent.
+    ///
+    /// A request that never went leaves the File's state known: File_Size 0
+    /// then fails as a write does, the File as it was, and the certificate's
+    /// write with `Emptied`. That is one held back from the ones kept
+    /// [`together`](Self::together) ([`OpsError::Together`]), one whose wait
+    /// for the device's turn failed, and, with a following handle, one held
+    /// back as another address claimed the instance while it waited: each
+    /// of the two requests goes only where the handle holds the device then,
+    /// as a write does ([`OpsError::Ambiguous`]).
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
     pub async fn stage_sc_certificate(

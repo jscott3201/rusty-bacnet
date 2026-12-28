@@ -97,8 +97,10 @@ pub enum OpsError {
     /// Two or more addresses claim the instance named, so which device is
     /// meant is unknown: none of them confirmed it, asked which device
     /// answers there, or two or more did or said nothing either way
-    /// (#2824). Nothing but those questions was sent. Name one of
-    /// `candidates` by its address instead.
+    /// (#2824). So fails a write or command, too, when an address nobody
+    /// asked yet claimed the instance during each of its two waits for its
+    /// turn at the device (#3268). Nothing but those questions was sent.
+    /// Name one of `candidates` by its address instead.
     Ambiguous {
         /// The Device instance named.
         instance: u32,
@@ -148,7 +150,11 @@ pub enum OpsError {
     /// other instances were looked for, or none was sent. An answer dropped
     /// during the placement counts though rows went since. The device's own
     /// answer may have been dropped unheard, so the claims the table holds
-    /// may leave it out. Nothing but the Who-Is was sent. Name the device by
+    /// may leave it out. A write or command through handles whose place is
+    /// contested fails so as well, when it asks again, or when such an
+    /// answer was dropped as it waited for its turn at the device a second
+    /// time (#3268). Nothing but the Who-Is, and then the questions which
+    /// device answers, was sent. Name the device by
     /// its address, or make room in the table. An address behind a router
     /// serves only while the table holds a row for it, which names the
     /// router: with none, the station is looked for by a Who-Is that names

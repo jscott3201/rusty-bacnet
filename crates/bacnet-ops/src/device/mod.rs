@@ -44,11 +44,15 @@
 //!   [`OpsError::NotConfirmed`] naming it and what it answered, and
 //!   several that don't, or two or more left open, as
 //!   [`OpsError::Ambiguous`], listing them, with nothing but the Who-Is
-//!   and those questions sent. A handle placed on a lone claim is so for
-//!   the resolve wait only provisionally: another address claiming the
-//!   instance in that time, as a device slower than the settle time does,
-//!   clears its confirmation, and the next handle made for the instance, or
-//!   write through it, is placed again (both answering: ambiguous). More
+//!   and those questions sent. A place given so is provisional until the
+//!   resolve wait after it: another address, one that wasn't asked,
+//!   claiming the instance from the placement's start until then, as a
+//!   device slower than the settle time does, contests it, and the next
+//!   handle made for the instance, or write through it, asks again first
+//!   (both answering: ambiguous). A write, relinquish or command judges its
+//!   place once more when its turn at the device comes: with a new claim
+//!   meanwhile it starts over, once, and with yet another by its second
+//!   turn it fails as [`OpsError::Ambiguous`], nothing sent (#3268). More
 //!   claims needing a question than
 //!   [`MAX_ASKED`] are ambiguous unasked, but a single row registered by
 //!   hand among them places the handle. A placement so costs about half a
@@ -127,7 +131,7 @@
 //! by the time the claims are asked, can't be told from the device having
 //! moved there, and is placed. That class takes in: a device absent, or
 //! silent to the Who-Is; one slower to answer it than the settle time,
-//! and than the resolve wait after a lone claim's placement; one beyond
+//! and than the resolve wait after the placement; one beyond
 //! the Who-Is's reach (a bare instance asks the client's resolve scope,
 //! this network alone by default, so a device on another network isn't
 //! heard: name its network, or widen the scope); a clone that sends no

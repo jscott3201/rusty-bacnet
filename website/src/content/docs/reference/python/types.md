@@ -1560,7 +1560,8 @@ On await, with nothing sent: `BacnetOtherDeviceError` when
 and `BacnetCertificateUnsendableError` when the certificate's
 write could not go (too long for a device that takes no segments,
 say). The device's Error or Reject to File\_Size 0 raises as a
-write's, the File as it was; to the certificate's write,
+write's, the File as it was; to the certificate's write, or when
+that never went, as another device claimed the instance in between,
 `BacnetFileEmptiedError`, the File empty. Any other end of either
 write (no answer, an Abort, a failure before it went) raises
 `BacnetFileMayBeEmptyError`, whose `emptied` says whether

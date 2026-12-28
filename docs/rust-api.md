@@ -14847,10 +14847,14 @@ first read isn't sent it again for an hour, #2833). The handle goes to the one
 address that confirms it while no other is left open by an unclear answer;
 one claim that doesn't fails as `OpsError::NotConfirmed { instance, at,
 candidate, answer, placing }`, `answer` what it did, and several, or two
-left open, as `OpsError::Ambiguous`. A handle placed on a lone claim is so
-only provisionally for the resolve wait: another address claiming the
-instance in that time clears its confirmation, so the next handle made for
-it, or write through it, is placed again (both answering: ambiguous). More
+left open, as `OpsError::Ambiguous`. A place given so is provisional until
+the resolve wait after it: another address, one that wasn't asked, claiming
+the instance from the placement's start until then contests it, so the next
+handle made for it, or write through it, asks again first (both answering:
+ambiguous). A write, relinquish or command judges its place once more when
+its turn at the device comes, and with a new claim meanwhile starts over,
+once; with yet another by its second turn it fails as `Ambiguous`, nothing
+sent (#3268). More
 claims needing a question than `MAX_ASKED` are ambiguous unasked, unless a
 single row registered by hand is among them. A full discovery table (4,096
 addresses; `BACnetClient::device_table_full`) drops the I-Am of any new
@@ -14870,8 +14874,9 @@ there when the rows kept for its answer are taken too (#3248); that one stays
 where it is, as a dropped answer is no silence. An answer
 dropped while a handle's place is still provisional clears its confirmation as
 a second claim does, and so does a burst of announcements the client's events
-fell behind on, as one in that time may be among them. A placement costs about half a second on this network (about 3 s for a
-routed target) and a read a claim, about the resolve wait when nothing claims
+fell behind on, as one in that time may be among them; noticed only later, the
+burst does so just when the table has such a claim. A placement costs about
+half a second on this network (about 3 s for a routed target) and a read a claim, about the resolve wait when nothing claims
 the instance, and the client's timeout and retries (about 24 s at the default
 timers) for a claim that doesn't answer.
 A device's answer is remembered for its address and spares its read the
@@ -14947,7 +14952,7 @@ as the instance at its own address, while the device itself hasn't claimed
 it by the time the claims are asked, can't be told from the device having
 moved there, and is placed (#2824). That class takes in a device absent or
 silent to the Who-Is; one slower to answer it than the settle time, and
-than the resolve wait after a lone claim's placement; one beyond the
+than the resolve wait after the placement; one beyond the
 Who-Is's reach (a bare instance asks the resolve scope, this network alone
 by default: name its network, or widen the scope); a clone that sends no
 Who-Is (`with_resolve_wait(None)`), whose placements ask the claims as they
