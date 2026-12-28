@@ -462,6 +462,33 @@ async fn a_repeated_segment_of_the_request_is_acknowledged_again() {
     rig.server.stop().await.unwrap();
 }
 
+/// A transfer opened during the answer and ended by a segment of another
+/// service (#3257) was never a whole request, so it doesn't end the answer,
+/// as one that ends for any other reason doesn't. The note is still the
+/// answered request's: a segment of it sent again is acknowledged again.
+#[tokio::test(start_paused = true)]
+async fn a_transfer_that_changes_service_leaves_the_answer_and_its_note() {
+    let mut rig = Rig::start().await;
+    let segments = in_segments(&read(INVOKE), 2);
+    for (seq, segment) in segments.iter().enumerate() {
+        rig.send(segment.clone()).await;
+        rig.expect_ack(INVOKE, seq as u8, 1, "the read").await;
+    }
+    assert!(rig.answer_segment(INVOKE, 0).await);
+    let other = in_segments(&write(INVOKE, "not executed"), 3);
+    rig.send(other[0].clone()).await;
+    rig.expect_ack(INVOKE, 0, 1, "a transfer of its own").await;
+    rig.send(segments[1].clone()).await;
+    rig.expect_abort(INVOKE).await;
+    rig.send(segments[1].clone()).await;
+    rig.expect_ack(INVOKE, 1, 1, "the read's last segment again")
+        .await;
+    assert!(rig.rest_of_answer(INVOKE, 0).await > 2);
+    rig.quiet(PAST_EVERY_RESEND).await;
+    assert_eq!(rig.value().await, long_value());
+    rig.server.stop().await.unwrap();
+}
+
 /// Other requesters under the same invoke ID end nothing: another address
 /// behind the router, the same address on another network, and the router
 /// itself as a peer on the server's own network. Each is served, and the
