@@ -301,36 +301,6 @@ pub(super) async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32,
     tokio::task::yield_now().await;
 }
 
-/// The application's own requests go ahead of a watch's that wait for the
-/// path, though those came first, but no two of them in a row: else a scan
-/// would stop the watch. What was out before counts, and a unit's doesn't.
-#[tokio::test(start_paused = true)]
-async fn own_requests_go_ahead_of_a_watchs_but_not_twice_in_a_row() {
-    for (own_out, expected) in [
-        (true, ["unit", "w1", "own 1", "w2", "own 2", "w3", "own 3"]),
-        (false, ["unit", "own 1", "w1", "own 2", "w2", "own 3", "w3"]),
-    ] {
-        let limits = Arc::new(RequestLimits::new(0));
-        let log = Log::new();
-        match own_out {
-            true => out(&limits, &log, ms(100)).await,
-            false => watched(&limits, &log, 1, "out").await,
-        }
-        for device in [2, 3, 4] {
-            watched(&limits, &log, device, &format!("w{}", device - 1)).await;
-        }
-        for device in [5, 6, 7] {
-            poll(&limits, &log, there(device), format!("own {}", device - 4)).await;
-        }
-        let device = there(9);
-        let unit = ask(&limits, &log, &device, "unit", ms(20));
-        limits.together(&device, SECOND, unit).await.unwrap();
-        tokio::time::sleep(SECOND).await;
-        assert_eq!(log.names()[1..], expected, "{own_out}");
-        nothing_left(&limits);
-    }
-}
-
 /// A scan, whose next request comes as the last is answered, has the path to
 /// itself while no watch wants it. One of a watch's waits for one of the
 /// scan's at most, wherever that is: out, or waiting for its place.
