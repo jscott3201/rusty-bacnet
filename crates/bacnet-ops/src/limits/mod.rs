@@ -274,9 +274,9 @@ impl RequestLimits {
     /// waits for the path without holding it up. While requests kept
     /// [`together`](Self::together) wait for the gate or the path, this one
     /// lets them go first, giving up what they wait for and its slot if it
-    /// had them and hasn't gone. On the path a watch [`Hub`](crate::watch::Hub)'s
-    /// requests let the others go first in the same way, but no two in a
-    /// row while one of its own waits.
+    /// had them and hasn't gone. On the path the requests of a watch
+    /// [`Hub`](crate::watch::hub::Hub) let the others go first in the same
+    /// way, but no two in a row while one of its own waits.
     ///
     /// # Errors
     ///
