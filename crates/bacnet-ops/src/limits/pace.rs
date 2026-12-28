@@ -286,14 +286,27 @@ impl Tickets {
         }
     }
 
-    /// Those of one more request, taking its places as `class`, in the turn
-    /// on its path that one asked for as `ask`: it goes ahead of all that
-    /// came after that one.
-    pub(super) fn after(class: Class, ask: Ask) -> Self {
+    /// Those of one more request in the turn that one asked for as `ask`, on
+    /// its path if it has any. It goes ahead at the rates as a unit's later
+    /// requests do, for the network waits meanwhile, and among those of all
+    /// that came after that one.
+    pub(super) fn keeping(ask: Option<Ask>) -> Self {
+        let number = ask.map(|ask| ask.number);
         Self {
-            network: Some(ask.number),
-            global: Some(ask.number),
-            ..Self::new(class)
+            network: number,
+            global: number,
+            ..Self::new(Class::Later)
+        }
+    }
+
+    /// Those it books its places with while a unit `waits` for the turn on
+    /// the path that it has: as a unit's first request would, so that one
+    /// isn't held up by it for want of a place.
+    fn hurried(&self, waits: bool) -> Self {
+        let class = if waits { Class::First } else { self.class };
+        Self {
+            class: class.min(self.class),
+            ..*self
         }
     }
 
@@ -443,7 +456,9 @@ impl RequestLimits {
     }
 
     /// The places of one request to `network` that has the `turn` there,
-    /// which goes with them. `None` when it lost the turn first.
+    /// which goes with them. As a unit begins to wait for the turn it gives
+    /// its place back, for an earlier one. `None` when it lost the turn
+    /// first.
     async fn goes(
         &self,
         turn: PathTurn,
@@ -452,17 +467,21 @@ impl RequestLimits {
         agent: bool,
         until: Option<Instant>,
     ) -> Result<Option<PathTurn>, TogetherError> {
-        let layer = self.layer();
-        let on = (Some(network), Some(&turn));
-        let places = self.places(layer.as_deref(), on, tickets, agent, until);
-        let places = unless(pin!(places), pin!(turn.lost())).await;
-        Ok(match places.transpose()? {
-            Some(places) if turn.goes() => {
+        while !turn.is_lost() {
+            let waits = turn.unit_waits();
+            let mut tickets = tickets.hurried(waits);
+            let layer = self.layer();
+            let on = (Some(network), Some(&turn));
+            let places = self.places(layer.as_deref(), on, &mut tickets, agent, until);
+            let places = unless(pin!(places), pin!(turn.interrupted(!waits))).await;
+            if let Some(places) = places.transpose()?
+                && turn.goes()
+            {
                 places.go();
-                Some(turn)
+                return Ok(Some(turn));
             }
-            _ => None,
-        })
+        }
+        Ok(None)
     }
 
     /// Book a request its place under the global rate, `interval` wide, and

@@ -35,6 +35,7 @@ mod schedule;
 mod together;
 mod unit;
 
+use self::account::Refund;
 pub use self::account::{Account, TokenBucket, charged, refund};
 pub use self::together::TogetherOptions;
 pub use bacnet_types::error::TogetherError;
@@ -224,6 +225,11 @@ impl RequestLimits {
     /// and behind a router from when its first request could also have its
     /// turn on the path.
     ///
+    /// Units go ahead of all other requests at the rates. So those that
+    /// follow one another without a pause can take the whole rate, and leave
+    /// none of it to other requests, a watch hub's polls included. A pause
+    /// between them makes room for the others.
+    ///
     /// ```
     /// # use std::time::Duration;
     /// # use bacnet_ops::DeviceAddress;
@@ -280,10 +286,15 @@ impl RequestLimits {
     /// lets them go first, giving up what they wait for and its slot if it
     /// had them and hasn't gone. On the path new units, requests like this
     /// one and those of a watch [`Hub`](crate::watch::hub::Hub) go in turn
-    /// where all of them wait, in this order at first. So this one waits
-    /// there for the request that is out, for units that have begun, and
-    /// then, for itself and for each like it that came before, for one more
-    /// unit and one request of a hub's at the most.
+    /// where all of them wait, in this order at first; but once a request
+    /// like this one or a hub's was out for a second or longer, a unit is
+    /// next. So this one waits there for the request that is out, for units
+    /// that have begun, and then, for itself and for each like it that came
+    /// before, for one more unit and one request of a hub's at the most.
+    ///
+    /// While it waits for its slot with the path in hand, nothing else goes
+    /// to that network. Units that follow one another without a pause can
+    /// make that long, as [`together`](Self::together) says.
     ///
     /// # Errors
     ///
@@ -365,35 +376,38 @@ impl RequestLimits {
     /// [`again`](Self::again), for a request that none of ours may come
     /// before, as a write whose target was just read: the turn on the path
     /// to a network behind a router is kept too, so nothing under these
-    /// limits goes there in between, and the wait is one for the caller's
-    /// token and the rates alone. There it goes ahead of the requests that
-    /// came after the turn's first one. All others to that network wait
+    /// limits goes there in between. All others to that network wait
     /// meanwhile, so use it for no more than such a pair. As with a request
     /// that is out, they do so whether or not the wait is polled.
+    ///
+    /// So it waits for as little as it can: for a slot under the rates,
+    /// which it takes as the later requests of a unit do. Only those of
+    /// units that have begun go before it there, and only if they came
+    /// before the turn's first request. It doesn't wait for the caller's
+    /// token. It owes that, and the caller's next request waits for one
+    /// more; if it doesn't go, it owes nothing.
     ///
     /// # Errors
     ///
     /// As [`again`](Self::again).
     pub async fn again_keeping_path(&self, turn: Turn) -> Result<Turn, TogetherError> {
+        let start = Instant::now();
         let account = account::current();
         let agent = account.as_deref().is_some_and(Account::is_agent);
-        let class = match &turn.unit {
-            Some(_) => Class::Later,
-            None => Class::Other,
-        };
-        let mut tickets = match &turn.path {
-            Some(path) => Tickets::after(class, path.ask()),
-            None => Tickets::new(class),
-        };
+        // Not waited for, as the network would wait too.
+        let bucket = account.as_deref().and_then(Account::bucket);
+        let token = bucket.and_then(TokenBucket::book).map(|(token, _)| token);
+        let mut tickets = Tickets::keeping(turn.path.as_ref().map(PathTurn::ask));
         let network = Some(turn.network);
         let own = turn.unit.as_ref().map(|own| Arc::clone(own.unit()));
-        if let Some(unit) = own.or_else(unit::current) {
-            let mut wait = unit.paced(self, network, tickets, agent);
-            paid(account.as_deref(), Some(&unit), wait.as_mut()).await?;
-        } else {
-            let wait = pin!(self.pace(network, &mut tickets, agent, None));
-            paid(account.as_deref(), None, wait).await?;
+        match own.or_else(unit::current) {
+            Some(unit) => unit.paced(self, network, tickets, agent).await?,
+            None => self.pace(network, &mut tickets, agent, None).await?,
         }
+        if let Some(path) = &turn.path {
+            path.goes();
+        }
+        went(account.as_deref(), token, start);
         Ok(turn)
     }
 
@@ -527,6 +541,13 @@ async fn paid<R>(
         (None, _) => None,
     };
     let granted = wait.await?;
+    went(account, token, start);
+    Ok(granted)
+}
+
+/// A request that waited since `start` goes now, for its `token`: charge it
+/// to its `account`.
+fn went(account: Option<&Account>, token: Option<Refund<'_>>, start: Instant) {
     if let Some(token) = token {
         token.keep();
     }
@@ -535,7 +556,6 @@ async fn paid<R>(
         account::waited(account, start.elapsed());
     }
     hub::goes_now();
-    Ok(granted)
 }
 
 #[cfg(test)]

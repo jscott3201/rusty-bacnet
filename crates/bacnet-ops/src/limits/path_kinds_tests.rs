@@ -345,17 +345,15 @@ async fn a_unit_asks_another_device_on_its_network() {
 
 /// A turn kept with its path for one more request, as a write after the read
 /// that allows it: nothing goes to that network between the two, a unit's
-/// neither, though the caller waits for a token of its own. The second goes
-/// ahead of what came after the first at the global rate, and the path is
-/// free after it.
+/// neither, and the second waits for no token of the caller's. At the global
+/// rate the second goes ahead of what waits there, and the path is free
+/// after it.
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_keeps_its_path_lets_nobody_between() {
     // The caller's own rate, where it has one: two tokens a second apart.
     for bucket in [None, Some(Arc::new(TokenBucket::new(1, 1)))] {
         let limits = Arc::new(RequestLimits::new(10));
         let log = Log::new();
-        // The place at 1 s has begun as the token comes.
-        let second = if bucket.is_some() { 1_100 } else { 100 };
         let account = Arc::new(Account::new(bucket));
         let pair = charged(Arc::clone(&account), async {
             let turn = limits.turn(&there(1)).await.unwrap();
@@ -373,7 +371,7 @@ async fn a_turn_that_keeps_its_path_lets_nobody_between() {
             drop(turn);
         });
         pair.await;
-        assert_eq!(log.when("write"), [second]);
+        assert_eq!(log.when("write"), [100]);
         tokio::time::sleep(4 * SECOND).await;
         let names = log.names().into_iter();
         let there: Vec<_> = names.filter(|name| name != "local").collect();

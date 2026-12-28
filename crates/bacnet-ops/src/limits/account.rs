@@ -188,26 +188,33 @@ impl TokenBucket {
     /// before [`Refund::keep`] (the request withdrawn before it went), the
     /// token goes back. `None` when the bucket doesn't limit.
     pub(super) async fn hold(&self) -> Option<Refund<'_>> {
-        if self.per_second == 0.0 {
-            return None;
-        }
-        let wait = {
-            let mut tokens = self.state.locked();
-            let now = Instant::now();
-            let refill = now.saturating_duration_since(tokens.at).as_secs_f64() * self.per_second;
-            tokens.left = (tokens.left + refill).min(self.burst) - 1.0;
-            tokens.at = now;
-            (tokens.left < 0.0).then(|| Duration::from_secs_f64(-tokens.left / self.per_second))
-        };
         // Booked now: a wait dropped from here on gives it back.
-        let token = Refund {
-            bucket: self,
-            armed: true,
-        };
+        let (token, wait) = self.book()?;
         if let Some(wait) = wait {
             tokio::time::sleep(wait).await;
         }
         Some(token)
+    }
+
+    /// Book a token, and how long it takes to come if the bucket is empty.
+    /// A request that goes before that owes it: those that come later wait
+    /// for it. `None` when the bucket doesn't limit.
+    pub(super) fn book(&self) -> Option<(Refund<'_>, Option<Duration>)> {
+        if self.per_second == 0.0 {
+            return None;
+        }
+        let mut tokens = self.state.locked();
+        let now = Instant::now();
+        let refill = now.saturating_duration_since(tokens.at).as_secs_f64() * self.per_second;
+        tokens.left = (tokens.left + refill).min(self.burst) - 1.0;
+        tokens.at = now;
+        let wait =
+            (tokens.left < 0.0).then(|| Duration::from_secs_f64(-tokens.left / self.per_second));
+        let token = Refund {
+            bucket: self,
+            armed: true,
+        };
+        Some((token, wait))
     }
 }
 

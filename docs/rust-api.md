@@ -15817,22 +15817,29 @@ On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the
 application's own requests, and those of the watch hubs. Of the kinds that
 wait, the one whose last request is longest ago has the next turn, and at the
-start they go in this order. So neither a scan of many devices, nor a routine
-that sends one unit after another, stops the other two:
+start they go in this order. But once a request of one of the last two was out
+for a second or longer, as one that isn't answered is, a unit is next, and the
+other of the two goes after that unit. So neither a scan of many devices, nor a
+routine that sends one unit after another, stops the other two:
 
 - **A request of the application's own** waits for the one that is out, for
   the units that have begun, and then, for itself and for each own request that
   came before it, for one more unit and one of a hub's requests at the most.
 - **A hub's request** waits so for one more unit and one own request each time.
 - **A unit's first request** waits so for one own request and one of a hub's
-  each time. A unit doesn't follow another while one of the others waits.
+  each time, only one of them unanswered. A unit doesn't follow another while
+  one of the others waits. Where a unit that has begun leaves pauses between
+  its requests, the others go in those too, before the next unit.
 
-Each of those can take all the attempts it has, if its device doesn't answer.
+A request that isn't answered can take all the attempts it has.
 
 The gate and the turn are held until the answer, the error or the drop of
 the request's future. A request that nobody polls is never given the turn on
-the path, and loses it if it doesn't go as its place at the rates comes, so it
-stops no network. A Who-Is, a Who-Has and the BBMD reads go
+the path, and loses it if it hasn't gone 250 ms after its place at the rates
+came, so it stops no network. One that waits for its place with the turn holds
+up the others to its network. Where a unit waits behind it, it takes its place
+as that unit's request would; else units to other devices without a pause can
+make this wait long. A Who-Is, a Who-Has and the BBMD reads go
 to no single device: they take a place alone, so a discovery on a network
 doesn't wait behind a silent device there. A renewal of a managed COV
 subscription and a request made on the low-level client take no turn on the
@@ -15854,8 +15861,11 @@ device on that network.
 
 A write that depends on what was just read shouldn't wait behind the others.
 `limits.again_keeping_path(turn).await?` keeps the path as well, so nothing
-else of the client's goes to that network between the two requests. All others
-there wait meanwhile, so use it for no more than such a pair.
+else of the client's goes to that network between the two requests. The second
+waits for its place at the rates, where it goes ahead as the later requests of
+a unit do, and for no token of its caller's: the caller's next request waits
+longer for that. All others there wait meanwhile, so use it for no more than
+such a pair.
 
 ### Requests kept together
 
@@ -15894,7 +15904,9 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   its network's rate and the global one, and the places booked behind it
   move back by one: the rates hold. No place is kept while an answer is
   awaited. Before other requests come, in this order, the later requests of
-  a unit and the first request of one.
+  a unit and the first request of one. So units that follow one another
+  without a pause can take the whole rate, and leave none of it to other
+  requests, a hub's polls included. A pause between them makes room.
 - **The longest time.** `TogetherOptions::longest`, by default four times the
   client's APDU timeout with its retries, counts from when the unit has the
   gate, and behind a router from when its first request could also have its

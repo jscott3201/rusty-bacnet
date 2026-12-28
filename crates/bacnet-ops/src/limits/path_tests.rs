@@ -206,7 +206,7 @@ async fn a_request_nobody_polls_holds_up_no_other() {
     poll(&limits, &log, there(6), "6".into()).await;
     tokio::time::sleep(SECOND).await;
     // The first that comes waits a moment for each of the two, once.
-    let went = [("out", 0), ("3", 1_001), ("5", 1_022), ("7", 1_042)];
+    let went = [("out", 0), ("3", 1_050), ("5", 1_120), ("7", 1_140)];
     let went = [&went[..], &[("6", 10_000)]].concat();
     assert_eq!(log.all(), log_of(&went));
     drop(also_left);
@@ -243,7 +243,7 @@ async fn a_caller_doesnt_wait_for_the_requests_it_left() {
         .expect("nothing it left holds it up")
         .unwrap();
     // A moment after the path is free, as those it left were first.
-    assert_eq!(log.when("body"), [1_001]);
+    assert_eq!(log.when("body"), [1_050]);
     for wait in stream {
         wait.await;
     }
