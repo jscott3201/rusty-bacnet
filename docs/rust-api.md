@@ -15550,11 +15550,11 @@ whatever it answers next, and one that is only polled also when its device
 comes back after a silence, as it doesn't start again for that. If it has to
 start again, though (its subscription wasn't taken, say), it needs the name
 again once the client has forgotten it: another device was announced at the
-address, or the discovery table lost its row, ten minutes after it last heard
-of the device. Another may be there now, so the point waits for the name as the
-others do, its values kept. While a point waits, the hub looks for its device
-elsewhere, as for one that runs, if the address falls silent or the device
-announces itself at another; it stays while the address answers and the
+address, or the discovery table lost its row, the device not heard from for
+more than ten minutes. Another may be there now, so the point waits for the
+name as the others do, its values kept. While a point waits, the hub looks for
+its device elsewhere, as for one that runs, if the address falls silent or the
+device announces itself at another; it stays while the address answers and the
 discovery table still has the device there. A following point is placed when
 watched where the hub follows its device already, else where the client's
 handles following it reach it, else at the one address claiming it in the
