@@ -296,7 +296,8 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // One of the probes may have asked which device this is: its answer is
     // the start's own, and the question doesn't go again.
     let probed = found.as_ref().and_then(asks::named_by);
-    let said = probed.and_then(NameAnswer::instance).or(said);
+    let told = probed.and_then(NameAnswer::instance);
+    let said = told.or(said);
     let before = said.or(before);
     // The point's device, from what answered at its address, unless an
     // answer named it already or the device refused that read before. A
@@ -333,12 +334,15 @@ pub(super) async fn start<T: TransportPort + 'static>(
     };
     // Nothing of the start is the point's, and nothing more is asked of the
     // device, when the device there named another instance than a following
-    // point's, or than an answer named for a pinned one; or, for a following
-    // point, when its last answer to that was no name
-    // ([`naming`](super::device::naming)): a read of the instance's own
-    // Device object names nothing, and no address the device left was asked.
-    // The first read's values are dropped.
-    let skipped = match follows.or_else(|| shared.confirmed()) {
+    // point's, or than an answer named for a pinned one. For that one only
+    // what this start was told counts: a name the client remembers may be of
+    // a device that was there for a moment, and the point goes on until the
+    // hub has asked. Nor, for a following point, when the device's last answer
+    // to that was no name ([`naming`](super::device::naming)): a read of the
+    // instance's own Device object names nothing, and no address the device
+    // left was asked. The first read's values are dropped.
+    let confirmed = || shared.confirmed().filter(|_| told.is_some());
+    let skipped = match follows.or_else(confirmed) {
         Some(own) if vouched && before.is_some_and(|found| found != own) => {
             Some(Skipped::Elsewhere)
         }

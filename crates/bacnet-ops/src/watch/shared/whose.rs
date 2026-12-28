@@ -17,6 +17,20 @@ impl EntryState {
         self.doubtful |= !self.confirmed;
     }
 
+    /// None of the values is the point's.
+    pub(super) fn drop_rows(&mut self) {
+        (self.failure, self.doubtful) = (None, false);
+        self.snapshot.rows.clear();
+    }
+
+    /// Nor are they if a device that gave no name gave any of them: that may
+    /// have been another.
+    pub(super) fn drop_doubtful(&mut self) {
+        if self.doubtful {
+            self.drop_rows();
+        }
+    }
+
     /// The device at the point's address named itself its own: what was read
     /// there before is the point's too.
     fn confirm(&mut self) {

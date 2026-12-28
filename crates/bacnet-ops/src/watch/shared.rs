@@ -353,19 +353,14 @@ impl Shared {
         }
         // Values read before another device was found at the address may
         // be that device's: none is kept as the point's. Nor are those of a
-        // following point that ran with no answer naming its device, there or
-        // where it was before.
-        let foreign = match why {
-            Why::Replaced { .. } => Some(true),
-            Why::Unconfirmed if !entry.confirmed => Some(entry.doubtful),
-            _ => None,
-        };
-        if let Some(rows) = foreign {
-            entry.failure = None;
-            if rows {
-                entry.snapshot.rows.clear();
-                entry.doubtful = false;
+        // following point that ran with no answer naming its device.
+        match why {
+            Why::Replaced { .. } => entry.drop_rows(),
+            Why::Unconfirmed if !entry.confirmed => {
+                entry.failure = None;
+                entry.drop_doubtful();
             }
+            _ => {}
         }
         // A claim's note held back is no longer the point's.
         entry.held = None;
@@ -386,9 +381,9 @@ impl Shared {
 
     /// The hub follows the point's device from `from` to `to` (#2795):
     /// nothing from `from` is the point's from now on, and it starts again
-    /// at `to`, keeping its values (the same device) and its subscriber
-    /// process identifier. Signalled at once. Called under the table's
-    /// lock.
+    /// at `to`, keeping its subscriber process identifier and its values (the
+    /// same device), unless the one that gave them there never said which it
+    /// was. Signalled at once. Called under the table's lock.
     pub(super) fn handed(&self, seq: &AtomicU64, from: &DeviceAddress, to: &DeviceAddress) {
         let mut entry = self.lock();
         if entry.snapshot.state == Phase::Stopped {
@@ -397,6 +392,7 @@ impl Shared {
         entry.at = to.clone();
         entry.target = None;
         entry.held = None;
+        entry.drop_doubtful();
         entry.confirmed = false;
         entry.notified.clear();
         let moved = Moved {
