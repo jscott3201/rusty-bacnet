@@ -315,6 +315,78 @@ async fn a_pinned_point_isnt_subscribed_at_the_device_its_probe_found() {
     }
 }
 
+/// How the watched device is back after another was at its address.
+#[derive(Debug, Clone, Copy)]
+enum Back {
+    /// It says nothing by itself.
+    Silent,
+    /// It announces itself as the point's start reads.
+    Announced,
+}
+
+/// Another device was at the address for a moment, and only a handle asked
+/// it, so that is the name the client remembers. The watched one is back as
+/// a pinned point starts again, its subscription not taken before. The start
+/// wasn't told that name: neither it nor the point beside it is given up, and
+/// both are still the watched device's, whatever the table names.
+#[tokio::test(start_paused = true)]
+async fn a_name_from_before_a_start_gives_up_no_pinned_point() {
+    let rows = [None, Some(LAB), Some(LAB + 1)];
+    let backs = [Back::Silent, Back::Announced];
+    let runs = rows
+        .into_iter()
+        .flat_map(|row| backs.map(|back| (row, back)))
+        .flat_map(|run| [1, 60].map(|polls| (run, polls)));
+    for ((row, back), polls) in runs {
+        let what = format!("the table names {row:?}, {back:?}, polled each {polls}");
+        let options = WatchOptions {
+            poll_every: EVERY * polls,
+            ..WatchOptions::default()
+        };
+        let retry = options.retry_cov.first;
+        let lab = start(options, REQUESTS[0]).await;
+        let table = lab.client.low_level();
+        table.clear_devices().await;
+        let beside = lab.hub.watch(object(ai(2))).unwrap();
+        settle().await;
+        lab.quirks.full_cov.store(1, Ordering::Relaxed);
+        let lease = lab.hub.watch(object(ai(1))).unwrap();
+        // Or a poll of this one asks the device.
+        lab.quirks.refuse_rpm.store(polls == 1, Ordering::Relaxed);
+        tokio::time::sleep(retry - LATE * 4).await;
+        assert_eq!(beside.snapshot().source, Some(Source::Cov), "{what}");
+        assert_eq!(lease.snapshot().source, Some(Source::Poll), "{what}");
+        if let Some(row) = row {
+            table.add_device(row, &[2]).await.unwrap();
+        }
+        *lab.quirks.named.lock().unwrap() = Some(LAB + 1);
+        let asked = lab.client.ask_instance(&lab_at()).await;
+        assert_eq!(asked.unwrap(), LAB + 1);
+        *lab.quirks.named.lock().unwrap() = None;
+        *lab.quirks.rpm_takes.lock().unwrap() = LATE * 2;
+        let from = Instant::now();
+        let mut announced = false;
+        while from.elapsed() < EVERY * 12 {
+            for lease in [&lease, &beside] {
+                let snapshot = lease.snapshot();
+                assert_eq!(snapshot.state, Phase::Live, "{what}: {snapshot:?}");
+                assert_eq!(lease.shared.confirmed(), Some(LAB), "{what}");
+            }
+            let reads = lab.sent(RPM, from) + lab.sent(READ_PROPERTY, from) > 0;
+            if matches!(back, Back::Announced) && reads && !announced {
+                lab.announce(LAB);
+                announced = true;
+            }
+            tokio::time::sleep(LATE / 2).await;
+        }
+        for lease in [&lease, &beside] {
+            assert_eq!(lease.snapshot().source, Some(Source::Cov), "{what}");
+        }
+        drop((lease, beside));
+        lab.stop().await;
+    }
+}
+
 /// The name a start is told is the device's last answer, as one in a poll
 /// is: a poll that then loses the question says nothing yet, and the next
 /// one has it again.

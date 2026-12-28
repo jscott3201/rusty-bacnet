@@ -18,11 +18,11 @@ use super::name_refusal_tests::{
 use super::shared::Shared;
 use super::stream_tests::{latest, until};
 use super::takeover_tests::present;
-use super::test_lab::{LAB, ai, lab_at, object, routed_at, settle};
+use super::test_lab::{ELSEWHERE, LAB, ai, lab_at, object, routed_at, settle};
 use super::*;
-use crate::device::QUIET;
 use crate::device::test_bus::failure::Failure;
 use crate::device::test_bus::{self as bus, Bus, N, at, past_provisional, requests, server, stop};
+use crate::device::{ClientEvent, DeviceAddress, QUIET};
 
 /// What a waiting point's note says once the lab device answered the
 /// question `how`.
@@ -431,6 +431,12 @@ fn a_waiting_point_keeps_only_the_values_of_its_own_device() {
         ("without a name", &[read], false),
         ("without one, moved", &[read, moves], false),
         ("then a lost read", &[read, moves, lost], false),
+        ("then named there", &[read, moves, named, lost], false),
+        (
+            "its own, named there",
+            &[named, read, moves, named, lost],
+            true,
+        ),
         ("named since, moved", &[read, named, moves], true),
         (
             "moved, read, named",
@@ -449,5 +455,45 @@ fn a_waiting_point_keeps_only_the_values_of_its_own_device() {
             assert_eq!(!point.snapshot().rows.is_empty(), kept, "{what}, {steps:?}");
             point.revive(&seq);
         }
+    }
+}
+
+/// A following point ran on values of a device that never said which it was,
+/// or of one that did, as the hub hands it over to where its device names
+/// itself. Every read there is lost: it shows its own device's value still,
+/// and none of the one without a name.
+#[tokio::test(start_paused = true)]
+async fn a_point_handed_over_shows_no_value_of_a_device_without_a_name() {
+    for named in [true, false] {
+        let lab = start(polling(), REQUESTS[0]).await;
+        lab.silent(|silent| silent.wildcard = !named);
+        let lease = lab.hub.watch(following(1)).unwrap();
+        tokio::time::sleep(EVERY * 3).await;
+        assert!(is_live(&lease), "{:?}", lease.snapshot());
+        assert!(present(&lease).is_some(), "named {named}");
+        assert_eq!(lease.shared.confirmed(), named.then_some(LAB));
+        let to = DeviceAddress::local(&[ELSEWHERE]).unwrap();
+        *lab.quirks.elsewhere.lock().unwrap() = Some(LAB);
+        lab.quirks.muted.store(true, Ordering::Relaxed);
+        let moved = ClientEvent::Moved {
+            instance: LAB,
+            from: lab_at(),
+            to: to.clone(),
+        };
+        lab.client.shared.events.send(moved).unwrap();
+        let until = Instant::now() + EVERY * 12;
+        while lease.shared.at() != to {
+            assert!(Instant::now() < until, "{:?}", lease.snapshot());
+            assert!(present(&lease).is_some(), "named {named}, not moved yet");
+            tokio::time::sleep(LATE / 10).await;
+        }
+        for _ in 0..30 {
+            assert_eq!(present(&lease).is_some(), named, "{:?}", lease.snapshot());
+            tokio::time::sleep(EVERY / 10).await;
+        }
+        assert_eq!(lease.shared.confirmed(), Some(LAB), "named {named}");
+        assert!(!is_live(&lease), "{:?}", lease.snapshot());
+        drop(lease);
+        lab.stop().await;
     }
 }

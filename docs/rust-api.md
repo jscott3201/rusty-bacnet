@@ -15513,12 +15513,13 @@ Watch a pinned point at `to`, or follow its instance.
 
 **Following (#2795).** A following point (`Binding::Follows`) is never given up
 for a move. On the same answers the hub hands it to the scheduler at the new
-address with its subscriber process identifier and its values: its update says
-so (`moved`, `at`) with `State::Starting`, then it is read and subscribed there
-and its values come from there. The hub follows each instance from one place,
-shared with the client's following handles, which it keeps alive and moves with
-its points (telling `Client::events`), so a point added while a move is checked
-starts where the hub follows the device then and goes with the others, one that
+address with its subscriber process identifier and its values (not those of a
+device that never said which it was): its update says so (`moved`, `at`) with
+`State::Starting`, then it is read and subscribed there and its values come
+from there. The hub follows each instance from one place, shared with the
+client's following handles, which it keeps alive and moves with its points
+(telling `Client::events`), so a point added while a move is checked starts
+where the hub follows the device then and goes with the others, one that
 arrived as the move was taken included; the handles move with them only when
 the hub asked their address (not after its own request there went unanswered).
 Its renewals at the old address stop and nothing is cancelled there: the device

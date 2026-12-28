@@ -809,15 +809,16 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Whether `started`, the start of `process`, was answered while the
     /// table named another instance at the address than the point's (and
     /// the device's last word doesn't say otherwise), and the device is being
-    /// asked which it is; or, for a following point or one an answer had
-    /// named a device for, while the device there had named another instance
-    /// itself. Then nothing of the start is the point's (its subscription,
-    /// if it made one, isn't kept), and the point waits for that answer, or
-    /// is given up; between asks, the start stands.
+    /// asked which it is; or while the device there had named another instance
+    /// itself: for a following point to the client, and for one that an answer
+    /// had named a device for, to this start. Then nothing of the start is the
+    /// point's (its subscription, if it made one, isn't kept), and the point
+    /// waits for that answer, or is given up; between asks, the start stands.
     pub(super) fn started_elsewhere(&mut self, process: u32, started: &Started) -> bool {
         // The device's own word naming another is another device there, never
         // the point's: a following one's, whose instance is its own (#2795),
-        // or a pinned one's whose start ended on that word.
+        // or a pinned one's whose start was told so and ended. What the client
+        // remembers of the address decides nothing for a pinned one.
         let row = self.rows.get(&process);
         let decides = started.skipped == Some(Skipped::Elsewhere)
             || row.is_some_and(|row| row.shared.point.device.instance().is_some());
@@ -837,7 +838,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let (Some(watched), Some(found)) = (identity, found) else {
             return false;
         };
-        // Its own word is never stale.
+        // The word that decides is never stale.
         if watched == found || (stale && !(decides && vouched)) {
             return false;
         }
