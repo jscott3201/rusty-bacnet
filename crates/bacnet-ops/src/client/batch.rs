@@ -587,6 +587,9 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
 }
 
 #[cfg(test)]
+mod riders_tests;
+
+#[cfg(test)]
 mod tests {
     use bacnet_types::enums::ObjectType;
 
