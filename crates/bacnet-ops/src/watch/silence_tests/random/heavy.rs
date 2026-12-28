@@ -1,7 +1,8 @@
 //! Points a device never answers together at random, among enough others for
 //! several requests a poll: some of them, or two such sets, as many at once
 //! as it still answers, polled and checked, all checks in the same polls or
-//! in groups, with more faults at first, and points that come and go. Every point stays live; no request is left
+//! in groups, one or two of them at fault, with more faults at first, and
+//! points that come and go. Every point stays live; no request is left
 //! unanswered for a third time within the hour, and none any more once it is
 //! known what goes together. That is tried again an hour later, after the
 //! polls, and costs none of them a request then either. And an hour after
@@ -135,6 +136,17 @@ async fn run((seed, _): Run) {
             (heavy, most)
         })
         .collect();
+    // Of those in groups, half are such a set with each of two groups.
+    let sets = match groups > 1 && spread.chance(50) {
+        true => {
+            let first = spread.below(inputs - subscribed - 1) as u32;
+            let polled = [first, first + 1].map(|at| subscribed as u32 + 1 + at);
+            let checked = |group| 1 + (group * subscribed / groups) as u32;
+            let set = |group| ([&polled[..], &[checked(group)]].concat(), 2);
+            vec![set(0), set(groups - 1)]
+        }
+        false => sets,
+    };
     let start = |case: &Case| {
         for (heavy, most) in &sets {
             Fault::Together(heavy.clone(), *most).start(case);

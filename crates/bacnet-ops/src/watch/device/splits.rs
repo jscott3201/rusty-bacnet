@@ -46,12 +46,16 @@
 //! points with other checks doesn't end a miss, nor one with some of its own,
 //! as one of a group says nothing of them all; it takes one to all of its
 //! points. But after such an answer the next miss counts only if it shares a
-//! check with the first: with two groups they are two single losses. In doubt
-//! a miss stands: a needless split costs one request more a poll for an hour,
-//! and a fault that is never found a request budget again and again.
+//! check with the first: with two groups they are two single losses. Each is
+//! kept then, as both groups may be at fault, with others between them that
+//! aren't. In doubt a miss stands: a needless split costs one request more a
+//! poll for an hour, and a fault that is never found a request budget again
+//! and again. A split of the polled points from the checks of one group
+//! parts them from every other's too: they go by themselves.
 //!
-//! At most one miss is kept of any point, beside those that made a limit, so
-//! there is little more to keep than there are points.
+//! So of any point one miss is kept, or of a polled one several for the same
+//! polled points, each with checks of its own; beside those that made a
+//! limit. There is little more to keep than there are points.
 //!
 //! A split belongs to this watch and ends when one of its points leaves the
 //! polls, by being removed or moved, silent, or subscribed and not checked,
@@ -137,6 +141,13 @@ impl Together {
         !self.processes().any(|process| other.has(process))
     }
 
+    /// Whether a miss of theirs is known beside one of `other`: they share no
+    /// point, or the same polled ones, and no check.
+    fn beside(&self, other: &Self) -> bool {
+        let group = self.points != other.points && !self.shares_check(other);
+        self.apart(other) || (group && self.same(other))
+    }
+
     /// Whether they are the points of `other`: the polled ones, if both have
     /// any.
     fn same(&self, other: &Self) -> bool {
@@ -171,7 +182,8 @@ impl Together {
 #[derive(Debug, Default)]
 pub(super) struct Splits {
     /// Those left unanswered together when they were last asked so, the
-    /// latest last. Of two that share a point one made a limit.
+    /// latest last. Of two that share a point one made a limit, or they are
+    /// [`beside`](Together::beside) each other.
     missed: Vec<Missed>,
     /// Those asked in two halves. Of two that share a point one holds the
     /// other: a half that was split too.
@@ -220,7 +232,8 @@ enum Place {
         /// It is one point, the only one of its split.
         single: bool,
     },
-    /// Those it went unanswered with.
+    /// Those it went unanswered with, by the first miss of the same polled
+    /// points.
     Missed(usize),
 }
 
@@ -229,9 +242,10 @@ impl Splits {
     /// alone, and that made a limit for the address if it `limits`. Whether
     /// they are asked in halves from here.
     fn missed(&mut self, points: Together, limits: bool, now: Instant) -> bool {
-        let before = self.missed.iter().find(|other| other.again(&points));
+        let before = self.missed.iter().filter(|other| other.again(&points));
         // The polled ones by themselves, if one of the two was for those.
         let halved = before
+            .max_by_key(|before| before.points.is_polled())
             .filter(|_| !limits)
             .map(|before| match before.points.is_polled() {
                 true => before.points.clone(),
@@ -246,7 +260,11 @@ impl Splits {
         }
         self.missed.retain(|other| {
             let limits = other.limits && !other.points.same(&points);
-            limits || other.points.apart(&points)
+            limits
+                || match &halved {
+                    Some(_) => other.points.apart(&points),
+                    None => other.points.beside(&points),
+                }
         });
         let Some(halved) = halved else {
             self.missed.push(Missed {
@@ -322,6 +340,13 @@ impl Splits {
         points.max_by_key(|points| points.size())
     }
 
+    /// Where the points of `missed` go: all misses of the same polled ones
+    /// in one place, as those would else go without the checks of some.
+    fn place(&self, missed: &Missed) -> Place {
+        let same = |other: &Missed| other.points.same(&missed.points);
+        Place::Missed(self.missed.iter().position(same).unwrap_or_default())
+    }
+
     /// Which others each point known here is asked with: by the smallest set
     /// that holds it.
     fn places(&self) -> HashMap<u32, Place> {
@@ -335,8 +360,8 @@ impl Splits {
             };
             (&halved.points, [half(false), half(true)])
         });
-        let missed = self.missed.iter().enumerate();
-        let missed = missed.map(|(at, missed)| (&missed.points, [Place::Missed(at); 2]));
+        let missed = self.missed.iter();
+        let missed = missed.map(|missed| (&missed.points, [self.place(missed); 2]));
         let mut sets: Vec<_> = halved.chain(missed).collect();
         sets.sort_by_key(|(points, _)| Reverse(points.points.len()));
         let mut places = HashMap::new();
@@ -362,7 +387,8 @@ impl Splits {
     ) {
         let places = self.places();
         let mixed = |missed: &Missed| !missed.limits && missed.points.is_mixed();
-        let mixed = self.missed.iter().position(mixed).map(Place::Missed);
+        let mixed = self.missed.iter().find(|missed| mixed(missed));
+        let mixed = mixed.map(|missed| self.place(missed));
         let place = |row: &BatchRow<u32>| {
             let known = places.get(&row.key).copied();
             known.or_else(|| mixed.filter(|_| checks(row.key)))

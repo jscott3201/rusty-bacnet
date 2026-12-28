@@ -10,8 +10,8 @@ use super::super::test_lab::lab_at;
 use super::split::{costs, cured, drops, finding};
 use super::*;
 
-/// Three groups of subscribed points, each checked in another poll, and as
-/// many polled as given, for which no subscription is left.
+/// Groups of subscribed points, each checked in another poll, and as many
+/// polled as given, for which no subscription is left.
 struct Groups {
     case: Case,
     checked: Vec<Lease>,
@@ -22,14 +22,15 @@ impl Groups {
     async fn start(
         requests: (u64, u8),
         every: Duration,
-        groups: [RangeInclusive<u32>; 3],
+        groups: &[RangeInclusive<u32>],
         polled: RangeInclusive<u32>,
     ) -> Self {
+        let turns = groups.len() as u32;
         let options = WatchOptions {
             subscribe: true,
-            max_subscriptions: Some(*groups[2].end() as usize),
+            max_subscriptions: Some(*polled.start() as usize - 1),
             poll_every: every,
-            check_every: Some(3 * every),
+            check_every: Some(turns * every),
             ..values()
         };
         let mut case = Case::start(*polled.end(), options, requests).await;
@@ -40,12 +41,12 @@ impl Groups {
         };
         let mut checked = Vec::new();
         for group in groups {
-            checked.extend(points(group));
+            checked.extend(points(group.clone()));
             // Each is due by the poll after the last group's.
             tokio::time::sleep(every - TICK).await;
         }
         let polled = points(polled);
-        tokio::time::sleep(3 * every).await;
+        tokio::time::sleep(turns * every).await;
         Self {
             case,
             checked,
@@ -57,7 +58,7 @@ impl Groups {
     /// and as many polled: each poll takes two requests, the last eight
     /// polled points with the checks.
     async fn of_eight(requests: (u64, u8)) -> Self {
-        let groups = Self::start(requests, EVERY, [1..=8, 9..=16, 17..=24], 25..=48).await;
+        let groups = Self::start(requests, EVERY, &[1..=8, 9..=16, 17..=24], 25..=48).await;
         costs(&groups.case, &groups.polled(), (2, 0), "checks ride").await;
         groups
     }
@@ -99,27 +100,35 @@ async fn polled_points_are_asked_apart_from_check_reads() {
     }
 }
 
-/// A request that is dropped with one group of the checks alone, and
+/// A request that is dropped with some groups of the checks alone, and
 /// answered with the others in the polls between, is found with the second
-/// loss: none costs a poll anything after that, but a request more, and the
-/// test an hour later is lost after a poll.
-async fn one_group_is_found(
+/// loss for one of them: none costs a poll anything after that, but a
+/// request more, and the test an hour later is lost after a poll.
+async fn groups_are_found(
     (requests, every): ((u64, u8), Duration),
-    groups: [RangeInclusive<u32>; 3],
-    polled: RangeInclusive<u32>,
-    // What the device drops, and how many of them it answers for at once.
-    (dropped, most): (impl Iterator<Item = u32>, usize),
+    (groups, polled): (&[RangeInclusive<u32>], RangeInclusive<u32>),
+    // For each group at fault, what the device drops, and how many of them
+    // it answers for at once.
+    dropped: &[(RangeInclusive<u32>, RangeInclusive<u32>, usize)],
     limit: Option<usize>,
 ) {
     let what = format!("{requests:?}, {groups:?}, {polled:?}");
+    let turns = groups.len() as u32;
     let groups = Groups::start(requests, every, groups, polled).await;
     let (case, all) = (&groups.case, groups.polled());
     let from = Instant::now();
-    drops(case, (dropped, most));
-    let oldest = live(&all, 7 * every + 2 * case.budget).await;
+    let together = dropped.iter().map(|(checks, points, most)| {
+        let inputs = checks.clone().chain(points.clone());
+        (inputs.map(ai).collect(), *most)
+    });
+    let together = together.collect();
+    case.lab.silent(|silent| silent.together = together);
+    let misses = dropped.len() + 1;
+    let found = (2 * turns + 1) * every + misses as u32 * case.budget;
+    let oldest = live(&all, found).await;
     let late = every + case.budget + case.one + TICK;
     assert!(oldest <= late, "{what}: {oldest:?}");
-    assert_eq!(case.budgets_lost(from), 2, "{what}");
+    assert_eq!(case.budgets_lost(from), misses, "{what}");
     assert_eq!(case.lab.client.rpm_limit(&lab_at()), limit, "{what}");
 
     let known = Instant::now();
@@ -139,8 +148,8 @@ const POLLS: [((u64, u8), Duration); 2] =
 #[tokio::test(start_paused = true)]
 async fn a_request_dropped_with_one_group_of_checks_is_split() {
     for polls in POLLS {
-        let dropped = ((1..=8).chain(41..=48), 8);
-        one_group_is_found(polls, [1..=8, 9..=16, 17..=24], 25..=48, dropped, None).await;
+        let points = (&[1..=8, 9..=16, 17..=24][..], 25..=48);
+        groups_are_found(polls, points, &[(1..=8, 41..=48, 8)], None).await;
     }
 }
 
@@ -148,16 +157,16 @@ async fn a_request_dropped_with_one_group_of_checks_is_split() {
 #[tokio::test(start_paused = true)]
 async fn a_request_dropped_with_the_largest_group_of_checks_is_split() {
     for polls in POLLS {
-        let dropped = ((1..=12).chain(29..=36), 12);
-        one_group_is_found(polls, [1..=8, 9..=10, 11..=12], 13..=36, dropped, None).await;
+        let points = (&[1..=8, 9..=10, 11..=12][..], 13..=36);
+        groups_are_found(polls, points, &[(1..=12, 29..=36, 12)], None).await;
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_request_dropped_with_one_check_is_split() {
     for polls in POLLS {
-        let dropped = ((1..=1).chain(25..=32), 8);
-        one_group_is_found(polls, [1..=8, 9..=16, 17..=24], 25..=32, dropped, None).await;
+        let points = (&[1..=8, 9..=16, 17..=24][..], 25..=32);
+        groups_are_found(polls, points, &[(1..=1, 25..=32, 8)], None).await;
     }
 }
 
@@ -165,9 +174,24 @@ async fn a_request_dropped_with_one_check_is_split() {
 #[tokio::test(start_paused = true)]
 async fn the_largest_request_dropped_with_one_group_makes_a_limit() {
     for polls in POLLS {
-        let dropped = ((1..=8).chain(13..=20), 8);
-        let limit = Some(16);
-        one_group_is_found(polls, [1..=8, 9..=10, 11..=12], 13..=20, dropped, limit).await;
+        let points = (&[1..=8, 9..=10, 11..=12][..], 13..=20);
+        groups_are_found(polls, points, &[(1..=8, 13..=20, 8)], Some(16)).await;
+    }
+}
+
+/// Two groups at fault with one between them that isn't: the first of them
+/// that is lost again parts the polled points from the checks of both.
+#[tokio::test(start_paused = true)]
+async fn a_request_dropped_with_two_groups_of_checks_is_split_once() {
+    for polls in POLLS {
+        let points = (&[1..=8, 9..=16, 17..=24, 25..=32][..], 33..=56);
+        for dropped in [
+            [(1..=8, 49..=56, 8), (17..=24, 49..=56, 8)],
+            // Each with other points of the request, and few of the checks.
+            [(1..=2, 49..=50, 3), (17..=17, 53..=56, 4)],
+        ] {
+            groups_are_found(polls, points.clone(), &dropped, None).await;
+        }
     }
 }
 
