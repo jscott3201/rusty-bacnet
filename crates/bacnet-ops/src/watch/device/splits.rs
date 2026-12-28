@@ -13,7 +13,7 @@
 //!
 //! **One miss, one consequence.** A miss counts for the size of the
 //! device's requests too, and that comes first: it is the client's to know,
-//! for the address ([`sizes`]). Only one that made no new limit there counts
+//! for the address ([`Client::batch_missed`]). Only one that made no new limit there counts
 //! here, so the two never act on the same miss: a device that drops by size
 //! has its requests halved once for each two misses, and no points split.
 //! Where a batch is dropped beside others of its size, that memory never
@@ -40,7 +40,7 @@
 //! and unanswered, the split stands for another hour.
 //!
 //! [`Found::missed`]: crate::client::batch::isolate::Found::missed
-//! [`sizes`]: crate::client::sizes
+//! [`Client::batch_missed`]: crate::client::Client::batch_missed
 
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
