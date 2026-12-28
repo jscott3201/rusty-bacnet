@@ -50,10 +50,14 @@
 //!
 //! A segment restarts its own transfer's clocks when the task takes it, not
 //! when it came: the peer can't go on before the Segment-ACK leaves, so the
-//! task's delay isn't held against it. A wait before the hand-over still is:
-//! the dispatch task sends too, and the link notes no time. An Abort brings
-//! no time along: its requester has given up and may already use the invoke
-//! ID for another request, which an Abort for the old one would end.
+//! wait in the queue isn't held against it. Two other waits still are. The
+//! clocks run while the link holds that Segment-ACK itself. And the dispatch
+//! task sends too, so a segment may wait before it is handed over, and the
+//! link notes no time for it.
+//!
+//! An Abort brings no time along: its requester has given up and may already
+//! use the invoke ID for another request, which an Abort for the old one
+//! would end.
 //!
 //! The Aborts of transfers that end go out one after another, up to
 //! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)
