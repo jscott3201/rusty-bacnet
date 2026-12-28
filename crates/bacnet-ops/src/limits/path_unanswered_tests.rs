@@ -5,7 +5,7 @@
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms};
 use super::super::*;
-use super::tests::{nothing_left, there};
+use super::tests::{ROUTED, log_of, nothing_left, there};
 
 /// `future`, whose requests are of a `kind`: a unit's to `device`, the
 /// application's own, or a watch's.
@@ -183,6 +183,8 @@ async fn after_an_unanswered_one_of_a_watchs_a_unit_goes_next() {
 async fn a_unit_that_comes_after_an_unanswered_request_goes_next() {
     let limits = Arc::new(RequestLimits::new(1));
     let log = Log::new();
+    // A unit went last, so a watch's would be next.
+    limits.path(ROUTED).unwrap().unit_went();
     one(&limits, &log, ("own", 1), ms(1_500)).await;
     one(&limits, &log, ("watch", 2), ms(20)).await;
     tokio::time::sleep(SECOND).await;
@@ -192,7 +194,7 @@ async fn a_unit_that_comes_after_an_unanswered_request_goes_next() {
     one(&limits, &log, ("unit", 3), ms(20)).await;
     tokio::time::sleep(9 * SECOND).await;
     let expected = [("own", 0), ("unit", 2_000), ("watch", 3_000)];
-    assert_eq!(log.all(), super::tests::log_of(&expected));
+    assert_eq!(log.all(), log_of(&expected));
     nothing_left(&limits);
 }
 

@@ -111,14 +111,27 @@ async fn a_turn_that_keeps_its_path_doesnt_wait_behind_new_units() {
             poll(&limits, &log, there(2), "neighbour".into()).await;
             tokio::time::sleep(ms(350)).await;
             drop(limits.again_keeping_path(turn).await.unwrap());
-            // One place that has begun, and one of a unit's that has.
-            let write = log.elapsed();
-            assert!(write <= ms(500), "{rows} {network}: {write:?}");
-            if rows == 0 {
-                assert_eq!(write, ms(350), "at once");
-            }
+            // At once, or the next place: those that have begun came later.
+            let place = if rows == 0 { 350 } else { 400 };
+            assert_eq!(log.elapsed(), ms(place), "{rows} {network}");
         }
     }
+}
+
+/// Among those that go so it has its place from when the first request of its
+/// turn came: before a unit that began since then.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_keeps_its_path_goes_before_units_that_came_later() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    let turn = limits.turn(&there(1)).await.unwrap();
+    units(&limits, &log, at(0, 9), "local");
+    tokio::time::sleep(ms(1_500)).await;
+    drop(limits.again_keeping_path(turn).await.unwrap());
+    log.put("write");
+    tokio::time::sleep(2 * SECOND).await;
+    let expected = [("local", 1_000), ("write", 2_000), ("local", 3_000)];
+    assert_eq!(log.all()[..3], log_of(&expected));
 }
 
 /// Nor does it wait for a token behind the caller's other requests: it owes
@@ -214,6 +227,8 @@ async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
             let log = Log::new();
             units(&limits, &log, at(0, 9), "local");
             tokio::time::sleep(ms(350)).await;
+            // The last kind to go, so that the unit doesn't take the turn.
+            limits.path(ROUTED).unwrap().unit_went();
             reader(&limits, &log, there(3), watch);
             tokio::time::sleep(5 * SECOND).await;
             let case = format!("{watch} {network}");
@@ -261,6 +276,35 @@ async fn a_place_that_has_come_is_not_booked_again() {
     unit.await.unwrap();
     assert_eq!(log.when("reader"), [334]);
     assert_eq!(log.elapsed().as_millis(), 667);
+}
+
+/// A unit that comes brings the request before it an earlier place, ahead of
+/// all that are no unit's, and so itself.
+#[tokio::test(start_paused = true)]
+async fn a_unit_brings_the_place_before_it_forward() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    // Places up to 9 s.
+    for device in 0..10 {
+        poll(&limits, &log, at(0, device), "local".into()).await;
+    }
+    limits.path(ROUTED).unwrap().unit_went();
+    poll(&limits, &log, there(2), "own".into()).await;
+    tokio::time::sleep(ms(500)).await;
+    let device = there(3);
+    let unit = ask(&limits, &log, &device, "unit", ms(0));
+    let unit = limits.together(&device, 9 * SECOND, unit);
+    unit.await.unwrap();
+    tokio::time::sleep(20 * SECOND).await;
+    let expected = [("local", 0), ("own", 1_000), ("unit", 2_000)];
+    assert_eq!(log.all()[..3], log_of(&expected));
+    let local: Vec<_> = [0].into_iter().chain((3..12).map(|n| n * 1_000)).collect();
+    assert_eq!(
+        log.when("local"),
+        local,
+        "each has a place, and none is empty"
+    );
+    nothing_left(&limits);
 }
 
 /// The unit learns that the request before it has an earlier place now: as
