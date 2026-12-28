@@ -104,29 +104,31 @@ async fn single_losses_leave_the_request_size() {
 /// polls lose nothing.
 #[tokio::test(start_paused = true)]
 async fn a_size_learnt_holds_for_every_hub_of_the_client() {
-    let case = Case::start(16, values(), REQUESTS[1]).await;
-    let leases = case.watch(16);
-    tokio::time::sleep(EVERY / 2).await;
-    case.lab
-        .silent(|silent| silent.above = Some(NAME + 2 * ROW));
-    tokio::time::sleep(EVERY * 8).await;
-    assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
-    let other = Hub::new(case.lab.client.clone(), values()).unwrap();
-    let from = Instant::now();
-    let points = (1..=16).map(|n| {
-        (
-            case.lab.object(ai(n)),
-            super::super::PointOptions::default(),
-        )
-    });
-    let more = other.watch_all(points.collect()).unwrap();
-    tokio::time::sleep(EVERY * 3).await;
-    live(&more.iter().collect::<Vec<_>>(), EVERY * 6).await;
-    assert_eq!(case.lab.lost(from), [], "nothing lost");
-    drop((leases, more));
-    assert!(other.shutdown(Duration::from_secs(30)).await);
-    drop(other);
-    case.lab.stop().await;
+    for requests in [REQUESTS[1], REQUESTS[3]] {
+        let case = Case::start(16, values(), requests).await;
+        let leases = case.watch(16);
+        tokio::time::sleep(EVERY / 2).await;
+        case.lab
+            .silent(|silent| silent.above = Some(NAME + 2 * ROW));
+        tokio::time::sleep(EVERY * 8).await;
+        assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
+        let other = Hub::new(case.lab.client.clone(), values()).unwrap();
+        let from = Instant::now();
+        let points = (1..=16).map(|n| {
+            (
+                case.lab.object(ai(n)),
+                super::super::PointOptions::default(),
+            )
+        });
+        let more = other.watch_all(points.collect()).unwrap();
+        tokio::time::sleep(EVERY * 3).await;
+        live(&more.iter().collect::<Vec<_>>(), EVERY * 6).await;
+        assert_eq!(case.lab.lost(from), [], "nothing lost");
+        drop((leases, more));
+        assert!(other.shutdown(Duration::from_secs(30)).await);
+        drop(other);
+        case.lab.stop().await;
+    }
 }
 
 /// One hour after a size was learnt, one larger request tests it after a

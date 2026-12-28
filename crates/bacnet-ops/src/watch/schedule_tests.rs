@@ -10,7 +10,7 @@ use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
 use super::hub::{Backoff, Phase, WatchOptions};
-use super::test_lab::{Lab, RPM, ai, nc, object, settle};
+use super::test_lab::{Lab, Place, RPM, ai, nc, object, settle};
 
 /// The poll interval of these tests.
 const EVERY: Duration = Duration::from_secs(5);
@@ -21,6 +21,11 @@ const TICK: Duration = Duration::from_millis(250);
 /// A lab polled every [`EVERY`], whose device takes `takes` to answer an
 /// RPM.
 async fn lab(takes: Duration, options: WatchOptions) -> Lab {
+    lab_at(Place::Local, takes, options).await
+}
+
+/// The same with the device at `place`.
+async fn lab_at(place: Place, takes: Duration, options: WatchOptions) -> Lab {
     let options = WatchOptions {
         poll_every: EVERY,
         poll_floor: EVERY,
@@ -29,15 +34,17 @@ async fn lab(takes: Duration, options: WatchOptions) -> Lab {
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_secs(10))
         .with_apdu_retries(0);
-    let lab = Lab::start_asking(options, ClientOptions::default(), requests).await;
+    let client = ClientOptions::default();
+    let lab = Lab::start_holding((3, place), options, client, requests).await;
     *lab.quirks.rpm_takes.lock().unwrap() = takes;
     lab
 }
 
-/// When each poll of an hour went, from the first after the first read.
-async fn an_hour_of_polls(takes: Duration) -> Vec<Instant> {
-    let lab = lab(takes, WatchOptions::default()).await;
-    let lease = lab.hub.watch(object(nc(1))).unwrap();
+/// When each poll of an hour went, from the first after the first read, of a
+/// device at `place`.
+async fn an_hour_of_polls(place: Place, takes: Duration) -> Vec<Instant> {
+    let lab = lab_at(place, takes, WatchOptions::default()).await;
+    let lease = lab.hub.watch(lab.object(nc(1))).unwrap();
     while lab.sent_at(RPM).len() < 2 {
         settle().await;
     }
@@ -62,18 +69,22 @@ fn assert_apart(polls: &[Instant], every: Duration) {
 /// interval from a poll's end gave 600.
 #[tokio::test(start_paused = true)]
 async fn the_time_a_poll_takes_does_not_add_to_the_interval() {
-    let polls = an_hour_of_polls(Duration::from_secs(1)).await;
-    assert_eq!(polls.len(), 720);
-    assert_apart(&polls, EVERY);
+    for place in [Place::Local, Place::Routed] {
+        let polls = an_hour_of_polls(place, Duration::from_secs(1)).await;
+        assert_eq!(polls.len(), 720, "{place:?}");
+        assert_apart(&polls, EVERY);
+    }
 }
 
 /// Acceptance: polls that take 6 s, every 5 s: each skips the instant it
 /// runs past, so one goes every 10 s and no two are out at once.
 #[tokio::test(start_paused = true)]
 async fn a_poll_longer_than_the_interval_skips_an_instant() {
-    let polls = an_hour_of_polls(Duration::from_secs(6)).await;
-    assert_eq!(polls.len(), 360);
-    assert_apart(&polls, 2 * EVERY);
+    for place in [Place::Local, Place::Routed] {
+        let polls = an_hour_of_polls(place, Duration::from_secs(6)).await;
+        assert_eq!(polls.len(), 360, "{place:?}");
+        assert_apart(&polls, 2 * EVERY);
+    }
 }
 
 /// A poll goes at the instant it is due, not at the scheduler's next look:

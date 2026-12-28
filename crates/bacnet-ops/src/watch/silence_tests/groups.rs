@@ -86,7 +86,7 @@ impl Groups {
 async fn polled_points_are_asked_apart_from_check_reads() {
     // With the client's defaults a poll that loses a request runs past the
     // next two, whose checks then ride with the one after them.
-    for requests in [REQUESTS[0], REQUESTS[1]] {
+    for requests in [REQUESTS[0], REQUESTS[1], REQUESTS[3]] {
         let groups = Groups::of_eight(requests).await;
         let (case, all) = (&groups.case, groups.polled());
         let what = format!("{requests:?}");
@@ -141,9 +141,14 @@ async fn groups_are_found(
 }
 
 /// The polls every ten seconds without retries, and the client's defaults
-/// where a poll that loses a request is over before the next.
-const POLLS: [(Requests, Duration); 2] =
-    [(REQUESTS[1], EVERY), (REQUESTS[2], Duration::from_secs(60))];
+/// where a poll that loses a request is over before the next; and those two
+/// for a device behind a router.
+const POLLS: [(Requests, Duration); 4] = [
+    (REQUESTS[1], EVERY),
+    (REQUESTS[2], Duration::from_secs(60)),
+    (REQUESTS[3], EVERY),
+    (REQUESTS[4], Duration::from_secs(60)),
+];
 
 #[tokio::test(start_paused = true)]
 async fn a_request_dropped_with_one_group_of_checks_is_split() {
@@ -226,7 +231,7 @@ async fn a_check_never_answered_with_others_is_found_in_a_few_polls_of_its_group
 #[tokio::test(start_paused = true)]
 async fn a_request_dropped_with_checks_once_an_hour_is_split() {
     let every = Duration::from_secs(420);
-    for requests in [REQUESTS[1], REQUESTS[2]] {
+    for requests in LONG {
         let (what, tries) = (format!("{requests:?}"), usize::from(requests.1) + 1);
         let options = WatchOptions {
             subscribe: true,
@@ -295,7 +300,7 @@ async fn a_request_dropped_with_two_groups_of_checks_is_split_once() {
 /// answered between, and is split for an hour.
 #[tokio::test(start_paused = true)]
 async fn single_losses_with_check_reads_split_no_points() {
-    for requests in [REQUESTS[0], REQUESTS[1]] {
+    for requests in [REQUESTS[0], REQUESTS[1], REQUESTS[3]] {
         let groups = Groups::of_eight(requests).await;
         let (case, all) = (&groups.case, groups.polled());
         // How many polls are answered before each loss, and what a poll takes

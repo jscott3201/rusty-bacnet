@@ -1,9 +1,9 @@
 //! Several devices behind one router at random (#3188): each may fall
 //! silent, lose requests, hold an object that never answers or get slow, and
-//! the routers may refuse the network for a while, as an application's own
-//! requests and units go there too. A device that answers is never taken for
-//! a silent one, and its values stay as fresh as the turns on the path
-//! explain.
+//! the client may forget the ways there, or the routers refuse the network
+//! for a while, as an application's own requests and units go there too. A
+//! device that answers is never taken for a silent one, and its values stay
+//! as fresh as the turns on the path explain.
 
 use std::ops::Range;
 
@@ -124,6 +124,7 @@ async fn run((seed, last): Run) {
             false => std::future::pending().await,
         }
     };
+    let began = Instant::now();
     let watched = async {
         let mut leases: Vec<Vec<Lease>> = Vec::new();
         for phase in 0..=last {
@@ -164,7 +165,10 @@ async fn run((seed, last): Run) {
                         assert_eq!(snapshot.state, Phase::Live, "{what}: {snapshot:?}");
                     }
                 }
-                if rng.chance(1) {
+                // Not before each was asked for something: until then nobody
+                // but the client knows a way there.
+                let asked = |n| site.sent(began).iter().any(|sent| sent.to == n);
+                if rng.chance(1) && (1..=devices).all(asked) {
                     site.forget().await;
                 }
                 if rng.chance(1) {

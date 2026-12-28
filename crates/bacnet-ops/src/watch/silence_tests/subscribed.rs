@@ -404,13 +404,15 @@ async fn one_check_unanswered_changes_nothing() {
 /// changes the second half of this test.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_with_only_subscribed_points_is_noticed() {
-    for check_every in [Some(MINUTE), None, Some(5 * MINUTE)] {
+    let checks = [Some(MINUTE), None, Some(5 * MINUTE)];
+    let placed = [REQUESTS[1], REQUESTS[3]].into_iter();
+    for (requests, check_every) in placed.flat_map(|r| checks.map(|c| (r, c))) {
         let options = WatchOptions {
             silent_after: 2,
             ..first(16, check_every)
         };
         assert_eq!(options.lifetime.secs(), 300);
-        let case = Case::start(16, options, REQUESTS[1]).await;
+        let case = Case::start(16, options, requests).await;
         let from = Instant::now();
         let leases = watched(&case, 16, 16).await;
         case.lab.quirks.muted.store(true, Ordering::Relaxed);

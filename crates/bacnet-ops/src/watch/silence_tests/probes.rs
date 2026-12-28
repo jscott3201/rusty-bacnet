@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::super::hub::{Lease, WatchOptions};
 use super::super::test_lab::ai;
-use super::{Case, EVERY, REQUESTS, is_live, is_unreachable, polling, values, wait};
+use super::{Case, EVERY, REQUESTS, Requests, is_live, is_unreachable, polling, values, wait};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -31,9 +31,12 @@ fn probes(case: &Case, from: Instant) -> Vec<ObjectIdentifier> {
     .collect()
 }
 
+/// The lab's requests, and those of a device behind a router, each sent once.
+const PLACED: [Requests; 2] = [REQUESTS[0], REQUESTS[3]];
+
 /// `inputs` points of a device that answers, and then nothing.
-async fn silent(inputs: u32, ignores: bool) -> (Case, Vec<Lease>) {
-    let case = Case::start(inputs, polling(), REQUESTS[0]).await;
+async fn silent(requests: Requests, inputs: u32, ignores: bool) -> (Case, Vec<Lease>) {
+    let case = Case::start(inputs, polling(), requests).await;
     case.lab.silent(|silent| silent.wildcard = ignores);
     case.lab.strange().await;
     let leases = case.watch(inputs);
@@ -64,17 +67,19 @@ async fn the_question_goes_first_unless_it_may_be_why() {
         Answers,
         Ignores,
     }
-    for (before, expected) in [
+    let kinds = [
         (Before::NeverHeard, first(2, 3)),
         (Before::NeverAsked, second(4, 5, 6)),
         (Before::Answers, first(4, 5)),
         (Before::Ignores, second(4, 5, 6)),
-    ] {
+    ];
+    for (requests, (before, expected)) in PLACED.iter().flat_map(|r| kinds.clone().map(|k| (*r, k)))
+    {
         let options = WatchOptions {
             silent_after: 5,
             ..polling()
         };
-        let case = Case::start(6, options, REQUESTS[0]).await;
+        let case = Case::start(6, options, requests).await;
         case.lab
             .silent(|silent| silent.wildcard = before == Before::Ignores);
         if before != Before::NeverAsked {
@@ -135,8 +140,9 @@ async fn every_second_probe_asks_which_instance_it_is() {
         [ask, Some(2), ask, ask],
         [Some(3), ask, Some(4), Some(2)],
     ];
-    for (expected, ignored) in [(answers, false), (ignores, true)] {
-        let (case, leases) = silent(6, ignored).await;
+    let kinds = [(answers, false), (ignores, true)];
+    for (requests, (expected, ignored)) in PLACED.iter().flat_map(|r| kinds.map(|k| (*r, k))) {
+        let (case, leases) = silent(requests, 6, ignored).await;
         // Noted from here on.
         case.lab.silent(|silent| silent.reads = true);
         case.lab.quirks.muted.store(false, Ordering::Relaxed);
@@ -159,12 +165,15 @@ async fn every_second_probe_asks_which_instance_it_is() {
 /// after that: it keeps its place before the others.
 #[tokio::test(start_paused = true)]
 async fn the_point_that_found_the_silence_is_probed_last() {
-    for second_try in [false, true] {
+    for (second_try, requests) in [false, true]
+        .into_iter()
+        .flat_map(|t| PLACED.map(|r| (t, r)))
+    {
         let options = WatchOptions {
             subscribe: second_try,
             ..values()
         };
-        let case = Case::start(4, options, REQUESTS[0]).await;
+        let case = Case::start(4, options, requests).await;
         case.lab.quirks.late.lock().unwrap().all = case.one / 10;
         case.lab.silent(|silent| {
             silent.next = 1;
@@ -195,8 +204,9 @@ async fn the_point_that_found_the_silence_is_probed_last() {
 /// out about the eight.
 #[tokio::test(start_paused = true)]
 async fn a_device_is_found_with_its_first_points_gone() {
-    for after in [1, 15, 35, 100, 200, 300, 400, 900] {
-        let (case, leases) = silent(28, false).await;
+    let afters = [1, 15, 35, 100, 200, 300, 400, 900];
+    for (requests, after) in PLACED.iter().flat_map(|r| afters.map(|a| (*r, a))) {
+        let (case, leases) = silent(requests, 28, false).await;
         tokio::time::sleep(Duration::from_secs(after)).await;
         case.lab
             .silent(|silent| silent.objects = (1..=8).map(ai).collect());
@@ -218,13 +228,13 @@ async fn a_device_is_found_with_its_first_points_gone() {
 #[tokio::test(start_paused = true)]
 async fn a_device_that_ignores_the_question_is_found_by_its_points() {
     const POINTS: u32 = 6;
-    let turn = (MINUTE + Duration::from_secs(1)) * POINTS * 8 / 3;
-    for known in [true, false] {
+    for (requests, known) in PLACED.iter().flat_map(|r| [true, false].map(|k| (*r, k))) {
+        let turn = (MINUTE + Duration::from_secs(requests.0)) * POINTS * 8 / 3;
         for alive in 1..=POINTS {
             let (case, leases) = if known {
-                silent(POINTS, true).await
+                silent(requests, POINTS, true).await
             } else {
-                let case = Case::start(POINTS, polling(), REQUESTS[0]).await;
+                let case = Case::start(POINTS, polling(), requests).await;
                 case.lab.strange().await;
                 case.lab.quirks.muted.store(true, Ordering::Relaxed);
                 let leases = case.watch(POINTS);
