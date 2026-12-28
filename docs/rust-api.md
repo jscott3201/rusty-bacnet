@@ -15522,9 +15522,9 @@ names nothing on its own, and no address it left was asked): the point is
 `Unreachable { why: Why::Unconfirmed }`, its first read dropped and nothing subscribed.
 The hub asks the device again later (below), and starts the point once it
 names itself, without a new watch (#2833); watch a device that never does by
-its address. That holds for every following point there, whenever it starts
-and whatever went unanswered since, as long as the device's last answer to
-the question named nothing. A question that was never answered, or that the
+its address. That holds for every following point there that no answer has
+confirmed, whenever it starts and whatever went unanswered since, as long as
+the device's last answer to the question named nothing. A question that was never answered, or that the
 client itself couldn't send, says nothing against the device: the point runs,
 unconfirmed, and the question goes on; if the first answer to it names
 nothing, the point is `Why::Unconfirmed` from there. Meanwhile the hub looks

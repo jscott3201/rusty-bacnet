@@ -33,9 +33,10 @@
 //! # A following point without a name
 //!
 //! The values at the address are a following point's only if the device
-//! there is its instance. So, once the device's last answer to the question
-//! was no name ([`Line::unsaid`]), **no following point runs there until it
-//! names itself**. A point waits, given up as [`Why::Unconfirmed`]
+//! there is its instance. One that an answer confirmed runs on, whatever the
+//! next answer is. For any other: once the device's last answer to the
+//! question was no name ([`Line::unsaid`]), **it doesn't run there until the
+//! device names itself**. It waits, given up as [`Why::Unconfirmed`]
 //! ([`Row::waits_for_name`]); then it starts, or is given up for the other
 //! device it is ([`Device::unsaid_named`]). An answer lost since changes
 //! nothing about that, nor does the client's mark going with the discovery
@@ -123,8 +124,8 @@ impl Line {
         self.name.left_out.is_none()
     }
 
-    /// Whether its last answer to that was no name: no following point runs
-    /// there until it names itself.
+    /// Whether its last answer to that was no name: a following point no
+    /// answer confirmed doesn't run there until it names itself.
     pub(super) fn unsaid(&self) -> bool {
         self.name.unsaid
     }

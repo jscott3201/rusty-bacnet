@@ -365,6 +365,33 @@ async fn the_question_goes_by_its_own_time_between_polls_far_apart() {
     }
 }
 
+/// A question that would still be out as a poll is due goes after the poll,
+/// so the points read there wait for nothing: polled each 12 s, a device
+/// that has 3 s to answer isn't asked again after 10 s but after 12, and
+/// then after 20 s, which leaves 4 before the next.
+#[tokio::test(start_paused = true)]
+async fn the_question_holds_up_no_poll() {
+    let every = Duration::from_secs(12);
+    let options = WatchOptions {
+        poll_every: every,
+        ..polling()
+    };
+    let lab = start(options, (3, 0)).await;
+    lab.unnamed(|unnamed| unnamed.alone = Some(Failure::BUSY));
+    lab.quirks.refuse_rpm.store(true, Ordering::Relaxed);
+    let polls = lab.hub.watch(object(ai(2))).unwrap();
+    settle().await;
+    let from = Instant::now();
+    let lease = lab.hub.watch(following(1)).unwrap();
+    tokio::time::sleep(HOUR / 20).await;
+    let waits = [0, 12, 32, 72, 152].map(Duration::from_secs);
+    within(&asked(&lab, from), &waits, LATE, "polls 12s");
+    assert!(waits_for_its_name(&lease));
+    assert_eq!(polls.snapshot().state, Phase::Live);
+    drop((lease, polls));
+    lab.stop().await;
+}
+
 /// Each answer to the question in a poll, for its row alone where that can
 /// fail so, and for the whole request: the points have their values from
 /// that poll in any case, and the address is marked as by the question

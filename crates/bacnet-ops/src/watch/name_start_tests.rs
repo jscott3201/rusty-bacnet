@@ -27,9 +27,9 @@ fn is_live(lease: &Lease) -> bool {
 }
 
 /// The device aborted the question or refused it, so the first point waits.
-/// Then it loses one answer to it, and a second point starts: that one waits
-/// too, whether the client still has the address marked or lost the mark
-/// with the table's row, and neither runs until the device names itself.
+/// It announces itself, which ends the client's mark, and loses the next
+/// answer to the question. A second point that starts then waits too, and
+/// neither runs until the device names itself.
 #[tokio::test(start_paused = true)]
 async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
     for (requests, how) in REQUESTS
@@ -43,11 +43,12 @@ async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
         let first = lab.hub.watch(following(1)).unwrap();
         settle().await;
         assert!(waits_for_its_name(&first), "{what}");
-        // The mark goes with the row, and the next answer is lost. With
-        // nothing else to ask, the device counts as silent by that, until
-        // the second point's first read finds it there.
-        lab.client.low_level().clear_devices().await;
         drops_the_question(&lab, true);
+        lab.announce(LAB);
+        settle().await;
+        assert!(!lab.client.wildcard_refused(&lab_at()), "{what}");
+        // With nothing else to ask, the device may count as silent by a
+        // lost answer, until the second point's first read finds it there.
         tokio::time::sleep(EVERY * 8).await;
         let second = lab.hub.watch(following(2)).unwrap();
         tokio::time::sleep(EVERY * 24).await;
@@ -174,6 +175,47 @@ async fn a_start_the_client_failed_is_asked_for_once_the_link_is_back() {
     }
 }
 
+/// The first read of a second point is lost, and the client's link fails the
+/// probes after it, so nobody's silence is shown: once the link is back, the
+/// point is asked for alone. That its object answers doesn't let it run at a
+/// device that gave no name before: it waits as the first one does.
+#[tokio::test(start_paused = true)]
+async fn a_point_whose_start_was_lost_waits_as_the_others_do() {
+    for (requests, rpm) in [(3, 0), (1, 0)].map(|r| [(r, true), (r, false)]).concat() {
+        let what = format!("{requests:?}, rpm {rpm}");
+        let lab = start(polling(), requests).await;
+        lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
+        fails(&lab, Some(Failure::BUSY));
+        let first = lab.hub.watch(following(1)).unwrap();
+        // Asked after 10, 30 and 70 s, the question goes next after 150: the
+        // second point's object is asked for before that.
+        tokio::time::sleep(EVERY * 9).await;
+        assert!(waits_for_its_name(&first), "{what}");
+        lab.silent(|silent| silent.next = 1);
+        let second = lab.hub.watch(following(2)).unwrap();
+        settle().await;
+        lab.quirks.unsent_reads.store(true, Ordering::Relaxed);
+        tokio::time::sleep(EVERY / 2).await;
+        lab.quirks.unsent_reads.store(false, Ordering::Relaxed);
+        let from = Instant::now();
+        while from.elapsed() < EVERY * 12 {
+            tokio::time::sleep(LATE / 4).await;
+            assert!(!is_live(&second), "{what}: {:?}", second.snapshot());
+            assert!(present(&second).is_none(), "{what}");
+        }
+        assert!(
+            waits_for_its_name(&second),
+            "{what}: {:?}",
+            second.snapshot()
+        );
+        fails(&lab, None);
+        tokio::time::sleep(EVERY * 24).await;
+        assert!(is_live(&second), "{what}: {:?}", second.snapshot());
+        drop((first, second));
+        lab.stop().await;
+    }
+}
+
 /// How the device, or the way to it, treats the question for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Treats {
@@ -214,8 +256,8 @@ impl Treats {
 /// yet, or a name, and a point may run; no name, and every point without one
 /// waits. While it names itself all run, confirmed. `n` chooses the rest: a
 /// subscribed point or a polled one, a device without ReadPropertyMultiple,
-/// and whether the client loses the address's row, and its mark with it, as
-/// each spell starts.
+/// and whether the device announces itself as each spell starts, which may
+/// end the client's mark.
 async fn spells_one_after_another(n: usize, spells: &[Treats]) {
     let options = WatchOptions {
         subscribe: n.is_multiple_of(2),
@@ -234,9 +276,8 @@ async fn spells_one_after_another(n: usize, spells: &[Treats]) {
     for (at, spell) in spells.iter().enumerate() {
         spell.set(&lab);
         if n.is_multiple_of(4) {
-            let table = lab.client.low_level();
-            table.clear_devices().await;
-            table.add_device(LAB, &[2]).await.unwrap();
+            lab.announce(LAB);
+            settle().await;
         }
         let n_th = u32::try_from(at).unwrap() + 1;
         leases.push(lab.hub.watch(following(n_th)).unwrap());
