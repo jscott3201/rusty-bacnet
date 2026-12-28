@@ -41,7 +41,7 @@ pub(super) async fn hub_ask(
 }
 
 /// [`hub_ask`] on a task of its own, queued before this returns.
-async fn hubs(
+pub(super) async fn hubs(
     limits: &Arc<RequestLimits>,
     log: &Log,
     (device, asks): (u32, HubAsk),

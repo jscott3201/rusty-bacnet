@@ -96,3 +96,41 @@ async fn an_ask_is_cut_short_only_if_it_has_no_other_turn() {
         unit.abort();
     }
 }
+
+/// A request goes the way announced last, and the way of the last answer in
+/// turn with that, as long as none is answered. An answer or an announcement
+/// ends that. A request by the client's row, or one after it was looked up
+/// twice, is no try of the other way.
+#[test]
+fn an_announced_way_and_the_answered_one_are_tried_in_turn() {
+    let device = DeviceAddress::new(5, &[1]).unwrap();
+    let contact = Contact::new(device, NonZeroU8::MIN);
+    let goes = |n: u8| {
+        for _ in 0..2 {
+            assert_eq!(contact.kept(), Some(router(n)));
+        }
+    };
+    contact.learn(&router(1));
+    goes(1);
+    contact.missed();
+    goes(1);
+    contact.answered();
+    for n in [2, 3] {
+        contact.learn(&router(n));
+        for way in [n, 1, n, 1] {
+            goes(way);
+            contact.missed();
+            contact.missed();
+        }
+    }
+    goes(3);
+    contact.goes_by(&router(7));
+    contact.missed();
+    goes(3);
+    contact.missed();
+    goes(1);
+    contact.answered();
+    assert_eq!(contact.router(), Some(router(1)));
+    contact.missed();
+    goes(1);
+}

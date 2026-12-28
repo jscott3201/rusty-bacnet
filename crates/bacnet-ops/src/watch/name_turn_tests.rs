@@ -59,7 +59,8 @@ fn lost(site: &Site, from: Instant) -> (Vec<Instant>, Vec<Instant>) {
 /// A device short of resources answers the question with an abort, while
 /// three others are silent. That is an answer, so the question doesn't wait
 /// as theirs do: each time its wait is over it is the next request on the
-/// path. Once the device says its name the point starts.
+/// path, or the one after one of theirs. Once the device says its name the
+/// point starts.
 #[tokio::test(start_paused = true)]
 async fn a_question_answered_without_a_name_is_next_when_it_is_due() {
     for requests in REQUESTS {
@@ -84,9 +85,10 @@ async fn a_question_answered_without_a_name_is_next_when_it_is_due() {
         for two in asked.windows(2) {
             let due = two[0] + wait;
             assert!(two[1] >= due - LATE, "{requests:?}: {asked:?}");
-            let sent = site.sent(due + LATE);
-            let before = sent.iter().filter(|sent| sent.at < two[1]).count();
-            assert_eq!(before, 0, "{requests:?}: {wait:?} after {:?}", two[0]);
+            let mut before = site.sent(due + LATE);
+            before.retain(|sent| sent.at < two[1]);
+            let one = before.windows(2).all(|two| two[0].to == two[1].to);
+            assert!(one, "{requests:?}: {before:?} {wait:?} after {:?}", two[0]);
             wait *= 2;
         }
         site.device(1, |device| device.unnamed.alone = None);

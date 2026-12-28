@@ -213,7 +213,8 @@ pub(crate) struct Way<'a, T: TransportPort + 'static> {
     client: &'a BACnetClient<T>,
     limits: &'a RequestLimits,
     device: &'a DeviceAddress,
-    /// As it was found first: a batch goes by that one.
+    /// As it was found first: what a poll asks for together goes by that
+    /// one, until a request goes unanswered.
     path: Station,
     tries: &'a Tries,
 }
@@ -314,7 +315,9 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         batch: &[BatchRow<K>],
         attempts: Attempts,
     ) -> Result<Read<K>, Error> {
-        let at = (self.device, &self.path);
+        // An ask since the poll began may have found another way.
+        let path = path_to(self.client, self.device).await?;
+        let at = (self.device, &path);
         let sending = self.sending(attempts);
         rpm_batch(self.client, sending, at, batch, None).await
     }

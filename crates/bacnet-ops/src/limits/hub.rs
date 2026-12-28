@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tokio::sync::watch;
@@ -42,11 +43,23 @@ tokio::task_local! {
 /// When the first request of a hub's job went. It may have waited for long
 /// before: for the device's gate, or for the path to its network.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Went(Arc<OnceLock<Instant>>);
+pub(crate) struct Went(Arc<State>);
+
+#[derive(Debug, Default)]
+struct State {
+    at: OnceLock<Instant>,
+    due: AtomicBool,
+}
 
 impl Went {
     pub(crate) fn at(&self) -> Option<Instant> {
-        self.0.get().copied()
+        self.0.at.get().copied()
+    }
+
+    /// Whether the wait of its request for what may not answer is over: it
+    /// waits only for its turn among all.
+    pub(crate) fn is_due(&self) -> bool {
+        self.0.due.load(Ordering::Relaxed)
     }
 
     /// Run `job`, whose first request this tells of.
@@ -58,7 +71,12 @@ impl Went {
 /// A request of the running code goes now, wherever to.
 pub(super) fn goes_now() {
     // The first one counts.
-    let _ = WENT.try_with(|went| went.0.set(Instant::now()));
+    let _ = WENT.try_with(|went| went.0.at.set(Instant::now()));
+}
+
+/// The wait of the running code's request for what may not answer is over.
+pub(super) fn is_due() {
+    let _ = WENT.try_with(|went| went.0.due.store(true, Ordering::Relaxed));
 }
 
 impl RequestLimits {

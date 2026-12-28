@@ -85,18 +85,21 @@ fn all(leases: &[Lease], state: Phase) -> bool {
 
 /// Devices behind one router go silent at once beside one that answers. That
 /// one stays live, its value gets no older than `once` meanwhile, and all the
-/// others are reported within `reported`. From then on it waits for one
-/// attempt more than its interval at the most, or a whole budget as every
-/// fourth ask of a silent device takes that.
+/// others are reported within `reported`. Of ten, asks of the first ones in
+/// doubt go between the polls of the last ones, and asks of the first ones
+/// reported between those of the last ones in doubt: each kind has its turn,
+/// so that no flaky device keeps silent ones from being asked. From then on
+/// it waits for one attempt more than its interval at the most, or a whole
+/// budget as every fourth ask of a silent device takes that.
 #[tokio::test(start_paused = true)]
 async fn devices_silent_at_once_hold_the_others_up_for_a_moment() {
     let cases = [
         (DEFAULTS, 1, 16, 40),
         (DEFAULTS, 5, 37, 158),
-        (DEFAULTS, 10, 65, 305),
+        (DEFAULTS, 10, 78, 325),
         (QUICK, 1, 8, 14),
         (QUICK, 5, 19, 49),
-        (QUICK, 10, 32, 93),
+        (QUICK, 10, 39, 103),
     ];
     for (settings, others, once, reported) in cases {
         let what = format!("{settings:?}, {others} silent");

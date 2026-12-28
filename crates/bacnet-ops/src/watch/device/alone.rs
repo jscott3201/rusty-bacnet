@@ -301,6 +301,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut job = self.next_alone(now)?;
         if let Some(quiet) = &mut job.quiet {
             quiet.gap = Some(asked_left_out);
+            quiet.made_room = made_room;
             quiet.by = quiet.by.filter(|_| !made_room);
         }
         let every = self.inner.options.poll_every;

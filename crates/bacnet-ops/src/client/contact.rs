@@ -12,6 +12,13 @@
 //! found. So a device there is no way to is one the client never knew a
 //! router for.
 //!
+//! Another device's announcement may name a router that doesn't lead to this
+//! one. So the one of the last answer is remembered beside it: a request
+//! goes the new way first, and then the two ways in turn until one is
+//! answered. An announcement of a wrong one costs the device one request,
+//! with all of its attempts if it is a poll's: those go the way that was
+//! known as the poll began.
+//!
 //! **Behind a router the hub repeats a request itself.** The path to a
 //! network takes one confirmed request at a time, and one that the client
 //! sends again and again would hold it for all of its timeouts. So a request
@@ -85,6 +92,11 @@ struct Known {
     router: Option<MacAddr>,
     /// An answer or an announcement showed that one, and not only a row.
     shown: bool,
+    /// The one its last answer came by.
+    answered: Option<MacAddr>,
+    /// That one's turn is next, as a request through the other went
+    /// unanswered.
+    other_next: bool,
     /// The one its last request went through.
     used: Option<MacAddr>,
     /// Its place in line on the path, drawn for a request to what doesn't
@@ -102,6 +114,14 @@ enum Standing {
     Answering,
     /// It didn't.
     InDoubt,
+}
+
+impl Known {
+    /// The router the next request goes through if the client knows none.
+    fn way(&self) -> Option<&MacAddr> {
+        let answered = self.answered.as_ref().filter(|_| self.other_next);
+        answered.or(self.router.as_ref())
+    }
 }
 
 impl Contact {
@@ -146,6 +166,14 @@ impl Contact {
         self.known.locked().standing = Standing::InDoubt;
     }
 
+    /// Its last request, whichever it was, went unanswered.
+    fn missed(&self) {
+        let mut known = self.known.locked();
+        if known.used.as_ref() == known.way() {
+            known.other_next = !known.other_next;
+        }
+    }
+
     /// Whether its last request went unanswered, for a test.
     #[cfg(test)]
     pub(crate) fn in_doubt(&self) -> bool {
@@ -156,7 +184,7 @@ impl Contact {
     pub(crate) fn learn(&self, router: &MacAddr) {
         let mut known = self.known.locked();
         known.router = Some(router.clone());
-        known.shown = true;
+        (known.shown, known.other_next) = (true, false);
     }
 
     /// Its next request goes through `router`, by the row there is.
@@ -168,11 +196,11 @@ impl Contact {
         }
     }
 
-    /// The router that is kept, which its next request goes through.
+    /// The router its next request goes through, of those that are kept.
     fn kept(&self) -> Option<MacAddr> {
         let mut known = self.known.locked();
-        known.used = known.router.clone();
-        known.router.clone()
+        known.used = known.way().cloned();
+        known.used.clone()
     }
 
     /// It answered its last request, so the way that one went leads there.
@@ -182,7 +210,8 @@ impl Contact {
         let Some(used) = known.used.clone() else {
             return;
         };
-        known.shown = true;
+        (known.shown, known.other_next) = (true, false);
+        known.answered = Some(used.clone());
         if known.router.as_ref() != Some(&used) {
             known.router = Some(used);
             self.strayed.store(true, Ordering::Relaxed);
@@ -243,6 +272,12 @@ impl Job {
     /// `None` until then.
     pub(crate) fn went(&self) -> Option<Instant> {
         self.went.at()
+    }
+
+    /// Whether its request for what may not answer waits only for its turn
+    /// any more, and not for others like it.
+    pub(crate) fn is_due(&self) -> bool {
+        self.went.is_due()
     }
 
     /// Whether an ask of it that was to have more attempts than the device
@@ -395,6 +430,7 @@ where
         match &came {
             Err(error) if unreachable(error) => {
                 turn.unanswered();
+                contact.missed();
                 if !quiet && (last || !unheard) {
                     contact.doubt();
                 }

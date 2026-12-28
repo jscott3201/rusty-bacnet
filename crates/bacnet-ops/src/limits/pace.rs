@@ -20,7 +20,7 @@ use tokio::time::Instant;
 use super::gate::DeviceGate;
 use super::path::{Ask, Path, PathTurn, Rank};
 use super::schedule::{Class, Place, Schedule, Ticket};
-use super::{METER_WINDOW, RequestLimits, TogetherError, Turn};
+use super::{METER_WINDOW, RequestLimits, TogetherError, Turn, hub};
 
 /// An [`Overlay`](super::Overlay) in force.
 pub(super) struct Layer {
@@ -310,10 +310,9 @@ impl Tickets {
         }
     }
 
-    /// It waited for its turn on the path, and has its place among the
-    /// others there from now on.
+    /// Its request for what may not answer is due on the path.
     fn due(&mut self) {
-        self.rank = Rank::Due;
+        self.rank = self.rank.due();
     }
 
     /// What it asks for the turn on its path as, its number drawn from
@@ -554,8 +553,8 @@ impl RequestLimits {
     /// application's own requests to the device would wait for: they may go
     /// long before.
     ///
-    /// Once that wait is over and its turn has come it is as any other
-    /// ([`Rank::Due`]): it waits for the gate, and with that for the path.
+    /// Once that wait is over and its turn has come it is due, and as any
+    /// other: it waits for the gate, and with that for the path.
     /// Without the gate it would lose the path to others each time, as long
     /// as the application reads that device and another there. So an own
     /// request to the device that came after it waits for it as for any own
@@ -573,20 +572,22 @@ impl RequestLimits {
         agent: bool,
     ) -> Result<Turn, TogetherError> {
         let ask = tickets.on_path(&self.tickets);
-        while let Some(until) = path.could_take(ask).await {
-            let turn = self.at_once((path, ask), (network, gate), tickets, agent);
-            match tokio::time::timeout_at(until, turn).await {
-                Ok(turn) => {
-                    if let Some(turn) = turn? {
-                        return Ok(turn);
-                    }
+        loop {
+            let until = match path.due(ask).await {
+                Ok(_due) => {
+                    tickets.due();
+                    hub::is_due();
+                    let gate = (network, gate);
+                    return self.single(gate, tickets, agent, false, None).await;
                 }
-                Err(_) => break,
+                Err(until) => until,
+            };
+            let turn = self.at_once((path, ask), (network, gate), tickets, agent);
+            let turn = tokio::time::timeout_at(until, turn).await;
+            if let Some(turn) = turn.unwrap_or(Ok(None))? {
+                return Ok(turn);
             }
         }
-        tickets.due();
-        self.single((network, gate), tickets, agent, false, None)
-            .await
     }
 
     /// The gate, and then the turn on `path` for `ask` if it could have that

@@ -125,8 +125,8 @@ fn grid() -> impl Iterator<Item = (u32, u32, u32, u32)> {
 
 /// One in doubt may go before its wait is over, as nobody uses the path, but
 /// a unit has the device's gate between its requests until after that. So it
-/// waits for the gate past the end of the wait, and then has the watches'
-/// turn: right after what went meanwhile, and not after the next wait too.
+/// waits for the gate past the end of the wait. It has the watches' turn as
+/// it gets the gate, and one to a silent device goes a wait after it.
 #[tokio::test(start_paused = true)]
 async fn one_that_waits_for_the_gate_has_its_turn_as_its_wait_ends() {
     let limits = Arc::new(RequestLimits::new(0));
@@ -157,18 +157,21 @@ async fn one_that_waits_for_the_gate_has_its_turn_as_its_wait_ends() {
     let asked = {
         let limits = Arc::clone(&limits);
         tokio::spawn(async move {
-            drop(limits.hub_turn(&there(1), DOUBT).await.unwrap());
-            start.elapsed()
+            let turn = limits.hub_turn(&there(1), DOUBT).await.unwrap();
+            let went = start.elapsed();
+            tokio::time::sleep(SECOND).await;
+            drop(turn);
+            went
         })
     };
     tokio::time::sleep(ms(100)).await;
-    // It goes as the wait ends, for a second, and three more follow.
     let second = silent(31);
     tokio::time::sleep_until(start + ms(4200)).await;
     let reads = Tasks::start(&limits, 0, 2, 0);
-    assert_eq!(second.await.unwrap(), 4 * SECOND);
     let went = asked.await.unwrap();
-    assert!((5 * SECOND..=ms(5200)).contains(&went), "{went:?}");
+    assert!((ms(4500)..=ms(4700)).contains(&went), "{went:?}");
+    let after = second.await.unwrap() - went;
+    assert!((4 * SECOND..=ms(4200)).contains(&after), "{after:?}");
     unit.await.unwrap();
     reads.stop().await;
     nothing_left(&limits);

@@ -24,51 +24,61 @@
 //! until it is polled again: so each that nobody polls costs the others that
 //! time once.
 //!
-//! **The order** ([`Rank`]): what a unit that has begun still sends goes
-//! first. After that, new units, the application's own requests and those a
-//! watch hub sends for its watches go in turn: of the kinds that wait, the
-//! one whose last request is longest ago, and in a kind the one that came
-//! first. Where nothing went yet a unit is before an own one, and that
-//! before a watch's: a person or a routine may wait for it, and a watch can
-//! do with an older value. An own one stays before a watch's that came
-//! after the last own one had ended, as nothing was owed to that.
+//! **Who goes next** ([`Rank`]), and what each waits for at the most, after
+//! the request that is out:
 //!
-//! **A unit waits for one unanswered request at the most.** Once an own
-//! request or a watch's was out for [`UNANSWERED`], units are next. The kind
-//! that was put off for that goes after one of them, so also before a new
-//! request of the kind that went. A unit that goes unanswered puts nobody
-//! off, or units to a silent device would stop the others.
+//! 1. What a unit that has begun still sends goes before all others. They
+//!    wait for it, but one goes in each pause that it leaves.
+//! 2. New units, the application's own requests and those a watch hub sends
+//!    for its watches go **in turn**: of the kinds that wait, the one whose
+//!    last request is longest ago, and in a kind the one that came first.
+//!    So each waits for one request of both other kinds, for itself and for
+//!    each of its own kind that came before it. Where nothing went yet a
+//!    unit is before an own one, and that before a watch's: a person or a
+//!    routine may wait for it, and a watch can do with an older value. An
+//!    own one stays before a watch's that came after the last own one had
+//!    ended, as nothing was owed to that.
+//! 3. After an own request or a watch's that was out for [`UNANSWERED`] a
+//!    unit is next, and then the kind that was put off for it. So a unit
+//!    waits for one unanswered request at the most, and the others for a
+//!    second unit where such requests go unanswered. A unit's own puts nobody
+//!    off, or units to a silent device would stop the others.
+//! 4. In the watches' turn those to devices that answer ([`Rank::Watch`])
+//!    and those for what may not answer, once **due**, go in turn as well.
+//!    So a poll of a device that answers waits for one such ask, for itself
+//!    and for each poll that came before it.
+//! 5. Of those that are due, one to a device in doubt ([`Rank::Doubt`]) and
+//!    one for what is known not to answer ([`Rank::Silent`]) go in turn, one
+//!    in doubt first where neither went. So one in doubt waits for one
+//!    silent ask, for itself and for each in doubt that came before it, and
+//!    not for every silent one that did. And a device that keeps losing
+//!    answers leaves the silent ones every second turn.
 //!
 //! So neither a scan, nor a routine whose units follow each other without a
-//! pause, stops the others. **An own request waits for the one that is out,
-//! for the units that have begun, and then, for itself and for each own one
-//! that came before it, for one more unit and one of a watch's at the
-//! most,** or for two units where such requests go unanswered: one goes
-//! after each of those. The same holds for a watch's, with one own request.
-//! A unit's first waits so for one own request and one of a watch's, one of
-//! them unanswered at the most; but while units that have begun leave
-//! pauses, such ones go in each of those. Only this turn has that order. At
-//! the rates an own request and a watch's are alike, first come, first
-//! served.
+//! pause, nor any number of silent devices stops the others. Only this turn
+//! has that order. At the rates an own request and a watch's are alike,
+//! first come, first served.
 //!
-//! **A hub's requests for what may not answer** are apart from each other.
-//! After one that was out for a time the next waits [`QUIET`] times as long:
-//! one to a device in doubt ([`Rank::Doubt`]) goes meanwhile only if nobody
-//! else waits, and one for what is known not to answer ([`Rank::Silent`])
-//! doesn't go. Then both go in the watches' turn, before the others there.
-//! So those requests take a quarter of the path's time at the most, however
-//! many there are, and go in the order they came. A request to a device that
-//! answered until then begins such a wait too, as it goes unanswered. The
+//! **One for what may not answer is due after a wait**, [`QUIET`] times as
+//! long as the last such one was out: together they take a quarter of the
+//! path's time at the most, however many there are. One in doubt goes before
+//! that if nobody else waits. A request to a device that answered until then
+//! begins such a wait too, as it goes unanswered, if none is on. It makes
+//! none longer, nor does one that waited for none: a device that loses an
+//! answer now and then would keep the silent ones from being asked. The
 //! application's own requests and units neither begin one nor wait for one.
 //!
-//! **A wait that is over stays over** ([`Rank::Due`]). Such a request waits
-//! without its device's gate until it could go, and may then have to wait for
-//! that behind others ([`pace`](super::pace)). Another goes meanwhile and
-//! begins the next wait. If that counted for the first as well, an
-//! application that reads the device without a pause would keep it out for
-//! good beside other silent devices. So it goes in the watches' turn all the
-//! same, and what it takes is added to the wait that is on, for the quarter
-//! to hold.
+//! **One wait makes one due.** Such a request waits without its device's
+//! gate, and may have to wait for that behind others once it is due
+//! ([`pace`](super::pace)). It stays due, as an application that reads the
+//! device without a pause would keep it out for good otherwise. But the wait
+//! of the others begins again as soon as it is due, and not as it goes: else
+//! all whose gates an application has would be due at once, and go in a row
+//! later. If it goes in that wait, the others wait [`QUIET`] times as long
+//! as it was out, and if it goes in a later one, that is added to what is
+//! left. One that nobody polls, or whose gate never comes, holds up the
+//! others for one wait: three times as long as the last that went unanswered
+//! was out. One that is dropped doesn't.
 //!
 //! **A unit waits for one timeout of a hub's request at the most** if it was
 //! there as that went: the hub sends one that may go more often than its
@@ -135,9 +145,10 @@ pub(super) enum Rank {
     Own,
     /// A watch hub's, to a device that answered its last one.
     Watch,
-    /// One of the two below that waited until it could go: it goes with the
-    /// hubs' others from then on.
-    Due,
+    /// [`Doubt`](Self::Doubt) once it is due.
+    DoubtDue,
+    /// [`Silent`](Self::Silent) once it is due.
+    SilentDue,
     /// A watch hub's, to a device in doubt: its last one wasn't answered, or
     /// it has answered none yet.
     Doubt,
@@ -152,13 +163,32 @@ impl Rank {
         match self {
             Self::Later => None,
             Self::First | Self::Own => Some(self),
-            Self::Watch | Self::Due | Self::Doubt | Self::Silent => Some(Self::Watch),
+            _ => Some(Self::Watch),
         }
     }
 
     /// Whether it is for what may not answer.
     fn is_doubtful(self) -> bool {
-        matches!(self, Self::Due | Self::Doubt | Self::Silent)
+        self > Self::Watch
+    }
+
+    /// Whether it is for what is known not to.
+    fn is_silent(self) -> bool {
+        matches!(self, Self::SilentDue | Self::Silent)
+    }
+
+    /// Whether it waits for others like it.
+    fn waits(self) -> bool {
+        self != self.due()
+    }
+
+    /// The same once it is due.
+    pub(super) fn due(self) -> Self {
+        match self {
+            Self::Doubt => Self::DoubtDue,
+            Self::Silent => Self::SilentDue,
+            other => other,
+        }
     }
 }
 
@@ -178,23 +208,44 @@ type Turns = [Rank; 3];
 #[derive(Clone, Copy)]
 struct Order {
     turns: Turns,
-    /// The wait after a request to a device that may not answer is on.
+    among: Among,
+    /// Those for what may not answer wait.
     quiet: bool,
+}
+
+/// Which of a watch's requests go next.
+#[derive(Clone, Copy, Default)]
+struct Among {
+    /// The last that went was for what may not answer.
+    doubtful_went: bool,
+    /// Of those, the last that went or was due was one in doubt.
+    silent_next: bool,
+}
+
+impl Among {
+    /// The place of `rank` in the watches' turn.
+    fn place(self, rank: Rank) -> usize {
+        match rank.is_doubtful() {
+            true => 1 + usize::from(rank.is_silent() != self.silent_next),
+            false if self.doubtful_went => 0,
+            false => 3,
+        }
+    }
 }
 
 impl Order {
     /// Where `ask` stands among the others, the lowest first; `None` for one
     /// that can't go yet, waits it alone or not.
-    fn place(&self, ask: Ask) -> Option<(usize, bool, u64)> {
-        let place = match (ask.rank, ask.rank.kind()) {
+    fn place(&self, ask: Ask) -> Option<(usize, usize, bool, u64)> {
+        let rank = ask.rank;
+        let turn = match (rank, rank.kind()) {
             (Rank::Silent, _) if self.quiet => return None,
             // After all others.
             (Rank::Doubt, _) if self.quiet => self.turns.len() + 1,
             (_, None) => 0,
             (_, Some(kind)) => 1 + self.turns.iter().position(|rank| *rank == kind)?,
         };
-        // Those whose wait is over go before a watch's others.
-        Some((place, ask.rank == Rank::Watch, ask.number))
+        Some((turn, self.among.place(rank), rank.waits(), ask.number))
     }
 }
 
@@ -214,9 +265,14 @@ struct State {
     /// The requests that wait.
     waiting: BTreeMap<Ask, Waiter>,
     turns: Turns,
-    /// The end of the wait after the last request to a device that may not
-    /// answer.
+    among: Among,
+    /// The end of the wait after the last request for what may not answer.
     quiet_until: Option<Instant>,
+    /// The number of the last such one that was due, while it hasn't gone,
+    /// and the end of the wait that began with that.
+    due: Option<(u64, Instant)>,
+    /// How long the last such one that went unanswered was out.
+    lost: Duration,
 }
 
 impl Default for State {
@@ -226,7 +282,10 @@ impl Default for State {
             left_until: None,
             waiting: BTreeMap::new(),
             turns: [Rank::First, Rank::Own, Rank::Watch],
+            among: Among::default(),
             quiet_until: None,
+            due: None,
+            lost: UNANSWERED,
         }
     }
 }
@@ -260,12 +319,13 @@ impl State {
         if holder.is_some_and(|holder| holder.gone.is_some() || holder.ask == ask) {
             return Whose::Held;
         }
-        let (quiet, over) = match self.quiet_until {
+        let (quiet, over) = match self.quiet() {
             Some(until) if until > now => (Some(until), None),
             until => (None, until),
         };
         let order = Order {
             turns: self.turns,
+            among: self.among,
             quiet: quiet.is_some(),
         };
         let Some(own) = order.place(ask) else {
@@ -293,6 +353,22 @@ impl State {
         }
     }
 
+    /// The end of the wait of those for what may not answer.
+    fn quiet(&self) -> Option<Instant> {
+        self.quiet_until.max(self.due.map(|(_, until)| until))
+    }
+
+    /// The end of the wait that is on `now`. With none on `ask` is due, if
+    /// it is one that waited for that, and the wait of the others begins.
+    fn makes_due(&mut self, ask: Ask, now: Instant) -> Option<Instant> {
+        let on = self.quiet().filter(|until| *until > now);
+        if on.is_none() && ask.rank.waits() {
+            self.due = Some((ask.number, now + QUIET * self.lost));
+            self.among.silent_next = !ask.rank.is_silent();
+        }
+        on
+    }
+
     /// `ask` has the turn from `now`. The one it takes it from, which hadn't
     /// gone.
     fn take(&mut self, ask: Ask, now: Instant) -> Option<Holder> {
@@ -307,8 +383,8 @@ impl State {
 
     /// The request of `holder`, which went at `gone`, has ended `now`: its
     /// kind is the last to go. A unit goes next if it wasn't one and went
-    /// unanswered, and the other kind keeps its turn after that. After one to
-    /// a device that may not answer, the next such waits.
+    /// unanswered, and the other kind keeps its turn after that. After one
+    /// for what may not answer, the next such waits.
     fn ended(&mut self, holder: &Holder, gone: Instant, now: Instant) {
         let time = now.saturating_duration_since(gone);
         // Each request of a unit is one of the units' turn.
@@ -322,13 +398,26 @@ impl State {
         if went != Rank::First && time >= UNANSWERED {
             self.turns.sort_by_key(|rank| *rank != Rank::First);
         }
-        if holder.ask.rank.is_doubtful() || (holder.unanswered && of_a_watch(&holder.ask)) {
-            // One that was due may have gone in another's wait: it counts as
-            // if it had gone at the end of that.
-            let due = holder.ask.rank == Rank::Due;
-            let on = self.quiet_until.filter(|until| due && *until > gone);
-            let until = on.unwrap_or(gone) + (QUIET + 1) * time;
-            self.quiet_until = self.quiet_until.max(Some(until));
+        let rank = holder.ask.rank;
+        if went == Rank::Watch {
+            self.among.doubtful_went = rank.is_doubtful();
+        }
+        if rank.is_doubtful() {
+            self.among.silent_next = !rank.is_silent();
+        }
+        if rank.is_doubtful() || (holder.unanswered && went == Rank::Watch) {
+            let wait = (QUIET + 1) * time;
+            self.quiet_until = match self.quiet_until.filter(|until| *until > gone) {
+                // One that was due before counts as if it had gone at the
+                // end of the wait that is on.
+                Some(until) if rank.is_doubtful() && !rank.waits() => Some(until + wait),
+                // Any other took no turn of theirs.
+                Some(until) => Some(until),
+                None => Some(gone + wait),
+            };
+            if holder.unanswered || time >= UNANSWERED {
+                self.lost = time;
+            }
         }
     }
 
@@ -367,7 +456,7 @@ impl Path {
     /// Wait for the turn, for `ask`. Taken from another request, that has
     /// had the time to give its place back.
     pub(super) async fn turn(self: &Arc<Self>, ask: Ask) -> PathTurn {
-        let taken = self.wait(ask, true).await;
+        let (taken, _) = self.wait(ask, true).await;
         let turn = PathTurn {
             path: Arc::clone(self),
             ask,
@@ -378,12 +467,18 @@ impl Path {
         turn
     }
 
-    /// Wait until `ask` could take the turn, and leave it. The end of the
-    /// wait after a request to what may not answer if that is on: `ask` could
-    /// go in it only as nobody else waits.
-    pub(super) async fn could_take(&self, ask: Ask) -> Option<Instant> {
+    /// Wait until `ask` could take the turn, and leave it.
+    pub(super) async fn could_take(&self, ask: Ask) {
         self.wait(ask, false).await;
-        self.quiet_until()
+    }
+
+    /// [`could_take`](Self::could_take), for one for what may not answer. It
+    /// is due then, or it could go only as nobody else waits, and that until
+    /// the end of the wait that is on.
+    pub(super) async fn due(&self, ask: Ask) -> Result<Due<'_>, Instant> {
+        let (_, until) = self.wait(ask, false).await;
+        let number = ask.number;
+        until.map_or(Ok(Due { path: self, number }), Err)
     }
 
     /// The turn, for `ask`, if it could take it now. Taken from another
@@ -408,10 +503,9 @@ impl Path {
         Some(turn)
     }
 
-    /// The end of the wait after a request to what may not answer, if that
-    /// is on.
+    /// The end of the wait of those for what may not answer, if that is on.
     pub(super) fn quiet_until(&self) -> Option<Instant> {
-        let until = self.state.locked().quiet_until;
+        let until = self.state.locked().quiet();
         until.filter(|until| *until > Instant::now())
     }
 
@@ -426,14 +520,14 @@ impl Path {
     }
 
     /// Wait until the turn is that of `ask`, and `take` it if so. Whether
-    /// another lost it.
-    async fn wait(&self, ask: Ask, take: bool) -> bool {
+    /// another lost it, and what [`State::makes_due`] says if it is left.
+    async fn wait(&self, ask: Ask, take: bool) -> (bool, Option<Instant>) {
         let leaves = Leaves { path: self, ask };
         let mut timer = None;
-        let taken = poll_fn(|cx| self.poll_turn(cx, (ask, take), &mut timer)).await;
+        let waited = poll_fn(|cx| self.poll_turn(cx, (ask, take), &mut timer)).await;
         // No waiter any more, and maybe the holder.
         std::mem::forget(leaves);
-        taken
+        waited
     }
 
     fn poll_turn(
@@ -441,24 +535,24 @@ impl Path {
         cx: &mut Context<'_>,
         (ask, take): (Ask, bool),
         timer: &mut Option<Pin<Box<Sleep>>>,
-    ) -> Poll<bool> {
+    ) -> Poll<(bool, Option<Instant>)> {
         loop {
             let mut state = self.state.locked();
             let now = Instant::now();
             let until = match state.whose(ask, now) {
                 Whose::Mine => {
                     let waited = state.waiting.remove(&ask);
-                    let (lost, woken) = match take {
-                        true => (state.take(ask, now), Vec::new()),
+                    let (lost, until, woken) = match take {
+                        true => (state.take(ask, now), None, Vec::new()),
                         // They may have left the turn to this one.
-                        false => (None, state.asleep()),
+                        false => (None, state.makes_due(ask, now), state.asleep()),
                     };
                     drop(state);
                     drop(waited);
                     let taken = lost.is_some();
                     let lost = lost.and_then(|holder| holder.waker);
                     woken.into_iter().chain(lost).for_each(Waker::wake);
-                    return Poll::Ready(taken);
+                    return Poll::Ready((taken, until));
                 }
                 Whose::Another(until) => Some(until),
                 Whose::Held => None,
@@ -523,6 +617,29 @@ struct Leaves<'a> {
 impl Drop for Leaves<'_> {
     fn drop(&mut self) {
         self.path.give_up(self.ask, true);
+    }
+}
+
+/// One for what may not answer that is due, until it has gone or is dropped:
+/// the wait that began for the others with that ends then, or by itself.
+pub(super) struct Due<'a> {
+    path: &'a Path,
+    number: u64,
+}
+
+impl Drop for Due<'_> {
+    fn drop(&mut self) {
+        let mut state = self.path.state.locked();
+        let due = state.due.take_if(|(number, _)| *number == self.number);
+        let gone = state.holder.as_ref().is_some_and(|h| h.gone.is_some());
+        // Those who sleep are woken as the one that has gone ends.
+        if due.is_none() || gone {
+            return;
+        }
+        state.left_until = Some(Instant::now() + GRACE);
+        let woken = state.asleep();
+        drop(state);
+        woken.into_iter().for_each(Waker::wake);
     }
 }
 
@@ -633,12 +750,20 @@ mod kinds_tests;
 mod doubt_tests;
 
 #[cfg(test)]
+#[path = "path_among_tests.rs"]
+mod among_tests;
+
+#[cfg(test)]
 #[path = "path_patient_tests.rs"]
 mod patient_tests;
 
 #[cfg(test)]
 #[path = "path_places_tests.rs"]
 mod places_tests;
+
+#[cfg(test)]
+#[path = "path_random_tests.rs"]
+mod random_tests;
 
 #[cfg(test)]
 #[path = "path_unanswered_tests.rs"]

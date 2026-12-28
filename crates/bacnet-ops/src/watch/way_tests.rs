@@ -176,6 +176,83 @@ async fn another_device_shows_the_new_way() {
     }
 }
 
+/// Another device announces itself through a router that leads to it and not
+/// to this one, which the client has forgotten. The first request that goes
+/// there is lost with its attempts, and the next goes the way that was
+/// answered last: the device stays live, however often that announcement
+/// comes. If it did lead there, as the device went behind that router too,
+/// none is lost.
+#[tokio::test(start_paused = true)]
+async fn a_wrong_announcement_costs_one_request() {
+    for requests in REQUESTS {
+        for moved in [false, true] {
+            let what = format!("{requests:?}, moved {moved}");
+            let options = WatchOptions {
+                poll_every: EVERY,
+                ..options(false)
+            };
+            let site = site(2, options, requests).await;
+            let leases = [site.lease(1, 1)];
+            // Between two polls.
+            tokio::time::sleep(MINUTE + EVERY / 2).await;
+            site.forget().await;
+            site.device(2, |device| device.via = 1);
+            site.device(1, |device| device.via = usize::from(moved));
+            let from = Instant::now();
+            for announced in 1..=3 {
+                site.announce(2).await;
+                live(&leases, 5 * MINUTE, &what).await;
+                let sent = site.sent(from);
+                let attempts = usize::from(requests.1) + 1;
+                let one_each = if moved { 0 } else { announced * attempts };
+                assert_eq!(lost(&sent), one_each, "{what}: {sent:?}");
+            }
+            assert!(!site.knows(1).await, "{what}");
+            drop(leases);
+            site.stop().await;
+        }
+    }
+}
+
+/// The same while the device is silent. It is found by one of the first two
+/// asks once it answers again, wherever it is then.
+#[tokio::test(start_paused = true)]
+async fn a_silent_device_is_asked_both_ways() {
+    for requests in REQUESTS {
+        for moved in [false, true] {
+            // An odd and an even number of asks before that.
+            for asked in [5, 6] {
+                let what = format!("{requests:?}, moved {moved}, {asked} minutes");
+                let options = WatchOptions {
+                    poll_every: EVERY,
+                    ..options(false)
+                };
+                let site = site(2, options, requests).await;
+                let lease = site.lease(1, 1);
+                tokio::time::sleep(MINUTE).await;
+                site.device(1, |device| device.silent = true);
+                site.forget().await;
+                site.device(2, |device| device.via = 1);
+                site.announce(2).await;
+                tokio::time::sleep(asked * MINUTE).await;
+                assert_eq!(lease.snapshot().state, Phase::Unreachable, "{what}");
+                site.device(1, |device| {
+                    (device.silent, device.via) = (false, usize::from(moved));
+                });
+                let from = Instant::now();
+                while lease.snapshot().state != Phase::Live {
+                    assert!(from.elapsed() <= 3 * MINUTE, "{what}");
+                    tokio::time::sleep(STEP).await;
+                }
+                let sent = site.sent(from);
+                assert!(lost(&sent) <= 4, "{what}: {sent:?}");
+                live(&[lease], 5 * MINUTE, &what).await;
+                site.stop().await;
+            }
+        }
+    }
+}
+
 /// The client still has the row of a device by the old router as another one,
 /// which it has none of, announces itself through the new one, and requests go
 /// by the row. Once the client has forgotten that too they go the new way,
