@@ -4,9 +4,10 @@
 //! each window, and the final segment.
 //!
 //! The peer is a server's segmented sender as Clauses 5.4.5.3 and 5.4.5.4
-//! have it, apart from the fault a test gives it. Each test checks what went
-//! over the wire: the segments in the order sent, each acknowledgement, and
-//! how often the server's segment timer ran out. Paused time throughout.
+//! have it, apart from the fault or the habit a test gives it. Each test
+//! checks what went over the wire: the segments in the order sent, each
+//! acknowledgement, and how often the server's segment timer ran out. Paused
+//! time throughout.
 
 use std::sync::Arc;
 
@@ -64,6 +65,18 @@ enum Fault {
     Slow,
 }
 
+/// How a server goes on when a negative acknowledgement tells it of a gap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterGap {
+    /// A new window begins at the gap (Clause 5.4.5.4).
+    NewWindow,
+    /// It sends the rest of its old window, and waits at that window's end.
+    RestOfWindow,
+    /// It takes no notice, and sends the window again when its timer runs
+    /// out.
+    WindowByTimer,
+}
+
 /// A device whose answer is `count` segments.
 #[derive(Clone, Copy, Debug)]
 struct Server {
@@ -72,6 +85,7 @@ struct Server {
     window: u8,
     later: u8,
     fault: Fault,
+    after_gap: AfterGap,
 }
 
 fn server(count: usize, window: u8, fault: Fault) -> Server {
@@ -80,6 +94,7 @@ fn server(count: usize, window: u8, fault: Fault) -> Server {
         window,
         later: window,
         fault,
+        after_gap: AfterGap::NewWindow,
     }
 }
 
@@ -231,12 +246,20 @@ impl Server {
                     _ => {}
                 }
             }
+            if ack.negative_ack && self.after_gap == AfterGap::WindowByTimer {
+                continue;
+            }
             // One for a segment outside the window changes nothing. Any
-            // other, negative or not, starts the next window after it.
+            // other, negative or not, starts the next window after it, or
+            // the rest of this one.
             let acknowledged = usize::from(ack.sequence_number.wrapping_sub(initial as u8));
             if acknowledged < window {
                 initial += acknowledged + 1;
-                window = usize::from(ack.actual_window_size);
+                let rest = window - (acknowledged + 1);
+                window = match self.after_gap {
+                    AfterGap::RestOfWindow if ack.negative_ack && rest > 0 => rest,
+                    _ => usize::from(ack.actual_window_size),
+                };
                 fill = true;
             }
         }
@@ -330,7 +353,8 @@ async fn an_answer_may_begin_before_the_last_request_segment_is_acknowledged() {
 /// which nothing comes to show the gap.
 ///
 /// Of the repeats, as many as came before the gap go because the client
-/// acknowledges that many segments too early after it (#3257).
+/// acknowledges that many segments early after it. It does so on purpose:
+/// the test below has the servers that need it (#3257).
 #[tokio::test(start_paused = true)]
 async fn a_segment_lost_in_the_first_window_costs_a_window_of_repeats() {
     for window in [2, 4, 16] {
@@ -358,6 +382,49 @@ async fn a_segment_lost_in_the_first_window_costs_a_window_of_repeats() {
 
             let done = server.answers_whole(Asked::InOne).await;
             assert_eq!(done, expected, "{server:?}");
+        }
+    }
+}
+
+/// Any segment after the first is lost, and the answer comes whole, however
+/// the server goes on after the gap. It waits for its timer once at most:
+/// when it heeds no negative acknowledgement, and when it lost the first
+/// segment of a window or the last, as above.
+///
+/// The client's early acknowledgement (#3257) is what the servers that keep
+/// to their old window wait for. If the client counted a whole window from
+/// the gap, one that sends the rest of the old one would wait for its timer
+/// more often or give up, and one that repeats the old one would give up.
+#[tokio::test(start_paused = true)]
+async fn an_answer_with_a_lost_segment_comes_whole_however_the_server_goes_on() {
+    for after_gap in [
+        AfterGap::NewWindow,
+        AfterGap::RestOfWindow,
+        AfterGap::WindowByTimer,
+    ] {
+        for window in [2, 4, 16] {
+            for lost in 1..40 {
+                let server = Server {
+                    after_gap,
+                    ..server(40, window, Fault::Lost(lost))
+                };
+                let full = usize::from(window);
+                let first = lost - (lost - 1) % full;
+                let last = 39.min(first + full - 1);
+                let by_timer =
+                    after_gap == AfterGap::WindowByTimer || lost == first || lost == last;
+
+                let done = server.answers_whole(Asked::InOne).await;
+                let expected = (u32::from(by_timer), TSEG * u32::from(by_timer));
+                assert_eq!((done.timeouts, done.took), expected, "{server:?} {done:?}");
+                if after_gap != AfterGap::NewWindow {
+                    // Nothing goes twice that the old window didn't have.
+                    let again = if by_timer { first } else { lost };
+                    let mut sent = server.clean(window).sent;
+                    sent.splice(last + 1..last + 1, again..=last);
+                    assert_eq!(done.sent, sent, "{server:?}");
+                }
+            }
         }
     }
 }

@@ -10591,8 +10591,12 @@ An answer too long for one APDU comes as segments: 256 at most, or as many as
 acknowledges the first as soon as it arrives, whatever window the device
 proposes: a device sends that one alone and waits for the window (Clauses
 5.4.4.3 and 5.4.5.3, #3256). After it, the client acknowledges the last
-segment of each window and the final one. Its Segment-ACKs state the window
-the first segment proposed, held between 1 and 127.
+segment of each window and the final one. A lost segment doesn't move the
+end of its window: the client acknowledges there, and not a whole window
+after the gap as Clause 5.4.4.4 has it, because a device that keeps to its
+old window waits for just that (#3257). A device that begins a new window at
+the gap sends a few segments twice. The client's Segment-ACKs state the
+window the first segment proposed, held between 1 and 127.
 
 A device that sends its whole first window without waiting doesn't follow the
 standard. If it takes any Segment-ACK as progress, it sends up to one window
