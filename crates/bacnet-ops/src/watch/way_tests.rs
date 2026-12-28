@@ -253,6 +253,50 @@ async fn a_start_takes_the_way_there_is_as_its_turn_comes() {
     }
 }
 
+/// So do a start's later requests: the question which instance the device is,
+/// and a subscription, which waited behind another request as its first read
+/// was answered.
+#[tokio::test(start_paused = true)]
+async fn a_question_and_a_subscription_take_the_way_there_is_too() {
+    let site = site(2, options(true), REQUESTS[0]).await;
+    let (low, limits) = (site.client.low_level(), site.client.limits());
+    let [device, other] = [1, 2].map(station);
+    site.forget().await;
+    let contact = Arc::new(Contact::of(low, device.clone()));
+    contact.learn(&router(0));
+    let turn = limits.turn(&other).await.unwrap();
+    let asks = Job::new(Arc::clone(&contact), false);
+    let asks = asks.run(site.client.ask_instance(&device));
+    let moves = async {
+        tokio::time::sleep(STEP).await;
+        site.device(1, |device| device.via = 1);
+        contact.learn(&router(1));
+        drop(turn);
+    };
+    let (named, ()) = tokio::join!(asks, moves);
+    assert_eq!(named.unwrap(), 2001);
+
+    site.device(1, |device| (device.via, device.late) = (0, 2 * STEP));
+    site.announce(1).await;
+    tokio::time::sleep(STEP).await;
+    let from = Instant::now();
+    let lease = site.lease(1, 1);
+    tokio::time::sleep(STEP).await;
+    let turn = limits.turn(&other).await.unwrap();
+    assert_eq!(site.sent(from).len(), 1, "its first read alone");
+    site.forget().await;
+    site.device(1, |device| device.via = 1);
+    site.announce(1).await;
+    tokio::time::sleep(STEP).await;
+    drop(turn);
+    tokio::time::sleep(4 * STEP).await;
+    assert_eq!(lease.snapshot().source, Some(Source::Cov));
+    let sent = site.sent(from);
+    assert_eq!((lost(&sent), site.held(1)), (0, 1), "{sent:?}");
+    drop(lease);
+    site.stop().await;
+}
+
 /// A poll's batches go by the way that was found before the first. If one is
 /// answered that is the way kept, though another was shown and looked up
 /// since. What is asked alone goes the way there is as its turn comes.
