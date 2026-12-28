@@ -53,6 +53,15 @@ async fn at_b(registered: bool) -> Lab {
     lab
 }
 
+/// How the revert of the one entry ended.
+struct Reverted {
+    outcome: Outcome,
+    /// The entries left.
+    kept: usize,
+    /// Whether a record says that the write goes.
+    recorded: bool,
+}
+
 /// Revert everything the desk of `dir` keeps, `claims` coming at `late`;
 /// `asks` when station B is asked which device it is.
 async fn reverted(
@@ -60,7 +69,7 @@ async fn reverted(
     caller: &dyn Caller,
     (late, asks): (Late, bool),
     claims: impl AsyncFnOnce(&Lab),
-) -> (Outcome, usize) {
+) -> Reverted {
     let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
     if matches!(late, Late::Turn | Late::Rate) {
         lab.rate = RequestLimits::new(1);
@@ -72,13 +81,13 @@ async fn reverted(
     };
     let held = crate::safety::lock::open(&dir.path().join(audit::LOCK)).unwrap();
     let recording = Arc::new(AtomicBool::new(false));
+    let records = Arc::clone(&recording);
+    audit::testing::fail_records(move |event| {
+        records.fetch_or(event == "sending", Ordering::Relaxed);
+        false
+    });
     if late == Late::Record {
         std::fs::File::lock(&held).unwrap();
-        let records = Arc::clone(&recording);
-        audit::testing::fail_records(move |event| {
-            records.fetch_or(event == "sending", Ordering::Relaxed);
-            false
-        });
     }
     let revert = desk.revert(&lab.client, &lab.rate, caller, |_| true);
     let (done, ()) = tokio::join!(revert, async {
@@ -108,7 +117,11 @@ async fn reverted(
     audit::testing::write_records();
     // The turn went back.
     drop(lab.rate.turn(&at(&B)).await.unwrap());
-    (done[0].outcome.clone(), desk.entries().len())
+    Reverted {
+        outcome: done[0].outcome.clone(),
+        kept: desk.entries().len(),
+        recorded: recording.load(Ordering::Relaxed),
+    }
 }
 
 /// Station A announces itself as device 7, and the client heard it.
@@ -119,22 +132,24 @@ async fn a_claims(lab: &Lab) {
     }
 }
 
-/// At each moment: nothing is written, the reason names both addresses, and
-/// the entry stays.
+/// At each moment: nothing is written, the reason names both addresses, the
+/// entry stays, and no record says that the write goes, but for the one that
+/// the claim came in.
 #[tokio::test(start_paused = true)]
 async fn an_old_entry_claimed_elsewhere_later_is_not_reverted() {
     for late in Late::ALL {
         let dir = workspace(&[old_entry()]);
         let mut lab = at_b(false).await;
-        let (outcome, kept) = reverted((&mut lab, &dir), &Armed, (late, true), a_claims).await;
-        let Outcome::NotSent(why) = &outcome else {
-            panic!("{late:?}: {outcome:?}");
+        let done = reverted((&mut lab, &dir), &Armed, (late, true), a_claims).await;
+        let Outcome::NotSent(why) = &done.outcome else {
+            panic!("{late:?}: {:?}", done.outcome);
         };
         let both = "device 7 is claimed by 10.0.0.2:47808 and 10.0.0.3:47808";
         assert!(why.starts_with(both), "{late:?}: {why}");
         assert_eq!(writes(&lab.sent), [], "{late:?}");
         assert_eq!(slot12(&lab, &B), FIVE, "{late:?}");
-        assert_eq!(kept, 1, "{late:?}");
+        assert_eq!(done.kept, 1, "{late:?}");
+        assert_eq!(done.recorded, late == Late::Record, "{late:?}");
     }
 }
 
@@ -162,10 +177,10 @@ async fn an_entry_whose_device_is_not_in_doubt_is_reverted() {
                 "another device" => lab.inbox.send(i_am(&A, DEVICE + 1)).await.unwrap(),
                 _ => a_claims(lab).await,
             };
-            let (outcome, kept) = reverted((&mut lab, &dir), &Armed, (late, asks), claims).await;
-            assert_eq!(outcome, Outcome::Ack, "{what}");
+            let done = reverted((&mut lab, &dir), &Armed, (late, asks), claims).await;
+            assert_eq!(done.outcome, Outcome::Ack, "{what}");
             assert_eq!(writes(&lab.sent).len(), 1, "{what}");
-            assert_eq!((slot12(&lab, &B), kept), (vec![0], 0), "{what}");
+            assert_eq!((slot12(&lab, &B), done.kept), (vec![0], 0), "{what}");
         }
     }
 }
@@ -195,8 +210,8 @@ async fn a_late_claim_is_told_of_in_the_callers_words() {
     for late in Late::ALL {
         let dir = workspace(&[old_entry()]);
         let mut lab = at_b(false).await;
-        let (outcome, _) = reverted((&mut lab, &dir), &Wordless, (late, true), a_claims).await;
+        let done = reverted((&mut lab, &dir), &Wordless, (late, true), a_claims).await;
         let said = Outcome::NotSent("ask about device 7".into());
-        assert_eq!(outcome, said, "{late:?}");
+        assert_eq!(done.outcome, said, "{late:?}");
     }
 }

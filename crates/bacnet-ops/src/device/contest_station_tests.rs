@@ -163,6 +163,41 @@ async fn a_device_that_does_not_name_itself_is_written_after_a_wait() {
     }
 }
 
+/// An announcement as another device that comes while the question which one
+/// it is waits is news once the change's turn comes, as the device may have
+/// answered before it: the change asks again. This one turns the question
+/// away each time, so it is written.
+#[tokio::test(start_paused = true)]
+async fn an_announcement_while_the_question_is_out_is_asked_about() {
+    let lab = Lab::new(SETTINGS[1]).await;
+    let device = lab.placed().await;
+    past_provisional().await;
+    lab.bus.unnamed(3, Some(Failure::UNKNOWN_OBJECT));
+    lab.bus.i_am(3, OTHER);
+    settle().await;
+    let mut costs = Vec::new();
+    for (written, news) in [(1, false), (2, false), (3, true)] {
+        let asked = lab.asked();
+        let busy = lab.busy(3).await;
+        let (wrote, ()) = tokio::join!(write(&device), async {
+            sleep(SECOND).await;
+            assert_eq!(lab.asked(), asked, "the question waits");
+            if news {
+                lab.bus.i_am(3, OTHER);
+                settle().await;
+            }
+            drop(busy);
+        });
+        wrote.unwrap();
+        assert_eq!(lab.changes(3), written);
+        costs.push(lab.asked() - asked);
+    }
+    // The first question after an announcement is by the wildcard and then by
+    // the instance, and by the instance alone after that.
+    assert_eq!(costs, [2, 1, 1 + 2]);
+    lab.stop().await;
+}
+
 /// What says nothing against station 3 while a change waits asks nothing
 /// more: N announced there again, however often, and the discovery table
 /// cleared, as an absent row names no other device.
