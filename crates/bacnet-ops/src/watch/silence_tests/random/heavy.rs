@@ -67,7 +67,7 @@ fn lost_together(case: &Case, from: Instant) -> BTreeMap<Vec<u32>, usize> {
 
 async fn run((seed, _): Run) {
     // Not the runs the same seeds make elsewhere.
-    let mut rng = Rng(seed ^ 0x5B11_7000_0000);
+    let mut rng = Rng::new(seed, 0x5B11_7000_0000);
     let (timeout, retries, _) = REQUESTS[rng.below(LOCAL)];
     let requests = (timeout, retries, place(seed, FOUND.contains(&(seed, 0))));
     let inputs = 17 + rng.below(32);
@@ -87,7 +87,7 @@ async fn run((seed, _): Run) {
     let tries = usize::from(requests.1) + 1;
     // The subscribed ones at once, or in up to three groups, each checked in
     // another poll.
-    let mut spread = Rng(seed ^ 0x6409_7500);
+    let mut spread = Rng::new(seed, 0x6409_7500);
     let groups = match !FOUND.contains(&(seed, 0)) && spread.chance(50) {
         true => (2 + spread.below(2)).min(subscribed.max(1)),
         false => 1,
@@ -113,7 +113,7 @@ async fn run((seed, _): Run) {
     tokio::time::sleep(MINUTE + every).await;
 
     // Half of them are of the first request, after which a poll sends no other.
-    let first = !FOUND.contains(&(seed, 0)) && Rng(seed ^ 0xF125_7000).chance(50);
+    let first = !FOUND.contains(&(seed, 0)) && Rng::new(seed, 0xF125_7000).chance(50);
     let sets: Vec<(Vec<u32>, usize)> = (0..1 + rng.below(2))
         .map(|_| {
             // Beside each other, or anywhere.

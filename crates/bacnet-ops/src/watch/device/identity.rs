@@ -28,8 +28,8 @@
 //! A cue (an I-Am of another device at the address, the table naming one
 //! once a start or poll is answered, a notification naming another sender)
 //! is a claim: the device there is asked which it is, by one read of its
-//! Device object by the wildcard instance, or, for a device that refused
-//! that, by the watched instance; that one missing (or, for points no
+//! Device object by the wildcard instance, or, for a device that doesn't
+//! name itself, by the watched instance; that one missing (or, for points no
 //! answer named, not shown: another error, another device's identifier),
 //! the claimed instance is read, then the one the table names, and the
 //! points take the one that answers, unconfirmed (a confirmed point is
@@ -140,8 +140,9 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::Source;
-use super::super::jobs::{self, Answer, Polled, Restart, Started};
+use super::super::jobs::{self, Answer, Polled, Restart, Skipped, Started};
 use super::super::shared::{Alias, Running};
+use super::super::support::NameAnswer;
 use super::moves::give_up;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
 use crate::client::tries::Attempts;
@@ -217,8 +218,8 @@ pub(super) enum Checked {
     /// For the claim, whether the instance read was the claimed one (not
     /// the table's), and the answer.
     Probed(u32, bool, Answer),
-    /// The instance read, and its restart time.
-    Named(Option<u32>),
+    /// What came of asking the device its name.
+    Named(NameAnswer),
     Alias {
         device: u32,
         sender: u32,
@@ -263,7 +264,7 @@ pub(super) struct Ids {
 
 /// Whether `row` is watched and not starting: a start in flight decides by
 /// its own answer.
-fn live(row: &Row) -> bool {
+pub(super) fn live(row: &Row) -> bool {
     !row.removing && !matches!(row.mode, Mode::Gone | Mode::Starting)
 }
 
@@ -381,11 +382,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 answer,
             } => self.confirmed(watched, claimed, answer),
             Checked::Probed(claim, first, answer) => self.probed(claim, first, answer),
-            Checked::Named(found) => {
+            Checked::Named(asked) => {
                 self.ids.naming = false;
-                if let Some(found) = found {
-                    self.settle(found, None);
-                }
+                self.name_asked(asked);
             }
             Checked::Alias {
                 device,
@@ -471,10 +470,12 @@ impl<T: TransportPort + 'static> Device<T> {
         self.ops.push_front(Op::Check(check));
     }
 
-    /// Ask the device at the address its name, unless that is under way or
-    /// it refused the wildcard read.
+    /// Ask the device at the address its name, unless that is under way, it
+    /// refused the wildcard read, or it is asked again after a wait
+    /// ([`naming`](super::naming)).
     fn name_device(&mut self) {
-        if !self.ids.naming && !self.inner.client.wildcard_refused(&self.address) {
+        let refused = self.inner.client.wildcard_refused(&self.address);
+        if !self.ids.naming && !refused && !self.line.name_waits(Instant::now()) {
             self.ids.naming = true;
             self.ops.push_front(Op::Check(Check::Name));
         }
@@ -619,13 +620,14 @@ impl<T: TransportPort + 'static> Device<T> {
     /// `claimed`, or unprompted (`None`), which may predate a move, brings
     /// none back and leaves a waiting claim to its ask.
     pub(super) fn settle(&mut self, found: u32, claimed: Option<u32>) {
-        self.line.named(Instant::now());
+        self.name_told();
         if self.ids.refuted == Some(found) {
             self.ids.refuted = None;
         }
         if let Some(claimed) = claimed.filter(|claimed| *claimed != found) {
             self.refute(claimed);
         }
+        self.unsaid_named(found);
         self.check(found);
         if claimed.is_some() {
             self.sender_probe(found);
@@ -804,19 +806,21 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Whether `started`, the start of `process`, was answered while the
     /// table named another instance at the address than the point's (and
-    /// the device's last word doesn't say otherwise), or, for a following
-    /// point, while the device there had named another instance itself,
-    /// and the device is being asked which it is. Then nothing of the start
-    /// is the point's (its subscription, if it made one, isn't kept), and
-    /// the point waits for that answer; between asks, the start stands.
+    /// the device's last word doesn't say otherwise), and the device is being
+    /// asked which it is; or while the device there had named another instance
+    /// itself: for a following point to the client, and for one that an answer
+    /// had named a device for, to this start. Then nothing of the start is the
+    /// point's (its subscription, if it made one, isn't kept), and the point
+    /// waits for that answer, or is given up; between asks, the start stands.
     pub(super) fn started_elsewhere(&mut self, process: u32, started: &Started) -> bool {
-        // A following point's instance is its own (#2795): the device's own
-        // word naming another is another device there, never the point's.
-        let follows = self
-            .rows
-            .get(&process)
-            .is_some_and(|row| row.shared.point.device.instance().is_some());
-        let found = match (follows, started.before, started.vouched) {
+        // The device's own word naming another is another device there, never
+        // the point's: a following one's, whose instance is its own (#2795),
+        // or a pinned one's whose start was told so and ended. What the client
+        // remembers of the address decides nothing for a pinned one.
+        let row = self.rows.get(&process);
+        let decides = started.skipped == Some(Skipped::Elsewhere)
+            || row.is_some_and(|row| row.shared.point.device.instance().is_some());
+        let found = match (decides, started.before, started.vouched) {
             (true, Some(before), true) => Some(before),
             _ => started.instance,
         };
@@ -832,8 +836,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let (Some(watched), Some(found)) = (identity, found) else {
             return false;
         };
-        // The device's own word, for a following point, is never stale.
-        if watched == found || (stale && !(follows && vouched)) {
+        // The word that decides is never stale.
+        if watched == found || (stale && !(decides && vouched)) {
             return false;
         }
         // Not the point's, but the device may hold it until it lapses.
@@ -845,12 +849,13 @@ impl<T: TransportPort + 'static> Device<T> {
             self.finish(row);
             return true;
         }
-        if follows && vouched {
+        if decides && vouched {
             // The device here named itself another instance, answering
-            // the client: the followed device isn't here. Nothing of the
+            // the client: the point's device isn't here. Nothing of the
             // start is the point's (it asked no subscription, `jobs::start`),
-            // and the point is unreachable here, replaced as the device's
-            // answer says, while the hub looks for its device.
+            // and the point is given up here, replaced as the device's
+            // answer says; a following one while the hub looks for its
+            // device.
             row.mode = Mode::Held;
             self.check(found);
             return true;

@@ -6,9 +6,9 @@
 //! its requests went unanswered, is only a cue. The device at the new
 //! address is asked which it is, by one read of its Device object by the
 //! wildcard instance through its gate and the client's rate. Another
-//! instance, no answer, or a device that refuses the wildcard read (then
-//! never asked so again) changes nothing, and the cue is spent: a later one
-//! is read in its turn.
+//! instance, no answer, or a device that doesn't name itself to the wildcard
+//! read (one that refuses it isn't asked so again for an hour) changes
+//! nothing, and the cue is spent: a later one is read in its turn.
 //!
 //! An answer naming the points' device there is a move only once the
 //! device is gone from the address: two addresses answering for it are two
@@ -19,13 +19,13 @@
 //! router reject can be forged. It isn't asked when no route to the
 //! address is known, when none of its points is watched any more, or when
 //! the cue came from the scheduler's own look and the address is failing
-//! (in its backoff, or a point there unreachable), as the look followed a
-//! request of the scheduler's own that went unanswered there. Asked, still
-//! the device, the watch goes on (a warning once a lifetime for each
-//! address it is also said to answer at); its request timing out (no other
-//! failure counts), without that device's Device object, or answering for
-//! it with another identifier, the points are given up as moved; named
-//! another device, they are given up for it first ([`Why::Replaced`]),
+//! (in its backoff, or a point it still watches there unreachable), as the
+//! look followed a request of the scheduler's own that went unanswered
+//! there. Asked, still the device, the watch goes on (a warning once a
+//! lifetime for each address it is also said to answer at); its request
+//! timing out (no other failure counts), without that device's Device
+//! object, or answering for it with another identifier, the points are
+//! given up as moved; named another device, they are given up for it first ([`Why::Replaced`]),
 //! then say where their own went. Any other answer, a router's reject, or
 //! the client's own failure changes nothing. The answer is taken when it
 //! comes, however long the cue waited for its turn.
@@ -200,8 +200,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         Some(self.job(async move {
-            let found = charged(account, jobs::name(inner, to.clone())).await;
-            Done::Arrived(instance, to, found)
+            let asked = charged(account, jobs::name(inner, to.clone())).await;
+            Done::Arrived(instance, to, asked.instance())
         }))
     }
 
@@ -259,10 +259,14 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Whether the device at the address is failing: silent, or a point
-    /// there unreachable for more than its own object's silence.
+    /// there unreachable for more than its own object's silence. A point
+    /// given up says nothing of that, whatever for: a following one is
+    /// unreachable as another device answers here, or as the one that
+    /// answers doesn't say which it is ([`Why::Unconfirmed`]).
     fn failing(&self) -> bool {
         let unreachable = |row: &Row| {
-            !row.alone.is_silent() && row.shared.lock().snapshot.state == Phase::Unreachable
+            let watched = !matches!(row.mode, Mode::Gone) && !row.alone.is_silent();
+            watched && row.shared.lock().snapshot.state == Phase::Unreachable
         };
         self.line.is_silent() || self.rows.values().any(unreachable)
     }
@@ -346,14 +350,16 @@ impl<T: TransportPort + 'static> Device<T> {
         );
     }
 
-    /// A following point's start found a device at the address that
-    /// refuses the read that names it (#2795), or, `ambiguous`, two or more
+    /// A following point's start found a device at the address that didn't
+    /// say which it is (#2795), or, `ambiguous`, two or more
     /// addresses that may be the device when its place was settled
     /// (#2824): nothing confirms it there, so nothing it answered is taken
-    /// or subscribed, and the point is given up as unconfirmed.
+    /// or subscribed, and the point is given up as unconfirmed. In the first
+    /// case it starts again once the device names itself, here or, the
+    /// device gone, elsewhere ([`naming`](super::naming), #2833), and its
+    /// note says when the device is asked again, by its last answer.
     pub(super) fn unconfirmed(&mut self, process: u32, why: Skipped) {
-        let seq = &self.inner.registry.seq;
-        let at = &self.address;
+        let refused = self.name_refuses();
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };
@@ -361,10 +367,14 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         if row.removing || row.shared.is_stopped() {
-            let row = self.rows.remove(&process).expect("looked up above");
-            self.finish(row);
+            if matches!(row.mode, Mode::Starting) {
+                row.mode = Mode::Gone;
+            }
+            self.remove(process);
             return;
         }
+        let seq = &self.inner.registry.seq;
+        let at = &self.address;
         let note = match why {
             Skipped::Ambiguous => format!(
                 "two or more addresses claiming device {instance} answer as it, or may, so \
@@ -379,9 +389,13 @@ impl<T: TransportPort + 'static> Device<T> {
                 "the Who-Is for device {instance} couldn't be sent, so its place at {at} isn't \
                  confirmed; watch it again once the link is back, or by its address"
             ),
-            Skipped::Unconfirmed | Skipped::Elsewhere => format!(
+            Skipped::Unconfirmed | Skipped::Elsewhere if refused => format!(
                 "the device at {at} refuses the read that names it, so device {instance} can't \
-                 be confirmed there; watch it by its address"
+                 be confirmed there; it is asked again after an hour, or watch it by its address"
+            ),
+            Skipped::Unconfirmed | Skipped::Elsewhere => format!(
+                "the device at {at} couldn't say which it is just now, so device {instance} isn't \
+                 confirmed there yet; it is asked again later, or watch it by its address"
             ),
         };
         give_up(
@@ -391,6 +405,13 @@ impl<T: TransportPort + 'static> Device<T> {
             instance,
             &mut self.lingering,
         );
+        row.unsaid = why == Skipped::Unconfirmed;
+        if row.unsaid {
+            // Its device announcing itself elsewhere is told to this
+            // scheduler, until the point is no longer given up here.
+            let registry = &self.inner.registry;
+            registry.index_replaced(instance, &self.address);
+        }
     }
 
     /// The device of `instance` answers at `to` now, as answers there and
@@ -459,6 +480,7 @@ pub(super) fn give_up(
     lingering.let_go(row.shared.process, matches!(row.mode, Mode::Cov(..)));
     row.mode = Mode::Gone;
     row.moved = Some(instance);
+    row.unsaid = false;
     row.resubscribe = None;
     row.shared.gone(seq, why, note);
 }

@@ -2,6 +2,7 @@
 //! client link that records what it sends and can play a misbehaving
 //! device (silent, refusing RPM, failing batches, swallowing subscriptions).
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,6 +36,7 @@ mod router;
 mod silent;
 mod turns;
 mod unasked;
+mod unnamed;
 
 use crate::client::Client;
 use crate::limits::RequestLimits;
@@ -234,6 +236,13 @@ impl Lab {
         }
     }
 
+    /// Whether the device is off the link: it gets nothing, a broadcast
+    /// neither, and its row in the client's table ages.
+    pub(super) fn off_the_link(&self, away: bool) {
+        self.quirks.muted.store(away, Ordering::Relaxed);
+        self.quirks.away.store(away, Ordering::Relaxed);
+    }
+
     /// Give the client's discovery table a router to [`routed_at`]'s
     /// network: the lab device's MAC.
     pub(super) async fn route(&self) {
@@ -243,7 +252,7 @@ impl Lab {
 
     /// The client doesn't know which device the lab device is. It does behind
     /// a router, as it would know no way there either.
-    pub(super) async fn unnamed(&self) {
+    pub(super) async fn strange(&self) {
         if self.at.is_local() {
             self.client.low_level().clear_devices().await;
         }
@@ -306,6 +315,17 @@ impl Lab {
     /// Change what the device leaves unanswered from here.
     pub(super) fn silent(&self, change: impl FnOnce(&mut silent::Silent)) {
         change(&mut self.quirks.silent.lock().unwrap());
+    }
+
+    /// Change how the device fails the question which instance it is.
+    pub(super) fn unnamed(&self, change: impl FnOnce(&mut unnamed::Unnamed)) {
+        change(&mut self.quirks.unnamed.lock().unwrap());
+    }
+
+    /// When the device had that question at or after `from`: alone, and in
+    /// a ReadPropertyMultiple.
+    pub(super) fn asked(&self, from: Instant) -> (Vec<Instant>, Vec<Instant>) {
+        self.quirks.unnamed.lock().unwrap().asked(from)
     }
 
     /// The requests the device left unanswered at or after `from`, by

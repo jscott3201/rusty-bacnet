@@ -911,7 +911,8 @@ pub trait TransportPort: Send + Sync {
     /// stack broadcast while the link was down may have gone nowhere, so it
     /// may send it again: `bacnet_client`'s `BACnetClient`, once it has
     /// asked for the local network's number, asks again then if no answer
-    /// has taught it yet (#2572).
+    /// has taught it yet (#2572), unless its options leave the asking to the
+    /// application (#3157).
     ///
     /// BACnet/SC counts each hub connection its recovery makes after the
     /// connection it had was lost, to the same hub or the failover hub; a

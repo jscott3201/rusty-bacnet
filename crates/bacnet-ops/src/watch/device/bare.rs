@@ -61,12 +61,23 @@ pub(super) fn add(
     order: u64,
     mode: Mode,
 ) -> &mut Row {
+    add_point(device, entry(process, order), mode)
+}
+
+/// Add the point of `shared` to `device` in `mode`.
+pub(super) fn add_point(
+    device: &mut Device<TestTransport>,
+    shared: Arc<Shared>,
+    mode: Mode,
+) -> &mut Row {
+    let process = shared.process;
     let row = Row {
-        shared: entry(process, order),
+        shared,
         running: Running::new(&device.inner.registry),
         mode,
         removing: false,
         moved: None,
+        unsaid: false,
         resubscribe: None,
         capped: false,
         checked: None,

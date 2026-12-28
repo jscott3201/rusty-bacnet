@@ -6,7 +6,8 @@
 //!
 //! One ReadProperty of the Device object's Object_Identifier by the
 //! wildcard instance names the device ([`Answer::Is`]). A device that
-//! refused that read before is asked for one instance's Device object
+//! refused that read within the last hour, or answers it without a name, is
+//! asked for one instance's Device object
 //! instead ([`Answer::Has`]), which names nothing for certain, as a gateway
 //! may answer for any instance.
 //!
@@ -32,7 +33,7 @@ use bytes::Bytes;
 use super::DeviceAddress;
 use crate::client::{Client, Reader, device_error, failed_locally, timed_out, unreachable};
 use crate::error::OpsError;
-use crate::format::RawRow;
+use crate::format::{PropertyError, RawRow};
 use crate::limits::RequestLimits;
 
 /// The most addresses a handle's first placement asks which device
@@ -337,11 +338,23 @@ pub(crate) fn named(rows: &[RawRow]) -> Option<u32> {
     }
 }
 
+/// What came of a read that `rows` answer though they name no device
+/// ([`named`]): the error in them, or that they can't be read as a name. So
+/// is an error kept as text ([`PropertyError::Other`]): of a read this small,
+/// that is an answer that doesn't decode, as the client's, the link's and a
+/// router's failures are no answer and come another way.
+pub(crate) fn unnamed(rows: &[RawRow]) -> Error {
+    match rows.first() {
+        Some((_, Err(PropertyError::Remote(error)))) => Error::Remote(*error),
+        _ => Error::decoding(0, "the answer names no device"),
+    }
+}
+
 impl<T: TransportPort + 'static> Client<T> {
     /// Ask the device at `address` which instance it is: one ReadProperty
     /// of its Device object's Object_Identifier by the wildcard instance,
-    /// or, for a device that refused that before (or refuses it now), of
-    /// `instance`'s Device object, which only that device has. Through the
+    /// or, for a device that refused that within the hour, or doesn't name
+    /// itself now, of `instance`'s Device object, which only that device has. Through the
     /// device's gate and the client's rate, as any request; `quiet` says
     /// which errors are no answer.
     pub(crate) async fn which_at(

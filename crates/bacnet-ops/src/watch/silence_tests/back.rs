@@ -61,7 +61,7 @@ async fn a_question_refused_when_asked_alone_is_settled() {
         };
         let case = Case::start(3, options, REQUESTS[1]).await;
         case.lab.silent(|silent| silent.wildcard = true);
-        case.lab.unnamed().await;
+        case.lab.strange().await;
         let leases = case.watch(3);
         wait(MINUTE, "started", || all_live(&leases)).await;
         tokio::time::sleep(HOUR - 2 * MINUTE).await;
@@ -416,7 +416,7 @@ async fn an_ask_the_link_refuses_is_tried_once_an_interval() {
         let flags = PropertyIdentifier::STATUS_FLAGS;
         if !property {
             case.lab.silent(|silent| silent.wildcard = true);
-            case.lab.unnamed().await;
+            case.lab.strange().await;
         }
         let leases = case.watch(3);
         wait(MINUTE, "started", || all_live(&leases)).await;

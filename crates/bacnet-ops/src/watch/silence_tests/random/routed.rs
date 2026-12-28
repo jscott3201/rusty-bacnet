@@ -66,7 +66,7 @@ impl Fault {
 /// `every` so often, each `takes` as long. None waits for longer than the
 /// path's order explains.
 async fn own_requests(site: &Site, seed: u64, devices: u8, most: Duration) {
-    let mut rng = Rng(seed ^ 0x0077_0000);
+    let mut rng = Rng::new(seed, 0x0077_0000);
     let every = Duration::from_secs(2 + rng.below(40) as u64);
     let (unit, limits) = (rng.chance(50), site.client.limits());
     loop {
@@ -89,7 +89,7 @@ async fn own_requests(site: &Site, seed: u64, devices: u8, most: Duration) {
 
 async fn run((seed, last): Run) {
     // Not the runs the same seeds make elsewhere.
-    let mut rng = Rng(seed ^ 0x0207_7E12_0000);
+    let mut rng = Rng::new(seed, 0x0207_7E12_0000);
     let (timeout, retries, _) = REQUESTS[1 + rng.below(LOCAL - 1)];
     let one = Duration::from_secs(timeout);
     let budget = one * (u32::from(retries) + 1);

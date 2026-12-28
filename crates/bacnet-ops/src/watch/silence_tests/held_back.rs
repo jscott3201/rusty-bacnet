@@ -93,7 +93,7 @@ async fn held_back(
 #[tokio::test(start_paused = true)]
 async fn no_ask_held_back_counts_as_a_silence() {
     let case = Case::start(4, polling(), REQUESTS[2]).await;
-    case.lab.unnamed().await;
+    case.lab.strange().await;
     case.lab.silent(|silent| {
         silent.objects = vec![ai(2)];
         silent.wildcard = true;

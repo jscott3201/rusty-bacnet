@@ -6,9 +6,10 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::bitstring::ServicesSupported;
 use bacnet_types::enums::{ErrorClass, ErrorCode, RejectReason, ServiceSupported};
 use bacnet_types::error::{Error, RemoteError};
+use tokio::time::Instant;
 
 use super::Watched;
-use crate::client::{Client, lock};
+use crate::client::{Client, REMEMBERED_FOR, failed_locally, lock, unreachable};
 use crate::device::DeviceAddress;
 
 /// What is known of COV for a device or one of its points.
@@ -49,7 +50,7 @@ pub enum CovSupport {
 const REMEMBERED: usize = 4096;
 
 /// What a client knows of one address's two COV services and whether its
-/// device takes the wildcard instance, and of which device: it goes when
+/// device refused the wildcard instance, and of which device: it goes when
 /// the discovery table loses its row at the address or a device there
 /// announces another instance (#2603), as the instance read for the address
 /// does, and all of it when the client missed a burst of the table's changes
@@ -63,9 +64,9 @@ pub(crate) struct CovMemory {
     object: Known,
     /// SubscribeCOVProperty, a property watch's.
     property: Known,
-    /// The device answered a read by the wildcard instance with an error:
-    /// it isn't asked so again.
-    no_wildcard: bool,
+    /// The device refused a read by the wildcard instance
+    /// ([`refuses_wildcard`]): it isn't asked so again until then.
+    no_wildcard: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -124,6 +125,69 @@ pub(super) fn fills_table(error: &Error) -> bool {
     )
 }
 
+/// Whether `error`, what came of a read by the wildcard instance alone or in
+/// a ReadPropertyMultiple, says that the device doesn't take that read, so it
+/// isn't asked so again for [`REMEMBERED_FOR`] (#2833): an Error of class
+/// `object` or `property`, a Reject for anything but a full buffer, or an
+/// answer that names no device or can't be read. An Abort, a full buffer or
+/// an Error of another class may be over by the next time: the device was
+/// short of resources, say. Every other error is no answer to the question:
+/// the client's own, the link's or a router's.
+pub(crate) fn refuses_wildcard(error: &Error) -> bool {
+    match error.remote() {
+        Some(RemoteError::Error { class, .. }) => {
+            class == ErrorClass::OBJECT || class == ErrorClass::PROPERTY
+        }
+        Some(RemoteError::Reject { reason }) => reason != RejectReason::BUFFER_OVERFLOW,
+        Some(RemoteError::Abort { .. }) => false,
+        None => matches!(
+            error,
+            Error::Decoding(_) | Error::BufferTooShort { .. } | Error::UnexpectedAck { .. }
+        ),
+    }
+}
+
+/// What came of asking a device which instance it is, by one read of its
+/// Device object by the wildcard instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameAnswer {
+    /// It named itself this instance.
+    Named(u32),
+    /// It refused the read ([`refuses_wildcard`]), and its address is marked
+    /// for that.
+    Refused,
+    /// It answered with an error that may pass, or the request failed in a
+    /// way that says nothing of it.
+    Unsaid,
+    /// It didn't answer.
+    Silent,
+    /// It didn't have the question: its address was marked, or the client
+    /// failed the read itself.
+    Unasked,
+}
+
+impl NameAnswer {
+    /// The instance it named itself, if it did.
+    pub(crate) fn instance(self) -> Option<u32> {
+        match self {
+            Self::Named(found) => Some(found),
+            _ => None,
+        }
+    }
+}
+
+impl From<&Result<u32, Error>> for NameAnswer {
+    fn from(asked: &Result<u32, Error>) -> Self {
+        match asked {
+            Ok(found) => Self::Named(*found),
+            Err(error) if unreachable(error) => Self::Silent,
+            Err(error) if failed_locally(error) => Self::Unasked,
+            Err(error) if refuses_wildcard(error) => Self::Refused,
+            Err(_) => Self::Unsaid,
+        }
+    }
+}
+
 impl<T: TransportPort + 'static> Client<T> {
     /// What this client knows of the COV service `watched` sends at
     /// `device`. Sends nothing.
@@ -165,19 +229,38 @@ impl<T: TransportPort + 'static> Client<T> {
         });
     }
 
-    /// Whether the device at `device` answered a read by the wildcard
-    /// instance with an error before. Sends nothing.
+    /// Whether the device at `device` refused a read by the wildcard
+    /// instance in the last [`REMEMBERED_FOR`]: it isn't asked so again
+    /// until that is over. Sends nothing.
     pub(crate) fn wildcard_refused(&self, device: &DeviceAddress) -> bool {
+        self.wildcard_refused_until(device).is_some()
+    }
+
+    /// Until when it isn't, if so ([`wildcard_refused`](Self::wildcard_refused)).
+    pub(crate) fn wildcard_refused_until(&self, device: &DeviceAddress) -> Option<Instant> {
         self.sweep();
         lock(&self.shared.cov)
             .get(device)
-            .is_some_and(|memory| memory.no_wildcard)
+            .and_then(|memory| memory.no_wildcard)
+            .filter(|until| *until > Instant::now())
     }
 
-    /// Note that the device at `device` answered a read by the wildcard
-    /// instance with an error.
+    /// Note that the device at `device` refused a read by the wildcard
+    /// instance.
     pub(crate) fn refuse_wildcard(&self, device: &DeviceAddress) {
-        self.cov_remember(device, |memory| memory.no_wildcard = true);
+        let until = Instant::now() + REMEMBERED_FOR;
+        self.cov_remember(device, |memory| memory.no_wildcard = Some(until));
+    }
+
+    /// A read of the device at `device` by the wildcard instance ended with
+    /// `error`, which names no device: its address is marked if that refuses
+    /// the read ([`refuses_wildcard`]). Whether it does.
+    pub(crate) fn unnamed(&self, device: &DeviceAddress, error: &Error) -> bool {
+        let refused = refuses_wildcard(error);
+        if refused {
+            self.refuse_wildcard(device);
+        }
+        refused
     }
 
     /// Forget what the discovery table's `changed` addresses (each with
@@ -185,10 +268,12 @@ impl<T: TransportPort + 'static> Client<T> {
     /// stale: an address's memory goes when its row was lost (aged out, or
     /// replaced by another device's announcement) or another instance than
     /// the one it was learned from announced itself there; an address
-    /// whose instance wasn't known takes the one announced. All of it goes
+    /// whose instance wasn't known takes the one announced, but not a refused
+    /// wildcard read, which may be another device's. All of it goes
     /// after a burst of changes the client `missed`. As for the no-RPM
-    /// memory, nothing goes by time alone: a device that keeps announcing
-    /// itself keeps its memory for the client's life.
+    /// memory, nothing but a refused wildcard read goes by time alone: a
+    /// device that keeps announcing itself keeps the rest for the client's
+    /// life.
     pub(crate) fn forget_cov(&self, changed: &[(DeviceAddress, Option<u32>)], missed: bool) {
         let mut known = lock(&self.shared.cov);
         if missed {
@@ -199,7 +284,10 @@ impl<T: TransportPort + 'static> Client<T> {
                 continue;
             };
             match (memory.instance, *named) {
-                (None, Some(named)) => memory.instance = Some(named),
+                (None, Some(named)) => {
+                    memory.instance = Some(named);
+                    memory.no_wildcard = None;
+                }
                 (Some(learned), Some(named)) if learned == named => {}
                 _ => {
                     known.remove(address);

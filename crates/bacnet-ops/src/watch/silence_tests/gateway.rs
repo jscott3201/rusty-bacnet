@@ -92,7 +92,7 @@ async fn a_quick_answer_between_two_polls_keeps_the_healthy_points() {
         let case = Case::start(8, polling(), requests).await;
         gateway(&case);
         case.lab.silent(|silent| silent.wildcard = true);
-        case.lab.unnamed().await;
+        case.lab.strange().await;
         let leases = case.watch(8);
         wait(5 * MINUTE, "started", || leases.iter().all(is_live)).await;
         tokio::time::sleep(3 * EVERY).await;

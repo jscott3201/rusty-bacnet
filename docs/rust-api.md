@@ -14848,7 +14848,8 @@ once its settle time is over; one cancelled before that leaves the next its
 own, and a Who-Is the link can't send asks no claim.
 Each claim is then asked which device answers there, all at once, by one
 read of its Device object by the wildcard instance (of the instance's own
-Device object for a device that refuses that). The handle goes to the one
+Device object for a device that doesn't name itself; one that refuses the
+first read isn't sent it again for an hour, #2833). The handle goes to the one
 address that confirms it while no other is left open by an unclear answer;
 one claim that doesn't fails as `OpsError::NotConfirmed { instance, at,
 candidate, answer, placing }`, `answer` what it did, and several, or two
@@ -15488,15 +15489,15 @@ address looked like before (a renewal or poll may fail for many reasons,
 and a router's reject for a routed address can be forged). The ask is
 skipped only when no route to the address is known, or when the cue came
 from the hub's own look, after its own request there went unanswered, and
-the address is failing (its device silent, or a point there
-unreachable). Still that device, the two addresses are two claimants (a
+the address is failing (its device silent, or a point it still watches
+there unreachable). Still that device, the two addresses are two claimants (a
 duplicate, or a responder on an impostor's own host), and nothing
 changes, logged as a warning once a lifetime for each instance and other
 address; the ask timing out (a router's reject or the client's own
 failure says nothing), the points are given up as moved; another device,
 they are given up for it (`Why::Replaced`), then say where their own went.
 Another instance at the new address, no answer there, or a device that
-refuses the wildcard read changes nothing for the watch, and a handle that
+doesn't name itself to the wildcard read changes nothing for the watch, and a handle that
 moved stays where it moved. A point given up already (`Why::Replaced`)
 isn't watched at its address, so nothing is asked there: any device at the
 new address naming its instance has it say `Why::Moved { to }`, at most
@@ -15518,43 +15519,60 @@ given-up points start again once the address announces itself for the
 instance, or answers a start while the discovery table names it there.
 Watch a pinned point at `to`, or follow its instance.
 
-**Following (#2795).** A following point (`Binding::Follows`) is never
-given up for a move. On the same answers the hub hands it to the
-scheduler at the new address with its subscriber process identifier and
-its values: its update says so (`moved`, `at`) with `State::Starting`,
-then it is read and subscribed there and its values come from there. The
-hub follows each instance from one place, shared with the client's
-following handles, which it keeps alive and moves with its points (telling
-`Client::events`), so a point added while a move is checked starts where
-the hub follows the device then and goes with the others, one that
-arrived as the move was taken included; the handles move with them only
-when the hub asked their address (not after its own request there went
-unanswered). Its renewals at
-the old address stop and nothing is cancelled there: the device there is
-another or silent by the move's own answers, so that subscription lapses
-with its lifetime (a device that kept its table through the move takes the
-new subscription, with the same identifier, as the same one). While
-another device answers at its address a following point is
+**Following (#2795).** A following point (`Binding::Follows`) is never given up
+for a move. On the same answers the hub hands it to the scheduler at the new
+address with its subscriber process identifier and its values (not those of a
+device that never said which it was): its update says so (`moved`, `at`) with
+`State::Starting`, then it is read and subscribed there and its values come
+from there. The hub follows each instance from one place, shared with the
+client's following handles, which it keeps alive and moves with its points
+(telling `Client::events`), so a point added while a move is checked starts
+where the hub follows the device then and goes with the others, one that
+arrived as the move was taken included; the handles move with them only when
+the hub asked their address (not after its own request there went unanswered).
+Its renewals at the old address stop and nothing is cancelled there: the device
+there is another or silent by the move's own answers, so that subscription
+lapses with its lifetime (a device that kept its table through the move takes
+the new subscription, with the same identifier, as the same one). While another
+device answers at its address a following point is
 `State::Unreachable { why: Why::Replaced { .. } }` as the hub looks for its
-device; two or more other addresses claiming the instance move nothing.
-A following point's start asks the device at its address which it is
-(one read by the wildcard instance an address, unless the device named
-itself to the client already), and one naming another instance makes the
-point unreachable there (`Why::Replaced`) before anything of the start is
-taken: nothing is subscribed at another device. A device there that refuses
-that read can't be confirmed (a read of the instance's own Device object
-names nothing on its own, and no address it left was asked): the point is
-`Unreachable { why: Why::Unconfirmed }`, its first read dropped and nothing subscribed; watch
-such a device by its address. A following point is
-placed when watched where the hub follows its device
-already, else where the client's handles following it reach it, else at
-the one address claiming it in the discovery table: `WatchError::UnknownDevice`
-or `WatchError::Ambiguous` refuse one that can't be placed, taking
-nothing. A pinned point and a following point of one object are two points
-(two subscriptions) on a shared hub. A device that refuses the wildcard
-read is never followed by the hub, as a read by one instance names
-nothing; a following handle takes that read for a read only after asking
-its own address.
+device; two or more other addresses claiming the instance move nothing. A
+following point's start asks the device at its address which it is (one read by
+the wildcard instance an address, unless the device named itself to the client
+already), and one naming another instance makes the point unreachable there
+(`Why::Replaced`) before anything of the start is taken: nothing is subscribed
+at another device. A device there that answers that read without naming itself
+can't be confirmed (a read of the instance's own Device object names nothing on
+its own, and no address it left was asked): the point is
+`Unreachable { why: Why::Unconfirmed }`, its first read dropped and nothing
+subscribed. The hub asks the device again later (below), and starts the point
+once it names itself, without a new watch (#2833); watch a device that never
+does by its address. That holds for every following point there that no answer
+has confirmed, whenever it starts and whatever went unanswered since, as long
+as the device's last answer to the question named nothing; its note says when
+the device is asked again. A question that was never answered, or that the
+client itself couldn't send, says nothing against the device: the point runs,
+unconfirmed, and the question goes on; if the first answer to it names nothing,
+the point is `Why::Unconfirmed` from there, and its values, which may be
+another device's, are dropped. A point the device's answer confirmed runs on
+whatever it answers next, and one that is only polled also when its device
+comes back after a silence, as it doesn't start again for that. If it has to
+start again, though (its subscription wasn't taken, say), it needs the name
+again once the client has forgotten it: another device was announced at the
+address, or the discovery table lost its row, the device not heard from for
+more than ten minutes. Another may be there now, so the point waits for the
+name as the others do, its values kept. While a point waits, the hub looks for
+its device elsewhere, as for one that runs, if the address falls silent or the
+device announces itself at another; it stays while the address answers and the
+discovery table still has the device there. A following point is placed when
+watched where the hub follows its device already, else where the client's
+handles following it reach it, else at the one address claiming it in the
+discovery table: `WatchError::UnknownDevice` or `WatchError::Ambiguous` refuse
+one that can't be placed, taking nothing. A pinned point and a following point
+of one object are two points (two subscriptions) on a shared hub. A device that
+refuses the wildcard read is never followed by the hub, as a read by one
+instance names nothing; a following handle takes that read for a read only
+after asking its own address.
 
 A watched device is its address and an instance (#2603). One rule
 decides it: only an answer to a request the hub sent may set the instance
@@ -15584,16 +15602,35 @@ or a forged I-Am is no word of the device's. A poll by
 ReadPropertyMultiple asks which device answers in the same request, at no
 extra request: the question rides with the first batch, counted toward
 none of its limits; a device that fails the batch with it is asked again
-without it, and the question isn't put to it again (its RPM is kept). An
+without it (its RPM is kept). An
 answer naming another instance than a confirmed one gives the point up at
 once (`State::Gone { why: Why::Replaced { watched, found } }`).
+
+What a device answers in place of its name says when it is asked again
+(#2833). An Error of class `object` or `property`, a Reject for anything but
+a full buffer, or an answer that names no device refuses the question: the
+client marks the address for an hour, for its handles and hubs alike, and
+the first poll after that asks once more, or one read alone where no poll
+asks and no answer names the device. The first announcement at the address
+after the refusal ends the mark sooner, as it may be of another device. Any
+other answer (an Abort, a full
+buffer, an Error of another class) may pass, as from a device short of
+resources, so nothing is marked: the hub leaves the question out of its
+polls and starts, and asks it alone after `poll_backoff`'s first wait, then
+after twice as long each time, up to an hour, until the device names itself.
+A poll that fails as a whole refuses the question only if the device then
+answers the same ReadPropertyMultiple without it; otherwise a point of the
+poll may be why, or the device lacks the service, and the answer is one that
+may pass. Alone, the question goes when its wait is over, however far apart
+the polls are, or right after a poll that would be due before it is answered.
 
 A cue (an I-Am of another device at the address, the table naming one
 once a start or poll there is answered, unless the device's last word or
 its last refutation says otherwise, a notification naming another
 sender) is a claim: the device there is asked which it is, by one
 ReadProperty of its Device object by the wildcard instance, or by the
-watched instance for a device that refused the wildcard; that one
+watched instance for a device that refused the wildcard within the hour, or
+doesn't name itself now; that one
 missing (or, for points no answer named, not shown: another error or
 another device's identifier), the claimed instance is read, then the one
 the table names, and the points take the one that answers, unconfirmed

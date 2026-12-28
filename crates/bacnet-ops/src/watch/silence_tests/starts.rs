@@ -46,7 +46,7 @@ impl Start {
             ..polling()
         };
         let case = Case::start(points, options, requests).await;
-        case.lab.unnamed().await;
+        case.lab.strange().await;
         case.lab
             .silent(|quirk| quirk.objects = silent.clone().map(ai).collect());
         Self {

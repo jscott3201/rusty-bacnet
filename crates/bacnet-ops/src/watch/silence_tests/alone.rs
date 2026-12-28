@@ -34,7 +34,7 @@ async fn an_ask_that_failed_waits_as_the_backoff_says() {
             ..WatchOptions::default()
         };
         let case = Case::start(3, options, REQUESTS[1]).await;
-        case.lab.unnamed().await;
+        case.lab.strange().await;
         case.lab.silent(|silent| match kind {
             "question" => silent.wildcard = true,
             "object" => silent.objects = vec![ai(2)],
@@ -169,7 +169,7 @@ async fn a_link_that_fails_before_the_proof_makes_no_point_silent() {
 async fn a_probe_refused_after_a_lost_question_makes_no_device_silent() {
     let case = Case::start(3, polling(), REQUESTS[1]).await;
     case.lab.silent(|silent| silent.wildcard = true);
-    case.lab.unnamed().await;
+    case.lab.strange().await;
     let leases = case.watch(3);
     tokio::time::sleep(30 * MINUTE).await;
     let from = Instant::now();

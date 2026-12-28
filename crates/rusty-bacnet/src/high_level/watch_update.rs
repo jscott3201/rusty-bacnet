@@ -377,8 +377,9 @@ impl PyWatchReason {
                 "unconfirmed",
                 None,
                 format!(
-                    "the device at {address} refuses the read that names it, so the device \
-                     can't be confirmed there; watch it by its address"
+                    "the device at {address} doesn't name itself when asked, so it isn't \
+                     confirmed there; it is asked again later; watch one that never does \
+                     by its address"
                 ),
             ),
             Why::ForeignSender { sender } => Self {
@@ -411,8 +412,9 @@ impl PyWatchReason {
     /// of which gives the point up; `"foreign-sender"` (its notifications
     /// name device `sender`, which can't be told from another device
     /// there, so it is polled); `"unconfirmed"` (a following watch's device
-    /// refuses the read that names it at its address, so nothing it answers is taken
-    /// there: watch it by its address). `"other"` for a reason this version
+    /// doesn't name itself at its address when asked, so nothing it answers is taken
+    /// there; it is asked again later, and the point starts once it does: watch a device
+    /// that never does by its address). `"other"` for a reason this version
     /// doesn't name.
     #[getter]
     fn kind(&self) -> &'static str {

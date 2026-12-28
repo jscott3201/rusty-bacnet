@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
 
-use super::{EntryState, Shared, fold, release};
+use super::{EntryState, Shared, release};
 use crate::format::RawRow;
 use crate::watch::Why;
 use crate::watch::hub::{MISSING, Phase, Source};
@@ -109,7 +109,7 @@ impl Shared {
         };
         let kept: Vec<RawRow> = rows.iter().filter(newer).cloned().collect();
         state.reference.first(watched, &kept);
-        fold(&mut state.snapshot.rows, &kept);
+        state.answered(&kept);
         let value = |(property, value): &RawRow| *property == watched && value.is_ok();
         match rows.iter().any(value) {
             true => state.snapshot.checks += 1,

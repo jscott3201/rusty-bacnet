@@ -35,7 +35,7 @@ fn probes(case: &Case, from: Instant) -> Vec<ObjectIdentifier> {
 async fn silent(inputs: u32, ignores: bool) -> (Case, Vec<Lease>) {
     let case = Case::start(inputs, polling(), REQUESTS[0]).await;
     case.lab.silent(|silent| silent.wildcard = ignores);
-    case.lab.unnamed().await;
+    case.lab.strange().await;
     let leases = case.watch(inputs);
     wait(MINUTE, "started", || leases.iter().all(is_live)).await;
     tokio::time::sleep(3 * EVERY).await;
@@ -78,7 +78,7 @@ async fn the_question_goes_first_unless_it_may_be_why() {
         case.lab
             .silent(|silent| silent.wildcard = before == Before::Ignores);
         if before != Before::NeverAsked {
-            case.lab.unnamed().await;
+            case.lab.strange().await;
         }
         let reads = |reads| case.lab.silent(|silent| silent.reads = reads);
         reads(before == Before::NeverHeard);
@@ -225,7 +225,7 @@ async fn a_device_that_ignores_the_question_is_found_by_its_points() {
                 silent(POINTS, true).await
             } else {
                 let case = Case::start(POINTS, polling(), REQUESTS[0]).await;
-                case.lab.unnamed().await;
+                case.lab.strange().await;
                 case.lab.quirks.muted.store(true, Ordering::Relaxed);
                 let leases = case.watch(POINTS);
                 (case, leases)

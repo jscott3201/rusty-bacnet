@@ -175,8 +175,8 @@ impl DeviceSummary {
 /// hub's own reads (#2603); the most properties one ReadPropertyMultiple of
 /// [`Device::point_records`] and a watch's polls ask it for, once a larger
 /// batch was too large for it ([`rpm_limit`](Self::rpm_limit)); and what a watch hub
-/// learned there: that the device refused a COV service, or a read by the
-/// wildcard instance. All but the first go when the discovery table loses
+/// learned there: that the device refused a COV service, or, for an hour, a
+/// read by the wildcard instance. All but the first go when the discovery table loses
 /// its row at that address or a device there announces another instance,
 /// since another device may answer there now, and when more of the table's
 /// changes came at once than the client's channel holds, as it then can't

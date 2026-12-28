@@ -1,16 +1,21 @@
 //! What a scheduler keeps of the points a device never answers together.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
+use super::super::super::jobs::Skipped;
 use super::super::bare::{add, bare, subscribed};
 use super::{BatchRow, Cut, Device, Mode, Place, Splits, Together};
 use crate::client::REMEMBERED_FOR;
+use crate::watch::PointOptions;
 use crate::watch::hub::WatchOptions;
-use crate::watch::test_lab::{Lab, ai};
+use crate::watch::name_refusal_tests::following;
+use crate::watch::shared::Shared;
+use crate::watch::test_lab::{Lab, ai, lab_at};
 
 /// The points `processes`, each polled for its value.
 fn points(processes: impl IntoIterator<Item = u32>) -> Together {
@@ -611,4 +616,42 @@ async fn a_point_that_leaves_the_polls_ends_what_is_known_of_it() {
         }
         lab.stop().await;
     }
+}
+
+/// Points that wait for their device's name leave the polls: a miss, the
+/// halves and the test an hour later end with that, whether others are polled
+/// there still or all of them wait. Started again, they go together.
+#[tokio::test(start_paused = true)]
+async fn points_that_wait_for_a_name_end_what_is_known_of_them() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    for (waiting, misses) in [(2, 1), (2, 2), (4, 1), (4, 2)] {
+        let what = format!("{waiting} of 4 wait, {misses} misses");
+        let mut device = bare(&lab);
+        for process in 1..=4 {
+            let row = add(&mut device, process, u64::from(process), Mode::Polled);
+            if process <= waiting {
+                let point = (following(process), PointOptions::default());
+                row.shared = Arc::new(Shared::new(point, (process, 0), 4, lab_at()));
+            }
+        }
+        for _ in 0..misses {
+            let points = device.those(1..=4).unwrap();
+            device.splits.miss(points);
+        }
+        assert_eq!(device.split_due().is_some(), misses == 2, "{what}");
+        for process in 1..=waiting {
+            device.unconfirmed(process, Skipped::Unconfirmed);
+        }
+        assert_eq!(device.split_due(), None, "{what}");
+        assert_eq!(device.poll_job().is_some(), waiting < 4, "{what}");
+        for row in device.rows.values_mut() {
+            row.mode = Mode::Polled;
+        }
+        let mut rows = device.together(false);
+        device.split(&mut rows);
+        assert!(rows.iter().all(|row| row.cut == Cut::No), "{what}");
+        assert_eq!(rows.len(), 4, "{what}");
+        assert_eq!(device.split_due(), None, "{what}");
+    }
+    lab.stop().await;
 }

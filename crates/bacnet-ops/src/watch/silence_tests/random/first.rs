@@ -70,7 +70,7 @@ fn within(
 
 async fn run((seed, _): Run) {
     // Not the runs the same seeds make elsewhere.
-    let mut rng = Rng(seed ^ 0xF125_7000_0000);
+    let mut rng = Rng::new(seed, 0xF125_7000_0000);
     let (timeout, retries, _) = REQUESTS[rng.below(LOCAL)];
     let requests = (timeout, retries, place(seed, FOUND.contains(&(seed, 0))));
     let inputs = 3 + rng.below(14);

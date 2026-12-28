@@ -183,7 +183,7 @@ async fn an_unanswered_identity_row_is_left_out() {
             let case = Case::start(3, values(), requests).await;
             case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
             case.lab.silent(|silent| silent.wildcard = true);
-            case.lab.unnamed().await;
+            case.lab.strange().await;
             let leases = case.watch(3);
             let all: Vec<&Lease> = leases.iter().collect();
             tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
@@ -208,7 +208,7 @@ async fn the_question_left_out_is_asked_an_hour_later() {
     let device = ObjectIdentifier::WILDCARD_INSTANCE;
     let device = ObjectIdentifier::new(ObjectType::DEVICE, device).unwrap();
     case.lab.silent(|silent| silent.wildcard = true);
-    case.lab.unnamed().await;
+    case.lab.strange().await;
     let leases = case.watch(3);
     let all: Vec<&Lease> = leases.iter().collect();
     tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
