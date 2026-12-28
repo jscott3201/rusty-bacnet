@@ -137,24 +137,42 @@ async fn a_half_is_split_again_down_to_one_point() {
 }
 
 /// However the requests are made up that go unanswered, no point is kept
-/// twice for a first miss.
+/// twice for a first miss, but polled ones with other checks each time.
 #[tokio::test(start_paused = true)]
 async fn a_miss_takes_the_place_of_those_it_shares_a_point_with() {
+    let once = |kept: Vec<u32>| {
+        let mut once = kept.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(kept.len(), once.len(), "{kept:?}");
+    };
     let mut splits = Splits::default();
     for first in 0..50 {
         splits.miss(points(first..first + 1 + first % 7));
-        tokio::time::advance(Duration::from_secs(10)).await;
+        let missed = splits.missed.iter();
+        once(
+            missed
+                .flat_map(|missed| missed.points.processes())
+                .collect(),
+        );
     }
-    let kept = splits
-        .missed
-        .iter()
-        .flat_map(|missed| missed.points.processes());
-    let mut kept: Vec<u32> = kept.collect();
-    let count = kept.len();
-    kept.sort_unstable();
-    kept.dedup();
-    assert_eq!(kept.len(), count, "{kept:?}");
     assert!(splits.halved.is_empty());
+
+    let mut splits = Splits::default();
+    let checks: Vec<u32> = (100..112).collect();
+    for miss in 0..50u32 {
+        let polled = if miss % 9 < 6 { [4, 5] } else { [5, 6] };
+        let first = 100 + miss * 5 % 12;
+        let own = first..(first + 1 + miss % 3).min(112);
+        splits.miss(with_checks(polled, own.clone()));
+        let missed = splits.missed.iter();
+        let checks_of = |of: &Together| of.points[of.polled..].to_vec();
+        let kept = missed.flat_map(|missed| checks_of(&missed.points));
+        once(kept.map(|(process, _)| process).collect());
+        // Answered with a check that none of them has.
+        splits.answer_with(&[&[4, 5, 6, 200]], &[&checks[..], &[200]].concat());
+    }
+    assert!(!splits.halved.is_empty());
 }
 
 /// The checks that ride with polled points may be others each time: then the
@@ -240,6 +258,83 @@ async fn polled_points_answered_with_other_checks_are_missed_for_their_own() {
         let again = splits.miss(with_checks([], [1, 2]));
         assert_eq!(again, !over, "{answered:?}");
     }
+}
+
+/// Groups of checks in turn, of which some are never answered with the
+/// polled points, wherever they stand among the others: each is remembered
+/// for itself, so the first that comes again parts the polled points from
+/// all checks. Until then those of any group go with them, to be found.
+#[tokio::test(start_paused = true)]
+async fn groups_of_checks_at_fault_are_each_remembered() {
+    let polled = [4, 5, 6];
+    // How many groups, those at fault, and how many polls are lost.
+    for (groups, faulty, lost) in [
+        (3, &[0][..], 2),
+        (4, &[0, 2], 3),
+        (4, &[1, 3], 3),
+        (6, &[0, 2, 4], 4),
+        (7, &[0, 3], 3),
+        // Nothing is answered between the two.
+        (4, &[0, 1], 2),
+    ] {
+        let what = format!("{faulty:?} of {groups}");
+        let of = |group: u32| [group * 10 + 11, group * 10 + 12];
+        let checks: Vec<u32> = (0..groups).flat_map(of).collect();
+        let mut splits = Splits::default();
+        let mut misses = 0;
+        for poll in 0..20 {
+            let group = poll % groups;
+            let mut due = checks.clone();
+            due.retain(|check| of(group).contains(check));
+            due.splice(0..0, polled);
+            let cuts = order(&splits, &due, &[], &checks);
+            assert_eq!(cuts.len(), due.len(), "{what}: {cuts:?}");
+            let apart = cuts[1..].iter().any(|(_, cut)| *cut != Cut::No);
+            assert!(!apart, "{what}, {poll}: in one request: {cuts:?}");
+            if !faulty.contains(&group) {
+                splits.answer_with(&[&due], &checks);
+                continue;
+            }
+            misses += 1;
+            if splits.miss(with_checks(polled, of(group))) {
+                break;
+            }
+            assert_eq!(splits.missed.len(), misses, "{what}");
+        }
+        assert_eq!(misses, lost, "{what}");
+        assert!(splits.missed.is_empty(), "{what}");
+        for group in 0..groups {
+            let due: Vec<u32> = polled.into_iter().chain(of(group)).collect();
+            let requests = order(&splits, &due, &[], &checks);
+            // Where a request ends, and the next begins.
+            let mut requests = requests.chunk_by(|_, (_, cut)| *cut == Cut::No);
+            let alone = |of: &[(u32, Cut)]| of.iter().map(|(key, _)| *key).eq(polled);
+            assert!(requests.any(alone), "{what}: {group}");
+        }
+    }
+}
+
+/// One group's miss ends with an answer to it, and another's stands.
+#[tokio::test(start_paused = true)]
+async fn each_groups_miss_ends_for_itself() {
+    let checks = [11, 12, 21, 22, 31, 32];
+    let two = || {
+        let mut splits = Splits::default();
+        splits.miss(with_checks([4, 5, 6], [11, 12]));
+        splits.answer_with(&[&[4, 5, 6, 31, 32]], &checks);
+        splits.miss(with_checks([4, 5, 6], [21, 22]));
+        splits.answer_with(&[&[4, 5, 6, 11, 12]], &checks);
+        splits
+    };
+    assert!(!two().miss(with_checks([4, 5, 6], [11, 12])));
+    assert!(two().miss(with_checks([4, 5, 6], [21, 22])));
+    // One of both groups is the second of the one that stands.
+    assert!(two().miss(with_checks([4, 5, 6], [11, 22])));
+    // The polled points lost twice by themselves are the fault.
+    let mut splits = two();
+    assert!(!splits.miss(points([4, 5, 6])));
+    assert!(splits.miss(with_checks([4, 5, 6], [21, 22])));
+    assert_eq!(halves(&splits, &[4, 5, 6]), [vec![4], vec![5, 6]]);
 }
 
 /// A miss counts for an hour, whatever it was of, but for one that made a
