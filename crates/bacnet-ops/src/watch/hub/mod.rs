@@ -38,6 +38,11 @@
 //! listeners, and notifications cost nothing. Renewals take the device's
 //! gate but no rate slot; cancels skip the hub's bucket so a shutdown
 //! isn't held to it.
+//!
+//! A cancel waits 30 seconds at most for its turn, and isn't sent if none
+//! came: the subscription ends with its lifetime then. So it can be when
+//! the last lease is dropped, or the hub shut down, while five or more
+//! devices behind the device's router have just gone silent.
 
 pub mod first;
 pub(crate) mod ranges;
@@ -679,7 +684,10 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// Every [`Watch`](super::Watch) taken from the hub ends first, its
     /// stream giving `None` at once, so none sees a point stop. True when
     /// every cancel finished in time; the subscriptions of those that
-    /// didn't lapse with their lifetime.
+    /// didn't lapse with their lifetime. One that got no turn within 30
+    /// seconds, as behind a router where five or more devices have just gone
+    /// silent, counts as finished and isn't sent: its subscription lapses so
+    /// too.
     pub async fn shutdown(&self, wait: Duration) -> bool {
         let (entries, devices): (Vec<Arc<Shared>>, Vec<Arc<DeviceSlot>>) = {
             let mut table = self.inner.registry.table();
