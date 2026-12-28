@@ -218,8 +218,9 @@ pub(super) struct Line {
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
-    /// The last ask in a gap was for something the polls leave out or ask in
-    /// two, not for a silent object: one of those goes next, if it is due.
+    /// The last ask in a gap was for something the polls leave out, ask in
+    /// two or in smaller requests, not for a silent object: one of those
+    /// goes next, if it is due.
     pub(super) asked_left_out: bool,
     name: Name,
     /// When a request that asked which instance it is last went unanswered,
@@ -319,9 +320,12 @@ impl Line {
         !matches!(self.name, Name::LeftOut(..))
     }
 
-    /// Whether it is to be asked that alone, by `now`.
-    pub(super) fn name_due(&self, now: Instant) -> bool {
-        matches!(self.name, Name::LeftOut(until, _) if until <= now)
+    /// When it is asked that alone, if the polls leave the question out.
+    pub(super) fn name_due(&self) -> Option<Instant> {
+        match self.name {
+            Name::LeftOut(until, _) => Some(until),
+            _ => None,
+        }
     }
 
     /// The device named itself `at` then, or refused to: it answers the
@@ -496,10 +500,14 @@ impl<T: TransportPort + 'static> Device<T> {
         let seq = &self.inner.registry.seq;
         for row in self.rows.values_mut().filter(|row| !row.removing) {
             let note = if row.pinned() { no_room } else { error };
+            // Not read since the device was silent before, it is cut off
+            // still, and unreachable for what the device does now.
+            let still = row.cut_off() && !row.alone.is_silent();
             if turns && matches!(row.mode, Mode::Cov(..)) {
                 row.alone.cut = true;
                 row.shared.cut(seq, error, note);
-            } else if renamed && row.cut_off() && !row.alone.is_silent() {
+            }
+            if still && (turns || renamed) {
                 let (source, note) = (Some(Source::Cov), Some(note.to_string()));
                 row.shared.set_state(seq, source, Phase::Unreachable, note);
             }
@@ -520,6 +528,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let found = started.found.take()?;
         self.line.doubt();
         self.missed(&found.asked.0, found.asked.1);
+        if let Some(size) = found.missed {
+            self.batch_missed(size);
+        }
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);
             row.alone.silence(mute, Instant::now() + REMEMBERED_FOR);
@@ -876,3 +887,6 @@ impl Row {
         shared.sample(Err(error.to_string()), Via::Poll);
     }
 }
+
+#[cfg(test)]
+mod tests;

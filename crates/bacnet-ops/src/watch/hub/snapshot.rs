@@ -58,7 +58,8 @@ pub struct Snapshot {
     pub via: Option<Via>,
     /// How the watch is going.
     pub state: Phase,
-    /// Why the point is polled or not live, as text.
+    /// Why the point is polled or not live, as text: what its device did
+    /// last while it isn't live, and `why` in words while it is.
     pub note: Option<String>,
     /// The hub's sequence number at the last change; 0 before any.
     pub seq: u64,

@@ -689,10 +689,8 @@ impl<T: TransportPort + 'static> Device<T> {
             "device {device} at {at} names device {sender} in its notifications, which \
              can't be told from another device there; its points are polled"
         );
-        let note = format!(
-            "its notifications name device {sender}, which can't be told from another \
-             device at {at}; polled instead"
-        );
+        let why = Why::ForeignSender { sender };
+        let note = why.note(at);
         let seq = &self.inner.registry.seq;
         let mut cancels = Vec::new();
         for row in self.rows.values_mut() {
@@ -705,11 +703,11 @@ impl<T: TransportPort + 'static> Device<T> {
             row.resubscribe = None;
             let state = {
                 let mut entry = row.shared.lock();
-                entry.snapshot.why = Some(Why::ForeignSender { sender });
+                entry.snapshot.why = Some(why.clone());
                 entry.snapshot.state
             };
             row.shared
-                .set_state(seq, Some(Source::Poll), state, Some(note.clone()));
+                .set_state(seq, Some(Source::Poll), state, note.clone());
             if let Some(target) = row.target.clone() {
                 cancels.push((Arc::clone(&row.shared), target, *managed));
             }

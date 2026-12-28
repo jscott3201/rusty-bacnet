@@ -15,9 +15,11 @@
 //!   batch's properties. While a limit is being found, a size not answered
 //!   since it was last lowered needs one miss, and one that was answered two.
 //!   A limit found so stands until one larger request is answered, tried
-//!   each [`REMEMBERED_FOR`] ([`Client::take_size_test`]). A batch always
-//!   left unanswered beside others of its size makes none: the hub that
-//!   polls its rows splits them.
+//!   each [`REMEMBERED_FOR`] ([`Client::take_size_test`]) by the hub whose
+//!   miss made it: only that knows which request went unanswered, and
+//!   another may be answered though this one never is. A batch always left
+//!   unanswered beside others of its size makes none: the hub that polls
+//!   its rows splits them.
 //!
 //! The memory of an address goes when another device announces itself there,
 //! and what the device refused also when the discovery table loses its row,
@@ -25,6 +27,7 @@
 //! the row: it is tested within the hour anyway, and a device that never
 //! announces itself loses its row while it is polled.
 
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
@@ -57,11 +60,28 @@ pub(crate) struct Sizes {
 }
 
 /// A limit learnt from silence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 struct Learnt {
     limit: usize,
     /// When a larger request tests it.
     until: Instant,
+    /// Whose miss made it, for as long as that lives ([`Tester`]).
+    of: Weak<()>,
+}
+
+/// What a hub's scheduler of one device is known by here.
+pub(crate) type Tester = Arc<()>;
+
+impl Learnt {
+    /// When `tester` may test it: one whose miss it wasn't, only if the one
+    /// whose it was is gone, or let an hour more go by.
+    fn due(&self, tester: &Tester) -> Instant {
+        let own = std::ptr::eq(self.of.as_ptr(), Arc::as_ptr(tester));
+        match own || self.of.strong_count() == 0 {
+            true => self.until,
+            false => self.until + REMEMBERED_FOR,
+        }
+    }
 }
 
 impl Sizes {
@@ -89,6 +109,7 @@ impl Sizes {
         self.silent = Some(Learnt {
             limit,
             until: now + REMEMBERED_FOR,
+            of: Weak::new(),
         });
         Some(limit)
     }
@@ -136,7 +157,7 @@ impl<T: TransportPort + 'static> Client<T> {
         let now = Instant::now();
         let all = lock(&self.shared.sizes);
         let sizes = all.get(device)?;
-        let learnt = sizes.silent.filter(|learnt| learnt.until > now);
+        let learnt = sizes.silent.as_ref().filter(|learnt| learnt.until > now);
         let learnt = learnt.map(|learnt| learnt.limit.max(1));
         sizes.refused.into_iter().chain(learnt).min()
     }
@@ -169,7 +190,7 @@ impl<T: TransportPort + 'static> Client<T> {
         self.sweep();
         let mut room = batch::Room::default();
         if let Some(sizes) = lock(&self.shared.sizes).get(device) {
-            let learnt = sizes.silent.map(|learnt| learnt.limit);
+            let learnt = sizes.silent.as_ref().map(|learnt| learnt.limit);
             for limit in [sizes.refused, learnt].into_iter().flatten() {
                 room.batch = room.batch.min(limit);
             }
@@ -196,11 +217,22 @@ impl<T: TransportPort + 'static> Client<T> {
         }
     }
 
-    /// The device at `device` left a hub's batch of `size` properties
-    /// unanswered though each of its rows answered alone. Whether that makes
-    /// a new limit.
-    pub(crate) fn batch_missed(&self, device: &DeviceAddress, size: usize) -> bool {
-        let limit = self.at_sizes(device, |sizes| sizes.missed(size, Instant::now()));
+    /// The device at `device` left the batch of `size` properties that
+    /// `tester` sent unanswered though each of its rows answered alone.
+    /// Whether that makes a new limit.
+    pub(crate) fn batch_missed(
+        &self,
+        device: &DeviceAddress,
+        size: usize,
+        tester: &Tester,
+    ) -> bool {
+        let limit = self.at_sizes(device, |sizes| {
+            let limit = sizes.missed(size, Instant::now())?;
+            if let Some(learnt) = &mut sizes.silent {
+                learnt.of = Arc::downgrade(tester);
+            }
+            Some(limit)
+        });
         if let Some(limit) = limit {
             tracing::info!(
                 "device at {device}: requests for {size} properties go unanswered, though each \
@@ -210,18 +242,40 @@ impl<T: TransportPort + 'static> Client<T> {
         limit.is_some()
     }
 
-    /// Whether a request of `size` properties to `device` would test the
-    /// limit silence taught, and that is due. Taking the test puts the next
-    /// one off by [`REMEMBERED_FOR`], so one hub makes it.
-    pub(crate) fn take_size_test(&self, device: &DeviceAddress, size: usize) -> bool {
-        let now = Instant::now();
+    /// When `tester` tests the limit that `device`'s silence taught, if any
+    /// did.
+    pub(crate) fn size_test_due(&self, device: &DeviceAddress, tester: &Tester) -> Option<Instant> {
+        let all = lock(&self.shared.sizes);
+        let learnt = all.get(device)?.silent.as_ref()?;
+        Some(learnt.due(tester))
+    }
+
+    /// Whether a request of `tester`'s for `size` properties to `device`
+    /// tests the limit silence taught, that being due by `soon`. Taking the
+    /// test puts the next one off by [`REMEMBERED_FOR`], so one hub makes it.
+    pub(crate) fn take_size_test(
+        &self,
+        device: &DeviceAddress,
+        (size, soon): (usize, Instant),
+        tester: &Tester,
+    ) -> bool {
         let mut all = lock(&self.shared.sizes);
         match all.get_mut(device).and_then(|sizes| sizes.silent.as_mut()) {
-            Some(learnt) if learnt.until <= now && size > learnt.limit => {
-                learnt.until = now + REMEMBERED_FOR;
+            Some(learnt) if learnt.due(tester) <= soon && size > learnt.limit => {
+                learnt.until = Instant::now() + REMEMBERED_FOR;
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The device at `device` answered the test of the limit silence taught,
+    /// but another request it left unanswered made that limit too: this one
+    /// is asked next.
+    pub(crate) fn test_size_again(&self, device: &DeviceAddress) {
+        let mut all = lock(&self.shared.sizes);
+        if let Some(learnt) = all.get_mut(device).and_then(|sizes| sizes.silent.as_mut()) {
+            learnt.until = Instant::now();
         }
     }
 

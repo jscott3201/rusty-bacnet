@@ -35,6 +35,18 @@ impl EntryState {
         was
     }
 
+    /// The point is read, by a poll if `polled`: it is live. The note of
+    /// one polled that wasn't live said why, and gives way to that of the
+    /// reason it is polled for. What a start's read leads to is said by its
+    /// outcome.
+    pub(super) fn lives(&mut self, polled: bool) {
+        let was = std::mem::replace(&mut self.snapshot.state, Phase::Live);
+        if polled && was != Phase::Live {
+            let why = self.snapshot.why.as_ref();
+            *self.own_note() = why.and_then(|why| why.note(&self.at));
+        }
+    }
+
     /// The point's own note. Under a claim of another device's the claim's
     /// is shown, and this one once that is settled.
     pub(in crate::watch) fn own_note(&mut self) -> &mut Option<String> {

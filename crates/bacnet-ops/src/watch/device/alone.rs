@@ -29,12 +29,20 @@
 //!
 //! **The gap.** All of these asks go one job at a time after a poll, or at
 //! the instant of one with nothing to read, once nothing else is queued:
-//! first the unproven points, then the test of a request size
-//! ([`Client::take_size_test`]), then that of points asked in two
-//! ([`splits`]), one property due, the question due, or one silent point.
-//! What the polls leave out or ask in two and the silent points take turns,
-//! so that many of one kind don't keep the other waiting. Whatever comes of the ask, the
-//! next goes an interval later at the earliest.
+//! first the unproven points, all in one job, and then by two turns, so that
+//! many of one kind don't keep the other waiting. One turn is the silent
+//! points'. The other is that of what the polls leave out, ask in two or in
+//! smaller requests: the properties, the question, the test of the request
+//! size ([`Client::take_size_test`]) and those of points asked in two
+//! ([`splits`]). Whatever comes of the ask, the next goes an interval later
+//! at the earliest.
+//!
+//! **The longest wait.** Within a turn the one that has waited longest goes,
+//! and once it went it is due again only later than those waiting. So each
+//! waits for each other of its turn once at most, and for a silent point
+//! between two: with `n` in its turn it goes with the `2n`th gap after it is
+//! due at the latest, however far apart the polls are. An unproven point
+//! goes before, once for each renewal that fails.
 //!
 //! **The early second try.** With many silent points, or polls far apart, a
 //! point's turn after a poll may be long in coming, and one that is healthy
@@ -74,7 +82,7 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::super::Why;
-use super::super::asks;
+use super::super::asks::{self, After};
 use super::super::hub::{Phase, Source};
 use super::super::jobs;
 use super::super::sample::Via;
@@ -83,7 +91,7 @@ use super::presence::{Presence, in_full};
 use super::splits::Together;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
-use crate::client::batch::{Asked, BatchRow, largest};
+use crate::client::batch::{Asked, BatchRow};
 use crate::client::tries::Attempts;
 use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::format::{PropertyError, RawRow};
@@ -221,8 +229,9 @@ impl Alone {
 /// silence still teaches it.
 #[derive(Debug)]
 pub(super) enum Tested {
-    /// The limit of its request size, with so many properties.
-    Size(usize),
+    /// The limit of its request size, with so many properties, those of
+    /// these points if their miss made it.
+    Size(usize, Option<Together>),
     /// That it never answers these points together ([`splits`](super::splits)).
     Split(Together),
 }
@@ -238,6 +247,17 @@ pub(super) enum Purpose {
     Mute(Asked),
     /// The device never answered which instance it is.
     Name,
+}
+
+/// What takes the turn of what the polls leave out, ask in two or in smaller
+/// requests.
+enum LeftOut {
+    /// The test of the request size.
+    Size,
+    /// That of points asked in two.
+    Split,
+    /// The question, or a property.
+    Ask(Purpose, Ask<u32>),
 }
 
 impl<T: TransportPort + 'static> Device<T> {
@@ -300,48 +320,55 @@ impl<T: TransportPort + 'static> Device<T> {
         if !unproven.is_empty() {
             return Some(self.alone_job(Purpose::Proof, unproven, now));
         }
-        if let Some(job) = self.size_job(now) {
-            return Some(job);
-        }
         // What waits by poll instants is due at the one its wait ends at.
         let soon = now + super::TICK;
         let silent = self.silent_due(soon);
-        // In turn, so that many of one kind don't keep the other waiting.
         let silent_goes = self.line.asked_left_out && silent.is_some();
-        if !silent_goes && let Some(job) = self.split_job(now) {
+        if !silent_goes && let Some(job) = self.left_out_job(now, soon) {
             self.line.asked_left_out = true;
             return Some(job);
         }
-        let left_out = self.left_out_due(soon);
-        let (purpose, ask) = match self.line.asked_left_out {
-            true => silent.or(left_out)?,
-            false => left_out.or(silent)?,
-        };
-        self.line.asked_left_out = purpose != Purpose::Object;
-        Some(self.alone_job(purpose, vec![ask], now))
+        self.line.asked_left_out = false;
+        silent.map(|ask| self.alone_job(Purpose::Object, vec![ask], now))
     }
 
-    /// What the polls leave out and is due by `soon`: the question which
-    /// instance the device is, or the property due longest.
-    fn left_out_due(&self, soon: Instant) -> Option<(Purpose, Ask<u32>)> {
-        if self.line.name_due(soon) {
-            return Some((Purpose::Name, jobs::identity_ask()));
-        }
+    /// The job, sent `at` then, for what has been due longest by `soon` of
+    /// what the polls leave out, ask in two or in smaller requests.
+    fn left_out_job(&mut self, at: Instant, soon: Instant) -> Option<Job> {
+        let name = || LeftOut::Ask(Purpose::Name, jobs::identity_ask());
+        let due = [
+            self.size_due().map(|due| (due, LeftOut::Size)),
+            self.split_due().map(|due| (due, LeftOut::Split)),
+            self.line.name_due().map(|due| (due, name())),
+            self.mute_due(),
+        ];
+        let due = due.into_iter().flatten().filter(|(due, _)| *due <= soon);
+        let mut due: Vec<_> = due.collect();
+        due.sort_by_key(|(due, _)| *due);
+        due.into_iter().find_map(|(_, one)| match one {
+            LeftOut::Size => self.size_job(at, soon),
+            LeftOut::Split => self.split_job(at),
+            LeftOut::Ask(purpose, ask) => Some(self.alone_job(purpose, vec![ask], at)),
+        })
+    }
+
+    /// The property left out that is due first, and when.
+    fn mute_due(&self) -> Option<(Instant, LeftOut)> {
         let read = |row: &&Row| matches!(row.mode, Mode::Polled | Mode::Cov(..));
         let rows = self.rows.values().filter(read);
         let rows = rows.filter(|row| row.alone.joins());
         let mute = rows.flat_map(|row| row.alone.mute.iter().map(move |mute| (mute, row)));
-        let due = mute.filter(|(mute, _)| mute.until <= soon);
-        let (mute, row) = due.min_by_key(|(mute, _)| mute.until)?;
+        let (mute, row) = mute.min_by_key(|(mute, _)| mute.until)?;
         let ask = Ask {
             property: mute.property,
             ..self.watched_ask(row)
         };
-        Some((Purpose::Mute(mute.property), ask))
+        let purpose = Purpose::Mute(mute.property);
+        Some((mute.until, LeftOut::Ask(purpose, ask)))
     }
 
     /// The silent object due by `soon` that was asked longest ago.
-    fn silent_due(&self, soon: Instant) -> Option<(Purpose, Ask<u32>)> {
+    fn silent_due(&self, soon: Instant) -> Option<Ask<u32>> {
         let check_every = self.inner.options.check_every;
         let silent = self.rows.values().filter_map(|row| {
             let Standing::Silent { asked, wait, .. } = row.alone.standing else {
@@ -356,14 +383,17 @@ impl<T: TransportPort + 'static> Device<T> {
             (due <= soon).then_some((asked, row))
         });
         let (_, row) = silent.min_by_key(|(asked, _)| *asked)?;
-        Some((Purpose::Object, self.watched_ask(row)))
+        Some(self.watched_ask(row))
     }
 
     /// Ask `asks` alone, for `purpose`, from `at`.
     fn alone_job(&mut self, purpose: Purpose, asks: Vec<Ask<u32>>, at: Instant) -> Job {
-        // One of a silent object needs no probe after it while the device
-        // answers: that it goes unanswered is no news.
-        let known = purpose == Purpose::Object && self.line.presence() == Presence::Answering;
+        let after = match (purpose, self.line.presence()) {
+            (Purpose::Proof, _) => After::Unanswered,
+            // That a silent object leaves another unanswered is no news.
+            (Purpose::Object, Presence::Answering) => After::Known,
+            _ => After::Answers,
+        };
         let first = asks.first().map_or(jobs::IDENTITY_ROW, |ask| ask.key);
         let attempts = self.attempts(purpose, first, at);
         let probes = self.probes(self.inner.options.silent_after);
@@ -371,7 +401,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
         Box::pin(async move {
-            let asked = asks::alone(inner, address, (asks, attempts, known), probes);
+            let asked = asks::alone(inner, address, (asks, attempts, after), probes);
             Done::Alone(purpose, at, charged(account, asked).await)
         })
     }
@@ -433,22 +463,6 @@ impl<T: TransportPort + 'static> Device<T> {
         Attempts::Most(NonZeroU8::MIN.saturating_add(whole))
     }
 
-    /// The test of the limit the device's silence taught, if it is due: one
-    /// request larger than that, of the points polled and checked, sent `at`
-    /// then. `None` too when they make none.
-    fn size_job(&mut self, at: Instant) -> Option<Job> {
-        let inner = Arc::clone(&self.inner);
-        let client = &inner.client;
-        if client.refused_rpm(&self.address) {
-            return None;
-        }
-        let mut rows = self.together(inner.options.check_every.is_some());
-        self.split(&mut rows);
-        let (batch, size) = largest(&rows, client.test_room(&self.address))?;
-        let due = client.take_size_test(&self.address, size);
-        due.then(|| self.test_job(Tested::Size(size), batch.to_vec(), at))
-    }
-
     /// One request for `rows`, sent `at` then to find out whether what the
     /// device's silence taught still holds.
     ///
@@ -478,7 +492,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         self.answered();
         match tested {
-            Tested::Size(size) => self.inner.client.size_tested(&self.address, size, refused),
+            Tested::Size(size, points) => self.size_over(size, points.as_ref(), refused),
             Tested::Split(points) if came.is_ok() => self.split_over(&points),
             // The halves are answered as they are.
             Tested::Split(_) => {}
@@ -677,3 +691,6 @@ impl<T: TransportPort + 'static> Device<T> {
 
 /// A sample of a silent object asked again.
 const UNANSWERED: &str = "no answer for this point";
+
+#[cfg(test)]
+mod tests;

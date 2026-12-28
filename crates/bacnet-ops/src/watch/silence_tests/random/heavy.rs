@@ -3,8 +3,9 @@
 //! as it still answers, polled and checked, with more faults at first, and
 //! points that come and go. Every point stays live; no request is left
 //! unanswered for a third time within the hour, and none any more once it is
-//! known what goes together; and an hour after the device answers all, a poll
-//! takes no more requests than ever.
+//! known what goes together. That is tried again an hour later, after the
+//! polls, and costs none of them a request then either. And an hour after
+//! the device answers all, a poll takes no more requests than ever.
 
 use std::collections::BTreeMap;
 
@@ -91,6 +92,8 @@ async fn run((seed, _): Run) {
     let asked = || case.lab.sent(RPM, Instant::now() - every * 6 + TICK);
     tokio::time::sleep(MINUTE + every).await;
 
+    // Half of them are of the first request, after which a poll sends no other.
+    let first = !FOUND.contains(&(seed, 0)) && Rng(seed ^ 0xF125_7000).chance(50);
     let sets: Vec<(Vec<u32>, usize)> = (0..1 + rng.below(2))
         .map(|_| {
             // Beside each other, or anywhere.
@@ -102,6 +105,12 @@ async fn run((seed, _): Run) {
                 false => 1 + rng.below(inputs) as u32,
             };
             let mut heavy: Vec<u32> = (0..count).map(|at| one(at, &mut rng)).collect();
+            if first {
+                // The polled points come first.
+                let first = (inputs - subscribed).min(16) as u32;
+                let within = |input: &u32| subscribed as u32 + 1 + (input - 1) % first;
+                heavy = heavy.iter().map(within).collect();
+            }
             heavy.sort_unstable();
             heavy.dedup();
             let most = rng.below(heavy.len());
@@ -116,7 +125,8 @@ async fn run((seed, _): Run) {
     let what = format!("{what}: {sets:?}");
     start(&case);
     // More at first, for some runs.
-    if rng.chance(50) {
+    let more = rng.chance(50);
+    if more {
         let fault = Fault::draw(&mut rng, points, tries);
         println!("{what}, at first {fault:?}");
         fault.start(&case);
@@ -162,6 +172,24 @@ async fn run((seed, _): Run) {
     let known = Instant::now();
     live(&leases, 5 * MINUTE, every + TICK, &what).await;
     assert_eq!(case.lab.lost(known), [], "{what}: known by now");
+
+    // What the other faults at first left behind ends within the hour, and a
+    // point that went ends what was known of others. The requests then ask
+    // for points together that weren't before.
+    if more || leases.len() != inputs {
+        live(&leases, 35 * MINUTE, most, &what).await;
+        println!("lost since: {:?}", lost_together(&case, known));
+    }
+
+    // Each split and limit is tested meanwhile, and still stands: the polls
+    // lose nothing for it, and one is at most as late as the last attempt of
+    // a test that began in time.
+    let late = if tries > 1 { case.one } else { Duration::ZERO };
+    let tested = Instant::now();
+    live(&leases, 70 * MINUTE, every + late + TICK, &what).await;
+    for (inputs, times) in lost_together(&case, tested) {
+        assert!(times <= 2, "{what}: {inputs:?} lost {times} times later");
+    }
 
     // Within an hour each split and limit is tested, one a poll.
     case.lab.silent(|silent| silent.together.clear());

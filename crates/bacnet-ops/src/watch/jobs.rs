@@ -13,6 +13,7 @@
 //! subscription's renewals, sent by its own task once per lifetime, take
 //! the same gate, though no rate slot. No lock is held across an await.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -615,9 +616,10 @@ pub(super) struct Polled {
     /// The rows not read for that, one read only in part included; empty
     /// when every row was, or `found` names it.
     pub(super) unread: Vec<u32>,
-    /// What was found of a request the device left unanswered (#3188); one
-    /// `missed` made no new limit of the address's request size.
+    /// What was found of a request the device left unanswered (#3188).
     pub(super) found: Option<Found<u32>>,
+    /// The rows of each ReadPropertyMultiple the device answered.
+    pub(super) together: Vec<Vec<u32>>,
     /// The instance the device named in the same ReadPropertyMultiple, its
     /// Device object read by the wildcard instance: the poll's answer is
     /// that device's. `None` without RPM, or when it gave none.
@@ -711,14 +713,12 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         client.refuse_rpm(&address);
     }
     let riders_refused = read.as_ref().is_ok_and(|read| read.read.riders_refused);
+    let mut together = Vec::new();
     let (mut read_rows, stopped, found) = match read {
         Ok(Isolated { mut read, found }) => {
             client.batch_answered(&address, read.answered);
-            let limited = |size: &usize| client.batch_missed(&address, *size);
-            let found = found.map(|found| Found {
-                missed: found.missed.filter(|size| !limited(size)),
-                ..found
-            });
+            let keys = |rows: Range<usize>| asked[rows].iter().map(|row| row.key).collect();
+            together.extend(read.together.drain(..).map(keys));
             // A row read only in part counts as not read: its point gets
             // the poll's error, not half a reading.
             if read.partial {
@@ -766,6 +766,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         stopped,
         unread,
         found,
+        together,
         answered,
         table: client.instance_at(&address).await,
     }

@@ -184,11 +184,12 @@ pub struct Update {
     /// How its watch goes.
     pub state: State,
     /// Why the point is polled or not live, in words for a person to read:
-    /// the hub's [`Snapshot::note`]. It can say more than the reason in
-    /// `state`, which is the one to act on: that the latest poll failed, or
-    /// that a device behind a router isn't found while the discovery table
-    /// is full (4,096 addresses), so that an I-Am from it may have been
-    /// dropped.
+    /// the hub's [`Snapshot::note`]. While it isn't live that can say more
+    /// than the reason in `state`, which is the one to act on: that the
+    /// latest poll failed, or that a device behind a router isn't found
+    /// while the discovery table is full (4,096 addresses), so that an I-Am
+    /// from it may have been dropped. Live, it is the reason in words, or
+    /// `None`.
     pub note: Option<String>,
     /// The property's value as last read or notified (an object watch's
     /// Present_Value), its text naming the object's units or state when

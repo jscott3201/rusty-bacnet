@@ -395,6 +395,54 @@ async fn one_check_unanswered_changes_nothing() {
     }
 }
 
+/// A hub that only subscribes, to 16 points of a device that goes silent.
+/// The first check left unanswered has the device asked, and all of them are
+/// unreachable together. Without checks before the renewals nothing notices
+/// it till then. Those are due at once and stand at the device's gate ahead
+/// of a probe, so the points go one after another, a timeout apart. That is
+/// how it is and not how it is meant to stay: #3241 orders the renewals, and
+/// changes the second half of this test.
+#[tokio::test(start_paused = true)]
+async fn a_silent_device_with_only_subscribed_points_is_noticed() {
+    for check_every in [Some(MINUTE), None, Some(5 * MINUTE)] {
+        let options = WatchOptions {
+            silent_after: 2,
+            ..first(16, check_every)
+        };
+        assert_eq!(options.lifetime.secs(), 300);
+        let case = Case::start(16, options, (3, 0)).await;
+        let from = Instant::now();
+        let leases = watched(&case, 16, 16).await;
+        case.lab.quirks.muted.store(true, Ordering::Relaxed);
+        // When each point went.
+        let mut gone: Vec<Duration> = Vec::new();
+        while gone.len() < 16 {
+            assert!(from.elapsed() < 5 * MINUTE, "{check_every:?}: {gone:?}");
+            tokio::time::sleep(TICK).await;
+            let now = leases.iter().filter(|lease| is_unreachable(lease)).count();
+            gone.resize(now.max(gone.len()), from.elapsed());
+        }
+        // The start and the looks take a second at most.
+        let near = |at: Duration, secs: u64| at.as_secs().abs_diff(secs) <= 1;
+        let (first, last) = (gone[0], gone[15]);
+        if check_every == Some(MINUTE) {
+            // The check read, its timeout, and an ask for each timeout.
+            assert!(near(first, 60 + 3 + 2 * 3), "{gone:?}");
+            assert_eq!(first, last, "all at once");
+        } else {
+            // The renewals are due a minute before the lifetime ends.
+            assert!(near(first, 240 + 3), "{check_every:?}: {gone:?}");
+            assert!(near(last, 240 + 16 * 3), "{check_every:?}: {gone:?}");
+            let apart = gone.windows(2).map(|two| two[1] - two[0]);
+            let one = case.one;
+            assert!(apart.clone().all(|gap| gap.abs_diff(one) <= TICK));
+        }
+        drop(leases);
+        settle().await;
+        case.lab.stop().await;
+    }
+}
+
 /// A device that ignores the question which instance it is, not known for
 /// that yet, counts as silent as a polled object of it dies: the only one
 /// polled, or the one that the probe after the question went to as well.
