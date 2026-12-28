@@ -366,9 +366,13 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// The path to the device, from the client's discovery table for one
     /// behind a router.
     async fn path(&self) -> Result<Station, Halt> {
-        path_to(self.client, &self.device)
-            .await
-            .map_err(Halt::Device)
+        self.path_now().await.map_err(Halt::Device)
+    }
+
+    /// The same for a hub's request whose turn has come: that may have taken
+    /// minutes, and another way be known since.
+    async fn path_now(&self) -> Result<Station, Error> {
+        path_to(self.client, &self.device).await
     }
 
     /// ReadProperty, routed if the device is. The path comes first, so a
@@ -381,7 +385,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     ) -> Result<Vec<u8>, Halt> {
         let path = self.path().await?;
         if of_a_hub() {
-            let request = || self.client.read_property(&path, object, property, index);
+            let request = move || async move {
+                let path = self.path_now().await?;
+                let read = self.client.read_property(&path, object, property, index);
+                read.await
+            };
             return self.in_turns(request).await.map(|ack| ack.property_value);
         }
         let _turn = self.take_turn().await?;
@@ -459,8 +467,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         };
         let path = self.path().await?;
         if of_a_hub() {
-            let specs = || vec![spec.clone()];
-            let request = || self.client.read_property_multiple(&path, specs());
+            let request = || async {
+                let path = self.path_now().await?;
+                let specs = vec![spec.clone()];
+                self.client.read_property_multiple(&path, specs).await
+            };
             return self.in_turns(request).await.map(rpm_rows);
         }
         let _turn = self.take_turn().await?;

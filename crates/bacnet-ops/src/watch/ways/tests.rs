@@ -24,9 +24,43 @@ fn contact<T: bacnet_transport::port::TransportPort>(hub: &Hub<T>, n: u8) -> Arc
     Arc::clone(&slot.contact)
 }
 
-/// The same router as in the last announcement from there is no news of the
-/// others' way, which a request of theirs may have learnt since. After
-/// announcements were missed it is, as one of those may have named another.
+/// The way kept for a device is the one of its last answer, or of an
+/// announcement since: its own, or another device's there. A row that names
+/// another router shows nothing until a request that way is answered, but for
+/// a device there is no way to yet.
+#[tokio::test(start_paused = true)]
+async fn an_answer_or_an_announcement_shows_the_way_and_a_row_doesnt() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    let [one, two] = [1, 2].map(|n| contact(&lab.hub, n));
+    let registry = &lab.hub.inner.registry;
+    let kept = || [&one, &two].map(|contact| contact.router());
+    let routers = |numbers: [u8; 2]| numbers.map(|n| Some(router(n)));
+
+    // None is known for the first, so that announcement is no way to it.
+    registry.announced_through(&station(2), &router(7));
+    assert_eq!(kept(), [None, Some(router(7))]);
+    one.goes_by(&router(8));
+    one.goes_by(&router(9));
+    two.goes_by(&router(9));
+    assert_eq!(kept(), routers([9, 7]));
+    one.answered();
+    one.goes_by(&router(8));
+    assert_eq!(kept(), routers([9, 7]));
+    two.answered();
+    assert_eq!(kept(), routers([9, 9]));
+
+    // The last announcement there named that one, and the others answered by
+    // another since.
+    registry.announced_through(&station(2), &router(7));
+    assert_eq!(kept(), routers([7, 7]));
+    registry.announced_through(&station(2), &router(7));
+    assert_eq!(kept(), routers([7, 7]));
+    drop((one, two));
+    lab.stop().await;
+}
+
+/// After announcements were missed the next one is news, whichever router it
+/// names: one of those may have named another.
 #[tokio::test(start_paused = true)]
 async fn the_first_announcement_after_missed_ones_shows_the_way() {
     let lab = Lab::start(WatchOptions::default()).await;
@@ -34,10 +68,7 @@ async fn the_first_announcement_after_missed_ones_shows_the_way() {
     one.learn(&router(8));
     let registry = &lab.hub.inner.registry;
     registry.announced_through(&station(2), &router(9));
-    assert_eq!(
-        [&one, &two].map(|c| c.router()),
-        [9, 9].map(|n| Some(router(n)))
-    );
+    assert_eq!(one.router(), Some(router(9)));
     one.learn(&router(8));
     registry.announced_through(&station(2), &router(9));
     assert_eq!(one.router(), Some(router(8)));

@@ -156,8 +156,8 @@ async fn a_question_never_answered_goes_as_any_silent_ask() {
 
 /// The question a device never answers, due for the longer ask of every
 /// fourth, while units follow each other without a pause to another device:
-/// it doesn't go between two of them, so no unit waits for longer than one
-/// attempt, and goes once they pause. The point stays live.
+/// it goes with one attempt between two of them, so no unit waits for longer,
+/// and the longer one an hour later, as they pause. The point stays live.
 #[tokio::test(start_paused = true)]
 async fn no_unit_waits_for_a_longer_question() {
     for requests in REQUESTS {
@@ -189,10 +189,9 @@ async fn no_unit_waits_for_a_longer_question() {
             assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
         }
         assert!(longest <= one, "{requests:?}: {longest:?}");
-        let meanwhile = lost(&site, from).0.len();
-        assert_eq!(meanwhile, usize::from(attempts == 1), "{requests:?}");
-        tokio::time::sleep(HOUR / 6).await;
-        assert_eq!(lost(&site, from).0.len(), attempts, "{requests:?}");
+        assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
+        tokio::time::sleep(HOUR).await;
+        assert_eq!(lost(&site, from).0.len(), 1 + attempts, "{requests:?}");
         assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
         drop(lease);
         site.stop().await;

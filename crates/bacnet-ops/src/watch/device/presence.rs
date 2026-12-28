@@ -54,7 +54,10 @@
 //! ([`Device::silent_probe`]). The probes that go with every attempt the
 //! client's settings allow, for one that got slow in its silence, have turns
 //! of their own, from the question; those for a point take the points one
-//! after another, as that slowness left every one of them unanswered.
+//! after another, as that slowness left every one of them unanswered. One
+//! that goes with no more than any other, as a unit waits behind a router
+//! ([`contact`](crate::client::contact)), is still to go: the next probe
+//! takes its place, for the next of its targets.
 //!
 //! One that names itself in its polls and ignores the question asked alone
 //! isn't known for that: each poll's answer counts for the question, so it
@@ -143,11 +146,12 @@ pub(super) fn in_full(unanswered: u32) -> bool {
 /// Whether a silent device's next probe is the question which instance it
 /// is, `unanswered` in a row having been left unanswered: every second is,
 /// going on from the last before it was silent, `name_last` if that was the
-/// question. Those [`in_full`] have turns of their own, from the question.
-fn asks_name(unanswered: u32, name_last: bool) -> bool {
+/// question. Those [`in_full`] have turns of their own, from the question,
+/// the ones `cut_short` among them.
+fn asks_name(unanswered: u32, cut_short: u32, name_last: bool) -> bool {
     let fulls = unanswered / IN_FULL;
     match in_full(unanswered) {
-        true => fulls.is_multiple_of(2),
+        true => (fulls + cut_short).is_multiple_of(2),
         false => ((unanswered - fulls) % 2 == 1) == name_last,
     }
 }
@@ -173,8 +177,14 @@ pub(super) struct Line {
     /// when it ends.
     wait: Duration,
     until: Option<Instant>,
-    /// How many probes in a row it left unanswered since it is silent.
+    /// How many probes in a row it left unanswered since it is silent,
+    /// those `cut_short` aside.
     unanswered: u32,
+    /// How many of those that were to go [`in_full`] didn't, as a unit
+    /// waited, since then.
+    cut_short: u32,
+    /// The ask of the job that ended last went so.
+    pub(super) short: bool,
     /// The last probe it left unanswered before that was the question which
     /// instance it is.
     name_last: bool,
@@ -230,6 +240,16 @@ impl Line {
     /// Whether the silent device's wait is still on.
     fn waits(&self, now: Instant) -> bool {
         self.is_silent() && !self.early && self.until.is_some_and(|until| until > now)
+    }
+
+    /// How many asks in a row went unanswered, now that one more did after
+    /// `unanswered` of them. One that was to go [`in_full`] and didn't isn't
+    /// counted, so the next is to go so.
+    pub(super) fn one_more(&self, unanswered: u32) -> u32 {
+        match self.short && in_full(unanswered) {
+            true => unanswered,
+            false => unanswered + 1,
+        }
     }
 
     /// The silent device's next probe goes without the wait, which goes on
@@ -411,7 +431,7 @@ impl<T: TransportPort + 'static> Device<T> {
         tracing::info!("device at {} answers again", self.address);
         self.line.wait = Duration::ZERO;
         self.line.until = None;
-        self.line.unanswered = 0;
+        (self.line.unanswered, self.line.cut_short) = (0, 0);
         self.line.early = false;
         self.line.cancel_turn = false;
         self.line.starts_whole();
@@ -672,16 +692,16 @@ impl<T: TransportPort + 'static> Device<T> {
     /// settings allow: those take the points in turn, whether doubtful or
     /// not, so none that never answers has them all.
     fn silent_probe(&self) -> Probes<u32> {
-        let before = self.line.unanswered;
+        let (before, cut_short) = (self.line.unanswered, self.line.cut_short);
         let in_full = in_full(before);
-        let mut targets = match asks_name(before, self.line.name_last) {
+        let mut targets = match asks_name(before, cut_short, self.line.name_last) {
             true => Vec::new(),
             false => self.targets(),
         };
         let turn = if in_full {
             // The same order each time: nothing answers meanwhile.
             targets.sort_by_key(|target| target.rank);
-            usize::try_from(before / IN_FULL / 2).unwrap_or(0)
+            usize::try_from((before / IN_FULL + cut_short) / 2).unwrap_or(0)
         } else {
             targets.sort_by_key(|target| (target.doubtful, target.rank));
             0
@@ -769,7 +789,11 @@ impl<T: TransportPort + 'static> Device<T> {
         match self.take_probes(probed) {
             Some(true) => {}
             Some(false) => {
-                self.line.unanswered += u32::from(self.line.is_silent());
+                if self.line.is_silent() {
+                    let unanswered = self.line.one_more(self.line.unanswered);
+                    self.line.cut_short += u32::from(unanswered == self.line.unanswered);
+                    self.line.unanswered = unanswered;
+                }
                 self.went_silent(&error);
             }
             // The client's own failure is no word of the device's: tried

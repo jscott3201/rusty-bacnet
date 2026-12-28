@@ -357,14 +357,15 @@ impl Splits {
         self.halved.retain(|split| !split.points.within(points));
     }
 
-    /// The test of the split of `points` didn't go: it is due still.
-    pub(super) fn test_again(&mut self, points: &Together) {
+    /// The test of the split of `points` told nothing: the next is due `at`
+    /// then.
+    pub(super) fn test_again(&mut self, points: &Together, at: Instant) {
         let split = self
             .halved
             .iter_mut()
             .find(|split| split.points.same(points));
         if let Some(split) = split {
-            split.until = Instant::now();
+            split.until = at;
         }
     }
 
@@ -677,7 +678,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(points) = points.filter(|_| !refused) {
             self.splits.joined(points);
             if self.splits.limits() {
-                return self.inner.client.test_size_again(&self.address);
+                let now = Instant::now();
+                return self.inner.client.test_size_again(&self.address, now);
             }
         }
         self.splits.limit_over();

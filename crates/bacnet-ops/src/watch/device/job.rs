@@ -164,9 +164,11 @@ impl<T: TransportPort + 'static> Device<T> {
         (polls && !next) || self.ops.iter().any(goes)
     }
 
-    /// When the first request of `job`, which is over, went.
+    /// When the first request of `job`, which is over, went. Whether its ask
+    /// was cut short is kept for what is made of its end.
     pub(super) fn went(&mut self, job: &Job) -> Option<Instant> {
         let went = job.went();
+        self.line.short = job.of.cut_short();
         if job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some()) && went.is_some() {
             self.line.made_room = None;
         }
@@ -186,10 +188,16 @@ impl<T: TransportPort + 'static> Device<T> {
             self.line.gap = quiet.by.is_none_or(|by| by > now);
             self.line.asked_left_out = asked_left_out;
         }
-        match quiet.test {
-            Some(Tested::Size(..)) => self.inner.client.test_size_again(&self.address),
-            Some(Tested::Split(points)) => self.splits.test_again(&points),
-            None => {}
+        if let Some(test) = quiet.test {
+            self.test_again(&test, Instant::now());
+        }
+    }
+
+    /// The test `tested` is due `at` then.
+    pub(super) fn test_again(&mut self, tested: &Tested, at: Instant) {
+        match tested {
+            Tested::Size(..) => self.inner.client.test_size_again(&self.address, at),
+            Tested::Split(points) => self.splits.test_again(points, at),
         }
     }
 }

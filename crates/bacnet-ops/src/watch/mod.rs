@@ -262,6 +262,8 @@ mod altered_answer_tests;
 #[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
+mod busy_tests;
+#[cfg(test)]
 mod cap_tests;
 #[cfg(test)]
 mod check_tests;

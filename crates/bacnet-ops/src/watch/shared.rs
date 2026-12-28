@@ -9,7 +9,7 @@
 //! woken only once the entry's lock is let go ([`release`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::{Duration, SystemTime};
@@ -587,6 +587,8 @@ pub(super) struct Table {
     /// The router the last announcement from each network with a watched
     /// device came through ([`ways`](super::ways)).
     pub(super) routers: HashMap<u16, Option<MacAddr>>,
+    /// A device answered by another way than that since.
+    pub(super) strayed: Arc<AtomicBool>,
     /// Where the hub follows each instance its following points follow.
     pub(super) follows: HashMap<FollowKey, Follow>,
     /// The addresses whose points are given up for another device there,
@@ -696,6 +698,7 @@ impl Registry {
                 by_process: HashMap::new(),
                 devices: HashMap::new(),
                 routers: HashMap::new(),
+                strayed: Arc::default(),
                 follows: HashMap::new(),
                 replaced: HashMap::new(),
                 lapsing: HashMap::new(),

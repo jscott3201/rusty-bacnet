@@ -61,11 +61,20 @@
 //! answered until then begins such a wait too, as it goes unanswered. The
 //! application's own requests and units neither begin one nor wait for one.
 //!
-//! **A hub's longer ask**, one that may be sent more often than its device
-//! needs, goes after all others while a unit waits. So it isn't out between
-//! two units, for all of the client's attempts, and with units that leave no
-//! pause it doesn't go. An own request may be sent as often as its caller
-//! has it.
+//! **A wait that is over stays over** ([`Rank::Due`]). Such a request waits
+//! without its device's gate until it could go, and may then have to wait for
+//! that behind others ([`pace`](super::pace)). Another goes meanwhile and
+//! begins the next wait. If that counted for the first as well, an
+//! application that reads the device without a pause would keep it out for
+//! good beside other silent devices. So it goes in the watches' turn all the
+//! same, and what it takes is added to the wait that is on, for the quarter
+//! to hold.
+//!
+//! **A unit waits for one timeout of a hub's request at the most** if it was
+//! there as that went: the hub sends one that may go more often than its
+//! device needs no more often than that while a unit waits
+//! ([`Turn::unit_waits`](super::Turn::unit_waits)). An own request may be
+//! sent as often as its caller has it.
 //!
 //! **A request that hasn't gone yet**, as it waits for its place, loses the
 //! turn to one that goes before it, and gives that place back, so none waits
@@ -126,6 +135,9 @@ pub(super) enum Rank {
     Own,
     /// A watch hub's, to a device that answered its last one.
     Watch,
+    /// One of the two below that waited until it could go: it goes with the
+    /// hubs' others from then on.
+    Due,
     /// A watch hub's, to a device in doubt: its last one wasn't answered, or
     /// it has answered none yet.
     Doubt,
@@ -140,8 +152,13 @@ impl Rank {
         match self {
             Self::Later => None,
             Self::First | Self::Own => Some(self),
-            Self::Watch | Self::Doubt | Self::Silent => Some(Self::Watch),
+            Self::Watch | Self::Due | Self::Doubt | Self::Silent => Some(Self::Watch),
         }
+    }
+
+    /// Whether it is for what may not answer.
+    fn is_doubtful(self) -> bool {
+        matches!(self, Self::Due | Self::Doubt | Self::Silent)
     }
 }
 
@@ -152,9 +169,6 @@ pub(super) struct Ask {
     pub(super) rank: Rank,
     /// Unique among the limits' tickets.
     pub(super) number: u64,
-    /// A watch hub's that may be sent more often than the device needs, and
-    /// so be out for all of the client's timeouts.
-    pub(super) long: bool,
 }
 
 /// The kinds of requests that go in turn, the next one first.
@@ -166,23 +180,18 @@ struct Order {
     turns: Turns,
     /// The wait after a request to a device that may not answer is on.
     quiet: bool,
-    /// The first request of a unit waits.
-    unit: bool,
 }
 
 impl Order {
     /// Where `ask` stands among the others, the lowest first; `None` for one
     /// that can't go yet, waits it alone or not.
     fn place(&self, ask: Ask) -> Option<(usize, bool, u64)> {
-        let after_all = match ask.rank {
-            Rank::Silent if self.quiet => return None,
-            Rank::Doubt if self.quiet => true,
-            _ => ask.long && self.unit,
-        };
-        let place = match ask.rank.kind() {
-            None => 0,
-            Some(_) if after_all => self.turns.len() + 1,
-            Some(kind) => 1 + self.turns.iter().position(|rank| *rank == kind)?,
+        let place = match (ask.rank, ask.rank.kind()) {
+            (Rank::Silent, _) if self.quiet => return None,
+            // After all others.
+            (Rank::Doubt, _) if self.quiet => self.turns.len() + 1,
+            (_, None) => 0,
+            (_, Some(kind)) => 1 + self.turns.iter().position(|rank| *rank == kind)?,
         };
         // Those whose wait is over go before a watch's others.
         Some((place, ask.rank == Rank::Watch, ask.number))
@@ -251,11 +260,6 @@ impl State {
         if holder.is_some_and(|holder| holder.gone.is_some() || holder.ask == ask) {
             return Whose::Held;
         }
-        let waiting = self.waiting.iter().filter(|(_, waiter)| !waiter.absent);
-        let mut all = waiting
-            .map(|(other, _)| *other)
-            .chain(holder.map(|holder| holder.ask))
-            .chain([ask]);
         let (quiet, over) = match self.quiet_until {
             Some(until) if until > now => (Some(until), None),
             until => (None, until),
@@ -263,7 +267,6 @@ impl State {
         let order = Order {
             turns: self.turns,
             quiet: quiet.is_some(),
-            unit: all.any(|ask| ask.rank == Rank::First),
         };
         let Some(own) = order.place(ask) else {
             return Whose::Another(quiet.unwrap_or(now));
@@ -319,9 +322,12 @@ impl State {
         if went != Rank::First && time >= UNANSWERED {
             self.turns.sort_by_key(|rank| *rank != Rank::First);
         }
-        let doubtful = matches!(holder.ask.rank, Rank::Doubt | Rank::Silent);
-        if doubtful || (holder.unanswered && of_a_watch(&holder.ask)) {
-            let until = now + QUIET * time;
+        if holder.ask.rank.is_doubtful() || (holder.unanswered && of_a_watch(&holder.ask)) {
+            // One that was due may have gone in another's wait: it counts as
+            // if it had gone at the end of that.
+            let due = holder.ask.rank == Rank::Due;
+            let on = self.quiet_until.filter(|until| due && *until > gone);
+            let until = on.unwrap_or(gone) + (QUIET + 1) * time;
             self.quiet_until = self.quiet_until.max(Some(until));
         }
     }
@@ -372,9 +378,12 @@ impl Path {
         turn
     }
 
-    /// Wait until `ask` could take the turn, and leave it.
-    pub(super) async fn could_take(&self, ask: Ask) {
+    /// Wait until `ask` could take the turn, and leave it. The end of the
+    /// wait after a request to what may not answer if that is on: `ask` could
+    /// go in it only as nobody else waits.
+    pub(super) async fn could_take(&self, ask: Ask) -> Option<Instant> {
         self.wait(ask, false).await;
+        self.quiet_until()
     }
 
     /// The turn, for `ask`, if it could take it now. Taken from another
@@ -399,10 +408,11 @@ impl Path {
         Some(turn)
     }
 
-    /// Whether the wait after a request to what may not answer is on.
-    pub(super) fn is_quiet(&self) -> bool {
+    /// The end of the wait after a request to what may not answer, if that
+    /// is on.
+    pub(super) fn quiet_until(&self) -> Option<Instant> {
         let until = self.state.locked().quiet_until;
-        until.is_some_and(|until| until > Instant::now())
+        until.filter(|until| *until > Instant::now())
     }
 
     /// A silent device there answers again.
@@ -621,6 +631,10 @@ mod kinds_tests;
 #[cfg(test)]
 #[path = "path_doubt_tests.rs"]
 mod doubt_tests;
+
+#[cfg(test)]
+#[path = "path_patient_tests.rs"]
+mod patient_tests;
 
 #[cfg(test)]
 #[path = "path_places_tests.rs"]

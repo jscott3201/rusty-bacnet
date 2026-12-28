@@ -1,9 +1,9 @@
 //! The ways to the watched devices behind routers, as announcements name
 //! them (#3188). What a scheduler keeps of its device's way is in its
-//! [`Contact`], which learns it from its
-//! own requests too.
+//! [`Contact`], which learns it from the answers to its own requests too.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use bacnet_types::MacAddr;
 
@@ -26,19 +26,29 @@ impl Table {
         if !at.is_local() {
             self.routers.entry(at.network()).or_default();
         }
-        let slot = Arc::new(DeviceSlot::new(contact()));
+        let contact = contact().straying(&self.strayed);
+        let slot = Arc::new(DeviceSlot::new(contact));
         self.devices.insert(at.clone(), Arc::clone(&slot));
         (slot, true)
+    }
+
+    /// The next announcement on each network names a way that may be new.
+    fn no_last_router(&mut self) {
+        self.routers.values_mut().for_each(|last| *last = None);
     }
 }
 
 impl Registry {
     /// A device at `at` announced itself through `router`: the way there,
-    /// and, if that isn't the router the last one on its network came
-    /// through, another way to every device there that there is a way to.
-    /// It costs nothing for a network no watched device is on.
+    /// and another way to every device there that there is a way to. That is
+    /// no news if the last one on its network came through the same router,
+    /// unless a device answered by another since. It costs nothing for a
+    /// network no watched device is on.
     pub(super) fn announced_through(&self, at: &DeviceAddress, router: &MacAddr) {
         let mut table = self.table();
+        if table.strayed.swap(false, Ordering::Relaxed) {
+            table.no_last_router();
+        }
         let Table {
             routers, devices, ..
         } = &mut *table;
@@ -62,8 +72,7 @@ impl Registry {
     /// Announcements were missed, so the next one on each network may name
     /// another router than the last.
     pub(super) fn missed_routers(&self) {
-        let mut table = self.table();
-        table.routers.values_mut().for_each(|last| *last = None);
+        self.table().no_last_router();
     }
 }
 

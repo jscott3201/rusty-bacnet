@@ -252,9 +252,8 @@ impl Drop for Hold<'_> {
 /// and with them its order.
 pub(super) struct Tickets {
     class: Class,
-    /// What it waits for the turn on its path as, and whether it may be out
-    /// for long ([`Ask`]).
-    asks: (Rank, bool),
+    /// What it waits for the turn on its path as.
+    rank: Rank,
     network: Option<u64>,
     global: Option<u64>,
 }
@@ -269,17 +268,18 @@ impl Tickets {
         };
         Self {
             class,
-            asks: (rank, false),
+            rank,
             network: None,
             global: None,
         }
     }
 
-    /// Those of a watch hub's request, which `asks` for the turn on its path
-    /// so, with the number it has `kept` since it first did, if it has one.
-    pub(super) fn of_a_hub(asks: (Rank, bool), kept: Option<u64>) -> Self {
+    /// Those of a watch hub's request, which waits for the turn on its path
+    /// as `rank`, with the number it has `kept` since it first did, if it has
+    /// one.
+    pub(super) fn of_a_hub(rank: Rank, kept: Option<u64>) -> Self {
         Self {
-            asks,
+            rank,
             network: kept,
             global: kept,
             ..Self::new(Class::Other)
@@ -310,13 +310,19 @@ impl Tickets {
         }
     }
 
+    /// It waited for its turn on the path, and has its place among the
+    /// others there from now on.
+    fn due(&mut self) {
+        self.rank = Rank::Due;
+    }
+
     /// What it asks for the turn on its path as, its number drawn from
     /// `next` if there is none yet.
     pub(super) fn on_path(&mut self, next: &AtomicU64) -> Ask {
         let number = ticket(self.class, &mut self.network, next).number;
         self.global = Some(number);
-        let (rank, long) = self.asks;
-        Ask { rank, number, long }
+        let rank = self.rank;
+        Ask { rank, number }
     }
 }
 
@@ -543,11 +549,22 @@ impl RequestLimits {
     }
 
     /// [`single`](Self::single) on `path`, for a watch hub's request that
-    /// may wait there for as long as others come ([`Rank::Doubt`] and
+    /// may have to wait there for long ([`Rank::Doubt`] and
     /// [`Rank::Silent`]). It does so without the device's gate, which the
     /// application's own requests to the device would wait for: they may go
-    /// long before. Once it could have the turn it takes the gate, and then
-    /// the turn, if it could have that still.
+    /// long before.
+    ///
+    /// Once that wait is over and its turn has come it is as any other
+    /// ([`Rank::Due`]): it waits for the gate, and with that for the path.
+    /// Without the gate it would lose the path to others each time, as long
+    /// as the application reads that device and another there. So an own
+    /// request to the device that came after it waits for it as for any own
+    /// one that came before, and then for its answer: one timeout, or as many
+    /// as the device needs, and all of the client's for a longer ask that
+    /// goes as no unit waits.
+    ///
+    /// One in doubt goes before its wait is over if nobody else uses the
+    /// path. It takes the gate for that only if it can go at once.
     pub(super) async fn patient(
         &self,
         path: &Arc<Path>,
@@ -556,28 +573,49 @@ impl RequestLimits {
         agent: bool,
     ) -> Result<Turn, TogetherError> {
         let ask = tickets.on_path(&self.tickets);
-        loop {
-            path.could_take(ask).await;
-            let permit = gate.pass().await;
-            let mut arrival = pin!(gate.arrival());
-            arrival.as_mut().enable();
-            if gate.claimed() {
-                // The permit goes to the unit, which is queued for it.
-                continue;
-            }
-            let Some(turn) = path.turn_now(ask).await else {
-                continue;
-            };
-            let goes = pin!(self.goes(turn, network, tickets, agent, None));
-            if let Some(path) = unless(goes, arrival).await.transpose()?.flatten() {
-                return Ok(Turn {
-                    path: Some(path),
-                    unit: None,
-                    _gate: permit,
-                    network,
-                });
+        while let Some(until) = path.could_take(ask).await {
+            let turn = self.at_once((path, ask), (network, gate), tickets, agent);
+            match tokio::time::timeout_at(until, turn).await {
+                Ok(turn) => {
+                    if let Some(turn) = turn? {
+                        return Ok(turn);
+                    }
+                }
+                Err(_) => break,
             }
         }
+        tickets.due();
+        self.single((network, gate), tickets, agent, false, None)
+            .await
+    }
+
+    /// The gate, and then the turn on `path` for `ask` if it could have that
+    /// now, and a place for its request: `None` if another goes before it.
+    async fn at_once(
+        &self,
+        (path, ask): (&Arc<Path>, Ask),
+        (network, gate): (u16, &DeviceGate),
+        tickets: &mut Tickets,
+        agent: bool,
+    ) -> Result<Option<Turn>, TogetherError> {
+        let permit = gate.pass().await;
+        let mut arrival = pin!(gate.arrival());
+        arrival.as_mut().enable();
+        if gate.claimed() {
+            // The permit goes to the unit, which is queued for it.
+            return Ok(None);
+        }
+        let Some(turn) = path.turn_now(ask).await else {
+            return Ok(None);
+        };
+        let goes = pin!(self.goes(turn, network, tickets, agent, None));
+        let went = unless(goes, arrival).await.transpose()?.flatten();
+        Ok(went.map(|path| Turn {
+            path: Some(path),
+            unit: None,
+            _gate: permit,
+            network,
+        }))
     }
 }
 

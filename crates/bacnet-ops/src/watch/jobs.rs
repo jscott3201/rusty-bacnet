@@ -257,7 +257,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // Before anything is sent: the device may notify as soon as it takes
     // the subscription, before this job is back with the scheduler, and
     // the receiver only takes notifications from where the device is.
-    shared.lock().target = Some(target.clone());
+    shared.lock().target = Some(target);
     let wanted = First::of(&inner.options, point, shared.increment, asking.mute);
     let tries = &asking.probes.tries;
     let mut found = None;
@@ -363,7 +363,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     } else if !asking.slot {
         (Outcome::Capped, None, known)
     } else {
-        let subscribe = subscribe(&inner, (&target, address), &shared, tries);
+        let subscribe = subscribe(&inner, address, &shared, tries);
         let (outcome, again) = subscribe.await;
         asked_again = again;
         let (observed, cov) = match &outcome {

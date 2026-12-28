@@ -10,18 +10,17 @@ use super::tests::{ROUTED, log_of, nothing_left, there};
 /// A hub's request to a device that answered its last one.
 pub(super) const LIVE: HubAsk = HubAsk {
     to: Whom::Answering,
-    long: false,
     number: None,
 };
 
 /// One to a device in doubt.
-const DOUBT: HubAsk = HubAsk {
+pub(super) const DOUBT: HubAsk = HubAsk {
     to: Whom::InDoubt,
     ..LIVE
 };
 
 /// One to a silent device.
-const SILENT: HubAsk = HubAsk {
+pub(super) const SILENT: HubAsk = HubAsk {
     to: Whom::Silent,
     ..LIVE
 };
@@ -275,51 +274,54 @@ async fn one_asked_for_again_keeps_its_place() {
     nothing_left(&limits);
 }
 
-/// Units without a pause, one after another: of a hub's requests a short
-/// one goes between two of them, and one that may be out for all of the
-/// client's timeouts doesn't. That one goes as soon as no unit waits.
+/// Units without a pause, one after another: a hub's request goes between two
+/// of them, and is told that one waits, so it is sent no more often than its
+/// device needs. It isn't told so of an own request that waits, or of a unit
+/// that comes only once it has gone.
 #[tokio::test(start_paused = true)]
-async fn a_longer_ask_doesnt_go_between_two_units() {
+async fn a_hubs_request_knows_that_a_unit_waits() {
     for asks in [LIVE, DOUBT, SILENT] {
-        // Two take turns, so 21 units go.
-        for (long, goes) in [(false, 50), (true, 1_050)] {
+        for units in [0, 1, 2] {
+            let what = format!("{asks:?}, {units} units");
             let limits = Arc::new(RequestLimits::new(0));
             let log = Log::new();
-            let units = {
-                let (limits, log) = (Arc::clone(&limits), log.clone());
-                async move {
-                    let unit = async |device| {
-                        let at = there(device);
-                        while log.when("unit").len() < 20 {
+            let tasks: Vec<_> = (0..units)
+                .map(|i| {
+                    let (limits, log, at) = (Arc::clone(&limits), log.clone(), there(20 + i));
+                    tokio::spawn(async move {
+                        loop {
                             let one = ask(&limits, &log, &at, "unit", ms(50));
                             limits.together(&at, 9 * SECOND, one).await.unwrap();
                         }
-                    };
-                    tokio::join!(unit(1), unit(2));
-                }
-            };
-            tokio::spawn(units);
+                    })
+                })
+                .collect();
             tokio::task::yield_now().await;
-            hubs(&limits, &log, (3, HubAsk { long, ..asks }), "ask", SECOND).await;
-            tokio::time::sleep(9 * SECOND).await;
-            assert_eq!(log.when("ask"), [goes], "{asks:?} {long}");
-            nothing_left(&limits);
+            let from = Instant::now();
+            let device = there(3);
+            let mut turn = pin!(limits.hub_turn(&device, asks));
+            if units == 0 {
+                own_out(&limits, &log, ms(50)).await;
+                assert!(futures_util::poll!(turn.as_mut()).is_pending());
+                poll(&limits, &log, there(4), "own".into()).await;
+            }
+            let turn = turn.await.unwrap();
+            assert_eq!(from.elapsed(), ms(50), "{what}");
+            assert_eq!(turn.unit_waits(), units > 0, "{what}");
+            for task in tasks {
+                task.abort();
+                let _ = task.await;
+            }
+            assert!(!turn.unit_waits(), "{what}: none is left");
+            let late = there(5);
+            let one = ask(&limits, &log, &late, "late", ms(0));
+            let mut unit = pin!(limits.together(&late, 9 * SECOND, one));
+            assert!(futures_util::poll!(unit.as_mut()).is_pending());
+            assert!(turn.unit_waits(), "{what}: it came since");
+            drop(turn);
+            unit.await.unwrap();
         }
     }
-}
-
-/// An own request that waits stops no longer ask from taking its turn.
-#[tokio::test(start_paused = true)]
-async fn a_longer_ask_goes_between_two_own_requests() {
-    let limits = Arc::new(RequestLimits::new(0));
-    let log = Log::new();
-    own_out(&limits, &log, ms(50)).await;
-    let long = HubAsk { long: true, ..LIVE };
-    hubs(&limits, &log, (2, long), "ask", ms(50)).await;
-    poll(&limits, &log, there(3), "own".into()).await;
-    tokio::time::sleep(SECOND).await;
-    let expected = [("out", 0), ("ask", 50), ("own", 100)];
-    assert_eq!(log.all(), log_of(&expected));
 }
 
 /// On the local network nothing waits for a silent device, and nobody is

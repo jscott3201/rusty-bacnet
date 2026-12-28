@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::pace::Tickets;
-use super::path::Rank;
+use super::path::{PathTurn, Rank};
 use super::{Account, RequestLimits, TogetherError, Turn, account, paid};
 use crate::device::DeviceAddress;
 
@@ -19,8 +19,6 @@ use crate::device::DeviceAddress;
 pub(crate) struct HubAsk {
     /// What the request is for.
     pub(crate) to: Whom,
-    /// It may be sent more often than the device needs.
-    pub(crate) long: bool,
     /// Its place in line, drawn before ([`RequestLimits::number`]): it goes
     /// by when that was.
     pub(crate) number: Option<u64>,
@@ -85,7 +83,7 @@ impl RequestLimits {
             Whom::InDoubt => Rank::Doubt,
             Whom::Silent => Rank::Silent,
         };
-        let mut tickets = Tickets::of_a_hub((rank, asks.long), asks.number);
+        let mut tickets = Tickets::of_a_hub(rank, asks.number);
         let path = self.path(network).filter(|_| rank != Rank::Watch);
         let Some(path) = path else {
             let wait = pin!(self.single(gate, &mut tickets, agent, false, None));
@@ -106,7 +104,8 @@ impl RequestLimits {
     /// on `network` for the last such one: its turn comes among those of the
     /// hubs.
     pub(crate) fn asks_silent(&self, network: u16) -> bool {
-        self.path(network).is_none_or(|path| !path.is_quiet())
+        self.path(network)
+            .is_none_or(|path| path.quiet_until().is_none())
     }
 
     /// A silent device on `network` answers again: said to all that asked
@@ -125,6 +124,12 @@ impl RequestLimits {
 }
 
 impl Turn {
+    /// Whether the first request of a unit waits for the path that this one,
+    /// a hub's, has: always `false` on the local network.
+    pub(crate) fn unit_waits(&self) -> bool {
+        self.path.as_ref().is_some_and(PathTurn::unit_waits)
+    }
+
     /// The device left the hub's request, which went, unanswered: behind a
     /// router the next one to a device in doubt waits.
     pub(crate) fn unanswered(&self) {

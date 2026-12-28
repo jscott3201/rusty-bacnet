@@ -290,10 +290,11 @@ async fn polls_behind_a_silent_device_leave_by_the_rate() {
 }
 
 /// Units follow each other without a pause to a device behind the router
-/// where a silent one is due for its longer ask, with every attempt: that
-/// doesn't take the gap between two units, though a single attempt does. So
-/// no unit waits for longer than one attempt, nor does the silent device's
-/// state change.
+/// where a silent one is due for its longer ask, with every attempt: only a
+/// single attempt takes the gap between two units. So no unit waits for
+/// longer than that, nor does the silent device's state change. The longer
+/// one stays due, and the first ask after the units is it: that finds a
+/// device that got slow.
 #[tokio::test(start_paused = true)]
 async fn no_unit_waits_for_a_longer_ask() {
     for settings in [DEFAULTS, QUICK] {
@@ -328,7 +329,8 @@ async fn no_unit_waits_for_a_longer_ask() {
             device.silent = false;
             device.late = late;
         });
-        tokio::time::sleep(600 * SECOND).await;
+        // Asked every minute.
+        tokio::time::sleep(60 * SECOND + settings.budget() + SECOND).await;
         assert_eq!(gone.snapshot().state, Phase::Live, "{settings:?}");
         drop(gone);
         site.stop().await;

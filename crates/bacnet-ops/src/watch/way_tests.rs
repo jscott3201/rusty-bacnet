@@ -170,6 +170,54 @@ async fn another_device_shows_the_new_way() {
     }
 }
 
+/// The client still has the row of a device by the old router as another one,
+/// which it has none of, announces itself through the new one, and requests go
+/// by the row. Once the client has forgotten that too they go the new way,
+/// which is the newer one: also if the old one led there for a while yet, and
+/// the other device only announces itself the same way again.
+#[tokio::test(start_paused = true)]
+async fn a_row_that_outlives_its_router_doesnt_keep_the_old_way() {
+    for requests in REQUESTS {
+        for answered in [false, true] {
+            let what = format!("{requests:?}, answered {answered}");
+            let options = WatchOptions {
+                poll_every: EVERY,
+                ..options(false)
+            };
+            let site = site(2, options, requests).await;
+            let lease = site.lease(1, 1);
+            tokio::time::sleep(STEP).await;
+            site.forget().await;
+            site.announce(1).await;
+            site.device(2, |device| device.via = 1);
+            if answered {
+                site.announce(2).await;
+                tokio::time::sleep(MINUTE).await;
+                assert_eq!(lease.snapshot().state, Phase::Live, "{what}");
+            }
+            // The old router is gone.
+            site.device(1, |device| device.via = 1);
+            site.announce(2).await;
+            tokio::time::sleep(3 * MINUTE).await;
+            assert!(site.knows(1).await, "{what}");
+            let now = lease.snapshot();
+            assert_eq!(now.state, Phase::Unreachable, "{what}: {now:?}");
+            site.forget().await;
+            // An ask that is out keeps its way.
+            tokio::time::sleep(Duration::from_secs(requests.0) * 4).await;
+            let from = Instant::now();
+            // Asked once a minute.
+            tokio::time::sleep(MINUTE + EVERY).await;
+            live(&[site.lease(1, 1)], MINUTE, &what).await;
+            let sent = site.sent(from);
+            assert_eq!(lost(&sent), 0, "{what}: {sent:?}");
+            assert!(sent.iter().all(|sent| sent.via == 1), "{what}: {sent:?}");
+            drop(lease);
+            site.stop().await;
+        }
+    }
+}
+
 /// A subscribed point loses its slot to one of a higher priority: its cancel
 /// goes the way its last renewal went, not the way it was made.
 #[tokio::test(start_paused = true)]

@@ -254,7 +254,10 @@ impl Line {
         };
         self.name.left_out = Some(LeftOut {
             until: now + wait,
-            unanswered: self.name.left_out.map_or(0, |left| left.unanswered + 1),
+            unanswered: self
+                .name
+                .left_out
+                .map_or(0, |left| self.one_more(left.unanswered)),
         });
     }
 }

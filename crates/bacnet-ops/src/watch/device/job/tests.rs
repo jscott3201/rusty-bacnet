@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::error::Error;
 use tokio::time::Instant;
 
 use super::super::bare::{add, bare, entry, lab};
@@ -68,5 +69,32 @@ async fn a_size_test_put_off_is_due_again() {
     device.put_off(test);
     assert!(due(&device));
     drop(device);
+    lab.stop().await;
+}
+
+/// A test that went with no more attempts than the device needs, as a unit
+/// waited, and was left unanswered tells nothing: the next is due after a
+/// first wait. One that had all of them stands for an hour.
+#[tokio::test(start_paused = true)]
+async fn a_size_test_cut_short_is_due_again_after_a_wait() {
+    let lab = lab(None).await;
+    for short in [false, true] {
+        let mut device = routed(&lab, 8);
+        device.batch_missed(16);
+        device.batch_missed(16);
+        tokio::time::sleep(REMEMBERED_FOR).await;
+        let now = Instant::now();
+        let test = device.size_job(now, now).unwrap();
+        let tested = test.quiet.unwrap().test.unwrap();
+        device.line.short = short;
+        let lost = Error::Timeout(Duration::from_secs(6));
+        device.tested(tested, Err(lost));
+        let wait = match short {
+            true => device.inner.options.poll_backoff.first,
+            false => REMEMBERED_FOR,
+        };
+        assert_eq!(device.size_due(), Some(now + wait), "{short}");
+        assert!(!device.line.is_silent());
+    }
     lab.stop().await;
 }

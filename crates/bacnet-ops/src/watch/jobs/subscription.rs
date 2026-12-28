@@ -41,7 +41,7 @@ const CANCEL_WAIT: Duration = Duration::from_secs(30);
 /// holds one at most, and that is the point's.
 pub(super) async fn subscribe<T: TransportPort + 'static>(
     inner: &Inner<T>,
-    (path, address): (&Station, &DeviceAddress),
+    address: &DeviceAddress,
     shared: &Shared,
     tries: &Tries,
 ) -> (Result<ManagedCovSubscription, Error>, bool) {
@@ -51,32 +51,34 @@ pub(super) async fn subscribe<T: TransportPort + 'static>(
     let limits = inner.client.limits();
     // The first request goes under the turn taken for it; renewals take the
     // gate themselves.
-    let mut managed = ManagedCovSubscriptionOptions::default()
+    let managed = ManagedCovSubscriptionOptions::default()
         .with_renewal_margin(options.renewal_margin)
         .with_renewal_gate(limits.gate(address));
-    let target = match path {
-        Station::Routed {
-            router,
-            network,
-            mac,
-            one_station,
-        } => {
-            managed = with_known_router(managed, router.clone());
-            Station::Remote {
-                network: *network,
-                mac: mac.clone(),
-                one_station: *one_station,
-            }
-        }
-        local => local.clone(),
-    };
     let sends = shared.sends();
     let mut asked = 0;
     let subscribe = in_turns(limits, address, || {
         asked += 1;
         let (client, managed) = (Arc::clone(client), managed.clone());
-        let (target, sends) = (&target, &sends);
+        let sends = &sends;
         async move {
+            // The way there is now that its turn has come.
+            let (target, managed) = match path_to(&client, address).await? {
+                Station::Routed {
+                    router,
+                    network,
+                    mac,
+                    one_station,
+                } => {
+                    let remote = Station::Remote {
+                        network,
+                        mac,
+                        one_station,
+                    };
+                    (remote, with_known_router(managed, router))
+                }
+                local => (local, managed),
+            };
+            let target = &target;
             match *sends {
                 Watched::Object => {
                     let (object, lifetime) = (point.object, options.lifetime.secs());

@@ -213,6 +213,7 @@ pub(crate) struct Way<'a, T: TransportPort + 'static> {
     client: &'a BACnetClient<T>,
     limits: &'a RequestLimits,
     device: &'a DeviceAddress,
+    /// As it was found first: a batch goes by that one.
     path: Station,
     tries: &'a Tries,
 }
@@ -252,9 +253,11 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
     /// One ReadProperty, sent with `attempts`.
     pub(crate) async fn ask<K>(&self, ask: &Ask<K>, attempts: Attempts) -> Reply {
         let (property, index) = ask.property;
-        let request = || {
-            self.client
-                .read_property(&self.path, ask.object, property, index)
+        // Its turn may come minutes later, and another way be known by then.
+        let request = || async {
+            let path = path_to(self.client, self.device).await?;
+            let read = self.client;
+            read.read_property(&path, ask.object, property, index).await
         };
         match send(self.sending(attempts), self.device, None, request).await {
             // The client's owned value becomes the row's without a copy.

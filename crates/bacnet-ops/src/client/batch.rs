@@ -33,7 +33,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 
-use super::contact::in_turns;
+use super::contact::{self, in_turns};
 use super::tries::{Attempts, Tries};
 use super::{ReadVia, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::{DeviceAddress, path_to};
@@ -543,7 +543,10 @@ async fn one_by_one<K, T: TransportPort + 'static>(
         if stop.load(Ordering::Relaxed) {
             return (rows, Some(End::Cancelled));
         }
-        let request = || client.read_property(path, row.object, property, index);
+        let request = || {
+            contact::goes_by(device, path);
+            client.read_property(path, row.object, property, index)
+        };
         let read = send(sending, device, row.origin, request).await;
         let value = match read {
             // The client's owned value becomes the row's without a copy.
@@ -582,7 +585,10 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
         });
         specs.collect()
     };
-    let request = || client.read_property_multiple(path, specs());
+    let request = || {
+        contact::goes_by(device, path);
+        client.read_property_multiple(path, specs())
+    };
     let ack = send(sending, device, origin, request).await?;
     Ok(matching::matched(batch, ack.list_of_read_access_results))
 }

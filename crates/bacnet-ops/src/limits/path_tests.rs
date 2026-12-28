@@ -690,7 +690,6 @@ async fn a_turn_taken_again_and_dropped_or_over_time_frees_the_device() {
         let ahead = Ask {
             rank: Rank::Later,
             number: 0,
-            long: false,
         };
         let path = limits.path(ROUTED).unwrap();
         let mut unit = Box::pin(limits.together(&device, 2 * SECOND, async {

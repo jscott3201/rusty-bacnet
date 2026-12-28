@@ -537,7 +537,13 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn tested(&mut self, tested: Tested, came: Result<(), Error>) {
         let refused = match &came {
             // Still too large, or lost: it stands until the next.
-            Err(error) if unreachable(error) => return self.line.doubt(),
+            Err(error) if unreachable(error) => {
+                if self.line.short {
+                    let first = self.inner.options.poll_backoff.first;
+                    self.test_again(&tested, Instant::now() + first);
+                }
+                return self.line.doubt();
+            }
             Err(error) if failed_locally(error) => return,
             Err(error) => rpm_failure(error) == RpmFailure::TooLarge,
             Ok(()) => false,
@@ -591,7 +597,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 let row = self.rows.get_mut(&process);
                 if let Some(mute) = row.and_then(|row| row.alone.muted(property)) {
                     mute.until = Instant::now() + REMEMBERED_FOR;
-                    mute.unanswered += 1;
+                    mute.unanswered = self.line.one_more(mute.unanswered);
                 }
             }
         }
@@ -732,7 +738,7 @@ impl<T: TransportPort + 'static> Device<T> {
         {
             *asked = at;
             *wait = backoff.next(*wait);
-            *unanswered += 1;
+            *unanswered = self.line.one_more(*unanswered);
         }
         if matches!(row.mode, Mode::Cov(..)) {
             let note = format!("the device answers, but not for this point: {UNANSWERED}");
