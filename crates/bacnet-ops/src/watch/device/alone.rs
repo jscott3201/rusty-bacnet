@@ -79,6 +79,7 @@
 //! [`Client::take_size_test`]: crate::Client
 
 use std::num::NonZeroU8;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -98,7 +99,7 @@ use super::splits::Together;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
 use crate::client::batch::{Asked, BatchRow};
-use crate::client::tries::Attempts;
+use crate::client::tries::{Attempts, Before};
 use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
@@ -420,7 +421,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let address = self.address.clone();
         Box::pin(async move {
             let asked = asks::alone(inner, address, (asks, attempts, after), probes);
-            Done::Alone(purpose, at, charged(account, asked).await)
+            Done::Alone(purpose, charged(account, asked).await)
         })
     }
 
@@ -432,11 +433,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// room, nothing else would find an object as slow as the others. So
     /// has a point not known to be silent, as in a poll.
     fn attempts(&mut self, purpose: Purpose, process: u32, at: Instant) -> Attempts {
-        let needed = Attempts::Most(self.line.tries.needed());
-        let fitting = self.fitting(at);
+        let needed = self.line.tries.needed();
         let alone = self.rows.get_mut(&process).map(|row| &mut row.alone);
         let unanswered = match (purpose, alone) {
-            (Purpose::Proof, _) => return needed,
+            (Purpose::Proof, _) => return Attempts::Most(needed),
             (Purpose::Name, _) => self.line.unnamed(),
             (Purpose::Mute(property), Some(alone)) => {
                 alone.muted(property).map_or(0, |mute| mute.unanswered)
@@ -448,8 +448,8 @@ impl<T: TransportPort + 'static> Device<T> {
             (_, None) => 0,
         };
         match in_full(unanswered) {
-            true => needed.max(fitting),
-            false => needed.min(fitting),
+            true => self.fitting(at, needed..=NonZeroU8::MAX),
+            false => self.fitting(at, NonZeroU8::MIN..=needed),
         }
     }
 
@@ -464,21 +464,21 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// As many attempts as end one APDU timeout after the next poll is due
-    /// at the latest, one at least: no point the polls read waits longer
-    /// than that for an ask of something else. With none to read, nothing
-    /// waits.
-    fn fitting(&self, at: Instant) -> Attempts {
+    /// at the latest, one at least, and in any case as many as `bounds` say:
+    /// no point the polls read waits longer than that for an ask of
+    /// something else. With none to read, nothing waits. They are counted
+    /// from when the ask goes: it may wait long for its turn behind a
+    /// router.
+    fn fitting(&self, at: Instant, bounds: RangeInclusive<NonZeroU8>) -> Attempts {
         if !self.reads_any() {
-            return Attempts::Budget;
+            return Attempts::Most(*bounds.end());
         }
-        let left = self
-            .schedule
-            .next(at)
-            .map_or(Duration::ZERO, |due| due - at);
-        let timeout = self.inner.client.low_level().apdu_timeout();
-        let whole = left.as_nanos() / timeout.as_nanos().max(1);
-        let whole = u8::try_from(whole).unwrap_or(u8::MAX);
-        Attempts::Most(NonZeroU8::MIN.saturating_add(whole))
+        Attempts::Before(Before {
+            next: self.schedule.next(at).unwrap_or(at),
+            timeout: self.inner.client.low_level().apdu_timeout(),
+            least: *bounds.start(),
+            most: *bounds.end(),
+        })
     }
 
     /// One request for `rows`, sent `at` then to find out whether what the
@@ -489,7 +489,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// request and one for each small one would seem not to take it.
     pub(super) fn test_job(&self, tested: Tested, rows: Vec<BatchRow<u32>>, at: Instant) -> Job {
         let tries = self.line.tries.clone();
-        let attempts = Attempts::Most(tries.needed()).max(self.fitting(at));
+        let attempts = self.fitting(at, tries.needed()..=NonZeroU8::MAX);
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();

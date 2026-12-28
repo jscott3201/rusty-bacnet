@@ -90,7 +90,7 @@ use crate::client::batch::isolate::Probed;
 use crate::client::{failed_locally, unreachable};
 use crate::device::DeviceAddress;
 use crate::format::PropertyError;
-use crate::limits::charged;
+use crate::limits::{charged, for_a_watch};
 use presence::Silence;
 
 /// How often the scheduler looks at renewals and what is due.
@@ -182,12 +182,7 @@ enum Holder {
 }
 
 enum Done {
-    Started {
-        process: u32,
-        started: Box<Started>,
-        /// How long it took.
-        took: Duration,
-    },
+    Started(u32, Box<Started>),
     /// The cancel of a process's subscription ended, as it did.
     Cancelled(u32, Holder, CancelEnd),
     Polled(Polled),
@@ -203,8 +198,8 @@ enum Done {
     Checked(identity::Checked),
     /// What the probes found ([`presence`]).
     Probes(Probed<u32>),
-    /// What came of points asked alone, then, and why they were.
-    Alone(alone::Purpose, Instant, asks::Alone),
+    /// What came of points asked alone, and why they were.
+    Alone(alone::Purpose, asks::Alone),
     /// What came of a request sent to test what the device's silence taught.
     Tested(alone::Tested, Result<(), Error>),
 }
@@ -262,7 +257,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
         splits: splits::Splits::default(),
     };
-    let mut job: Option<Job> = None;
+    let mut job = None;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -277,7 +272,8 @@ pub(super) async fn run<T: TransportPort + 'static>(
         device.reap();
         device.rebalance();
         if job.is_none() {
-            job = device.launch();
+            // Each request the hub sends goes in one of these.
+            job = device.launch().map(|job| Box::pin(for_a_watch(job)));
         }
         if job.is_none() && device.rows.is_empty() && device.ops.is_empty() {
             #[cfg(test)]
@@ -330,11 +326,11 @@ pub(super) async fn run<T: TransportPort + 'static>(
         // noted before it waits, and a wake-up not taken stays stored.
         tokio::select! {
             () = slot.wake.notified() => {}
-            done = async { job.as_mut().expect("guarded by the arm's condition").await },
+            (done, went) = async { job.as_mut().expect("guarded by the arm's condition").await },
                 if job.is_some() =>
             {
                 job = None;
-                device.done(done);
+                device.done(done, went);
             }
             () = tokio::time::sleep_until(next.unwrap_or(now)), if next.is_some() => {}
             _ = tick.tick() => device.tick(),
@@ -538,15 +534,10 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.shared.lock().reference.restart();
                 let shared = Arc::clone(&row.shared);
                 let address = self.address.clone();
-                let from = Instant::now();
                 Some(Box::pin(async move {
                     let start = jobs::start(inner, shared, address, asking);
                     let started = charged(account, start).await;
-                    Done::Started {
-                        process,
-                        started: Box::new(started),
-                        took: from.elapsed(),
-                    }
+                    Done::Started(process, Box::new(started))
                 }))
             }
             Op::Locate(instance) => {
@@ -574,14 +565,15 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    fn done(&mut self, done: Done) {
+    /// Take in what came of a job, whose first request `went` then, `None`
+    /// when it sent none. A job may wait for long before that, for the
+    /// device's gate or the path to its network (#3188), and that says
+    /// nothing of the device: what is timed from a request starts there.
+    fn done(&mut self, done: Done, went: Option<Instant>) {
         self.heard_from(&done);
+        let went = went.unwrap_or_else(Instant::now);
         match done {
-            Done::Started {
-                process,
-                started,
-                took,
-            } => self.started(process, *started, took),
+            Done::Started(process, started) => self.started(process, *started, went.elapsed()),
             Done::Cancelled(process, holder, ended) => {
                 self.lingering
                     .cancelled(process, ended == CancelEnd::Answered);
@@ -608,7 +600,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Left(instance, answer) => self.left(instance, answer),
             Done::Checked(checked) => self.checked(checked),
             Done::Probes(probed) => self.probes_done(probed),
-            Done::Alone(purpose, at, asked) => self.asked_alone(purpose, at, asked),
+            Done::Alone(purpose, asked) => self.asked_alone(purpose, went, asked),
             Done::Tested(tested, came) => self.tested(tested, came),
         }
     }

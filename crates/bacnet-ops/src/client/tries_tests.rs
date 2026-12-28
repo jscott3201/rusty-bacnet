@@ -61,11 +61,45 @@ async fn only_an_answered_poll_lowers_it() {
     assert_eq!(tries.needed().get(), 3);
 }
 
-/// The fewer attempts are the smaller, so a cap is the lesser of two.
-#[test]
-fn the_whole_budget_is_the_most() {
-    let most = |n| Attempts::Most(NonZeroU8::new(n).unwrap());
-    assert_eq!(most(2).min(Attempts::Budget), most(2));
-    assert_eq!(most(2).max(most(3)), most(3));
-    assert_eq!(most(255).max(Attempts::Budget), Attempts::Budget);
+/// Attempts that are to fit before a time are counted as the request goes,
+/// however long it waited: the last ends one timeout after that time at the
+/// latest. The bounds hold in any case.
+#[tokio::test(start_paused = true)]
+async fn what_fits_before_a_time_is_counted_as_the_request_goes() {
+    let n = |n| NonZeroU8::new(n).unwrap();
+    let second = Duration::from_secs(1);
+    let before = |least, most| {
+        Attempts::Before(Before {
+            next: Instant::now() + 60 * second,
+            timeout: 6 * second,
+            least: n(least),
+            most: n(most),
+        })
+    };
+    let (all, few, some) = (before(1, 255), before(1, 2), before(3, 255));
+    // When it goes, and the attempts.
+    for (at, expected) in [
+        (0, 11),
+        (1, 10),
+        (30, 6),
+        (54, 2),
+        (55, 1),
+        (60, 1),
+        (90, 1),
+    ] {
+        let from = Instant::now();
+        tokio::time::sleep(at * second).await;
+        let moved = |attempts| match attempts {
+            Attempts::Before(before) => Attempts::Before(Before {
+                next: from + 60 * second,
+                ..before
+            }),
+            other => other,
+        };
+        assert_eq!(moved(all).now(), Some(n(expected)), "{at}");
+        assert_eq!(moved(few).now(), Some(n(expected.min(2))), "{at}");
+        assert_eq!(moved(some).now(), Some(n(expected.max(3))), "{at}");
+    }
+    assert_eq!(Attempts::Budget.now(), None);
+    assert_eq!(Attempts::Most(n(2)).now(), Some(n(2)));
 }

@@ -18,15 +18,23 @@
 //! Several requests to one device can be kept together (#3231), so no
 //! other request to it goes between them, and go ahead of the ones that
 //! wait ([`RequestLimits::together`]).
+//!
+//! The devices behind a router share the path to their network, which the
+//! client gives to one confirmed request at a time. So a request to one of
+//! them waits for its turn there too, between the device's gate and the
+//! rates (#3188): it takes a place at a rate only once it can leave. The
+//! application's own requests go ahead of a watch's there, by turns.
 
 mod account;
 mod gate;
 mod pace;
+mod path;
 pub mod records;
 mod schedule;
 mod together;
 mod unit;
 
+use self::account::Refund;
 pub use self::account::{Account, TokenBucket, charged, refund};
 pub use self::together::TogetherOptions;
 pub use bacnet_types::error::TogetherError;
@@ -44,6 +52,8 @@ use tokio::time::Instant;
 
 use self::gate::DeviceGate;
 use self::pace::{Layer, Networks, Slots, Tickets, spacing};
+pub(crate) use self::path::for_a_watch;
+use self::path::{Path, PathTurn};
 use self::schedule::{Class, Ticket};
 pub(crate) use self::unit::kept_together;
 use self::unit::{Unit, UnitTurn};
@@ -62,8 +72,18 @@ pub const METER_WINDOW_SECS: u64 = 10;
 ///
 /// It also holds each device's gate: a one-permit semaphore that a request
 /// to the device holds from before its slot until its answer (see
-/// [`turn`](Self::turn)). The std mutex around the map is held only to look
-/// a gate up, never across an await.
+/// [`turn`](Self::turn)); and for each network behind a router the turn on
+/// the path there, which a request to any of its devices holds as long,
+/// but from after the gate. The std mutexes around the maps are held only
+/// to look one up, never across an await.
+///
+/// Everything that shares these limits shares the turns: the
+/// [`Device`](crate::Device) handles and the watch hubs of one
+/// [`Client`](crate::Client). Those of two clients don't. A renewal of a
+/// managed COV subscription, and a request made on the low-level client
+/// itself, take no turn: one to the same network may still go first there,
+/// and a request that has its turn then waits in the client, its place at
+/// the rates taken.
 pub struct RequestLimits {
     interval: Duration,
     state: Mutex<Slots>,
@@ -71,6 +91,8 @@ pub struct RequestLimits {
     /// overlay replaces the networks' schedules.
     tickets: AtomicU64,
     gates: Arc<Gates>,
+    /// The paths to the networks behind routers, kept once made.
+    paths: Mutex<HashMap<u16, Arc<Path>>>,
     networks: Option<Networks>,
     /// Limits that join these for a while ([`set_overlay`](Self::set_overlay)).
     /// The lock is held only to swap or clone the layer, never across an
@@ -95,15 +117,20 @@ pub struct Overlay {
     pub rates: Vec<(u16, u32)>,
 }
 
-/// A request's turn at its device: the device's gate, held until this is
-/// dropped, on every path out of the request (an answer, an error, or the
-/// request's future dropped). Inside a unit
-/// ([`RequestLimits::together`]) the unit keeps the gate, and the drop lets
-/// its next request go.
+/// A request's turn at its device: the device's gate, and for one behind a
+/// router the turn on the path to its network, held until this is dropped,
+/// on every path out of the request (an answer, an error, or the request's
+/// future dropped). Inside a unit ([`RequestLimits::together`]) the unit
+/// keeps the gate, and the drop lets its next request go. It is one
+/// request's; [`RequestLimits::again`] makes it the next one's.
 #[must_use = "the device's gate is held only while the turn lives"]
 pub struct Turn {
+    // Dropped in this order, though any would do.
+    path: Option<PathTurn>,
+    unit: Option<UnitTurn>,
     _gate: Option<OwnedSemaphorePermit>,
-    _unit: Option<UnitTurn>,
+    /// The device's network.
+    network: u16,
 }
 
 /// How long the meter remembers a request.
@@ -117,6 +144,7 @@ impl RequestLimits {
             state: Mutex::new(Slots::default()),
             tickets: AtomicU64::new(0),
             gates: Arc::default(),
+            paths: Mutex::default(),
             networks: None,
             overlay: Mutex::new(None),
         }
@@ -182,12 +210,24 @@ impl RequestLimits {
         gate
     }
 
+    /// The path to `network`, none to the local one.
+    fn path(&self, network: u16) -> Option<Arc<Path>> {
+        (network != 0).then(|| Arc::clone(self.paths.locked().entry(network).or_default()))
+    }
+
     /// Run `future` with the requests it makes to `device` kept together:
     /// no other request to `device` under these limits goes between them.
     /// [`Device::together`](crate::Device::together) is the same for a
     /// handle, and says how the requests go; this is for a front end that
     /// holds no [`Client`](crate::Client), and so names the `longest` time
-    /// the device is held itself, counted from when the unit has its gate.
+    /// the device is held itself, counted from when the unit has its gate,
+    /// and behind a router from when its first request could also have its
+    /// turn on the path.
+    ///
+    /// Units go ahead of all other requests at the rates. So those that
+    /// follow one another without a pause can take the whole rate, and leave
+    /// none of it to other requests, a watch hub's polls included. A pause
+    /// between them makes room for the others.
     ///
     /// ```
     /// # use std::time::Duration;
@@ -222,20 +262,39 @@ impl RequestLimits {
             .await
     }
 
-    /// Wait for `device`'s gate, then for this request's slot under its
-    /// network's rate (when the limits pace networks) and the global one.
-    /// The turn holds the gate until it is dropped, so keep it for exactly
-    /// the one request: a job that takes a second turn while holding the
-    /// first waits on itself.
+    /// Wait for `device`'s gate, for one behind a router then for the turn
+    /// on the path to its network, and then for this request's slot under
+    /// its network's rate (when the limits pace networks) and the global
+    /// one. The turn holds the gate and the path until it is dropped, so
+    /// keep it for exactly the one request.
+    ///
+    /// **A job that holds a turn and takes a second one waits for ever**, for
+    /// the same device, and for another device on the same network behind a
+    /// router. For several requests to one device make the turn the next
+    /// one's with [`again`](Self::again). Drop it before asking another
+    /// device on that network.
     ///
     /// The caller's token, when its [`Account`] has a bucket, comes first,
     /// so a caller waiting for its own rate doesn't hold the device's gate.
-    /// The gate comes next so a request queued behind another one to the
-    /// same device holds no slot meanwhile. The wait is cancel-safe: a
-    /// dropped wait leaves the semaphore's queue. While requests kept
-    /// [`together`](Self::together) wait for the gate, this one lets them
-    /// go first, giving up the gate and its slot if it had them and hasn't
-    /// gone.
+    /// The gate and the path come next so a request queued behind another
+    /// one to the same device, or to the same network behind a router, holds
+    /// no slot meanwhile. The wait is cancel-safe: a dropped wait leaves the
+    /// queues. One that nobody polls is handed the gate all the same, and
+    /// waits for the path without holding it up. While requests kept
+    /// [`together`](Self::together) wait for the gate or the path, this one
+    /// lets them go first, giving up what they wait for and its slot if it
+    /// had them and hasn't gone. On the path new units, requests like this
+    /// one and those of a watch [`Hub`](crate::watch::hub::Hub) go in turn
+    /// where all of them wait, in this order at first; but once a request
+    /// like this one or a hub's was out for a second or longer, a unit is
+    /// next. So this one waits there for the request that is out, for units
+    /// that have begun, and then, for itself and for each like it that came
+    /// before, for one more unit, or two where such requests go unanswered,
+    /// and one request of a hub's at the most.
+    ///
+    /// While it waits for its slot with the path in hand, nothing else goes
+    /// to that network. Units that follow one another without a pause can
+    /// make that long, as [`together`](Self::together) says.
     ///
     /// # Errors
     ///
@@ -254,50 +313,132 @@ impl RequestLimits {
             .and_then(|unit| unit.of(&self.gates, device, &gate));
         if let Some(unit) = own {
             let mut wait = unit.turn(self, (network, &gate), agent);
-            let turn = paid(account.as_deref(), Some(unit), wait.as_mut()).await?;
-            return Ok(Turn {
-                _gate: None,
-                _unit: Some(turn),
-            });
+            return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
         }
-        let permit = if let Some(unit) = &inside {
+        if let Some(unit) = &inside {
             let mut wait = unit.elsewhere(self, (network, &gate), agent);
-            paid(account.as_deref(), Some(unit), wait.as_mut()).await?
-        } else {
-            let wait = pin!(self.single((network, &gate), agent, false, None));
-            paid(account.as_deref(), None, wait).await?
-        };
-        Ok(Turn {
-            _gate: permit,
-            _unit: None,
-        })
+            return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
+        }
+        let wait = pin!(self.single((network, &gate), agent, false, None));
+        paid(account.as_deref(), None, wait).await
     }
 
-    /// A slot for one more request while the caller already holds its
-    /// device's turn, as a log page's later requests do: the caller's
-    /// token, then `network`'s rate and the global rate, charged as a
-    /// request of its own.
+    /// Make `turn`, whose request has ended, that of one more to the same
+    /// device, as a log page's later requests are: the caller's token, the
+    /// turn on the path for a device behind a router, waited for anew as
+    /// others may have come, and slots under the rates, charged as a request
+    /// of its own. The device's gate is kept throughout.
+    ///
+    /// ```
+    /// # use bacnet_ops::DeviceAddress;
+    /// # use bacnet_ops::limits::{RequestLimits, TogetherError};
+    /// # async fn f(limits: &RequestLimits, device: &DeviceAddress) -> Result<(), TogetherError> {
+    /// let turn = limits.turn(device).await?;
+    /// // Send one request and wait for its answer here.
+    /// let turn = limits.again(turn).await?;
+    /// // And the next one, with no other to the device between them.
+    /// drop(turn);
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
     /// Only inside [`together`](Self::together), and with nothing sent or
     /// charged: [`TogetherError::TimeOver`] once its longest time is over.
-    pub async fn slot(&self, network: Option<u16>) -> Result<(), TogetherError> {
+    /// The turn is given up then, as it is when the wait is dropped.
+    ///
+    /// Behind a router the wait can take as long as other devices there
+    /// leave requests unanswered. A write that the request before it allows
+    /// goes by [`again_keeping_path`](Self::again_keeping_path) instead.
+    pub async fn again(&self, mut turn: Turn) -> Result<Turn, TogetherError> {
+        // Others go meanwhile.
+        turn.path = None;
+        let network = turn.network;
+        let account = account::current();
+        let agent = account.as_deref().is_some_and(Account::is_agent);
+        let inside = unit::current();
+        turn.path = if let Some(own) = &turn.unit {
+            let mut wait = own.again(self, network, agent);
+            paid(account.as_deref(), Some(own.unit()), wait.as_mut()).await?
+        } else if let Some(unit) = &inside {
+            let mut wait = unit.again(self, network, agent);
+            paid(account.as_deref(), Some(unit), wait.as_mut()).await?
+        } else {
+            let mut tickets = Tickets::new(Class::Other);
+            let wait = pin!(self.placed(network, &mut tickets, agent, || None));
+            paid(account.as_deref(), None, wait).await?
+        };
+        Ok(turn)
+    }
+
+    /// [`again`](Self::again), for a request that none of ours may come
+    /// before, as a write whose target was just read: the turn on the path
+    /// to a network behind a router is kept too, so nothing under these
+    /// limits goes there in between. All others to that network wait
+    /// meanwhile, so use it for no more than such a pair. As with a request
+    /// that is out, they do so whether or not the wait is polled.
+    ///
+    /// So it waits for as little as it can: for a slot under the rates,
+    /// which it takes as the later requests of a unit do. Only those of
+    /// units that have begun go before it there, and only if they came
+    /// before the turn's first request. It doesn't wait for the caller's
+    /// token. It owes that, and the caller's next request waits for one
+    /// more; if it doesn't go, it owes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`again`](Self::again).
+    pub async fn again_keeping_path(&self, turn: Turn) -> Result<Turn, TogetherError> {
+        let start = Instant::now();
+        let account = account::current();
+        let agent = account.as_deref().is_some_and(Account::is_agent);
+        // Not waited for, as the network would wait too.
+        let bucket = account.as_deref().and_then(Account::bucket);
+        let token = bucket.and_then(TokenBucket::book).map(|(token, _)| token);
+        let mut tickets = Tickets::keeping(turn.path.as_ref().map(PathTurn::ask));
+        let network = Some(turn.network);
+        let own = turn.unit.as_ref().map(|own| Arc::clone(own.unit()));
+        match own.or_else(unit::current) {
+            Some(unit) => unit.paced(self, network, tickets, agent).await?,
+            None => self.pace(network, &mut tickets, agent, None).await?,
+        }
+        if let Some(path) = &turn.path {
+            path.goes();
+        }
+        went(account.as_deref(), token, start);
+        Ok(turn)
+    }
+
+    /// Wait for the slot of a request that is no one device's, as a Who-Is
+    /// is, and so takes no turn: the caller's token, then the rate of the
+    /// `network` it goes to, if that is a single one, and the global rate. It
+    /// waits for no device and for no path, so a device that doesn't answer
+    /// holds up none of these. A request to a device takes a
+    /// [`turn`](Self::turn), and a later one in the same turn takes it
+    /// [`again`](Self::again).
+    ///
+    /// # Errors
+    ///
+    /// Only inside [`together`](Self::together), and with nothing sent or
+    /// charged: [`TogetherError::TimeOver`] once its longest time is over.
+    pub async fn without_turn(&self, network: Option<u16>) -> Result<(), TogetherError> {
         let inside = unit::current();
         let account = account::current();
         let agent = account.as_deref().is_some_and(Account::is_agent);
+        let mut tickets = Tickets::new(Class::Other);
         if let Some(unit) = &inside {
-            let (unit, class) = unit.further(network);
-            let mut wait = unit.slot(self, network, class, agent);
+            let mut wait = unit.paced(self, network, tickets, agent);
             return paid(account.as_deref(), Some(unit), wait.as_mut()).await;
         }
-        let mut tickets = Tickets::new(Class::Other);
         let wait = pin!(self.pace(network, &mut tickets, agent, None));
         paid(account.as_deref(), None, wait).await
     }
 
-    /// Wait until `device`'s gate is free and a request could go at once,
-    /// taking neither; see [`wait_free`](Self::wait_free) for why. Inside
+    /// Wait until `device`'s gate is free and a request could go at once as
+    /// far as the global rate goes, taking neither; whether the path to a
+    /// network behind a router is free isn't asked. See
+    /// [`wait_free`](Self::wait_free) for why. Inside
     /// [`together`](Self::together) it never waits for requests kept
     /// together: for the device they are kept at it returns at once, as
     /// the next request takes the next place ahead of the others, and it
@@ -319,30 +460,19 @@ impl RequestLimits {
         layer.map_or(self.interval, |layer| layer.interval.max(self.interval))
     }
 
-    /// Wait for this request's slot under the rate cap alone; a request to
-    /// a device takes a [`turn`](Self::turn), which includes one. The call's
-    /// [`Account`], if any, is charged as by [`slot`](Self::slot).
-    ///
-    /// # Errors
-    ///
-    /// As [`slot`](Self::slot).
-    pub async fn acquire(&self) -> Result<(), TogetherError> {
-        self.slot(None).await
-    }
-
     /// Wait until a request could go at once, without reserving a slot: a
     /// caller that decides only then what to send (the name reads) spends
     /// no slot on work withdrawn while it waited.
     ///
-    /// That holds only while the caller doesn't await between this and its
-    /// [`acquire`](Self::acquire): deciding what to send must be
+    /// That holds only while the caller doesn't await between this and the
+    /// request's [`turn`](Self::turn): deciding what to send must be
     /// synchronous (the TUI's name reads take their batch under a std
     /// mutex). An await there lets other jobs book the free slot first, and
     /// the caller's request then waits for a later one, for rows that may
     /// have been withdrawn meanwhile.
     ///
     /// Inside [`together`](Self::together) it ends, at the latest, when the
-    /// longest time does: [`acquire`](Self::acquire) then says so.
+    /// longest time does: [`turn`](Self::turn) then says so.
     pub async fn wait_free(&self) {
         match unit::current() {
             Some(unit) => drop(Box::pin(unit.within(self.place_free())).await),
@@ -410,6 +540,13 @@ async fn paid<R>(
         (None, _) => None,
     };
     let granted = wait.await?;
+    went(account, token, start);
+    Ok(granted)
+}
+
+/// A request that waited since `start` goes now, for its `token`: charge it
+/// to its `account`.
+fn went(account: Option<&Account>, token: Option<Refund<'_>>, start: Instant) {
     if let Some(token) = token {
         token.keep();
     }
@@ -417,7 +554,7 @@ async fn paid<R>(
         account.count_request();
         account::waited(account, start.elapsed());
     }
-    Ok(granted)
+    path::goes_now();
 }
 
 #[cfg(test)]

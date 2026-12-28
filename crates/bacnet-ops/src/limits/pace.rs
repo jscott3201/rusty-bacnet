@@ -1,23 +1,26 @@
 //! The rates a request waits for: its network's, when the limits pace
 //! networks, then the global one, each a [`Schedule`] of places behind a
-//! lock held only to look at it or change it, never across an await.
+//! lock held only to look at it or change it, never across an await. One to
+//! a device behind a router has the turn on its path first ([`path`]), so
+//! no place is taken for a request that can't leave.
+//!
+//! [`path`]: super::path
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
 use bacnet_types::sync::MutexExt;
-use tokio::sync::OwnedSemaphorePermit;
-use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
 use super::gate::DeviceGate;
+use super::path::{Ask, Path, PathTurn, Rank};
 use super::schedule::{Class, Place, Schedule, Ticket};
-use super::{METER_WINDOW, RequestLimits, TogetherError};
+use super::{METER_WINDOW, RequestLimits, TogetherError, Turn};
 
 /// An [`Overlay`](super::Overlay) in force.
 pub(super) struct Layer {
@@ -169,11 +172,20 @@ impl<'a> Hold<'a> {
     }
 
     /// Wait for the place's instant, `at` as booked, or later where a unit
-    /// goes ahead of it. One at or past `until` isn't waited for.
-    async fn come(&mut self, mut at: Instant, until: Option<Instant>) -> Result<(), TogetherError> {
+    /// goes ahead of it. One at or past `until` isn't waited for. The `path`
+    /// whose turn the request has learns when it is to go.
+    async fn come(
+        &mut self,
+        mut at: Instant,
+        until: Option<Instant>,
+        path: Option<&PathTurn>,
+    ) -> Result<(), TogetherError> {
         loop {
             if until.is_some_and(|until| at >= until) {
                 return Err(TogetherError::TimeOver);
+            }
+            if let Some(path) = path {
+                path.comes(at);
             }
             tokio::time::sleep_until(at).await;
             match self.on(|schedule| schedule.due(Instant::now(), self.ticket)) {
@@ -222,10 +234,22 @@ impl Drop for Hold<'_> {
     }
 }
 
-/// One request's tickets, one a rate. Each is drawn as the request first
-/// books under that rate, in the lock of its schedule, so while no unit goes
-/// ahead of any, requests go in the order they book. A request that gives
-/// its place back for a unit keeps them, and with them its order.
+/// One request's tickets, one a rate, by whose numbers requests that rank
+/// alike go in order there.
+///
+/// To the local network a number is drawn as the request first books under
+/// that rate, in the lock of its schedule, so there they go in the order
+/// they book: one that waited for its network's rate goes behind those
+/// booked at the global rate meanwhile.
+///
+/// One to a device behind a router draws a single number as it first waits
+/// for the turn on its path, and has it there and at both rates: it goes in
+/// the order it came, though it can't book before it has the turn. Else
+/// those that wait for one path would share one seat in the global rate's
+/// queue, each going to the end of it as the one before has gone.
+///
+/// One that gives its place or its turn back to another keeps its numbers,
+/// and with them its order.
 pub(super) struct Tickets {
     class: Class,
     network: Option<u64>,
@@ -239,6 +263,69 @@ impl Tickets {
             class,
             network: None,
             global: None,
+        }
+    }
+
+    /// Those of one more request in the turn that one asked for as `ask`, on
+    /// its path if it has any. It goes ahead at the rates as a unit's later
+    /// requests do, for the network waits meanwhile, and among those of all
+    /// that came after that one.
+    pub(super) fn keeping(ask: Option<Ask>) -> Self {
+        let number = ask.map(|ask| ask.number);
+        Self {
+            class: Class::Later,
+            network: number,
+            global: number,
+        }
+    }
+
+    /// Those it books its places with while a unit `waits` for the turn on
+    /// the path that it has: as a unit's first request would, so that one
+    /// isn't held up by it for want of a place.
+    fn hurried(&self, waits: bool) -> Self {
+        let class = if waits { Class::First } else { self.class };
+        Self {
+            class: class.min(self.class),
+            ..*self
+        }
+    }
+
+    /// What it asks for the turn on its path as, its number drawn from
+    /// `next` if there is none yet.
+    pub(super) fn on_path(&mut self, next: &AtomicU64) -> Ask {
+        let number = ticket(self.class, &mut self.network, next).number;
+        self.global = Some(number);
+        Ask {
+            rank: Rank::of(self.class),
+            number,
+        }
+    }
+}
+
+/// The places one request has at the rates, their instants come. It goes in
+/// them ([`Places::go`]), or gives them back.
+struct Places<'a> {
+    limits: &'a RequestLimits,
+    /// `None` when its network has no rate.
+    network: Option<Hold<'a>>,
+    /// `None` when there is no global cap.
+    global: Option<Hold<'a>>,
+    agent: bool,
+}
+
+impl Places<'_> {
+    /// The request goes now.
+    fn go(self) {
+        match self.global {
+            Some(hold) => hold.go(),
+            None => {
+                let mut state = self.limits.state.locked();
+                state.schedule.unspaced();
+                state.went(Instant::now(), self.agent);
+            }
+        }
+        if let Some(hold) = self.network {
+            hold.go();
         }
     }
 }
@@ -263,34 +350,103 @@ impl RequestLimits {
         until: Option<Instant>,
     ) -> Result<(), TogetherError> {
         let layer = self.layer();
+        let places = self.places(layer.as_deref(), (network, None), tickets, agent, until);
+        places.await?.go();
+        Ok(())
+    }
+
+    /// [`pace`](Self::pace) up to the instant the request may go, under
+    /// `layer`, the overlay in force, to `network` and with the turn on the
+    /// `path` there. Dropped, or for a request that doesn't go, the places
+    /// go back.
+    async fn places<'a>(
+        &'a self,
+        layer: Option<&'a Layer>,
+        (network, path): (Option<u16>, Option<&PathTurn>),
+        tickets: &mut Tickets,
+        agent: bool,
+        until: Option<Instant>,
+    ) -> Result<Places<'a>, TogetherError> {
+        if until.is_some_and(|until| until <= Instant::now()) {
+            return Err(TogetherError::TimeOver);
+        }
         let networks = layer
-            .as_deref()
             .map(|layer| &layer.networks)
             .or(self.networks.as_ref());
-        // Kept until the request goes: given back if it doesn't.
-        let mut on_network = None;
+        let mut places = Places {
+            limits: self,
+            network: None,
+            global: None,
+            agent,
+        };
         if let (Some(networks), Some(network)) = (networks, network)
             && let Some((mut hold, at)) = networks.book(network, || {
                 ticket(tickets.class, &mut tickets.network, &self.tickets)
             })
         {
-            hold.come(at, until).await?;
-            on_network = Some(hold);
+            hold.come(at, until, path).await?;
+            places.network = Some(hold);
         }
-        let interval = self.global_spacing(layer.as_deref());
-        if interval.is_zero() {
-            let mut state = self.state.locked();
-            state.schedule.unspaced();
-            state.went(Instant::now(), agent);
-        } else {
+        let interval = self.global_spacing(layer);
+        if !interval.is_zero() {
             let (mut hold, at) = self.book(interval, tickets, agent);
-            hold.come(at, until).await?;
-            hold.go();
+            hold.come(at, until, path).await?;
+            places.global = Some(hold);
         }
-        if let Some(hold) = on_network {
-            hold.go();
+        Ok(places)
+    }
+
+    /// The turn on the path to `network`, `None` on the local one, and then
+    /// the places of one request there, which goes with it. `until` is asked
+    /// once the request has the turn, for [`pace`](Self::pace)'s: a unit's
+    /// time may begin then.
+    pub(super) async fn placed(
+        &self,
+        network: u16,
+        tickets: &mut Tickets,
+        agent: bool,
+        until: impl Fn() -> Option<Instant>,
+    ) -> Result<Option<PathTurn>, TogetherError> {
+        let Some(path) = self.path(network) else {
+            self.pace(Some(network), tickets, agent, until()).await?;
+            return Ok(None);
+        };
+        // On the heap: a request on the local network doesn't pay for the
+        // size of this.
+        let routed = Box::pin(self.routed(&path, network, tickets, agent, until));
+        routed.await.map(Some)
+    }
+
+    /// [`placed`](Self::placed) on `path`. A request that loses the turn to
+    /// one that goes before it, as it hasn't gone, gives its place back and
+    /// waits for both again. As a unit begins to wait for the turn it gives
+    /// that back too, for an earlier one.
+    async fn routed(
+        &self,
+        path: &Arc<Path>,
+        network: u16,
+        tickets: &mut Tickets,
+        agent: bool,
+        until: impl Fn() -> Option<Instant>,
+    ) -> Result<PathTurn, TogetherError> {
+        let ask = tickets.on_path(&self.tickets);
+        loop {
+            let turn = path.turn(ask).await;
+            while !turn.is_lost() {
+                let waits = turn.unit_waits();
+                let mut tickets = tickets.hurried(waits);
+                let layer = self.layer();
+                let on = (Some(network), Some(&turn));
+                let places = self.places(layer.as_deref(), on, &mut tickets, agent, until());
+                let places = unless(pin!(places), pin!(turn.interrupted(!waits))).await;
+                if let Some(places) = places.transpose()?
+                    && turn.goes()
+                {
+                    places.go();
+                    return Ok(turn);
+                }
+            }
         }
-        Ok(())
     }
 
     /// Book a request its place under the global rate, `interval` wide, and
@@ -303,10 +459,10 @@ impl RequestLimits {
         (Hold::new(Owner::Global(self), ticket), at)
     }
 
-    /// `gate` and a place on `network` for one request that is no unit's
-    /// own. While a unit waits at the gate it gives the gate back, and its
-    /// place if it had one, and queues again behind the unit, then takes
-    /// its place in the order it first came in.
+    /// `gate`, the turn on the path to `network` and a place for one request
+    /// that is no unit's own. While a unit waits at the gate it gives the
+    /// gate back, and its turn and its place if it had them, and queues
+    /// again behind the unit, then takes them in the order it first came in.
     ///
     /// Inside a unit for another device (`inside`) it doesn't wait for a
     /// unit at the gate, nor for a place at or past `until`: it fails.
@@ -316,19 +472,25 @@ impl RequestLimits {
         agent: bool,
         inside: bool,
         until: Option<Instant>,
-    ) -> Result<Option<OwnedSemaphorePermit>, TogetherError> {
+    ) -> Result<Turn, TogetherError> {
         if inside && gate.claimed() {
             return Err(TogetherError::GateHeld);
         }
+        let turn = |path, gate| Turn {
+            path,
+            unit: None,
+            _gate: gate,
+            network,
+        };
         let mut permit = gate.pass().await;
         let mut tickets = Tickets::new(Class::Other);
         loop {
             let mut arrival = pin!(gate.arrival());
             arrival.as_mut().enable();
             if !gate.claimed() {
-                let paced = pin!(self.pace(Some(network), &mut tickets, agent, until));
-                if let Some(paced) = unless(paced, arrival).await {
-                    return paced.map(|()| permit);
+                let placed = pin!(self.placed(network, &mut tickets, agent, || until));
+                if let Some(placed) = unless(placed, arrival).await {
+                    return placed.map(|path| turn(path, permit));
                 }
             }
             if inside {
@@ -336,9 +498,11 @@ impl RequestLimits {
             }
             let Some(held) = permit.take() else {
                 // Closed by somebody: no gate, so nothing to give back.
-                self.pace(Some(network), &mut tickets, agent, until).await?;
-                return Ok(None);
+                let placed = self.placed(network, &mut tickets, agent, || until);
+                return placed.await.map(|path| turn(path, None));
             };
+            // The turn has gone back, with the wait for the places: none is
+            // held while this waits for the gate.
             permit = gate.requeue(held).await;
         }
     }
@@ -347,7 +511,7 @@ impl RequestLimits {
 /// `future`'s output, unless `stop` comes first; `future` wins a tie.
 pub(super) async fn unless<F: Future>(
     mut future: Pin<&mut F>,
-    mut stop: Pin<&mut Notified<'_>>,
+    mut stop: Pin<&mut impl Future<Output = ()>>,
 ) -> Option<F::Output> {
     std::future::poll_fn(|cx| {
         if let Poll::Ready(output) = future.as_mut().poll(cx) {

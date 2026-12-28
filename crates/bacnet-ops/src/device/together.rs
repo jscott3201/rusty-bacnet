@@ -52,6 +52,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// behind it move back by one, so the rates hold and no place is kept
     /// while an answer is awaited.
     ///
+    /// So calls that follow one another without a pause can take the whole
+    /// rate, and leave none of it to other requests, a watch hub's polls
+    /// included. A pause between them makes room for the others.
+    ///
     /// Keep `future` short, and wait in it for nothing but its own
     /// requests: every other request to the device waits for it, so waiting
     /// for another task that asks the device waits until the longest time.

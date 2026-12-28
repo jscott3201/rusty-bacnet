@@ -37,7 +37,7 @@ pub(super) fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
 }
 
 /// A trend log holding `records` REAL samples, one a minute from midnight.
-fn trend(records: u8) -> TrendLogObject {
+pub(crate) fn trend(records: u8) -> TrendLogObject {
     let mut log = TrendLogObject::new(1, "Zone Temp Log", 100).unwrap();
     for minute in 0..records {
         log.add_record(BACnetLogRecord {

@@ -312,7 +312,7 @@ fn answered_by(done: &Done) -> bool {
         Answer::Is(_) | Answer::Has(_) | Answer::Not | Answer::Unclear => true,
     };
     match done {
-        Done::Started { started, .. } => {
+        Done::Started(_, started) => {
             let first = matches!(started.first, Some(Ok(_)));
             let own = |error| !unreachable(error) && !failed_locally(error);
             first
