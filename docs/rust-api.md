@@ -15295,13 +15295,9 @@ it was last asked; the next asks for one of its points, and so on by turns.
   `check_every` set, nothing is sent between renewals, so the silence is found
   at the next one.
   With the client's default timeout and retries (6 s, three), a device that is
-  gone is reported 30 s after the request. A link that loses answers wants a
-  larger `n`; each probe takes one timeout more. A device behind a router is
-  silent too while no router to its network is known any more, whatever
-  `watch::hub::WatchOptions::missing` says: that setting is for a point whose
-  device no way was ever known to. Only the device's row in the discovery table
-  names that router, so when there is none and the table is full (4,096
-  addresses), the `note` of each point named by the device's address says so.
+  gone is reported 30 s after the request; behind a router it can take longer
+  (see "Behind a router"). A link that loses answers wants a larger `n`; each
+  probe takes one timeout more.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
@@ -15328,9 +15324,9 @@ it was last asked; the next asks for one of its points, and so on by turns.
   retries, if that is longer. This holds for the points of one hub. It costs one
   request more in a poll for each time they were halved, or two where the check
   reads of two such groups fall into one poll, and ends when one of these points
-  goes, falls silent or is read for other properties. Once an hour they are asked together again,
-  after a poll and with as much time as the test of a size has: answered, they
-  stay together.
+  goes, falls silent or is read for other properties. Once an hour they are asked
+  together again, after a poll and with as much time as the test of a size has:
+  answered, they stay together.
 
 One poll sends at most four such requests that go unanswered, so an object
 that never answers doesn't hold up the others for long. The points it didn't
@@ -15363,6 +15359,60 @@ fewer than the device needed last. At the defaults, with 10 s between polls, a
 point that alone takes two attempts is found again, and one that takes three
 isn't while other points are polled. A longer poll interval leaves room for
 more, and with no other point to poll or to check it has them all.
+
+**Behind a router.** One confirmed request at a time goes to a network behind a
+router, so one that isn't answered holds up every device there. The hub keeps
+that short:
+
+- **One attempt a turn.** The hub repeats a read or a subscription itself,
+  where the client would do it for a local device. Each attempt takes a turn of
+  its own on the path ([the order of the requests](#the-order-of-the-requests)),
+  up to as many as the client's settings allow, and other requests go between.
+  A device that needs two attempts has two in each turn. One that never
+  answered yet has one attempt, and then all of them in one turn.
+- **What may go unanswered takes a quarter of the time.** After a request to a
+  device that didn't answer its last one, the next such request waits three
+  times as long as that took, so the path is free for the others meanwhile. If
+  nobody else wants the path, a device in doubt is asked sooner, and a silent
+  device or point isn't. So many silent devices take no more of the path than
+  one does, and each is asked in turn. With the default settings a probe takes
+  6 s and one with every attempt 24 s, so the next goes 18 s or 72 s later at
+  the earliest.
+- **An ask gives way to the polls.** One of a silent device or point, or the
+  test of a size, goes between two polls of its device only if it is over
+  before the next. If none found the time for a minute, the next goes all the
+  same, and one poll is late by it.
+- **The way is kept.** The client forgets a device ten minutes after its last
+  word, and the router to it as well. The hub then uses the last router it
+  knew, or the one that an announcement from that network came through since.
+  So neither a long poll interval nor a long silence takes a point's way.
+  Only a point whose device no router was ever known for is `Missing`, and
+  `watch::hub::WatchOptions::missing` says what becomes of it. A device's row in
+  the discovery table names that router, so where that table is full (4,096
+  addresses) the `note` of a point named by its address says so.
+- **They come back together.** Once one silent device answers again, the others
+  on its network are probed at once, one after another.
+
+These times are of runs on simulated time, with one healthy device beside those
+that go silent at the same moment. The first of each pair is with the default
+settings, the second with a timeout of 3 s, no retries and polls every 5 s:
+
+| Devices that go silent | The last is reported after | The healthy one's oldest value |
+|---|---|---|
+| 1 | 40 s, 14 s | 16 s, 8 s |
+| 5 | 159 s, 49 s | 40 s, 20 s |
+| 10 | 308 s, 93 s | 70 s, 35 s |
+
+Once they are known to be silent, no value of the healthy one gets older than
+34 s or 8 s, which is the poll interval and one ask with every attempt. If ten
+are silent as the watch starts, a healthy one after them has its first value
+after 60 s or 30 s, and the last is reported after 6 minutes or 90 s. Thirty
+that answer again after half an hour are all read within 6 s or 3 s.
+
+A device or a point that needs more than one timeout is found by a request with
+more attempts. As the watch starts that is the device's second one. One that got
+slow later, or a single slow object of a quick device, waits for the fourth ask
+in a row, which can take minutes where others are silent too.
 
 **What silence means (#3137).** Without check reads, a subscribed point that
 gets no update is current only as far as its device keeps notifying: silence
@@ -15869,7 +15919,14 @@ routine that sends one unit after another, stops the other two:
   one of the others waits. Where a unit that has begun leaves pauses between
   its requests, the others go in those too, before the next unit.
 
-A request that isn't answered can take all the attempts it has.
+A request of the application's own that isn't answered can take all the
+attempts it has. A hub's goes with as many as its device needs, one for nearly
+every device, and again in a later turn. Where it may take more in one turn, it
+doesn't go while a unit waits: no unit waits for all the attempts of a hub's
+request, and where units follow each other without a pause such a request waits
+as long as they come. Among the hubs' requests, those to devices that answered
+their last one go first; the others wait for each other, as "Behind a router"
+under [watching points](#watching-points) says.
 
 The gate and the turn are held until the answer, the error or the drop of
 the request's future. A request that nobody polls is never given the turn on

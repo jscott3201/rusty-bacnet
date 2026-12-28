@@ -82,7 +82,9 @@ pub(super) async fn start_at(
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_secs(timeout))
         .with_apdu_retries(retries);
-    Lab::start_holding((3, place), options, ClientOptions::default(), requests).await
+    let mut lab = Lab::start_holding((3, place), options, ClientOptions::default(), requests).await;
+    lab.rest();
+    lab
 }
 
 /// [`start`], and nothing names the device at the address.

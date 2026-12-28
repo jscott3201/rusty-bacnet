@@ -27,15 +27,16 @@
 //! the question which instance the device is, for a device that leaves it
 //! unanswered ([`presence`](super::presence)).
 //!
-//! **The gap.** All of these asks go one job at a time after a poll, or at
-//! the instant of one with nothing to read, once nothing else is queued:
-//! first the unproven points, all in one job, and then by two turns, so that
-//! many of one kind don't keep the other waiting. One turn is the silent
-//! points'. The other is that of what the polls leave out, ask in two or in
-//! smaller requests: the properties, the question, the test of the request
-//! size ([`Client::take_size_test`]) and those of points asked in two
-//! ([`splits`]). Whatever comes of the ask, the next goes an interval later
-//! at the earliest.
+//! **The gap.** All of these asks go one job at a time after a poll, or at the
+//! instant of one with nothing to read, once nothing else is queued. Behind a
+//! router one may wait there for its turn, until the next poll has to go
+//! before it ([`job`](super::job)). The unproven points go first, all in one
+//! job. Then there are two turns, so that many of one kind don't keep the
+//! other waiting. One turn is the silent points'. The other is that of what
+//! the polls leave out, ask in two or in smaller requests: the properties, the
+//! question, the test of the request size ([`Client::take_size_test`]) and
+//! those of points asked in two ([`splits`]). Whatever comes of the ask, the
+//! next goes an interval later at the earliest.
 //!
 //! **The longest wait.** Within a turn the one that has waited longest goes,
 //! and once it went it is due again only later than those waiting. So each
@@ -69,7 +70,15 @@
 //! them wait longer, for each fourth ask of one and each test of a size,
 //! which go as often as its polls do at least: a point that answers as the
 //! others do is never out for good ([`Device::attempts`]), nor is a size it
-//! takes.
+//! takes. The same goes for an ask that found no turn behind a router for a
+//! minute ([`Device::made_room`]).
+//!
+//! **What is known not to answer** goes as a quiet job, which behind a router
+//! leaves the path to the others: an ask of a silent object or property, and
+//! the question if the device left it unanswered the last time. An unproven
+//! point may be healthy, and a device that answered the question, if with no
+//! name, will answer it again, while following points wait for that. Both go
+//! in the watches' turn there, as a poll does.
 //!
 //! [`splits`]: super::splits
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff

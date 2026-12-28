@@ -2,10 +2,12 @@
 //! while something better is to go (#3188).
 //!
 //! A **quiet** job is for what is known not to answer: a silent device's
-//! probe, an ask of a silent object or property, the test of a size or a
-//! split. Behind a router its first request waits until nobody else wants
-//! the path, and that long again after the last such one, which may take
-//! minutes. So until that goes the scheduler **puts it off** for whatever
+//! probe, an ask of a silent object or property, the question which instance
+//! the device is if it left that unanswered the last time, the test of a size
+//! or a split. Behind a router its first request waits until the path had
+//! three times as long for the others as the last such one of any device
+//! there took ([`path`](crate::limits)), and for those before it, which may
+//! take minutes. So until that goes the scheduler **puts it off** for whatever
 //! else is to go to the device: a poll that is due, a start or a cancel, a
 //! question that an announcement cued. What it stood for is due again then,
 //! as before it was made, and its place in line on the path is kept

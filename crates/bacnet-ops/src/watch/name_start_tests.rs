@@ -626,10 +626,9 @@ async fn spells_one_after_another(n: usize, spells: &[Treats]) {
         poll_every: EVERY * 30,
         ..WatchOptions::default()
     };
-    let mut lab = start(options, REQUESTS[0]).await;
+    let lab = start(options, REQUESTS[0]).await;
     let rpm = !n.is_multiple_of(3);
     lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
-    lab.rest();
     // Whether its last answer was a name, once it gave one.
     let mut named = None;
     // How long the next question may take to come.

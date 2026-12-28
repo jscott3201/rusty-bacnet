@@ -30,7 +30,13 @@
 //!
 //! Alone, the question goes by its own time, however far apart the polls
 //! are, if it is over before the next is due ([`Device::early_job`]), and in
-//! the gap after that poll otherwise.
+//! the gap after that poll otherwise. Behind a router it waits for its turn
+//! on the path as a poll does, or, if the device left it unanswered the last
+//! time, as any request that is known not to be answered
+//! ([`job`](super::job)). In a start it goes there as often as the client's
+//! settings allow, one attempt a turn: with others silent on that network the
+//! start of a device that ignores it can take four times as long as on the
+//! local one, once an hour at the most.
 //!
 //! # A following point without a name
 //!
