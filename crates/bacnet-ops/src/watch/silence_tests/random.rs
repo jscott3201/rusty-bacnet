@@ -22,6 +22,7 @@ use super::{Case, EVERY, LOCAL, REQUESTS, TICK, values};
 
 mod first;
 mod heavy;
+mod routed;
 mod wide;
 
 /// A run's seed and its last phase.

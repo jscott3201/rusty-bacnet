@@ -33,6 +33,10 @@ fn within(
         false => full,
     };
     let mut within = dead.iter().map(takes).sum::<Duration>() + 2 * TICK;
+    if dead.contains(&1) {
+        // Nothing of the device's was heard before it.
+        within += case.first() - case.budget;
+    }
     // The next waits for a poll if one as long would not be over by then:
     // for less than that, and than what is left of the interval.
     let wait = |takes: Duration| takes.min(every.saturating_sub(takes));

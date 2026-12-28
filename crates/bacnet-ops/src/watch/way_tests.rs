@@ -60,11 +60,6 @@ async fn live(leases: &[Lease], run: Duration, what: &str) {
     }
 }
 
-/// The subscriptions device `n` holds.
-fn held(site: &Site, n: u8) -> usize {
-    site.devices.lock().unwrap().by[&n].held.len()
-}
-
 fn lost(sent: &[Sent]) -> usize {
     sent.iter().filter(|sent| sent.lost).count()
 }
@@ -90,10 +85,10 @@ async fn a_way_forgotten_between_two_requests_changes_nothing() {
                 let most = if subscribe { 3 } else { 1 };
                 assert_eq!((sent.len(), lost(&sent)), (most, 0), "{what}: {sent:?}");
             }
-            assert_eq!(held(&site, 1), if subscribe { 3 } else { 0 }, "{what}");
+            assert_eq!(site.held(1), if subscribe { 3 } else { 0 }, "{what}");
             drop(leases);
             tokio::time::sleep(STEP).await;
-            assert_eq!(held(&site, 1), 0, "{what}: cancelled");
+            assert_eq!(site.held(1), 0, "{what}: cancelled");
             site.stop().await;
         }
     }
@@ -140,7 +135,7 @@ async fn the_next_request_takes_a_new_way() {
                 }
                 drop(leases);
                 tokio::time::sleep(STEP).await;
-                assert_eq!(held(&site, 1), 0, "{what}");
+                assert_eq!(site.held(1), 0, "{what}");
                 let sent = site.sent(from);
                 let old = sent.iter().filter(|sent| sent.via == 0).count();
                 assert_eq!(old, lost(&sent), "{what}: {sent:?}");
@@ -187,7 +182,7 @@ async fn a_slot_is_freed_the_way_last_used() {
         let site = site(1, options, requests).await;
         let first = site.lease(1, 1);
         tokio::time::sleep(STEP).await;
-        assert_eq!(held(&site, 1), 1);
+        assert_eq!(site.held(1), 1);
         tokio::time::sleep(QUARTER - 5 * MINUTE).await;
         // While the client has the device's row it holds to the router there,
         // and looks into it first.
@@ -210,10 +205,10 @@ async fn a_slot_is_freed_the_way_last_used() {
         let sent = site.sent(from);
         assert_eq!(lost(&sent), 0, "{sent:?}");
         assert!(sent.iter().all(|sent| sent.via == 1), "{sent:?}");
-        assert_eq!(held(&site, 1), 1);
+        assert_eq!(site.held(1), 1);
         drop((first, watched));
         tokio::time::sleep(STEP).await;
-        assert_eq!(held(&site, 1), 0);
+        assert_eq!(site.held(1), 0);
         site.stop().await;
     }
 }
@@ -327,6 +322,6 @@ async fn a_subscription_asked_for_again_is_one() {
     assert_eq!(objects, [ai(1), ai(2)], "{processes:?}");
     drop(leases);
     tokio::time::sleep(MINUTE).await;
-    assert_eq!(held(&site, 1), 0);
+    assert_eq!(site.held(1), 0);
     site.stop().await;
 }

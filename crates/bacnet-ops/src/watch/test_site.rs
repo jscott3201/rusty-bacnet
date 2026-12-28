@@ -71,8 +71,9 @@ pub(super) struct Device {
     pub(super) refuses_cov: bool,
     /// Its router, of [`ROUTERS`]: what comes to the other is lost.
     pub(super) via: usize,
-    /// The subscriptions it holds: process and object, and their lifetime.
-    pub(super) held: BTreeMap<(u32, ObjectIdentifier), u32>,
+    /// The subscriptions it was asked for and not to end: process and
+    /// object, and when each ends.
+    pub(super) held: BTreeMap<(u32, ObjectIdentifier), Instant>,
 }
 
 /// A confirmed request sent to a device.
@@ -201,6 +202,13 @@ impl Site {
         low.get_device_at(NETWORK, &[n]).await.is_some()
     }
 
+    /// The subscriptions device `n` holds.
+    pub(super) fn held(&self, n: u8) -> usize {
+        let devices = self.devices.locked();
+        let held = devices.by[&n].held.values();
+        held.filter(|until| **until > Instant::now()).count()
+    }
+
     /// What was sent at or after `from`.
     pub(super) fn sent(&self, from: Instant) -> Vec<Sent> {
         let devices = self.devices.locked();
@@ -263,7 +271,11 @@ impl Devices {
                 } else {
                     match asked.is_cancellation() {
                         true => device.held.remove(&key),
-                        false => device.held.insert(key, asked.lifetime.unwrap_or_default()),
+                        false => {
+                            let lifetime = asked.lifetime.expect("a hub's ends");
+                            let until = Instant::now() + Duration::from_secs(lifetime.into());
+                            device.held.insert(key, until)
+                        }
                     };
                     apdu = BytesMut::from(&[0x20, invoke, service][..]);
                 }

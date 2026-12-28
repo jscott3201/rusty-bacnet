@@ -354,8 +354,9 @@ async fn a_healthy_point_that_loses_two_requests_is_soon_back() {
         let point = &start.leases[8];
         wait(SELDOM, "unanswered", || unanswered(point)).await;
         let back = wait(SELDOM, "back", || is_live(point)).await;
+        let first = start.case.waits(EVERY);
         assert!(
-            back <= EVERY + 8 * each + 2 * TICK,
+            back <= first + 8 * each + 2 * TICK,
             "{requests:?}: {back:?}"
         );
         assert!(start.leases[..8].iter().all(unanswered));
