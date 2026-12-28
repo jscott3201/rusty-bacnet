@@ -20,6 +20,16 @@ fn reads(limits: &Arc<RequestLimits>, answer: Duration) -> tokio::task::JoinHand
     })
 }
 
+/// Polls of a device that answers, without a pause, until they are stopped.
+fn polls(limits: &Arc<RequestLimits>, log: &Log) -> tokio::task::JoinHandle<()> {
+    let (limits, log) = (Arc::clone(limits), log.clone());
+    tokio::spawn(async move {
+        loop {
+            hub_ask(&limits, &log, (&there(30), LIVE), "live", ms(100)).await;
+        }
+    })
+}
+
 /// A unit has the gate of `device` until `time` from now, and sends nothing.
 async fn holds(limits: &Arc<RequestLimits>, device: u32, time: Duration) {
     let (limits, device) = (Arc::clone(limits), there(device));
@@ -95,14 +105,7 @@ async fn doubt_and_silence_take_turns_as_each_wait_ends() {
         )
         .await;
     }
-    let polls = {
-        let (limits, log) = (Arc::clone(&limits), log.clone());
-        tokio::spawn(async move {
-            loop {
-                hub_ask(&limits, &log, (&there(30), LIVE), "live", ms(100)).await;
-            }
-        })
-    };
+    let polls = polls(&limits, &log);
     tokio::time::sleep(50 * SECOND).await;
     polls.abort();
     let _ = polls.await;
@@ -125,22 +128,55 @@ async fn doubt_and_silence_take_turns_as_each_wait_ends() {
 /// Six silent devices are due while units have their gates. As one's wait is
 /// over the next one's begins, though the first hasn't gone: so only as many
 /// go in a row as waits ended until the gates are free, and not all six. The
-/// others wait for the time that those took, three times over.
+/// others wait for the time that those took, three times over. Each wait is
+/// as long as the last request that went unanswered says.
 #[tokio::test(start_paused = true)]
 async fn one_wait_makes_one_due() {
+    for out in [1, 2] {
+        let limits = Arc::new(RequestLimits::new(0));
+        let log = Log::new();
+        let one = out * SECOND;
+        hub_ask(&limits, &log, (&there(1), SILENT), "lost", one).await;
+        for n in 1..=6 {
+            holds(&limits, 10 + n, out * ms(9_500)).await;
+            hubs(&limits, &log, (10 + n, SILENT), &format!("{n}"), one).await;
+        }
+        tokio::time::sleep(60 * one).await;
+        // Their waits ended after 4, 7 and 10 times as long.
+        let expected = [("lost", 0), ("1", 10_500), ("2", 11_500), ("3", 12_500)];
+        let expected = expected.map(|(name, at)| (name, u128::from(out) * at));
+        assert_eq!(log.all()[..4], log_of(&expected));
+        let others: Vec<u128> = log.all()[4..].iter().map(|(_, at)| *at).collect();
+        let expected = [22_500, 26_500, 30_500].map(|at| u128::from(out) * at);
+        assert_eq!(others, expected);
+        nothing_left(&limits);
+    }
+}
+
+/// One in doubt is due while a unit has its gate, and polls use the path.
+/// That was the turn of those in doubt: a silent one is due next, and the
+/// other one in doubt after it. The one that was kept waiting goes as soon as
+/// it has its gate.
+#[tokio::test(start_paused = true)]
+async fn one_that_is_due_had_the_turn_of_its_kind() {
     let limits = Arc::new(RequestLimits::new(0));
     let log = Log::new();
+    let polls = polls(&limits, &log);
     hub_ask(&limits, &log, (&there(1), SILENT), "lost", SECOND).await;
-    for n in 1..=6 {
-        holds(&limits, 10 + n, ms(9_500)).await;
-        hubs(&limits, &log, (10 + n, SILENT), &format!("{n}"), SECOND).await;
+    holds(&limits, 11, 8 * SECOND).await;
+    for (n, name, asks) in [
+        (11, "kept", DOUBT),
+        (12, "doubt", DOUBT),
+        (13, "silent", SILENT),
+    ] {
+        hubs(&limits, &log, (n, asks), name, SECOND).await;
     }
-    tokio::time::sleep(60 * SECOND).await;
-    // Their waits ended at 4, 7 and 10 s.
-    let expected = [("lost", 0), ("1", 10_500), ("2", 11_500), ("3", 12_500)];
-    assert_eq!(log.all()[..4], log_of(&expected));
-    let others: Vec<u128> = log.all()[4..].iter().map(|(_, at)| *at).collect();
-    assert_eq!(others, [22_500, 26_500, 30_500]);
+    tokio::time::sleep(40 * SECOND).await;
+    polls.abort();
+    let _ = polls.await;
+    let mut asks = log.names();
+    asks.retain(|name| name != "live");
+    assert_eq!(asks, ["lost", "silent", "kept", "doubt"]);
     nothing_left(&limits);
 }
 

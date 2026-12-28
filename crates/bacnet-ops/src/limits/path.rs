@@ -236,7 +236,7 @@ impl Among {
 impl Order {
     /// Where `ask` stands among the others, the lowest first; `None` for one
     /// that can't go yet, waits it alone or not.
-    fn place(&self, ask: Ask) -> Option<(usize, usize, bool, u64)> {
+    fn place(&self, ask: Ask) -> Option<(usize, usize, u64)> {
         let rank = ask.rank;
         let turn = match (rank, rank.kind()) {
             (Rank::Silent, _) if self.quiet => return None,
@@ -245,7 +245,7 @@ impl Order {
             (_, None) => 0,
             (_, Some(kind)) => 1 + self.turns.iter().position(|rank| *rank == kind)?,
         };
-        Some((turn, self.among.place(rank), rank.waits(), ask.number))
+        Some((turn, self.among.place(rank), ask.number))
     }
 }
 

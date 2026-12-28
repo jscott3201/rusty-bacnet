@@ -210,7 +210,7 @@ impl Contact {
         let Some(used) = known.used.clone() else {
             return;
         };
-        (known.shown, known.other_next) = (true, false);
+        known.shown = true;
         known.answered = Some(used.clone());
         if known.router.as_ref() != Some(&used) {
             known.router = Some(used);

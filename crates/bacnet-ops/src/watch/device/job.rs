@@ -65,9 +65,6 @@ pub(super) struct Quiet {
     ///
     /// [`Line::asked_left_out`]: super::presence::Line::asked_left_out
     pub(super) gap: Option<bool>,
-    /// Those before it were put off for long: it has the attempts that the
-    /// device needs, and no poll goes before it once its turn is next.
-    pub(super) made_room: bool,
     /// The test it is.
     pub(super) test: Option<Tested>,
     /// It goes no later than this, before the next poll; `None` when it may
@@ -160,10 +157,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let held = self.starts_wait();
         let goes = |op: &Op| !held || !op.waits();
-        let made_room = job.quiet.as_ref().is_some_and(|quiet| quiet.made_room);
+        // One that is to leave a poll its time has done so as that is due.
+        let of_a_gap = job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some());
         let limits = self.inner.client.limits();
         let network = self.address.network();
-        let next = made_room && (job.of.is_due() || limits.asks_silent(network));
+        let next = of_a_gap && (job.of.is_due() || limits.asks_silent(network));
         let polls = self.schedule.is_due(Instant::now()) && self.reads_any();
         (polls && !next) || self.ops.iter().any(goes)
     }

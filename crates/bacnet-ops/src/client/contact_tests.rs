@@ -117,14 +117,16 @@ fn an_announced_way_and_the_answered_one_are_tried_in_turn() {
     contact.answered();
     for n in [2, 3] {
         contact.learn(&router(n));
-        for way in [n, 1, n, 1] {
+        for way in [n, 1, n] {
             goes(way);
             contact.missed();
             contact.missed();
         }
     }
-    goes(3);
+    goes(1);
     contact.goes_by(&router(7));
+    contact.missed();
+    goes(1);
     contact.missed();
     goes(3);
     contact.missed();

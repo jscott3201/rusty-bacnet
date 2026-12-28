@@ -15423,9 +15423,9 @@ that short:
   the device answered last, or the one that an announcement from that network
   came through since. So neither a long poll interval nor a long silence takes a
   point's way. An announcement of another device may name a router that doesn't
-  lead to this one: that costs it one request with its attempts, as the next goes
-  the way of its last answer, and the two take turns until one is answered. Only a point whose
-  device no router was ever known for is `Missing`, and
+  lead to this one: that costs it one request with its attempts, as the next
+  goes the way of its last answer, and the two take turns until one is answered.
+  Only a point whose device no router was ever known for is `Missing`, and
   `watch::hub::WatchOptions::missing` says what becomes of it. A device's row in
   the discovery table names that router, so where that table is full (4,096
   addresses) the `note` of a point named by its address says so.
@@ -15964,9 +15964,9 @@ A request of the application's own that isn't answered can take all the
 attempts it has. A hub's goes with as many as its device needs, one for nearly
 every device, and again in a later turn. One that is to take more in one turn,
 as every fourth ask of a silent device is, goes with only as many as the device
-needs if a unit waits as its turn comes, and the longer one follows later. So a unit
-that waits already as a hub's request goes waits for one timeout of it at the
-most. One that comes just after a longer request went waits for all of its
+needs if a unit waits as its turn comes, and the longer one follows later. So a
+unit that waits already as a hub's request goes waits for one timeout of it at
+the most. One that comes just after a longer request went waits for all of its
 attempts, up to 24 s with the default settings. A silent device that answers at
 once again is found between two units. One that needs more attempts than before
 isn't found while units follow each other without a pause.
