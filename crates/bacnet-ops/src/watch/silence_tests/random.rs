@@ -99,10 +99,10 @@ struct Rng {
 
 impl Rng {
     /// The generator of the run of `seed`, set apart from the seed's other
-    /// ones by `salt`.
-    fn new(seed: u64, salt: u64) -> Self {
+    /// ones by `stream`.
+    fn new(seed: u64, stream: u64) -> Self {
         Self {
-            state: seed ^ salt,
+            state: seed ^ stream,
             aborts: seed >= ABORTING,
             far: seed >= FAR,
         }
