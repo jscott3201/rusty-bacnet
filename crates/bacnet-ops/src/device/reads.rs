@@ -19,7 +19,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::{Device, DeviceAddress, path_to};
-use crate::client::batch::{self, BatchRow, Batched, Missing};
+use crate::client::batch::{self, BatchRow, Batched, Cut, Missing};
 use crate::client::{
     DEVICE_PROPERTIES, DeviceSummary, ListRead, Naming, PagedLog, ReadVia, Wanted, device_error,
 };
@@ -436,6 +436,7 @@ fn batch_rows(wanted: &[PropertyRef]) -> Vec<BatchRow<usize>> {
                 wanted: vec![(property.property, property.index)],
                 one_by_one: 1,
                 origin: None,
+                cut: Cut::No,
             }),
         }
     }

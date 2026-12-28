@@ -1,7 +1,7 @@
 //! What a watch hub makes of a request its device leaves unanswered
-//! (#3188): a silent device ([`device`]), a silent object ([`object`]), or a
-//! request too large for the device ([`size`]). On paused time, with each
-//! of [`REQUESTS`].
+//! (#3188): a silent device ([`device`]), a silent object ([`object`]), a
+//! request too large for the device ([`size`]), or points it never answers
+//! together ([`split`]). On paused time, with each of [`REQUESTS`].
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -19,16 +19,21 @@ use super::origin_tests::Records;
 use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
 
 mod alone;
+mod anywhere;
 mod back;
 mod device;
 mod gateway;
+mod groups;
 mod held_back;
+mod notes;
 mod object;
 mod probes;
 mod random;
 mod size;
+mod split;
 mod starts;
 mod subscribed;
+mod turns;
 
 /// The APDU timeouts, in seconds, and the retries each claim is tested
 /// with: the lab's, a short pair without retries, and the client's
@@ -104,6 +109,15 @@ impl Case {
     /// The reads sent at or after `from`.
     fn sent(&self, from: Instant) -> usize {
         self.lab.sent(RPM, from) + self.lab.sent(RP, from)
+    }
+
+    /// The requests since `from` that cost a whole budget: every attempt of
+    /// one was lost.
+    fn budgets_lost(&self, from: Instant) -> usize {
+        let lost = self.lab.lost(from);
+        let tries = (self.budget.as_nanos() / self.one.as_nanos()) as usize;
+        let runs = lost.chunk_by(|a, b| b.at - a.at == self.one && a.objects == b.objects);
+        runs.filter(|run| run.len() == tries).count()
     }
 
     /// When each poll at or after `from` went: a ReadPropertyMultiple a

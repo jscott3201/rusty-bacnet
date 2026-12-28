@@ -22,6 +22,7 @@ use super::{Case, EVERY, REQUESTS, TICK, values};
 use crate::device::test_bus::failure::Failure;
 
 mod first;
+mod heavy;
 mod wide;
 
 /// A run's seed and its last phase.
@@ -78,6 +79,9 @@ const FAR: u64 = 2_000;
 
 /// The last phase of a run, each with faults of its own.
 const PHASES: usize = 6;
+
+/// What the seed of [`Fault::together`]'s draws differs from the run's by.
+const HEAVY: u64 = 0x4EA7_0000_0000;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -292,6 +296,8 @@ enum Fault {
     Unsent { subscriptions: bool },
     /// It restarts: silent for some seconds, and then it says so.
     Restarts(u8),
+    /// Requests that name more than so many of these inputs are lost.
+    Together(Vec<u32>, usize),
 }
 
 impl Fault {
@@ -336,6 +342,15 @@ impl Fault {
         }
     }
 
+    /// Perhaps some inputs it never answers together. Drawn beside the rest
+    /// of a run, which stays as it was when it found a fault.
+    fn together(rng: &mut Rng, inputs: u32) -> Option<Self> {
+        rng.chance(40).then(|| {
+            let heavy = (1..=inputs).filter(|_| rng.chance(50)).collect();
+            Self::Together(heavy, rng.below(4))
+        })
+    }
+
     fn start(&self, case: &Case) {
         let quirks = &case.lab.quirks;
         let set = |quirk: &std::sync::atomic::AtomicBool| quirk.store(true, Ordering::Relaxed);
@@ -378,6 +393,10 @@ impl Fault {
             Self::Restarts(time) => {
                 set(&quirks.muted);
                 *quirks.restart_time.lock().unwrap() = Some(*time);
+            }
+            Self::Together(heavy, most) => {
+                let heavy = heavy.iter().map(|input| ai(*input)).collect();
+                silent.together.push((heavy, *most));
             }
         }
     }
@@ -555,6 +574,7 @@ async fn run((seed, last): Run) {
     meter.look(&case, within, &what);
     let mut leases: Vec<Lease> = Vec::new();
     let mut changes = Changes::new(seed);
+    let mut heavy = Rng::new(seed, HEAVY);
     for phase in 0..=last {
         let mut faults: Vec<Fault> = Vec::new();
         // The first starts the watch, on a device that behaves or not; one
@@ -567,6 +587,9 @@ async fn run((seed, last): Run) {
             for _ in 0..1 + rng.below(2) {
                 faults.push(Fault::draw(&mut rng, points, tries));
             }
+        }
+        if !FOUND.contains(&(seed, last)) {
+            faults.extend(Fault::together(&mut heavy, points));
         }
         let lasts = rng.time(40);
         let good = MINUTE / 2 + rng.time(30);

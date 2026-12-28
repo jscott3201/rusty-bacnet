@@ -522,7 +522,7 @@ impl Shared {
         }
         state.snapshot.updated = Some(Instant::now());
         state.wall = Some(SystemTime::now());
-        state.snapshot.state = Phase::Live;
+        state.lives(poll);
         state.snapshot.via = Some(if poll { Via::Poll } else { Via::First });
         state.failure = None;
         if poll {

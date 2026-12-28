@@ -15190,6 +15190,10 @@ An `Update` (`#[non_exhaustive]`) carries:
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's
   own increment) or `Silent` (a check read found the subscription silent);
+- `note`, why the point is polled or not live in words for a person, the text
+  `hub::Snapshot::note` holds. It can say more than `why`, which is the one to
+  act on: that the latest poll failed, or that a device behind a router isn't
+  found while the client's discovery table is full;
 - `value` (a `Value`, an object watch's Present_Value, named by the units
   and state texts the first read had) and `error`: `value` alone is
   current; both together, a value read earlier while the latest read
@@ -15289,7 +15293,9 @@ it was last asked; the next asks for one of its points, and so on by turns.
   larger `n`; each probe takes one timeout more. A device behind a router is
   silent too while no router to its network is known any more, whatever
   `watch::hub::WatchOptions::missing` says: that setting is for a point whose
-  device no way was ever known to.
+  device no way was ever known to. Only the device's row in the discovery table
+  names that router, so when there is none and the table is full (4,096
+  addresses), the `note` of each point named by the device's address says so.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
@@ -15305,6 +15311,18 @@ it was last asked; the next asks for one of its points, and so on by turns.
   at a time, tests the larger size once an hour, and keeps what it learned for
   every hub and for paged reads. That test may take until one timeout after the
   next poll is due, as a large request may need longer than the others.
+- **Every point answered alone, and the size wasn't the fault.** A device may
+  answer other requests as large and still never these points together, for
+  example because their answer is too long for it. Left unanswered together
+  twice within an hour, and not answered so in between, they are asked in two
+  halves from then on, and a half in two again if it fares the same, down to
+  the single properties of one point. A request that is lost only with the
+  check reads of some polls is found so too. This holds for the points of one
+  hub. It costs one request more in a poll for each
+  time they were halved, and ends when one of these points goes, falls silent or
+  is read for other properties. Once an hour they are asked together again,
+  after a poll and with as much time as the test of a size has: answered, they
+  stay together.
 
 One poll sends at most four such requests that go unanswered, so an object
 that never answers doesn't hold up the others for long. The points it didn't

@@ -69,6 +69,7 @@ pub(crate) struct PyWatchUpdate {
     index: Option<u32>,
     state: &'static str,
     why: Option<Py<PyWatchReason>>,
+    note: Option<String>,
     value: Option<Py<PyValue>>,
     error: Option<Py<PyAny>>,
     status_flags: Option<Py<PyValue>>,
@@ -125,6 +126,7 @@ impl PyWatchUpdate {
             index,
             state,
             why,
+            note: update.note.clone(),
             value,
             error: update.error.as_ref().map(|error| row_error(py, error)),
             status_flags,
@@ -212,6 +214,16 @@ impl PyWatchUpdate {
     #[getter]
     fn why(&self, py: Python<'_>) -> Option<Py<PyWatchReason>> {
         self.why.as_ref().map(|why| why.clone_ref(py))
+    }
+
+    /// Why the point is polled or not live, in words for a person to read;
+    /// None when there is nothing to say. It can say more than `why`, which
+    /// is the one to act on: that the latest poll failed, or that a device
+    /// behind a router isn't found while the client's discovery table is
+    /// full (4,096 addresses).
+    #[getter]
+    fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// The value as last read or notified, a `Value` whose text names the

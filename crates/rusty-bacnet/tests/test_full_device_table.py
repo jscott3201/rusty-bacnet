@@ -28,6 +28,7 @@ def filler(n):
 
 class FullTableTests(unittest.IsolatedAsyncioTestCase):
     STATION = b"\x0a"
+    POLLS = "polled: the watch's settings poll every point"
 
     async def asyncSetUp(self):
         self.who_is = []
@@ -166,6 +167,52 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
                     self.assertRegex(str(error), "discovery table.* is full")
                 else:
                     self.fail("it found the station")
+
+    async def test_a_watch_says_that_the_table_is_full(self):
+        # A handle made while the table had room, its row gone since.
+        await self.client.clear_devices()
+        handle = await self.client.device("5:0x0a")
+        await self.client.clear_devices()
+        await self.fill()
+
+        async def noted(watch, full):
+            """The next update of a point not found whose note names the
+            full table, or doesn't."""
+            async for update in watch:
+                if update.state == "unreachable" and ("is full" in update.note) == full:
+                    return update
+
+        async def read(watch):
+            """The reason and the note of the next update of the point polled
+            and read."""
+            async for update in watch:
+                if update.state == "polled":
+                    return update.why.kind, update.note
+
+        # The station is looked for after 1, 2 and 4 seconds. The peer takes no
+        # subscription, so none is asked for.
+        polled = await handle.watch(["ai:1"], poll_interval_ms=1_000, subscribe=False)
+        async with asyncio.timeout(20), polled as watch:
+            updates = [await noted(watch, True)]
+            # Room again, and the station still not found.
+            await self.client.clear_devices()
+            updates.append(await noted(watch, False))
+            for update in updates:
+                self.assertIn("no route to 5:0x0A", update.note)
+                self.assertEqual((update.why.kind, update.why.error), ("missing", None))
+            self.assertEqual(str(updates[0].why), str(updates[1].why))
+            # Found again, so there is nothing to say of the way there: the
+            # note is the one of the reason.
+            await self.client.device("5:0x0a")
+            self.assertEqual(await read(watch), ("poll-only", self.POLLS))
+            # The way goes while the point is live. Back by a poll, it says
+            # the same.
+            await self.client.clear_devices()
+            update = await noted(watch, False)
+            self.assertIn("5:0x0A is not known", update.note)
+            self.assertEqual(update.why.kind, "poll-only")
+            await self.client.device("5:0x0a")
+            self.assertEqual(await read(watch), ("poll-only", self.POLLS))
 
     async def test_a_silent_station_is_called_silent_in_a_full_table(self):
         # Nothing on network 6 answers, so no I-Am was dropped: the table

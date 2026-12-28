@@ -168,6 +168,9 @@ pub(super) struct Line {
     presence: Presence,
     /// A start found a way to the device once ([`missing`](super::missing)).
     pub(super) placed: bool,
+    /// The points' notes named the full discovery table when a probe last
+    /// went unanswered.
+    no_room: bool,
     /// The probes that settle the doubt are to go before anything else.
     owed: bool,
     /// The wait after the last probe a silent device left unanswered, and
@@ -200,8 +203,9 @@ pub(super) struct Line {
     /// A poll went, or there was nothing to poll, since the last point was
     /// asked alone.
     pub(super) gap: bool,
-    /// The last ask in a gap was for something left out of the polls, not
-    /// for a silent object: one of those goes next, if it is due.
+    /// The last ask in a gap was for something the polls leave out, ask in
+    /// two or in smaller requests, not for a silent object: one of those
+    /// goes next, if it is due.
     pub(super) asked_left_out: bool,
     /// What is known of how it answers the question which instance it is.
     pub(super) name: Naming,
@@ -329,7 +333,7 @@ fn answered_by(done: &Done) -> bool {
         },
         // Sent to another address, or nothing sent.
         Done::Located(..) | Done::Arrived(..) => false,
-        Done::Polled(_) | Done::Probes(_) | Done::Alone(..) | Done::Sized(..) => false,
+        Done::Polled(_) | Done::Probes(_) | Done::Alone(..) | Done::Tested(..) => false,
     }
 }
 
@@ -401,8 +405,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The device answers nothing, its last probe ending with `error`: every
     /// point is unreachable, it is probed again after a wait, and the hub
     /// asks where it went. A subscribed point a notification made live since
-    /// the device is silent stays so.
-    pub(super) fn went_silent(&mut self, error: &str) {
+    /// the device is silent stays so. The notes of the points named by the
+    /// address say `no_room` in place of `error`, if that is given
+    /// ([`Device::no_room`]).
+    pub(super) fn went_silent(&mut self, error: &str, no_room: Option<String>) {
         let backoff = self.inner.options.poll_backoff;
         let turns = !self.line.is_silent();
         let now = Instant::now();
@@ -413,13 +419,24 @@ impl<T: TransportPort + 'static> Device<T> {
             self.address,
             left.as_secs()
         );
+        let full = no_room.is_some();
+        let renamed = std::mem::replace(&mut self.line.no_room, full) != full;
+        let no_room = no_room.as_deref().unwrap_or(error);
         let seq = &self.inner.registry.seq;
         for row in self.rows.values_mut().filter(|row| !row.removing) {
+            let note = if row.pinned() { no_room } else { error };
+            // Not read since the device was silent before, it is cut off
+            // still, and unreachable for what the device does now.
+            let still = row.cut_off() && !row.alone.is_silent();
             if turns && matches!(row.mode, Mode::Cov(..)) {
                 row.alone.cut = true;
-                row.shared.cut(seq, error);
+                row.shared.cut(seq, error, note);
             }
-            row.unreached(seq, error);
+            if still && (turns || renamed) {
+                let (source, note) = (Some(Source::Cov), Some(note.to_string()));
+                row.shared.set_state(seq, source, Phase::Unreachable, note);
+            }
+            row.unreached(seq, error, note);
         }
         self.locate_all();
     }
@@ -436,6 +453,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let found = started.found.take()?;
         self.line.doubt();
         self.missed(&found.asked.0, found.asked.1);
+        if let Some(size) = found.missed {
+            self.batch_missed(size);
+        }
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);
             row.alone.silence(mute, Instant::now() + REMEMBERED_FOR);
@@ -446,7 +466,9 @@ impl<T: TransportPort + 'static> Device<T> {
             Some(false) => {
                 let first = started.first.as_ref();
                 let error = first.and_then(|first| first.as_ref().err());
-                self.went_silent(&error.map_or(SILENT.to_string(), ToString::to_string));
+                let no_room = error.and_then(|error| self.no_room(error));
+                let error = error.map_or(SILENT.to_string(), ToString::to_string);
+                self.went_silent(&error, no_room);
                 Some(Silence::Device)
             }
         }
@@ -511,7 +533,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         self.line.early = true;
         if let Some(row) = self.rows.get_mut(&process) {
-            row.unreached(&self.inner.registry.seq, SILENT);
+            row.unreached(&self.inner.registry.seq, SILENT, SILENT);
         }
     }
 
@@ -711,16 +733,17 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The probes of a job of their own came back.
     pub(super) fn probes_done(&mut self, probed: Probed<u32>) {
         let error = match &probed.end {
-            isolate::ProbeEnd::Silent(error) => error.as_ref().map(ToString::to_string),
-            isolate::ProbeEnd::Failed(error) => Some(error.to_string()),
+            isolate::ProbeEnd::Silent(error) => error.as_ref(),
+            isolate::ProbeEnd::Failed(error) => Some(error),
             isolate::ProbeEnd::Answered(..) => None,
         };
-        let error = error.unwrap_or_else(|| SILENT.to_string());
+        let no_room = error.and_then(|error| self.no_room(error));
+        let error = error.map_or(SILENT.to_string(), ToString::to_string);
         match self.take_probes(probed) {
             Some(true) => {}
             Some(false) => {
                 self.line.unanswered += u32::from(self.line.is_silent());
-                self.went_silent(&error);
+                self.went_silent(&error, no_room);
             }
             // The client's own failure is no word of the device's: tried
             // again after the same wait, or as the next request.
@@ -740,6 +763,11 @@ const FIRST: &str = "its first read went unanswered";
 const SILENT: &str = "the device isn't answering";
 
 impl Row {
+    /// Whether the point names its device by the address.
+    pub(super) fn pinned(&self) -> bool {
+        self.shared.point.device.address().is_some()
+    }
+
     /// Whether the point is read or subscribed, or is to start.
     fn watched(&self) -> bool {
         let read = matches!(
@@ -755,11 +783,17 @@ impl Row {
         self.alone.cut && matches!(self.mode, Mode::Cov(..)) && self.shared.cut_off()
     }
 
-    /// The device is silent, as `error` says: a polled point and one
-    /// waiting for its start are unreachable, and each gets a sample that
-    /// says so, with every probe unanswered as with a poll. The reason
-    /// either had stays. A silent object keeps its state and note too.
-    pub(super) fn unreached(&mut self, seq: &std::sync::atomic::AtomicU64, error: &str) {
+    /// The device is silent, as `error` says, and `note` in the point's own:
+    /// a polled point and one waiting for its start are unreachable, and
+    /// each gets a sample that says so, with every probe unanswered as with
+    /// a poll. The reason either had stays. A silent object keeps its state
+    /// and note too.
+    pub(super) fn unreached(
+        &mut self,
+        seq: &std::sync::atomic::AtomicU64,
+        error: &str,
+        note: &str,
+    ) {
         let shared = &self.shared;
         match self.mode {
             Mode::Polled if !self.alone.is_silent() => {}
@@ -772,8 +806,11 @@ impl Row {
             let why = &mut entry.snapshot.why;
             why.get_or_insert_with(|| Why::NoAnswer(error.to_string()));
         }
-        let note = Some(error.to_string());
+        let note = Some(note.to_string());
         shared.set_state(seq, Some(Source::Poll), Phase::Unreachable, note);
         shared.sample(Err(error.to_string()), Via::Poll);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -3900,6 +3900,15 @@ class WatchUpdate:
         ...
 
     @property
+    def note(self) -> Optional[str]:
+        """Why the point is polled or not live, in words for a person to
+        read; None when there is nothing to say. It can say more than
+        ``why``, which is the one to act on: that the latest poll failed, or
+        that a device behind a router isn't found while the client's
+        discovery table is full (4,096 addresses)."""
+        ...
+
+    @property
     def value(self) -> Optional[Value]:
         """The value as last read or notified, its text naming the object's
         units or state; None before any. With ``error`` set too, it is a
