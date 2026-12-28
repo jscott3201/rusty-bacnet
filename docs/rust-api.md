@@ -15825,7 +15825,8 @@ routine that sends one unit after another, stops the other two:
 - **A request of the application's own** waits for the one that is out, for
   the units that have begun, and then, for itself and for each own request that
   came before it, for one more unit and one of a hub's requests at the most.
-- **A hub's request** waits so for one more unit and one own request each time.
+  Where such requests go unanswered it can be two units, one after each.
+- **A hub's request** waits so for as many units and one own request each time.
 - **A unit's first request** waits so for one own request and one of a hub's
   each time, only one of them unanswered. A unit doesn't follow another while
   one of the others waits. Where a unit that has begun leaves pauses between

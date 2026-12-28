@@ -43,7 +43,8 @@
 //! pause, stops the others. **An own request waits for the one that is out,
 //! for the units that have begun, and then, for itself and for each own one
 //! that came before it, for one more unit and one of a watch's at the
-//! most.** The same holds for a watch's, with one unit and one own request.
+//! most,** or for two units where such requests go unanswered: one goes
+//! after each of those. The same holds for a watch's, with one own request.
 //! A unit's first waits so for one own request and one of a watch's, one of
 //! them unanswered at the most; but while units that have begun leave
 //! pauses, such ones go in each of those. Only this turn has that order. At
