@@ -14,7 +14,7 @@
 //!   certificate with its Error or Reject, or that never went, so the File
 //!   is empty;
 //! - BacnetFileMayBeEmptyError: a write ended any other way (no answer, an
-//!   Abort, a failure before it went), so whether the device carried it
+//!   Abort, a failure as it was sent), so whether the device carried it
 //!   out is not known; `emptied` says whether File_Size 0 was confirmed;
 //! - BacnetVerdictUnreadError: the device took VALIDATE_CHANGES and the
 //!   verdict's read failed;

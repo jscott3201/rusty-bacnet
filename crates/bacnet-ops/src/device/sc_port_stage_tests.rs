@@ -19,7 +19,7 @@ use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::test_bus::{Bus, N, TurnAway, at, client, name_of, requests, settle, stop};
-use super::{DeviceAddress, QUIET};
+use super::{Answer, DeviceAddress, QUIET};
 use crate::client::RESOLVE_WAIT;
 use crate::error::OpsError;
 use crate::limits::{Overlay, TogetherError, TogetherOptions};
@@ -313,20 +313,21 @@ async fn an_abort_of_the_certificate_leaves_the_file_unknown() {
     stop(vec![lab]).await;
 }
 
-/// Another claim to the instance, as a stage waits for the device's turn
-/// (#3268).
+/// What is announced as a stage waits for the device's turn (#3268).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Claim {
-    /// A second device's, which answers as N too.
+    /// N by a second device, which answers as N too.
     Device,
-    /// One nobody answers for.
+    /// N where nobody answers.
     Nobody,
-    /// None, but more announcements at once than the client keeps up with.
+    /// Another instance by station 3 itself, which answers as N still.
+    Another,
+    /// No claim to N, but more announcements at once than the client keeps up with.
     Burst,
 }
 
 impl Claim {
-    const ALL: [Self; 3] = [Self::Device, Self::Nobody, Self::Burst];
+    const ALL: [Self; 4] = [Self::Device, Self::Nobody, Self::Another, Self::Burst];
 
     /// `claim` comes a second after station 3's turn went to another
     /// request, which has it for a second more.
@@ -339,6 +340,7 @@ impl Claim {
                 bus.i_am(2, N);
             }
             Self::Nobody => bus.i_am(4, N),
+            Self::Another => bus.i_am(3, N + 1),
             Self::Burst => (100..200).for_each(|n| bus.i_am(n, 2_000 + u32::from(n))),
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -404,9 +406,10 @@ async fn a_claim_before_a_stage_is_asked_first() {
     }
 }
 
-/// It is claimed elsewhere between the stage's two writes: the certificate
-/// doesn't go to a device that may be the wrong one, whoever claims the
-/// instance, and the error says that the File is empty by then. A burst of
+/// It is claimed elsewhere between the stage's two writes, or the station
+/// announces itself as another device: the certificate doesn't go to a
+/// device that may be the wrong one, whoever claims the instance, and the
+/// error says that the File is empty by then. A burst of
 /// announcements with no such claim leaves no File empty.
 #[tokio::test(start_paused = true)]
 async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
@@ -429,19 +432,20 @@ async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
             let OpsError::ScPort(ScPortFault::Emptied { source, .. }) = &error else {
                 panic!("{claim:?}: {error:?}");
             };
-            let claims = if claim == Claim::Device {
-                [2, 3]
-            } else {
-                [3, 4]
+            let named = match claim {
+                Claim::Device => ambiguous(source, [2, 3]),
+                Claim::Nobody => ambiguous(source, [3, 4]),
+                _ => matches!(&**source, OpsError::NotConfirmed { at: held, answer, .. }
+                    if (held, answer) == (&at(3), &Some(Answer::Announced(N + 1)))),
             };
-            assert!(ambiguous(source, claims), "{claim:?}: {source:?}");
+            assert!(named, "{claim:?}: {source:?}");
             assert_eq!(went, 0, "{claim:?}");
         }
         assert_eq!(requests(&sent, WRITE, 2) + requests(&sent, AWF, 2), 0);
         let free = client.limits().gate(&at(3)).available_permits();
         assert_eq!(free, 1, "{claim:?}");
-        // Staged again, the claim nobody answers for is asked, and it goes.
-        if claim == Claim::Nobody {
+        // Staged again, what was announced is asked about, and it goes.
+        if matches!(claim, Claim::Nobody | Claim::Another) {
             let stage = device.stage_sc_certificate(&files, SLOT, &pem);
             assert_eq!(stage.await.unwrap().device, at(3));
         }

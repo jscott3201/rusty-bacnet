@@ -4715,7 +4715,7 @@ class Device:
         write's, the File as it was; to the certificate's write, or when
         that never went, as another device claimed the instance in between,
         ``BacnetFileEmptiedError``, the File empty. Any other end of either
-        write (no answer, an Abort, a failure before it went) raises
+        write (no answer, an Abort, a failure as it was sent) raises
         ``BacnetFileMayBeEmptyError``, whose ``emptied`` says whether
         File_Size 0 was confirmed: stage the certificate again.
 
@@ -5504,11 +5504,12 @@ class BacnetLookupError(BacnetError, LookupError):
             the table takes I-Ams nobody asked for.
         answer: What the device at ``at`` did, asked which device it is:
             ``"silent"``, ``"another-device"`` (``answer_instance`` names
-            it), ``"no-device-object"``, ``"refused"`` or ``"failed"``;
-            None when it wasn't asked (no route to it is known), or for
-            another lookup error.
-        answer_instance: The instance the device at ``at`` answered as, for
-            ``"another-device"``; else None.
+            it, also when it announced itself so while a write waited for
+            its turn there), ``"no-device-object"``, ``"refused"`` or
+            ``"failed"``; None when it wasn't asked (no route to it is
+            known), or for another lookup error.
+        answer_instance: The instance the device at ``at`` answered as, or
+            announced, for ``"another-device"``; else None.
     """
     target: Optional[str]
     instance: Optional[int]
@@ -5669,7 +5670,7 @@ class BacnetFileEmptiedError(BacnetScPortError):
 
 class BacnetFileMayBeEmptyError(BacnetScPortError):
     """A write of the stage ended without the device's answer: no answer,
-    an Abort, or a failure before it went (the ``__cause__``). Whether the
+    an Abort, or a failure as it was sent (the ``__cause__``). Whether the
     device carried it out is not known, so stage the certificate again.
 
     Attributes:

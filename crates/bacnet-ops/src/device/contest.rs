@@ -8,7 +8,8 @@
 //! announced in that time at any other address **contests** the place: the
 //! next handle or write asks again before it uses it. A claim announced
 //! after the window contests nothing, as the handles' own rules judge the
-//! place then ([`follow`](super::follow)).
+//! place then ([`follow`](super::follow)); so does one that comes while a
+//! write waits past the window's end.
 //!
 //! # How a claim is found
 //!
@@ -24,18 +25,34 @@
 //! | had its event lost in a burst of the table's changes | by the burst itself while the window is open, as anyone's claim may be in it. Noticed after the window, only if the table has another claim announced since the window began, or a network with steady bursts would have every write ask again |
 //! | found no row in the full table | by the client's note of the drop ([`device_answer_dropped`]) |
 //!
+//! A station behind a router that announces another instance through another
+//! router than its row names leaves no trace here: the table keeps the row
+//! (#2823), and nothing tells of the claim (#3275).
+//!
 //! # What a change does
 //!
 //! Everything that changes a device takes its turn there by
 //! [`Device::change_turn`]: it asks again where the place is contested,
 //! waits for the turn, which may take long, and judges the place once more.
-//! Contested meanwhile, it gives the turn back and starts over, once. At the
+//! Contested meanwhile, it gives the turn back and starts over, once, having
+//! used a place at the request rate, for which its account is charged. At the
 //! second turn the table decides: another claim nobody asked ends it as
 //! [`OpsError::Ambiguous`], with nothing sent, so steady claims can't keep
 //! it going round. A burst with no such claim in the table doesn't end it.
 //! A handle pinned to an address is judged by nothing here.
+//!
+//! The station itself may announce another instance while the change waits,
+//! as another device has its address now. That has no window: at any time the
+//! change starts over, and so asks the station which device it is; at the
+//! second turn it ends as [`OpsError::NotConfirmed`] ([`Answer::Announced`]).
+//! Only a row that differs from the one the place was judged by says so. A
+//! device that turns the question of its name away may keep a row for another
+//! instance, and is written to all the same. A row that went while the change
+//! waited is no such word: it names no device, and with none there the place
+//! stands for a change that doesn't wait too.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use bacnet_client::discovery::DiscoveredDevice;
@@ -69,17 +86,23 @@ pub(super) struct Window {
 /// An I-Am the client took in: from where, for which instance, and when.
 pub(super) type Heard = (DeviceAddress, u32, Instant);
 
-/// The discovery table with this client's network number, read once when it
-/// is first needed.
-type Table = OnceCell<(Option<u16>, Vec<DiscoveredDevice>)>;
+/// The discovery table's rows by their instance, with this client's network
+/// number, read once when they are first needed: one sweep may judge every
+/// place there is.
+type Table = OnceCell<(Option<u16>, HashMap<u32, Vec<DiscoveredDevice>>)>;
+
+/// What the discovery table's row at an address says: the instance there,
+/// and when it last announced itself (never, for a row registered by hand).
+pub(super) type Row = (u32, Option<Instant>);
 
 /// Where a change goes ([`Device::change_turn`]).
 #[derive(Debug)]
 pub(super) struct Target {
     /// The device's address.
     pub(super) at: DeviceAddress,
-    /// The place that says so, for a following handle.
-    pub(super) place: Option<Followed>,
+    /// The place that says so, for a following handle, and the row there
+    /// before that was judged.
+    pub(super) place: Option<(Followed, Option<Row>)>,
 }
 
 impl<T: TransportPort + 'static> Client<T> {
@@ -251,17 +274,23 @@ impl<T: TransportPort + 'static> Client<T> {
         until: Option<Instant>,
         table: &Table,
     ) -> Vec<DeviceAddress> {
-        let (own, rows) = table.get_or_init(|| self.low_level().localized_device_snapshot());
+        let (own, claims) = table.get_or_init(|| {
+            let (own, rows) = self.low_level().localized_device_snapshot();
+            let mut claims: HashMap<u32, Vec<DiscoveredDevice>> = HashMap::new();
+            for row in rows {
+                let instance = row.object_identifier.instance_number();
+                claims.entry(instance).or_default().push(row);
+            }
+            (own, claims)
+        });
         let announced = |row: &DiscoveredDevice| {
             row.last_announced
                 .is_some_and(|at| at >= window.from && until.is_none_or(|until| at <= until))
         };
-        rows.iter()
-            .map(|row| (row, row.object_identifier.instance_number()))
-            .filter(|(row, instance)| *instance == key.1 && announced(row))
-            .filter_map(|(row, instance)| Some((DeviceAddress::of(row)?.localized(*own), instance)))
-            .filter(|(at, instance)| self.is_another(key, window, (at, *instance)))
-            .map(|(at, _)| at)
+        let rows = claims.get(&key.1).into_iter().flatten();
+        rows.filter(|row| announced(row))
+            .filter_map(|row| Some(DeviceAddress::of(row)?.localized(*own)))
+            .filter(|at| self.is_another(key, window, (at, key.1)))
             .collect()
     }
 
@@ -290,9 +319,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Where a change goes ([`write_target`](Self::write_target)), the
     /// station there, and the device's turn, with the place still
     /// uncontested as the turn comes ([module docs](self)): what each write
-    /// and command of a handle begins with. Contested, or moved by a read
-    /// through another handle, while it waited, it gives the turn back,
-    /// since asking may take it, and starts over, once.
+    /// and command of a handle begins with. Contested while it waited, or
+    /// moved by a read through another handle, or with the device there
+    /// announced as another, it gives the turn back, since asking may take
+    /// it, and starts over, once.
     ///
     /// # Errors
     ///
@@ -305,7 +335,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let to = self.write_target().await?;
             let turned = self.turn_at(&to.at).await;
             let (path, turn) = self.change_sent(&to.at, turned).await?;
-            if self.undisputed(&to, last)? {
+            if self.undisputed(&to, last).await? {
                 return Ok((to, path, turn));
             }
             last = true;
@@ -324,33 +354,45 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) async fn next_turn(&self, to: &Target) -> Result<(Station, Turn), OpsError> {
         let turned = self.turn_at(&to.at).await;
         let turned = self.change_sent(&to.at, turned).await?;
-        self.undisputed(to, true)?;
+        self.undisputed(to, true).await?;
         Ok(turned)
     }
 
     /// Whether a change may go `to` its device now that it has its turn:
-    /// the place is still there, and no claim contests it. Otherwise
-    /// `false`, to start over; at the `last` turn, what the table shows
-    /// decides.
+    /// the device there announced itself as no other since the place was
+    /// judged, the place is still there, and no claim contests it.
+    /// Otherwise `false`, to start over; at the `last` turn, what the table
+    /// shows decides. Sends nothing.
     ///
     /// # Errors
     ///
-    /// At the `last` turn: [`OpsError::Ambiguous`] when another address
-    /// claims the instance that wasn't asked, or a read through another
-    /// handle moved the place there; [`OpsError::TableFull`] when the
+    /// At the `last` turn: [`OpsError::NotConfirmed`] when the device there
+    /// announced itself as another; [`OpsError::Ambiguous`] when another
+    /// address claims the instance that wasn't asked, or a read through
+    /// another handle moved the place there; [`OpsError::TableFull`] when the
     /// discovery table had no room for such a claim, so that nothing names
     /// its address.
-    fn undisputed(&self, to: &Target, last: bool) -> Result<bool, OpsError> {
+    async fn undisputed(&self, to: &Target, last: bool) -> Result<bool, OpsError> {
         let (
             Pin::Follows {
                 instance, network, ..
             },
-            Some(place),
+            Some((place, before)),
         ) = (&self.pin, &to.place)
         else {
             return Ok(true);
         };
         let (client, instance) = (&self.client, *instance);
+        // Only another word than the one judged: a device that names itself
+        // to nobody may keep a row for another instance, and was asked.
+        let row = client.row_at(&to.at).await;
+        if let Some((other, _)) = row.filter(|(there, _)| *there != instance && row != *before) {
+            if !last {
+                return Ok(false);
+            }
+            let said = Some(Answer::Announced(other));
+            return Err(Box::pin(self.not_confirmed(to.at.clone(), said)).await);
+        }
         let key = client.key(*network, instance);
         client.look_at(key, place);
         let place = lock(place);

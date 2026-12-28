@@ -194,8 +194,9 @@ far = await client.device("2:1234")            # instance 1234 on network 2
   the next is placed again, though an address whose device answered is
   not asked again. A place given so is provisional for 3 seconds: another
   address claiming the instance by then makes the next handle or write ask
-  again, also a write that is waiting for its turn at the device. An I-Am confirms
-  nothing, as anyone can send one. Later, when the device stops answering
+  again, also a write that is waiting for its turn at the device. So does
+  the device's own address announcing another instance, at any time. An I-Am
+  confirms nothing, as anyone can send one. Later, when the device stops answering
   at its address and one other address claims the instance and answers as
   it, the handle moves there and the call goes on.
 
@@ -209,7 +210,9 @@ when the call is made. On await:
   `LookupError`; so does an instance claimed at one address whose device,
   asked, didn't answer as it, with `at` the address asked and `answer`
   what it did (`"silent"`, `"another-device"` with `answer_instance`,
-  `"no-device-object"`, `"refused"` or `"failed"`); so does a first
+  `"no-device-object"`, `"refused"` or `"failed"`); so does a write when the
+  device there announced itself as another one in both of its waits for its
+  turn (`"another-device"`); so does a first
   placement while handles follow the instance elsewhere, with `candidate`
   the address that confirmed it (read through those handles, which moves
   them, or drop them), and one settled with the discovery table full (4,096
@@ -982,7 +985,7 @@ bad argument as any call's:
 | `BacnetLookupError` | As it was: nothing sent, as the instance's device isn't known to be there |
 | `BacnetProtocolError`, `BacnetRejectError` | As it was: the device refused File_Size 0 |
 | `BacnetFileEmptiedError` | Empty: the device took File_Size 0 and refused the certificate, or that never went, as when another device claimed the instance in between |
-| `BacnetFileMayBeEmptyError` | Not known: a write ended without the device's answer (no answer, an Abort, a failure before it went). `emptied` is True when File_Size 0 was confirmed. Stage the certificate again |
+| `BacnetFileMayBeEmptyError` | Not known: a write ended without the device's answer (no answer, an Abort, a failure as it was sent). `emptied` is True when File_Size 0 was confirmed. Stage the certificate again |
 | `asyncio.CancelledError`, `TimeoutError` | Not known: the call was cancelled, by a task's `cancel()` or `asyncio.wait_for` running out, perhaps after the device took File_Size 0. Read the port with `sc_port` (its `changes_pending`) and stage the certificate again |
 
 An Abort is not the device's answer to a write, so it is a

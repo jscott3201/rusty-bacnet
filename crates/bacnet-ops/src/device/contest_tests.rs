@@ -24,6 +24,7 @@ use super::test_bus::{
 use super::*;
 use crate::client::{Client, RESOLVE_WAIT, lock};
 use crate::limits::{Overlay, RequestLimits, TogetherError, TogetherOptions};
+use crate::write::Priority;
 
 const READ: ConfirmedServiceChoice = ConfirmedServiceChoice::READ_PROPERTY;
 const WRITE: ConfirmedServiceChoice = ConfirmedServiceChoice::WRITE_PROPERTY;
@@ -106,7 +107,7 @@ impl Lab {
     }
 
     /// The Who-Is requests and questions sent.
-    fn asked(&self) -> usize {
+    pub(super) fn asked(&self) -> usize {
         let questions = [2, 3, 4, 5].map(|n| requests(&self.sent, READ, n));
         who_is(&self.sent) + questions.iter().sum::<usize>()
     }
@@ -317,18 +318,28 @@ async fn nobody_passes_between_an_event_and_its_judgement() {
 
 /// A change by a handle, however it ends.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Change {
+pub(super) enum Change {
     Write,
+    Relinquish,
     Validate,
     Activate,
 }
 
 impl Change {
-    const ALL: [Self; 3] = [Self::Write, Self::Validate, Self::Activate];
+    pub(super) const ALL: [Self; 4] = [
+        Self::Write,
+        Self::Relinquish,
+        Self::Validate,
+        Self::Activate,
+    ];
 
-    async fn by(self, device: &Device<TestTransport>) -> Result<(), OpsError> {
+    pub(super) async fn by(self, device: &Device<TestTransport>) -> Result<(), OpsError> {
         match self {
             Self::Write => write(device).await,
+            Self::Relinquish => {
+                let priority = Priority::new(8).unwrap();
+                device.relinquish("ao:1", priority).await.map(drop)
+            }
             Self::Validate => device.validate_sc_port("network-port:1").await.map(drop),
             Self::Activate => device.activate_changes(None).await.map(drop),
         }

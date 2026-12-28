@@ -308,7 +308,7 @@ pub(super) fn doubtful(missed: Option<Instant>, answered: Option<Instant>) -> Op
 /// a request. A poll, probes and points asked alone say so themselves.
 fn answered_by(done: &Done) -> bool {
     let said = |answer: &Answer| match answer {
-        Answer::Silent | Answer::Failed | Answer::Together(_) => false,
+        Answer::Silent | Answer::Failed | Answer::Together(_) | Answer::Announced(_) => false,
         Answer::Is(_) | Answer::Has(_) | Answer::Not | Answer::Unclear => true,
     };
     match done {

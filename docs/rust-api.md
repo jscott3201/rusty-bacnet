@@ -14854,7 +14854,11 @@ handle made for it, or write through it, asks again first (both answering:
 ambiguous). A write, relinquish or command judges its place once more when
 its turn at the device comes, and with a new claim meanwhile starts over,
 once; with yet another by its second turn it fails as `Ambiguous`, nothing
-sent (#3268). More
+sent (#3268). It starts over, too, when the device there announced itself as
+another instance while the change waited, at any time after the placement: that
+device is asked which one it is, and a second time the change fails as
+`NotConfirmed` with `Answer::Announced`. A change that starts over has used a
+place at the request rate, for which its account is charged. More
 claims needing a question than `MAX_ASKED` are ambiguous unasked, unless a
 single row registered by hand is among them. A full discovery table (4,096
 addresses; `BACnetClient::device_table_full`) drops the I-Am of any new

@@ -465,6 +465,9 @@ mod confirm_tests;
 mod contest_random_tests;
 
 #[cfg(test)]
+mod contest_station_tests;
+
+#[cfg(test)]
 mod contest_tests;
 
 #[cfg(test)]

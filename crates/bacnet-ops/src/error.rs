@@ -117,7 +117,9 @@ pub enum OpsError {
     /// following it was refused (#2795), as its table row names another
     /// device at the address the handle holds and, asked, the device there
     /// is silent or another, or no route to it is known, and a write never
-    /// goes to another address on its own. A read through a following
+    /// goes to another address on its own; or as that device announced
+    /// itself as another during each of the write's two waits for its turn
+    /// (#3268). A read through a following
     /// handle looks for the device, asking its address first; a write after
     /// it goes where the read moved the handle.
     NotConfirmed {
@@ -135,8 +137,9 @@ pub enum OpsError {
         candidate: Option<DeviceAddress>,
         /// What the device at `at` did when asked which device it is:
         /// silent, another instance, no such Device object, or the question
-        /// turned away; `None` when it wasn't asked, as no route to it is
-        /// known.
+        /// turned away; or, not asked, that it announced itself as another
+        /// while the write waited ([`Answer::Announced`]). `None` when it
+        /// wasn't asked, as no route to it is known.
         answer: Option<Answer>,
         /// A handle's first placement by instance (#2824), rather than a
         /// write through a following handle (#2795).
@@ -317,10 +320,13 @@ impl OpsError {
                  the handle again once the device answers, after a discovery if it moved"
             ),
             (false, candidate) => {
+                let when = match answer {
+                    Some(Answer::Announced(_)) => "while the write waited for its turn",
+                    _ => "asked which device answers there",
+                };
                 let mut text = format!(
                     "device {instance} isn't confirmed at {at}, where the handle reaches it: \
-                     asked which device answers there, {said}, and a write never goes \
-                     elsewhere on its own"
+                     {when}, {said}, and a write never goes elsewhere on its own"
                 );
                 if let Some(candidate) = candidate {
                     text.push_str(&format!(
@@ -690,6 +696,7 @@ pub(crate) fn said(answer: Option<Answer>) -> String {
         Some(Answer::Unclear) => "it turned the question away".into(),
         Some(Answer::Failed | Answer::Together(_)) => "the question couldn't be sent".into(),
         Some(Answer::Silent) => "it didn't answer".into(),
+        Some(Answer::Announced(found)) => format!("it announced itself as device {found}"),
         None => "no route to it is known".into(),
     }
 }

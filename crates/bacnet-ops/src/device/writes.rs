@@ -88,9 +88,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// (1, 2, 5 and 6 by default); for a handle following an instance,
     /// [`OpsError::NotConfirmed`] when the device isn't confirmed at the
     /// address the handle holds, as a write never goes to another one
-    /// (#2795). Then the device's refusal as [`OpsError::Refused`], and
-    /// [`OpsError::Unreachable`] for no answer, in which case the write may
-    /// or may not have been applied.
+    /// (#2795), or announced itself as another one while the write waited
+    /// for its turn there, and [`OpsError::Ambiguous`] when another address
+    /// claimed the instance meanwhile (#3268). Then the device's refusal as
+    /// [`OpsError::Refused`], and [`OpsError::Unreachable`] for no answer,
+    /// in which case the write may or may not have been applied.
     pub async fn write(
         &self,
         property: impl IntoProperty,

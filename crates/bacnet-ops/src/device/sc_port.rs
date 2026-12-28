@@ -74,9 +74,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// write with `Emptied`. That is one held back from the ones kept
     /// [`together`](Self::together) ([`OpsError::Together`]), one whose wait
     /// for the device's turn failed, and, with a following handle, one held
-    /// back as another address claimed the instance while it waited: each
-    /// of the two requests goes only where the handle holds the device then,
-    /// as a write does ([`OpsError::Ambiguous`]).
+    /// back as another address claimed the instance while it waited
+    /// ([`OpsError::Ambiguous`]) or the device there announced itself as
+    /// another ([`OpsError::NotConfirmed`]): each of the two requests goes
+    /// only where the handle holds the device then, as a write does.
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
     pub async fn stage_sc_certificate(

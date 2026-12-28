@@ -375,7 +375,9 @@ fn unconfirmed_text(target: &str, did: String, listed: &str) -> String {
 /// for another device, and the words for it.
 fn answered(answer: Option<Answer>) -> (Option<&'static str>, Option<u32>, String) {
     let (kind, found) = match answer {
-        Some(Answer::Is(found) | Answer::Has(found)) => (Some("another-device"), Some(found)),
+        Some(Answer::Is(found) | Answer::Has(found) | Answer::Announced(found)) => {
+            (Some("another-device"), Some(found))
+        }
         Some(Answer::Not) => (Some("no-device-object"), None),
         Some(Answer::Unclear) => (Some("refused"), None),
         Some(Answer::Silent) => (Some("silent"), None),
@@ -383,6 +385,9 @@ fn answered(answer: Option<Answer>) -> (Option<&'static str>, Option<u32>, Strin
         None => (None, None),
     };
     let did = match (kind, found) {
+        (_, Some(found)) if matches!(answer, Some(Answer::Announced(_))) => {
+            format!("announced itself as device {found} meanwhile")
+        }
         (Some("another-device"), Some(found)) => format!("answered as device {found}"),
         (Some("silent"), _) => "didn't answer".into(),
         (Some("no-device-object"), _) => "has no such Device object".into(),

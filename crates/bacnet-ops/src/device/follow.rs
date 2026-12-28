@@ -35,7 +35,7 @@ use bacnet_types::error::{Error, TogetherError};
 use tokio::sync::broadcast::error::TryRecvError;
 
 use super::confirm::{Answer, left_silence, silence};
-use super::contest::{Heard, Target, Window};
+use super::contest::{Heard, Row, Target, Window};
 use super::resolve::{ambiguous, unknown};
 use super::{ClientEvent, Device, DeviceAddress, Pin, QUIET};
 use crate::client::{Client, ResolveScope, Scope, lock, timed_out};
@@ -220,7 +220,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// (#2795): else nothing is sent, and the error names where the table
     /// has the instance now, unconfirmed. A place another claim contests
     /// ([`contest`](super::contest)) is placed again first, as a new handle
-    /// is. For [`Device::change_turn`], which judges the place once more.
+    /// is. For [`Device::change_turn`], which judges the place once more, by
+    /// what the row there said before it was judged here.
     ///
     /// # Errors
     ///
@@ -244,21 +245,24 @@ impl<T: TransportPort + 'static> Device<T> {
         let key = self.client.key(*network, *instance);
         self.client.look_at(key, own);
         let confirmed = lock(own).confirmed;
-        let place = Some(match confirmed {
+        let place = match confirmed {
             true => Arc::clone(own),
             // Boxed, as the question below: seldom needed, and every
             // write's future would hold it.
             false => Box::pin(self.client.reconfirm((key, *network), own)).await?,
-        });
+        };
         let at = self.address();
-        if self.client.holds(&at, *instance).await {
-            return Ok(Target { at, place });
+        // Read before the question: a word that comes while that is out is
+        // news as the change's turn comes, whichever of the two was later.
+        let row = self.client.row_at(&at).await;
+        if !self.client.holds_by(row, &at, *instance) {
+            let answer = Box::pin(self.client.which_at(&at, *instance, left_silence)).await;
+            if !stays_on(answer, *instance)? {
+                return Err(self.not_confirmed(at, Some(answer)).await);
+            }
         }
-        let answer = Box::pin(self.client.which_at(&at, *instance, left_silence)).await;
-        if stays_on(answer, *instance)? {
-            return Ok(Target { at, place });
-        }
-        Err(self.not_confirmed(at, Some(answer)).await)
+        let place = Some((place, row));
+        Ok(Target { at, place })
     }
 
     /// The error of a write a following handle won't send from `here`,
@@ -343,10 +347,18 @@ impl<T: TransportPort + 'static> Client<T> {
     /// no other device there, or the device there last named itself the
     /// instance to the client.
     pub(super) async fn holds(&self, here: &DeviceAddress, instance: u32) -> bool {
-        here.row(self.low_level())
-            .await
-            .is_none_or(|row| row.object_identifier.instance_number() == instance)
-            || self.said(here) == Some(instance)
+        self.holds_by(self.row_at(here).await, here, instance)
+    }
+
+    /// [`holds`](Self::holds), by the `row` just read `here`.
+    pub(super) fn holds_by(&self, row: Option<Row>, here: &DeviceAddress, instance: u32) -> bool {
+        row.is_none_or(|(there, _)| there == instance) || self.said(here) == Some(instance)
+    }
+
+    /// What the discovery table's row at `here` says, if it has one.
+    pub(super) async fn row_at(&self, here: &DeviceAddress) -> Option<Row> {
+        let row = here.row(self.low_level()).await?;
+        Some((row.object_identifier.instance_number(), row.last_announced))
     }
 
     /// What a handle made for `key`'s instance does with the place the
@@ -380,7 +392,9 @@ impl<T: TransportPort + 'static> Client<T> {
             return Joining::Join(followed);
         }
         match self.which_at(&here, instance, left_silence).await {
-            Answer::Unclear | Answer::Failed | Answer::Together(_) => Joining::Join(followed),
+            Answer::Unclear | Answer::Failed | Answer::Together(_) | Answer::Announced(_) => {
+                Joining::Join(followed)
+            }
             answer if answer.confirms(instance) => Joining::Join(followed),
             answer => Joining::Ask(Some((here, Some(answer)))),
         }
@@ -939,7 +953,7 @@ impl<T: TransportPort + 'static> Client<T> {
 /// requests that held the question back may be done before the next one.
 pub(super) fn stays_on(answer: Answer, instance: u32) -> Result<bool, TogetherError> {
     match answer {
-        Answer::Is(found) | Answer::Has(found) => Ok(found == instance),
+        Answer::Is(found) | Answer::Has(found) | Answer::Announced(found) => Ok(found == instance),
         Answer::Unclear | Answer::Failed => Ok(true),
         Answer::Not | Answer::Silent => Ok(false),
         Answer::Together(held) => Err(held),
