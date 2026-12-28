@@ -535,7 +535,7 @@ async fn a_turn_taken_again_and_dropped_or_over_time_frees_the_device() {
     let log = Log::new();
     let device = there(9);
     let turn = limits.turn(&device).await.unwrap();
-    out(&limits, &log, 0 * SECOND).await;
+    out(&limits, &log, ms(0)).await;
     let page = async {
         let turn = limits.again(turn).await.unwrap();
         out(&limits, &log, 24 * SECOND).await;
