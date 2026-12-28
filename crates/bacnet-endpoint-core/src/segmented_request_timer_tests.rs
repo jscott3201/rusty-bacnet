@@ -130,3 +130,35 @@ fn silence_wins_when_both_are_due_and_the_next_deadline_is_the_earliest() {
         Some(start + TSEG * 4 + Duration::from_nanos(1))
     );
 }
+
+/// The caller sleeps until the next deadline and then expires what is due.
+/// Each time that ends a transfer and leaves a later deadline or none, so a
+/// caller that serves the timer before its input always comes back to the
+/// input (#3257).
+#[test]
+fn expiring_at_the_next_deadline_always_moves_it_on() {
+    let start = Instant::now();
+    // Silence ends a transfer past 12 s, no progress at 16 s.
+    let mut table = SegmentedRequests::new(Duration::from_secs(3));
+    for mac in 0..24 {
+        // Two peers open at each instant.
+        let opened = start + Duration::from_millis(700) * u32::from(mac / 2);
+        let peer = Peer::new(mac);
+        open(&mut table, &peer, opened);
+        // Every third is heard from later, so progress ends it.
+        if mac % 3 == 0 {
+            gap(&mut table, &peer, opened + Duration::from_secs(10));
+        }
+    }
+    let (mut turns, mut aborts) = (0, 0);
+    while let Some(at) = table.next_deadline() {
+        let before = table.len();
+        aborts += table.expire(at).len();
+        assert!(table.len() < before, "nothing ended at its own deadline");
+        assert!(table.next_deadline().is_none_or(|next| next > at));
+        turns += 1;
+    }
+    // Sixteen silent ones at twelve instants, eight stalled ones at eight.
+    assert_eq!((turns, aborts), (20, 8));
+    assert_eq!((table.len(), table.saved_bytes()), (0, 0));
+}

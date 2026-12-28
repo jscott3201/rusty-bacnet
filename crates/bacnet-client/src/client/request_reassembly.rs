@@ -27,9 +27,16 @@
 //!
 //! The hand-over is one bounded queue, so a transfer's segments and a
 //! requester's Abort reach the table in the order the client received
-//! them. A full queue drops what doesn't fit and counts it: a segment
-//! draws an Abort (BUFFER_OVERFLOW), sent by a task spawned for it; an Abort
-//! is dropped, and its transfer ends by its timer.
+//! them. A full queue drops what doesn't fit, counts it and answers nothing.
+//! A dropped segment comes again once its sender's segment timer runs out.
+//! An Abort for it could name a request that is then delivered all the same,
+//! as a repeat finds its transfer's other segments still in the queue
+//! (#3257). The transfer a dropped Abort names ends by its timer.
+//!
+//! A timer that is due goes before the queue, so one peer's segments don't
+//! hold back the end of another's transfer (#3257). It can't hold back the
+//! queue in turn: each time, it ends at least the transfer whose deadline it
+//! was, and only a segment from the queue opens another.
 //!
 //! The client's transaction table keeps the queue's sender and the task's
 //! abort handle and shared join. The task holds the network layer weakly,
@@ -175,45 +182,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let reassembly = tsm
             .request_reassembly
             .get_or_insert_with(|| Box::new(Self::start_reassembly(&at, segment_timeout)));
-        let refused = match reassembly.queue.try_send(handed) {
-            Ok(()) => return,
-            Err(TrySendError::Full(handed)) => {
+        match reassembly.queue.try_send(handed) {
+            Ok(()) => {}
+            // No Abort: the segment may repeat one of a request that is
+            // still delivered from the queue (#3257).
+            Err(TrySendError::Full(_)) => {
                 reassembly.full_drops = reassembly.full_drops.saturating_add(1);
-                handed
             }
             // The task is gone with the layer; a stopped client's link
             // sends nothing either.
-            Err(TrySendError::Closed(_)) => {
-                tsm.request_reassembly = None;
-                return;
-            }
-        };
-        drop(tsm);
-        let Handed::Segment {
-            source_mac,
-            source_network,
-            reply,
-            request,
-        } = refused
-        else {
-            return;
-        };
-        let network = Arc::clone(at.link.network);
-        let paths = Arc::clone(at.link.paths);
-        tokio::spawn(async move {
-            Self::send_server_abort(
-                &ReplyLink {
-                    network: &network,
-                    paths: &paths,
-                },
-                &source_mac,
-                &source_network,
-                reply,
-                request.invoke_id,
-                AbortReason::BUFFER_OVERFLOW,
-            )
-            .await;
-        });
+            Err(TrySendError::Closed(_)) => tsm.request_reassembly = None,
+        }
     }
 
     /// The body of `dispatch_apdu`'s branch for an Abort with the server
@@ -276,7 +255,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     }
 
     /// The reassembly task: take each segment and Abort in turn, and end
-    /// each transfer when its timer is due.
+    /// each transfer when its timer is due, before what the queue holds.
     async fn reassemble(
         network: Weak<NetworkLayer<T>>,
         mut queue: mpsc::Receiver<Handed>,
@@ -289,7 +268,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 Some(at) => {
                     tokio::select! {
                         biased;
-                        handed = queue.recv() => handed,
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {
                             let stalled = table.lock().expire(now());
                             if let Some(network) = network.upgrade() {
@@ -304,6 +282,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                             }
                             continue;
                         }
+                        handed = queue.recv() => handed,
                     }
                 }
                 None => queue.recv().await,
