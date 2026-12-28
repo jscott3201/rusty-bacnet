@@ -4,7 +4,7 @@
 //! its router up for each request of the subscription: the first, the
 //! renewals, and the cancel, which goes the way the last of them went. While
 //! the client has no row for the device, that is the way the hub kept
-//! ([`contact`](crate::client::contact), #3188). So a subscription follows
+//! ([`contact`], #3188). So a subscription follows
 //! its device to another router, and is cancelled where it is held.
 
 use std::sync::{Arc, OnceLock};

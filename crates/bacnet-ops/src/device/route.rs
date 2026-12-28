@@ -47,7 +47,7 @@ pub(crate) async fn path_to<T: TransportPort + 'static>(
 /// one the router MAC its row in `client`'s discovery table names. A routed
 /// address with no row fails with [`Error::UnknownDevice`], but in a job of a
 /// watch hub's that kept the router it went through before
-/// ([`contact`](crate::client::contact)).
+/// ([`contact`]).
 pub(crate) async fn router_for<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     address: &DeviceAddress,

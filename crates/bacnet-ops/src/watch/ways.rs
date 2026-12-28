@@ -1,6 +1,6 @@
 //! The ways to the watched devices behind routers, as announcements name
 //! them (#3188). What a scheduler keeps of its device's way is in its
-//! [`Contact`](crate::client::contact::Contact), which learns it from its
+//! [`Contact`], which learns it from its
 //! own requests too.
 
 use std::sync::Arc;
