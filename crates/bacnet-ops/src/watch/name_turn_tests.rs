@@ -97,10 +97,10 @@ async fn a_question_answered_without_a_name_is_next_when_it_is_due() {
 
 /// A device that never answers the question, polled beside two that answer
 /// and one that is silent. As its point starts the question goes with one
-/// attempt in each turn, and others go between. After that it is asked once
-/// an hour, as what is known not to answer: never before three times as long
-/// after the last such ask as that took. It is live all the while, and no
-/// value of the others gets older than an interval and that ask.
+/// attempt, and once more alone after the first wait. After that it is asked
+/// once an hour, as what is known not to answer: never before three times as
+/// long after the last such ask as that took. It is live all the while, and
+/// no value of the others gets older than an interval and that ask.
 #[tokio::test(start_paused = true)]
 async fn a_question_never_answered_goes_as_any_silent_ask() {
     for requests in REQUESTS {
@@ -115,19 +115,14 @@ async fn a_question_never_answered_goes_as_any_silent_ask() {
         let from = Instant::now();
         let lease = site.hub.watch(following(1)).unwrap();
         while !is_live(&lease) {
-            assert!(from.elapsed() <= 4 * EVERY * 4, "{requests:?}");
+            assert!(from.elapsed() <= 4 * EVERY, "{requests:?}");
             tokio::time::sleep(LATE / 2).await;
         }
-        let (asked, _) = lost(&site, from);
-        assert_eq!(asked.len(), usize::from(requests.1) + 1, "{requests:?}");
-        for two in asked.windows(2) {
-            let sent = site.sent(two[0]);
-            let between = sent.iter().filter(|sent| sent.to > 1 && sent.at < two[1]);
-            assert!(between.count() > 0, "{requests:?}: {asked:?}");
-        }
-
-        // The hub asks once more after the first poll.
+        assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
+        // The one after the first wait, and maybe the probe after that.
         tokio::time::sleep(HOUR / 12).await;
+        let asked = lost(&site, from).0.len();
+        assert!((2..=3).contains(&asked), "{requests:?}: {asked}");
         for hour in 1..=5 {
             let from = Instant::now();
             while from.elapsed() < HOUR {
@@ -168,9 +163,9 @@ async fn no_unit_waits_for_a_longer_question() {
         site.device(2, |device| device.late = LATE / 2);
         let from = Instant::now();
         let lease = site.hub.watch(following(1)).unwrap();
-        // The start's and once more after the first poll, and then once in
-        // each of three hours.
-        while lost(&site, from).0.len() < attempts + 4 {
+        // The start's and once more after the first wait, and then once in
+        // each of two hours: the next would have every attempt.
+        while lost(&site, from).0.len() < 4 {
             tokio::time::sleep(EVERY).await;
         }
         tokio::time::sleep(HOUR - 2 * EVERY).await;
@@ -192,6 +187,87 @@ async fn no_unit_waits_for_a_longer_question() {
         assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
         tokio::time::sleep(HOUR).await;
         assert_eq!(lost(&site, from).0.len(), 1 + attempts, "{requests:?}");
+        assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
+        drop(lease);
+        site.stop().await;
+    }
+}
+
+/// A device that ignores the question is watched beside others that answer,
+/// more of them and slower ones, without and with subscriptions. The start
+/// asks it once, so its first value is there a timeout after it was read,
+/// each request having waited for the others' polls once, and its other points
+/// follow within a second timeout.
+#[tokio::test(start_paused = true)]
+async fn an_ignored_question_holds_the_first_value_back_by_one_timeout() {
+    let beside = [(1, 0), (5, 200), (10, 500), (20, 500)];
+    for ((others, late), subscribe) in beside.into_iter().flat_map(|b| [(b, false), (b, true)]) {
+        for requests in REQUESTS {
+            let what = format!("{requests:?}, {others} of {late} ms, subscribe {subscribe}");
+            let (one, late) = (Duration::from_secs(requests.0), Duration::from_millis(late));
+            let options = WatchOptions {
+                subscribe,
+                reads: Reads::value(),
+                ..WatchOptions::default()
+            };
+            let settings = RequestSettings::new()
+                .with_apdu_timeout(one)
+                .with_apdu_retries(requests.1);
+            let site = Site::start(others + 1, options, settings, RequestLimits::new(0)).await;
+            for n in 2..=others + 1 {
+                site.device(n, |device| {
+                    (device.refuses_cov, device.late) = (true, late);
+                });
+            }
+            let healthy: Vec<Lease> = (2..=others + 1).map(|n| site.lease(n, 1)).collect();
+            tokio::time::sleep(EVERY * 3).await;
+            site.device(1, |device| device.loses.wildcard = true);
+            let from = Instant::now();
+            let points = (1..=4).map(|input| Point {
+                object: point(1, input).object,
+                ..following(1)
+            });
+            let leases: Vec<Lease> = points.map(|p| site.hub.watch(p).unwrap()).collect();
+            let has_value = |lease: &Lease| lease.snapshot().updated.is_some();
+            // What the others' polls take, one after another.
+            let round = late * u32::from(others);
+            let second = Duration::from_secs(1);
+            while !has_value(&leases[0]) {
+                let most = one + 2 * round + second;
+                assert!(from.elapsed() <= most, "{what}");
+                tokio::time::sleep(LATE / 2).await;
+            }
+            while !leases.iter().all(has_value) {
+                let most = 2 * one + 8 * round + second;
+                assert!(from.elapsed() <= most, "{what}");
+                tokio::time::sleep(LATE / 2).await;
+            }
+            drop((leases, healthy));
+            site.stop().await;
+        }
+    }
+}
+
+/// A healthy device loses its answer to the question of a start. Its point
+/// runs without a name, and it is asked once more after the first wait: then
+/// it is named, and not an hour later.
+#[tokio::test(start_paused = true)]
+async fn one_lost_answer_doesnt_cost_a_device_its_name() {
+    for requests in REQUESTS {
+        let site = site(2, EVERY, requests).await;
+        site.device(1, |device| device.loses.wildcard = true);
+        let from = Instant::now();
+        let lease = site.hub.watch(following(1)).unwrap();
+        while !is_live(&lease) {
+            assert!(from.elapsed() <= EVERY, "{requests:?}");
+            tokio::time::sleep(LATE / 2).await;
+        }
+        assert_eq!(site.client.said(&station(1)), None, "{requests:?}");
+        site.device(1, |device| device.loses.wildcard = false);
+        let first = site.hub.options().poll_backoff.first;
+        tokio::time::sleep(first + EVERY + LATE).await;
+        assert_eq!(site.client.said(&station(1)), Some(2001), "{requests:?}");
+        assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
         assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
         drop(lease);
         site.stop().await;

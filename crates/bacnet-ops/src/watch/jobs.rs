@@ -315,7 +315,17 @@ pub(super) async fn start<T: TransportPort + 'static>(
         // It didn't name itself, now or before, and is asked again later.
         _ if ask && unknown && answered && (probed.is_some() || !asking.name) => (None, true),
         _ if ask && unknown && answered => {
-            let asked = NameAnswer::from(&client.ask_instance(address).await);
+            let question = client.ask_instance(address);
+            let asked = match address.is_local() {
+                true => question.await,
+                // The values just read wait for it, and behind a router a
+                // request may take many turns.
+                false => {
+                    let once = Attempts::Most(tries.needed());
+                    tries.within(once, question).await
+                }
+            };
+            let asked = NameAnswer::from(&asked);
             nameless = match asked {
                 NameAnswer::Named(_) => false,
                 NameAnswer::Refused | NameAnswer::Unsaid => true,

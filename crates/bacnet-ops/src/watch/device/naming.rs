@@ -11,7 +11,7 @@
 //! |---|---|
 //! | refuses it ([`refuses_wildcard`]) | goes to it no more for [`REMEMBERED_FOR`]: the client marks the address, for its handles and hubs alike. The next poll after that has it again. If the polls don't ask it, and a point has no name for its device, it goes alone once then ([`Device::name_wanted`]) |
 //! | answers with an error that may pass | is left out of the polls and the starts, so a device that always does so costs no request a poll. It goes alone after the first wait of [`WatchOptions::poll_backoff`], and after each such answer the wait is twice as long, up to [`REMEMBERED_FOR`] |
-//! | leaves it unanswered, being there | is left out the same way, for [`REMEMBERED_FOR`] each time; not for one lost answer of a device that gave one the last time |
+//! | leaves it unanswered, being there | is left out the same way, for [`REMEMBERED_FOR`] each time; not for one lost answer of a device that gave one the last time. Behind a router, left unanswered in a start it goes alone after that first wait, and is left out so long only if that goes unanswered too |
 //!
 //! A poll that fails as a whole, whatever the error, refuses the question
 //! only if the same batch is answered without it, by another
@@ -33,10 +33,11 @@
 //! the gap after that poll otherwise. Behind a router it waits for its turn
 //! on the path as a poll does, or, if the device left it unanswered the last
 //! time, as any request that is known not to be answered
-//! ([`job`](super::job)). In a start it goes there as often as the client's
-//! settings allow, one attempt a turn: with others silent on that network the
-//! start of a device that ignores it can take four times as long as on the
-//! local one, once an hour at the most.
+//! ([`job`](super::job)). In a start there it goes in one turn, with as many
+//! attempts as the device needs, and not with all as on the local network:
+//! that many turns could take minutes, and the values the start has just read
+//! wait for it. So a device that ignores the question holds its first values
+//! back by one timeout, or by those attempts.
 //!
 //! # A following point without a name
 //!
@@ -244,13 +245,19 @@ impl Line {
     /// answered that when it was last asked; left out already, one lost
     /// answer leaves the wait as it was.
     pub(super) fn nameless(&mut self) {
+        self.nameless_for(REMEMBERED_FOR);
+    }
+
+    /// The same, but the question goes alone after `next` if the device
+    /// hasn't answered it before.
+    fn nameless_for(&mut self, next: Duration) {
         let now = Instant::now();
         let answers = self.name.answered.is_some() && self.name_doubtful().is_none();
         self.name.missed = Some(now);
         let wait = match (answers, self.name.left_out) {
             (true, None) => return,
             (true, Some(_)) => self.name.wait,
-            (false, _) => REMEMBERED_FOR,
+            (false, _) => next,
         };
         self.name.left_out = Some(LeftOut {
             until: now + wait,
@@ -332,6 +339,12 @@ impl<T: TransportPort + 'static> Device<T> {
     /// device is its own to use.
     pub(super) fn asked_along(&mut self, asked: Option<NameAnswer>, alone: bool) {
         match asked {
+            // Behind a router a start asks it in one turn, and one lost answer
+            // shows nothing: it goes once more before it is left out for long.
+            Some(NameAnswer::Silent) if alone && !self.address.is_local() => {
+                let first = self.inner.options.poll_backoff.first;
+                self.line.nameless_for(first);
+            }
             Some(NameAnswer::Silent) => self.line.nameless(),
             Some(NameAnswer::Unsaid) => self.name_unsaid(alone),
             Some(NameAnswer::Refused) => self.name_refused(alone),
