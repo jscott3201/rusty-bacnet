@@ -882,6 +882,12 @@ impl Desk {
         if let Some(why) = super::undo::changed(client, &at, (entry, object), &undo).await {
             return Outcome::NotSent(why);
         }
+        // The write is a request of its own, with no other of ours to the
+        // device between the two.
+        let held = match rate.again(held).await {
+            Ok(held) => held,
+            Err(error) => return Outcome::NotSent(error.to_string()),
+        };
         let recorded = self.recorded(caller, "sending", revert_json(entry)).await;
         if let Err(error) = recorded {
             return Outcome::NotSent(format!(

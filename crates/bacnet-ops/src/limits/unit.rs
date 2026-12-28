@@ -3,22 +3,29 @@
 //!
 //! The unit rides in a task-local, as an account does, so every request the
 //! call's future makes takes part, and none of a task it spawns. It takes
-//! the device's gate at its first request and keeps it between them.
+//! the device's gate at its first request and keeps it between them. The
+//! turn on the path to a device behind a router ([`path`](super::path)) is
+//! no unit's to keep: each of its requests waits for its own, ahead of the
+//! others'.
 //!
-//! Its longest time holds whether or not its future is polled: tasks of its
-//! own, which end with it, wait for the gate and then for the deadline. So
-//! a unit left in a `select!` or a stream neither keeps the gate when it is
-//! handed over nor between two of its requests. Two of its requests can
-//! hold a device's gate for longer in a future nobody polls, as any request
-//! can, until that future is polled on or dropped: one that is out
-//! ([`UnitTurn`], or a plain turn at another device), as whether its answer
-//! has come isn't known; and a plain one to another device that waits
-//! there ([`Unit::elsewhere`]), which the gate is handed to or stays with.
-//! No task of the unit watches that gate: its timer frees its own alone.
+//! Its longest time begins once its first request could go but for the
+//! rates: with the gate, and behind a router once the turn could be had as
+//! well. It holds whether or not the unit's future is polled: tasks of its
+//! own, which end with it, wait for the gate, watch for that turn, taking
+//! none, and then wait for the deadline. So a unit left in a `select!` or a
+//! stream neither keeps the gate when it is handed over nor between two of
+//! its requests, nor the turn for one that hasn't gone. Two of its requests
+//! can hold a device's gate, or a path's turn, for longer in a future nobody
+//! polls, as any request can, until that future is polled on or dropped: one
+//! that is out ([`UnitTurn`], or a plain turn at another device), as whether
+//! its answer has come isn't known; and a plain one to another device that
+//! waits there ([`Unit::elsewhere`]), which the gate is handed to or stays
+//! with. No task of the unit watches that gate: its timer frees its own
+//! alone.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -29,8 +36,9 @@ use tokio::time::Instant;
 
 use super::gate::{Claim, DeviceGate, Family, Member};
 use super::pace::{Tickets, unless};
-use super::schedule::Class;
-use super::{Gates, RequestLimits, TogetherError};
+use super::path::{Path, PathTurn};
+use super::schedule::{Class, Ticket};
+use super::{Gates, RequestLimits, TogetherError, Turn};
 use crate::device::DeviceAddress;
 
 tokio::task_local! {
@@ -71,14 +79,19 @@ struct State {
     kept: Option<Kept>,
     /// The number of its last claim on a gate.
     claims: u64,
-    /// When its longest time is over; set as it first gets the gate.
+    /// Its longest time has begun.
+    counting: bool,
+    /// When that is over, or a unit around it is.
     deadline: Option<Instant>,
     /// Ends it at the deadline.
     timer: Option<Task>,
     /// A request of it has gone.
     begun: bool,
-    /// A request of it is out: its [`UnitTurn`] lives.
+    /// A request of it is out.
     out: bool,
+    /// What the latest of its requests to its device behind a router has or
+    /// waits for on the path there.
+    asks: Option<(Arc<Path>, Ticket)>,
     /// Its longest time has ended.
     over: bool,
 }
@@ -86,11 +99,10 @@ struct State {
 /// A unit's claim on its device's gate, held or waited for.
 struct Kept {
     claim: Claim,
-    /// The device's network.
-    network: u16,
     /// What [`waiter`](Self::waiter) knows this claim by.
     number: u64,
-    /// Polls a claim that has to wait.
+    /// Polls a claim that has to wait, and watches for the first turn on the
+    /// path to the device ([`Unit::wait`]).
     waiter: Option<Task>,
 }
 
@@ -170,26 +182,6 @@ impl Unit {
         self.state.locked().kept.as_ref().is_some_and(which)
     }
 
-    /// Of this unit and those around it, the one that has the turn of its
-    /// device, on `network`, out: a further request under that turn goes as
-    /// that unit's own.
-    fn out_on(self: &Arc<Self>, network: u16) -> Option<&Arc<Self>> {
-        self.outward().find(|unit| {
-            let state = unit.state.locked();
-            state.out && state.kept.as_ref().is_some_and(|k| k.network == network)
-        })
-    }
-
-    /// The unit that a further request on `network`, made in this one
-    /// without a turn of its own, belongs to, and what it takes its places
-    /// as.
-    pub(super) fn further(self: &Arc<Self>, network: Option<u16>) -> (&Arc<Self>, Class) {
-        match network.and_then(|network| self.out_on(network)) {
-            Some(unit) => (unit, Class::Later),
-            None => (self, Class::Other),
-        }
-    }
-
     /// What its next request takes its place as.
     fn class(&self) -> Class {
         match self.state.locked().begun {
@@ -233,34 +225,31 @@ impl Unit {
         }
     }
 
-    /// The places of a further request, one this unit or one around it
-    /// makes as [`further`](Self::further) says, on the heap as
+    /// The places of a request to no device, on the heap as
     /// [`turn`](Self::turn) is.
     #[inline(never)]
     pub(super) fn slot<'a>(
         self: &'a Arc<Self>,
         limits: &'a RequestLimits,
         network: Option<u16>,
-        class: Class,
         agent: bool,
     ) -> Pin<Box<impl Future<Output = Result<(), TogetherError>> + 'a>> {
         Box::pin(async move {
-            let mut tickets = Tickets::new(class);
+            let mut tickets = Tickets::new(Class::Other);
             let paced = limits.pace(network, &mut tickets, agent, self.deadline());
             self.within(paced).await?
         })
     }
 
-    /// The gate and the places of a request to another device than the
-    /// unit's, on the heap as [`turn`](Self::turn) is.
+    /// The turn of a request to another device than the unit's, on the heap
+    /// as [`turn`](Self::turn) is.
     #[inline(never)]
     pub(super) fn elsewhere<'a>(
         self: &'a Arc<Self>,
         limits: &'a RequestLimits,
         at: (u16, &'a DeviceGate),
         agent: bool,
-    ) -> Pin<Box<impl Future<Output = Result<Option<OwnedSemaphorePermit>, TogetherError>> + 'a>>
-    {
+    ) -> Pin<Box<impl Future<Output = Result<Turn, TogetherError>> + 'a>> {
         Box::pin(async move {
             let single = limits.single(at, agent, true, self.deadline());
             self.within(single).await?
@@ -275,44 +264,87 @@ impl Unit {
         limits: &'a RequestLimits,
         at: (u16, &'a Arc<DeviceGate>),
         agent: bool,
-    ) -> Pin<Box<impl Future<Output = Result<UnitTurn, TogetherError>> + 'a>> {
+    ) -> Pin<Box<impl Future<Output = Result<Turn, TogetherError>> + 'a>> {
         Box::pin(self.next(limits, at, agent))
+    }
+
+    /// The path's turn and the places of a later request in a turn that
+    /// this unit's code has at another device than its own, on the heap as
+    /// [`turn`](Self::turn) is.
+    #[inline(never)]
+    pub(super) fn again<'a>(
+        self: &'a Arc<Self>,
+        limits: &'a RequestLimits,
+        network: u16,
+        agent: bool,
+    ) -> Pin<Box<impl Future<Output = Result<Option<PathTurn>, TogetherError>> + 'a>> {
+        Box::pin(async move {
+            let mut tickets = Tickets::new(Class::Other);
+            let placed = limits.placed(network, &mut tickets, agent, || self.deadline());
+            self.within(placed).await?
+        })
     }
 
     /// The turn of one request to the unit's device, at `gate` on
     /// `network`: after the unit's request before it, then, for the first,
-    /// the gate, then its place.
+    /// the gate, then the turn on its path and its place.
     async fn next(
         self: &Arc<Self>,
         limits: &RequestLimits,
         (network, gate): (u16, &Arc<DeviceGate>),
         agent: bool,
-    ) -> Result<UnitTurn, TogetherError> {
+    ) -> Result<Turn, TogetherError> {
         let one = self.within(Arc::clone(&self.one).acquire_owned()).await?;
-        self.hold(network, gate).await?;
+        self.hold(limits, (network, gate)).await?;
+        let path = self.goes(limits, network, agent).await?;
+        Ok(Turn {
+            path,
+            unit: Some(UnitTurn {
+                unit: Arc::clone(self),
+                _one: one.ok(),
+            }),
+            _gate: None,
+            network,
+        })
+    }
+
+    /// The path's turn and the places of the unit's next request to its
+    /// device, whose gate it holds: it is out from here on.
+    async fn goes(
+        self: &Arc<Self>,
+        limits: &RequestLimits,
+        network: u16,
+        agent: bool,
+    ) -> Result<Option<PathTurn>, TogetherError> {
         let mut tickets = Tickets::new(self.class());
-        let paced = limits.pace(Some(network), &mut tickets, agent, self.deadline());
-        self.within(paced).await??;
+        let asks = limits.path(network).map(|path| {
+            let ticket = tickets.on_path(&limits.tickets);
+            (path, ticket)
+        });
+        self.state.locked().asks = asks;
+        let until = || {
+            self.begins();
+            self.deadline()
+        };
+        let placed = limits.placed(network, &mut tickets, agent, until);
+        let path = self.within(placed).await??;
         let mut state = self.state.locked();
         // The timer may have ended the unit since, and given the gate up.
         if state.over {
+            drop(state);
             return Err(TogetherError::TimeOver);
         }
         state.begun = true;
         state.out = true;
-        drop(state);
-        Ok(UnitTurn {
-            unit: Arc::clone(self),
-            _one: one.ok(),
-        })
+        Ok(path)
     }
 
     /// Take `gate`, unless the unit holds it: at its first request, or
     /// once its device answers elsewhere, the gate it held given up first.
     async fn hold(
         self: &Arc<Self>,
-        network: u16,
-        gate: &Arc<DeviceGate>,
+        limits: &RequestLimits,
+        (network, gate): (u16, &Arc<DeviceGate>),
     ) -> Result<(), TogetherError> {
         if self.kept(|kept| kept.claim.is_of(gate)) {
             return Ok(());
@@ -321,7 +353,7 @@ impl Unit {
         drop(left);
         let claim = gate.claim(Member::one_more(&self.family))?;
         let held = claim.is_held();
-        self.keep(network, claim)?;
+        self.keep(limits, network, claim)?;
         if held {
             return Ok(());
         }
@@ -338,9 +370,15 @@ impl Unit {
         }
     }
 
-    /// Keep `claim`, on the gate of a device on `network`; one that has to
-    /// wait is polled by a task from here on, not by the request.
-    fn keep(self: &Arc<Self>, network: u16, claim: Claim) -> Result<(), TogetherError> {
+    /// Keep `claim`, on the gate of a device on `network`. A task of the
+    /// unit's waits from here on for what has to come before its longest
+    /// time begins, and not the request.
+    fn keep(
+        self: &Arc<Self>,
+        limits: &RequestLimits,
+        network: u16,
+        claim: Claim,
+    ) -> Result<(), TogetherError> {
         let around = self.around_until();
         let mut state = self.state.locked();
         if state.over {
@@ -350,35 +388,63 @@ impl Unit {
         state.claims += 1;
         let number = state.claims;
         let held = claim.is_held();
-        let kept = state.kept.insert(Kept {
-            claim,
-            network,
-            number,
-            waiter: None,
-        });
+        let path = limits.path(network).filter(|_| !state.counting);
         if held {
-            self.count_down(&mut state, around);
-            return Ok(());
+            self.ends_by(&mut state, around);
+            if path.is_none() {
+                self.count(&mut state);
+            }
         }
-        let unit = Arc::downgrade(self);
-        kept.waiter = Some(Task::spawn(poll_fn(move |cx| match unit.upgrade() {
-            Some(unit) => unit.poll_gate(number, cx),
-            None => Poll::Ready(()),
-        })));
+        let first = path.map(|path| (path, Tickets::new(Class::First).on_path(&limits.tickets)));
+        // It finds the claim, as this has the lock until that is in place.
+        let waits = (!held || first.is_some())
+            .then(|| Task::spawn(Self::wait(Arc::downgrade(self), number, first)));
+        state.kept = Some(Kept {
+            claim,
+            number,
+            waiter: waits,
+        });
         Ok(())
+    }
+
+    /// Wait until the unit's claim with `number` holds its gate, and then
+    /// until a request with the ticket of `first` could have the turn on the
+    /// path there: the unit's longest time begins. It ends early with the
+    /// unit, or with the claim.
+    async fn wait(unit: Weak<Self>, number: u64, first: Option<(Arc<Path>, Ticket)>) {
+        let held = |cx: &mut Context<'_>| match unit.upgrade() {
+            Some(unit) => unit.poll_gate(number, first.is_none(), cx),
+            None => Poll::Ready(()),
+        };
+        poll_fn(held).await;
+        if let Some((path, ticket)) = &first {
+            path.could_take(*ticket).await;
+            if let Some(unit) = unit.upgrade() {
+                unit.begins();
+            }
+        }
     }
 
     /// Ready once the claim with `number` holds its gate, or is gone. The
     /// number keeps a task whose claim another replaced from polling that
-    /// one, whose own task then wouldn't be woken.
-    pub(super) fn poll_gate(self: &Arc<Self>, number: u64, cx: &mut Context<'_>) -> Poll<()> {
+    /// one, whose own task then wouldn't be woken. The unit's longest time
+    /// begins with the gate if it `counts` from there.
+    pub(super) fn poll_gate(
+        self: &Arc<Self>,
+        number: u64,
+        counts: bool,
+        cx: &mut Context<'_>,
+    ) -> Poll<()> {
         let around = self.around_until();
         let mut state = self.state.locked();
         let Some(kept) = state.kept.as_mut().filter(|kept| kept.number == number) else {
             return Poll::Ready(());
         };
         ready!(kept.claim.poll_held(cx));
-        self.count_down(&mut state, around);
+        self.ends_by(&mut state, around);
+        if counts {
+            self.count(&mut state);
+        }
         drop(state);
         self.family.changed.notify_waiters();
         Poll::Ready(())
@@ -389,36 +455,56 @@ impl Unit {
         self.around.as_ref().and_then(Unit::deadline)
     }
 
-    /// The unit has its gate: its longest time runs from the first one, and
-    /// not past `around`. A task ends it then, so one whose future nobody
-    /// polls, left waiting in a `select!` say, holds no device longer.
-    fn count_down(self: &Arc<Self>, state: &mut State, around: Option<Instant>) {
-        if state.deadline.is_some() {
-            return;
+    /// The unit's first request has the turn on its path, or could have it:
+    /// nothing has to watch for that any more.
+    fn begins(self: &Arc<Self>) {
+        let mut state = self.state.locked();
+        self.count(&mut state);
+        let kept = state.kept.as_mut().filter(|kept| kept.claim.is_held());
+        let waiter = kept.and_then(|kept| kept.waiter.take());
+        drop(state);
+        drop(waiter);
+    }
+
+    /// The unit's longest time runs from now on, unless it does already.
+    fn count(self: &Arc<Self>, state: &mut State) {
+        if !std::mem::replace(&mut state.counting, true) {
+            // A time past what the clock counts to is none.
+            self.ends_by(state, Instant::now().checked_add(self.longest));
         }
-        // A time past what the clock counts to is none.
-        let own = Instant::now().checked_add(self.longest);
-        state.deadline = own.into_iter().chain(around).min();
-        state.timer = state.deadline.map(|deadline| {
-            let unit = Arc::downgrade(self);
-            Task::spawn(async move {
-                tokio::time::sleep_until(deadline).await;
-                if let Some(unit) = unit.upgrade() {
-                    unit.end();
-                }
-            })
-        });
+    }
+
+    /// The unit ends at `until` at the latest, if that is any. A task ends
+    /// it then, so one whose future nobody polls, left waiting in a
+    /// `select!` say, holds no device longer.
+    fn ends_by(self: &Arc<Self>, state: &mut State, until: Option<Instant>) {
+        let earlier = |until: &Instant| state.deadline.is_none_or(|deadline| *until < deadline);
+        let Some(until) = until.filter(earlier) else {
+            return;
+        };
+        let unit = Arc::downgrade(self);
+        state.deadline = Some(until);
+        state.timer = Some(Task::spawn(async move {
+            tokio::time::sleep_until(until).await;
+            if let Some(unit) = unit.upgrade() {
+                unit.end();
+            }
+        }));
     }
 
     /// The longest time is over: no request of the unit begins from now on,
-    /// the ones that wait fail, and the gate is free, at once or when the
-    /// request that is out ends.
+    /// the ones that wait fail, polled or not, and the gate is free, at once
+    /// or when the request that is out ends.
     fn end(&self) {
         let mut state = self.state.locked();
         state.over = true;
         let kept = state.free();
+        let asks = state.asks.take();
         drop(state);
         drop(kept);
+        if let Some((path, ticket)) = asks {
+            path.withdraw(ticket);
+        }
         self.family.changed.notify_waiters();
     }
 }
@@ -458,12 +544,38 @@ pub(super) struct UnitTurn {
     _one: Option<OwnedSemaphorePermit>,
 }
 
-impl Drop for UnitTurn {
-    fn drop(&mut self) {
+impl UnitTurn {
+    /// The unit whose it is.
+    pub(super) fn unit(&self) -> &Arc<Unit> {
+        &self.unit
+    }
+
+    /// The path's turn and the places of one more request in this turn, the
+    /// one before it having ended: a later one of the unit's, on the heap as
+    /// [`Unit::turn`] is.
+    #[inline(never)]
+    pub(super) fn again<'a>(
+        &'a self,
+        limits: &'a RequestLimits,
+        network: u16,
+        agent: bool,
+    ) -> Pin<Box<impl Future<Output = Result<Option<PathTurn>, TogetherError>> + 'a>> {
+        self.ended();
+        Box::pin(self.unit.goes(limits, network, agent))
+    }
+
+    /// None of the unit's requests is out any more.
+    fn ended(&self) {
         let mut state = self.unit.state.locked();
         state.out = false;
         let kept = state.free();
         drop(state);
         drop(kept);
+    }
+}
+
+impl Drop for UnitTurn {
+    fn drop(&mut self) {
+        self.ended();
     }
 }
