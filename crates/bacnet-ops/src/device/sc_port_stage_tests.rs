@@ -312,3 +312,166 @@ async fn an_abort_of_the_certificate_leaves_the_file_unknown() {
     assert_eq!(requests(&sent, AWF, 2), 1);
     stop(vec![lab]).await;
 }
+
+/// Another claim to the instance, as a stage waits for the device's turn
+/// (#3268).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Claim {
+    /// A second device's, which answers as N too.
+    Device,
+    /// One nobody answers for.
+    Nobody,
+    /// None, but more announcements at once than the client keeps up with.
+    Burst,
+}
+
+impl Claim {
+    const ALL: [Self; 3] = [Self::Device, Self::Nobody, Self::Burst];
+
+    /// `claim` comes a second after station 3's turn went to another
+    /// request, which has it for a second more.
+    async fn during_a_turn(self, bus: &Bus, client: &crate::Client<TestTransport>) {
+        let busy = client.limits().turn(&at(3)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        match self {
+            Self::Device => {
+                bus.unsilence(2);
+                bus.i_am(2, N);
+            }
+            Self::Nobody => bus.i_am(4, N),
+            Self::Burst => (100..200).for_each(|n| bus.i_am(n, 2_000 + u32::from(n))),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(busy);
+    }
+}
+
+/// A device at station 3 with the port's Files, which claims N alone, and a
+/// slower one at station 2, with a handle following N at station 3.
+async fn placed(
+    bus: &std::sync::Arc<Bus>,
+) -> (
+    crate::Client<TestTransport>,
+    SendLog,
+    Vec<BACnetServer<TestTransport>>,
+    crate::Device<TestTransport>,
+) {
+    let (client, sent) = client(bus).await;
+    let servers = vec![
+        filed(bus.port(2), "A").await,
+        filed(bus.port(3), "impostor").await,
+    ];
+    bus.silence(2);
+    let device = client.device(N).await.unwrap();
+    assert_eq!(device.address(), at(3));
+    (client, sent, servers, device)
+}
+
+/// Whether `error` names stations `claims` as the choice left open.
+fn ambiguous(error: &OpsError, claims: [u8; 2]) -> bool {
+    matches!(error, OpsError::Ambiguous { instance: N, candidates }
+        if *candidates == claims.map(at))
+}
+
+/// The instance is claimed elsewhere while File_Size 0 waits for its turn:
+/// the stage asks first. A second device leaves it ambiguous, with nothing
+/// sent and the File as it was, which the error says by being no fault of
+/// the stage's; otherwise the certificate is staged.
+#[tokio::test(start_paused = true)]
+async fn a_claim_before_a_stage_is_asked_first() {
+    for claim in Claim::ALL {
+        let bus = Bus::new();
+        let (client, sent, servers, device) = placed(&bus).await;
+        let (pem, files) = (certificate(1), files_at(at(3)));
+        let (staged, ()) = tokio::join!(
+            async {
+                // Behind the request that has the turn.
+                tokio::task::yield_now().await;
+                let stage = device.stage_sc_certificate(&files, SLOT, &pem);
+                stage.await
+            },
+            claim.during_a_turn(&bus, &client)
+        );
+        if claim == Claim::Device {
+            let error = staged.unwrap_err();
+            assert!(ambiguous(&error, [2, 3]), "{claim:?}: {error:?}");
+            assert_eq!(writes(&sent), 0, "{claim:?}");
+        } else {
+            assert_eq!(staged.unwrap().device, at(3), "{claim:?}");
+            assert_eq!(writes(&sent), 2, "{claim:?}");
+        }
+        stop(servers).await;
+    }
+}
+
+/// It is claimed elsewhere between the stage's two writes: the certificate
+/// doesn't go to a device that may be the wrong one, whoever claims the
+/// instance, and the error says that the File is empty by then. A burst of
+/// announcements with no such claim leaves no File empty.
+#[tokio::test(start_paused = true)]
+async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
+    for claim in Claim::ALL {
+        let bus = Bus::new();
+        let (client, sent, servers, device) = placed(&bus).await;
+        let (pem, files) = (certificate(1), files_at(at(3)));
+        let (staged, ()) = tokio::join!(
+            device.stage_sc_certificate(&files, SLOT, &pem),
+            // Behind File_Size 0, which has the turn, and before the rest.
+            claim.during_a_turn(&bus, &client)
+        );
+        assert_eq!(requests(&sent, WRITE, 3), 1, "{claim:?}");
+        let went = requests(&sent, AWF, 3);
+        if claim == Claim::Burst {
+            assert_eq!(staged.unwrap().device, at(3));
+            assert_eq!(went, 1);
+        } else {
+            let error = staged.unwrap_err();
+            let OpsError::ScPort(ScPortFault::Emptied { source, .. }) = &error else {
+                panic!("{claim:?}: {error:?}");
+            };
+            let claims = if claim == Claim::Device {
+                [2, 3]
+            } else {
+                [3, 4]
+            };
+            assert!(ambiguous(source, claims), "{claim:?}: {source:?}");
+            assert_eq!(went, 0, "{claim:?}");
+        }
+        assert_eq!(requests(&sent, WRITE, 2) + requests(&sent, AWF, 2), 0);
+        let free = client.limits().gate(&at(3)).available_permits();
+        assert_eq!(free, 1, "{claim:?}");
+        // Staged again, the claim nobody answers for is asked, and it goes.
+        if claim == Claim::Nobody {
+            let stage = device.stage_sc_certificate(&files, SLOT, &pem);
+            assert_eq!(stage.await.unwrap().device, at(3));
+        }
+        stop(servers).await;
+    }
+}
+
+/// A read through another handle moves the place while File_Size 0 waits
+/// for its turn: the port was read at the old address, so nothing is sent.
+#[tokio::test(start_paused = true)]
+async fn a_stage_whose_device_moves_while_it_waits_sends_nothing() {
+    let bus = Bus::new();
+    let (client, sent, servers, device) = placed(&bus).await;
+    let (pem, files) = (certificate(1), files_at(at(3)));
+    let busy = client.limits().turn(&at(3)).await.unwrap();
+    let (staged, ()) = tokio::join!(device.stage_sc_certificate(&files, SLOT, &pem), async {
+        settle().await;
+        bus.unsilence(2);
+        let super::Pin::Follows { at: place, .. } = &device.pin else {
+            panic!("it follows");
+        };
+        client.move_to(client.key(None, N), place, &at(3), at(2));
+        drop(busy);
+    });
+    let error = staged.unwrap_err();
+    assert!(
+        matches!(&error, OpsError::ScPort(ScPortFault::OtherDevice { read_at, sends_to })
+            if (read_at, sends_to) == (&at(3), &at(2))),
+        "{error:?}"
+    );
+    assert_eq!(writes(&sent), 0);
+    stop(servers).await;
+}

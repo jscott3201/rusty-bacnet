@@ -458,6 +458,12 @@ mod ask_tests;
 mod confirm_tests;
 
 #[cfg(test)]
+mod contest_random_tests;
+
+#[cfg(test)]
+mod contest_tests;
+
+#[cfg(test)]
 mod discover_tests;
 
 #[cfg(test)]
