@@ -581,9 +581,17 @@ struct SegmentedReceiveState {
     last_sequence_number: u8,
     /// Duplicates silently discarded in the current receive window.
     duplicate_count: u8,
-    /// Segments taken in order since the last positive acknowledgement. By
-    /// Clause 5.4.4.4 a window also begins anew after a negative one for a
-    /// gap, which this count doesn't do yet (#3257).
+    /// Segments taken in order since the last positive acknowledgement.
+    ///
+    /// By Clause 5.4.4.4 the window also begins anew after a negative one
+    /// for a gap. This count goes on instead, on purpose (#3257): the client
+    /// acknowledges where the window with the gap was to end, earlier than
+    /// the clause has it. A device that follows the clause then sends a few
+    /// segments twice, and the answer comes whole. A device that sends only
+    /// the rest of its old window after the gap, or repeats that window by
+    /// its timer, waits for an acknowledgement at just that place. Without
+    /// it, the first loses time or the whole answer, and the second the
+    /// whole answer.
     window_position: u8,
     /// Window size this session answers with, 1 to 127 (Clause 5.4.4.3).
     actual_window_size: u8,
