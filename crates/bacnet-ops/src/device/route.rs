@@ -13,6 +13,7 @@ use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
 
 use super::{Device, DeviceAddress};
+use crate::client::contact;
 use crate::error::OpsError;
 
 /// The station a request to `address` goes to: its MAC for a local one
@@ -44,7 +45,9 @@ pub(crate) async fn path_to<T: TransportPort + 'static>(
 /// The router a request to `address` goes through, with the network behind
 /// it: `None` for an address on `client`'s own network, and for a routed
 /// one the router MAC its row in `client`'s discovery table names. A routed
-/// address with no row fails with [`Error::UnknownDevice`].
+/// address with no row fails with [`Error::UnknownDevice`], but in a job of a
+/// watch hub's that kept the router it went through before
+/// ([`contact`](crate::client::contact)).
 pub(crate) async fn router_for<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     address: &DeviceAddress,
@@ -61,8 +64,16 @@ async fn routed_from<T: TransportPort + 'static>(
     if address.is_local() {
         return Ok(None);
     }
-    match client.get_device_at(address.network(), address.mac()).await {
-        Some(row) => Ok(Some((row.mac_address, address.network()))),
+    let row = client.get_device_at(address.network(), address.mac());
+    let router = match row.await {
+        Some(row) => {
+            contact::takes_router(address, &row.mac_address);
+            Some(row.mac_address)
+        }
+        None => contact::kept_router(address),
+    };
+    match router {
+        Some(router) => Ok(Some((router, address.network()))),
         None => Err(Error::UnknownDevice {
             device: address.to_string(),
         }),

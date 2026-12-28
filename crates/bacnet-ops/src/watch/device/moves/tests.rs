@@ -3,42 +3,19 @@
 //! warning is kept per instance and address within a bound, and only a
 //! timeout is the old address's silence.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_npdu::{Mac, RejectMessageReason};
-use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::error::{Error, NetworkReject};
 
 use super::super::super::hub::WatchOptions;
 use super::super::super::jobs::Answer;
-use super::super::super::shared::DeviceSlot;
-use super::super::super::test_lab::{ELSEWHERE, LAB, Lab, READ_PROPERTY, lab_at};
-use super::super::slots::Lingering;
-use super::super::{Device, Op};
-use super::{Cue, Moves, WARNED};
+use super::super::super::test_lab::{ELSEWHERE, LAB, Lab, READ_PROPERTY};
+use super::super::Op;
+use super::super::bare::bare;
+use super::{Cue, WARNED};
 use crate::device::DeviceAddress;
 use crate::device::confirm::left_silence;
-
-/// A scheduler at the lab device's address with no points.
-fn bare(lab: &Lab) -> Device<TestTransport> {
-    Device {
-        inner: Arc::clone(&lab.hub.inner),
-        address: lab_at(),
-        slot: Arc::new(DeviceSlot::new()),
-        locating: BTreeSet::new(),
-        ids: Default::default(),
-        moves: Moves::default(),
-        rows: BTreeMap::new(),
-        ops: VecDeque::new(),
-        line: Default::default(),
-        schedule: Default::default(),
-        checking: None,
-        lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
-        splits: Default::default(),
-    }
-}
 
 fn elsewhere(station: u8) -> DeviceAddress {
     DeviceAddress::local(&[station]).unwrap()

@@ -5,6 +5,7 @@
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
+use super::doubt_tests::{LIVE, hub_ask};
 use super::tests::{ROUTED, log_of, nothing_left, out, polled, there, waits, watched};
 
 /// A unit of one request to `device`, polled by a task until it goes: it is
@@ -197,10 +198,9 @@ async fn all_three_kinds_without_a_pause_have_their_turns() {
             tokio::spawn(async move {
                 let device = there(if name == "own" { 1 } else { 2 });
                 loop {
-                    let asked = ask(&limits, &log, &device, name, ms(50));
                     match name {
-                        "own" => asked.await.unwrap(),
-                        _ => for_a_watch(asked).await.0.unwrap(),
+                        "own" => ask(&limits, &log, &device, name, ms(50)).await.unwrap(),
+                        _ => hub_ask(&limits, &log, (&device, LIVE), name, ms(50)).await,
                     }
                 }
             });

@@ -137,6 +137,7 @@ mod shared;
 mod slot;
 mod stream;
 mod support;
+mod ways;
 
 pub use self::control::WatchControl;
 pub use self::point::{Binding, Moved, Point, PointOptions, Watched, Why};

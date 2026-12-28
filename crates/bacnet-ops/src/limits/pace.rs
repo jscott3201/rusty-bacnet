@@ -252,6 +252,9 @@ impl Drop for Hold<'_> {
 /// and with them its order.
 pub(super) struct Tickets {
     class: Class,
+    /// What it waits for the turn on its path as, and whether it may be out
+    /// for long ([`Ask`]).
+    asks: (Rank, bool),
     network: Option<u64>,
     global: Option<u64>,
 }
@@ -259,10 +262,27 @@ pub(super) struct Tickets {
 impl Tickets {
     /// None drawn yet, for a request that takes its places as `class`.
     pub(super) fn new(class: Class) -> Self {
+        let rank = match class {
+            Class::Later => Rank::Later,
+            Class::First => Rank::First,
+            Class::Other => Rank::Own,
+        };
         Self {
             class,
+            asks: (rank, false),
             network: None,
             global: None,
+        }
+    }
+
+    /// Those of a watch hub's request, which `asks` for the turn on its path
+    /// so, with the number it has `kept` since it first did, if it has one.
+    pub(super) fn of_a_hub(asks: (Rank, bool), kept: Option<u64>) -> Self {
+        Self {
+            asks,
+            network: kept,
+            global: kept,
+            ..Self::new(Class::Other)
         }
     }
 
@@ -271,9 +291,9 @@ impl Tickets {
     /// came after that one.
     pub(super) fn after(class: Class, ask: Ask) -> Self {
         Self {
-            class,
             network: Some(ask.number),
             global: Some(ask.number),
+            ..Self::new(class)
         }
     }
 
@@ -282,10 +302,8 @@ impl Tickets {
     pub(super) fn on_path(&mut self, next: &AtomicU64) -> Ask {
         let number = ticket(self.class, &mut self.network, next).number;
         self.global = Some(number);
-        Ask {
-            rank: Rank::of(self.class),
-            number,
-        }
+        let (rank, long) = self.asks;
+        Ask { rank, number, long }
     }
 }
 
@@ -418,17 +436,33 @@ impl RequestLimits {
         let ask = tickets.on_path(&self.tickets);
         loop {
             let turn = path.turn(ask).await;
-            let layer = self.layer();
-            let on = (Some(network), Some(&turn));
-            let places = self.places(layer.as_deref(), on, tickets, agent, until());
-            let places = unless(pin!(places), pin!(turn.lost())).await;
-            if let Some(places) = places.transpose()?
-                && turn.goes()
-            {
-                places.go();
+            if let Some(turn) = self.goes(turn, network, tickets, agent, until()).await? {
                 return Ok(turn);
             }
         }
+    }
+
+    /// The places of one request to `network` that has the `turn` there,
+    /// which goes with them. `None` when it lost the turn first.
+    async fn goes(
+        &self,
+        turn: PathTurn,
+        network: u16,
+        tickets: &mut Tickets,
+        agent: bool,
+        until: Option<Instant>,
+    ) -> Result<Option<PathTurn>, TogetherError> {
+        let layer = self.layer();
+        let on = (Some(network), Some(&turn));
+        let places = self.places(layer.as_deref(), on, tickets, agent, until);
+        let places = unless(pin!(places), pin!(turn.lost())).await;
+        Ok(match places.transpose()? {
+            Some(places) if turn.goes() => {
+                places.go();
+                Some(turn)
+            }
+            _ => None,
+        })
     }
 
     /// Book a request its place under the global rate, `interval` wide, and
@@ -451,6 +485,7 @@ impl RequestLimits {
     pub(super) async fn single(
         &self,
         (network, gate): (u16, &DeviceGate),
+        mut tickets: Tickets,
         agent: bool,
         inside: bool,
         until: Option<Instant>,
@@ -465,7 +500,6 @@ impl RequestLimits {
             network,
         };
         let mut permit = gate.pass().await;
-        let mut tickets = Tickets::new(Class::Other);
         loop {
             let mut arrival = pin!(gate.arrival());
             arrival.as_mut().enable();
@@ -486,6 +520,44 @@ impl RequestLimits {
             // The turn has gone back, with the wait for the places: none is
             // held while this waits for the gate.
             permit = gate.requeue(held).await;
+        }
+    }
+
+    /// [`single`](Self::single) on `path`, for a watch hub's request that
+    /// may wait there for as long as others come ([`Rank::Doubt`] and
+    /// [`Rank::Silent`]). It does so without the device's gate, which the
+    /// application's own requests to the device would wait for: they may go
+    /// long before. Once it could have the turn it takes the gate, and then
+    /// the turn, if it could have that still.
+    pub(super) async fn patient(
+        &self,
+        path: &Arc<Path>,
+        (network, gate): (u16, &DeviceGate),
+        mut tickets: Tickets,
+        agent: bool,
+    ) -> Result<Turn, TogetherError> {
+        let ask = tickets.on_path(&self.tickets);
+        loop {
+            path.could_take(ask).await;
+            let permit = gate.pass().await;
+            let mut arrival = pin!(gate.arrival());
+            arrival.as_mut().enable();
+            if gate.claimed() {
+                // The permit goes to the unit, which is queued for it.
+                continue;
+            }
+            let Some(turn) = path.turn_now(ask).await else {
+                continue;
+            };
+            let goes = pin!(self.goes(turn, network, &mut tickets, agent, None));
+            if let Some(path) = unless(goes, arrival).await.transpose()?.flatten() {
+                return Ok(Turn {
+                    path: Some(path),
+                    unit: None,
+                    _gate: permit,
+                    network,
+                });
+            }
         }
     }
 }

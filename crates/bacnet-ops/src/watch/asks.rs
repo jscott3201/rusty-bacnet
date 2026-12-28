@@ -37,8 +37,7 @@ pub(super) struct Alone {
     pub(super) probed: Option<Probed<u32>>,
 }
 
-/// Whether the device at `address` is there, as `probes` tell. Not knowing
-/// the way there any more is no answer either.
+/// Whether the device at `address` is there, as `probes` tell.
 pub(super) async fn probe<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
@@ -50,7 +49,7 @@ pub(super) async fn probe<T: TransportPort + 'static>(
             Ok(way) => way.probe(&probes, |_| false).await,
             Err(error) => Probed {
                 missed: Vec::new(),
-                end: ProbeEnd::Silent(Some(error)),
+                end: ProbeEnd::Failed(error),
             },
         }
     };
@@ -58,18 +57,14 @@ pub(super) async fn probe<T: TransportPort + 'static>(
 }
 
 /// What an ask of a point alone follows: so what it says of the device that
-/// nothing comes, or that the client knows no way to it.
+/// nothing comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum After {
-    /// A request the device left unanswered. No way to it is its silence
-    /// too.
-    Unanswered,
-    /// Answers, for all that is known. Nothing back is silence, and probed.
-    /// But the way to a quiet device may be forgotten though it is there:
-    /// then the ask wasn't sent, and says nothing.
+    /// Answers, for all that is known, or a request left unanswered.
+    /// Nothing back is silence, and probed.
     Answers,
     /// The silence of this object, the device being there. Nothing back is
-    /// no news, and no way says nothing.
+    /// no news.
     Known,
 }
 
@@ -93,20 +88,8 @@ pub(super) async fn alone<T: TransportPort + 'static>(
         {
             Ok(way) => way,
             Err(error) => {
-                let reply = match error {
-                    // As in [`probe`]: the device is gone.
-                    Error::UnknownDevice { .. } if after == After::Unanswered => {
-                        found.probed = Some(Probed {
-                            missed: Vec::new(),
-                            end: ProbeEnd::Silent(None),
-                        });
-                        Reply::Nothing(error)
-                    }
-                    _ => Reply::Failed(error),
-                };
-                found
-                    .replies
-                    .extend(asks.first().map(|ask| (ask.key, reply)));
+                let failed = |ask: &Ask<u32>| (ask.key, Reply::Failed(error));
+                found.replies.extend(asks.first().map(failed));
                 return;
             }
         };

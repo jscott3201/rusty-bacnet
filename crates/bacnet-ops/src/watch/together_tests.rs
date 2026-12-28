@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_client::client::{ClientOptions, Station};
+use bacnet_client::client::ClientOptions;
 use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
 
@@ -14,6 +14,7 @@ use super::Watched;
 use super::hub::{Lifetime, Phase, Snapshot, WatchOptions};
 use super::jobs::{self, CancelEnd};
 use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, settle};
+use crate::client::contact::{self, Contact};
 use crate::error::OpsError;
 use crate::limits::{TogetherError, TogetherOptions};
 use crate::write::Priority;
@@ -212,7 +213,9 @@ async fn a_cancel_waits_for_its_turn_and_then_as_long_for_its_answer() {
             let from = Instant::now();
             let inner = Arc::clone(&lab.hub.inner);
             let point = (object(ai(1)), Watched::Object, lab_at());
-            let ended = jobs::cancel(inner, 7, point, Station::local(&[2]), None).await;
+            let contact = Contact::of(lab.client.low_level(), lab_at());
+            let job = contact::Job::new(Arc::new(contact), false);
+            let ended = job.run(jobs::cancel(inner, 7, point, None)).await;
             (ended, from.elapsed())
         };
         let ((), (ended, waited)) = tokio::join!(held, cancel);

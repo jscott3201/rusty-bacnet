@@ -12,8 +12,10 @@ use super::super::PointOptions;
 use super::super::hub::{Phase, Source, WatchOptions};
 use super::super::shared::{DeviceSlot, Running, Shared};
 use super::super::test_lab::{Lab, ai, lab_at, object};
+use super::presence::Line;
 use super::slots::Lingering;
 use super::{Device, Mode, Row};
+use crate::client::contact::Contact;
 
 /// A lab whose hub subscribes at most `max` points of a device, or any
 /// number with `None`.
@@ -27,16 +29,18 @@ pub(super) async fn lab(max: Option<usize>) -> Lab {
 
 /// A scheduler at the lab device's address with no points.
 pub(super) fn bare(lab: &Lab) -> Device<TestTransport> {
+    let contact = Contact::of(lab.client.low_level(), lab_at());
+    let slot = Arc::new(DeviceSlot::new(contact));
     Device {
         inner: Arc::clone(&lab.hub.inner),
         address: lab_at(),
-        slot: Arc::new(DeviceSlot::new()),
+        line: Line::new(slot.contact.tries()),
+        slot,
         locating: BTreeSet::new(),
         ids: Default::default(),
         moves: Default::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
-        line: Default::default(),
         schedule: Default::default(),
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
@@ -61,7 +65,6 @@ pub(super) fn add(
         shared: entry(process, order),
         running: Running::new(&device.inner.registry),
         mode,
-        target: Some(Station::local(&[2])),
         removing: false,
         moved: None,
         resubscribe: None,

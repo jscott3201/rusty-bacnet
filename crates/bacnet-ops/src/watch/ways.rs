@@ -1,0 +1,66 @@
+//! The ways to the watched devices behind routers, as announcements name
+//! them (#3188). What a scheduler keeps of its device's way is in its
+//! [`Contact`](crate::client::contact::Contact), which learns it from its
+//! own requests too.
+
+use std::sync::Arc;
+
+use bacnet_types::MacAddr;
+
+use super::shared::{DeviceSlot, Registry, Table};
+use crate::client::contact::Contact;
+use crate::device::DeviceAddress;
+
+impl Table {
+    /// The scheduler's slot of the device at `at`, and whether it is a new
+    /// one, for which a scheduler is to be started, with its contact by
+    /// `contact`.
+    pub(super) fn device(
+        &mut self,
+        at: &DeviceAddress,
+        contact: impl FnOnce() -> Contact,
+    ) -> (Arc<DeviceSlot>, bool) {
+        if let Some(known) = self.devices.get(at) {
+            return (Arc::clone(known), false);
+        }
+        if !at.is_local() {
+            self.routers.entry(at.network()).or_default();
+        }
+        let slot = Arc::new(DeviceSlot::new(contact()));
+        self.devices.insert(at.clone(), Arc::clone(&slot));
+        (slot, true)
+    }
+}
+
+impl Registry {
+    /// A device at `at` announced itself through `router`: the way there,
+    /// and, if that isn't the router the last one on its network came
+    /// through, another way to every device there that there is a way to.
+    /// It costs nothing for a network no watched device is on.
+    pub(super) fn announced_through(&self, at: &DeviceAddress, router: &MacAddr) {
+        let mut table = self.table();
+        let Table {
+            routers, devices, ..
+        } = &mut *table;
+        let Some(last) = routers.get_mut(&at.network()) else {
+            return;
+        };
+        if let Some(device) = devices.get(at) {
+            device.contact.learn(router);
+        }
+        if last.replace(router.clone()).as_ref() == Some(router) {
+            return;
+        }
+        let there = devices.iter().filter(|(to, _)| to.network() == at.network());
+        for (_, device) in there.filter(|(_, device)| device.contact.router().is_some()) {
+            device.contact.learn(router);
+        }
+    }
+
+    /// Announcements were missed, so the next one on each network may name
+    /// another router than the last.
+    pub(super) fn missed_routers(&self) {
+        let mut table = self.table();
+        table.routers.values_mut().for_each(|last| *last = None);
+    }
+}

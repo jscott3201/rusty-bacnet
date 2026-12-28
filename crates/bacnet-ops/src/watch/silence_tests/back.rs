@@ -527,55 +527,49 @@ async fn a_device_that_dies_before_a_point_is_asked_alone_makes_it_no_silent_one
     }
 }
 
-/// The only way to a polled device goes, as the client forgets the router to
-/// it: its point is unreachable, not failed, for the reason it had; and one
-/// that starts then, by a poll that was or by its own start, is neither
-/// missing nor given up. Both are read once a way is known again.
+/// The client forgets the only way to a device that is polled: the hub goes
+/// on asking there. Its point keeps its interval, and one that starts then
+/// is read, whatever becomes of missing devices. Silent, both are unreachable
+/// for that, and not missing; and they are read again once it answers.
 #[tokio::test(start_paused = true)]
-async fn a_way_that_goes_leaves_its_points_unreachable() {
+async fn a_way_that_goes_is_kept() {
     let point = |n| Point {
         device: Binding::At(routed_at()),
         ..object(ai(n))
     };
     for missing in [MissingDevice::Poll, MissingDevice::Fail] {
-        for polled in [true, false] {
-            let options = WatchOptions {
-                missing,
-                ..polling()
-            };
-            let case = Case::start(2, options, (1, 0)).await;
-            case.lab.route().await;
-            let lease = case.lab.hub.watch(point(1)).unwrap();
-            let started = || lease.snapshot().updated.is_some();
-            wait(MINUTE, "read", started).await;
-            tokio::time::sleep(EVERY * 3 / 2).await;
-            let why = lease.snapshot().why;
-            case.lab.client.low_level().clear_devices().await;
-            let within = if polled { EVERY } else { Duration::ZERO };
-            tokio::time::sleep(within).await;
-            // By the poll itself, before a start looks for the way too.
-            assert_eq!(is_unreachable(&lease), polled);
-            let later = case.lab.hub.watch(point(2)).unwrap();
-            settle().await;
-            for _ in 0..600 {
-                for lease in [&lease, &later] {
-                    let snapshot = lease.snapshot();
-                    assert_eq!(snapshot.state, Phase::Unreachable, "{snapshot:?}");
-                }
-                assert_eq!(lease.snapshot().why, why, "the reason it had");
-                let why = later.snapshot().why;
-                assert!(matches!(why, Some(Why::NoAnswer(_))), "{why:?}");
-                tokio::time::sleep(TICK).await;
+        let options = WatchOptions {
+            missing,
+            ..polling()
+        };
+        let case = Case::start(2, options, (1, 0)).await;
+        case.lab.route().await;
+        let lease = case.lab.hub.watch(point(1)).unwrap();
+        wait(MINUTE, "read", || lease.snapshot().updated.is_some()).await;
+        case.lab.client.low_level().clear_devices().await;
+        let later = case.lab.hub.watch(point(2)).unwrap();
+        settle().await;
+        for _ in 0..600 {
+            for lease in [&lease, &later] {
+                let snapshot = lease.snapshot();
+                assert_eq!(snapshot.state, Phase::Live, "{snapshot:?}");
+                let old = snapshot.updated.unwrap().elapsed();
+                assert!(old <= EVERY + TICK, "{old:?}");
             }
-            case.lab.route().await;
-            let from = Instant::now();
-            let read = |lease: &Lease| lease.snapshot().updated >= Some(from);
-            let both = || read(&lease) && read(&later);
-            wait(MINUTE + EVERY, "read again", both).await;
-            drop((lease, later));
-            settle().await;
-            case.lab.stop().await;
+            tokio::time::sleep(TICK).await;
         }
+        case.lab.silent(|silent| silent.next = usize::MAX);
+        let both = |phase| [&lease, &later].map(|l| l.snapshot().state) == [phase; 2];
+        wait(MINUTE, "silent", || both(Phase::Unreachable)).await;
+        for _ in 0..600 {
+            assert!(both(Phase::Unreachable));
+            tokio::time::sleep(TICK).await;
+        }
+        case.lab.silent(|silent| silent.next = 0);
+        wait(MINUTE + EVERY, "read again", || both(Phase::Live)).await;
+        drop((lease, later));
+        settle().await;
+        case.lab.stop().await;
     }
     // To a device no way was ever known to: as before.
     for (missing, state) in [

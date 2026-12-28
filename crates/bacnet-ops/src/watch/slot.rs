@@ -6,13 +6,14 @@
 //!
 //! [`shared`]: super::shared
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bacnet_types::sync::MutexExt;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::shared::Arrival;
+use crate::client::contact::Contact;
 use crate::device::DeviceAddress;
 
 /// Announcements, and senders, a scheduler keeps between two looks, each
@@ -93,12 +94,15 @@ pub(super) struct DeviceSlot {
     pub(super) moved: Mutex<Option<(u32, DeviceAddress)>>,
     /// What the notification receiver noted at the address.
     heard: Mutex<Heard>,
+    /// What is known of the device for the requests the hub sends there.
+    pub(super) contact: Arc<Contact>,
     pub(super) wake: Notify,
 }
 
 impl DeviceSlot {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(contact: Contact) -> Self {
         Self {
+            contact: Arc::new(contact),
             inbox: Mutex::new(Vec::new()),
             moved: Mutex::new(None),
             heard: Mutex::new(Heard {

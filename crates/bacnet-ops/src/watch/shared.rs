@@ -15,6 +15,7 @@ use std::task::Waker;
 use std::time::{Duration, SystemTime};
 
 use bacnet_client::client::{CovEvent, Station};
+use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::sync::MutexExt;
 use tokio::sync::{broadcast, watch};
@@ -625,6 +626,9 @@ pub(super) struct Table {
     pub(super) entries: HashMap<Point, Slot>,
     pub(super) by_process: HashMap<u32, Arc<Shared>>,
     pub(super) devices: HashMap<DeviceAddress, Arc<DeviceSlot>>,
+    /// The router the last announcement from each network with a watched
+    /// device came through ([`ways`](super::ways)).
+    pub(super) routers: HashMap<u16, Option<MacAddr>>,
     /// Where the hub follows each instance its following points follow.
     pub(super) follows: HashMap<FollowKey, Follow>,
     /// The addresses whose points are given up for another device there,
@@ -733,6 +737,7 @@ impl Registry {
                 entries: HashMap::new(),
                 by_process: HashMap::new(),
                 devices: HashMap::new(),
+                routers: HashMap::new(),
                 follows: HashMap::new(),
                 replaced: HashMap::new(),
                 lapsing: HashMap::new(),

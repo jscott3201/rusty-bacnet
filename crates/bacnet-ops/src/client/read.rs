@@ -11,6 +11,7 @@
 //!   lacks, say), read element 0, which holds the length, and then each
 //!   element in turn (Clause 12.11.16).
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -22,6 +23,7 @@ use bacnet_types::error::{Error, RangeError, RemoteError, SegmentationError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
+use super::contact::in_turns;
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow, decode_all};
 use crate::limits::{RequestLimits, Turn};
@@ -377,12 +379,34 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         index: Option<u32>,
     ) -> Result<Vec<u8>, Halt> {
         let path = self.path().await?;
-        let _turn = self.take_turn().await?;
-        self.client
-            .read_property(&path, object, property, index)
-            .await
-            .map(|ack| ack.property_value)
-            .map_err(Halt::Device)
+        let ack = self
+            .send(|| self.client.read_property(&path, object, property, index))
+            .await?;
+        Ok(ack.property_value)
+    }
+
+    /// Send `request` in a turn of its own ([`in_turns`]), unless the job was
+    /// stopped before it goes.
+    async fn send<R, F: Future<Output = Result<R, Error>>>(
+        &self,
+        mut request: impl FnMut() -> F,
+    ) -> Result<R, Halt> {
+        let stopped = || self.cancel.load(Ordering::Relaxed);
+        if stopped() {
+            return Err(Halt::Cancelled);
+        }
+        let gate = self.gate();
+        let sent = in_turns(self.rate, &gate, || {
+            let request = (!stopped()).then(&mut request);
+            async {
+                match request {
+                    Some(request) => request.await.map(Some),
+                    None => Ok(None),
+                }
+            }
+        });
+        let answer = sent.await.map_err(Halt::Device)?;
+        answer.ok_or(Halt::Cancelled)
     }
 
     /// ReadPropertyMultiple of `specs`, in the turn the caller holds
@@ -420,12 +444,10 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                 .collect(),
         };
         let path = self.path().await?;
-        let _turn = self.take_turn().await?;
+        let specs = || vec![spec.clone()];
         let ack = self
-            .client
-            .read_property_multiple(&path, vec![spec])
-            .await
-            .map_err(Halt::Device)?;
+            .send(|| self.client.read_property_multiple(&path, specs()))
+            .await?;
         Ok(rpm_rows(ack))
     }
 

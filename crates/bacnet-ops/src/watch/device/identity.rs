@@ -314,10 +314,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
         match check {
-            Check::Table => Box::pin(async move {
+            Check::Table => self.job(async move {
                 Done::Checked(Checked::Table(jobs::verify(inner, address).await))
             }),
-            Check::Confirm { watched, claimed } => Box::pin(async move {
+            Check::Confirm { watched, claimed } => self.job(async move {
                 let answer = charged(account, jobs::confirm(inner, address, watched)).await;
                 Done::Checked(Checked::Confirmed {
                     watched,
@@ -325,7 +325,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     answer,
                 })
             }),
-            Check::Probe(claim, instance) => Box::pin(async move {
+            Check::Probe(claim, instance) => self.job(async move {
                 let first = instance.is_some();
                 let instance = match instance {
                     Some(instance) => Some(instance),
@@ -340,17 +340,17 @@ impl<T: TransportPort + 'static> Device<T> {
             // Once more, where it left that unanswered before (#3188).
             Check::Name if !self.line.may_name() => {
                 let tries = self.line.tries.clone();
-                Box::pin(async move {
+                self.job(async move {
                     let attempts = Attempts::Most(tries.needed());
                     let name = tries.within(attempts, jobs::name(inner, address));
                     Done::Checked(Checked::Named(charged(account, name).await))
                 })
             }
-            Check::Name => Box::pin(async move {
+            Check::Name => self.job(async move {
                 let found = charged(account, jobs::name(inner, address)).await;
                 Done::Checked(Checked::Named(found))
             }),
-            Check::Alias { device, sender } => Box::pin(async move {
+            Check::Alias { device, sender } => self.job(async move {
                 let answer = charged(account, jobs::probe(inner, address, sender)).await;
                 Done::Checked(Checked::Alias {
                     device,
@@ -358,7 +358,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     answer,
                 })
             }),
-            Check::RestartTime { instance } => Box::pin(async move {
+            Check::RestartTime { instance } => self.job(async move {
                 let time = charged(account, jobs::restart_time(inner, address, instance)).await;
                 Done::Checked(Checked::RestartTime(instance, time))
             }),
@@ -708,13 +708,11 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             row.shared
                 .set_state(seq, Some(Source::Poll), state, note.clone());
-            if let Some(target) = row.target.clone() {
-                cancels.push((Arc::clone(&row.shared), target, *managed));
-            }
+            cancels.push((Arc::clone(&row.shared), *managed));
         }
-        for (shared, target, managed) in cancels {
+        for (shared, managed) in cancels {
             let running = Running::new(&self.inner.registry);
-            self.queue_cancel(&shared, Holder::Alone(running), target, Some(managed));
+            self.queue_cancel(&shared, Holder::Alone(running), Some(managed));
         }
     }
 

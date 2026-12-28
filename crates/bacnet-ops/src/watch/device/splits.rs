@@ -357,6 +357,14 @@ impl Splits {
         self.halved.retain(|split| !split.points.within(points));
     }
 
+    /// The test of the split of `points` didn't go: it is due still.
+    pub(super) fn test_again(&mut self, points: &Together) {
+        let split = self.halved.iter_mut().find(|split| split.points.same(points));
+        if let Some(split) = split {
+            split.until = Instant::now();
+        }
+    }
+
     /// Whether a limit stands for points known here.
     fn limits(&self) -> bool {
         self.missed.iter().any(|missed| missed.limits)

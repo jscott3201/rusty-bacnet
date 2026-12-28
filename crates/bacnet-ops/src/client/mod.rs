@@ -36,6 +36,7 @@
 
 pub(crate) mod batch;
 mod connect;
+pub(crate) mod contact;
 mod discover;
 pub(crate) mod find;
 mod log;

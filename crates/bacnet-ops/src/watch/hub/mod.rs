@@ -65,6 +65,7 @@ pub use super::settings::Lifetime;
 use super::shared::{Arrival, DeviceSlot, Registry, Running, Shared};
 use super::{Binding, Point, PointOptions, WatchError, device, dispatch, shared};
 use crate::client::Client;
+use crate::client::contact::Contact;
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::limits::Account;
 
@@ -591,11 +592,8 @@ impl<T: TransportPort + 'static> Hub<T> {
             },
         );
         table.by_process.insert(process, Arc::clone(&shared));
-        let mut started = false;
-        let device = Arc::clone(table.devices.entry(at.clone()).or_insert_with(|| {
-            started = true;
-            Arc::new(DeviceSlot::new())
-        }));
+        let contact = || Contact::of(self.inner.client.low_level(), at.clone());
+        let (device, started) = table.device(&at, contact);
         device.inbox().push(Arrival {
             shared: Arc::clone(&shared),
             running: Running::new(registry),

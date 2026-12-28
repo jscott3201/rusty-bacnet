@@ -188,7 +188,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        Some(Box::pin(async move {
+        Some(self.job(async move {
             let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, poll));
             Done::Polled(charged(account, poll).await)
         }))
@@ -250,7 +250,6 @@ impl<T: TransportPort + 'static> Device<T> {
             unread,
             ..
         } = polled;
-        let no_room = stopped.as_ref().and_then(|error| self.no_room(error));
         let stopped = stopped.map(|error| error.to_string());
         let failed = |row: &Row, error: String, failure: PropertyError| {
             let shared = &row.shared;
@@ -297,7 +296,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 } else if there.is_none() {
                     // Its last request went unanswered: no value for now,
                     // and the device is polled again as if it were there.
-                    row.unreached(seq, error, error);
+                    row.unreached(seq, error);
                 }
             }
         }
@@ -319,7 +318,7 @@ impl<T: TransportPort + 'static> Device<T> {
             && there == Some(false)
             && let Some(error) = stopped
         {
-            self.went_silent(&error, no_room);
+            self.went_silent(&error);
         }
     }
 

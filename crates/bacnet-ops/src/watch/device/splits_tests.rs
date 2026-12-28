@@ -559,7 +559,7 @@ async fn a_point_that_leaves_the_polls_ends_what_is_known_of_it() {
         let alone = &mut device.rows.get_mut(&1).unwrap().alone;
         alone.silence([(PropertyIdentifier::UNITS, None)], Instant::now());
     };
-    let cut: Change = |device| device.went_silent("no answer", None);
+    let cut: Change = |device| device.went_silent("no answer");
     // Whether AI 1 is subscribed, whether checks go, what happens, and
     // whether they are still asked in two.
     let nothing: Change = |_| {};

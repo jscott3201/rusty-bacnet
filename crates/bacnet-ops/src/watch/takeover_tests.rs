@@ -7,6 +7,7 @@
 //! missed announcements are caught up, and the device's restarts are told
 //! by its Time_Of_Device_Restart or its restart notification.
 
+use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -29,6 +30,7 @@ use super::test_lab::{
     LAB, Lab, READ_PROPERTY, RPM, SUBSCRIBE_COV, ai, lab_at, object, oid, settle,
 };
 use super::*;
+use crate::client::contact::Contact;
 
 /// AI 1's Present_Value as `lease` holds it.
 pub(super) fn present(lease: &Lease) -> Option<f32> {
@@ -359,7 +361,7 @@ fn device_event(instance: u32, mac: u8) -> DeviceEvent {
 #[tokio::test(start_paused = true)]
 async fn a_receiver_behind_on_the_table_still_drops_another_senders_notification() {
     let registry = Arc::new(Registry::new(0x100, Duration::ZERO, Vec::new(), false));
-    let slot = Arc::new(DeviceSlot::new());
+    let slot = Arc::new(DeviceSlot::new(Contact::new(lab_at(), NonZeroU8::MIN)));
     let shared = Arc::new(Shared::new(
         (object(ai(1)), Default::default()),
         (0x100, 0),

@@ -345,15 +345,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 let note = Why::Capped.note(&self.address);
                 row.shared.set_state(seq, Some(Source::Poll), state, note);
             }
-            match row.target.clone() {
-                Some(target) => cancels.push((Arc::clone(&row.shared), target, managed)),
-                None if managed.is_some() => self.lingering.lapses(*process),
-                None => {}
-            }
+            cancels.push((Arc::clone(&row.shared), managed));
         }
-        for (shared, target, managed) in cancels {
+        for (shared, managed) in cancels {
             let running = Running::new(&inner.registry);
-            self.queue_cancel(&shared, Holder::Alone(running), target, managed);
+            self.queue_cancel(&shared, Holder::Alone(running), managed);
             // Ahead of anything queued: the slot waits for it.
             if let Some(cancel) = self.ops.pop_back() {
                 self.ops.push_front(cancel);

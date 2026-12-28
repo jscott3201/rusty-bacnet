@@ -10,7 +10,6 @@ use crate::watch::hub::{Phase, Source};
 /// One whose object is silent by itself keeps saying that.
 #[tokio::test(start_paused = true)]
 async fn a_point_cut_off_twice_says_what_the_device_did_last() {
-    const FULL: &str = "the table is full";
     let lab = lab(None).await;
     let mut device = bare(&lab);
     subscribed(&lab, &mut device, 1).await;
@@ -22,31 +21,24 @@ async fn a_point_cut_off_twice_says_what_the_device_did_last() {
     };
     let silent = |error: &str| Why::NoAnswer(error.to_string());
 
-    device.went_silent("no answer", Some(FULL.to_string()));
-    assert_eq!(shown(&device), (silent("no answer"), FULL.to_string()));
+    device.went_silent("no answer");
+    assert_eq!(shown(&device), (silent("no answer"), "no answer".into()));
     device.answered();
-    device.went_silent("timed out", None);
+    device.went_silent("timed out");
     assert_eq!(shown(&device).1, "timed out");
-    // While it stays silent, only whether the table is full counts.
-    device.went_silent("timed out again", None);
+    // While it stays silent, nothing changes.
+    device.went_silent("timed out again");
     assert_eq!(shown(&device).1, "timed out");
-    device.went_silent("no answer", Some(FULL.to_string()));
-    assert_eq!(shown(&device).1, FULL);
-    device.went_silent("timed out again", Some("still full".to_string()));
-    assert_eq!(shown(&device).1, FULL);
+    // Answered in between, it says it anew.
     device.answered();
-    device.went_silent("no answer", Some(FULL.to_string()));
-    assert_eq!(shown(&device).1, FULL);
-    // Answered in between, it says it anew, the table being full all along.
-    device.answered();
-    device.went_silent("timed out", Some("still full".to_string()));
-    assert_eq!(shown(&device).1, "still full");
+    device.went_silent("timed out again");
+    assert_eq!(shown(&device).1, "timed out again");
 
     device.answered();
     device.object_silent(1, "not for it");
     let own = shown(&device);
     assert_eq!(own.0, Why::Unanswered);
-    device.went_silent("timed out", None);
+    device.went_silent("timed out");
     assert_eq!(shown(&device), own);
     drop(device);
     lab.stop().await;

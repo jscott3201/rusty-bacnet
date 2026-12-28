@@ -332,8 +332,8 @@ async fn a_device_that_is_back_is_polled_at_once() {
 /// The first start at an address behind a router is of a point that follows
 /// a device: the one there refuses to say which it is, or names itself
 /// another, so the point is not started. That was a way to the device all
-/// the same: once it goes, a point there is unreachable, and neither missing
-/// nor given up.
+/// the same: once the client forgets it, a point there is read by it, and
+/// neither missing nor given up.
 #[tokio::test(start_paused = true)]
 async fn a_way_that_started_no_point_was_one() {
     let refused = Why::Unconfirmed;
@@ -375,11 +375,7 @@ async fn a_way_that_started_no_point_was_one() {
         settle().await;
         for _ in 0..240 {
             let snapshot = pinned.snapshot();
-            assert_eq!(snapshot.state, Phase::Unreachable, "{snapshot:?}");
-            assert!(
-                matches!(snapshot.why, Some(Why::NoAnswer(_))),
-                "{snapshot:?}"
-            );
+            assert_eq!(snapshot.state, Phase::Live, "{snapshot:?}");
             tokio::time::sleep(TICK).await;
         }
         drop((held, pinned));

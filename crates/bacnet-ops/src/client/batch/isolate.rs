@@ -252,9 +252,10 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
     /// One ReadProperty, sent with `attempts`.
     pub(crate) async fn ask<K>(&self, ask: &Ask<K>, attempts: Attempts) -> Reply {
         let (property, index) = ask.property;
-        let request = self
-            .client
-            .read_property(&self.path, ask.object, property, index);
+        let request = || {
+            self.client
+                .read_property(&self.path, ask.object, property, index)
+        };
         match send(self.sending(attempts), self.device, None, request).await {
             // The client's owned value becomes the row's without a copy.
             Ok(ack) => Reply::Answer(Ok(Bytes::from(ack.property_value))),
@@ -282,7 +283,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         let mut last = None;
         for target in &targets {
             let attempts = match probes.in_full {
-                true => Attempts::Budget,
+                true => Attempts::InOne,
                 false => self.needed(),
             };
             let end = match self.ask(target, attempts).await {

@@ -230,7 +230,7 @@ impl Alone {
 
 /// What a larger request than the polls' finds out: whether the device's
 /// silence still teaches it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Tested {
     /// The limit of its request size, with so many properties, those of
     /// these points if their miss made it.
@@ -279,7 +279,11 @@ impl<T: TransportPort + 'static> Device<T> {
             return None;
         }
         let now = Instant::now();
-        let job = self.next_alone(now)?;
+        let asked_left_out = self.line.asked_left_out;
+        let mut job = self.next_alone(now)?;
+        if let Some(quiet) = &mut job.quiet {
+            quiet.gap = Some(asked_left_out);
+        }
         let every = self.inner.options.poll_every;
         self.schedule.read_first(now, every);
         Some(job)
@@ -392,11 +396,6 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Ask `asks` alone, for `purpose`, from `at`.
     fn alone_job(&mut self, purpose: Purpose, asks: Vec<Ask<u32>>, at: Instant) -> Job {
         let after = match (purpose, self.line.presence()) {
-            // A renewal that the device refused was an answer, but its event
-            // doesn't tell that: with the way forgotten meanwhile, a device
-            // that is there counts as silent here. The routed part of #3188
-            // keeps the way, and ends that.
-            (Purpose::Proof, _) => After::Unanswered,
             // That a silent object leaves another unanswered is no news.
             (Purpose::Object, Presence::Answering) => After::Known,
             _ => After::Answers,
@@ -407,10 +406,14 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        Box::pin(async move {
+        let ask = async move {
             let asked = asks::alone(inner, address, (asks, attempts, after), probes);
             Done::Alone(purpose, charged(account, asked).await)
-        })
+        };
+        match purpose {
+            Purpose::Proof => self.job(ask),
+            Purpose::Object | Purpose::Mute(_) | Purpose::Name => self.quiet_job(ask),
+        }
     }
 
     /// How many attempts an ask of the point `process` gets, sent for
@@ -481,10 +484,15 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let address = self.address.clone();
-        Box::pin(async move {
+        let test = tested.clone();
+        let mut job = self.quiet_job(async move {
             let test = asks::large(inner, address, (rows, attempts), tries);
             Done::Tested(tested, charged(account, test).await)
-        })
+        });
+        if let Some(quiet) = &mut job.quiet {
+            quiet.test = Some(test);
+        }
+        job
     }
 
     /// The test of `tested` came back.
@@ -534,10 +542,7 @@ impl<T: TransportPort + 'static> Device<T> {
         match probed.unwrap_or(Some(true)) {
             Some(true) => {}
             // The device's silence, not the object's.
-            Some(false) => {
-                let no_room = self.no_room(&error);
-                return self.went_silent(&error.to_string(), no_room);
-            }
+            Some(false) => return self.went_silent(&error.to_string()),
             None => return self.ask_failed(purpose, process, at),
         }
         match purpose {

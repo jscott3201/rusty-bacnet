@@ -55,41 +55,21 @@
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bacnet_types::sync::MutexExt;
+use tokio::sync::watch;
 use tokio::time::{Instant, Sleep};
-
-use super::schedule::Class;
 
 /// How long the turn, come free, is left to the first of those that wait,
 /// and how long one that has it may be late for its place.
 const GRACE: Duration = Duration::from_millis(1);
 
-tokio::task_local! {
-    /// When the first request of a watch's job went.
-    static WATCH: OnceLock<Instant>;
-}
-
-/// Run `future`, whose requests are a watch's: behind a router they let the
-/// application's own go first. With its output, when the first of them went,
-/// as it may have waited for long before; `None` if none did.
-pub(crate) async fn for_a_watch<F: Future>(future: F) -> (F::Output, Option<Instant>) {
-    let run = async {
-        let output = future.await;
-        let went = WATCH.with(|went| went.get().copied());
-        (output, went)
-    };
-    WATCH.scope(OnceLock::new(), run).await
-}
-
-/// A request of the running code goes now, wherever to.
-pub(super) fn goes_now() {
-    // Of a watch's, the first counts.
-    let _ = WATCH.try_with(|went| went.set(Instant::now()));
-}
+/// How many times as long as a request to a device that may not answer took
+/// the next one to such a device waits.
+const QUIET: u32 = 3;
 
 /// What a request takes the turn as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,19 +80,23 @@ pub(super) enum Rank {
     First,
     /// Another of the application's own.
     Own,
-    /// A watch's ([`for_a_watch`]).
+    /// A watch hub's, to a device that answered its last one.
     Watch,
+    /// A watch hub's, to a device in doubt: its last one wasn't answered, or
+    /// it has answered none yet.
+    Doubt,
+    /// A watch hub's, for what is known not to answer: a silent device, or a
+    /// silent object of one that answers.
+    Silent,
 }
 
 impl Rank {
-    /// That of a request the running code makes, which takes its places at
-    /// the rates as `class`.
-    pub(super) fn of(class: Class) -> Self {
-        match class {
-            Class::Later => Self::Later,
-            Class::First => Self::First,
-            Class::Other if WATCH.try_with(|_| ()).is_ok() => Self::Watch,
-            Class::Other => Self::Own,
+    /// The kind it goes in turn as; `None` for one that goes before all.
+    fn kind(self) -> Option<Self> {
+        match self {
+            Self::Later => None,
+            Self::First | Self::Own => Some(self),
+            Self::Watch | Self::Doubt | Self::Silent => Some(Self::Watch),
         }
     }
 }
@@ -124,16 +108,40 @@ pub(super) struct Ask {
     pub(super) rank: Rank,
     /// Unique among the limits' tickets.
     pub(super) number: u64,
+    /// A watch hub's that may be sent more often than the device needs, and
+    /// so be out for all of the client's timeouts.
+    pub(super) long: bool,
 }
 
 /// The kinds of requests that go in turn, the next one first.
 type Turns = [Rank; 3];
 
-impl Ask {
-    /// Where it stands among the others by `turns`, the lowest first.
-    fn order(self, turns: &Turns) -> (usize, u64) {
-        let turn = turns.iter().position(|rank| *rank == self.rank);
-        (turn.map_or(0, |i| i + 1), self.number)
+/// What the order depends on at one moment.
+#[derive(Clone, Copy)]
+struct Order {
+    turns: Turns,
+    /// The wait after a request to a device that may not answer is on.
+    quiet: bool,
+    /// The first request of a unit waits.
+    unit: bool,
+}
+
+impl Order {
+    /// Where `ask` stands among the others, the lowest first; `None` for one
+    /// that can't go yet, waits it alone or not.
+    fn place(&self, ask: Ask) -> Option<(usize, bool, u64)> {
+        let after_all = match ask.rank {
+            Rank::Silent if self.quiet => return None,
+            Rank::Doubt if self.quiet => true,
+            _ => ask.long && self.unit,
+        };
+        let place = match ask.rank.kind() {
+            None => 0,
+            Some(_) if after_all => self.turns.len() + 1,
+            Some(kind) => 1 + self.turns.iter().position(|rank| *rank == kind)?,
+        };
+        // Those whose wait is over go before a watch's others.
+        Some((place, ask.rank == Rank::Watch, ask.number))
     }
 }
 
@@ -142,6 +150,8 @@ impl Ask {
 #[derive(Default)]
 pub(super) struct Path {
     state: Mutex<State>,
+    /// Told each time a silent device there answers again.
+    back: watch::Sender<()>,
 }
 
 struct State {
@@ -151,6 +161,9 @@ struct State {
     /// The requests that wait.
     waiting: BTreeMap<Ask, Waiter>,
     turns: Turns,
+    /// The end of the wait after the last request to a device that may not
+    /// answer.
+    quiet_until: Option<Instant>,
 }
 
 impl Default for State {
@@ -160,6 +173,7 @@ impl Default for State {
             left_until: None,
             waiting: BTreeMap::new(),
             turns: [Rank::First, Rank::Own, Rank::Watch],
+            quiet_until: None,
         }
     }
 }
@@ -167,8 +181,10 @@ impl Default for State {
 /// The request that has the turn.
 struct Holder {
     ask: Ask,
-    /// It went, or is about to.
-    gone: bool,
+    /// When it went, or was about to.
+    gone: Option<Instant>,
+    /// The device left it unanswered.
+    unanswered: bool,
     /// When it is to be polled next: as its place comes, once it has one.
     due: Instant,
     /// Wakes it as it loses the turn.
@@ -186,11 +202,31 @@ struct Waiter {
 impl State {
     /// Whose the turn is for `ask`, which is polled `now`.
     fn whose(&mut self, ask: Ask, now: Instant) -> Whose {
-        let turns = self.turns;
-        let goes_before = |other: &Ask| other.order(&turns) < ask.order(&turns);
-        let left_until = match &self.holder {
-            None => self.left_until,
-            Some(holder) if holder.gone || holder.ask == ask => return Whose::Held,
+        let holder = self.holder.as_ref();
+        if holder.is_some_and(|holder| holder.gone.is_some() || holder.ask == ask) {
+            return Whose::Held;
+        }
+        let waiting = self.waiting.iter().filter(|(_, waiter)| !waiter.absent);
+        let mut all = waiting
+            .map(|(other, _)| *other)
+            .chain(holder.map(|holder| holder.ask))
+            .chain([ask]);
+        let (quiet, over) = match self.quiet_until {
+            Some(until) if until > now => (Some(until), None),
+            until => (None, until),
+        };
+        let order = Order {
+            turns: self.turns,
+            quiet: quiet.is_some(),
+            unit: all.any(|ask| ask.rank == Rank::First),
+        };
+        let Some(own) = order.place(ask) else {
+            return Whose::Another(quiet.unwrap_or(now));
+        };
+        let goes_before = |other: &Ask| order.place(*other).is_some_and(|other| other < own);
+        let left_until = match holder {
+            // Free, or free since then for those that had to wait.
+            None => self.left_until.max(over.map(|over| over + GRACE)),
             Some(holder) if !goes_before(&holder.ask) => return Whose::Mine,
             Some(holder) => match holder.due + GRACE {
                 until if until > now => return Whose::Another(until),
@@ -209,15 +245,34 @@ impl State {
         }
     }
 
-    /// The request `ask`, which went, has ended: its kind is the last to go
-    /// now.
-    fn ended(&mut self, ask: Ask) {
+    /// `ask` has the turn from `now`. The one it takes it from, which hadn't
+    /// gone.
+    fn take(&mut self, ask: Ask, now: Instant) -> Option<Holder> {
+        self.holder.replace(Holder {
+            ask,
+            gone: None,
+            unanswered: false,
+            due: now,
+            waker: None,
+        })
+    }
+
+    /// The request of `holder`, which went at `gone`, has ended `now`: its
+    /// kind is the last to go. After one to a device that may not answer,
+    /// the next such waits.
+    fn ended(&mut self, holder: &Holder, gone: Instant, now: Instant) {
         // Each request of a unit is one of the units' turn.
-        let went = ask.rank.max(Rank::First);
+        let went = holder.ask.rank.kind().unwrap_or(Rank::First);
         self.goes_last(went);
+        let of_a_watch = |other: &Ask| other.rank.kind() == Some(Rank::Watch);
         // With none of a watch's waiting, an own one went ahead of none.
-        if went == Rank::Own && !self.waiting.keys().any(|other| other.rank == Rank::Watch) {
+        if went == Rank::Own && !self.waiting.keys().any(of_a_watch) {
             self.goes_last(Rank::Watch);
+        }
+        let doubtful = matches!(holder.ask.rank, Rank::Doubt | Rank::Silent);
+        if doubtful || (holder.unanswered && of_a_watch(&holder.ask)) {
+            let until = now + QUIET * now.saturating_duration_since(gone);
+            self.quiet_until = self.quiet_until.max(Some(until));
         }
     }
 
@@ -237,8 +292,9 @@ impl State {
 enum Whose {
     /// Its own.
     Mine,
-    /// Until then that of one that goes before it: free, or in the hands
-    /// of one that hasn't gone.
+    /// Not its own until then at least: it is that of one that goes before
+    /// it, free or in the hands of one that hasn't gone, or `ask` is one that
+    /// waits until then in any case.
     Another(Instant),
     /// Another request's, which has gone.
     Held,
@@ -262,6 +318,38 @@ impl Path {
     /// Wait until `ask` could take the turn, and leave it.
     pub(super) async fn could_take(&self, ask: Ask) {
         self.wait(ask, false).await;
+    }
+
+    /// The turn, for `ask`, if it could take it now. Taken from another
+    /// request, that has had the time to give its place back.
+    pub(super) async fn turn_now(self: &Arc<Self>, ask: Ask) -> Option<PathTurn> {
+        let lost = {
+            let mut state = self.state.locked();
+            let now = Instant::now();
+            match state.whose(ask, now) {
+                Whose::Mine => state.take(ask, now),
+                Whose::Another(_) | Whose::Held => return None,
+            }
+        };
+        let turn = PathTurn {
+            path: Arc::clone(self),
+            ask,
+        };
+        if let Some(lost) = lost {
+            lost.waker.into_iter().for_each(Waker::wake);
+            tokio::task::yield_now().await;
+        }
+        Some(turn)
+    }
+
+    /// A silent device there answers again.
+    pub(super) fn answers_again(&self) {
+        self.back.send_replace(());
+    }
+
+    /// Told of each silent device there that answers again from now on.
+    pub(super) fn back(&self) -> watch::Receiver<()> {
+        self.back.subscribe()
     }
 
     /// Wait until the turn is that of `ask`, and `take` it if so. Whether
@@ -288,15 +376,7 @@ impl Path {
                 Whose::Mine => {
                     let waited = state.waiting.remove(&ask);
                     let (lost, woken) = match take {
-                        true => {
-                            let holder = Holder {
-                                ask,
-                                gone: false,
-                                due: now,
-                                waker: None,
-                            };
-                            (state.holder.replace(holder), Vec::new())
-                        }
+                        true => (state.take(ask, now), Vec::new()),
                         // They may have left the turn to this one.
                         false => (None, state.asleep()),
                     };
@@ -336,11 +416,12 @@ impl Path {
         let waited = state.waiting.remove(&ask);
         let held = state
             .holder
-            .take_if(|holder| holder.ask == ask && !(kept && holder.gone));
+            .take_if(|holder| holder.ask == ask && !(kept && holder.gone.is_some()));
         if let Some(holder) = &held {
-            state.left_until = Some(Instant::now() + GRACE);
-            if holder.gone {
-                state.ended(ask);
+            let now = Instant::now();
+            state.left_until = Some(now + GRACE);
+            if let Some(gone) = holder.gone {
+                state.ended(holder, gone, now);
             }
         }
         let woken = match state.holder.is_none() && (held.is_some() || waited.is_some()) {
@@ -394,7 +475,17 @@ impl PathTurn {
     pub(super) fn goes(&self) -> bool {
         let mut state = self.path.state.locked();
         let held = state.holder.as_mut().filter(|h| h.ask == self.ask);
-        held.map(|holder| holder.gone = true).is_some()
+        held.map(|holder| holder.gone = Some(Instant::now()))
+            .is_some()
+    }
+
+    /// The device left the request, which went, unanswered.
+    pub(super) fn unanswered(&self) {
+        let mut state = self.path.state.locked();
+        let held = state.holder.as_mut().filter(|h| h.ask == self.ask);
+        if let Some(holder) = held {
+            holder.unanswered = true;
+        }
     }
 
     /// Ready once the turn is lost.
@@ -435,3 +526,7 @@ mod tests;
 #[cfg(test)]
 #[path = "path_kinds_tests.rs"]
 mod kinds_tests;
+
+#[cfg(test)]
+#[path = "path_doubt_tests.rs"]
+mod doubt_tests;
