@@ -15,6 +15,8 @@ use super::{altered, held, silent};
 pub(in crate::watch) struct Quirks {
     /// Nothing sent arrives, but at [`ELSEWHERE`](super::ELSEWHERE).
     pub(in crate::watch) muted: AtomicBool,
+    /// No broadcast reaches the device.
+    pub(in crate::watch) away: AtomicBool,
     /// The link refuses to send a ReadProperty or an RPM: nothing leaves,
     /// and the send fails, as a router's application refuses a station
     /// that names no network.
@@ -69,6 +71,8 @@ pub(in crate::watch) struct Quirks {
     /// The instance the device's COV notifications name as their sender,
     /// in place of [`LAB`](super::LAB) (and of `named`): a gateway naming itself.
     pub(in crate::watch) sender: Mutex<Option<u32>>,
+    /// How the device fails the question which instance it is (#2833).
+    pub(in crate::watch) unnamed: Mutex<super::unnamed::Unnamed>,
     /// A ReadProperty of the Device object by the wildcard instance draws
     /// an unknown-object error, as from a device without the wildcard.
     pub(in crate::watch) refuse_wildcard: AtomicBool,

@@ -15,16 +15,19 @@ use std::sync::Arc;
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 
 use super::hub::Inner;
 use super::hub::first::state_texts;
-use super::jobs::First;
+use super::jobs::{First, IDENTITY_ROW};
 use super::shared::Shared;
+use super::support::NameAnswer;
 use crate::client::batch::BatchRow;
 use crate::client::batch::isolate::{self, Ask, Found, ProbeEnd, Probed, Probes, Reply, Way};
 use crate::client::tries::{Attempts, Tries};
 use crate::device::DeviceAddress;
+use crate::device::confirm::{named, unnamed};
 use crate::format::RawRow;
 
 /// What came of points asked alone.
@@ -146,6 +149,23 @@ pub(super) async fn large<T: TransportPort + 'static>(
         way.batch(&rows, attempts).await.map(drop)
     };
     with_origin(Origin::WatchPoll, ask).await
+}
+
+/// What a run of probes in `found` was answered to the question which
+/// instance the device is, the last one, if one asked it. Nothing is marked
+/// for it: that is the scheduler's.
+pub(super) fn named_by(found: &Found<u32>) -> Option<NameAnswer> {
+    let answered = found
+        .probed
+        .iter()
+        .rev()
+        .find_map(|probed| match &probed.end {
+            ProbeEnd::Answered(IDENTITY_ROW, value) => Some(value.clone()),
+            _ => None,
+        });
+    let rows = [(PropertyIdentifier::OBJECT_IDENTIFIER, answered?)];
+    let named = named(&rows).ok_or_else(|| unnamed(&rows));
+    Some(NameAnswer::from(&named))
 }
 
 /// What came of a point's first read once its request went unanswered.

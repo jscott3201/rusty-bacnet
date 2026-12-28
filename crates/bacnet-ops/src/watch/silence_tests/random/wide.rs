@@ -16,8 +16,10 @@ use super::*;
 const SEEDS: Range<u64> = 0..4;
 
 /// Those of the first 960 that found the hub at fault once #3188's first
-/// faults were fixed, and the phase each found it in, which is its last here.
-const FOUND: [Run; 9] = [
+/// faults were fixed, and the phase each found it in, which is its last here;
+/// and a few of devices that abort the question which instance they are
+/// ([`ABORTING`]).
+const FOUND: [Run; 14] = [
     // A quick answer had healthy points taken for silent objects.
     (83, 4),
     (230, 1),
@@ -32,6 +34,16 @@ const FOUND: [Run; 9] = [
     (405, 4),
     // Or for the one that had just left a probe unanswered too.
     (617, 3),
+    // Two hubs ask it alone, after 10 s and then up to an hour.
+    (1_027, 0),
+    // It names itself alone, and aborts each poll that asks.
+    (1_026, 1),
+    // It refused the question, and is asked again once the hour is over.
+    (1_036, 1),
+    // Without ReadPropertyMultiple, and polled each five minutes, it aborts
+    // the question, or refuses it to two hubs ([`FAR`]).
+    (2_015, 0),
+    (2_027, 0),
 ];
 
 /// The last phase of a run.
@@ -197,7 +209,7 @@ fn manner(rng: &mut Rng, one: Duration, may_be_slow: bool, octets: usize) -> Man
 
 async fn run((seed, last): Run) {
     // Not the runs the same seeds make elsewhere.
-    let mut rng = Rng(!seed);
+    let mut rng = Rng::new(seed, u64::MAX);
     let requests = [(6, 3), (6, 3), (1, 3), (3, 0)][rng.below(4)];
     let inputs = 4 + rng.below(5);
     let subscribed = match rng.below(10) {
@@ -206,15 +218,16 @@ async fn run((seed, last): Run) {
         _ => 1 + rng.below(inputs - 1),
     };
     let every = EVERY * [1, 1, 1, 3][rng.below(4)];
+    let every = if rng.far { EVERY * 30 } else { every };
     let options = WatchOptions {
         subscribe: subscribed > 0,
         max_subscriptions: (subscribed > 0).then_some(subscribed),
         silent_after: 1 + u8::try_from(rng.below(2)).unwrap(),
         poll_every: every,
-        check_every: rng.chance(30).then_some(MINUTE),
+        check_every: rng.chance(30).then_some(every.max(MINUTE)),
         ..values()
     };
-    let rpm = rng.chance(85);
+    let rpm = rng.chance(if rng.far { 50 } else { 85 });
     let points = u32::try_from(inputs).unwrap();
     let mut case = Case::start(points, options.clone(), requests).await;
     case.lab.rest();
@@ -288,7 +301,7 @@ async fn run((seed, last): Run) {
     let longest = every + 2 * TICK + case.budget + 2 * step + manner.late * (2 * all);
     let mut dead: Option<u32> = None;
     let mut changes = Changes::new(!seed);
-    let mut heavy = Rng(!seed ^ HEAVY);
+    let mut heavy = Rng::new(seed, !HEAVY);
     for phase in 0..=last {
         let mut faults: Vec<Fault> = Vec::new();
         if phase > 0 {
@@ -380,7 +393,8 @@ async fn run((seed, last): Run) {
 
         // How often to ask is known from the time before, unless the device
         // was quicker meanwhile; and only the silent object is in doubt,
-        // unless a few of the requests were lost.
+        // unless a few of the requests were lost. That bound counts on polls
+        // no further apart than a silent device's waits.
         let obscures = |fault: &Fault| {
             matches!(
                 fault,
@@ -393,7 +407,8 @@ async fn run((seed, last): Run) {
             )
         };
         let one_hub = watched.hubs.len() == 1;
-        let known = phase > 0 && rpm && one_hub && !faults.iter().any(obscures);
+        let near = every <= MINUTE;
+        let known = phase > 0 && rpm && one_hub && near && !faults.iter().any(obscures);
         let healed = Instant::now();
         // By then the last request that went before has timed out, and the
         // probe after it is answered, at once by some slow devices; a

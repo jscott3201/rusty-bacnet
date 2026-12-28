@@ -11,6 +11,7 @@ use super::super::hub::{Hub, POINT_PROPERTIES};
 use super::super::test_lab::lab_at;
 use super::*;
 use crate::client::Client;
+use crate::device::test_bus::failure::Failure;
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -96,6 +97,43 @@ async fn a_request_always_dropped_beside_others_is_split() {
             drop(leases);
             case.lab.stop().await;
         }
+    }
+}
+
+/// A device that aborts each poll that asks its name, whether it says it
+/// alone or not, and drops the request asked again without the question: its
+/// abort is neither a miss of these points nor an answer to them, so they are
+/// asked in two after two polls all the same, and no request is lost then.
+#[tokio::test(start_paused = true)]
+async fn a_poll_asked_again_without_the_question_is_one_miss() {
+    for (requests, says) in REQUESTS.into_iter().flat_map(|r| [(r, false), (r, true)]) {
+        let what = format!("{requests:?}, says its name alone {says}");
+        let case = Case::start(32, values(), requests).await;
+        let leases = case.watch(32);
+        let all: Vec<&Lease> = leases.iter().collect();
+        tokio::time::sleep(EVERY / 2).await;
+        let from = Instant::now();
+        case.lab.unnamed(|unnamed| {
+            unnamed.polls = Some(Failure::BUSY);
+            unnamed.alone = (!says).then_some(Failure::BUSY);
+        });
+        // Those the question rides with.
+        drops(&case, (1..=16, 8));
+        live(&all, finding(&case, 2)).await;
+        let lost = case.lab.lost(from).len();
+        assert_eq!(lost, 2 * (usize::from(requests.1) + 1), "{what}");
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+
+        let from = Instant::now();
+        let oldest = live(&all, LOOK).await;
+        assert!(oldest <= EVERY + TICK, "{what}: {oldest:?}");
+        assert_eq!(case.lab.lost(from), [], "{what}");
+        let (_, polls) = case.lab.asked(from);
+        assert!(!polls.is_empty() == says, "{what}: {polls:?}");
+        let sent = case.lab.sent(RPM, from) - polls.len();
+        assert!(sent.abs_diff(3 * 60) <= 3, "{what}: {sent}");
+        drop(leases);
+        case.lab.stop().await;
     }
 }
 

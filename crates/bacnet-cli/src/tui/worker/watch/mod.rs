@@ -325,9 +325,9 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
         for (&id, row) in &mut self.rows {
             let snapshot = row.lease.snapshot();
             if snapshot.why == Some(Why::Unconfirmed) {
-                // Its device refuses the read that names it, so the hub
-                // can't follow it (#2795): the row watches its address, as
-                // the list did before following.
+                // Its device doesn't name itself, so the hub can't follow
+                // it for now (#2795): the row watches its address, as the
+                // list did before following.
                 pinned.push(id);
                 continue;
             }

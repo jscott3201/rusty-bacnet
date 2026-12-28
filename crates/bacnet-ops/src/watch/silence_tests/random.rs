@@ -19,6 +19,7 @@ use super::super::Via;
 use super::super::hub::{Hub, Lease, Phase, Source, WatchOptions};
 use super::super::test_lab::{LAB, ai, settle};
 use super::{Case, EVERY, REQUESTS, TICK, values};
+use crate::device::test_bus::failure::Failure;
 
 mod first;
 mod heavy;
@@ -32,8 +33,10 @@ type Run = (u64, usize);
 const SEEDS: Range<u64> = 0..4;
 
 /// Those of the first 240 that found a hub at fault as #3188 was written, and
-/// the phase each found it in, which is its last here.
-const FOUND: [Run; 11] = [
+/// the phase each found it in, which is its last here; and a few of
+/// devices that abort the question which instance they are ([`ABORTING`],
+/// [`FAR`]).
+const FOUND: [Run; 16] = [
     // It asked without end, or asked no silent object again, once the device
     // refused a question it had ignored.
     (130, 2),
@@ -50,7 +53,29 @@ const FOUND: [Run; 11] = [
     (27, 1),
     (234, 5),
     (161, 1),
+    // It is asked alone, after 10 s and then up to an hour, whether it aborts
+    // that too, or only the polls that ask.
+    (1_012, 0),
+    (1_036, 0),
+    // It refused the question, and is asked again once the hour is over.
+    (1_039, 2),
+    // Without ReadPropertyMultiple, and polled each five minutes, it aborts
+    // the question, or refuses it ([`FAR`]).
+    (2_002, 0),
+    (2_024, 0),
 ];
+
+/// The seeds from here on are of devices that abort the question which
+/// instance they are now and then (#2833); those before draw no such
+/// device, so their runs stay as they were. `WATCH_SEEDS=1000..1200` makes
+/// more of them.
+const ABORTING: u64 = 1_000;
+
+/// Those from here on are of devices that abort that question or refuse it,
+/// half of them without ReadPropertyMultiple, so that only the question
+/// alone asks them, and polled each five minutes. `WATCH_SEEDS=2000..2200`
+/// makes more of them.
+const FAR: u64 = 2_000;
 
 /// The last phase of a run, each with faults of its own.
 const PHASES: usize = 6;
@@ -64,12 +89,28 @@ const MINUTE: Duration = Duration::from_secs(60);
 const LOOKS: Duration = Duration::from_millis(1750);
 
 /// A small deterministic generator (SplitMix64), so every failure repeats.
-struct Rng(u64);
+struct Rng {
+    state: u64,
+    /// It draws devices that abort the question which instance they are.
+    aborts: bool,
+    /// Those of the seeds from [`FAR`] on.
+    far: bool,
+}
 
 impl Rng {
+    /// The generator of the run of `seed`, set apart from the seed's other
+    /// ones by `stream`.
+    fn new(seed: u64, stream: u64) -> Self {
+        Self {
+            state: seed ^ stream,
+            aborts: seed >= ABORTING,
+            far: seed >= FAR,
+        }
+    }
+
     fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
@@ -115,6 +156,11 @@ enum Name {
     Refused {
         polls: bool,
     },
+    /// Aborted in a poll, for want of resources, and alone too if so
+    /// (#2833).
+    Aborted {
+        alone: bool,
+    },
     /// Ignored alone, and refused in a poll.
     RefusedInPolls,
     /// Ignored, with the poll that asks it.
@@ -126,7 +172,14 @@ impl Manner {
     /// one, a poll of a slow one takes minutes.
     fn draw(rng: &mut Rng, one: Duration, may_be_slow: bool) -> Self {
         let name = match rng.below(10) {
+            0..=5 if rng.aborts => Name::Aborted {
+                alone: rng.chance(50),
+            },
             0 | 1 => Name::Answered,
+            // The rest of those seeds, whose first are above.
+            6.. if rng.far => Name::Refused {
+                polls: rng.chance(50),
+            },
             2..=4 => Name::Refused {
                 polls: rng.chance(50),
             },
@@ -168,6 +221,7 @@ impl Manner {
         let quirks = &case.lab.quirks;
         let (alone, polls, ignored) = match self.name {
             Name::Answered => (false, false, (false, false)),
+            Name::Aborted { .. } => (false, false, (false, false)),
             Name::Refused { polls } => (true, polls, (false, false)),
             Name::RefusedInPolls => (false, true, (true, false)),
             Name::Ignored => (false, false, (false, true)),
@@ -181,6 +235,11 @@ impl Manner {
         ] {
             quirk.store(on, Ordering::Relaxed);
         }
+        let aborts = match self.name {
+            Name::Aborted { alone } => (alone, true),
+            _ => (false, false),
+        };
+        abort_name(case, aborts);
         let mut silent = quirks.silent.lock().unwrap();
         let lost = std::mem::take(&mut silent.lost);
         *silent = Default::default();
@@ -194,6 +253,15 @@ impl Manner {
         }
         late.question = self.question.then_some(Duration::ZERO);
     }
+}
+
+/// The device aborts the question which instance it is: `alone`, and in the
+/// `polls`.
+fn abort_name(case: &Case, (alone, polls): (bool, bool)) {
+    case.lab.unnamed(|unnamed| {
+        unnamed.alone = alone.then_some(Failure::BUSY);
+        unnamed.polls = polls.then_some(Failure::BUSY);
+    });
 }
 
 /// What the device, or the client's link to it, does in a phase.
@@ -210,6 +278,8 @@ enum Fault {
     /// It ignores the question which instance it is; in a poll it refuses
     /// it, if so.
     Ignores { refuses_polls: bool },
+    /// It aborts that question in a poll and, if so, alone.
+    Aborts { alone: bool },
     /// It refuses that question, alone and, if so, in a poll.
     Refuses { polls: bool },
     /// Requests above so many octets are lost.
@@ -242,6 +312,9 @@ impl Fault {
             1 => Self::Dies,
             2 => Self::DiesAfter(rng.below(12)),
             3 => Self::Flaky((0..rng.below(120)).map(|_| rng.chance(35)).collect()),
+            4..=6 if rng.aborts => Self::Aborts {
+                alone: rng.chance(50),
+            },
             4 | 5 => Self::Ignores {
                 refuses_polls: rng.chance(50),
             },
@@ -297,6 +370,7 @@ impl Fault {
                     set(&quirks.reject_wildcard_rpm);
                 }
             }
+            Self::Aborts { alone } => abort_name(case, (*alone, true)),
             Self::Refuses { polls } => {
                 set(&quirks.refuse_wildcard);
                 if *polls {
@@ -358,7 +432,7 @@ impl Changes {
     /// Drawn beside the rest of the run of `seed`, which stays as it is.
     fn new(seed: u64) -> Self {
         Self {
-            rng: Rng(seed ^ 0x5EED_0000_0000),
+            rng: Rng::new(seed, 0x5EED_0000_0000),
             next: Instant::now(),
         }
     }
@@ -449,7 +523,7 @@ impl Meter {
 /// One run: a device and a watch drawn from `seed`, and its phases, up to
 /// `last`.
 async fn run((seed, last): Run) {
-    let mut rng = Rng(seed);
+    let mut rng = Rng::new(seed, 0);
     let requests = REQUESTS[rng.below(REQUESTS.len())];
     let inputs = 2 + rng.below(6);
     // All subscribed, all polled, or some of each.
@@ -459,6 +533,7 @@ async fn run((seed, last): Run) {
         _ => 1 + rng.below(inputs - 1),
     };
     let every = EVERY * [1, 1, 3, 6][rng.below(4)];
+    let every = if rng.far { EVERY * 30 } else { every };
     let options = WatchOptions {
         subscribe: subscribed > 0,
         max_subscriptions: (subscribed > 0).then_some(subscribed),
@@ -467,7 +542,7 @@ async fn run((seed, last): Run) {
         check_every: rng.chance(30).then_some(every.max(MINUTE)),
         ..values()
     };
-    let rpm = rng.chance(75);
+    let rpm = rng.chance(if rng.far { 50 } else { 75 });
     let points = u32::try_from(inputs).unwrap();
     let mut case = Case::start(points, options, requests).await;
     case.lab.rest();
@@ -499,7 +574,7 @@ async fn run((seed, last): Run) {
     meter.look(&case, within, &what);
     let mut leases: Vec<Lease> = Vec::new();
     let mut changes = Changes::new(seed);
-    let mut heavy = Rng(seed ^ HEAVY);
+    let mut heavy = Rng::new(seed, HEAVY);
     for phase in 0..=last {
         let mut faults: Vec<Fault> = Vec::new();
         // The first starts the watch, on a device that behaves or not; one

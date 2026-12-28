@@ -131,6 +131,18 @@ impl<K> BatchRow<K> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Missing;
 
+/// A batch the device failed as a whole with rows that only ride in it.
+#[derive(Debug)]
+pub(crate) struct Riders {
+    /// The error it failed with.
+    pub(crate) error: Error,
+    /// The riders are why: asked again without them, by another
+    /// ReadPropertyMultiple, the same batch was answered. Otherwise nothing
+    /// says so: one of its own rows may be why, or the device may lack the
+    /// service.
+    pub(crate) blamed: bool,
+}
+
 /// What a batch read.
 #[derive(Debug)]
 pub(crate) struct Batched<K> {
@@ -159,10 +171,10 @@ pub(crate) struct Batched<K> {
     /// property: the rows after `rows` weren't read, and the last of `rows`
     /// may be `partial`.
     pub(crate) cancelled: bool,
-    /// A batch the device failed with its rows that only ride was asked
-    /// again without them, whatever came of that: they aren't put to the
-    /// device again (#2603).
-    pub(crate) riders_refused: bool,
+    /// The device failed a batch with rows that only ride in it: the others
+    /// were asked again without them, whatever came of that (#2603), and the
+    /// caller says when they may ride again (#2833).
+    pub(crate) riders_refused: Option<Riders>,
     /// The largest batch answered, in properties, its riders aside; 0 when
     /// none was.
     pub(crate) answered: usize,
@@ -201,7 +213,7 @@ impl<K> Batched<K> {
             partial: false,
             too_large: false,
             cancelled: false,
-            riders_refused: false,
+            riders_refused: None,
             answered: 0,
             together: Vec::new(),
             unanswered: None,
@@ -293,6 +305,8 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
     let mut read = Batched::none();
     read.rows.reserve(rows.len());
     let mut batches: VecDeque<&[BatchRow<K>]> = batches(rows, room).collect();
+    // The batch that goes next failed with its riders and goes without.
+    let mut stripped = false;
     'batches: while let Some(batch) = batches.pop_front() {
         // Where the batch starts in `rows`: the batches left hold the rest.
         let left = batch.len() + batches.iter().map(|batch| batch.len()).sum::<usize>();
@@ -302,10 +316,14 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
         let fits = batch
             .iter()
             .all(|row| row.one_by_one == 0 || row.is_whole(room.row));
+        let again = std::mem::take(&mut stripped);
         if rpm && fits {
             match rpm_batch(client, sending, (device, path), batch, origin_of(batch)).await {
                 Ok(rows) => {
                     read.by_rpm = true;
+                    if let Some(riders) = read.riders_refused.as_mut().filter(|_| again) {
+                        riders.blamed = true;
+                    }
                     read.answered = read.answered.max(size(batch));
                     read.together.push(from..from + batch.len());
                     read.rows.extend(rows);
@@ -331,12 +349,14 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                     break;
                 }
                 // The riders may be why: asked again without them, so they
-                // never cost the device's RPM, and not asked again.
+                // never cost the device's RPM.
                 Err(error)
                     if riding(batch) > 0
                         && !matches!(rpm_failure(&error), RpmFailure::TooLarge) =>
                 {
-                    read.riders_refused = true;
+                    let blamed = false;
+                    read.riders_refused = Some(Riders { error, blamed });
+                    stripped = true;
                     batches.push_front(&batch[riding(batch)..]);
                     continue;
                 }
@@ -361,9 +381,16 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                         batches.push_front(&batch[..=first]);
                         continue;
                     }
-                    RpmFailure::TooLarge | RpmFailure::Other => tracing::debug!(
-                        "device {device}: batch read failed ({error}); reading it one property at a time"
-                    ),
+                    RpmFailure::TooLarge | RpmFailure::Other => {
+                        tracing::debug!(
+                            "device {device}: batch read failed ({error}); reading it one property at a time"
+                        );
+                        // One row with them was too large: they may be why.
+                        if riding(batch) > 0 {
+                            let blamed = false;
+                            read.riders_refused = Some(Riders { error, blamed });
+                        }
+                    }
                 },
             }
         }
@@ -558,6 +585,9 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     let ack = send(sending, device, origin, request).await?;
     Ok(matching::matched(batch, ack.list_of_read_access_results))
 }
+
+#[cfg(test)]
+mod riders_tests;
 
 #[cfg(test)]
 mod tests {

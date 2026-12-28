@@ -43,7 +43,7 @@ use bacnet_types::primitives::PropertyValue;
 use bytes::Bytes;
 use tokio::time::Instant;
 
-use super::{Shared, fold, release};
+use super::{Shared, release};
 use crate::format::{RawRow, decode_all};
 use crate::watch::Point;
 use crate::watch::sample::Via;
@@ -244,7 +244,7 @@ impl Shared {
             (true, true) => Verdict::Silent,
         };
         state.reference.suspect = verdict == Verdict::Suspect;
-        fold(&mut state.snapshot.rows, &kept);
+        state.answered(&kept);
         state.snapshot.updated = Some(Instant::now());
         state.wall = Some(SystemTime::now());
         state.snapshot.via = Some(Via::Check);

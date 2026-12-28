@@ -91,13 +91,15 @@ use super::super::hub::{Phase, Source};
 use super::super::jobs::{self, Answer, CancelEnd, IDENTITY_ROW, Outcome, Restart, Started};
 use super::super::options::Backoff;
 use super::super::sample::Via;
+use super::super::support::NameAnswer;
 use super::identity::Checked;
+use super::naming::Naming;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::MAX_BATCH;
 use crate::client::batch::isolate::{self, Ask, Goes, Probed, Probes, Question};
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{REMEMBERED_FOR, failed_locally, unreachable};
-use crate::device::confirm::named;
+use crate::device::confirm::{named, unnamed};
 use crate::format::PropertyError;
 use crate::limits::charged;
 
@@ -113,23 +115,6 @@ pub(super) enum Presence {
     Answering,
     /// No probe was answered: it is probed again after a wait.
     Silent,
-}
-
-/// Whether the device answers the question which instance it is, by the
-/// wildcard instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Name {
-    /// Not known.
-    #[default]
-    Open,
-    /// It answered last then: it named itself, or refused to.
-    Answered(Instant),
-    /// It left requests that asked unanswered, and never answered one, or
-    /// not since: the question is left out of its polls and starts until
-    /// then, when it is asked alone once ([`alone`](super::alone)). The
-    /// address isn't marked as refusing it, as it said nothing. The number
-    /// is how often it was, and left that unanswered, in a row.
-    LeftOut(Instant, u32),
 }
 
 /// Whose silence a first read met.
@@ -222,10 +207,8 @@ pub(super) struct Line {
     /// two or in smaller requests, not for a silent object: one of those
     /// goes next, if it is due.
     pub(super) asked_left_out: bool,
-    name: Name,
-    /// When a request that asked which instance it is last went unanswered,
-    /// the device being there or not.
-    name_missed: Option<Instant>,
+    /// What is known of how it answers the question which instance it is.
+    pub(super) name: Naming,
 }
 
 impl Line {
@@ -313,70 +296,11 @@ impl Line {
         self.wait = backoff.next(self.wait);
         self.until = Some(now + self.wait);
     }
-
-    /// Whether the device may be asked, in a poll or a start, which
-    /// instance it is.
-    pub(super) fn may_name(&self) -> bool {
-        !matches!(self.name, Name::LeftOut(..))
-    }
-
-    /// When it is asked that alone, if the polls leave the question out.
-    pub(super) fn name_due(&self) -> Option<Instant> {
-        match self.name {
-            Name::LeftOut(until, _) => Some(until),
-            _ => None,
-        }
-    }
-
-    /// The device named itself `at` then, or refused to: it answers the
-    /// question.
-    pub(super) fn named(&mut self, at: Instant) {
-        self.name = Name::Answered(at);
-    }
-
-    /// How often in a row it left the question unanswered, asked alone.
-    pub(super) fn unnamed(&self) -> u32 {
-        match self.name {
-            Name::LeftOut(_, unanswered) => unanswered,
-            _ => 0,
-        }
-    }
-
-    /// The question, asked alone, wasn't sent: it goes again then.
-    pub(super) fn ask_name(&mut self, at: Instant) {
-        self.name = Name::LeftOut(at, self.unnamed());
-    }
-
-    /// Whether it left the question unanswered when it was last asked;
-    /// since when.
-    fn name_doubtful(&self) -> Option<Instant> {
-        let answered = match self.name {
-            Name::Answered(at) => Some(at),
-            _ => None,
-        };
-        doubtful(self.name_missed, answered)
-    }
-
-    /// A request that asked the device its name went unanswered, though the
-    /// device is there. The question is left out from here, unless it
-    /// answered that when it was last asked.
-    pub(super) fn nameless(&mut self) {
-        let now = Instant::now();
-        let answers = matches!(self.name, Name::Answered(_)) && self.name_doubtful().is_none();
-        self.name_missed = Some(now);
-        if !answers {
-            let before = match self.name {
-                Name::LeftOut(_, unanswered) => unanswered + 1,
-                _ => 0,
-            };
-            self.name = Name::LeftOut(now + REMEMBERED_FOR, before);
-        }
-    }
 }
 
 /// Since when a target is doubtful: it went unanswered at `missed`, after it
 /// was last `answered`.
-fn doubtful(missed: Option<Instant>, answered: Option<Instant>) -> Option<Instant> {
+pub(super) fn doubtful(missed: Option<Instant>, answered: Option<Instant>) -> Option<Instant> {
     missed.filter(|missed| answered.is_none_or(|answered| *missed > answered))
 }
 
@@ -400,8 +324,8 @@ fn answered_by(done: &Done) -> bool {
         Done::Cancelled(.., ended) => *ended == CancelEnd::Answered,
         Done::Left(_, answer) => said(answer),
         Done::Checked(checked) => match checked {
-            Checked::Table(_) | Checked::Named(None) => false,
-            Checked::Named(Some(_)) => true,
+            Checked::Table(_) => false,
+            Checked::Named(asked) => !matches!(asked, NameAnswer::Silent | NameAnswer::Unasked),
             Checked::Confirmed { answer, .. }
             | Checked::Probed(.., answer)
             | Checked::Alias { answer, .. } => said(answer),
@@ -451,10 +375,11 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.owed = true;
     }
 
-    /// Whether any point is read or subscribed, or is to start: with none
-    /// the device is not probed.
+    /// Whether any point is read or subscribed, is to start, or waits for
+    /// the device's name: with none the device is not probed.
     fn watches(&self) -> bool {
-        self.rows.values().any(Row::watched)
+        let mut rows = self.rows.values();
+        rows.any(|row| row.watched() || row.waits_for_name())
     }
 
     /// The silent device answered: it is polled at once, its subscribed
@@ -653,13 +578,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The question which instance the device is, and when it goes.
     fn question(&self) -> Question<u32> {
         let refused = self.inner.client.wildcard_refused(&self.address);
-        let answered = refused || matches!(self.line.name, Name::Answered(_));
+        let answered = refused || self.line.name.answered.is_some();
         Question {
             ask: jobs::identity_ask(),
-            // Refused in a poll, it may still go unanswered alone.
             goes: match self.line.name_doubtful() {
                 Some(_) => Goes::Second,
-                None if answered => Goes::First,
+                // Failed in a poll, it may still go unanswered alone.
+                None if answered && !self.line.untried() => Goes::First,
                 None => Goes::Unasked,
             },
         }
@@ -775,7 +700,7 @@ impl<T: TransportPort + 'static> Device<T> {
             self.line.doubt();
             match self.rows.get_mut(&asked) {
                 Some(row) => row.alone.missed = Some(now),
-                None if asked == IDENTITY_ROW => self.line.name_missed = Some(now),
+                None if asked == IDENTITY_ROW => self.line.name.missed = Some(now),
                 None => {}
             }
         }
@@ -793,16 +718,15 @@ impl<T: TransportPort + 'static> Device<T> {
         Some(true)
     }
 
-    /// The device answered which instance it is with `value`, or refused to.
+    /// The device answered which instance it is with `value`, or didn't say.
     pub(super) fn name_answered(&mut self, value: Result<Bytes, PropertyError>) {
         let rows = [(PropertyIdentifier::OBJECT_IDENTIFIER, value)];
         match named(&rows) {
             Some(found) => self.settle(found, None),
-            None => {
-                // An answer too: nothing is left to ask alone.
-                self.line.named(Instant::now());
-                self.inner.client.refuse_wildcard(&self.address);
+            None if self.inner.client.unnamed(&self.address, &unnamed(&rows)) => {
+                self.name_refused(true);
             }
+            None => self.name_unsaid(true),
         }
     }
 

@@ -23,9 +23,7 @@ use super::quirks::take;
 use super::{
     ELSEWHERE, LAB, Quirks, READ_PROPERTY, RPM, SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY, altered, oid,
 };
-
-/// Device,4194303 as a context-tagged object identifier in a request.
-const WILDCARD_DEVICE: [u8; 5] = [0x0C, 0x02, 0x3F, 0xFF, 0xFF];
+use crate::device::test_bus::failure::asks_name;
 
 /// Whether `npdu` acknowledges a SubscribeCOV.
 fn is_cov_ack(npdu: &ReceivedNpdu) -> bool {
@@ -176,7 +174,7 @@ pub(super) fn link(
         })
         .intercept(move |frame| {
             let verdict = if frame.broadcast {
-                true
+                !quirks.away.load(Ordering::Relaxed)
             } else {
                 forwards(&frame, &quirks, &sent, &injecting)
             };
@@ -255,7 +253,7 @@ fn answer_own(handle: &TestTransportHandle, invoke: u8, own: Result<u32, ErrorCo
 /// The answer to a request to [`ELSEWHERE`] or [`routed_at`] that asks which
 /// instance the device is, as [`Quirks::elsewhere`] says.
 fn elsewhere(quirks: &Quirks, apdu: &[u8]) -> Option<Vec<u8>> {
-    let wildcard = apdu.windows(5).any(|bytes| bytes == WILDCARD_DEVICE);
+    let wildcard = asks_name(apdu);
     let named = (*quirks.elsewhere.lock().unwrap())?;
     if apdu[3] != READ_PROPERTY || !wildcard {
         return None;
@@ -403,6 +401,10 @@ fn forwards(
             answer(handle, vec![0x50, invoke, service, 0x91, class, 0x91, code]);
             return false;
         }
+        if let Some(failure) = quirks.unnamed.lock().unwrap().fails(service, apdu) {
+            answer(handle, failure.apdu(invoke, service));
+            return false;
+        }
         if service == READ_PROPERTY
             && let Ok(request) = ReadPropertyRequest::decode(&apdu[4..])
             && let Some(value) = faked(quirks, &request)
@@ -427,7 +429,7 @@ fn forwards(
             answer(handle, ack.to_vec());
             return false;
         }
-        let wildcard = apdu.windows(5).any(|bytes| bytes == WILDCARD_DEVICE);
+        let wildcard = asks_name(apdu);
         if service == READ_PROPERTY && wildcard && quirks.refuse_wildcard.load(Ordering::Relaxed) {
             let class = ErrorClass::OBJECT.to_raw() as u8;
             let code = ErrorCode::UNKNOWN_OBJECT.to_raw() as u8;

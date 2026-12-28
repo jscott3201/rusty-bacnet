@@ -16,6 +16,7 @@ use super::hub::Hub;
 use super::move_cue_tests::{Handle, Lab};
 use super::stream_tests::{number, ready, until};
 use super::*;
+use crate::device::test_bus::failure::Failure;
 use crate::device::test_bus::{Bus, N, at, client, requests, server, settle, stop};
 
 fn ai(instance: u32) -> ObjectIdentifier {
@@ -148,7 +149,7 @@ async fn a_following_point_at_a_wildcard_refuser_is_unconfirmed() {
     let (client, _sent) = client(&bus).await;
     bus.i_am(2, N);
     settle().await;
-    client.refuse_wildcard(&at(2));
+    bus.unnamed(2, Some(Failure::UNKNOWN_OBJECT));
     let point = Point {
         device: Binding::Follows {
             instance: N,
@@ -246,7 +247,7 @@ async fn an_unconfirmed_point_moves_no_handle() {
     let (client, _sent) = client(&bus).await;
     bus.i_am(2, N);
     settle().await;
-    client.refuse_wildcard(&at(2));
+    bus.unnamed(2, Some(Failure::UNKNOWN_OBJECT));
     let device = client.device(N).await.unwrap();
     let mut events = client.events();
     let mut watch = client.watch([device.point("ai:1").unwrap()]).unwrap();
