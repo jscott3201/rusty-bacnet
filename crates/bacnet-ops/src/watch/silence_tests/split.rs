@@ -12,7 +12,7 @@ use super::super::test_lab::lab_at;
 use super::*;
 use crate::client::Client;
 
-const HOUR: Duration = Duration::from_secs(3600);
+pub(super) const HOUR: Duration = Duration::from_secs(3600);
 
 /// The device leaves requests unanswered that name more than `most` of AI
 /// `inputs`.
@@ -50,8 +50,8 @@ pub(super) async fn costs(case: &Case, leases: &[&Lease], (rpm, rp): (usize, usi
 }
 
 /// The device always drops the second of two requests of the same size. After
-/// two misses it is asked for in two; a half dropped too is split again, down
-/// to one point, which goes property by property. Every point stays live
+/// two misses it is asked for in two; a half dropped too is split at once,
+/// down to one point, which goes property by property. Every point stays live
 /// meanwhile, and then no poll loses a request any more, but takes one more
 /// for each split. The size of the device's requests is as before.
 #[tokio::test(start_paused = true)]
@@ -63,11 +63,11 @@ async fn a_request_always_dropped_beside_others_is_split() {
         for (dropped, misses, normal) in [
             // In two; in four, by one more split of each half.
             ((17..=32, 8), 2, (3, 0)),
-            ((17..=32, 4), 6, (5, 0)),
+            ((17..=32, 4), 4, (5, 0)),
             // Two points beside each other: down to one of each.
-            ((17..=18, 1), 8, (6, 0)),
+            ((17..=18, 1), 5, (6, 0)),
             // One point, for whose two properties there is no request.
-            ((32..=32, 0), 10, (5, 2)),
+            ((32..=32, 0), 6, (5, 2)),
         ] {
             let case = Case::start(32, values(), requests).await;
             let leases = case.watch(32);
@@ -87,7 +87,7 @@ async fn a_request_always_dropped_beside_others_is_split() {
             // Without retries so has each ask alone, that of a point which
             // answers no request for both but was in one with others.
             let alone = match tries == 1 && normal.1 > 0 {
-                true => misses - 2,
+                true => misses - 1,
                 false => 0,
             };
             assert_eq!(full, misses + alone, "{what}: {lost:?}");
@@ -96,6 +96,42 @@ async fn a_request_always_dropped_beside_others_is_split() {
             drop(leases);
             case.lab.stop().await;
         }
+    }
+}
+
+/// A half that loses one answer by chance, though the device takes it, is
+/// split at once too. That costs one request more a poll for an hour, and no
+/// more budgets, and changes nothing of the size of requests.
+#[tokio::test(start_paused = true)]
+async fn a_half_lost_by_chance_costs_one_request_for_an_hour() {
+    for requests in LONG {
+        let mut case = Case::start(32, values(), requests).await;
+        case.lab.rest();
+        let leases = case.watch(32);
+        let all: Vec<&Lease> = leases.iter().collect();
+        tokio::time::sleep(EVERY / 2).await;
+        let what = format!("{requests:?}");
+        let whole: (Vec<_>, usize) = ((17..=32).map(ai).collect(), 8);
+        let half = ((25..=32).map(ai).collect(), 7);
+        case.lab
+            .silent(|silent| silent.together = vec![whole.clone()]);
+        live(&all, finding(&case, 2)).await;
+        costs(&case, &all, (3, 0), &what).await;
+
+        let from = Instant::now();
+        case.lab.silent(|silent| silent.together.push(half));
+        while case.budgets_lost(from) == 0 {
+            tokio::time::sleep(TICK).await;
+        }
+        case.lab.silent(|silent| silent.together = vec![whole]);
+        live(&all, finding(&case, 0)).await;
+        costs(&case, &all, (4, 0), &what).await;
+        assert_eq!(case.budgets_lost(from), 1, "{what}");
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+        live(&all, HOUR - LOOK).await;
+        costs(&case, &all, (3, 0), &what).await;
+        drop(leases);
+        case.lab.stop().await;
     }
 }
 

@@ -46,11 +46,12 @@ async fn what_the_polls_leave_out_waits_its_turn_and_no_longer() {
         }
         batches
     };
-    // Each split takes two polls to find.
-    tokio::time::sleep(18 * every).await;
+    // The first split takes two polls to find, and each other one.
+    tokio::time::sleep(10 * every).await;
     let found = batches(start);
     assert_eq!(found.len(), 7, "{found:?}");
-    assert!(found.values().all(|times| *times >= 2), "{found:?}");
+    let misses = |(points, times): (&Vec<_>, &usize)| *times == 1 + usize::from(points.len() == 16);
+    assert!(found.iter().all(misses), "{found:?}");
     let named = || leases[0].shared.confirmed().is_some();
     let read = || {
         let rows = leases[38].snapshot().rows;

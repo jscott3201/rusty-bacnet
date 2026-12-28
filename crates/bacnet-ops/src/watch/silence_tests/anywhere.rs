@@ -41,11 +41,12 @@ fn eight(dropped: RangeInclusive<u32>) -> Fault {
 }
 
 /// This one is never answered by ReadPropertyMultiple: five splits lead to
-/// it, and it goes by ReadProperty.
+/// it, one after two misses and each other after one, and it goes by
+/// ReadProperty.
 fn never(input: u32) -> Fault {
     Fault {
         dropped: vec![(input..=input, 0)],
-        misses: 10,
+        misses: 6,
         normal: (6, 2),
         limit: None,
         tests: 5,
@@ -151,6 +152,41 @@ async fn a_point_of_one_in_the_middle_goes_by_itself() {
 #[tokio::test(start_paused = true)]
 async fn a_point_of_the_last_request_goes_by_itself() {
     costs_nothing_once_known(never(48)).await;
+}
+
+/// What is known of a point at fault stands as others come and go. Another
+/// is added, and an hour later one goes that was asked for with it: neither
+/// starts the search again, and no poll loses a budget for more than an
+/// hour after each.
+#[tokio::test(start_paused = true)]
+async fn a_point_at_fault_stays_known_as_others_come_and_go() {
+    let mut case = Case::start(POINTS + 1, values(), REQUESTS[2]).await;
+    case.lab.rest();
+    let mut leases = case.watch(POINTS);
+    tokio::time::sleep(EVERY / 2).await;
+    case.lab
+        .silent(|silent| silent.together = vec![(vec![ai(24)], 0)]);
+    let from = Instant::now();
+    let late = EVERY + case.budget + case.one;
+    live(&leases.iter().collect::<Vec<_>>(), late * 7).await;
+    assert_eq!(case.budgets_lost(from), 6);
+
+    let known = Instant::now();
+    let long = Duration::from_secs(4000);
+    leases.push(case.lab.hub.watch(object(ai(POINTS + 1))).unwrap());
+    tokio::time::sleep(TICK).await;
+    let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
+    assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
+    // It shared the first request that was split, and the first half.
+    let gone = leases.remove(17);
+    assert_eq!(gone.point().object, ai(18));
+    drop(gone);
+    let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
+    assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
+    assert_eq!(case.budgets_lost(known), 0);
+    assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+    drop(leases);
+    case.lab.stop().await;
 }
 
 /// The one between them is answered each time before the other is lost.

@@ -6,8 +6,8 @@ use std::ops::RangeInclusive;
 
 use super::super::PointOptions;
 use super::super::hub::Source;
-use super::super::test_lab::lab_at;
-use super::split::{costs, cured, drops, finding};
+use super::super::test_lab::{Lost, lab_at};
+use super::split::{HOUR, costs, cured, drops, finding};
 use super::*;
 
 /// Groups of subscribed points, each checked in another poll, and as many
@@ -176,6 +176,99 @@ async fn the_largest_request_dropped_with_one_group_makes_a_limit() {
     for polls in POLLS {
         let points = (&[1..=8, 9..=10, 11..=12][..], 13..=20);
         groups_are_found(polls, points, &[(1..=8, 13..=20, 8)], Some(16)).await;
+    }
+}
+
+/// One check of a group is never answered by ReadPropertyMultiple: the
+/// search for it takes six polls that lose a request, each with that group,
+/// and no other loses one. With more than eight checks in the request it
+/// takes one more, as the first split is that of the polled points from
+/// them. Then it is read property by property.
+#[tokio::test(start_paused = true)]
+async fn a_check_never_answered_with_others_is_found_in_a_few_polls_of_its_group() {
+    let eight = (&[1..=8, 9..=16, 17..=24][..], 25..=32, 6);
+    let twelve = (&[1..=12, 13..=24, 25..=36][..], 37..=40, 7);
+    let cases = [eight, twelve];
+    let cases = POLLS
+        .iter()
+        .flat_map(|polls| cases.iter().map(move |case| (polls, case)));
+    for (&(requests, every), (turns, polled, misses)) in cases {
+        let what = format!("{requests:?}, {misses}");
+        let groups = Groups::start(requests, every, turns, polled.clone()).await;
+        let (case, all) = (&groups.case, groups.polled());
+        case.lab
+            .silent(|silent| silent.together = vec![(vec![ai(3)], 0)]);
+        let from = Instant::now();
+        let search = (misses * 3 + 1) * every + *misses * case.budget;
+        let oldest = live(&all, search).await;
+        let late = every + case.budget + 2 * case.one + TICK;
+        assert!(oldest <= late, "{what}: {oldest:?}");
+        let lost = case.lab.lost(from);
+        let own = |lost: &&Lost| lost.objects.contains(&ai(3));
+        assert_eq!(lost.iter().filter(own).count(), lost.len(), "{what}");
+        // The points of a poll's request are asked alone right after it.
+        let polls = lost.chunk_by(|a, b| b.at - a.at < every / 2);
+        assert_eq!(polls.count(), *misses as usize, "{what}: {lost:?}");
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+
+        let known = Instant::now();
+        // Its test comes an hour later.
+        let oldest = live(&all, 40 * every).await;
+        assert!(oldest <= every + TICK, "{what}: {oldest:?}");
+        assert_eq!(case.lab.lost(known), [], "{what}");
+        groups.stop(&what).await;
+    }
+}
+
+/// Checks that are due once an hour ride in the first poll after that, more
+/// than an hour after the one before, and a request dropped with them is
+/// found all the same: the second loss is the last.
+#[tokio::test(start_paused = true)]
+async fn a_request_dropped_with_checks_once_an_hour_is_split() {
+    let every = Duration::from_secs(420);
+    for requests in [REQUESTS[1], REQUESTS[2]] {
+        let (what, tries) = (format!("{requests:?}"), usize::from(requests.1) + 1);
+        let options = WatchOptions {
+            subscribe: true,
+            max_subscriptions: Some(8),
+            poll_every: every,
+            check_every: Some(HOUR),
+            ..values()
+        };
+        let mut case = Case::start(32, options, requests).await;
+        case.lab.rest();
+        let leases = case.watch(32);
+        let (checked, polled) = leases.split_at(8);
+        let polled: Vec<&Lease> = polled.iter().collect();
+        tokio::time::sleep(every).await;
+        // With the checks alone.
+        drops(&case, ((1..=8).chain(25..=32), 8));
+        let from = Instant::now();
+        let mut lost = Vec::new();
+        for misses in 1..=2 {
+            let one = || case.budgets_lost(from) == misses;
+            wait(2 * HOUR, &what, one).await;
+            lost.push(case.lab.lost(from).last().unwrap().at);
+        }
+        let apart = lost[1] - lost[0];
+        assert!(apart > HOUR, "{what}: {apart:?}");
+
+        // The checks go once more, and nothing is lost but the test of the
+        // split. That delays no poll.
+        tokio::time::sleep(every - TICK).await;
+        let known = Instant::now();
+        let oldest = live(&polled, 6 * HOUR / 5).await;
+        let tests = case.lab.lost(known);
+        assert_eq!(tests.len(), tries, "{what}: {tests:?}");
+        assert!(oldest <= every + TICK, "{what}: {oldest:?}");
+        for lease in checked {
+            let snapshot = lease.snapshot();
+            assert_eq!(snapshot.check_failures, 0, "{what}: {snapshot:?}");
+            assert_eq!(snapshot.source, Some(Source::Cov), "{what}: {snapshot:?}");
+        }
+        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+        drop(leases);
+        case.lab.stop().await;
     }
 }
 

@@ -37,6 +37,10 @@ async fn a_point_cut_off_twice_says_what_the_device_did_last() {
     device.answered();
     device.went_silent("no answer", Some(FULL.to_string()));
     assert_eq!(shown(&device).1, FULL);
+    // Answered in between, it says it anew, the table being full all along.
+    device.answered();
+    device.went_silent("timed out", Some("still full".to_string()));
+    assert_eq!(shown(&device).1, "still full");
 
     device.answered();
     device.object_silent(1, "not for it");
