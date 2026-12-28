@@ -62,48 +62,75 @@ stack doesn't send those.
 ## Recorded runs
 
 On 2026-12-28, on macOS 27.4 (arm64), of commit
-`f0194a24449a76e6bbd7b1183f34bb83d5857eb3` of this repository, exit status 0:
+`b91a180aef50cb7344a5be8bd5f8784ca08e236e` of this repository, exit status 0:
 
 ```text
 peer: DEVICE,1234, BACnet Stack at SourceForge, GNU, 1.5.0.rc1, PROTOCOL_REVISION Unsigned(24)
-ok     client  480 octets, object list: 615 of 615 objects in 1.5ms; request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6]
-ok     client  480 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 1.6ms; request in 3 segments, answer in 8 segments, window proposed 32, acknowledged [0, 7]
-ok     client  480 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.4ms; request in 5 segments, answer in 17 segments, window proposed 32, acknowledged [0, 16]
+ok     client  480 octets, object list: 615 of 615 objects in 1.8ms; request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6]
+ok     client  480 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 3.7ms; request in 3 segments, answer in 8 segments, window proposed 32, acknowledged [0, 7]
+ok     client  480 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.8ms; request in 5 segments, answer in 17 segments, window proposed 32, acknowledged [0, 16]
+ok     client  480 octets, ReadPropertyMultiple of 500 objects: 1000 of 1000 values in 4.4ms; request in 12 segments, answer in 41 segments, window proposed 32, acknowledged [0, 32, 40]
 ok     client  480 octets, confirmed COV: notified of 0 and, once written, 10; each acknowledged once, before the next
-ok     node    480 octets, object list: 615 of 615 objects in 481.5µs; request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6]
-ok     node    480 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 842.8µs; request in 3 segments, answer in 8 segments, window proposed 32, acknowledged [0, 7]
-ok     node    480 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.4ms; request in 5 segments, answer in 17 segments, window proposed 32, acknowledged [0, 16]
+ok     node    480 octets, object list: 615 of 615 objects in 492.1µs; request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6]
+ok     node    480 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 1.3ms; request in 3 segments, answer in 8 segments, window proposed 32, acknowledged [0, 7]
+ok     node    480 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.8ms; request in 5 segments, answer in 17 segments, window proposed 32, acknowledged [0, 16]
+ok     node    480 octets, ReadPropertyMultiple of 500 objects: 1000 of 1000 values in 4.2ms; request in 12 segments, answer in 41 segments, window proposed 32, acknowledged [0, 32, 40]
 ok     node    480 octets, confirmed COV: notified of 10 and, once written, 20; each acknowledged once, before the next
-ok     client 1476 octets, object list: 615 of 615 objects in 411.9µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
-ok     client 1476 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 518.7µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
-ok     client 1476 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 947.8µs; request in 2 segments, answer in 6 segments, window proposed 32, acknowledged [0, 5]
+ok     client 1476 octets, object list: 615 of 615 objects in 431.1µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     client 1476 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 728.4µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     client 1476 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.2ms; request in 2 segments, answer in 6 segments, window proposed 32, acknowledged [0, 5]
+ok     client 1476 octets, ReadPropertyMultiple of 500 objects: 1000 of 1000 values in 2.4ms; request in 4 segments, answer in 14 segments, window proposed 32, acknowledged [0, 13]
 ok     client 1476 octets, confirmed COV: notified of 20 and, once written, 30; each acknowledged once, before the next
-ok     node   1476 octets, object list: 615 of 615 objects in 415.2µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
-ok     node   1476 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 556.9µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
-ok     node   1476 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 993.5µs; request in 2 segments, answer in 6 segments, window proposed 32, acknowledged [0, 5]
+ok     node   1476 octets, object list: 615 of 615 objects in 414.5µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     node   1476 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 724.4µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     node   1476 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.2ms; request in 2 segments, answer in 6 segments, window proposed 32, acknowledged [0, 5]
+ok     node   1476 octets, ReadPropertyMultiple of 500 objects: 1000 of 1000 values in 2.4ms; request in 4 segments, answer in 14 segments, window proposed 32, acknowledged [0, 13]
 ok     node   1476 octets, confirmed COV: notified of 30 and, once written, 40; each acknowledged once, before the next
 ```
 
-"Acknowledged" lists the segments of the answer that our end acknowledged:
-here the first and the final one, since no answer fills the window of 32.
+"Acknowledged" lists the segments of the answer that our end acknowledged: the
+first and the final one, and segment 32, where the only answer long enough
+fills a window of 32.
 
 The same commit gave the same segments and acknowledgements on Linux the same
-day (Debian 13, arm64, in a container), each read within 3 ms.
+day (Debian 13, arm64, in a container), each read within 5 ms.
 
-Two runs with a fault put into the client on purpose, both with exit status 1:
+Five runs with a fault put in on purpose, each with exit status 1 and with one
+of its lines here:
 
-- Without the change for #3256, all 12 reads failed and the 4 COV cases passed.
-  Each read got its values whole, after 5.0 s:
+- The client without the change for #3256: all 16 reads failed and the 4 COV
+  cases passed. Each read still got its values whole, after 5.0 s.
 
   ```text
-  FAILED client  480 octets, object list: answer: segment 0 came again, not yet acknowledged (615 of 615 objects in 5.0s)
+  FAILED client  480 octets, object list: 615 of 615 objects in 5.0s, more than 2s; answer: segment 0 came again, not yet acknowledged
   ```
 
-- Without the acknowledgement of a confirmed notification, the 4 COV cases
-  failed and the 12 reads passed:
+- The client without the acknowledgement at the end of a window: the 2 reads of
+  500 objects at 480 octets failed and the other 18 cases passed.
 
   ```text
-  FAILED client  480 octets, confirmed COV: 0 came after 0, written was 10; notification 6 came again, not yet acknowledged
+  FAILED client  480 octets, ReadPropertyMultiple of 500 objects: 1000 of 1000 values in 10.0s, more than 2s; answer: segment 1 came before segment 32 was acknowledged
+  ```
+
+- The client without the acknowledgement of a confirmed notification: the 4 COV
+  cases failed and the 16 reads passed.
+
+  ```text
+  FAILED client  480 octets, confirmed COV: 0 came after 0, written was 10; notification 8 came again, not yet acknowledged
+  ```
+
+- The client with its first acknowledgement 3 s late, before the server's timer
+  passes: all 16 reads failed, by their time only.
+
+  ```text
+  FAILED client  480 octets, object list: 615 of 615 objects in 3.0s, more than 2s (request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6])
+  ```
+
+- The probe sending one more acknowledgement 50 ms after the last notification:
+  the 4 COV cases failed.
+
+  ```text
+  FAILED client  480 octets, confirmed COV: notification 7 wasn't due (notified of 0 and, once written, 10)
   ```
 
 These runs show the exchanges above between this client and that server, and
