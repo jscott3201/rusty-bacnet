@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use super::super::bare::{add, bare, subscribed};
 use super::{BatchRow, Cut, Device, Mode, Place, Splits, Together};
+use crate::client::REMEMBERED_FOR;
 use crate::watch::hub::WatchOptions;
 use crate::watch::test_lab::{Lab, ai};
 
@@ -202,26 +203,35 @@ async fn polled_points_are_asked_apart_from_the_checks_first() {
     assert!(!splits.single(7));
 }
 
-/// What ends a miss of polled points and checks: one answer to those points
-/// with checks, the same or others. Not with none, nor apart from each other,
-/// nor an answer to the checks. Of checks alone it takes one to them all.
+/// What ends a miss of polled points and checks: one answer to them all. One
+/// to those points with other checks, or with some of these, doesn't, but
+/// then a miss with none of these checks is a first one again, and one with
+/// one of them the second.
 #[tokio::test(start_paused = true)]
-async fn polled_points_answered_with_other_checks_are_not_missed_any_more() {
+async fn polled_points_answered_with_other_checks_are_missed_for_their_own() {
     let checks = [1, 2, 3, 8, 9];
-    for (answered, over) in [
-        (&[&[4, 5, 6, 2][..], &[1, 9]][..], true),
-        (&[&[7, 6, 5, 4, 1, 9]], true),
-        (&[&[4, 5, 6], &[2, 3], &[1, 9]], false),
-        (&[&[4, 5, 6, 7]], false),
-        (&[&[4, 5, 2], &[6, 3]], false),
-        (&[&[4, 5, 2]], false),
-        (&[], false),
+    // What is answered, and whether a miss with other checks, with one of the
+    // same and with none is the second then.
+    for (answered, others, shared, none) in [
+        (&[&[7, 6, 5, 4, 1, 9][..]][..], false, false, false),
+        (&[&[9, 6, 5, 4, 1, 2]], false, false, false),
+        (&[&[4, 5, 6, 2], &[1, 9]], false, true, false),
+        (&[&[4, 5, 6, 9]], false, true, false),
+        (&[&[4, 5, 6], &[2, 3], &[1, 9]], true, true, true),
+        (&[&[4, 5, 6, 7]], true, true, true),
+        (&[&[4, 5, 2], &[6, 3]], true, true, true),
+        (&[&[4, 5, 2]], true, true, true),
+        (&[], true, true, true),
     ] {
-        let mut splits = Splits::default();
-        splits.miss(with_checks([4, 5, 6], [1, 9]));
-        splits.answer_with(answered, &checks);
-        let again = splits.miss(with_checks([4, 5, 6], [2, 3]));
-        assert_eq!(again, !over, "{answered:?}");
+        for (again, second) in [(&[2, 3][..], others), (&[3, 9], shared), (&[], none)] {
+            let mut splits = Splits::default();
+            splits.miss(with_checks([4, 5, 6], [1, 9]));
+            splits.answer_with(answered, &checks);
+            // Nor does an answer without checks after it end the miss.
+            splits.answer(&[&[4, 5, 6]]);
+            let again = splits.miss(with_checks([4, 5, 6], again.iter().copied()));
+            assert_eq!(again, second, "{answered:?}");
+        }
     }
     for (answered, over) in [(&[&[1, 2, 7][..]][..], true), (&[&[1, 7], &[2]], false)] {
         let mut splits = Splits::default();
@@ -232,11 +242,35 @@ async fn polled_points_answered_with_other_checks_are_not_missed_any_more() {
     }
 }
 
+/// A miss counts for an hour, whatever it was of, but for one that made a
+/// limit: that ends with the limit.
+#[tokio::test(start_paused = true)]
+async fn a_miss_is_over_after_an_hour() {
+    for checks in [&[][..], &[21, 22]] {
+        for (minutes, second) in [(59, true), (60, false)] {
+            let missed = || with_checks([1, 2], checks.iter().copied());
+            let mut splits = Splits::default();
+            splits.miss(missed());
+            tokio::time::advance(Duration::from_secs(60 * minutes)).await;
+            splits.lapse(Instant::now());
+            assert_eq!(splits.miss(missed()), second, "{minutes} minutes");
+        }
+        let mut splits = Splits::default();
+        let missed = with_checks([1, 2], checks.iter().copied());
+        splits.missed(missed, true, Instant::now());
+        tokio::time::advance(2 * REMEMBERED_FOR).await;
+        splits.lapse(Instant::now());
+        assert!(splits.limits());
+        splits.limit_over();
+        assert!(splits.missed.is_empty());
+    }
+}
+
 /// The misses that made a limit are kept for its test, those before the one
 /// that did too if the limit is too small for them: the largest is asked
 /// first, and with it answered those within it are. Others are split
-/// meanwhile, in halves of the limit's requests too, and without a limit any
-/// more, so are these.
+/// meanwhile, in halves of the limit's requests too, and once the limit is
+/// gone, however that was, a miss of these is a first one.
 #[tokio::test(start_paused = true)]
 async fn the_points_whose_misses_made_a_limit_are_what_its_test_asks() {
     let mut splits = Splits::default();
@@ -273,8 +307,27 @@ async fn the_points_whose_misses_made_a_limit_are_what_its_test_asks() {
     splits.joined(&points([5, 6, 7, 10]));
     splits.joined(&points([8, 9]));
     assert_eq!(limiting(&splits, &[]), Some(vec![1, 2, 3, 4]));
-    assert_eq!(misses(&mut splits, &[&[1, 2, 3, 4]]), [true], "again");
-    assert!(!splits.limits());
+    splits.limit_over();
+    assert_eq!(misses(&mut splits, &[&[1, 2, 3, 4]]), [false], "anew");
+}
+
+/// A scheduler looks at the hour as it makes up a poll.
+#[tokio::test(start_paused = true)]
+async fn a_poll_of_an_hour_later_knows_no_miss() {
+    let lab = Lab::start(WatchOptions::default()).await;
+    let mut device = bare(&lab);
+    for process in 1..=4 {
+        add(&mut device, process, u64::from(process), Mode::Polled);
+    }
+    let points = device.those(1..=4).unwrap();
+    device.splits.miss(points);
+    for known in [1, 0] {
+        device.split(&mut []);
+        assert_eq!(device.splits.missed.len(), known);
+        tokio::time::advance(REMEMBERED_FOR).await;
+    }
+    drop(device);
+    lab.stop().await;
 }
 
 /// `due` as [`Splits::order`] has it, each with its cut: `first` are those

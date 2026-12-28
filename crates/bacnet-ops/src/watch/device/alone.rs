@@ -42,7 +42,9 @@
 //! waits for each other of its turn once at most, and for a silent point
 //! between two: with `n` in its turn it goes with the `2n`th gap after it is
 //! due at the latest, however far apart the polls are. An unproven point
-//! goes before, once for each renewal that fails.
+//! goes before, once for each renewal that fails. An ask that ends with the
+//! device silent leaves its point first in the turn, so that goes once more
+//! as the device is back, and the others wait one turn longer than that.
 //!
 //! **The early second try.** With many silent points, or polls far apart, a
 //! point's turn after a poll may be long in coming, and one that is healthy
@@ -389,6 +391,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Ask `asks` alone, for `purpose`, from `at`.
     fn alone_job(&mut self, purpose: Purpose, asks: Vec<Ask<u32>>, at: Instant) -> Job {
         let after = match (purpose, self.line.presence()) {
+            // A renewal that the device refused was an answer, but its event
+            // doesn't tell that: with the way forgotten meanwhile, a device
+            // that is there counts as silent here. The routed part of #3188
+            // keeps the way, and ends that.
             (Purpose::Proof, _) => After::Unanswered,
             // That a silent object leaves another unanswered is no news.
             (Purpose::Object, Presence::Answering) => After::Known,

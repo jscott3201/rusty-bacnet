@@ -1,7 +1,7 @@
 //! Points a device never answers together at random, among enough others for
 //! several requests a poll: some of them, or two such sets, as many at once
-//! as it still answers, polled and checked, with more faults at first, and
-//! points that come and go. Every point stays live; no request is left
+//! as it still answers, polled and checked, all checks in the same polls or
+//! in groups, with more faults at first, and points that come and go. Every point stays live; no request is left
 //! unanswered for a third time within the hour, and none any more once it is
 //! known what goes together. That is tried again an hour later, after the
 //! polls, and costs none of them a request then either. And an hour after
@@ -83,10 +83,28 @@ async fn run((seed, _): Run) {
     let mut case = Case::start(points + 1, options, requests).await;
     case.lab.rest();
     let tries = usize::from(requests.1) + 1;
-    let mut leases = case.watch(points);
+    // The subscribed ones at once, or in up to three groups, each checked in
+    // another poll.
+    let mut spread = Rng(seed ^ 0x6409_7500);
+    let groups = match !FOUND.contains(&(seed, 0)) && spread.chance(50) {
+        true => (2 + spread.below(2)).min(subscribed.max(1)),
+        false => 1,
+    };
+    let mut leases = Vec::new();
+    for group in 0..groups {
+        let inputs = 1 + group * subscribed / groups..=(group + 1) * subscribed / groups;
+        let point = |n| (object(ai(n as u32)), PointOptions::default());
+        leases.extend(case.lab.hub.watch_all(inputs.map(point).collect()).unwrap());
+        if groups > 1 {
+            tokio::time::sleep(every - TICK).await;
+        }
+    }
+    let polled = subscribed as u32 + 1..=points;
+    let polled = polled.map(|n| (object(ai(n)), PointOptions::default()));
+    leases.extend(case.lab.hub.watch_all(polled.collect()).unwrap());
     let what = format!(
-        "heavy seed {seed}: {requests:?}, {subscribed} of {inputs} subscribed, checks {:?}, \
-         every {every:?}",
+        "heavy seed {seed}: {requests:?}, {subscribed} of {inputs} subscribed in {groups}, \
+         checks {:?}, every {every:?}",
         case.lab.hub.inner.options.check_every
     );
     let asked = || case.lab.sent(RPM, Instant::now() - every * 6 + TICK);

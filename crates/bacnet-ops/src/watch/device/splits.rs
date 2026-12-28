@@ -4,12 +4,12 @@
 //! that says nothing of the size of a request, but something of these points.
 //!
 //! **Two misses in a row.** When the same points go unanswered together
-//! twice, not answered in one request in between, and each of them answers
-//! alone each time ([`Found::missed`]), they are asked in two halves from
-//! the next poll on. A half goes the same way, down to one point, which is
-//! then read property by property. So the polls cost no request budget any
-//! more, but one request more for each split; or, for a point read by
-//! itself, one for each property.
+//! twice within an hour, not answered in one request in between, and each
+//! of them answers alone each time ([`Found::missed`]), they are asked in two
+//! halves from the next poll on. A half goes the same way, down to one point,
+//! which is then read property by property. So the polls cost no request
+//! budget any more, but one request more for each split; or, for a point
+//! read by itself, one for each property.
 //!
 //! **After the first miss they go last**, in a request of their own, until
 //! they are answered or split. What is lost first in a poll says nothing of
@@ -29,23 +29,36 @@
 //! hour later: that asks for them, as another request may be answered
 //! though theirs never is, and the polls would lose it again each hour. The
 //! limit goes once all that made it are answered. Two requests that are
-//! both always dropped, with none as large between them, make one too.
+//! both always dropped, with none as large between them, make one too. Where
+//! the limit ends otherwise, by the test of another hub or as the client
+//! forgets the address's sizes, those misses are over with it.
 //!
 //! **The same points** are the same set, whatever their order, each read
 //! for the same properties. A subscribed point's check read rides only in
 //! some polls, so beside polled points it doesn't count: two requests for
 //! the same polled points and other checks are the same. If both had checks,
 //! it is those that are asked apart first. So after a miss with checks, the
-//! checks due ride with those polled points: answered so, the miss is over,
-//! and answered with none it stands, as the checks may be why. At most one
-//! miss is kept of any point, beside those that made a limit, so there is
-//! little more to keep than there are points.
+//! checks due ride with those polled points.
+//!
+//! **Checks ride in groups**: those of points subscribed at one time ride in
+//! the same polls. A request may be dropped with one group only, and be
+//! answered with the others in the polls between. So an answer to the polled
+//! points with other checks doesn't end a miss, nor one with some of its own,
+//! as one of a group says nothing of them all; it takes one to all of its
+//! points. But after such an answer the next miss counts only if it shares a
+//! check with the first: with two groups they are two single losses. In doubt
+//! a miss stands: a needless split costs one request more a poll for an hour,
+//! and a fault that is never found a request budget again and again.
+//!
+//! At most one miss is kept of any point, beside those that made a limit, so
+//! there is little more to keep than there are points.
 //!
 //! A split belongs to this watch and ends when one of its points leaves the
 //! polls, by being removed or moved, silent, or subscribed and not checked,
-//! or is read for other properties; and so does what is known of a miss. A
-//! point that only starts again stays one of them, and one added to the
-//! watch isn't one: it is asked with the points of no split.
+//! or is read for other properties; and so does what is known of a miss,
+//! which ends an hour later too. A point that only starts again stays one of
+//! them, and one added to the watch isn't one: it is asked with the points
+//! of no split.
 //!
 //! **After an hour** ([`REMEMBERED_FOR`]) all points of a split are asked
 //! together once more, in the gap after a poll, as the test of a size is
@@ -103,6 +116,12 @@ impl Together {
             0 => &self.points,
             polled => &self.points[..polled],
         }
+    }
+
+    /// Whether `other` has a check of theirs.
+    fn shares_check(&self, other: &Self) -> bool {
+        let mut checks = self.points[self.polled..].iter();
+        checks.any(|check| other.points[other.polled..].contains(check))
     }
 
     fn has(&self, process: u32) -> bool {
@@ -165,9 +184,22 @@ pub(super) struct Splits {
 #[derive(Debug)]
 struct Missed {
     points: Together,
+    /// The polled ones were answered since with checks, but not with all of
+    /// these.
+    others: bool,
     /// That made the limit of the device's request size, or was one of the
     /// misses that did: they are what its test asks for.
     limits: bool,
+    /// It is over then, unless it `limits`: the limit's test says when.
+    until: Instant,
+}
+
+impl Missed {
+    /// Whether `points`, unanswered together now, are those of this miss,
+    /// for the second time in a row.
+    fn again(&self, points: &Together) -> bool {
+        self.points.same(points) && (!self.others || self.points.shares_check(points))
+    }
 }
 
 /// Points asked in two halves.
@@ -197,7 +229,7 @@ impl Splits {
     /// alone, and that made a limit for the address if it `limits`. Whether
     /// they are asked in halves from here.
     fn missed(&mut self, points: Together, limits: bool, now: Instant) -> bool {
-        let before = self.missed.iter().find(|other| other.points.same(&points));
+        let before = self.missed.iter().find(|other| other.again(&points));
         // The polled ones by themselves, if one of the two was for those.
         let halved = before
             .filter(|_| !limits)
@@ -217,7 +249,12 @@ impl Splits {
             limits || other.points.apart(&points)
         });
         let Some(halved) = halved else {
-            self.missed.push(Missed { points, limits });
+            self.missed.push(Missed {
+                points,
+                others: false,
+                limits,
+                until: now + REMEMBERED_FOR,
+            });
             return false;
         };
         self.halved.push(Halved {
@@ -229,8 +266,8 @@ impl Splits {
 
     /// The device answered the polls' `requests`, each for these points, of
     /// which some are `checks`: what one of them answered whole doesn't count
-    /// as missed any more, nor what it answered with other checks. Those that
-    /// made a limit take a whole answer: a smaller one was never in doubt.
+    /// as missed any more, and for the rest it is kept if the polled points
+    /// were answered with checks.
     fn answered(&mut self, requests: &[Vec<u32>], checks: impl Fn(u32) -> bool) {
         if self.missed.is_empty() {
             return;
@@ -239,20 +276,29 @@ impl Splits {
         for (at, request) in requests.iter().enumerate() {
             of.extend(request.iter().map(|process| (*process, at)));
         }
-        self.missed.retain(|missed| {
+        // The request that was for all of them.
+        let one = |points: &[Point]| {
+            let mut asked = points.iter().map(|(process, _)| of.get(process));
+            let at = asked.next()??;
+            asked.all(|other| other == Some(at)).then_some(*at)
+        };
+        self.missed.retain_mut(|missed| {
             let points = &missed.points;
-            let needed = match missed.limits {
-                true => &points.points,
-                false => points.core(),
-            };
-            let mut needed = needed.iter().map(|(process, _)| of.get(process));
-            let Some(Some(at)) = needed.next() else {
-                return true;
-            };
-            let whole = needed.all(|other| other == Some(at));
-            let rode = || requests[*at].iter().any(|process| checks(*process));
-            !(whole && (!points.is_mixed() || rode()))
+            let rode = |at: usize| requests[at].iter().any(|process| checks(*process));
+            missed.others |= one(points.core()).is_some_and(rode);
+            one(&points.points).is_none()
         });
+    }
+
+    /// End the misses that are over at `now`.
+    fn lapse(&mut self, now: Instant) {
+        self.missed
+            .retain(|missed| missed.limits || missed.until > now);
+    }
+
+    /// The limit is gone, and with it the misses that made it.
+    fn limit_over(&mut self) {
+        self.missed.retain(|missed| !missed.limits);
     }
 
     /// The device answered one request for all of `points`: they, and any
@@ -351,11 +397,12 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// End what is known of points of which one left the polls, or is read
-    /// for other properties.
+    /// for other properties, and the misses of more than an hour ago.
     fn points_changed(&mut self) {
         if self.splits.missed.is_empty() && self.splits.halved.is_empty() {
             return;
         }
+        self.splits.lapse(Instant::now());
         let missed = std::mem::take(&mut self.splits.missed);
         let halved = std::mem::take(&mut self.splits.halved);
         let checks = self.inner.options.check_every.is_some();
@@ -389,8 +436,20 @@ impl<T: TransportPort + 'static> Device<T> {
             .order(due, first, |process| is_check(rows, process));
     }
 
+    /// End the misses that made a limit if that has ended without this hub:
+    /// another's test was answered, or the client forgot the address's
+    /// sizes.
+    fn limit_stands(&mut self) {
+        let client = &self.inner.client;
+        let due = client.size_test_due(&self.address, &self.splits.tester);
+        if due.is_none() {
+            self.splits.limit_over();
+        }
+    }
+
     /// Take in what `polled` says of the points asked together.
     pub(super) fn asked_together(&mut self, polled: &Polled) {
+        self.limit_stands();
         let rows = &self.rows;
         let checks = |process| is_check(rows, process);
         self.splits.answered(&polled.together, checks);
@@ -543,7 +602,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 return self.inner.client.test_size_again(&self.address);
             }
         }
-        self.splits.missed.retain(|missed| !missed.limits);
+        self.splits.limit_over();
         self.inner.client.size_tested(&self.address, size, refused);
     }
 }

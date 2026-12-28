@@ -32,6 +32,8 @@ async fn a_point_cut_off_twice_says_what_the_device_did_last() {
     assert_eq!(shown(&device).1, "timed out");
     device.went_silent("no answer", Some(FULL.to_string()));
     assert_eq!(shown(&device).1, FULL);
+    device.went_silent("timed out again", Some("still full".to_string()));
+    assert_eq!(shown(&device).1, FULL);
     device.answered();
     device.went_silent("no answer", Some(FULL.to_string()));
     assert_eq!(shown(&device).1, FULL);

@@ -5,6 +5,7 @@
 
 use std::ops::RangeInclusive;
 
+use super::super::PointOptions;
 use super::super::hub::Lease;
 use super::super::test_lab::{RP, RPM, ai, lab_at};
 use super::*;
@@ -75,15 +76,6 @@ fn each_poll(case: &Case, from: Instant) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The polls since `from`, each with a request budget lost: all attempts of
-/// one request.
-fn budgets_lost(case: &Case, from: Instant) -> usize {
-    let lost = case.lab.lost(from);
-    let tries = (case.budget.as_nanos() / case.one.as_nanos()) as usize;
-    let runs = lost.chunk_by(|a, b| b.at - a.at == case.one && a.objects == b.objects);
-    runs.filter(|run| run.len() == tries).count()
-}
-
 /// With the client's defaults and the default interval, for two and a half
 /// hours: the polls that lose a budget before the hub knows, and none after;
 /// each poll whole, with the same requests; and no value older than a poll
@@ -104,13 +96,13 @@ async fn costs_nothing_once_known(fault: Fault) {
     let late = EVERY + case.budget + case.one;
     let oldest = live(&all, late * (fault.misses as u32 + 1)).await;
     assert!(oldest <= late + TICK, "{oldest:?}");
-    assert_eq!(budgets_lost(&case, from), fault.misses);
+    assert_eq!(case.budgets_lost(from), fault.misses);
     assert_eq!(case.lab.client.rpm_limit(&lab_at()), fault.limit);
 
     let known = Instant::now();
     let oldest = live(&all, Duration::from_secs(9000)).await;
     assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
-    assert_eq!(budgets_lost(&case, known), 0);
+    assert_eq!(case.budgets_lost(known), 0);
     let polls = each_poll(&case, known);
     assert!(polls.len() >= 890, "{} polls", polls.len());
     let others: Vec<_> = polls.iter().filter(|poll| **poll != fault.normal).collect();
@@ -186,4 +178,42 @@ async fn two_requests_in_a_row_make_a_limit() {
         tests: 1,
     })
     .await;
+}
+
+/// The test of a limit asks for the points whose misses made it: a larger
+/// request for others is answered, and would have the limit go, though the
+/// device drops theirs as before. So it stands, and no poll loses a request
+/// for it, hour after hour.
+#[tokio::test(start_paused = true)]
+async fn a_healthy_request_ends_no_limit() {
+    let mut case = Case::start(40, values(), REQUESTS[2]).await;
+    case.lab.rest();
+    let points = |inputs: RangeInclusive<u32>| {
+        let points = inputs.map(|n| (object(ai(n)), PointOptions::default()));
+        case.lab.hub.watch_all(points.collect()).unwrap()
+    };
+    // The only ones at first, so that nothing as large is answered.
+    let mut leases = points(1..=8);
+    tokio::time::sleep(EVERY / 2).await;
+    let dropped = (1..=8).map(ai).collect();
+    case.lab
+        .silent(|silent| silent.together = vec![(dropped, 4)]);
+    let from = Instant::now();
+    tokio::time::sleep(4 * (EVERY + case.budget)).await;
+    assert_eq!(case.budgets_lost(from), 2);
+    assert_eq!(case.lab.client.rpm_limit(&lab_at()), Some(8));
+
+    // Four requests' worth, of twice the size that was dropped.
+    leases.extend(points(9..=40));
+    tokio::time::sleep(2 * EVERY).await;
+    let all: Vec<&Lease> = leases.iter().collect();
+    let known = Instant::now();
+    let oldest = live(&all, Duration::from_secs(9000)).await;
+    assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
+    assert_eq!(case.budgets_lost(known), 0);
+    // Two tests, of two attempts each.
+    assert_eq!(case.lab.lost(known).len(), 4);
+    assert_eq!(case.lab.client.rpm_limit(&lab_at()), Some(8));
+    drop(leases);
+    case.lab.stop().await;
 }

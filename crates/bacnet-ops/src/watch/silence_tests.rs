@@ -23,6 +23,7 @@ mod anywhere;
 mod back;
 mod device;
 mod gateway;
+mod groups;
 mod held_back;
 mod notes;
 mod object;
@@ -108,6 +109,15 @@ impl Case {
     /// The reads sent at or after `from`.
     fn sent(&self, from: Instant) -> usize {
         self.lab.sent(RPM, from) + self.lab.sent(RP, from)
+    }
+
+    /// The requests since `from` that cost a whole budget: every attempt of
+    /// one was lost.
+    fn budgets_lost(&self, from: Instant) -> usize {
+        let lost = self.lab.lost(from);
+        let tries = (self.budget.as_nanos() / self.one.as_nanos()) as usize;
+        let runs = lost.chunk_by(|a, b| b.at - a.at == self.one && a.objects == b.objects);
+        runs.filter(|run| run.len() == tries).count()
     }
 
     /// When each poll at or after `from` went: a ReadPropertyMultiple a
