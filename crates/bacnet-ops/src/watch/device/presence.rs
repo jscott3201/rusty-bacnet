@@ -500,10 +500,14 @@ impl<T: TransportPort + 'static> Device<T> {
         let seq = &self.inner.registry.seq;
         for row in self.rows.values_mut().filter(|row| !row.removing) {
             let note = if row.pinned() { no_room } else { error };
+            // Not read since the device was silent before, it is cut off
+            // still, and unreachable for what the device does now.
+            let still = row.cut_off() && !row.alone.is_silent();
             if turns && matches!(row.mode, Mode::Cov(..)) {
                 row.alone.cut = true;
                 row.shared.cut(seq, error, note);
-            } else if renamed && row.cut_off() && !row.alone.is_silent() {
+            }
+            if still && (turns || renamed) {
                 let (source, note) = (Some(Source::Cov), Some(note.to_string()));
                 row.shared.set_state(seq, source, Phase::Unreachable, note);
             }
@@ -883,3 +887,6 @@ impl Row {
         shared.sample(Err(error.to_string()), Via::Poll);
     }
 }
+
+#[cfg(test)]
+mod tests;

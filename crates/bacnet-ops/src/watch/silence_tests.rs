@@ -24,6 +24,7 @@ mod back;
 mod device;
 mod gateway;
 mod held_back;
+mod notes;
 mod object;
 mod probes;
 mod random;

@@ -55,10 +55,6 @@ use super::super::jobs::CancelEnd;
 use super::super::shared::Running;
 use super::{Device, Done, Holder, Mode, Op, Row};
 
-/// Why a point ranked out of a capped device's subscriptions is polled.
-pub(super) const CAPPED: &str =
-    "polled: the device's subscriptions are capped, and points ranked ahead of this one hold them";
-
 /// A subscription of the device's that no subscribed point renews.
 #[derive(Debug, Clone, Copy)]
 struct Linger {
@@ -343,7 +339,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     entry.snapshot.why = Some(Why::Capped);
                     entry.snapshot.state
                 };
-                let note = Some(CAPPED.to_string());
+                let note = Why::Capped.note(&self.address);
                 row.shared.set_state(seq, Some(Source::Poll), state, note);
             }
             match row.target.clone() {

@@ -127,6 +127,7 @@ mod control;
 mod device;
 mod dispatch;
 mod jobs;
+mod notes;
 mod options;
 mod point;
 mod pooled;

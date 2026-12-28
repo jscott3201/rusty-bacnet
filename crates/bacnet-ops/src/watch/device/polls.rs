@@ -370,12 +370,8 @@ impl<T: TransportPort + 'static> Device<T> {
         self.lingering.lapses(process);
         row.resubscribe = Some((now + wait, wait));
         row.shared.lock().snapshot.why = Some(Why::Silent);
-        let note = format!(
-            "a check read found a change the subscription didn't notify; polled, and \
-             subscribed again in {} s",
-            wait.as_secs()
-        );
+        let note = Why::Silent.note(&self.address);
         row.shared
-            .set_state(seq, Some(Source::Poll), Phase::Live, Some(note));
+            .set_state(seq, Some(Source::Poll), Phase::Live, note);
     }
 }
