@@ -132,9 +132,8 @@ fn silence_wins_when_both_are_due_and_the_next_deadline_is_the_earliest() {
 }
 
 /// The caller sleeps until the next deadline and then expires what is due.
-/// Each time that ends a transfer and leaves a later deadline or none, so a
-/// caller that serves the timer before its input always comes back to the
-/// input (#3257).
+/// Each time that ends a transfer and leaves a later deadline or none, so no
+/// deadline wakes the caller twice (#3257).
 #[test]
 fn expiring_at_the_next_deadline_always_moves_it_on() {
     let start = Instant::now();

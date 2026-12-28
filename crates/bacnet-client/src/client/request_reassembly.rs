@@ -27,16 +27,37 @@
 //!
 //! The hand-over is one bounded queue, so a transfer's segments and a
 //! requester's Abort reach the table in the order the client received
-//! them. A full queue drops what doesn't fit, counts it and answers nothing.
+//! them. A full queue drops what doesn't fit, counts it and answers nothing;
+//! a dropped segment is logged.
 //! A dropped segment comes again once its sender's segment timer runs out.
 //! An Abort for it could name a request that is then delivered all the same,
 //! as a repeat finds its transfer's other segments still in the queue
 //! (#3257). The transfer a dropped Abort names ends by its timer.
 //!
-//! A timer that is due goes before the queue, so one peer's segments don't
-//! hold back the end of another's transfer (#3257). It can't hold back the
-//! queue in turn: each time, it ends at least the transfer whose deadline it
-//! was, and only a segment from the queue opens another.
+//! # Whose time is up
+//!
+//! The task waits for each of its sends, and a link may hold one for longer
+//! than a transfer may stay silent (it looks up an address, or connects).
+//! What came meanwhile is in the queue, so the queue goes before the
+//! timers, and a segment brings along when it was handed over. The task
+//! first ends every transfer that was due by then, and only then takes the
+//! segment (#3257). So
+//!
+//! - a segment that came in time counts, however late the task takes it;
+//! - one peer's segments don't hold back the end of another's transfer:
+//!   only those that came before it was due go first;
+//! - the timers themselves run once the queue is empty.
+//!
+//! A segment restarts its own transfer's clocks when the task takes it, not
+//! when it came: the peer can't go on before the Segment-ACK leaves, so the
+//! task's delay isn't held against it. A wait before the hand-over still is:
+//! the dispatch task sends too, and the link notes no time. An Abort brings
+//! no time along: its requester has given up and may already use the invoke
+//! ID for another request, which an Abort for the old one would end.
+//!
+//! The Aborts of transfers that end go out one after another, up to
+//! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)
+//! of them, and what the queue holds waits for them.
 //!
 //! The client's transaction table keeps the queue's sender and the task's
 //! abort handle and shared join. The task holds the network layer weakly,
@@ -45,6 +66,7 @@
 //! seated client runs on stops, and when the layer is gone.
 
 use std::sync::Weak;
+use std::time::Instant;
 
 use bacnet_endpoint_core::segmented_request::{Opening, Receipt, Segment, SegmentedRequests};
 // Tokio's clock, so a paused test steps the timers.
@@ -68,8 +90,11 @@ pub(super) enum Handed {
         source_network: Option<NpduAddress>,
         reply: InboundReply,
         request: ConfirmedRequestPdu,
+        /// When it was handed over. The transfers due by then end first.
+        arrived: Instant,
     },
-    /// A requester's Abort (server bit clear).
+    /// A requester's Abort (server bit clear). It has no time: the transfer
+    /// it names ends without a word, due or not.
     Abort {
         source_mac: MacAddr,
         source_network: Option<NpduAddress>,
@@ -87,6 +112,9 @@ pub(crate) struct RequestReassembly {
     task: Option<OwnedTask>,
     /// Segments and Aborts a full queue dropped.
     pub(crate) full_drops: u64,
+    /// For the segments among them. Shared, so that it is logged through
+    /// once the transaction table's lock is released.
+    pub(crate) full_warning: Arc<WarnThrottle>,
     /// The task's table, for tests to read.
     #[cfg(test)]
     pub(crate) table: Weak<SyncMutex<SegmentedRequests>>,
@@ -101,6 +129,7 @@ impl RequestReassembly {
             queue,
             task: None,
             full_drops: 0,
+            full_warning: Arc::default(),
             table: Weak::new(),
         }
     }
@@ -171,11 +200,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         reply: InboundReply,
         request: ConfirmedRequestPdu,
     ) {
+        let invoke_id = request.invoke_id;
         let handed = Handed::Segment {
             source_mac: MacAddr::from_slice(source_mac),
             source_network: source_network.clone(),
             reply,
             request,
+            arrived: now(),
         };
         let mut tsm = at.tsm.lock();
         let segment_timeout = tsm.segment_timeout();
@@ -188,6 +219,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             // still delivered from the queue (#3257).
             Err(TrySendError::Full(_)) => {
                 reassembly.full_drops = reassembly.full_drops.saturating_add(1);
+                let warning = Arc::clone(&reassembly.full_warning);
+                drop(tsm);
+                warn_throttled!(
+                    warning,
+                    invoke_id,
+                    "Dropping a segment of a confirmed request: too many are waiting"
+                );
             }
             // The task is gone with the layer; a stopped client's link
             // sends nothing either.
@@ -249,13 +287,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             queue,
             task: Some(OwnedTask::new(task)),
             full_drops: 0,
+            full_warning: Arc::default(),
             #[cfg(test)]
             table: weak,
         }
     }
 
     /// The reassembly task: take each segment and Abort in turn, and end
-    /// each transfer when its timer is due, before what the queue holds.
+    /// each transfer whose time is up, as the [module docs](self) order
+    /// them.
     async fn reassemble(
         network: Weak<NetworkLayer<T>>,
         mut queue: mpsc::Receiver<Handed>,
@@ -268,21 +308,18 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                 Some(at) => {
                     tokio::select! {
                         biased;
+                        handed = queue.recv() => handed,
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {
-                            let stalled = table.lock().expire(now());
-                            if let Some(network) = network.upgrade() {
-                                let link = ReplyLink {
-                                    network: &network,
-                                    paths: &outlets.paths,
-                                };
-                                for opening in stalled {
-                                    Self::abort_opening(&link, opening, AbortReason::OTHER)
-                                        .await;
-                                }
-                            }
+                            let Some(network) = network.upgrade() else {
+                                return;
+                            };
+                            let link = ReplyLink {
+                                network: &network,
+                                paths: &outlets.paths,
+                            };
+                            Self::end_due(&link, &table, now()).await;
                             continue;
                         }
-                        handed = queue.recv() => handed,
                     }
                 }
                 None => queue.recv().await,
@@ -303,7 +340,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     source_network,
                     reply,
                     request,
+                    arrived,
                 } => {
+                    Self::end_due(&link, &table, arrived).await;
                     Self::receive_request_segment(
                         &link,
                         &table,
@@ -333,7 +372,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         }
     }
 
-    /// Take one segment of a confirmed request.
+    /// End the transfers due at `at`, and send the Aborts that takes.
+    async fn end_due(link: &ReplyLink<'_, T>, table: &SyncMutex<SegmentedRequests>, at: Instant) {
+        let due = table.lock().expire(at);
+        for opening in due {
+            Self::abort_opening(link, opening, AbortReason::OTHER).await;
+        }
+    }
+
+    /// Take one segment of a confirmed request, its own clocks at the time
+    /// it is taken.
     #[allow(clippy::too_many_arguments)]
     async fn receive_request_segment(
         link: &ReplyLink<'_, T>,
