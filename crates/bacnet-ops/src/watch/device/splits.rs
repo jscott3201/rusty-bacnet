@@ -72,10 +72,10 @@
 //! limit. There is little more to keep than there are points.
 //!
 //! A split belongs to this watch and ends when one of its points leaves the
-//! polls, by being removed or moved, silent, or subscribed and not checked,
-//! or is read for other properties; and so does what is known of a miss. A point that only starts again stays one of
-//! them, and one added to the watch isn't one: it is asked with the points
-//! of no split.
+//! polls, by being removed or moved, silent, or subscribed and not checked, or
+//! is read for other properties; and so does what is known of a miss. A point
+//! that only starts again stays one of them, and one added to the watch isn't
+//! one: it is asked with the points of no split.
 //!
 //! **After an hour** ([`REMEMBERED_FOR`]) all points of a split are asked
 //! together once more, in the gap after a poll, as the test of a size is

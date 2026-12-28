@@ -810,10 +810,10 @@ impl Row {
         self.alone.cut && matches!(self.mode, Mode::Cov(..)) && self.shared.cut_off()
     }
 
-    /// The device is silent, as `error` says: a polled point and one waiting for its start are unreachable, and
-    /// each gets a sample that says so, with every probe unanswered as with
-    /// a poll. The reason either had stays. A silent object keeps its state
-    /// and note too.
+    /// The device is silent, as `error` says: a polled point and one waiting
+    /// for its start are unreachable, and each gets a sample that says so,
+    /// with every probe unanswered as with a poll. The reason either had
+    /// stays. A silent object keeps its state and note too.
     pub(super) fn unreached(&mut self, seq: &std::sync::atomic::AtomicU64, error: &str) {
         let shared = &self.shared;
         match self.mode {

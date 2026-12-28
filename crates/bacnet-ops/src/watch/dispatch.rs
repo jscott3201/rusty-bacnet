@@ -121,8 +121,9 @@ pub(super) async fn run(
 }
 
 /// Tell the scheduler at a watched address that a device announced itself
-/// there, and those on its network which router that came through; a loss (a row aged out, or replaced, which an announcement
-/// follows) says nothing of who answers there now.
+/// there, and those on its network which router that came through; a loss (a
+/// row aged out, or replaced, which an announcement follows) says nothing of
+/// who answers there now.
 fn note_change(registry: &Registry, change: &DeviceEvent, own: Option<u16>) {
     if change.kind == DeviceEventKind::Lost {
         return;
