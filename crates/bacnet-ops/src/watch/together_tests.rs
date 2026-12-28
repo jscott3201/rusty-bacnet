@@ -14,7 +14,7 @@ use super::Watched;
 use super::hub::{Lifetime, Phase, Snapshot, WatchOptions};
 use super::jobs::{self, CancelEnd};
 use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, settle};
-use crate::client::contact::{self, Contact};
+use crate::client::contact::{self, Contact, Kind};
 use crate::error::OpsError;
 use crate::limits::{TogetherError, TogetherOptions};
 use crate::write::Priority;
@@ -214,7 +214,7 @@ async fn a_cancel_waits_for_its_turn_and_then_as_long_for_its_answer() {
             let inner = Arc::clone(&lab.hub.inner);
             let point = (object(ai(1)), Watched::Object, lab_at());
             let contact = Contact::of(lab.client.low_level(), lab_at());
-            let job = contact::Job::new(Arc::new(contact), false);
+            let job = contact::Job::new(Arc::new(contact), Kind::Usual);
             let ended = job.run(jobs::cancel(inner, 7, point, None)).await;
             (ended, from.elapsed())
         };

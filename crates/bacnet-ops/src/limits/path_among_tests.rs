@@ -217,3 +217,30 @@ async fn one_that_is_due_and_doesnt_go_holds_up_no_other() {
         nothing_left(&limits);
     }
 }
+
+/// Three are silent. The first is due, waits for its device and is dropped:
+/// the others may go. The later one of them is polled before the other, as
+/// on another thread, and leaves it the turn for as long as a task may take
+/// to run.
+#[tokio::test(start_paused = true)]
+async fn the_order_stays_as_one_that_is_due_is_dropped() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    hub_ask(&limits, &log, (&there(1), SILENT), "lost", SECOND).await;
+    holds(&limits, 2, 10 * SECOND).await;
+    let devices = [2, 3, 4].map(there);
+    let [mut first, mut second, mut third] =
+        [0, 1, 2].map(|n| Box::pin(limits.hub_turn(&devices[n], SILENT)));
+    for (asked, time) in [(&mut first, 3_500), (&mut second, 100), (&mut third, 100)] {
+        let waits = tokio::time::timeout(ms(time), asked.as_mut()).await;
+        assert!(waits.is_err());
+    }
+    drop(first);
+    let early = tokio::time::timeout(ms(10), third.as_mut()).await;
+    assert!(early.is_err(), "it went before the second");
+    let turn = tokio::time::timeout(ms(10), second.as_mut()).await;
+    drop(turn.expect("its turn has come").unwrap());
+    drop((second, third));
+    tokio::time::sleep(10 * SECOND).await;
+    nothing_left(&limits);
+}

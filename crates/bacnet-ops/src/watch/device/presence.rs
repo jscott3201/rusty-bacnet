@@ -59,6 +59,13 @@
 //! ([`contact`](crate::client::contact)), is still to go: the next probe
 //! takes its place, for the next of its targets.
 //!
+//! **Where two ways lead to a silent device**, by an announcement and by its
+//! last answer, they have turns of their own too. The contact counts those
+//! by the probes left unanswered, and the way changes out of step with what
+//! is asked and how long. So whatever a device answers since, by whichever
+//! router and however late, one of any 16 probes in a row is that. A point's
+//! turn is two of the probes in full then, one each way.
+//!
 //! One that names itself in its polls and ignores the question asked alone
 //! isn't known for that: each poll's answer counts for the question, so it
 //! is the first probe the next time too. Where one probe is enough
@@ -699,9 +706,11 @@ impl<T: TransportPort + 'static> Device<T> {
             false => self.targets(),
         };
         let turn = if in_full {
-            // The same order each time: nothing answers meanwhile.
+            // The same order each time: nothing answers meanwhile. Where two
+            // ways are tried in turn, a point has as many turns.
             targets.sort_by_key(|target| target.rank);
-            usize::try_from((before / IN_FULL + cut_short) / 2).unwrap_or(0)
+            let turn = (before / IN_FULL + cut_short) / 2;
+            usize::try_from(turn / self.slot.contact.ways()).unwrap_or(0)
         } else {
             targets.sort_by_key(|target| (target.doubtful, target.rank));
             0

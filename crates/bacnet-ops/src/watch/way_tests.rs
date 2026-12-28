@@ -17,7 +17,7 @@ use super::test_site::{Sent, Site, point, router, station};
 use super::{PointOptions, Why};
 use crate::client::batch::isolate::{self, Ask, Probes, Reply, Way};
 use crate::client::batch::{BatchRow, Cut, Room};
-use crate::client::contact::{Contact, Job};
+use crate::client::contact::{Contact, Job, Kind};
 use crate::client::tries::Tries;
 use crate::limits::RequestLimits;
 
@@ -214,8 +214,9 @@ async fn a_wrong_announcement_costs_one_request() {
     }
 }
 
-/// The same while the device is silent. It is found by one of the first two
-/// asks once it answers again, wherever it is then.
+/// The same while the device is silent. It is found by one of the first three
+/// asks once it answers again, wherever it is then: no way has more than two
+/// in a row.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_is_asked_both_ways() {
     for requests in REQUESTS {
@@ -241,11 +242,11 @@ async fn a_silent_device_is_asked_both_ways() {
                 });
                 let from = Instant::now();
                 while lease.snapshot().state != Phase::Live {
-                    assert!(from.elapsed() <= 3 * MINUTE, "{what}");
+                    assert!(from.elapsed() <= 4 * MINUTE, "{what}");
                     tokio::time::sleep(STEP).await;
                 }
                 let sent = site.sent(from);
-                assert!(lost(&sent) <= 4, "{what}: {sent:?}");
+                assert!(lost(&sent) <= 5, "{what}: {sent:?}");
                 live(&[lease], 5 * MINUTE, &what).await;
                 site.stop().await;
             }
@@ -342,7 +343,7 @@ async fn a_question_and_a_subscription_take_the_way_there_is_too() {
     let contact = Arc::new(Contact::of(low, device.clone()));
     contact.learn(&router(0));
     let turn = limits.turn(&other).await.unwrap();
-    let asks = Job::new(Arc::clone(&contact), false);
+    let asks = Job::new(Arc::clone(&contact), Kind::Usual);
     let asks = asks.run(site.client.ask_instance(&device));
     let moves = async {
         tokio::time::sleep(STEP).await;
@@ -427,7 +428,7 @@ async fn an_answer_shows_the_way_its_own_request_went() {
         assert!(matches!(reply, Reply::Answer(Ok(_))), "{reply:?}");
         assert_eq!(contact.router().as_ref(), Some(&new));
     };
-    Job::new(Arc::clone(&contact), false).run(asked).await;
+    Job::new(Arc::clone(&contact), Kind::Usual).run(asked).await;
     site.stop().await;
 }
 
@@ -616,3 +617,5 @@ async fn a_subscription_taken_late_and_then_refused_is_cancelled() {
     assert_eq!(site.held(1), 0);
     site.stop().await;
 }
+
+mod two;

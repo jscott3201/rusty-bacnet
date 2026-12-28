@@ -42,7 +42,7 @@ use tokio::time::Instant;
 
 use super::alone::Tested;
 use super::{Device, Done, Op};
-use crate::client::contact;
+use crate::client::contact::{self, Kind};
 
 /// How long the asks of the gaps behind a router are put off, one after
 /// another, before one goes whenever its turn comes.
@@ -107,7 +107,13 @@ impl<T: TransportPort + 'static> Device<T> {
             by: self.leaves_room(),
             ..quiet
         });
-        let of = contact::Job::new(Arc::clone(&self.slot.contact), quiet.is_some());
+        let kind = match quiet {
+            Some(_) => Kind::Quiet,
+            // The probes take their turns without it.
+            None if self.line.is_silent() && self.watches() => Kind::Beside,
+            None => Kind::Usual,
+        };
+        let of = contact::Job::new(Arc::clone(&self.slot.contact), kind);
         Job {
             run: Box::pin(of.run(run)),
             of,
@@ -157,7 +163,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let held = self.starts_wait();
         let goes = |op: &Op| !held || !op.waits();
-        // One that is to leave a poll its time has done so as that is due.
+        // One with a time of its own, an early second try say, can wait.
         let of_a_gap = job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some());
         let limits = self.inner.client.limits();
         let network = self.address.network();

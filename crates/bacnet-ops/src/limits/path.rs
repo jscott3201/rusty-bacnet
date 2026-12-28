@@ -46,7 +46,9 @@
 //! 4. In the watches' turn those to devices that answer ([`Rank::Watch`])
 //!    and those for what may not answer, once **due**, go in turn as well.
 //!    So a poll of a device that answers waits for one such ask, for itself
-//!    and for each poll that came before it.
+//!    and for each poll that came before it. That is one in all as long as no
+//!    application uses the path, as one becomes due at a time. Beside own
+//!    requests that keep such asks from their devices several can be due.
 //! 5. Of those that are due, one to a device in doubt ([`Rank::Doubt`]) and
 //!    one for what is known not to answer ([`Rank::Silent`]) go in turn, one
 //!    in doubt first where neither went. So one in doubt waits for one

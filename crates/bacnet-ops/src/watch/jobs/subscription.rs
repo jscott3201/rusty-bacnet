@@ -2,10 +2,11 @@
 //!
 //! A device behind a router is named by its address, and the client looks
 //! its router up for each request of the subscription: the first, the
-//! renewals, and the cancel, which goes the way the last of them went. While
-//! the client has no row for the device, that is the way the hub kept
-//! ([`contact`], #3188). So a subscription follows
-//! its device to another router, and is cancelled where it is held.
+//! renewals, and the cancel, which goes the way the last of them went, or
+//! one that the device answered the hub by since. While the client has no
+//! row for the device, the way is the one the hub kept ([`contact`], #3188).
+//! So a subscription follows its device to another router, and is cancelled
+//! where it is held.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -123,11 +124,11 @@ pub(in crate::watch) enum CancelEnd {
 /// Cancel `point`'s subscription, held or possibly made: stop renewing it,
 /// then send a subscription of the service it `sends` with neither a
 /// lifetime nor the confirmed flag, which the device takes as a
-/// cancellation, the way the subscription's last request went, or, with
-/// none `managed`, the way there now. It takes the device's turn first, so
-/// no renewal is in flight when the renewals stop. It waits [`CANCEL_WAIT`]
-/// for that turn, then as long again for the answer. Not charged to the
-/// hub's bucket. How it ended.
+/// cancellation, the way the subscription's last request went, or the hub's
+/// if the device moved since, and with none `managed` the way there now. It
+/// takes the device's turn first, so no renewal is in flight when the
+/// renewals stop. It waits [`CANCEL_WAIT`] for that turn, then as long again
+/// for the answer. Not charged to the hub's bucket. How it ended.
 pub(in crate::watch) async fn cancel<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     process: u32,
@@ -144,13 +145,14 @@ pub(in crate::watch) async fn cancel<T: TransportPort + 'static>(
                 (Some(target), _) => target,
                 (None, Some(managed)) => {
                     let last = managed.stop().await;
-                    target.get_or_init(|| last)
+                    target.get_or_init(|| contact::cancels_by(address, last))
                 }
                 (None, None) => {
                     let way = path_to(client, address).await?;
                     target.get_or_init(|| way)
                 }
             };
+            contact::goes_by(address, target);
             match sends {
                 Watched::Object => client.unsubscribe_cov(target, process, object).await,
                 Watched::Property { property, index } => {

@@ -19,6 +19,13 @@
 //! with all of its attempts if it is a poll's: those go the way that was
 //! known as the poll began.
 //!
+//! **A silent device's probes** ask in turn for its name and for a point, and
+//! every fourth has all attempts. Were the ways strictly in turn, each of
+//! those would go the same way for good. So a way has two probes in a row
+//! after every eight ([`SAME_AGAIN`]). Any 16 of them ask for both, both
+//! ways and at both lengths. Only the probes count for that: what else goes
+//! meanwhile, a cancel say, has turns of its own ([`Kind::Beside`]).
+//!
 //! **Behind a router the hub repeats a request itself.** The path to a
 //! network takes one confirmed request at a time, and one that the client
 //! sends again and again would hold it for all of its timeouts. So a request
@@ -48,7 +55,7 @@
 //! one left unanswered until it answers again. What is known not to answer,
 //! a silent device or a silent object of one that answers, says nothing new
 //! by leaving one more unanswered: the job says so of its first request
-//! ([`Job::quiet`]). A router's refusal of a request is no answer of the
+//! ([`Kind::Quiet`]). A router's refusal of a request is no answer of the
 //! device's, and isn't repeated: the router would refuse the next one too.
 //!
 //! On the local network, where no request waits for another device's, one
@@ -94,9 +101,12 @@ struct Known {
     shown: bool,
     /// The one its last answer came by.
     answered: Option<MacAddr>,
-    /// That one's turn is next, as a request through the other went
-    /// unanswered.
-    other_next: bool,
+    /// How many requests went unanswered since the last announcement, each
+    /// the way whose turn it was. While the device is silent that is its
+    /// probes, and one of any kind if it was the first.
+    missed: u32,
+    /// How many of those [`Kind::Beside`] them did.
+    beside: u32,
     /// The one its last request went through.
     used: Option<MacAddr>,
     /// Its place in line on the path, drawn for a request to what doesn't
@@ -116,10 +126,17 @@ enum Standing {
     InDoubt,
 }
 
+/// After so many probes in turn the next goes the same way as the last: two
+/// of those with all attempts, one for each of what they ask for.
+const SAME_AGAIN: u32 = 8;
+
 impl Known {
-    /// The router the next request goes through if the client knows none.
-    fn way(&self) -> Option<&MacAddr> {
-        let answered = self.answered.as_ref().filter(|_| self.other_next);
+    /// The router the next request of `kind` goes through if the client
+    /// knows none.
+    fn way(&self, kind: Kind) -> Option<&MacAddr> {
+        let beside = if kind == Kind::Beside { self.beside } else { 0 };
+        let turn = self.missed + self.missed / SAME_AGAIN + beside;
+        let answered = self.answered.as_ref().filter(|_| turn % 2 == 1);
         answered.or(self.router.as_ref())
     }
 }
@@ -166,11 +183,16 @@ impl Contact {
         self.known.locked().standing = Standing::InDoubt;
     }
 
-    /// Its last request, whichever it was, went unanswered.
-    fn missed(&self) {
+    /// Its last request, which was of `kind`, went unanswered.
+    pub(crate) fn missed(&self, kind: Kind) {
         let mut known = self.known.locked();
-        if known.used.as_ref() == known.way() {
-            known.other_next = !known.other_next;
+        if known.used.as_ref() != known.way(kind) {
+            return;
+        }
+        // The first one had the announced way's turn, whatever it was.
+        match kind == Kind::Beside && known.missed > 0 {
+            true => known.beside += 1,
+            false => known.missed += 1,
         }
     }
 
@@ -184,7 +206,7 @@ impl Contact {
     pub(crate) fn learn(&self, router: &MacAddr) {
         let mut known = self.known.locked();
         known.router = Some(router.clone());
-        (known.shown, known.other_next) = (true, false);
+        (known.shown, known.missed, known.beside) = (true, 0, 0);
     }
 
     /// Its next request goes through `router`, by the row there is.
@@ -196,11 +218,19 @@ impl Contact {
         }
     }
 
-    /// The router its next request goes through, of those that are kept.
-    fn kept(&self) -> Option<MacAddr> {
+    /// The router its next request, one of `kind`, goes through, of those
+    /// that are kept.
+    pub(crate) fn kept(&self, kind: Kind) -> Option<MacAddr> {
         let mut known = self.known.locked();
-        known.used = known.way().cloned();
+        known.used = known.way(kind).cloned();
         known.used.clone()
+    }
+
+    /// Between how many ways its requests take turns.
+    pub(crate) fn ways(&self) -> u32 {
+        let known = self.known.locked();
+        let other = |answered| known.router.as_ref() != Some(answered);
+        1 + u32::from(known.answered.as_ref().is_some_and(other))
     }
 
     /// It answered its last request, so the way that one went leads there.
@@ -216,6 +246,16 @@ impl Contact {
             known.router = Some(used);
             self.strayed.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// The router to cancel a subscription through whose own last request went
+    /// through `last`: the one of the device's last answer to another request,
+    /// if it moved since. The one kept tells of a renewal after that answer.
+    fn cancels(&self, last: MacAddr) -> MacAddr {
+        let known = self.known.locked();
+        let moved = known.router.as_ref() != Some(&last);
+        let answered = known.answered.clone().filter(|_| moved);
+        answered.unwrap_or(last)
     }
 
     /// The router that is kept.
@@ -239,22 +279,33 @@ tokio::task_local! {
     static JOB: Arc<Job>;
 }
 
+/// What a job's requests are for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Whatever may answer.
+    Usual,
+    /// The first is for what is known not to answer: a silent device's probe
+    /// among others.
+    Quiet,
+    /// Something else that goes to a silent device between its probes.
+    Beside,
+}
+
 /// One job of a hub's for a device: a poll, a start, an ask.
 #[derive(Debug)]
 pub(crate) struct Job {
     contact: Arc<Contact>,
-    /// Its first request is for what is known not to answer.
-    quiet: bool,
+    pub(crate) kind: Kind,
     went: Went,
     /// A longer ask of it went with fewer attempts, as a unit waited.
     cut_short: AtomicBool,
 }
 
 impl Job {
-    pub(crate) fn new(contact: Arc<Contact>, quiet: bool) -> Arc<Self> {
+    pub(crate) fn new(contact: Arc<Contact>, kind: Kind) -> Arc<Self> {
         Arc::new(Self {
             contact,
-            quiet,
+            kind,
             went: Went::default(),
             cut_short: AtomicBool::new(false),
         })
@@ -331,12 +382,37 @@ pub(crate) fn goes_by(device: &DeviceAddress, path: &Station) {
     }
 }
 
+/// The way a hub's job cancels a subscription at `device` whose own last
+/// request went by `last`.
+pub(crate) fn cancels_by(device: &DeviceAddress, last: Station) -> Station {
+    let Station::Routed {
+        router,
+        network,
+        mac,
+        one_station,
+    } = last
+    else {
+        return last;
+    };
+    let known = JOB.try_with(|job| job.contact(device));
+    let router = match known {
+        Ok(contact) => contact.cancels(router),
+        Err(_) => router,
+    };
+    Station::Routed {
+        router,
+        network,
+        mac,
+        one_station,
+    }
+}
+
 /// The router a hub's job kept for `device`, for a request there: the
 /// client's table has no row for it.
 pub(crate) fn kept_router(device: &DeviceAddress) -> Option<MacAddr> {
     let kept = JOB.try_with(|job| {
         let of_it = job.contact.device == *device;
-        of_it.then(|| job.contact.kept()).flatten()
+        of_it.then(|| job.contact.kept(job.kind)).flatten()
     });
     kept.ok().flatten()
 }
@@ -402,7 +478,7 @@ where
             // A number of them, or all: that many in this turn.
             None => (needed, attempts),
         };
-        let quiet = job.quiet && job.went().is_none();
+        let quiet = job.kind == Kind::Quiet && job.went().is_none();
         let to = match contact.standing() {
             _ if quiet => Whom::Silent,
             Standing::Answering => Whom::Answering,
@@ -430,7 +506,7 @@ where
         match &came {
             Err(error) if unreachable(error) => {
                 turn.unanswered();
-                contact.missed();
+                contact.missed(job.kind);
                 if !quiet && (last || !unheard) {
                     contact.doubt();
                 }
