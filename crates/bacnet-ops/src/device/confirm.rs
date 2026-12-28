@@ -339,7 +339,10 @@ pub(crate) fn named(rows: &[RawRow]) -> Option<u32> {
 }
 
 /// What came of a read that `rows` answer though they name no device
-/// ([`named`]): the error in them, or that they can't be read as a name.
+/// ([`named`]): the error in them, or that they can't be read as a name. So
+/// is an error kept as text ([`PropertyError::Other`]): of a read this small,
+/// that is an answer that doesn't decode, as the client's, the link's and a
+/// router's failures are no answer and come another way.
 pub(crate) fn unnamed(rows: &[RawRow]) -> Error {
     match rows.first() {
         Some((_, Err(PropertyError::Remote(error)))) => Error::Remote(*error),

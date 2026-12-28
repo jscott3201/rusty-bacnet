@@ -35,7 +35,7 @@ use super::shared::{Shared, by_increment, take_increment};
 use super::support::{CovSupport, NameAnswer, fills_table, refuses_service};
 use super::{Binding, Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes, Way};
-use crate::client::batch::{Asked, BatchRow, Missing};
+use crate::client::batch::{Asked, BatchRow, Missing, Riders};
 use crate::client::tries::Attempts;
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
@@ -99,7 +99,7 @@ pub(super) struct Asking {
     /// The device may be asked which instance it is, no answer or table
     /// naming one: that isn't left out of its starts.
     pub(super) name: bool,
-    /// It is, as the device answered that with an error that may pass.
+    /// Its last answer to that was no name.
     pub(super) unsaid: bool,
     /// What tells whether the device is there, should the first read go
     /// unanswered.
@@ -296,40 +296,43 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // following point's device is its own instance (#2795): the table's row
     // names nothing of the device there, so it is asked, once an address,
     // unless it named itself to the client already.
-    let unknown = shared.confirmed().is_none() && !client.wildcard_refused(address);
+    let marked = client.wildcard_refused(address);
+    let unknown = shared.confirmed().is_none() && !marked;
     let follows = point.device.instance();
     let ask = before.is_none() || (follows.is_some() && said.is_none());
-    let mut refused =
-        follows.is_some() && said.is_none() && (asking.unsaid || client.wildcard_refused(address));
+    let unread = first.as_ref().is_err_and(unreachable);
+    // An error is an answer too, and a following point's subscription would
+    // go next.
+    let unsent = first.as_ref().is_err_and(failed_locally);
+    let answered = first.is_ok() || (follows.is_some() && !unread && !unsent);
+    let mut nameless = follows.is_some() && said.is_none() && (asking.unsaid || marked);
     let mut naming = None;
     let (before, vouched) = match before {
         // It didn't name itself before, and is asked again later.
-        _ if ask && unknown && first.is_ok() && !asking.name => (None, true),
-        _ if ask && unknown && first.is_ok() => {
+        _ if ask && unknown && answered && !asking.name => (None, true),
+        _ if ask && unknown && answered => {
             let asked = NameAnswer::from(&client.ask_instance(address).await);
-            refused |= matches!(asked, NameAnswer::Refused | NameAnswer::Unsaid);
+            nameless = match asked {
+                NameAnswer::Named(_) => false,
+                NameAnswer::Refused | NameAnswer::Unsaid => true,
+                // No answer: the last one stands.
+                NameAnswer::Silent | NameAnswer::Unasked => nameless,
+            };
             naming = Some(asked);
             (asked.instance(), true)
         }
         known => (known, said.is_some()),
     };
     // Nothing of the start is a following point's, and nothing is asked of
-    // the device, when the device there named another instance, or didn't
-    // say which it is, whatever it answered: a read of the instance's own
-    // Device object names nothing, and no address the device left was
-    // asked. The first read's values are dropped.
+    // the device, when the device there named another instance, or its last
+    // answer to that was no name ([`naming`](super::device::naming)): a read
+    // of the instance's own Device object names nothing, and no address the
+    // device left was asked. The first read's values are dropped.
     let skipped = match follows {
         Some(own) if vouched && before.is_some_and(|found| found != own) => {
             Some(Skipped::Elsewhere)
         }
-        Some(_)
-            if refused
-                && !first
-                    .as_ref()
-                    .is_err_and(|e| unreachable(e) || failed_locally(e)) =>
-        {
-            Some(Skipped::Unconfirmed)
-        }
+        Some(_) if nameless && !unread => Some(Skipped::Unconfirmed),
         _ => None,
     };
     if skipped.is_some() {
@@ -621,8 +624,8 @@ pub(super) struct Polled {
     /// Device object read by the wildcard instance: the poll's answer is
     /// that device's. `None` without RPM, or when it gave none.
     pub(super) answered: Option<u32>,
-    /// It answered that with an error that may pass (#2833).
-    pub(super) unsaid: bool,
+    /// What it answered that in place of its name, if it did (#2833).
+    pub(super) unnamed: Option<NameAnswer>,
     /// The instance the discovery table, or a read by the wildcard
     /// instance, names at the address once the poll is answered.
     pub(super) table: Option<u32>,
@@ -740,11 +743,20 @@ pub(super) async fn poll<T: TransportPort + 'static>(
     // Answered with no instance (an error, or left out), or its batch
     // failed with it and was asked again without it.
     let unnamed = match &identity {
-        Some(rows) => Some(unnamed(rows.as_deref().unwrap_or_default())),
+        Some(rows) => Some(Riders {
+            error: unnamed(rows.as_deref().unwrap_or_default()),
+            blamed: true,
+        }),
         None => riders_refused,
     };
     let unnamed = unnamed.filter(|_| ask && answered.is_none());
-    let unsaid = unnamed.is_some_and(|error| !client.unnamed(&address, &error));
+    let unnamed =
+        unnamed.map(
+            |riders| match riders.blamed && client.unnamed(&address, &riders.error) {
+                true => NameAnswer::Refused,
+                false => NameAnswer::Unsaid,
+            },
+        );
     let settled = |key: &u32| {
         read_rows.iter().any(|(read, _)| read == key)
             || found
@@ -770,7 +782,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         unread,
         found,
         answered,
-        unsaid,
+        unnamed,
         table: client.instance_at(&address).await,
     }
 }

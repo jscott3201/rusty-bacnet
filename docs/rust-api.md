@@ -15522,7 +15522,15 @@ names nothing on its own, and no address it left was asked): the point is
 `Unreachable { why: Why::Unconfirmed }`, its first read dropped and nothing subscribed.
 The hub asks the device again later (below), and starts the point once it
 names itself, without a new watch (#2833); watch a device that never does by
-its address. A following point is
+its address. That holds for every following point there, whenever it starts
+and whatever went unanswered since, as long as the device's last answer to
+the question named nothing. A question that was never answered, or that the
+client itself couldn't send, says nothing against the device: the point runs,
+unconfirmed, and the question goes on; if the first answer to it names
+nothing, the point is `Why::Unconfirmed` from there. Meanwhile the hub looks
+for its device elsewhere, as for one that runs, if the address falls silent
+or the device announces itself at another; it stays while the address answers
+and the discovery table still has the device there. A following point is
 placed when watched where the hub follows its device
 already, else where the client's handles following it reach it, else at
 the one address claiming it in the discovery table: `WatchError::UnknownDevice`
@@ -15570,11 +15578,18 @@ What a device answers in place of its name says when it is asked again
 a full buffer, or an answer that names no device refuses the question: the
 client marks the address for an hour, for its handles and hubs alike, and
 the first poll after that asks once more, or one read alone where no poll
-asks and no answer names the device. Any other answer (an Abort, a full
+asks and no answer names the device. The first announcement at the address
+after the refusal ends the mark sooner, as it may be of another device. Any
+other answer (an Abort, a full
 buffer, an Error of another class) may pass, as from a device short of
 resources, so nothing is marked: the hub leaves the question out of its
 polls and starts, and asks it alone after `poll_backoff`'s first wait, then
 after twice as long each time, up to an hour, until the device names itself.
+A poll that fails as a whole refuses the question only if the device then
+answers the same ReadPropertyMultiple without it; otherwise a point of the
+poll may be why, or the device lacks the service, and the answer is one that
+may pass. Alone, the question goes when its wait is over, however far apart
+the polls are, or right after a poll that would be due before it is answered.
 
 A cue (an I-Am of another device at the address, the table naming one
 once a start or poll there is answered, unless the device's last word or

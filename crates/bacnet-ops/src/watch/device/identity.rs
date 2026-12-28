@@ -475,7 +475,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// ([`naming`](super::naming)).
     fn name_device(&mut self) {
         let refused = self.inner.client.wildcard_refused(&self.address);
-        if !self.ids.naming && !refused && !self.line.unsaid() {
+        if !self.ids.naming && !refused && !self.line.name_waits(Instant::now()) {
             self.ids.naming = true;
             self.ops.push_front(Op::Check(Check::Name));
         }

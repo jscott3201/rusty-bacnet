@@ -1,5 +1,6 @@
 //! When the device is asked which instance it is (#2603, #2833): one read of
-//! its Device object's Object_Identifier by the wildcard instance.
+//! its Device object's Object_Identifier by the wildcard instance. And what
+//! becomes of a following point while it doesn't say.
 //!
 //! The question rides in the polls that go by ReadPropertyMultiple, a start
 //! asks it if nothing names the device yet, and it is asked alone once the
@@ -9,8 +10,14 @@
 //! | The device | The question |
 //! |---|---|
 //! | refuses it ([`refuses_wildcard`]) | goes to it no more for [`REMEMBERED_FOR`]: the client marks the address, for its handles and hubs alike. The next poll after that has it again. If the polls don't ask it, and a point has no name for its device, it goes alone once then ([`Device::name_wanted`]) |
-//! | answers with an error that may pass, alone or for the whole poll | is left out of the polls and the starts, so a device that always does so costs no request a poll. It goes alone after the first wait of [`WatchOptions::poll_backoff`], and after each such answer the wait is twice as long, up to [`REMEMBERED_FOR`] |
+//! | answers with an error that may pass | is left out of the polls and the starts, so a device that always does so costs no request a poll. It goes alone after the first wait of [`WatchOptions::poll_backoff`], and after each such answer the wait is twice as long, up to [`REMEMBERED_FOR`] |
 //! | leaves it unanswered, being there | is left out the same way, for [`REMEMBERED_FOR`] each time; not for one lost answer of a device that gave one the last time |
+//!
+//! A poll that fails as a whole, whatever the error, refuses the question
+//! only if the same batch is answered without it, by another
+//! ReadPropertyMultiple ([`Riders::blamed`]). Otherwise one of the points may
+//! be why, or the device lacks the service, and it counts as an error that
+//! may pass: the question goes alone, by ReadProperty, after the first wait.
 //!
 //! Left out and asked alone, an answer that names the device or refuses the
 //! question ends that: it rides in the polls again. The wait after an error
@@ -19,14 +26,45 @@
 //! and fails each poll that asks for it, is asked no more often than one
 //! that never says it.
 //!
-//! **A following point** whose device refused the question, or answered with
-//! an error that may pass, is given up as [`Why::Unconfirmed`], as nothing
-//! says that this is its device. It waits for the name: once the device names
-//! itself the point starts, or is given up for the other device it is
-//! ([`Device::unsaid_named`]).
+//! Alone, the question goes by its own time, however far apart the polls
+//! are, if it is over before the next is due ([`Device::early_job`]), and in
+//! the gap after that poll otherwise.
+//!
+//! # A following point without a name
+//!
+//! The values at the address are a following point's only if the device
+//! there is its instance. So, once the device's last answer to the question
+//! was no name ([`Line::unsaid`]), **no following point runs there until it
+//! names itself**. A point waits, given up as [`Why::Unconfirmed`]
+//! ([`Row::waits_for_name`]); then it starts, or is given up for the other
+//! device it is ([`Device::unsaid_named`]). An answer lost since changes
+//! nothing about that, nor does the client's mark going with the discovery
+//! table's row. Meanwhile it goes with its device as others do, if that is
+//! silent, announces itself elsewhere, or has a handle that moves
+//! ([`moves`](super::moves)). It stays, as others do, while the address
+//! answers and the discovery table still has the device there too: that
+//! another address claims it says nothing of which one has it.
+//!
+//! What a start does, nothing having named the device to the client before:
+//!
+//! | The question which device this is | The following point |
+//! |---|---|
+//! | is answered with its instance | runs |
+//! | is answered with another | is given up for that one ([`Why::Replaced`]) |
+//! | is answered with no name, now or the last time it was answered | waits |
+//! | was never answered: it went unanswered now, or did before and is left out for that | runs without a name. A lost answer says nothing of which device this is, and the device may be one that never answers it. The table, or a handle, places the instance here, no answer speaks against that, and the device answered for the point itself |
+//! | was never asked: the client failed it, or the first read before it, itself | runs without a name, if its subscription or a poll goes through. Nothing speaks against the device either, and the question goes next: at once, or as soon as the link takes it |
+//! | isn't asked, the first read being unanswered, or no way to the device known | doesn't run. It starts again, with the question, once the device or its object answers, or a way is known |
+//!
+//! So two of these run without a name ([`Row::lacks_name`]). The question
+//! goes on for them, within the hour, and the first answer to it decides:
+//! the point's instance confirms it, another gives it up, and no name has it
+//! wait as the others do ([`Device::nameless_wait`]).
 //!
 //! [`refuses_wildcard`]: super::super::support::refuses_wildcard
+//! [`Riders::blamed`]: crate::client::batch::Riders::blamed
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
+//! [`Why::Replaced`]: super::super::Why::Replaced
 //! [`Why::Unconfirmed`]: super::super::Why::Unconfirmed
 
 use std::time::Duration;
@@ -34,6 +72,7 @@ use std::time::Duration;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
+use super::super::jobs::Skipped;
 use super::super::options::Backoff;
 use super::super::support::NameAnswer;
 use super::identity::live;
@@ -50,6 +89,12 @@ pub(super) struct Naming {
     /// When a request that asked it last went unanswered, the device being
     /// there or not.
     pub(super) missed: Option<Instant>,
+    /// Its last answer held no name: it refused the question, or answered
+    /// with an error that may pass. A lost answer since changes nothing.
+    unsaid: bool,
+    /// It answered so in polls only: alone, by ReadProperty, it may leave the
+    /// question unanswered.
+    untried: bool,
     /// The question is left out of the polls and starts.
     left_out: Option<LeftOut>,
     /// The wait after the last answer that was an error that may pass, since
@@ -78,10 +123,18 @@ impl Line {
         self.name.left_out.is_none()
     }
 
-    /// Whether it answered that with an error that may pass when it was last
-    /// asked, and is asked again alone.
+    /// Whether its last answer to that was no name: no following point runs
+    /// there until it names itself.
     pub(super) fn unsaid(&self) -> bool {
-        !self.may_name() && self.name.answered.is_some() && self.name_doubtful().is_none()
+        self.name.unsaid
+    }
+
+    /// Whether it is asked that again only after a wait: it refused it within
+    /// the hour, whether or not the client's mark is still there, or it is
+    /// left out for an error that may pass.
+    pub(super) fn name_waits(&self, now: Instant) -> bool {
+        let refused = self.name.refused.is_some_and(|until| until > now);
+        refused || (self.name.unsaid && !self.may_name())
     }
 
     /// Whether it is to be asked that alone, by `now`.
@@ -89,12 +142,34 @@ impl Line {
         self.name.left_out.is_some_and(|left| left.until <= now)
     }
 
-    /// The device named itself `at` then, or refused to: it answers the
-    /// question.
+    /// The device named itself `at` then.
     pub(super) fn named(&mut self, at: Instant) {
         self.name.answered = Some(at);
+        (self.name.unsaid, self.name.untried) = (false, false);
         self.name.left_out = None;
         self.name.refused = None;
+    }
+
+    /// The device answered the question, asked `alone` or in a poll, with no
+    /// name.
+    fn no_name(&mut self, now: Instant, alone: bool) {
+        self.name.untried = !alone && (self.name.untried || self.name.answered.is_none());
+        self.name.unsaid = true;
+        self.name.answered = Some(now);
+    }
+
+    /// It refused the question: nothing is left to ask alone while that
+    /// stands.
+    fn refused(&mut self, alone: bool) {
+        let now = Instant::now();
+        self.no_name(now, alone);
+        self.name.left_out = None;
+        self.name.refused = Some(now + REMEMBERED_FOR);
+    }
+
+    /// Whether it answered the question in polls only, and with no name.
+    pub(super) fn untried(&self) -> bool {
+        self.name.untried
     }
 
     /// The device named itself in a poll, `at` then: the question may ride
@@ -106,14 +181,14 @@ impl Line {
 
     /// The device answered the question with an error that may pass: it is
     /// asked alone after a wait, the `first` or twice the last.
-    fn put_off(&mut self, first: Duration) {
+    fn put_off(&mut self, first: Duration, alone: bool) {
         let now = Instant::now();
         let backoff = Backoff {
             first,
             longest: REMEMBERED_FOR.max(first),
         };
         self.name.wait = backoff.next(self.name.wait);
-        self.name.answered = Some(now);
+        self.no_name(now, alone);
         self.name.left_out = Some(LeftOut {
             until: now + self.name.wait,
             unanswered: 0,
@@ -167,27 +242,54 @@ impl Row {
     pub(super) fn waits_for_name(&self) -> bool {
         self.unsaid && matches!(self.mode, Mode::Gone) && !self.removing
     }
+
+    /// Whether the point follows an instance and runs though no answer named
+    /// its device. One whose object is silent starts again before it does.
+    pub(super) fn lacks_name(&self) -> bool {
+        let runs = match self.mode {
+            Mode::Polled => !self.alone.is_silent(),
+            Mode::Cov(..) => true,
+            _ => false,
+        };
+        let follows = self.shared.point.device.instance().is_some();
+        runs && follows && !self.removing && self.shared.confirmed().is_none()
+    }
 }
 
 impl<T: TransportPort + 'static> Device<T> {
-    /// The device answered the question with an error that may pass.
-    pub(super) fn name_unsaid(&mut self) {
+    /// The device answered the question, asked `alone` or in a poll, with an
+    /// error that may pass.
+    pub(super) fn name_unsaid(&mut self, alone: bool) {
         let first = self.inner.options.poll_backoff.first;
-        self.line.put_off(first);
+        self.line.put_off(first, alone);
+        self.nameless_wait();
     }
 
-    /// The device refused the question, and its address is marked for that.
-    pub(super) fn name_refused(&mut self) {
-        self.line.name.refused = Some(Instant::now() + REMEMBERED_FOR);
+    /// The device refused the question, asked `alone` or in a poll, and its
+    /// address is marked for that.
+    pub(super) fn name_refused(&mut self, alone: bool) {
+        self.line.refused(alone);
+        self.nameless_wait();
     }
 
-    /// What came of the question a start asked, if it did. An answer that
-    /// names the device is the start's to use.
-    pub(super) fn start_asked(&mut self, asked: Option<NameAnswer>) {
+    /// The device was asked and gave no name: the following points that run
+    /// without one wait for it from here.
+    fn nameless_wait(&mut self) {
+        let rows = self.rows.iter().filter(|(_, row)| row.lacks_name());
+        let nameless: Vec<u32> = rows.map(|(process, _)| *process).collect();
+        for process in nameless {
+            self.unconfirmed(process, Skipped::Unconfirmed);
+        }
+    }
+
+    /// What came of the question asked along with a start, which asks it
+    /// `alone`, or in a poll, if it was. An answer that names the device is
+    /// theirs to use.
+    pub(super) fn asked_along(&mut self, asked: Option<NameAnswer>, alone: bool) {
         match asked {
             Some(NameAnswer::Silent) => self.line.nameless(),
-            Some(NameAnswer::Unsaid) => self.name_unsaid(),
-            Some(NameAnswer::Refused) => self.name_refused(),
+            Some(NameAnswer::Unsaid) => self.name_unsaid(alone),
+            Some(NameAnswer::Refused) => self.name_refused(alone),
             Some(NameAnswer::Named(_) | NameAnswer::Unasked) | None => {}
         }
     }
@@ -196,17 +298,18 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn name_asked(&mut self, asked: NameAnswer) {
         match asked {
             NameAnswer::Named(found) => self.settle(found, None),
-            NameAnswer::Unsaid => self.name_unsaid(),
-            NameAnswer::Refused => self.name_refused(),
+            NameAnswer::Unsaid => self.name_unsaid(true),
+            NameAnswer::Refused => self.name_refused(true),
             NameAnswer::Silent | NameAnswer::Unasked => {}
         }
     }
 
-    /// Have the question go alone at `now` though nothing left it out: the
-    /// hour the device refused it for is over, no poll asked it since, and a
-    /// point has no answer that names its device. Left out, and the address
-    /// marked since, it goes once that hour is over.
-    pub(super) fn name_wanted(&mut self, now: Instant) {
+    /// Have the question go alone at `now` though nothing left it out: a
+    /// following point waits for the answer, or runs without it; or, in the
+    /// `gap` after a poll that didn't ask it, no answer names the device.
+    /// Refused, it goes once that hour is over, and so does one left out
+    /// whose address was marked since.
+    pub(super) fn name_wanted(&mut self, now: Instant, gap: bool) {
         let marked = |device: &Self| device.inner.client.wildcard_refused_until(&device.address);
         if !self.line.may_name() {
             if self.line.name_due(now + TICK)
@@ -216,8 +319,9 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return;
         }
-        let waits = self.rows.values().any(Row::waits_for_name);
-        if !waits && (self.known().is_some() || !self.rows.values().any(live)) {
+        let nameless = |row: &Row| row.waits_for_name() || row.lacks_name();
+        let waits = self.rows.values().any(nameless);
+        if !waits && (!gap || self.known().is_some() || !self.rows.values().any(live)) {
             return;
         }
         self.line.name.refused = marked(self).or(self.line.name.refused);

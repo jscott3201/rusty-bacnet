@@ -9,9 +9,7 @@ use bacnet_types::error::{Error, RemoteError};
 use tokio::time::Instant;
 
 use super::Watched;
-use crate::client::{
-    Client, REMEMBERED_FOR, RpmFailure, failed_locally, lock, rpm_failure, unreachable,
-};
+use crate::client::{Client, REMEMBERED_FOR, failed_locally, lock, unreachable};
 use crate::device::DeviceAddress;
 
 /// What is known of COV for a device or one of its points.
@@ -131,9 +129,10 @@ pub(super) fn fills_table(error: &Error) -> bool {
 /// a ReadPropertyMultiple, says that the device doesn't take that read, so it
 /// isn't asked so again for [`REMEMBERED_FOR`] (#2833): an Error of class
 /// `object` or `property`, a Reject for anything but a full buffer, or an
-/// answer that names no device. An Abort, a full buffer or an Error of
-/// another class may be over by the next time: the device was short of
-/// resources, say.
+/// answer that names no device or can't be read. An Abort, a full buffer or
+/// an Error of another class may be over by the next time: the device was
+/// short of resources, say. Every other error is no answer to the question:
+/// the client's own, the link's or a router's.
 pub(crate) fn refuses_wildcard(error: &Error) -> bool {
     match error.remote() {
         Some(RemoteError::Error { class, .. }) => {
@@ -141,12 +140,10 @@ pub(crate) fn refuses_wildcard(error: &Error) -> bool {
         }
         Some(RemoteError::Reject { reason }) => reason != RejectReason::BUFFER_OVERFLOW,
         Some(RemoteError::Abort { .. }) => false,
-        // An answer that can't be read, unless the device never had the
-        // question.
-        None => {
-            let unasked = unreachable(error) || failed_locally(error);
-            !unasked && rpm_failure(error) != RpmFailure::TooLarge
-        }
+        None => matches!(
+            error,
+            Error::Decoding(_) | Error::BufferTooShort { .. } | Error::UnexpectedAck { .. }
+        ),
     }
 }
 
@@ -159,7 +156,8 @@ pub(crate) enum NameAnswer {
     /// It refused the read ([`refuses_wildcard`]), and its address is marked
     /// for that.
     Refused,
-    /// It answered with an error that may pass.
+    /// It answered with an error that may pass, or the request failed in a
+    /// way that says nothing of it.
     Unsaid,
     /// It didn't answer.
     Silent,
@@ -270,7 +268,8 @@ impl<T: TransportPort + 'static> Client<T> {
     /// stale: an address's memory goes when its row was lost (aged out, or
     /// replaced by another device's announcement) or another instance than
     /// the one it was learned from announced itself there; an address
-    /// whose instance wasn't known takes the one announced. All of it goes
+    /// whose instance wasn't known takes the one announced, but not a refused
+    /// wildcard read, which may be another device's. All of it goes
     /// after a burst of changes the client `missed`. As for the no-RPM
     /// memory, nothing but a refused wildcard read goes by time alone: a
     /// device that keeps announcing itself keeps the rest for the client's
@@ -285,7 +284,10 @@ impl<T: TransportPort + 'static> Client<T> {
                 continue;
             };
             match (memory.instance, *named) {
-                (None, Some(named)) => memory.instance = Some(named),
+                (None, Some(named)) => {
+                    memory.instance = Some(named);
+                    memory.no_wildcard = None;
+                }
                 (Some(learned), Some(named)) if learned == named => {}
                 _ => {
                     known.remove(address);

@@ -288,11 +288,16 @@ impl Bus {
     }
 
     /// Answer `npdu` from `from` to `to` here when it is a confirmed request
-    /// to a station turning requests away: whether it did.
+    /// to a station turning requests away, unless that hears nothing: whether
+    /// it did.
     fn turned_away(&self, from: &MacAddr, npdu: &[u8], to: Option<&[u8]>) -> bool {
         let Some(n) = to.and_then(|to| (0..=u8::MAX).find(|n| mac(*n) == to)) else {
             return false;
         };
+        let deaf = |port: &Port| port.silent && port.mac.as_slice() == mac(n);
+        if self.ports.lock().unwrap().iter().any(deaf) {
+            return false;
+        }
         let Ok(decoded) = decode_npdu(Bytes::copy_from_slice(npdu)) else {
             return false;
         };

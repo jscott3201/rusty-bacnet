@@ -65,6 +65,12 @@ const FOUND: [Run; 14] = [
 /// more of them.
 const ABORTING: u64 = 1_000;
 
+/// Those from here on are of devices that abort that question or refuse it,
+/// half of them without ReadPropertyMultiple, so that only the question
+/// alone asks them, and polled each five minutes. `WATCH_SEEDS=2000..2200`
+/// makes more of them.
+const FAR: u64 = 2_000;
+
 /// The last phase of a run, each with faults of its own.
 const PHASES: usize = 6;
 
@@ -78,6 +84,8 @@ struct Rng {
     state: u64,
     /// It draws devices that abort the question which instance they are.
     aborts: bool,
+    /// Those of the seeds from [`FAR`] on.
+    far: bool,
 }
 
 impl Rng {
@@ -87,6 +95,7 @@ impl Rng {
         Self {
             state: seed ^ salt,
             aborts: seed >= ABORTING,
+            far: seed >= FAR,
         }
     }
 
@@ -158,6 +167,10 @@ impl Manner {
                 alone: rng.chance(50),
             },
             0 | 1 => Name::Answered,
+            // The rest of those seeds, whose first are above.
+            6.. if rng.far => Name::Refused {
+                polls: rng.chance(50),
+            },
             2..=4 => Name::Refused {
                 polls: rng.chance(50),
             },
@@ -496,6 +509,7 @@ async fn run((seed, last): Run) {
         _ => 1 + rng.below(inputs - 1),
     };
     let every = EVERY * [1, 1, 3, 6][rng.below(4)];
+    let every = if rng.far { EVERY * 30 } else { every };
     let options = WatchOptions {
         subscribe: subscribed > 0,
         max_subscriptions: (subscribed > 0).then_some(subscribed),
@@ -504,7 +518,7 @@ async fn run((seed, last): Run) {
         check_every: rng.chance(30).then_some(every.max(MINUTE)),
         ..values()
     };
-    let rpm = rng.chance(75);
+    let rpm = rng.chance(if rng.far { 50 } else { 75 });
     let points = u32::try_from(inputs).unwrap();
     let mut case = Case::start(points, options, requests).await;
     case.lab.rest();

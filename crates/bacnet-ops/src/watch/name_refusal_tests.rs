@@ -22,24 +22,25 @@ use crate::device::test_bus::failure::Failure;
 
 /// The APDU timeouts, in seconds, and the retries: a short pair without
 /// retries, and the client's defaults.
-const REQUESTS: [(u64, u8); 2] = [(3, 0), (6, 3)];
+pub(super) const REQUESTS: [(u64, u8); 2] = [(3, 0), (6, 3)];
 
 /// The poll interval, the default, which the first wait is too.
-const EVERY: Duration = Duration::from_secs(10);
+pub(super) const EVERY: Duration = Duration::from_secs(10);
 
-const HOUR: Duration = Duration::from_secs(3600);
+pub(super) const HOUR: Duration = Duration::from_secs(3600);
 
 /// How late a question may go beside the polls, or the scheduler look.
-const LATE: Duration = Duration::from_millis(500);
+pub(super) const LATE: Duration = Duration::from_millis(500);
 
 /// The answers that fail the question, each with whether it refuses it.
-const KINDS: [(Failure, bool); 9] = [
+const KINDS: [(Failure, bool); 10] = [
     (Failure::UNKNOWN_OBJECT, true),
     (
         Failure::Error(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY),
         true,
     ),
     (Failure::Reject(RejectReason::OTHER), true),
+    (Failure::Reject(RejectReason::UNRECOGNIZED_SERVICE), true),
     (Failure::Reject(RejectReason::BUFFER_OVERFLOW), false),
     (
         Failure::Error(ErrorClass::RESOURCES, ErrorCode::OTHER),
@@ -57,7 +58,7 @@ const KINDS: [(Failure, bool); 9] = [
     ),
 ];
 
-async fn start(options: WatchOptions, (timeout, retries): (u64, u8)) -> Lab {
+pub(super) async fn start(options: WatchOptions, (timeout, retries): (u64, u8)) -> Lab {
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_secs(timeout))
         .with_apdu_retries(retries);
@@ -71,7 +72,7 @@ async fn nameless(options: WatchOptions, requests: (u64, u8)) -> Lab {
     lab
 }
 
-fn polling() -> WatchOptions {
+pub(super) fn polling() -> WatchOptions {
     WatchOptions {
         subscribe: false,
         ..WatchOptions::default()
@@ -79,7 +80,7 @@ fn polling() -> WatchOptions {
 }
 
 /// AI `n` of the lab device, wherever that is.
-fn following(n: u32) -> Point {
+pub(super) fn following(n: u32) -> Point {
     Point {
         device: Binding::Follows {
             instance: LAB,
@@ -90,12 +91,12 @@ fn following(n: u32) -> Point {
 }
 
 /// The device fails the question so, alone and in a poll.
-fn fails(lab: &Lab, how: Option<Failure>) {
+pub(super) fn fails(lab: &Lab, how: Option<Failure>) {
     lab.unnamed(|unnamed| (unnamed.alone, unnamed.polls) = (how, how));
 }
 
 /// How long after `from` the device had the question, alone or not.
-fn asked(lab: &Lab, from: Instant) -> Vec<Duration> {
+pub(super) fn asked(lab: &Lab, from: Instant) -> Vec<Duration> {
     let (alone, polls) = lab.asked(from);
     let mut asked = [alone, polls].concat();
     asked.sort();
@@ -103,12 +104,12 @@ fn asked(lab: &Lab, from: Instant) -> Vec<Duration> {
 }
 
 /// `asked` are as many as `wanted`, each that long after the watch started,
-/// or a tick earlier for each wait before it, or up to a minute (a poll) and
-/// [`LATE`] later.
-fn as_wanted(asked: &[Duration], wanted: &[Duration], what: &str) {
+/// or a tick earlier for each wait before it, or up to `late` later, and a
+/// tick more for each before it.
+fn within(asked: &[Duration], wanted: &[Duration], late: Duration, what: &str) {
     let near = |(before, (asked, wanted)): (usize, (&Duration, &Duration))| {
-        let early = LATE / 2 * u32::try_from(before).unwrap();
-        *asked + early >= *wanted && *asked <= *wanted + EVERY * 6 + LATE
+        let ticks = LATE / 2 * u32::try_from(before).unwrap();
+        *asked + ticks >= *wanted && *asked <= *wanted + late + ticks
     };
     assert!(
         asked.len() == wanted.len() && asked.iter().zip(wanted).enumerate().all(near),
@@ -116,7 +117,13 @@ fn as_wanted(asked: &[Duration], wanted: &[Duration], what: &str) {
     );
 }
 
-fn waits_for_its_name(lease: &Lease) -> bool {
+/// [`within`] one of the tests' polls: where one is due before the question
+/// would be over, that goes in the gap after it.
+fn as_wanted(asked: &[Duration], wanted: &[Duration], what: &str) {
+    within(asked, wanted, EVERY + LATE, what);
+}
+
+pub(super) fn waits_for_its_name(lease: &Lease) -> bool {
     let snapshot = lease.snapshot();
     (snapshot.state, snapshot.why) == (Phase::Unreachable, Some(Why::Unconfirmed))
 }
@@ -312,6 +319,52 @@ async fn each_answer_to_the_question_alone() {
     }
 }
 
+/// The question goes by its own time however far apart the polls are: a
+/// device busy as a point starts is asked again 10 s later, then 20 s after
+/// that and so on, where it is polled each five minutes, or each hour, as
+/// where it isn't polled at all. One it refused goes as that hour ends.
+#[tokio::test(start_paused = true)]
+async fn the_question_goes_by_its_own_time_between_polls_far_apart() {
+    let far = REQUESTS.map(|r| (r, 300, true));
+    let further = [false, true].map(|polled| (REQUESTS[0], 3600, polled));
+    for (requests, every, polled) in far.into_iter().chain(further) {
+        let every = Duration::from_secs(every);
+        let what = format!("{requests:?}, polls {every:?}, polled {polled}");
+        let options = WatchOptions {
+            poll_every: every,
+            ..polling()
+        };
+        let lab = start(options, requests).await;
+        lab.unnamed(|unnamed| unnamed.alone = Some(Failure::BUSY));
+        // A device without ReadPropertyMultiple, so no poll asks it.
+        lab.quirks.refuse_rpm.store(true, Ordering::Relaxed);
+        let polls = polled.then(|| lab.hub.watch(object(ai(2))).unwrap());
+        settle().await;
+        let from = Instant::now();
+        let lease = lab.hub.watch(following(1)).unwrap();
+        tokio::time::sleep(HOUR / 5).await;
+        let waits = [0, 10, 30, 70, 150, 310, 630].map(Duration::from_secs);
+        within(&asked(&lab, from), &waits, LATE, &what);
+        assert!(waits_for_its_name(&lease), "{what}");
+        // From the next answer on it refuses the question for an hour.
+        fails(&lab, Some(Failure::UNKNOWN_OBJECT));
+        tokio::time::sleep(HOUR * 3 / 2).await;
+        let asked = asked(&lab, from);
+        let refused = asked[waits.len()];
+        within(
+            &asked[waits.len()..],
+            &[refused, refused + HOUR],
+            LATE,
+            &what,
+        );
+        fails(&lab, None);
+        tokio::time::sleep(HOUR).await;
+        assert_eq!(lease.snapshot().state, Phase::Live, "{what}");
+        drop((lease, polls));
+        lab.stop().await;
+    }
+}
+
 /// Each answer to the question in a poll, for its row alone where that can
 /// fail so, and for the whole request: the points have their values from
 /// that poll in any case, and the address is marked as by the question
@@ -351,6 +404,87 @@ async fn each_answer_to_the_question_in_a_poll() {
             drop(lease);
             lab.stop().await;
         }
+    }
+}
+
+/// A device that fails its polls whether they ask its name or not: one
+/// without ReadPropertyMultiple, which rejects the service, or one that
+/// fails the whole request for a point it doesn't have. That says nothing
+/// of the question, so the address isn't marked, and the question goes alone
+/// after the first wait, by ReadProperty, which the device answers: the
+/// polled point is confirmed, and a following one, started while the device
+/// was being asked in vain, runs.
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_fails_without_the_question_too_refuses_nothing() {
+    let fails = REQUESTS.map(|r| (r, false));
+    for (requests, lacks) in [(REQUESTS[0], true)].into_iter().chain(fails) {
+        let what = format!("{requests:?}, lacks the service {lacks}");
+        let lab = nameless(polling(), requests).await;
+        // Its first read is answered, and the question after it isn't.
+        lab.silent(|silent| silent.wildcard_alone = true);
+        let lease = lab.hub.watch(object(ai(1))).unwrap();
+        tokio::time::sleep(EVERY / 2).await;
+        let quirks = &lab.quirks;
+        let quirk = if lacks {
+            &quirks.refuse_rpm
+        } else {
+            &quirks.fail_rpm
+        };
+        quirk.store(true, Ordering::Relaxed);
+        let from = Instant::now();
+        tokio::time::sleep(EVERY).await;
+        assert!(!lab.client.wildcard_refused(&lab_at()), "{what}");
+        lab.silent(|silent| silent.wildcard_alone = false);
+        lab.client.low_level().add_device(LAB, &[2]).await.unwrap();
+        let follows = lab.hub.watch(following(2)).unwrap();
+        for hour in 1..=2 {
+            tokio::time::sleep(HOUR).await;
+            assert!(
+                !lab.client.wildcard_refused(&lab_at()),
+                "{what}, hour {hour}"
+            );
+            for lease in [&lease, &follows] {
+                assert_eq!(lease.shared.confirmed(), Some(LAB), "{what}, hour {hour}");
+                assert_eq!(lease.snapshot().state, Phase::Live, "{what}, hour {hour}");
+            }
+        }
+        let (alone, polls) = lab.asked(from);
+        // The device that fails the request for a point has the question
+        // with one again each time it said its name, at waits that grow.
+        let most = if lacks { 2 } else { 16 };
+        assert!(
+            alone.len() <= most && polls.len() <= most,
+            "{what}: {alone:?} {polls:?}"
+        );
+        drop((lease, follows));
+        lab.stop().await;
+    }
+}
+
+/// A device that fails each poll that asks its name and leaves the question
+/// unanswered alone, watched by a hub that takes one lost probe for silence:
+/// that it answered in a poll doesn't make the question the probe, so the
+/// device is never silent, and its point is live throughout.
+#[tokio::test(start_paused = true)]
+async fn an_answer_in_a_poll_makes_no_probe_of_the_question() {
+    for requests in REQUESTS {
+        let options = WatchOptions {
+            silent_after: 1,
+            ..polling()
+        };
+        let lab = start(options, requests).await;
+        lab.unnamed(|unnamed| unnamed.polls = Some(Failure::BUSY));
+        lab.silent(|silent| silent.wildcard_alone = true);
+        let lease = lab.hub.watch(object(ai(1))).unwrap();
+        settle().await;
+        for _ in 0..360 {
+            tokio::time::sleep(EVERY).await;
+            let snapshot = lease.snapshot();
+            assert_eq!(snapshot.state, Phase::Live, "{requests:?}: {snapshot:?}");
+        }
+        assert!(!lab.lost(Instant::now() - HOUR).is_empty());
+        drop(lease);
+        lab.stop().await;
     }
 }
 
@@ -490,7 +624,8 @@ async fn a_point_dropped_while_it_waits_asks_nothing_more() {
 /// it, what may pass, and what isn't the device's answer at all.
 #[test]
 fn what_refuses_the_question() {
-    use bacnet_types::error::{Error, RemoteError};
+    use bacnet_types::enums::ConfirmedServiceChoice;
+    use bacnet_types::error::{Error, RemoteError, SegmentationError};
     for (how, refuses) in KINDS {
         let error = Error::Remote(match how {
             Failure::Error(class, code) => RemoteError::Error { class, code },
@@ -499,18 +634,67 @@ fn what_refuses_the_question() {
         });
         assert_eq!(refuses_wildcard(&error), refuses, "{how:?}");
     }
-    let unread = Error::decoding(0, "names no device");
-    assert!(refuses_wildcard(&unread));
+    let service = ConfirmedServiceChoice::READ_PROPERTY;
+    let unread = [
+        Error::decoding(0, "names no device"),
+        Error::buffer_too_short(4, 2),
+        Error::UnexpectedAck {
+            service,
+            complex: false,
+        },
+    ];
+    for error in unread {
+        assert!(refuses_wildcard(&error), "{error}");
+        assert_eq!(NameAnswer::from(&Err(error)), NameAnswer::Refused);
+    }
+    // The request itself failed, on this side or on the way: no answer to
+    // the question, whatever else it is.
+    let failed = [
+        Error::Segmentation(SegmentationError::NegativeAckRetriesExhausted),
+        Error::Segmentation(SegmentationError::PeerSegmentLimit {
+            segments: 3,
+            max: 2,
+        }),
+        Error::SendTooLong {
+            length: 60,
+            limit: 50,
+        },
+        Error::RoutedPathTooLong { dnet: 7 },
+        Error::RequestCutOff { sent: true },
+        Error::ReceiveEnded { sent: true },
+    ];
+    for error in failed {
+        assert!(!refuses_wildcard(&error), "{error}");
+        assert_ne!(NameAnswer::from(&Err(error)), NameAnswer::Refused);
+    }
     let timeout = Error::Timeout(Duration::from_secs(6));
     assert!(!refuses_wildcard(&timeout));
     assert_eq!(NameAnswer::from(&Err(timeout)), NameAnswer::Silent);
-    assert_eq!(NameAnswer::from(&Err(unread)), NameAnswer::Refused);
     // No route to the device: the client sent nothing.
     let unsent = Error::UnknownDevice {
         device: lab_at().to_string(),
     };
     assert!(!refuses_wildcard(&unsent));
     assert_eq!(NameAnswer::from(&Err(unsent)), NameAnswer::Unasked);
+}
+
+/// An address nothing was known of when it was marked: the first device to
+/// announce itself there may be another than the one that refused, so the
+/// mark goes. Marked again, it stays while that device announces itself, and
+/// goes with the next.
+#[tokio::test(start_paused = true)]
+async fn the_first_announcement_at_a_marked_address_ends_the_mark() {
+    let lab = nameless(polling(), REQUESTS[0]).await;
+    let marked = || lab.client.wildcard_refused(&lab_at());
+    lab.client.refuse_wildcard(&lab_at());
+    assert!(marked());
+    for (announced, stays) in [(1, false), (1, true), (2, false)] {
+        lab.client.refuse_wildcard(&lab_at());
+        lab.announce(LAB + announced);
+        settle().await;
+        assert_eq!(marked(), stays, "device {announced} more");
+    }
+    lab.stop().await;
 }
 
 /// Another part of the client marks the address while the question waits

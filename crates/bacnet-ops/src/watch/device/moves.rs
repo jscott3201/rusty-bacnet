@@ -351,8 +351,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// addresses that may be the device when its place was settled
     /// (#2824): nothing confirms it there, so nothing it answered is taken
     /// or subscribed, and the point is given up as unconfirmed. In the first
-    /// case it starts again once the device names itself
-    /// ([`naming`](super::naming), #2833).
+    /// case it starts again once the device names itself, here or, the
+    /// device gone, elsewhere ([`naming`](super::naming), #2833).
     pub(super) fn unconfirmed(&mut self, process: u32, why: Skipped) {
         let refused = self.inner.client.wildcard_refused(&self.address);
         let seq = &self.inner.registry.seq;
@@ -399,6 +399,12 @@ impl<T: TransportPort + 'static> Device<T> {
             &mut self.lingering,
         );
         row.unsaid = why == Skipped::Unconfirmed;
+        if row.unsaid {
+            // Its device announcing itself elsewhere is told to this
+            // scheduler, until the point is no longer given up here.
+            let registry = &self.inner.registry;
+            registry.index_replaced(instance, &self.address);
+        }
     }
 
     /// The device of `instance` answers at `to` now, as answers there and

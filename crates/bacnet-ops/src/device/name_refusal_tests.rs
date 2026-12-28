@@ -13,9 +13,11 @@ use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::request_settings::RequestSettings;
 
 use super::test_bus::failure::{Failure, asks_name};
-use super::test_bus::{Bus, N, TurnAway, at, name_of, requests, server, settle, stop};
+use super::test_bus::{
+    Bus, N, TurnAway, at, name_of, past_provisional, requests, server, settle, stop,
+};
 use crate::client::Client;
-use crate::device::Answer;
+use crate::device::{Answer, QUIET};
 use crate::error::OpsError;
 use crate::limits::RequestLimits;
 use crate::watch::stream_tests::until;
@@ -114,9 +116,90 @@ async fn a_watch_through_a_handle_goes_on_once_its_device_says_its_name() {
     }
 }
 
+/// How the device a point waits for leaves station 2 for station 3, or
+/// seems to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Leaves {
+    /// Station 2 is silent, and nobody says where it went.
+    Silently,
+    /// It announces itself at station 3, station 2 silent.
+    Announced,
+    /// Another announces itself at station 2, where the question goes on
+    /// without a name, and then it does at station 3.
+    Replaced,
+    /// The same, but nobody is at station 3.
+    Forged,
+    /// It announces itself at station 3, and what is at station 2 answers
+    /// as before: two claim the instance.
+    Shared,
+}
+
+impl Leaves {
+    /// Whether the point goes to station 3.
+    fn goes(self) -> bool {
+        !matches!(self, Leaves::Forged | Leaves::Shared)
+    }
+}
+
+/// A point that waits for its device's name goes with the device, as one
+/// that runs does: the hub looks for a silent one, and for one announced
+/// elsewhere, and takes it where a device names itself so. Where none does,
+/// or the address it waits at answers and is still said to be the device's,
+/// it waits on, and starts once its own names itself.
+#[tokio::test(start_paused = true)]
+async fn a_point_that_waits_for_the_name_goes_with_its_device() {
+    use Leaves::*;
+    for (settings, leaves) in REQUESTS
+        .into_iter()
+        .flat_map(|r| [Silently, Announced, Replaced, Forged, Shared].map(|leaves| (r, leaves)))
+    {
+        let what = format!("{settings:?}, {leaves:?}");
+        let bus = Bus::new();
+        let (client, _) = client(&bus, settings).await;
+        let mut servers = vec![server(bus.port(2), N, "A").await];
+        bus.i_am(2, N);
+        settle().await;
+        bus.unnamed(2, Some(Failure::BUSY));
+        let device = client.device(N).await.unwrap();
+        // Later claims are the hub's to judge, not a new handle's, and a
+        // later announcement elsewhere counts for more than the first here.
+        past_provisional().await;
+        tokio::time::sleep(QUIET).await;
+        let mut watch = client.watch([device.point("ai:1").unwrap()]).unwrap();
+        let update = until(&mut watch, |u| u.state != State::Starting).await;
+        let why = Why::Unconfirmed;
+        assert_eq!(update.state, State::Unreachable { why }, "{what}");
+        if leaves != Forged {
+            servers.push(server(bus.port(3), N, "moved").await);
+        }
+        if matches!(leaves, Replaced | Forged) {
+            bus.i_am(2, N + 5);
+            settle().await;
+        }
+        if leaves != Silently {
+            bus.i_am(3, N);
+        }
+        if matches!(leaves, Silently | Announced) {
+            bus.silence(2);
+        }
+        let to = if leaves.goes() { 3 } else { 2 };
+        if !leaves.goes() {
+            tokio::time::sleep(HOUR / 6).await;
+            bus.unnamed(2, None);
+        }
+        let update = until(&mut watch, |u| u.state == State::Subscribed).await;
+        assert_eq!(update.at, at(to), "{what}");
+        assert_eq!(update.moved.is_some(), leaves.goes(), "{what}");
+        drop((watch, device));
+        settle().await;
+        stop(servers).await;
+    }
+}
+
 /// A device with no object by the wildcard instance, said to be N, which it
-/// isn't: each handle for N asks it, by the wildcard instance once an hour
-/// and by N's own Device object each time.
+/// isn't: each handle for N asks it, by N's own Device object each time, and
+/// by the wildcard instance once an hour; and once more after the first
+/// announcement since, which may be another device's.
 #[tokio::test(start_paused = true)]
 async fn a_refused_question_goes_once_an_hour_for_handles() {
     for settings in REQUESTS {
@@ -142,7 +225,11 @@ async fn a_refused_question_goes_once_an_hour_for_handles() {
                 ),
                 "{error:?}"
             );
-            let questions = if handle < 6 { 1 } else { 2 };
+            let questions = match handle {
+                0 => 1,
+                1..=6 => 2,
+                _ => 3,
+            };
             assert_eq!(asked(&sent), questions, "{settings:?}, handle {handle}");
             assert_eq!(requests(&sent, READ, 2), questions + handle + 1);
             tokio::time::sleep(every).await;

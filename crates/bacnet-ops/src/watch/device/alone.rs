@@ -36,12 +36,16 @@
 //! of one kind don't keep the other waiting. Whatever comes of the ask, the
 //! next goes an interval later at the earliest.
 //!
-//! **The early second try.** With many silent points, or polls far apart, a
-//! point's turn after a poll may be long in coming, and one that is healthy
-//! may have lost its answers. So each one just found silent, unless it is
-//! subscribed, is asked once as soon as its first wait is over, if that
-//! ends before the next poll is due, whatever else was asked since the last
-//! ([`Device::early_job`]). One asked again since it was found, early or
+//! **Between the polls.** Two asks go by their own time, whatever else was
+//! asked since the last, if they end before the next poll is due
+//! ([`Device::early_job`]). The question which instance the device is goes
+//! once its wait is over: its first wait may be much shorter than an
+//! interval, and following points may wait for the answer
+//! ([`naming`](super::naming)). And, with many silent points, or polls far
+//! apart, a point's turn after a poll may be long in coming, and one that
+//! is healthy may have lost its answers. So each one just found silent,
+//! unless it is subscribed, is asked once as soon as its first wait is
+//! over: its early second try. One asked again since it was found, early or
 //! after a poll, has had its try, until it answers and is found silent anew.
 //!
 //! **How often each is sent.** As often as the device's requests have to be
@@ -251,11 +255,20 @@ impl<T: TransportPort + 'static> Device<T> {
         Some(job)
     }
 
-    /// The early second try of a point just found silent, that of the one
-    /// found first, if its first wait is over and the ask ends before the
-    /// next poll.
+    /// What goes by its own time and not a poll's, if it ends before the
+    /// next poll: the question which instance the device is, once its wait
+    /// is over, or the early second try of a point just found silent, that
+    /// of the one found first.
     pub(super) fn early_job(&mut self) -> Option<Job> {
         let now = Instant::now();
+        let needed = u32::from(self.line.tries.needed().get());
+        if !self.in_time(self.inner.client.low_level().apdu_timeout() * needed) {
+            return None;
+        }
+        self.name_wanted(now, false);
+        if self.line.name_due(now) {
+            return Some(self.alone_job(Purpose::Name, vec![jobs::identity_ask()], now));
+        }
         let found = self.rows.values().filter_map(|row| {
             let Standing::Silent {
                 asked,
@@ -271,10 +284,7 @@ impl<T: TransportPort + 'static> Device<T> {
         });
         let (_, row) = found.min_by_key(|(asked, _)| *asked)?;
         let ask = self.watched_ask(row);
-        let needed = u32::from(self.line.tries.needed().get());
-        let takes = self.inner.client.low_level().apdu_timeout() * needed;
-        let in_time = self.in_time(takes);
-        in_time.then(|| self.alone_job(Purpose::Object, vec![ask], now))
+        Some(self.alone_job(Purpose::Object, vec![ask], now))
     }
 
     /// What is asked alone next, if anything is due by `now`.
@@ -292,7 +302,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(job) = self.size_job(now) {
             return Some(job);
         }
-        self.name_wanted(now);
+        self.name_wanted(now, true);
         // What waits by poll instants is due at the one its wait ends at.
         let soon = now + super::TICK;
         let (left_out, silent) = (self.left_out_due(soon), self.silent_due(soon));
@@ -546,6 +556,12 @@ impl<T: TransportPort + 'static> Device<T> {
         let watched = row.shared.point.property().0;
         match purpose {
             Purpose::Mute(property) => row.alone.mute.retain(|mute| mute.property != property),
+            // Its start didn't get to ask which device this is.
+            Purpose::Proof if row.lacks_name() => {
+                row.alone.standing = Standing::Together;
+                row.mode = Mode::Queued;
+                self.ops.push_back(Op::Start(process));
+            }
             Purpose::Proof => {
                 if matches!(row.mode, Mode::Polled) && row.alone.standing == Standing::Unproven {
                     row.alone.standing = Standing::Together;

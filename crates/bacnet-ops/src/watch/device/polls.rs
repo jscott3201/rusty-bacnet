@@ -195,9 +195,7 @@ impl<T: TransportPort + 'static> Device<T> {
             checked.then_some(checking.asked)
         };
         let now = Instant::now();
-        if polled.unsaid {
-            self.name_unsaid();
-        }
+        self.asked_along(polled.unnamed, false);
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
         let foreign = self.poll_identity(&polled);

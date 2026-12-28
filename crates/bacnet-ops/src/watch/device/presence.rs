@@ -559,10 +559,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let answered = refused || self.line.name.answered.is_some();
         Question {
             ask: jobs::identity_ask(),
-            // Refused in a poll, it may still go unanswered alone.
             goes: match self.line.name_doubtful() {
                 Some(_) => Goes::Second,
-                None if answered => Goes::First,
+                // Failed in a poll, it may still go unanswered alone.
+                None if answered && !self.line.untried() => Goes::First,
                 None => Goes::Unasked,
             },
         }
@@ -701,12 +701,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let rows = [(PropertyIdentifier::OBJECT_IDENTIFIER, value)];
         match named(&rows) {
             Some(found) => self.settle(found, None),
-            // An answer too: nothing is left to ask alone while that stands.
             None if self.inner.client.unnamed(&self.address, &unnamed(&rows)) => {
-                self.line.named(Instant::now());
-                self.name_refused();
+                self.name_refused(true);
             }
-            None => self.name_unsaid(),
+            None => self.name_unsaid(true),
         }
     }
 

@@ -612,12 +612,13 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// Ask where the devices of the points went: each instance once.
+    /// Ask where the devices of the points went, those that wait for their
+    /// device's name included: each instance once.
     fn locate_all(&mut self) {
         let instances: BTreeSet<u32> = self
             .rows
             .values()
-            .filter(|row| !matches!(row.mode, Mode::Gone))
+            .filter(|row| !matches!(row.mode, Mode::Gone) || row.waits_for_name())
             .filter_map(|row| row.shared.identity())
             .collect();
         for instance in instances {
@@ -626,7 +627,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     fn started(&mut self, process: u32, mut started: Started, took: Duration) {
-        self.start_asked(started.naming);
+        self.asked_along(started.naming, true);
         // Whatever becomes of the point.
         self.line.placed |= started.target.is_some();
         let silence = self.first_unanswered(process, &mut started);

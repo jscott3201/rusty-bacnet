@@ -214,6 +214,7 @@ async fn run((seed, last): Run) {
         _ => 1 + rng.below(inputs - 1),
     };
     let every = EVERY * [1, 1, 1, 3][rng.below(4)];
+    let every = if rng.far { EVERY * 30 } else { every };
     let options = WatchOptions {
         subscribe: subscribed > 0,
         max_subscriptions: (subscribed > 0).then_some(subscribed),
@@ -222,7 +223,7 @@ async fn run((seed, last): Run) {
         check_every: rng.chance(30).then_some(MINUTE),
         ..values()
     };
-    let rpm = rng.chance(85);
+    let rpm = rng.chance(if rng.far { 50 } else { 85 });
     let points = u32::try_from(inputs).unwrap();
     let mut case = Case::start(points, options.clone(), requests).await;
     case.lab.rest();

@@ -667,7 +667,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `"foreign-sender"` | `.sender` | Its notifications name device `sender`, which can't be told from another device at the address; polled |
 | `"moved"` | `.to` | The device answers at `to` now: a watch of one address gives the point up |
 | `"replaced"` | `.watched`, `.found` | Device `found` answers at the address now, not `watched`: a watch of one address gives the point up; a following watch is `"unreachable"` while it looks for its device |
-| `"unconfirmed"` | | A following watch's device doesn't name itself at its address when asked, so nothing it answers is taken. It is asked again later, after an hour at most if it goes on answering, and the point starts once it does; watch a device that never does by its address |
+| `"unconfirmed"` | | A following watch's device doesn't name itself at its address when asked, so nothing it answers is taken. It is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another; watch a device that never does by its address |
 
 #### `WatchMove`
 

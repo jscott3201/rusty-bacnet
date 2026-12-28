@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::hub::Phase;
 use super::hub::*;
 use super::test_lab::{
-    Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, oid, routed_at, settle,
+    LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, oid, routed_at, settle,
 };
 use super::tests::{event, present_value};
 use super::*;
@@ -120,18 +120,19 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     // Asked again without the question of which device answers, in case
     // that was what failed it, then one property at a time.
     assert_eq!(lab.sent(RPM, from), 2);
-    // The device isn't asked its name: failing the row, it was taken as
-    // refusing the wildcard.
+    // Failing without the question too, it refused nothing by that, and is
+    // asked its name alone after the first wait.
     assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len());
     assert!(!lab.client.refused_rpm(&lab_at()));
     for lease in &leases {
         let snapshot = lease.snapshot();
         assert_eq!((snapshot.polls, snapshot.state), (1, Phase::Live));
     }
+    assert!(!lab.client.wildcard_refused(&lab_at()));
     tokio::time::sleep(Duration::from_secs(10)).await;
-    // The question of which device answers isn't put to it again.
-    assert!(lab.client.wildcard_refused(&lab_at()));
     assert_eq!(lab.sent(RPM, from), 3, "RPM again at the next poll");
+    assert_eq!(lab.sent(RP, from), 2 * 3 * POINT_PROPERTIES.len() + 1);
+    assert_eq!(lab.client.said(&lab_at()), Some(LAB));
     lab.stop().await;
 }
 
