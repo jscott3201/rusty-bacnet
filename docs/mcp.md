@@ -15,7 +15,7 @@ page. Experimental in 0.16.
 | Piece | Where | What it does |
 |---|---|---|
 | `bacnet-mcp` | `crates/bacnet-mcp` | `McpServer<T>`: the tool surface, prompts, policy, untrusted-text envelope, signed cursors. Out of `default-members`; publishable, because the CLI depends on it. Default feature `stdio`. |
-| Client extensions | `bacnet-ops` | `RequestLimits::with_network_rates`, `turn` and `slot`, gates keyed by `DeviceAddress` (#2560), requests to one device kept together (#3231); per-caller `Account` and `TokenBucket` through `limits::charged`; `Client::who_is`, `discover_routers`, `devices`, `device` (a `Device` handle, #2560), `address_style`; `Device::read_trend` charged per request; `alarm_summary` and `enrollment_summary`; `point_records`, the inventory's records of the objects named, in its batches, and `point_batch`, how many one request reads: the inventory's and the 223 export's pages, a batch a call (#2436, #2785) |
+| Client extensions | `bacnet-ops` | `RequestLimits::with_network_rates`, `turn`, `again` and `without_turn`, gates keyed by `DeviceAddress` (#2560), requests to one device kept together (#3231), one request at a time to a network behind a router (#3188); per-caller `Account` and `TokenBucket` through `limits::charged`; `Client::who_is`, `discover_routers`, `devices`, `device` (a `Device` handle, #2560), `address_style`; `Device::read_trend` charged per request; `alarm_summary` and `enrollment_summary`; `point_records`, the inventory's records of the objects named, in its batches, and `point_batch`, how many one request reads: the inventory's and the 223 export's pages, a batch a call (#2436, #2785) |
 | Decoder | `bacnet_ops::decode`, `bacnet_ops::decode::tree` | The capture screen's frame summary and field tree, moved from the CLI for `bacnet_decode`: any tapped link (B/IP, B/IPv6, BACnet/SC, MS/TP), or a bare NPDU or APDU; a field quoting a character string is marked as device text |
 | Watch hub | `bacnet-ops::watch` | `Hub`: one managed COV subscription or poller per point, shared by every listener, holding the latest values (phase 2); `Client::device_events` |
 | `bacnet mcp` | `crates/bacnet-cli/src/mcp.rs` | `serve --stdio [--profile NAME] [--passive]`, `connect [--profile NAME]` (#2185) and `authorize --profile NAME`, behind the CLI feature `mcp` (which brings `tui`, for the profiles; the release binaries include it from 0.15.0, and a source build enables it with `--features mcp`). Classified `Read` in `bacnet_tool::class`. |
@@ -470,9 +470,11 @@ advertises `resources.subscribe` for every version.
   the principal like a tool call; the alarm polls of a stream are too.
   The bound: at most 256 points (32 per principal) are watched, each
   polled at most every 10 s or renewed once a lifetime, and every hub
-  request still waits for its device's gate and the network and global
-  rates, so the hub sends at most 5 requests a second beyond renewals and
-  cancels however many agents listen.
+  request still waits for its device's gate, for its turn on the path
+  behind a router, and for the network and global rates, so the hub sends
+  at most 5 requests a second beyond renewals and cancels however many
+  agents listen. Behind a router a tool call's request takes that turn
+  before a watch's, but not twice in a row while one waits.
 - **Shutdown.** On a signal (SIGINT or SIGTERM; Ctrl-C on Windows) each
   listen stream completes with its final result, the session closes, and
   every BACnet subscription is cancelled, waiting 10 s plus 60 ms a point,
@@ -986,8 +988,10 @@ back on clears that consent.
 
 Every request goes through `RequestLimits`: the caller's token first (5 a
 second, burst 20), then the device's gate (one outstanding request), then
-its network's rate (20, or 2 for `slow_networks` and 5 for
-`fast_networks`; a router doesn't say what link it reaches), then the
+for a device behind a router the turn on the path to its network (one
+outstanding request there), then its network's rate (20, or 2 for
+`slow_networks` and 5 for `fast_networks`; a router doesn't say what link it
+reaches), then the
 global rate (20). A request books its slots and token as it starts
 waiting; one cancelled before it goes, whichever of those it is waiting
 for, gives them back, so later requests don't wait behind it. Each tool

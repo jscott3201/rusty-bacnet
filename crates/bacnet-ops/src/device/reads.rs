@@ -287,8 +287,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// says where to read next.
     ///
     /// A page can take more than one request (the log's record counts,
-    /// then the ReadRange). It holds the device's gate throughout, so they
-    /// still go one at a time, and each takes a rate slot of its own.
+    /// then the ReadRange). It holds the device's gate throughout, so no
+    /// other request to the device goes between them, and each takes a rate
+    /// slot of its own.
     pub async fn read_trend(
         &self,
         log: ObjectIdentifier,
@@ -298,14 +299,8 @@ impl<T: TransportPort + 'static> Device<T> {
         sent!(self, |at| {
             let limits = self.client.limits();
             let path = path_to(self.client.low_level(), at).await?;
-            let _turn = limits.turn(at).await?;
-            let requester = PagedLog {
-                client: self.client.low_level(),
-                limits,
-                path,
-                network: at.network(),
-                first: AtomicBool::new(true),
-            };
+            let turn = limits.turn(at).await?;
+            let requester = PagedLog::new((self.client.low_level(), limits), path, turn);
             // The requests go along the path, so the link MAC is unused.
             read_log_page(&requester, &[], log, cursor, page_size).await
         })

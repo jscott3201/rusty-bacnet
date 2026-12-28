@@ -268,7 +268,9 @@ pub struct Reader<'a, T: TransportPort + 'static> {
 
 impl<T: TransportPort + 'static> Reader<'_, T> {
     /// Wait for this request's turn at the device, unless the job was
-    /// stopped. Hold it for the one request (see [`RequestLimits::turn`]).
+    /// stopped. Hold it for the one request: a job that holds it and takes
+    /// another, for this device or for one on the same network behind a
+    /// router, waits for ever (see [`RequestLimits::turn`]).
     /// A scheduling hook for the TUI's own request loops; the read methods
     /// take their turns themselves. A device with no path, a routed one the
     /// discovery table has no row for, fails first, taking no turn, slot or

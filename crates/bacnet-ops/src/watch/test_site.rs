@@ -1,0 +1,322 @@
+//! The hub's test site: many devices behind one router (#3188), each played
+//! by the client's link itself, so hours of a site cost little.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
+use bacnet_client::discovery::RoutedDeviceConfig;
+use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
+use bacnet_encoding::primitives;
+use bacnet_services::cov::SubscribeCOVRequest;
+use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_services::rpm::{
+    ReadAccessResult, ReadPropertyMultipleACK, ReadPropertyMultipleRequest, ReadResultElement,
+};
+use bacnet_transport::port::ReceivedNpdu;
+use bacnet_transport::test_transport::{SentFrame, TestTransport};
+use bacnet_types::MacAddr;
+use bacnet_types::enums::{
+    EngineeringUnits, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, Segmentation,
+};
+use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::request_settings::RequestSettings;
+use bacnet_types::sync::MutexExt;
+use bytes::{Bytes, BytesMut};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::hub::{Hub, Lease, WatchOptions};
+use super::test_lab::{RP, RPM, SUBSCRIBE_COV, Silent, ai, oid};
+use super::{Binding, Point, PointOptions, Watched};
+use crate::DeviceAddress;
+use crate::client::Client;
+use crate::limits::RequestLimits;
+
+/// The network the devices are on.
+const NETWORK: u16 = 5;
+
+const ROUTER: [u8; 6] = [10, 0, 0, 9, 0xBA, 0xC0];
+
+/// Where device `n` answers, from 1.
+pub(super) fn station(n: u8) -> DeviceAddress {
+    DeviceAddress::new(NETWORK, &[n]).unwrap()
+}
+
+/// AI `input` of device `n`.
+fn point(n: u8, input: u32) -> Point {
+    Point {
+        device: Binding::At(station(n)),
+        object: ai(input),
+        watched: Watched::Object,
+    }
+}
+
+/// How one device answers: at once, by default, for every Analog Input it is
+/// asked for.
+#[derive(Debug, Default)]
+pub(super) struct Device {
+    /// It answers nothing.
+    pub(super) silent: bool,
+    /// What it leaves unanswered otherwise.
+    pub(super) loses: Silent,
+    /// It answers this late.
+    pub(super) late: Duration,
+    /// The subscriptions it holds: process and object, and their lifetime.
+    pub(super) held: BTreeMap<(u32, ObjectIdentifier), u32>,
+}
+
+/// A confirmed request sent to a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sent {
+    pub(super) at: Instant,
+    pub(super) to: u8,
+    pub(super) service: u8,
+    /// The device left it unanswered.
+    pub(super) lost: bool,
+}
+
+/// The devices, by number, and what they were sent.
+#[derive(Default)]
+pub(super) struct Devices {
+    pub(super) by: BTreeMap<u8, Device>,
+    pub(super) sent: Vec<Sent>,
+}
+
+pub(super) struct Site {
+    pub(super) hub: Hub<TestTransport>,
+    pub(super) client: Client<TestTransport>,
+    pub(super) devices: Arc<Mutex<Devices>>,
+}
+
+impl Site {
+    /// Devices 1 to `devices` behind the router, all in the client's table.
+    pub(super) async fn start(
+        devices: u8,
+        options: WatchOptions,
+        requests: RequestSettings,
+        limits: RequestLimits,
+    ) -> Self {
+        let state = Arc::new(Mutex::new(Devices::default()));
+        state.locked().by = (1..=devices).map(|n| (n, Device::default())).collect();
+        let (inbox, inbound) = mpsc::channel(256);
+        let played = Arc::clone(&state);
+        let transport = TestTransport::builder()
+            .local_mac(&[10, 0, 0, 1, 0xBA, 0xC0])
+            .inbound(inbound)
+            .on_send(move |frame| {
+                if let Some((late, reply)) = played.locked().answer(&frame) {
+                    let inbox = inbox.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(late).await;
+                        let _ = inbox.send(reply).await;
+                    });
+                }
+                async { Ok(()) }
+            })
+            .build();
+        let config = ClientConfig {
+            requests,
+            ..ClientConfig::default()
+        };
+        let low = BACnetClient::start_with_options(config, transport, ClientOptions::default());
+        let low = low.await.unwrap();
+        for n in 1..=devices {
+            let device = RoutedDeviceConfig {
+                instance: 2000 + u32::from(n),
+                router_mac: ROUTER.to_vec(),
+                remote_network: NETWORK,
+                remote_mac: vec![n],
+                max_apdu_length: 1476,
+                segmentation_supported: Segmentation::NO_SEGMENTATION,
+                max_segments_accepted: None,
+            };
+            low.add_routed_device(device).await.unwrap();
+        }
+        let client = Client::new(Arc::new(low), Arc::new(limits));
+        let hub = Hub::new(client.clone(), options).unwrap();
+        Self {
+            hub,
+            client,
+            devices: state,
+        }
+    }
+
+    /// Leases on AI 1 to `inputs` of device `n`.
+    pub(super) fn watch(&self, n: u8, inputs: u32) -> Vec<Lease> {
+        let points = (1..=inputs).map(|input| (point(n, input), PointOptions::default()));
+        self.hub.watch_all(points.collect()).unwrap()
+    }
+
+    /// A lease on AI `input` of device `n`.
+    pub(super) fn lease(&self, n: u8, input: u32) -> Lease {
+        self.hub.watch(point(n, input)).unwrap()
+    }
+
+    /// Change how device `n` answers from here.
+    pub(super) fn device(&self, n: u8, change: impl FnOnce(&mut Device)) {
+        change(self.devices.locked().by.get_mut(&n).expect("a device"));
+    }
+
+    /// What was sent at or after `from`.
+    pub(super) fn sent(&self, from: Instant) -> Vec<Sent> {
+        let devices = self.devices.locked();
+        let sent = devices.sent.iter().filter(|sent| sent.at >= from);
+        sent.copied().collect()
+    }
+
+    pub(super) async fn stop(self) {
+        assert!(self.hub.shutdown(Duration::from_secs(600)).await);
+        drop(self.hub);
+        let low = self.client.into_low_level().expect("the hub let go of it");
+        let low = Arc::try_unwrap(low).ok().expect("nobody else holds it");
+        low.stop().await.unwrap();
+    }
+}
+
+impl Devices {
+    /// The answer to `frame`, and how late it goes.
+    fn answer(&mut self, frame: &SentFrame) -> Option<(Duration, ReceivedNpdu)> {
+        let npdu = frame.decode_npdu();
+        let to = npdu.destination.filter(|to| to.network == NETWORK)?;
+        let &[n] = to.mac_address.as_slice() else {
+            return None;
+        };
+        // An unsegmented confirmed request.
+        let &[kind, _, invoke, service, ref data @ ..] = &npdu.payload[..] else {
+            return None;
+        };
+        let device = self.by.get_mut(&n).filter(|_| kind >> 4 == 0)?;
+        let lost = device.silent || device.loses.takes(service, data);
+        self.sent.push(Sent {
+            at: Instant::now(),
+            to: n,
+            service,
+            lost,
+        });
+        if lost {
+            return None;
+        }
+        let mut apdu = BytesMut::from(&[0x30, invoke, service][..]);
+        match service {
+            RP => read(&mut apdu, n, data)?,
+            RPM => read_multiple(&mut apdu, n, data)?,
+            SUBSCRIBE_COV => {
+                let asked = SubscribeCOVRequest::decode(data).ok()?;
+                let key = (
+                    asked.subscriber_process_identifier,
+                    asked.monitored_object_identifier,
+                );
+                match asked.is_cancellation() {
+                    true => device.held.remove(&key),
+                    false => device.held.insert(key, asked.lifetime.unwrap_or_default()),
+                };
+                apdu = BytesMut::from(&[0x20, invoke, service][..]);
+            }
+            // UNRECOGNIZED_SERVICE.
+            _ => apdu = BytesMut::from(&[0x60, invoke, 9][..]),
+        }
+        Some((device.late, from_station(n, apdu.freeze())))
+    }
+}
+
+/// One datagram from the router that carries `apdu` from device `n`.
+fn from_station(n: u8, apdu: Bytes) -> ReceivedNpdu {
+    let npdu = Npdu {
+        source: Some(NpduAddress {
+            network: NETWORK,
+            mac_address: MacAddr::from_slice(&[n]),
+        }),
+        payload: apdu,
+        ..Npdu::default()
+    };
+    let mut buf = BytesMut::new();
+    encode_npdu(&mut buf, &npdu).unwrap();
+    let router = MacAddr::from_slice(&ROUTER);
+    ReceivedNpdu::unverified(buf.freeze(), router, false, Vec::new(), None)
+}
+
+/// Device `n`'s value of `property` of `object`, and the object as it names
+/// it, or its refusal.
+fn value(
+    n: u8,
+    object: ObjectIdentifier,
+    property: PropertyIdentifier,
+) -> (ObjectIdentifier, Result<BytesMut, (ErrorClass, ErrorCode)>) {
+    let mut value = BytesMut::new();
+    let own = oid(ObjectType::DEVICE, 2000 + u32::from(n));
+    let named = match object.object_type() == ObjectType::DEVICE {
+        true if object.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE => own,
+        _ => object,
+    };
+    match property {
+        PropertyIdentifier::OBJECT_IDENTIFIER => {
+            primitives::encode_app_object_id(&mut value, &named);
+        }
+        PropertyIdentifier::OBJECT_NAME => {
+            let name = format!("{n} {}", named.instance_number());
+            primitives::encode_app_character_string(&mut value, &name).unwrap();
+        }
+        PropertyIdentifier::PRESENT_VALUE => primitives::encode_app_real(&mut value, 10.0),
+        PropertyIdentifier::STATUS_FLAGS => primitives::encode_app_bit_string(&mut value, 4, &[0]),
+        PropertyIdentifier::UNITS => {
+            primitives::encode_app_enumerated(&mut value, EngineeringUnits::PERCENT.to_raw());
+        }
+        _ => {
+            let refusal = (ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY);
+            return (named, Err(refusal));
+        }
+    }
+    (named, Ok(value))
+}
+
+fn read(apdu: &mut BytesMut, n: u8, data: &[u8]) -> Option<()> {
+    let asked = ReadPropertyRequest::decode(data).ok()?;
+    match value(n, asked.object_identifier, asked.property_identifier) {
+        (object_identifier, Ok(value)) => ReadPropertyACK {
+            object_identifier,
+            property_identifier: asked.property_identifier,
+            property_array_index: asked.property_array_index,
+            property_value: value.to_vec(),
+        }
+        .encode(apdu)
+        .ok(),
+        (_, Err((class, code))) => {
+            apdu[0] = 0x50;
+            primitives::encode_app_enumerated(apdu, class.to_raw().into());
+            primitives::encode_app_enumerated(apdu, code.to_raw().into());
+            Some(())
+        }
+    }
+}
+
+fn read_multiple(apdu: &mut BytesMut, n: u8, data: &[u8]) -> Option<()> {
+    let asked = ReadPropertyMultipleRequest::decode(data).ok()?;
+    let specs = asked.list_of_read_access_specs.into_iter();
+    let results = specs.map(|spec| {
+        let mut object_identifier = spec.object_identifier;
+        let references = spec.list_of_property_references.iter();
+        let results = references.map(|reference| {
+            let property = reference.property_identifier;
+            let (named, value) = value(n, spec.object_identifier, property);
+            object_identifier = named;
+            ReadResultElement {
+                property_identifier: property,
+                property_array_index: reference.property_array_index,
+                error: value.as_ref().err().copied(),
+                property_value: value.ok().map(BytesMut::freeze),
+            }
+        });
+        let list_of_results = results.collect();
+        ReadAccessResult {
+            object_identifier,
+            list_of_results,
+        }
+    });
+    ReadPropertyMultipleACK {
+        list_of_read_access_results: results.collect(),
+    }
+    .encode(apdu)
+    .ok()
+}
