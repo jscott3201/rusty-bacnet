@@ -289,7 +289,8 @@ impl RequestLimits {
     /// like this one or a hub's was out for a second or longer, a unit is
     /// next. So this one waits there for the request that is out, for units
     /// that have begun, and then, for itself and for each like it that came
-    /// before, for one more unit and one request of a hub's at the most.
+    /// before, for one more unit, or two where such requests go unanswered,
+    /// and one request of a hub's at the most.
     ///
     /// While it waits for its slot with the path in hand, nothing else goes
     /// to that network. Units that follow one another without a pause can
