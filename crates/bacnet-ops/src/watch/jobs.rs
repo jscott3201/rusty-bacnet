@@ -13,6 +13,7 @@
 //! subscription's renewals, sent by its own task once per lifetime, take
 //! the same gate, though no rate slot. No lock is held across an await.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -35,7 +36,7 @@ use super::shared::{Shared, by_increment, take_increment};
 use super::support::{CovSupport, NameAnswer, fills_table, refuses_service};
 use super::{Binding, Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes, Way};
-use crate::client::batch::{Asked, BatchRow, Missing, Riders};
+use crate::client::batch::{Asked, BatchRow, Cut, Missing, Riders};
 use crate::client::tries::Attempts;
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
@@ -129,7 +130,8 @@ pub(super) struct Asking {
     pub(super) mute: Vec<Asked>,
 }
 
-/// Why nothing was read for a following point's start (#2795).
+/// Why nothing of a point's start was taken (#2795): a following one's, but
+/// for the first of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Skipped {
     /// The device at the address named another instance (`before`).
@@ -198,6 +200,7 @@ pub(super) fn poll_row(
         wanted,
         one_by_one,
         origin,
+        cut: Cut::No,
     }
 }
 
@@ -328,12 +331,14 @@ pub(super) async fn start<T: TransportPort + 'static>(
         }
         known => (known, said.is_some()),
     };
-    // Nothing of the start is a following point's, and nothing is asked of
-    // the device, when the device there named another instance, or its last
-    // answer to that was no name ([`naming`](super::device::naming)): a read
-    // of the instance's own Device object names nothing, and no address the
-    // device left was asked. The first read's values are dropped.
-    let skipped = match follows {
+    // Nothing of the start is the point's, and nothing more is asked of the
+    // device, when the device there named another instance than a following
+    // point's, or than an answer named for a pinned one; or, for a following
+    // point, when its last answer to that was no name
+    // ([`naming`](super::device::naming)): a read of the instance's own
+    // Device object names nothing, and no address the device left was asked.
+    // The first read's values are dropped.
+    let skipped = match follows.or_else(|| shared.confirmed()) {
         Some(own) if vouched && before.is_some_and(|found| found != own) => {
             Some(Skipped::Elsewhere)
         }
@@ -467,6 +472,7 @@ impl First {
             one_by_one: wanted.len(),
             wanted,
             origin: None,
+            cut: Cut::No,
         }
     }
 
@@ -618,6 +624,8 @@ pub(super) struct Polled {
     pub(super) unread: Vec<u32>,
     /// What was found of a request the device left unanswered (#3188).
     pub(super) found: Option<Found<u32>>,
+    /// The rows of each ReadPropertyMultiple the device answered.
+    pub(super) together: Vec<Vec<u32>>,
     /// The instance the device named in the same ReadPropertyMultiple, its
     /// Device object read by the wildcard instance: the poll's answer is
     /// that device's. `None` without RPM, or when it gave none.
@@ -658,6 +666,7 @@ fn identity_row() -> BatchRow<u32> {
         wanted: vec![property],
         one_by_one: 0,
         origin: None,
+        cut: Cut::No,
     }
 }
 
@@ -713,14 +722,12 @@ pub(super) async fn poll<T: TransportPort + 'static>(
     }
     let riders_refused = read.as_mut().ok();
     let riders_refused = riders_refused.and_then(|read| read.read.riders_refused.take());
+    let mut together = Vec::new();
     let (mut read_rows, stopped, found) = match read {
         Ok(Isolated { mut read, found }) => {
-            if read.answered > 0 {
-                client.batch_answered(&address, read.answered);
-            }
-            if let Some(size) = found.as_ref().and_then(|found| found.missed) {
-                client.batch_missed(&address, size);
-            }
+            client.batch_answered(&address, read.answered);
+            let keys = |rows: Range<usize>| asked[rows].iter().map(|row| row.key).collect();
+            together.extend(read.together.drain(..).map(keys));
             // A row read only in part counts as not read: its point gets
             // the poll's error, not half a reading.
             if read.partial {
@@ -779,6 +786,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         stopped,
         unread,
         found,
+        together,
         answered,
         unnamed,
         table: client.instance_at(&address).await,

@@ -260,14 +260,33 @@ async fn a_device_that_never_says_its_name_keeps_every_point_waiting() {
     }
 }
 
+/// How the client comes to forget which device is at the address.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Forgets {
+    /// It doesn't.
+    No,
+    /// Another device is announced there.
+    Announced,
+    /// The device is away for so long that the discovery table loses its row.
+    Away,
+}
+
 /// A point its device confirmed runs on through answers without a name. One
 /// that has to start again, its subscription not taken, does so as long as
-/// the client knows the name. Once another device was announced there, it
-/// waits for the name, with the value of its own device.
+/// the client knows the name. Once that is forgotten, it waits for the name,
+/// with the value of its own device. One that is only polled runs on then
+/// too, as it doesn't start again.
 #[tokio::test(start_paused = true)]
 async fn a_confirmed_point_that_starts_again_needs_the_name_the_client_lost() {
-    for loses in [false, true] {
-        let lab = start(WatchOptions::default(), REQUESTS[0]).await;
+    let ways = [Forgets::No, Forgets::Announced, Forgets::Away];
+    for (forgets, subscribe) in ways.into_iter().flat_map(|w| [(w, true), (w, false)]) {
+        let what = format!("{forgets:?}, subscribe {subscribe}");
+        let loses = forgets != Forgets::No && subscribe;
+        let options = WatchOptions {
+            subscribe,
+            ..WatchOptions::default()
+        };
+        let lab = start(options, REQUESTS[0]).await;
         lab.quirks.full_cov.store(2, Ordering::Relaxed);
         let lease = lab.hub.watch(following(1)).unwrap();
         settle().await;
@@ -276,18 +295,28 @@ async fn a_confirmed_point_that_starts_again_needs_the_name_the_client_lost() {
         assert_eq!(lease.shared.confirmed(), Some(LAB));
         fails(&lab, Some(Failure::BUSY));
         tokio::time::sleep(EVERY + LATE).await;
-        if loses {
-            for named in [LAB + 1, LAB] {
-                lab.announce(named);
-                settle().await;
+        match forgets {
+            Forgets::No => {}
+            Forgets::Announced => {
+                for named in [LAB + 1, LAB] {
+                    lab.announce(named);
+                    settle().await;
+                }
             }
-            assert_eq!(lab.client.said(&lab_at()), None);
+            Forgets::Away => {
+                lab.off_the_link(true);
+                tokio::time::sleep(HOUR / 3).await;
+                assert_eq!(lease.snapshot().state, Phase::Unreachable, "{what}");
+                lab.off_the_link(false);
+            }
         }
+        let said = lab.client.said(&lab_at());
+        assert_eq!(said.is_none(), forgets != Forgets::No, "{what}");
         tokio::time::sleep(HOUR / 6).await;
         let snapshot = lease.snapshot();
-        assert_eq!(waits_for_its_name(&lease), loses, "{snapshot:?}");
-        assert_eq!(is_live(&lease), !loses, "{snapshot:?}");
-        assert!(present(&lease).is_some(), "loses {loses}: {snapshot:?}");
+        assert_eq!(waits_for_its_name(&lease), loses, "{what}: {snapshot:?}");
+        assert_eq!(is_live(&lease), !loses, "{what}: {snapshot:?}");
+        assert!(present(&lease).is_some(), "{what}: {snapshot:?}");
         fails(&lab, None);
         tokio::time::sleep(HOUR / 3).await;
         assert!(is_live(&lease), "{:?}", lease.snapshot());
@@ -375,25 +404,50 @@ async fn a_name_given_alone_brings_the_first_wait_back_where_no_poll_asks() {
     }
 }
 
-/// The hub follows a confirmed point's device to another address, where the
-/// device there gives no name: the point keeps the values of its own. Once
-/// it ran there without a name, it doesn't.
+/// A point that waits for its device's name keeps the values of the device
+/// that named itself as its own, wherever it was read since, and none that a
+/// device without a name gave: at the address where it waits, or at the one
+/// it moved from.
 #[test]
-fn a_point_that_moved_keeps_its_values_until_it_runs_without_a_name() {
-    let seq = AtomicU64::new(0);
-    let point = (following(1), PointOptions::default());
-    let point = Shared::new(point, (1, 0), 4, lab_at());
-    let rows = || vec![(PropertyIdentifier::PRESENT_VALUE, Ok(vec![0x44].into()))];
-    let kept = || !point.snapshot().rows.is_empty();
-    let waits = |note: &str| point.gone(&seq, Why::Unconfirmed, note.to_string());
-    assert_eq!(point.named(LAB, true), None);
-    point.read(&seq, rows(), true, None);
-    point.handed(&seq, &lab_at(), &routed_at());
-    assert_eq!(point.confirmed(), None);
-    waits("moved");
-    assert!(kept());
-    point.revive(&seq);
-    point.read(&seq, rows(), true, None);
-    waits("ran");
-    assert!(!kept());
+fn a_waiting_point_keeps_only_the_values_of_its_own_device() {
+    type Step = fn(&Shared, &AtomicU64);
+    let read: Step = |point, seq| {
+        let row = (PropertyIdentifier::PRESENT_VALUE, Ok(vec![0x44].into()));
+        point.read(seq, vec![row], true, None);
+    };
+    let named: Step = |point, _| assert_eq!(point.named(LAB, true), None);
+    let moves: Step = |point, seq| {
+        point.handed(seq, &lab_at(), &routed_at());
+        assert_eq!(point.confirmed(), None);
+    };
+    let lost: Step = |point, seq| {
+        let (source, note) = (Some(Source::Poll), Some("no answer".to_string()));
+        point.set_state(seq, source, Phase::Unreachable, note);
+    };
+    for (what, steps, kept) in [
+        ("its own, moved", &[named, read, moves][..], true),
+        ("then a lost read", &[named, read, moves, lost], true),
+        ("then read there", &[named, read, moves, read], false),
+        ("without a name", &[read], false),
+        ("without one, moved", &[read, moves], false),
+        ("then a lost read", &[read, moves, lost], false),
+        ("named since, moved", &[read, named, moves], true),
+        (
+            "moved, read, named",
+            &[named, read, moves, read, named],
+            true,
+        ),
+    ] {
+        let point = (following(1), PointOptions::default());
+        let point = Shared::new(point, (1, 0), 4, lab_at());
+        let seq = AtomicU64::new(0);
+        for step in steps {
+            step(&point, &seq);
+        }
+        for wait in 0..2 {
+            point.gone(&seq, Why::Unconfirmed, format!("waits {wait}"));
+            assert_eq!(!point.snapshot().rows.is_empty(), kept, "{what}, {steps:?}");
+            point.revive(&seq);
+        }
+    }
 }

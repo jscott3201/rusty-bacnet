@@ -87,12 +87,18 @@ pub(super) struct Asked {
 }
 
 impl<T: TransportPort + 'static> Device<T> {
-    /// The polled points as rows of one read, without those asked alone.
-    pub(super) fn together(&self) -> Vec<BatchRow<u32>> {
+    /// The polled points as rows of one read, and those `checked` if so,
+    /// without those asked alone.
+    pub(super) fn together(&self, checked: bool) -> Vec<BatchRow<u32>> {
         let reads = &self.inner.options.reads;
+        let read = |row: &Row| match row.mode {
+            Mode::Polled => true,
+            Mode::Cov(..) => checked,
+            _ => false,
+        };
         self.rows
             .iter()
-            .filter(|(_, row)| matches!(row.mode, Mode::Polled) && row.alone.joins())
+            .filter(|(_, row)| read(row) && row.alone.joins())
             .map(|(process, row)| {
                 let point = &row.shared.point;
                 row.alone
@@ -141,7 +147,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let reads = &options.reads;
         // The polled points first, so a request of the checks at the end
         // holds checks alone more often.
-        let mut due = self.together();
+        let mut due = self.together(false);
         let subscribed = self.rows.iter();
         let subscribed =
             subscribed.filter(|(_, row)| matches!(row.mode, Mode::Cov(..)) && row.alone.joins());
@@ -158,6 +164,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 Some(*process)
             })
             .collect();
+        // Those the last poll didn't come to.
+        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
+        self.split(&mut due);
         if due.is_empty() {
             if self.asks_alone() {
                 self.schedule.started(now, false);
@@ -167,8 +176,6 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return None;
         }
-        // Those the last poll didn't come to.
-        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
         let asked = Asked {
             due: self.schedule.started(now, false),
             at: now,
@@ -194,6 +201,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let checked = checking.processes.contains(process);
             checked.then_some(checking.asked)
         };
+        self.asked_together(&polled);
         let now = Instant::now();
         self.asked_along(polled.unnamed, false);
         // Rows answered by another device than their points' are none of
@@ -244,6 +252,7 @@ impl<T: TransportPort + 'static> Device<T> {
             unread,
             ..
         } = polled;
+        let no_room = stopped.as_ref().and_then(|error| self.no_room(error));
         let stopped = stopped.map(|error| error.to_string());
         let failed = |row: &Row, error: String, failure: PropertyError| {
             let shared = &row.shared;
@@ -290,7 +299,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 } else if there.is_none() {
                     // Its last request went unanswered: no value for now,
                     // and the device is polled again as if it were there.
-                    row.unreached(seq, error);
+                    row.unreached(seq, error, error);
                 }
             }
         }
@@ -312,7 +321,7 @@ impl<T: TransportPort + 'static> Device<T> {
             && there == Some(false)
             && let Some(error) = stopped
         {
-            self.went_silent(&error);
+            self.went_silent(&error, no_room);
         }
     }
 
@@ -363,12 +372,8 @@ impl<T: TransportPort + 'static> Device<T> {
         self.lingering.lapses(process);
         row.resubscribe = Some((now + wait, wait));
         row.shared.lock().snapshot.why = Some(Why::Silent);
-        let note = format!(
-            "a check read found a change the subscription didn't notify; polled, and \
-             subscribed again in {} s",
-            wait.as_secs()
-        );
+        let note = Why::Silent.note(&self.address);
         row.shared
-            .set_state(seq, Some(Source::Poll), Phase::Live, Some(note));
+            .set_state(seq, Some(Source::Poll), Phase::Live, note);
     }
 }

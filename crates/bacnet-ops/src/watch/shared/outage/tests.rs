@@ -42,7 +42,7 @@ fn subscribed() -> Shared {
 /// The point after its device turned silent.
 fn cut() -> Shared {
     let shared = subscribed();
-    shared.cut(&SEQ, "silent");
+    shared.cut(&SEQ, "silent", "silent");
     let snapshot = shared.snapshot();
     assert_eq!(snapshot.state, Phase::Unreachable);
     assert_eq!(snapshot.source, Some(Source::Cov));
@@ -140,7 +140,7 @@ async fn a_point_cut_off_under_a_claim_keeps_its_own_note() {
     let cut = || {
         let shared = subscribed();
         shared.doubt(&SEQ, "claimed".into());
-        shared.cut(&SEQ, "silent");
+        shared.cut(&SEQ, "silent", "silent");
         shared
     };
     assert_eq!(own(&cut()).as_deref(), Some("silent"));

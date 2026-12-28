@@ -5,81 +5,26 @@
 //! cancels wait without holding other requests up, nor for more than one
 //! unanswered probe after its wait.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use bacnet_client::client::{ManagedCovSubscriptionOptions, Station};
+use bacnet_client::client::Station;
 use bacnet_transport::test_transport::TestTransport;
 use bytes::Bytes;
 use tokio::time::Instant;
 
-use super::super::super::hub::WatchOptions;
 use super::super::super::jobs::{CancelEnd, Skipped};
 use super::super::super::name_refusal_tests::following;
-use super::super::super::shared::{DeviceSlot, Running, Shared};
-use super::super::super::test_lab::{LAB, Lab, ai, lab_at, object};
+use super::super::super::shared::{Running, Shared};
+use super::super::super::test_lab::{LAB, lab_at};
 use super::super::super::{PointOptions, Why};
+use super::super::bare::{add, bare, entry, lab, subscribed};
 use super::super::moves::give_up;
-use super::super::{Device, Done, Holder, Mode, Op, Row};
+use super::super::{Device, Done, Holder, Mode, Op};
 use super::Lingering;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
-
-/// A lab whose hub subscribes at most `max` points of a device, or any
-/// number with `None`.
-async fn lab(max: Option<usize>) -> Lab {
-    let options = WatchOptions {
-        max_subscriptions: max,
-        ..WatchOptions::default()
-    };
-    Lab::start(options).await
-}
-
-/// A scheduler at the lab device's address with no points.
-fn bare(lab: &Lab) -> Device<TestTransport> {
-    Device {
-        inner: Arc::clone(&lab.hub.inner),
-        address: lab_at(),
-        slot: Arc::new(DeviceSlot::new()),
-        locating: BTreeSet::new(),
-        ids: Default::default(),
-        moves: Default::default(),
-        rows: BTreeMap::new(),
-        ops: VecDeque::new(),
-        line: Default::default(),
-        schedule: Default::default(),
-        checking: None,
-        lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
-    }
-}
-
-/// The entry of AI `process`, the hub's `order`th point.
-fn entry(process: u32, order: u64) -> Arc<Shared> {
-    let point = (object(ai(process)), PointOptions::default());
-    Arc::new(Shared::new(point, (process, order), 4, lab_at()))
-}
-
-/// Add AI `process`'s point, the hub's `order`th, to `device` in `mode`.
-fn add(device: &mut Device<TestTransport>, process: u32, order: u64, mode: Mode) -> &mut Row {
-    let row = Row {
-        shared: entry(process, order),
-        running: Running::new(&device.inner.registry),
-        mode,
-        target: Some(Station::local(&[2])),
-        removing: false,
-        moved: None,
-        unsaid: false,
-        resubscribe: None,
-        capped: false,
-        checked: None,
-        suspected: None,
-        silenced: None,
-        alone: Default::default(),
-    };
-    device.rows.insert(process, row);
-    device.rows.get_mut(&process).unwrap()
-}
 
 /// Queue the cancel of AI `process`'s subscription, a point that stays.
 fn cancel(device: &mut Device<TestTransport>, process: u32) {
@@ -163,30 +108,21 @@ async fn a_lingering_subscription_holds_its_slot() {
 #[tokio::test(start_paused = true)]
 async fn a_point_that_leaves_as_its_device_gives_no_name_is_cancelled() {
     let lab = lab(Some(1)).await;
-    let subscribed = |process: u32| {
-        let low = Arc::clone(lab.client.low_level());
-        async move {
-            let options = ManagedCovSubscriptionOptions::default();
-            let target = Station::local(&[2]);
-            let managed = low
-                .manage_cov_subscription(&target, process, ai(process), false, 300, options)
-                .await
-                .unwrap();
-            let events = managed.events();
-            Mode::Cov(Box::new(managed), events)
-        }
-    };
     let modes = [
-        ("subscribed", subscribed(1).await, false, true),
-        ("polled, lingers", Mode::Polled, true, true),
-        ("starting, lingers", Mode::Starting, true, true),
-        ("polled", Mode::Polled, false, false),
-        ("starting", Mode::Starting, false, false),
+        ("subscribed", None, false, true),
+        ("polled, lingers", Some(Mode::Polled), true, true),
+        ("starting, lingers", Some(Mode::Starting), true, true),
+        ("polled", Some(Mode::Polled), false, false),
+        ("starting", Some(Mode::Starting), false, false),
     ];
     for (what, mode, lingers, cancelled) in modes {
         let mut device = bare(&lab);
-        let starting = matches!(mode, Mode::Starting);
-        let row = add(&mut device, 1, 0, mode);
+        let starting = matches!(mode, Some(Mode::Starting));
+        match mode {
+            Some(mode) => _ = add(&mut device, 1, 0, mode),
+            None => subscribed(&lab, &mut device, 1).await,
+        }
+        let row = device.rows.get_mut(&1).unwrap();
         let point = (following(1), PointOptions::default());
         row.shared = Arc::new(Shared::new(point, (1, 0), 4, lab_at()));
         // Told as its start was out, or not yet.
@@ -298,7 +234,7 @@ async fn a_cancel_waits_out_the_silence_holding_nothing_up() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
-    device.went_silent("no answer");
+    device.went_silent("no answer", None);
     cancel(&mut device, 1);
     device.ops.push_back(Op::Locate(LAB));
     assert!(device.launch().is_some(), "the locate goes");
@@ -350,7 +286,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let lab = lab(Some(1)).await;
     let mut device = bare(&lab);
     add(&mut device, 2, 1, Mode::Polled);
-    device.went_silent("no answer");
+    device.went_silent("no answer", None);
     cancel(&mut device, 1);
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the probe goes first");
@@ -367,7 +303,7 @@ async fn one_probe_at_most_goes_before_a_waiting_cancel() {
     let value = Ok(Bytes::from_static(&[0x44, 0, 0, 0, 0]));
     device.done(Done::Probes(probed(ProbeEnd::Answered(2, value))));
     assert!(!device.line.is_silent(), "the device answers");
-    device.went_silent("no answer");
+    device.went_silent("no answer", None);
     tokio::time::sleep(WAIT).await;
     assert!(device.launch().is_some(), "the next one's probe goes first");
     assert_eq!(device.ops.len(), 1, "the cancel waits again");

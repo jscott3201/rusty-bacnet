@@ -1,9 +1,11 @@
 //! What a device's answers and silences teach of the request sizes it
 //! takes (#3188).
 
+use std::sync::Arc;
+
 use tokio::time::Instant;
 
-use super::{REMEMBERED_FOR, Sizes};
+use super::{Learnt, REMEMBERED_FOR, Sizes, Tester};
 
 /// The misses of batches of these sizes, one after another, and the limit
 /// each leaves.
@@ -15,7 +17,7 @@ fn misses(sizes: &mut Sizes, batches: &[usize]) -> Vec<Option<usize>> {
 }
 
 fn limit(sizes: &Sizes) -> Option<usize> {
-    sizes.silent.map(|learnt| learnt.limit)
+    sizes.silent.as_ref().map(|learnt| learnt.limit)
 }
 
 /// The first miss changes nothing, and neither does another after a batch
@@ -82,11 +84,23 @@ async fn a_limit_from_silence_outlives_a_lost_row() {
     assert!(!sizes.changed(None), "nothing is left to keep");
 }
 
-/// The end of a limit from silence.
+/// When a limit from silence is tested, and by whom.
 #[tokio::test(start_paused = true)]
 async fn a_limit_from_silence_is_due_its_test_after_an_hour() {
     let mut sizes = Sizes::default();
     let from = Instant::now();
     misses(&mut sizes, &[8, 8]);
-    assert_eq!(sizes.silent.unwrap().until, from + REMEMBERED_FOR);
+    let learnt = sizes.silent.unwrap();
+    let (own, other) = (Tester::default(), Tester::default());
+    let hour = |hours: u32| from + REMEMBERED_FOR * hours;
+    // Nobody's: anyone's.
+    assert_eq!(learnt.due(&other), hour(1));
+    let learnt = Learnt {
+        of: Arc::downgrade(&own),
+        ..learnt
+    };
+    // Another hub tests it when the one whose miss it was doesn't.
+    assert_eq!((learnt.due(&own), learnt.due(&other)), (hour(1), hour(2)));
+    drop(own);
+    assert_eq!(learnt.due(&other), hour(1));
 }

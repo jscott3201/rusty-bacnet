@@ -1,7 +1,8 @@
 //! What the lab device leaves unanswered while it answers the rest (#3188):
 //! requests that name an object, reads of a property, requests above a
-//! size, or the next few. Those requests are noted, and never arrive. And
-//! how late it answers the others ([`Late`]).
+//! size, those for some objects together, or the next few. Those requests
+//! are noted, and never arrive. And how late it answers the others
+//! ([`Late`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -33,6 +34,10 @@ pub(in crate::watch) struct Silent {
     /// Every ReadPropertyMultiple with more than this many octets of
     /// service data.
     pub(in crate::watch) above: Option<usize>,
+    /// Every ReadPropertyMultiple that names more than so many of the
+    /// objects of any of these, as if its answer to them were too large to
+    /// send.
+    pub(in crate::watch) together: Vec<(Vec<ObjectIdentifier>, usize)>,
     /// The next confirmed requests, that many.
     pub(in crate::watch) next: usize,
     /// Those after them, one by one: whether each is.
@@ -98,6 +103,10 @@ impl Silent {
             property || every || self.objects.contains(object) || (ignored && wildcard)
         });
         let above = service == RPM && self.above.is_some_and(|most| data.len() > most);
+        let together = self.together.iter().any(|(objects, most)| {
+            let of = named.iter().filter(|(object, _)| objects.contains(object));
+            service == RPM && of.count() > *most
+        });
         let next = match self.next.checked_sub(1) {
             Some(left) => {
                 self.next = left;
@@ -105,7 +114,7 @@ impl Silent {
             }
             None => self.then.pop_front().unwrap_or(false),
         };
-        let lost = objects || above || next || (read && self.reads);
+        let lost = objects || above || together || next || (read && self.reads);
         if lost {
             self.lost.push(Lost {
                 at: Instant::now(),

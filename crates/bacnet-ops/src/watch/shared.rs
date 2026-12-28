@@ -31,6 +31,7 @@ use crate::format::{PropertyError, RawRow};
 
 mod check;
 mod outage;
+mod whose;
 pub(super) use check::{Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
@@ -96,6 +97,9 @@ pub(super) struct EntryState {
     /// instance is its own and never replaced: another is another device
     /// (`fixed`).
     pub(super) confirmed: bool,
+    /// Some of the snapshot's rows are from a device that hadn't named
+    /// itself, nor did since at that address: they may be another's.
+    doubtful: bool,
     /// The point follows `identity`, its own instance (#2795).
     fixed: bool,
     /// The note the point had before a claim of another device at its
@@ -162,6 +166,7 @@ impl Shared {
                 wall: None,
                 identity: follows,
                 confirmed: false,
+                doubtful: false,
                 fixed: follows.is_some(),
                 held: None,
                 listeners: Vec::new(),
@@ -303,60 +308,6 @@ impl Shared {
         self.lock().at.clone()
     }
 
-    /// The instance of the point's device: `found` when none was known, or
-    /// when the device itself named `found` (`confirmed`, an answer to a
-    /// request) and nothing it answered named the point's device before. A
-    /// following point's own instance is never replaced.
-    pub(super) fn learn(&self, found: Option<u32>, confirmed: bool) -> Option<u32> {
-        let mut entry = self.lock();
-        let take = match (entry.identity, found) {
-            (_, None) => false,
-            // Its own instance: the device's word confirms it, and no other
-            // replaces it.
-            (Some(own), Some(found)) if entry.fixed => {
-                entry.confirmed |= confirmed && own == found;
-                false
-            }
-            (None, Some(_)) => true,
-            (Some(_), Some(_)) => confirmed && !entry.confirmed,
-        };
-        if take {
-            entry.identity = found;
-            entry.confirmed = confirmed;
-        }
-        entry.identity
-    }
-
-    /// The instance of the point's device, if known.
-    pub(super) fn identity(&self) -> Option<u32> {
-        self.lock().identity
-    }
-
-    /// The point's device, when the device itself named it in an answer.
-    pub(super) fn confirmed(&self) -> Option<u32> {
-        let entry = self.lock();
-        entry.identity.filter(|_| entry.confirmed)
-    }
-
-    /// The device at the address named itself `found`: the point's device
-    /// from now on unless the device itself had named another for it, or
-    /// the point follows another, which is returned (another device is
-    /// there now).
-    pub(super) fn named(&self, found: u32, confirm: bool) -> Option<u32> {
-        let mut entry = self.lock();
-        match entry.identity {
-            Some(own) if own != found && (entry.confirmed || entry.fixed) => Some(own),
-            own => {
-                if own != Some(found) {
-                    entry.confirmed = false;
-                }
-                entry.identity = Some(found);
-                entry.confirmed |= confirm;
-                None
-            }
-        }
-    }
-
     /// Note why the point's values may be held, keeping the note it had,
     /// unless one is held already.
     pub(super) fn doubt(&self, seq: &AtomicU64, note: String) {
@@ -401,13 +352,20 @@ impl Shared {
             return;
         }
         // Values read before another device was found at the address may
-        // be that device's: none is kept as the point's. Nor is one of a
-        // following point that ran, as its `source` says, with no answer
-        // naming its device.
-        let nameless = !entry.confirmed && snapshot.source.is_some();
-        if matches!(why, Why::Replaced { .. }) || (why == Why::Unconfirmed && nameless) {
-            entry.snapshot.rows.clear();
+        // be that device's: none is kept as the point's. Nor are those of a
+        // following point that ran with no answer naming its device, there or
+        // where it was before.
+        let foreign = match why {
+            Why::Replaced { .. } => Some(true),
+            Why::Unconfirmed if !entry.confirmed => Some(entry.doubtful),
+            _ => None,
+        };
+        if let Some(rows) = foreign {
             entry.failure = None;
+            if rows {
+                entry.snapshot.rows.clear();
+                entry.doubtful = false;
+            }
         }
         // A claim's note held back is no longer the point's.
         entry.held = None;
@@ -515,14 +473,14 @@ impl Shared {
                     .cloned()
                     .collect();
                 state.reference.first(self.point.property().0, &kept);
-                fold(&mut state.snapshot.rows, &kept);
+                state.answered(&kept);
                 state.notified.clear();
             }
-            None => fold(&mut state.snapshot.rows, &rows),
+            None => state.answered(&rows),
         }
         state.snapshot.updated = Some(Instant::now());
         state.wall = Some(SystemTime::now());
-        state.snapshot.state = Phase::Live;
+        state.lives(poll);
         state.snapshot.via = Some(if poll { Via::Poll } else { Via::First });
         state.failure = None;
         if poll {
@@ -942,6 +900,9 @@ impl Registry {
             self.property_flags,
             received,
         );
+        if !merged.is_empty() {
+            state.valued();
+        }
         let now = Instant::now();
         let watched = shared.point.property().0;
         for (property, _) in &merged {

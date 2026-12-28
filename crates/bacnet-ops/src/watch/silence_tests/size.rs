@@ -76,7 +76,8 @@ async fn a_size_the_device_drops_is_found_with_every_point_live() {
 #[tokio::test(start_paused = true)]
 async fn single_losses_leave_the_request_size() {
     for requests in REQUESTS {
-        let case = Case::start(40, values(), requests).await;
+        let mut case = Case::start(40, values(), requests).await;
+        case.lab.rest();
         let leases = case.watch(40);
         let all: Vec<&Lease> = leases.iter().collect();
         tokio::time::sleep(EVERY / 2).await;
@@ -131,7 +132,8 @@ async fn a_size_learnt_holds_for_every_hub_of_the_client() {
 async fn a_size_learnt_is_tested_an_hour_later() {
     for requests in LONG {
         for takes in [true, false] {
-            let case = Case::start(16, values(), requests).await;
+            let mut case = Case::start(16, values(), requests).await;
+            case.lab.rest();
             let leases = case.watch(16);
             let all: Vec<&Lease> = leases.iter().collect();
             tokio::time::sleep(EVERY / 2).await;
@@ -196,7 +198,8 @@ async fn an_unanswered_identity_row_is_left_out() {
 /// stays out for another; answered, it rides in the polls again.
 #[tokio::test(start_paused = true)]
 async fn the_question_left_out_is_asked_an_hour_later() {
-    let case = Case::start(3, values(), (3, 0)).await;
+    let mut case = Case::start(3, values(), (3, 0)).await;
+    case.lab.rest();
     let device = ObjectIdentifier::WILDCARD_INSTANCE;
     let device = ObjectIdentifier::new(ObjectType::DEVICE, device).unwrap();
     case.lab.silent(|silent| silent.wildcard = true);
@@ -238,7 +241,8 @@ async fn the_question_left_out_is_asked_an_hour_later() {
 async fn a_size_that_takes_longer_comes_back() {
     let timings = [((1, 3), false), ((6, 3), false), ((6, 3), true)];
     for (requests, all_slow) in timings {
-        let case = Case::start(16, values(), requests).await;
+        let mut case = Case::start(16, values(), requests).await;
+        case.lab.rest();
         let leases = case.watch(16);
         let all: Vec<&Lease> = leases.iter().collect();
         tokio::time::sleep(EVERY / 2).await;

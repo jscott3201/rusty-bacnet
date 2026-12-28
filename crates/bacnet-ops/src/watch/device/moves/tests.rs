@@ -39,6 +39,7 @@ fn bare(lab: &Lab) -> Device<TestTransport> {
         schedule: Default::default(),
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
+        splits: Default::default(),
     }
 }
 

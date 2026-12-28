@@ -50,8 +50,11 @@
 //!
 //! A confirmed point that has to start again, as its subscription wasn't
 //! taken, say, needs that name again if the client has forgotten it. It does
-//! once another device is announced at the address, and then another may be
-//! there: with no name for its last answer, the point waits too.
+//! once another device is announced at the address, and once the discovery
+//! table loses the row there, the device not heard from for more than ten
+//! minutes. After either, another device may be there: with no name for its
+//! last answer, the point waits too. One that is only polled runs on when its
+//! device comes back, as it doesn't start again for that.
 //!
 //! What a start does, nothing having named the device to the client before:
 //!
@@ -145,9 +148,9 @@ impl Line {
         refused || (self.name.unsaid && !self.may_name())
     }
 
-    /// Whether it is to be asked that alone, by `now`.
-    pub(super) fn name_due(&self, now: Instant) -> bool {
-        self.name.left_out.is_some_and(|left| left.until <= now)
+    /// When it is asked that alone, if the polls leave the question out.
+    pub(super) fn name_due(&self) -> Option<Instant> {
+        self.name.left_out.map(|left| left.until)
     }
 
     /// The device named itself `at` then.
@@ -354,7 +357,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let marked = |device: &Self| device.inner.client.wildcard_refused_until(&device.address);
         if !self.line.may_name() {
-            if self.line.name_due(now + TICK)
+            if self.line.name_due().is_some_and(|due| due <= now + TICK)
                 && let Some(until) = marked(self)
             {
                 self.line.ask_name(until + TICK);

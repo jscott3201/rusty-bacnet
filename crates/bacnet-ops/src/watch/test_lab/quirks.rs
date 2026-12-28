@@ -15,6 +15,8 @@ use super::{altered, held, silent};
 pub(in crate::watch) struct Quirks {
     /// Nothing sent arrives, but at [`ELSEWHERE`](super::ELSEWHERE).
     pub(in crate::watch) muted: AtomicBool,
+    /// No broadcast reaches the device.
+    pub(in crate::watch) away: AtomicBool,
     /// The link refuses to send a ReadProperty or an RPM: nothing leaves,
     /// and the send fails, as a router's application refuses a station
     /// that names no network.

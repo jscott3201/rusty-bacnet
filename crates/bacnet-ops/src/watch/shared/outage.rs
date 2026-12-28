@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use tokio::time::Instant;
 
-use super::{EntryState, Shared, fold, release};
+use super::{EntryState, Shared, release};
 use crate::format::RawRow;
 use crate::watch::Why;
 use crate::watch::hub::{MISSING, Phase, Source};
@@ -35,6 +35,18 @@ impl EntryState {
         was
     }
 
+    /// The point is read, by a poll if `polled`: it is live. The note of
+    /// one polled that wasn't live said why, and gives way to that of the
+    /// reason it is polled for. What a start's read leads to is said by its
+    /// outcome.
+    pub(super) fn lives(&mut self, polled: bool) {
+        let was = std::mem::replace(&mut self.snapshot.state, Phase::Live);
+        if polled && was != Phase::Live {
+            let why = self.snapshot.why.as_ref();
+            *self.own_note() = why.and_then(|why| why.note(&self.at));
+        }
+    }
+
     /// The point's own note. Under a claim of another device's the claim's
     /// is shown, and this one once that is settled.
     pub(in crate::watch) fn own_note(&mut self) -> &mut Option<String> {
@@ -48,9 +60,9 @@ impl Shared {
         self.lock().cut_off()
     }
 
-    /// The device of the subscribed point turned silent, as `error` says.
-    /// One sample says so too.
-    pub(in crate::watch) fn cut(&self, seq: &AtomicU64, error: &str) {
+    /// The device of the subscribed point turned silent, as `error` says,
+    /// and `note` in the point's own. One sample says so too.
+    pub(in crate::watch) fn cut(&self, seq: &AtomicU64, error: &str, note: &str) {
         let mut entry = self.lock();
         if entry.ended() || entry.snapshot.state == Phase::Unreachable {
             return;
@@ -60,7 +72,7 @@ impl Shared {
         snapshot
             .why
             .get_or_insert_with(|| Why::NoAnswer(error.to_string()));
-        *entry.own_note() = Some(error.to_string());
+        *entry.own_note() = Some(note.to_string());
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
         self.sample(Err(error.to_string()), Via::Check);
@@ -97,7 +109,7 @@ impl Shared {
         };
         let kept: Vec<RawRow> = rows.iter().filter(newer).cloned().collect();
         state.reference.first(watched, &kept);
-        fold(&mut state.snapshot.rows, &kept);
+        state.answered(&kept);
         let value = |(property, value): &RawRow| *property == watched && value.is_ok();
         match rows.iter().any(value) {
             true => state.snapshot.checks += 1,
