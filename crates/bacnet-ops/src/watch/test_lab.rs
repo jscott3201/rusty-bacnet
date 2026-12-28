@@ -38,7 +38,7 @@ use crate::client::Client;
 use crate::limits::RequestLimits;
 use link::link;
 pub(super) use quirks::Quirks;
-pub(super) use silent::Lost;
+pub(super) use silent::{Lost, Silent};
 pub(super) use turns::Turns;
 
 pub(super) const LAB: u32 = 1001;

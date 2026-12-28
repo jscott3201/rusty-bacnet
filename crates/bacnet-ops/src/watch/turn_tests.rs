@@ -1,0 +1,123 @@
+//! A watch behind a router, where each request of the hub waits for the
+//! turn on the path (#3188): however long, such a wait is no silence, and
+//! what a request that goes unanswered teaches is counted from when it went.
+
+use std::time::Duration;
+
+use bacnet_types::request_settings::RequestSettings;
+use tokio::time::Instant;
+
+use super::hub::{Lease, Phase, WatchOptions};
+use super::options::Reads;
+use super::test_lab::{SUBSCRIBE_COV, ai};
+use super::test_site::{Site, station};
+use crate::limits::{RequestLimits, Turn};
+
+/// An APDU timeout and its retries.
+const REQUESTS: [(u64, u8); 2] = [(6, 3), (3, 0)];
+
+const EVERY: Duration = Duration::from_secs(10);
+
+const STEP: Duration = Duration::from_millis(500);
+
+/// Longer than any request of the hub's may take, with all its attempts,
+/// and than a cancel waits for its turn and its answer.
+const LONG: Duration = Duration::from_secs(100);
+
+async fn site(subscribe: bool, every: Duration, (timeout, retries): (u64, u8)) -> Site {
+    let options = WatchOptions {
+        subscribe,
+        reads: Reads::value(),
+        poll_every: every,
+        ..WatchOptions::default()
+    };
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(timeout))
+        .with_apdu_retries(retries);
+    Site::start(2, options, requests, RequestLimits::new(0)).await
+}
+
+/// Another's request has the path to the devices' network.
+async fn hold(site: &Site) -> Turn {
+    site.client.limits().turn(&station(2)).await.unwrap()
+}
+
+/// Each lease is in one of `phases` for `run`.
+async fn stay(leases: &[Lease], phases: &[Phase], run: Duration, what: &str) {
+    let until = Instant::now() + run;
+    while Instant::now() < until {
+        for lease in leases {
+            let snapshot = lease.snapshot();
+            assert!(phases.contains(&snapshot.state), "{what}: {snapshot:?}");
+        }
+        tokio::time::sleep(STEP).await;
+    }
+}
+
+/// The path is another's for so long, as the watch starts and again as it is
+/// polled or checked: no point's state changes, nothing goes out meanwhile,
+/// and all are read as the path is free. A cancel that waits there is no
+/// silence either.
+#[tokio::test(start_paused = true)]
+async fn a_wait_for_the_path_is_no_silence() {
+    for requests in REQUESTS {
+        for subscribe in [false, true] {
+            let what = format!("{requests:?}, subscribing {subscribe}");
+            let site = site(subscribe, EVERY, requests).await;
+            let turn = hold(&site).await;
+            let from = Instant::now();
+            let mut leases = site.watch(1, 10);
+            stay(&leases, &[Phase::Starting], LONG, &what).await;
+            assert_eq!(site.sent(from), [], "{what}");
+            drop(turn);
+            tokio::time::sleep(2 * STEP).await;
+            stay(&leases, &[Phase::Live], 3 * EVERY, &what).await;
+
+            let turn = hold(&site).await;
+            let from = Instant::now();
+            drop(leases.pop());
+            stay(&leases, &[Phase::Live], LONG, &what).await;
+            assert_eq!(site.sent(from), [], "{what}");
+            drop(turn);
+            stay(&leases, &[Phase::Live], 6 * EVERY, &what).await;
+            for lease in &leases {
+                let updated = lease.snapshot().updated.unwrap();
+                assert!(subscribe || updated.elapsed() <= EVERY + STEP, "{what}");
+            }
+            let sent = site.sent(from);
+            assert!(!sent.is_empty() || subscribe, "{what}");
+            let subscribed = sent.iter().filter(|sent| sent.service == SUBSCRIBE_COV);
+            assert_eq!(subscribed.count(), 0, "{what}");
+            drop(leases);
+            site.stop().await;
+        }
+    }
+}
+
+/// The path is another's for half of a poll interval as the watch of two
+/// points starts, of which the device never answers for the first. How long
+/// the next start may take is what the first took once it went. So the
+/// second goes at once, and not after the next poll because it wouldn't
+/// seem to fit before that.
+#[tokio::test(start_paused = true)]
+async fn a_start_is_timed_from_when_it_went() {
+    let every = Duration::from_secs(300);
+    for requests in REQUESTS {
+        let one = Duration::from_secs(requests.0);
+        let site = site(false, every, requests).await;
+        site.device(1, |device| device.loses.objects.push(ai(1)));
+        let turn = hold(&site).await;
+        let leases = site.watch(1, 2);
+        tokio::time::sleep(every / 2).await;
+        drop(turn);
+        let from = Instant::now();
+        while leases[1].snapshot().state != Phase::Live {
+            tokio::time::sleep(STEP).await;
+        }
+        // The first's request, and then that point asked alone.
+        let most = one * (u32::from(requests.1) + 2) + STEP;
+        assert!(from.elapsed() <= most, "{requests:?}: {:?}", from.elapsed());
+        drop(leases);
+        site.stop().await;
+    }
+}

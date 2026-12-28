@@ -128,3 +128,31 @@ async fn a_slot_that_cannot_be_read_first_is_left() {
     );
     assert_eq!(desk.entries().len(), 1, "kept");
 }
+
+/// The write of a revert is a request of its own beside the read: it goes
+/// by the rate too, and the device is held between the two.
+#[tokio::test(start_paused = true)]
+async fn a_revert_writes_by_the_rate_after_its_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = lab().await;
+    let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
+    ours(&mut desk, &lab).await;
+    lab.rate = RequestLimits::new(1);
+    lab.sent.clear();
+    let from = tokio::time::Instant::now();
+    let revert = desk.revert(&lab.client, &lab.rate, &Armed, |_| true);
+    let other = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let _turn = lab.rate.turn(&at(&A)).await.unwrap();
+        from.elapsed().as_secs()
+    };
+    let (done, other) = tokio::join!(revert, other);
+    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
+    let (rp, wp) = (
+        ConfirmedServiceChoice::READ_PROPERTY,
+        ConfirmedServiceChoice::WRITE_PROPERTY,
+    );
+    assert_eq!(requests(&lab.sent), [(rp, A.to_vec()), (wp, A.to_vec())]);
+    // The read at once, the write a second later, and then the other.
+    assert_eq!(other, 2);
+}

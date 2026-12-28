@@ -14753,7 +14753,8 @@ target grammar
 (`target`), object, property and value parsing (`parse`), display text
 (`format`, `label`; `format::alarms` renders alarm and event summaries),
 request limits (`limits`: the global rate cap, the one request per device
-gate and per-caller accounts), watching points (`watch`: `Client::watch`
+gate, the turn on the path to a network behind a router and per-caller
+accounts), watching points (`watch`: `Client::watch`
 and the hub under it, [watching points](#watching-points)), the high-level
 client (`client`), device identity (`device`) and offline frame summaries
 (`decode`: a B/IP, B/IPv6, BACnet/SC or MS/TP frame's headers, with the
@@ -14784,8 +14785,9 @@ whose text never offers a lower policy. Every name is the transport's own.
 and `ScTlsSession`.
 `Client::over(low)` wraps a `BACnetClient<T>` already built, and
 `Client::new(client, limits)` an `Arc<BACnetClient<T>>` and an
-`Arc<RequestLimits>` (`RequestLimits::new(per_second)`, 0 for no cap); a
-client is cheap to clone. `client.discover(Discover::local().range(1000..=2000))`
+`Arc<RequestLimits>` (`RequestLimits::new(per_second)`, 0 for no cap,
+[the order of the requests](#the-order-of-the-requests)); a client is cheap
+to clone. `client.discover(Discover::local().range(1000..=2000))`
 sends one Who-Is and returns one `Discovered` per address the scope asked
 covers (an I-Am heard from elsewhere during the wait is no answer) that answered
 within its wait (3 s unless `.wait(..)` says otherwise). With no scope named
@@ -15790,6 +15792,43 @@ makes, which the tool's planner shares.
 | `parse::parse_value_with_priority` and `parse_value_for_with_priority` returning `Option<u8>` | `Option<Priority>` |
 | `bacnet_tool::safety::Effect` with `held_by: Option<u8>` | `bacnet_ops::write::Effect` (re-exported there) with `held_by: Option<Priority>`, and `Effect::Unknown` |
 
+### The order of the requests
+
+Everything that shares one `RequestLimits` waits in the same lines: the
+`Device` handles, the paged reads and the watch hubs of one `Client`. Two
+clients share none. A request to a device waits for three things, in this
+order, and takes the next only once it has the one before:
+
+1. **The device's gate.** One confirmed request at a time to a device.
+2. **The turn on the path, for a device behind a router.** One confirmed
+   request at a time to a network (#3188), as the client sends no more there
+   and the ones behind it would only wait with their places taken. So the
+   requests that wait behind a device that doesn't answer still leave one by
+   one at the rate, not all at once when it is given up. The turn goes to
+   requests [kept together](#requests-kept-together) first, then to the
+   application's own, then to those of the watch hubs. While one of a hub's
+   waits, no two of the application's own go in a row, so a scan of many
+   devices there doesn't stop the watches.
+3. **A place under the rates**, its network's and the global one.
+
+The gate and the turn are held until the answer, the error or the drop of
+the request's future. A request that nobody polls is never given the turn on
+the path, so it stops no network. A Who-Is, a Who-Has and the BBMD reads go
+to no single device: they take a place alone, so a discovery on a network
+doesn't wait behind a silent device there. A renewal of a managed COV
+subscription and a request made on the low-level client take no turn on the
+path: a request that has one can still wait for those in the client.
+
+A caller that paces requests of its own takes `limits.turn(&device).await?`
+for each and holds it for that one. For several with nothing of the
+client's own to the device between them, as a log page's are, it makes the
+turn the next request's with `let turn = limits.again(turn).await?`: that
+keeps the gate, gives the path to whoever waits for it, and takes a new
+place. For a request to no single device it takes
+`limits.without_turn(network).await?`, `network` being the one it goes to if
+that is behind a router. A task that holds a turn for a device behind a
+router and asks for one of another device on that network waits for itself.
+
 ### Requests kept together
 
 A read, a write that depends on it and a read back make sense only with
@@ -15819,8 +15858,10 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   if alone.
 - **The device.** Its gate is held from the first request to the end of the
   future, dropped or done, so no poll, subscription, renewal, cancel or
-  other read of this client goes between. The request that is out when the
-  unit comes ends first, and a renewal that waited already goes first.
+  other read of this client goes between. Behind a router the path isn't:
+  requests to other devices there go between them, but no more than the one
+  that is out goes before a request that waits. The request that is out when
+  the unit comes ends first, and a renewal that waited already goes first.
 - **The rates.** Each request takes the next place that hasn't begun, under
   its network's rate and the global one, and the places booked behind it
   move back by one: the rates hold. No place is kept while an answer is
@@ -15828,9 +15869,10 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   a unit and the first request of one.
 - **The longest time.** `TogetherOptions::longest`, by default four times the
   client's APDU timeout with its retries, counts from when the unit has the
-  gate. After it the gate is free, whether or not the future is polled, and
-  the future's next request fails. One that is out by then isn't cut off. The
-  call needs a Tokio runtime, whose task ends the longest time.
+  gate, and behind a router from when its first request could also have its
+  turn on the path. After it the gate is free, whether or not the future is
+  polled, and the future's next request fails. One that is out by then isn't
+  cut off. The call needs a Tokio runtime, whose task ends the longest time.
 - **A future nobody polls.** As with any request, one of the future's that is
   out keeps its device's gate until the future is polled on or dropped. So
   does a request to another device that waits for its turn there, once that
@@ -15858,13 +15900,14 @@ polls wait for its end. A point's renewal that waits for longer than the
 subscription's renewal margin comes late.
 
 A front end with no `Client` calls `RequestLimits::together(&address, longest,
-future)`, which its `turn`s and `slot`s take part in. Those two and `acquire`
+future)`, which its `turn`, `again` and `without_turn` take part in. They
 return a `Result` for it; outside such a call they never fail.
 
 | Was | Now |
 |---|---|
 | `limits.turn(&device).await`, a `Turn` | `limits.turn(&device).await?`, a `Result<Turn, TogetherError>` |
-| `limits.slot(network).await` and `limits.acquire().await` | the same with `?`, a `Result<(), TogetherError>` |
+| `limits.slot(network).await` before a later request in one `Turn` | `turn = limits.again(turn).await?` |
+| `limits.slot(network).await` and `limits.acquire().await` before a request to no single device | `limits.without_turn(network).await?`, a `Result<(), TogetherError>` |
 
 ### Inventory
 

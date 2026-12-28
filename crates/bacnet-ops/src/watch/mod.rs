@@ -306,6 +306,10 @@ mod takeover_tests;
 #[cfg(test)]
 mod test_lab;
 #[cfg(test)]
+mod test_site;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod together_tests;
+#[cfg(test)]
+mod turn_tests;
