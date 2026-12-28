@@ -285,9 +285,9 @@ impl RequestLimits {
     /// lets them go first, giving up what they wait for and its slot if it
     /// had them and hasn't gone. On the path new units, requests like this
     /// one and those of a watch [`Hub`](crate::watch::hub::Hub) go in turn
-    /// where all of them wait, in this order at first, but after one of the
-    /// other two that was out for a second or longer the next unit goes
-    /// first. So this one waits there for the request that is out, for units
+    /// where all of them wait, in this order at first; but once a request
+    /// like this one or a hub's was out for a second or longer, a unit is
+    /// next. So this one waits there for the request that is out, for units
     /// that have begun, and then, for itself and for each like it that came
     /// before, for one more unit and one request of a hub's at the most.
     ///
