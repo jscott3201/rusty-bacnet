@@ -164,6 +164,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 Some(*process)
             })
             .collect();
+        // Those the last poll didn't come to.
+        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
+        self.split(&mut due);
         if due.is_empty() {
             if self.asks_alone() {
                 self.schedule.started(now, false);
@@ -173,9 +176,6 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return None;
         }
-        // Those the last poll didn't come to.
-        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
-        self.split(&mut due);
         let asked = Asked {
             due: self.schedule.started(now, false),
             at: now,
@@ -203,6 +203,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         self.asked_together(&polled);
         let now = Instant::now();
+        self.asked_along(polled.unnamed, false);
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
         let foreign = self.poll_identity(&polled);
@@ -210,7 +211,8 @@ impl<T: TransportPort + 'static> Device<T> {
             // Before the request it left unanswered, if that didn't ask: so
             // the question, lost as a probe after that, is doubtful.
             let lost = polled.found.as_ref().filter(|found| !found.rode);
-            self.line.named(lost.map_or(now, |found| found.asked.1));
+            self.line
+                .named_in_poll(lost.map_or(now, |found| found.asked.1));
         }
         let every = self.inner.options.poll_every;
         self.schedule.ended(now, every);

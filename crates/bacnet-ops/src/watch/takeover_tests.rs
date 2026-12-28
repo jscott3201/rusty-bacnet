@@ -411,8 +411,10 @@ async fn a_receiver_behind_on_the_table_still_drops_another_senders_notification
 }
 
 /// A device that refuses a read by the wildcard instance is asked by the
-/// watched instance instead: the first ask costs two reads (the refusal is
-/// remembered for the address), a later one, after the wait, one.
+/// watched instance instead: an ask costs two reads (the refusal is
+/// remembered for the address), and so does the one for the first
+/// announcement since, which may be of another device than the one that
+/// refused. A later one, after the wait, costs one.
 #[tokio::test(start_paused = true)]
 async fn a_device_refusing_the_wildcard_is_asked_by_its_instance() {
     let lab = Lab::start(WatchOptions::default()).await;
@@ -424,12 +426,14 @@ async fn a_device_refusing_the_wildcard_is_asked_by_its_instance() {
     assert_eq!(lab.sent(READ_PROPERTY, from), 2);
     assert_eq!(refuted(&lab), 1);
     assert!(lab.client.wildcard_refused(&lab_at()));
-    let from = Instant::now();
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    lab.announce(LAB + 1);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(lab.sent(READ_PROPERTY, from), 1, "by its instance only");
-    assert_eq!(refuted(&lab), 2);
+    for (refutes, reads, wait) in [(2, 2, 60), (3, 1, 120)] {
+        let from = Instant::now();
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        lab.announce(LAB + 1);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(lab.sent(READ_PROPERTY, from), reads, "ask {refutes}");
+        assert_eq!(refuted(&lab), refutes);
+    }
     assert_eq!(lease.snapshot().state, Phase::Live);
     drop(lease);
     lab.stop().await;

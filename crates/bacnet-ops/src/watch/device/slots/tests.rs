@@ -15,11 +15,12 @@ use bacnet_transport::test_transport::TestTransport;
 use bytes::Bytes;
 use tokio::time::Instant;
 
-use super::super::super::Why;
-use super::super::super::jobs::CancelEnd;
-use super::super::super::shared::Running;
-use super::super::super::test_lab::LAB;
-use super::super::bare::{add, bare, entry, lab};
+use super::super::super::jobs::{CancelEnd, Skipped};
+use super::super::super::name_refusal_tests::following;
+use super::super::super::shared::{Running, Shared};
+use super::super::super::test_lab::{LAB, lab_at};
+use super::super::super::{PointOptions, Why};
+use super::super::bare::{add, bare, entry, lab, subscribed};
 use super::super::moves::give_up;
 use super::super::{Device, Done, Holder, Mode, Op};
 use super::Lingering;
@@ -97,6 +98,52 @@ async fn a_lingering_subscription_holds_its_slot() {
     device.lingering.let_go(9, true);
     assert!(!device.may_subscribe(2) && !device.lingering.uncancelled(9));
     drop(device);
+    lab.stop().await;
+}
+
+/// A following point's last lease goes just as its device gives no name:
+/// it ends as any point that leaves does. A subscription of it, renewed
+/// until then or one that an earlier start may have left, is cancelled, and
+/// counts until that is answered. One that holds none is done.
+#[tokio::test(start_paused = true)]
+async fn a_point_that_leaves_as_its_device_gives_no_name_is_cancelled() {
+    let lab = lab(Some(1)).await;
+    let modes = [
+        ("subscribed", None, false, true),
+        ("polled, lingers", Some(Mode::Polled), true, true),
+        ("starting, lingers", Some(Mode::Starting), true, true),
+        ("polled", Some(Mode::Polled), false, false),
+        ("starting", Some(Mode::Starting), false, false),
+    ];
+    for (what, mode, lingers, cancelled) in modes {
+        let mut device = bare(&lab);
+        let starting = matches!(mode, Some(Mode::Starting));
+        match mode {
+            Some(mode) => _ = add(&mut device, 1, 0, mode),
+            None => subscribed(&lab, &mut device, 1).await,
+        }
+        let row = device.rows.get_mut(&1).unwrap();
+        let point = (following(1), PointOptions::default());
+        row.shared = Arc::new(Shared::new(point, (1, 0), 4, lab_at()));
+        // Told as its start was out, or not yet.
+        row.removing = starting;
+        row.shared.stop();
+        if lingers {
+            device.lingering.lapses(1);
+        }
+        device.unconfirmed(1, Skipped::Unconfirmed);
+        assert!(device.rows.is_empty(), "{what}");
+        let cancels = device
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::Cancel { .. }));
+        assert_eq!(cancels.count(), usize::from(cancelled), "{what}");
+        add(&mut device, 2, 1, Mode::Polled).capped = true;
+        assert_eq!(device.may_subscribe(2), !cancelled, "{what}: it counts");
+        device.lingering.cancelled(1, true);
+        assert!(device.may_subscribe(2), "{what}");
+        drop(device);
+    }
     lab.stop().await;
 }
 

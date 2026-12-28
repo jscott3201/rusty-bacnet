@@ -40,7 +40,7 @@ pub(super) async fn latest(watch: &mut Watch) -> Option<Update> {
 
 /// Updates until `done` holds for one, within ten minutes of the paused
 /// clock.
-pub(super) async fn until(watch: &mut Watch, done: impl Fn(&Update) -> bool) -> Update {
+pub(crate) async fn until(watch: &mut Watch, done: impl Fn(&Update) -> bool) -> Update {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     loop {
         let update = tokio::time::timeout_at(deadline, watch.next())

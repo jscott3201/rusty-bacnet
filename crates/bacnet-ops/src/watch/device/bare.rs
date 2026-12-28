@@ -64,6 +64,7 @@ pub(super) fn add(
         target: Some(Station::local(&[2])),
         removing: false,
         moved: None,
+        unsaid: false,
         resubscribe: None,
         capped: false,
         checked: None,
