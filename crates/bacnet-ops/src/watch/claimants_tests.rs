@@ -4,16 +4,19 @@
 //! responder elsewhere, an impostor's own host, ends no watch); timing
 //! out, the points are given up as moved; another device, they are given
 //! up for it, then said to have moved; the link failing the ask, nothing
-//! changes. The reads' pace belongs to the watched address, whichever
-//! addresses are named.
+//! changes. A point given up at the address doesn't save the question. The
+//! reads' pace belongs to the watched address, whichever addresses are
+//! named.
 
 use std::time::Duration;
 
-use super::State;
+use bacnet_types::enums::ConfirmedServiceChoice;
+
 use super::move_cue_tests::{Handle, Lab, moved_to};
-use super::stream_tests::{number, until};
+use super::stream_tests::{number, ready, until};
+use super::{State, Why};
 use crate::device::ClientEvent;
-use crate::device::test_bus::{N, at, server, settle, stop};
+use crate::device::test_bus::{N, at, requests, server, settle, stop};
 
 /// A responder at station 3 answers as the watched device, and the forged
 /// pair names it there. Station 2 answered the hub's ask about the forged
@@ -205,5 +208,68 @@ async fn an_ask_the_link_fails_changes_nothing() {
     );
     lab.goes_on(35.0).await;
     lab.none_given_up(1).await;
+    lab.stop().await;
+}
+
+/// Another device took station 2, so the point following the one before it
+/// is given up there, and the new device is watched by the address. One of
+/// the hub's requests is lost, station 4 names itself the new device, and
+/// by the time it is read, everything at station 2 is answered again. The
+/// point given up doesn't make station 2 a failing address (#2833): it is
+/// asked too, and the healthy points stay.
+#[tokio::test(start_paused = true)]
+async fn a_point_given_up_doesnt_end_the_watches_of_the_new_device() {
+    const TAKER: u32 = N + 1;
+    let mut lab = Lab::new(Handle::Follows).await;
+    let reads = |lab: &Lab, station| {
+        let read = ConfirmedServiceChoice::READ_PROPERTY;
+        requests(&lab.sent, read, station)
+    };
+    stop(vec![lab.servers.remove(0)]).await;
+    let taker = server(lab.bus.port(2), TAKER, "taker").await;
+    lab.servers.push(taker);
+    lab.bus.i_am(2, TAKER);
+    let replaced = State::Unreachable {
+        why: Why::Replaced {
+            watched: N,
+            found: TAKER,
+        },
+    };
+    until(&mut lab.watch, |u| u.state == replaced).await;
+    let there = lab.client.device(at(2)).await.unwrap();
+    let watch = |point: &str| lab.client.watch([there.point(point).unwrap()]).unwrap();
+    let mut healthy = watch("ai:1");
+    until(&mut healthy, |u| u.state == State::Subscribed).await;
+    // Past the waits after the questions so far.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+
+    // Nothing answers at station 3, whose read takes the first turn: the
+    // next one is a minute later.
+    lab.bus.i_am(3, N);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(reads(&lab, 3) > 0, "looked at");
+    let elsewhere = server(lab.bus.port(4), TAKER, "elsewhere").await;
+    lab.servers.push(elsewhere);
+    lab.bus.i_am(2, N + 5);
+    lab.bus.i_am(4, TAKER);
+    settle().await;
+    // The new point's first read is answered, its subscription lost.
+    lab.bus.lose_after(2, 1, 1);
+    let mut lost = watch("ai:1 out-of-service");
+    let unreachable = |state: &State| matches!(state, State::Unreachable { .. });
+    until(&mut lost, |u| unreachable(&u.state)).await;
+    until(&mut lost, |u| matches!(u.state, State::Polled { .. })).await;
+    assert_eq!(reads(&lab, 4), 0, "it waits for its turn");
+    let before = reads(&lab, 2);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(reads(&lab, 4) > 0, "looked at");
+    assert!(reads(&lab, 2) > before, "asked too");
+    for watch in [&mut healthy, &mut lost] {
+        while let Some(update) = ready(watch) {
+            let gone = matches!(update.state, State::Gone { .. });
+            assert!(!gone && update.at == at(2), "{update:?}");
+        }
+    }
+    drop((healthy, lost));
     lab.stop().await;
 }
