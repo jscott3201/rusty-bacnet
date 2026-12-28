@@ -33,8 +33,9 @@ const SEEDS: Range<u64> = 0..4;
 
 /// Those of the first 240 that found a hub at fault as #3188 was written, and
 /// the phase each found it in, which is its last here; and a few of
-/// devices that abort the question which instance they are ([`ABORTING`]).
-const FOUND: [Run; 14] = [
+/// devices that abort the question which instance they are ([`ABORTING`],
+/// [`FAR`]).
+const FOUND: [Run; 16] = [
     // It asked without end, or asked no silent object again, once the device
     // refused a question it had ignored.
     (130, 2),
@@ -57,6 +58,10 @@ const FOUND: [Run; 14] = [
     (1_036, 0),
     // It refused the question, and is asked again once the hour is over.
     (1_039, 2),
+    // Without ReadPropertyMultiple, and polled each five minutes, it aborts
+    // the question, or refuses it ([`FAR`]).
+    (2_002, 0),
+    (2_024, 0),
 ];
 
 /// The seeds from here on are of devices that abort the question which

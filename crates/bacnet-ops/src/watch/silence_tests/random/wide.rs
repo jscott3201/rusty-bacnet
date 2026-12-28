@@ -19,7 +19,7 @@ const SEEDS: Range<u64> = 0..4;
 /// faults were fixed, and the phase each found it in, which is its last here;
 /// and a few of devices that abort the question which instance they are
 /// ([`ABORTING`]).
-const FOUND: [Run; 12] = [
+const FOUND: [Run; 14] = [
     // A quick answer had healthy points taken for silent objects.
     (83, 4),
     (230, 1),
@@ -40,6 +40,10 @@ const FOUND: [Run; 12] = [
     (1_026, 1),
     // It refused the question, and is asked again once the hour is over.
     (1_036, 1),
+    // Without ReadPropertyMultiple, and polled each five minutes, it aborts
+    // the question, or refuses it to two hubs ([`FAR`]).
+    (2_015, 0),
+    (2_027, 0),
 ];
 
 /// The last phase of a run.
@@ -220,7 +224,7 @@ async fn run((seed, last): Run) {
         max_subscriptions: (subscribed > 0).then_some(subscribed),
         silent_after: 1 + u8::try_from(rng.below(2)).unwrap(),
         poll_every: every,
-        check_every: rng.chance(30).then_some(MINUTE),
+        check_every: rng.chance(30).then_some(every.max(MINUTE)),
         ..values()
     };
     let rpm = rng.chance(if rng.far { 50 } else { 85 });
@@ -385,7 +389,8 @@ async fn run((seed, last): Run) {
 
         // How often to ask is known from the time before, unless the device
         // was quicker meanwhile; and only the silent object is in doubt,
-        // unless a few of the requests were lost.
+        // unless a few of the requests were lost. That bound counts on polls
+        // no further apart than a silent device's waits.
         let obscures = |fault: &Fault| {
             matches!(
                 fault,
@@ -397,7 +402,8 @@ async fn run((seed, last): Run) {
             )
         };
         let one_hub = watched.hubs.len() == 1;
-        let known = phase > 0 && rpm && one_hub && !faults.iter().any(obscures);
+        let near = every <= MINUTE;
+        let known = phase > 0 && rpm && one_hub && near && !faults.iter().any(obscures);
         let healed = Instant::now();
         // By then the last request that went before has timed out, and the
         // probe after it is answered, at once by some slow devices; a
