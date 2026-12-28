@@ -50,8 +50,11 @@
 //!
 //! A confirmed point that has to start again, as its subscription wasn't
 //! taken, say, needs that name again if the client has forgotten it. It does
-//! once another device is announced at the address, and then another may be
-//! there: with no name for its last answer, the point waits too.
+//! once another device is announced at the address, and once the discovery
+//! table loses the row there, ten minutes after it last heard of the device.
+//! After either, another device may be there: with no name for its last
+//! answer, the point waits too. One that is only polled runs on when its
+//! device comes back, as it doesn't start again for that.
 //!
 //! What a start does, nothing having named the device to the client before:
 //!

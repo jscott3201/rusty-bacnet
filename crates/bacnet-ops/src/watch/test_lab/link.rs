@@ -174,7 +174,7 @@ pub(super) fn link(
         })
         .intercept(move |frame| {
             let verdict = if frame.broadcast {
-                true
+                !quirks.away.load(Ordering::Relaxed)
             } else {
                 forwards(&frame, &quirks, &sent, &injecting)
             };

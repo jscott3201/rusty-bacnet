@@ -2,6 +2,7 @@
 //! client link that records what it sends and can play a misbehaving
 //! device (silent, refusing RPM, failing batches, swallowing subscriptions).
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -181,6 +182,13 @@ impl Lab {
             link,
             rest: None,
         }
+    }
+
+    /// Whether the device is off the link: it gets nothing, a broadcast
+    /// neither, and its row in the client's table ages.
+    pub(super) fn off_the_link(&self, away: bool) {
+        self.quirks.muted.store(away, Ordering::Relaxed);
+        self.quirks.away.store(away, Ordering::Relaxed);
     }
 
     /// Give the client's discovery table a router to [`routed_at`]'s

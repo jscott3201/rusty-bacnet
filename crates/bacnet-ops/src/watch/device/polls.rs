@@ -164,6 +164,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 Some(*process)
             })
             .collect();
+        // Those the last poll didn't come to.
+        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
+        self.split(&mut due);
         if due.is_empty() {
             if self.asks_alone() {
                 self.schedule.started(now, false);
@@ -173,9 +176,6 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return None;
         }
-        // Those the last poll didn't come to.
-        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
-        self.split(&mut due);
         let asked = Asked {
             due: self.schedule.started(now, false),
             at: now,

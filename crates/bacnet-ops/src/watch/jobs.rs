@@ -130,7 +130,8 @@ pub(super) struct Asking {
     pub(super) mute: Vec<Asked>,
 }
 
-/// Why nothing was read for a following point's start (#2795).
+/// Why nothing of a point's start was taken (#2795): a following one's, but
+/// for the first of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Skipped {
     /// The device at the address named another instance (`before`).
@@ -330,12 +331,14 @@ pub(super) async fn start<T: TransportPort + 'static>(
         }
         known => (known, said.is_some()),
     };
-    // Nothing of the start is a following point's, and nothing is asked of
-    // the device, when the device there named another instance, or its last
-    // answer to that was no name ([`naming`](super::device::naming)): a read
-    // of the instance's own Device object names nothing, and no address the
-    // device left was asked. The first read's values are dropped.
-    let skipped = match follows {
+    // Nothing of the start is the point's, and nothing more is asked of the
+    // device, when the device there named another instance than a following
+    // point's, or than an answer named for a pinned one; or, for a following
+    // point, when its last answer to that was no name
+    // ([`naming`](super::device::naming)): a read of the instance's own
+    // Device object names nothing, and no address the device left was asked.
+    // The first read's values are dropped.
+    let skipped = match follows.or_else(|| shared.confirmed()) {
         Some(own) if vouched && before.is_some_and(|found| found != own) => {
             Some(Skipped::Elsewhere)
         }

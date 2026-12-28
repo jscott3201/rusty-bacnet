@@ -140,7 +140,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::Source;
-use super::super::jobs::{self, Answer, Polled, Restart, Started};
+use super::super::jobs::{self, Answer, Polled, Restart, Skipped, Started};
 use super::super::shared::{Alias, Running};
 use super::super::support::NameAnswer;
 use super::moves::give_up;
@@ -808,19 +808,20 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Whether `started`, the start of `process`, was answered while the
     /// table named another instance at the address than the point's (and
-    /// the device's last word doesn't say otherwise), or, for a following
-    /// point, while the device there had named another instance itself,
-    /// and the device is being asked which it is. Then nothing of the start
-    /// is the point's (its subscription, if it made one, isn't kept), and
-    /// the point waits for that answer; between asks, the start stands.
+    /// the device's last word doesn't say otherwise), and the device is being
+    /// asked which it is; or, for a following point or one an answer had
+    /// named a device for, while the device there had named another instance
+    /// itself. Then nothing of the start is the point's (its subscription,
+    /// if it made one, isn't kept), and the point waits for that answer, or
+    /// is given up; between asks, the start stands.
     pub(super) fn started_elsewhere(&mut self, process: u32, started: &Started) -> bool {
-        // A following point's instance is its own (#2795): the device's own
-        // word naming another is another device there, never the point's.
-        let follows = self
-            .rows
-            .get(&process)
-            .is_some_and(|row| row.shared.point.device.instance().is_some());
-        let found = match (follows, started.before, started.vouched) {
+        // The device's own word naming another is another device there, never
+        // the point's: a following one's, whose instance is its own (#2795),
+        // or a pinned one's whose start ended on that word.
+        let row = self.rows.get(&process);
+        let decides = started.skipped == Some(Skipped::Elsewhere)
+            || row.is_some_and(|row| row.shared.point.device.instance().is_some());
+        let found = match (decides, started.before, started.vouched) {
             (true, Some(before), true) => Some(before),
             _ => started.instance,
         };
@@ -836,8 +837,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let (Some(watched), Some(found)) = (identity, found) else {
             return false;
         };
-        // The device's own word, for a following point, is never stale.
-        if watched == found || (stale && !(follows && vouched)) {
+        // Its own word is never stale.
+        if watched == found || (stale && !(decides && vouched)) {
             return false;
         }
         // Not the point's, but the device may hold it until it lapses.
@@ -849,12 +850,13 @@ impl<T: TransportPort + 'static> Device<T> {
             self.finish(row);
             return true;
         }
-        if follows && vouched {
+        if decides && vouched {
             // The device here named itself another instance, answering
-            // the client: the followed device isn't here. Nothing of the
+            // the client: the point's device isn't here. Nothing of the
             // start is the point's (it asked no subscription, `jobs::start`),
-            // and the point is unreachable here, replaced as the device's
-            // answer says, while the hub looks for its device.
+            // and the point is given up here, replaced as the device's
+            // answer says; a following one while the hub looks for its
+            // device.
             row.mode = Mode::Held;
             self.check(found);
             return true;
