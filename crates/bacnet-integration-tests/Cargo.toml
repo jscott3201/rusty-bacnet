@@ -100,6 +100,13 @@ path = "../../examples/rust/readme_server.rs"
 name = "support-tables"
 path = "support_tables_write.rs"
 
+# The probe of the manual check against the C bacnet-stack (#3263), which
+# scripts/interop/bacnet-stack/run.sh runs. It is here so that the
+# workspace's lint and builds keep it working.
+[[example]]
+name = "interop-bacnet-stack"
+path = "../../scripts/interop/bacnet-stack/probe.rs"
+
 # The website's samples (website/examples, #2648): these bins and
 # src/bin/guide-first-read.rs and guide-pics.rs compile them as displayed.
 # A sample still on the release is its files at the release's tag. When a

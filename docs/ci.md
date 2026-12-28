@@ -1025,6 +1025,29 @@ CI run; this is the check against a kernel's NAT.
   only, like the emulation check. Its job is named "NAT (manual): ...", so
   it never stands in for CI OK or Native OK.
 
+### Interoperability with the C bacnet-stack (manual)
+
+`scripts/interop/bacnet-stack/run.sh` runs our client, alone and in a node,
+against another BACnet stack (#3263): it fetches the
+[C bacnet-stack](https://github.com/bacnet-stack/bacnet-stack) at a pinned
+commit, builds its example server, starts it on loopback, and checks
+segmented reads, requests in segments and confirmed COV notifications
+datagram by datagram. That server proposes a window of 32 for an answer in
+segments, where our own proposes one, so the check finds faults that the
+tests against our own server can't show (#3256). What it covers, a recorded
+run, and the licences of that stack, of which this repository holds nothing,
+are in [its README](../scripts/interop/bacnet-stack/README.md).
+
+- **Locally:** `bash scripts/interop/bacnet-stack/run.sh` (Linux or macOS,
+  with git, CMake, a C compiler, Python 3 and access to GitHub). It stops the
+  server and removes its folder when it ends.
+- **On GitHub:** `.github/workflows/interop-bacnet-stack.yml`,
+  `workflow_dispatch` only, like the NAT check. Its job is named "Interop
+  (manual): ...", so it never stands in for CI OK or Native OK.
+- **The probe** is an example of `bacnet-integration-tests`, so every CI run
+  still lints and builds it, and `tests/interop_exchange.rs` there tests its
+  check of the datagrams.
+
 ### Perf counts (manual)
 
 `scripts/perf/perf_counts.py` compares two commits by callgrind
