@@ -50,6 +50,56 @@ since it would show nothing then.
 Not covered: a request or a notification in segments from the peer to us. This
 stack doesn't send those.
 
+## Recorded runs
+
+On 2026-12-28, on macOS 27.4 (arm64), of commit
+`f0194a24449a76e6bbd7b1183f34bb83d5857eb3` of this repository, exit status 0:
+
+```text
+peer: DEVICE,1234, BACnet Stack at SourceForge, GNU, 1.5.0.rc1, PROTOCOL_REVISION Unsigned(24)
+ok     client  480 octets, object list: 615 of 615 objects in 1.5ms; request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6]
+ok     client  480 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 1.6ms; request in 3 segments, answer in 8 segments, window proposed 32, acknowledged [0, 7]
+ok     client  480 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.4ms; request in 5 segments, answer in 17 segments, window proposed 32, acknowledged [0, 16]
+ok     client  480 octets, confirmed COV: notified of 0 and, once written, 10; each acknowledged once, before the next
+ok     node    480 octets, object list: 615 of 615 objects in 481.5µs; request whole, answer in 7 segments, window proposed 32, acknowledged [0, 6]
+ok     node    480 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 842.8µs; request in 3 segments, answer in 8 segments, window proposed 32, acknowledged [0, 7]
+ok     node    480 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 1.4ms; request in 5 segments, answer in 17 segments, window proposed 32, acknowledged [0, 16]
+ok     node    480 octets, confirmed COV: notified of 10 and, once written, 20; each acknowledged once, before the next
+ok     client 1476 octets, object list: 615 of 615 objects in 411.9µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     client 1476 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 518.7µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     client 1476 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 947.8µs; request in 2 segments, answer in 6 segments, window proposed 32, acknowledged [0, 5]
+ok     client 1476 octets, confirmed COV: notified of 20 and, once written, 30; each acknowledged once, before the next
+ok     node   1476 octets, object list: 615 of 615 objects in 415.2µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     node   1476 octets, ReadPropertyMultiple of 100 objects: 200 of 200 values in 556.9µs; request whole, answer in 3 segments, window proposed 32, acknowledged [0, 2]
+ok     node   1476 octets, ReadPropertyMultiple of 200 objects: 400 of 400 values in 993.5µs; request in 2 segments, answer in 6 segments, window proposed 32, acknowledged [0, 5]
+ok     node   1476 octets, confirmed COV: notified of 30 and, once written, 40; each acknowledged once, before the next
+```
+
+"Acknowledged" lists the segments of the answer that our end acknowledged:
+here the first and the final one, since no answer fills the window of 32.
+
+The same commit gave the same segments and acknowledgements on Linux the same
+day (Debian 13, arm64, in a container), each read within 3 ms.
+
+Two runs with a fault put into the client on purpose, both with exit status 1:
+
+- Without the change for #3256, all 12 reads failed and the 4 COV cases passed.
+  Each read got its values whole, after 5.0 s:
+
+  ```text
+  FAILED client  480 octets, object list: answer: segment 0 came again, not yet acknowledged (615 of 615 objects in 5.0s)
+  ```
+
+- Without the acknowledgement of a confirmed notification, the 4 COV cases
+  failed and the 12 reads passed:
+
+  ```text
+  FAILED client  480 octets, confirmed COV: 0 came after 0, written was 10; notification 6 came again, not yet acknowledged
+  ```
+
+These runs show the exchanges above between this client and that server, and
+nothing beyond them.
+
 ## The peer
 
 The commit is `d34782cc03c97a3fbccb47f103f8edfa25f4244f` of 2025-11-18, on the
