@@ -50,6 +50,8 @@ mod first_read;
 mod first_read_source;
 #[path = "frame_tap.rs"]
 mod frame_tap;
+#[path = "interop_exchange.rs"]
+mod interop_exchange;
 #[path = "ipv6_network_numbers.rs"]
 mod ipv6_network_numbers;
 #[path = "local_apdu_capacity.rs"]

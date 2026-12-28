@@ -1,0 +1,51 @@
+name: Interop with the C bacnet-stack
+
+# Runs scripts/interop/bacnet-stack/run.sh: our client, alone and in a node,
+# against the example server of the C bacnet-stack, which the script fetches
+# at a pinned commit and builds. It checks segmented reads, requests in
+# segments and confirmed COV notifications datagram by datagram (#3263). See
+# README.md beside the script.
+#
+# A manual check, run at intervals: workflow_dispatch is its only trigger,
+# so no push, pull request or schedule ever runs it. Its job's name starts
+# with "Interop (manual):", so it can't pass for CI OK or Native OK, and
+# scripts/release/ci_gate.py reads only ci.yml and native-tests.yml runs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  bacnet-stack:
+    name: "Interop (manual): client and node against the C bacnet-stack"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in ci.yml: the channel rust-toolchain.toml pins, with the
+      # components it lists.
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+          components=$(sed -n 's/^components = \[\(.*\)\]$/\1/p' rust-toolchain.toml | tr -d '" ')
+          [[ $channel =~ ^[0-9A-Za-z.-]+$ && $components =~ ^[a-z,-]+$ ]] \
+            || { echo "::error::no channel or components line in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component "$components"
+          rustup default "$channel"
+          rustc -vV
+      # The runner image has CMake and a C compiler.
+      - name: Build both ends and run the probe
+        run: bash scripts/interop/bacnet-stack/run.sh
