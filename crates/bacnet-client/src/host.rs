@@ -25,6 +25,9 @@
 //! - [`with_known_router`]: the watch hub's subscriptions start by it, so
 //!   one goes the way the hub kept when the client has forgotten the device
 //!   (#3188).
+//! - [`renewal_error`]: by it the hub tells a device that refused a renewal
+//!   from one that didn't answer it, and from a renewal that never went out
+//!   (#3188).
 //! - [`device_table_full_for`] and [`device_answer_dropped`]: how
 //!   `bacnet-ops`'s placement of a device by its instance tells an answer
 //!   the full discovery table dropped from a device that didn't answer, and
@@ -45,7 +48,10 @@ use bacnet_types::error::Error;
 use crate::client::outcome::Origin;
 pub use crate::client::source_audit::{AuditedRequest, SourceAuditor};
 pub use crate::client::source_audit_targets::{AuditTarget, AuditedOutcome};
-use crate::client::{BACnetClient, ClientConfig, ClientOptions, ManagedCovSubscriptionOptions};
+use crate::client::{
+    BACnetClient, ClientConfig, ClientOptions, ManagedCovSubscription,
+    ManagedCovSubscriptionOptions,
+};
 
 /// Run `request`, work the stack does for itself, so that the record of
 /// every request the client sends while polling it names `origin`
@@ -101,6 +107,17 @@ pub fn with_known_router(
 ) -> ManagedCovSubscriptionOptions {
     options.known_router = Some(router);
     options
+}
+
+/// Why `managed`'s renewal failed: the error whose text
+/// [`ManagedCovSubscriptionEvent::RenewalFailed`] carries, there once that
+/// event is.
+///
+/// For the workspace's own crates.
+///
+/// [`ManagedCovSubscriptionEvent::RenewalFailed`]: crate::client::ManagedCovSubscriptionEvent::RenewalFailed
+pub fn renewal_error(managed: &ManagedCovSubscription) -> Option<&Error> {
+    managed.renewal_error()
 }
 
 /// Whether an answer to `client`'s Who-Is for `instance` alone, sent at

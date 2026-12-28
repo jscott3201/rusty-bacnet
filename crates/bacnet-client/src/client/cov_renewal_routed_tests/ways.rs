@@ -6,12 +6,14 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use bacnet_encoding::apdu::RejectPdu;
 use bacnet_services::cov::SubscribeCOVPropertyRequest;
 use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::enums::{AbortReason, RejectReason};
 
 use super::*;
 use crate::client::routed_path_limit_tests::inject_apdu;
-use crate::host::with_known_router;
+use crate::host::{renewal_error, with_known_router};
 
 /// Another router to the station's network.
 const OTHER: [u8; 1] = [0x03];
@@ -28,12 +30,15 @@ enum Asked {
 }
 
 /// A client, and the requests it sent, each acknowledged at once by the
-/// station through whatever it was sent to, but for `dead`.
+/// station through whatever it was sent to, but for `dead` and `refused`.
 struct Link {
     client: Arc<BACnetClient<TestTransport>>,
     sent: mpsc::UnboundedReceiver<Sent>,
     /// A router that passes nothing on.
     dead: Arc<AtomicU8>,
+    /// A router behind which another station has the address, which refuses
+    /// the service.
+    refused: Arc<AtomicU8>,
 }
 
 fn asked(service: ConfirmedServiceChoice, request: &[u8]) -> Asked {
@@ -56,6 +61,8 @@ impl Link {
         let (log, sent) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicU8::new(0));
         let down = Arc::clone(&dead);
+        let refused = Arc::new(AtomicU8::new(0));
+        let refuses = Arc::clone(&refused);
         let transport = TestTransport::builder()
             .local_mac(&CLIENT)
             .inbound(inbound_rx)
@@ -68,15 +75,21 @@ impl Link {
                 let asked = asked(request.service_choice, &request.service_request);
                 let _ = log.send((frame.mac.clone(), to.clone(), asked));
                 let answered = frame.mac[..] != [down.load(Ordering::Relaxed)];
+                let answer = match frame.mac[..] == [refuses.load(Ordering::Relaxed)] {
+                    true => Apdu::Reject(RejectPdu {
+                        invoke_id: request.invoke_id,
+                        reject_reason: RejectReason::UNRECOGNIZED_SERVICE,
+                    }),
+                    false => Apdu::SimpleAck(SimpleAck {
+                        invoke_id: request.invoke_id,
+                        service_choice: request.service_choice,
+                    }),
+                };
                 let inbound = inbound.clone();
                 async move {
                     if answered {
-                        let ack = Apdu::SimpleAck(SimpleAck {
-                            invoke_id: request.invoke_id,
-                            service_choice: request.service_choice,
-                        });
                         let from = to.as_ref().map(|(network, mac)| (*network, &mac[..]));
-                        inject_apdu(&inbound, &frame.mac, from, ack).await;
+                        inject_apdu(&inbound, &frame.mac, from, answer).await;
                     }
                     Ok(())
                 }
@@ -93,6 +106,7 @@ impl Link {
             client: Arc::new(client),
             sent,
             dead,
+            refused,
         }
     }
 
@@ -228,16 +242,41 @@ async fn a_failed_renewal_is_the_last_way_too() {
     link.renewed_through(&managed, OTHER).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(managed.is_finished());
-    let failed = managed.last_event();
-    assert!(
-        matches!(
-            failed,
-            Some(ManagedCovSubscriptionEvent::RenewalFailed { .. })
-        ),
-        "{failed:?}"
-    );
+    let timed_out = |error: &Error| {
+        let reason = AbortReason::TSM_TIMEOUT;
+        matches!(error, Error::Remote(RemoteError::Abort { reason: r }) if *r == reason)
+    };
+    assert!(failed(&managed, timed_out));
     link.dead.store(0, Ordering::Relaxed);
     link.cancelled_through(managed, OTHER).await;
+}
+
+/// `managed` ended with a renewal that failed as `error` tells, and its event
+/// has the error's text.
+fn failed(managed: &ManagedCovSubscription, error: impl Fn(&Error) -> bool) -> bool {
+    assert!(managed.is_finished());
+    let failure = renewal_error(managed).expect("an error");
+    let text = failure.to_string();
+    let event = ManagedCovSubscriptionEvent::RenewalFailed { error: text };
+    assert_eq!(managed.last_event(), Some(event));
+    error(failure)
+}
+
+/// A renewal that the station refused has the station's answer as its error.
+#[tokio::test(start_paused = true)]
+async fn a_refused_renewal_has_the_stations_answer() {
+    let mut link = Link::start().await;
+    link.row(Some(ROUTER));
+    let to = Station::remote(NETWORK, &STATION);
+    let managed = link.subscribe(&to, renew_early()).await.unwrap();
+    link.renewed_through(&managed, ROUTER).await;
+    assert!(renewal_error(&managed).is_none());
+    link.refused.store(OTHER[0], Ordering::Relaxed);
+    link.row(Some(OTHER));
+    link.renewed_through(&managed, OTHER).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let refused = |error: &Error| matches!(error, Error::Remote(RemoteError::Reject { .. }));
+    assert!(failed(&managed, refused));
 }
 
 /// The hub's own start: the router it knows is the way while the table has

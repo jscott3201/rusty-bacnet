@@ -1,7 +1,7 @@
 use super::*;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::sync::MutexExt;
-use std::sync::Mutex as StdMutex;
+use std::sync::{Mutex as StdMutex, OnceLock};
 use tokio::sync::oneshot;
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
@@ -199,6 +199,8 @@ pub struct ManagedCovSubscription {
     way: Arc<Way>,
     events_tx: broadcast::Sender<ManagedCovSubscriptionEvent>,
     last_event: Arc<StdMutex<Option<ManagedCovSubscriptionEvent>>>,
+    /// Why the renewal that failed did, set before its event.
+    failure: Arc<OnceLock<Error>>,
     stop_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
@@ -228,6 +230,12 @@ impl ManagedCovSubscription {
     /// Return the latest observed renewal event, if any.
     pub fn last_event(&self) -> Option<ManagedCovSubscriptionEvent> {
         self.last_event.locked().clone()
+    }
+
+    /// The error of [`ManagedCovSubscriptionEvent::RenewalFailed`], whose
+    /// text names it, once the renewal has failed.
+    pub(crate) fn renewal_error(&self) -> Option<&Error> {
+        self.failure.get()
     }
 
     /// Stop renewing and wait for the renewal task to exit.
@@ -426,6 +434,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let events_tx_for_task = events_tx.clone();
         let last_event = Arc::new(StdMutex::new(None));
         let last_event_for_task = Arc::clone(&last_event);
+        let failure = Arc::new(OnceLock::new());
+        let failed = Arc::clone(&failure);
         let (stop_tx, mut stop_rx) = oneshot::channel();
         let client = Arc::clone(&self);
         let mut renew_at = TokioInstant::now() + options.renewal_delay(lifetime);
@@ -479,12 +489,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                     renew_at = TokioInstant::now() + renew_after;
                                 }
                                 Err(error) => {
+                                    let event = ManagedCovSubscriptionEvent::RenewalFailed {
+                                        error: error.to_string(),
+                                    };
+                                    let _ = failed.set(error);
                                     publish_managed_cov_event(
                                         &events_tx_for_task,
                                         &last_event_for_task,
-                                        ManagedCovSubscriptionEvent::RenewalFailed {
-                                            error: error.to_string(),
-                                        },
+                                        event,
                                     );
                                     break;
                                 }
@@ -541,6 +553,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             way,
             events_tx,
             last_event,
+            failure,
             stop_tx: Some(stop_tx),
             task: Some(task),
         })
