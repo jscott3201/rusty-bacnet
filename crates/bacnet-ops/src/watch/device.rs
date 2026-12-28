@@ -19,6 +19,8 @@
 //! A request left unanswered is followed by a probe, which tells a device
 //! that stopped answering, probed after a wait from then on ([`presence`]),
 //! from an object of it that never answers, which is asked for alone ([`alone`]).
+//! Points it answers alone, and never together, are asked in two requests
+//! ([`splits`]).
 //!
 //! When the device is silent, or left a subscription unanswered, a job asks
 //! where the device's instance went. The address it finds, or one a following
@@ -50,6 +52,8 @@
 //! again is subscribed again early.
 
 mod alone;
+#[cfg(test)]
+mod bare;
 mod follow;
 mod identity;
 mod missing;
@@ -58,6 +62,7 @@ mod polls;
 mod presence;
 mod schedule;
 mod slots;
+mod splits;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -76,6 +81,7 @@ use super::Why;
 use super::asks;
 use super::hub::{Inner, Phase, Source};
 use super::jobs::{self, Answer, Asking, CancelEnd, Outcome, Polled, Skipped, Started};
+use super::notes::REFUSED_BEFORE;
 use super::shared::{Arrival, DeviceSlot, FirstSample, Running, Shared};
 use super::support::fills_table;
 use crate::client::batch::isolate::Probed;
@@ -195,9 +201,8 @@ enum Done {
     Probes(Probed<u32>),
     /// What came of points asked alone, then, and why they were.
     Alone(alone::Purpose, Instant, asks::Alone),
-    /// What came of a request of that many properties, sent to test the
-    /// limit the device's silence taught.
-    Sized(usize, Result<(), Error>),
+    /// What came of a request sent to test what the device's silence taught.
+    Tested(alone::Tested, Result<(), Error>),
 }
 
 type Job = Pin<Box<dyn Future<Output = Done> + Send>>;
@@ -226,6 +231,8 @@ struct Device<T: TransportPort + 'static> {
     /// The subscriptions the device may hold that no subscribed point
     /// renews ([`slots`]).
     lingering: slots::Lingering,
+    /// The points it never answers in one request ([`splits`]).
+    splits: splits::Splits,
 }
 
 /// Run `device`'s points until it has none left.
@@ -249,6 +256,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         schedule: schedule::Schedule::default(),
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
+        splits: splits::Splits::default(),
     };
     let mut job: Option<Job> = None;
     let mut tick = tokio::time::interval(TICK);
@@ -595,7 +603,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Checked(checked) => self.checked(checked),
             Done::Probes(probed) => self.probes_done(probed),
             Done::Alone(purpose, at, asked) => self.asked_alone(purpose, at, asked),
-            Done::Sized(size, tested) => self.sized(size, tested),
+            Done::Tested(tested, came) => self.tested(tested, came),
         }
     }
 
@@ -718,12 +726,15 @@ impl<T: TransportPort + 'static> Device<T> {
             Outcome::Asked(Err(e)) if unreachable(e) || failed_locally(e)
         );
         let full = matches!(&started.outcome, Outcome::Asked(Err(e)) if fills_table(e));
-        let poll_only = matches!(started.outcome, Outcome::PollOnly);
         let capped = matches!(started.outcome, Outcome::Capped);
         let transient = match &started.outcome {
             Outcome::Asked(Err(_)) => unanswered || full,
             Outcome::Refused | Outcome::PollOnly | Outcome::Capped => false,
             Outcome::Asked(Ok(_)) | Outcome::NotAsked => true,
+        };
+        let refused = match shared.increment {
+            Some(_) => Why::IncrementRefused,
+            None => Why::Refused,
         };
         // `None` when nothing was asked: the first read had no answer.
         let refusal = match started.outcome {
@@ -752,10 +763,13 @@ impl<T: TransportPort + 'static> Device<T> {
                 }
                 return;
             }
-            Outcome::Asked(Err(error)) => Some(error.to_string()),
-            Outcome::Refused => Some(REFUSED_BEFORE.to_string()),
-            Outcome::PollOnly => Some(POLL_ONLY.to_string()),
-            Outcome::Capped => Some(slots::CAPPED.to_string()),
+            Outcome::Asked(Err(error)) if full => Some(Why::Full(error.to_string())),
+            Outcome::Asked(Err(error)) if unanswered => Some(Why::NoAnswer(error.to_string())),
+            // `Refused` only for the device's own no.
+            Outcome::Asked(Err(error)) => Some(refused(error.to_string())),
+            Outcome::Refused => Some(refused(REFUSED_BEFORE.to_string())),
+            Outcome::PollOnly => Some(Why::PollOnly),
+            Outcome::Capped => Some(Why::Capped),
             Outcome::NotAsked => None,
         };
         row.capped = capped;
@@ -778,32 +792,15 @@ impl<T: TransportPort + 'static> Device<T> {
             let wait = retry_cov.next(previous);
             (Instant::now() + wait, wait)
         });
-        if let Some(error) = refusal {
+        if let Some(why) = refusal {
             let state = if unanswered {
                 Phase::Unreachable
             } else {
                 shared.lock().snapshot.state
             };
-            // `Refused` only for the device's own no.
-            let (why, note) = if poll_only {
-                (Why::PollOnly, error)
-            } else if capped {
-                (Why::Capped, error)
-            } else if full {
-                let note = format!("COV table full: {error}");
-                (Why::Full(error), note)
-            } else if unanswered {
-                let note = format!("no answer to the subscription: {error}");
-                (Why::NoAnswer(error), note)
-            } else if shared.increment.is_some() {
-                let note = format!("COV with the point's own increment refused: {error}");
-                (Why::IncrementRefused(error), note)
-            } else {
-                let note = format!("COV refused: {error}");
-                (Why::Refused(error), note)
-            };
+            let note = why.note(&self.address);
             shared.lock().snapshot.why = Some(why);
-            shared.set_state(seq, Some(Source::Poll), state, Some(note));
+            shared.set_state(seq, Some(Source::Poll), state, note);
         }
         if let Some(silence) = silence {
             self.start_unanswered(process, silence, took);
@@ -862,23 +859,22 @@ impl<T: TransportPort + 'static> Device<T> {
                 }
                 _ => None,
             };
-            let why = match &failed {
-                Some(error) => format!("COV renewal failed: {error}"),
-                None => "COV renewal stopped".to_string(),
-            };
+            let why = Why::Lapsed(failed);
+            let note = why.note(&self.address);
             let wait = retry_cov.first;
             tracing::info!(
-                "watch of {}: {why}; polling, and subscribing again in {} s",
+                "watch of {}: {}; polling, and subscribing again in {} s",
                 row.shared.point,
+                note.as_deref().unwrap_or_default(),
                 wait.as_secs()
             );
             row.mode = Mode::Polled;
             // The failed renewal may have reached the device.
             self.lingering.lapses(*process);
             row.resubscribe = Some((now + wait, wait));
-            row.shared.lock().snapshot.why = Some(Why::Lapsed(failed));
+            row.shared.lock().snapshot.why = Some(why);
             row.shared
-                .set_state(seq, Some(Source::Poll), Phase::Unreachable, Some(why));
+                .set_state(seq, Some(Source::Poll), Phase::Unreachable, note);
         }
     }
 }
@@ -892,10 +888,3 @@ fn may_hold(outcome: &Outcome) -> bool {
         _ => false,
     }
 }
-
-/// Why a point is polled whose device refused the COV service itself for
-/// an earlier point.
-const REFUSED_BEFORE: &str = "the device refused this COV service before; not asked again";
-
-/// Why a point of a hub that polls every point is polled.
-const POLL_ONLY: &str = "polled: the watch's settings poll every point";

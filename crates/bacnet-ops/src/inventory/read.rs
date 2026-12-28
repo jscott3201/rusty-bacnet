@@ -13,7 +13,7 @@ use bytes::Bytes;
 
 use super::record::record;
 use super::{Inventory, InventoryOptions, PointRecord, properties};
-use crate::client::batch::{self, BatchRow, MAX_BATCH, MAX_BATCH_PROPERTIES};
+use crate::client::batch::{self, BatchRow, Cut, MAX_BATCH, MAX_BATCH_PROPERTIES};
 use crate::client::read::ListStop;
 use crate::client::{
     DEVICE_PROPERTIES, DeviceSummary, Halt, Reader, RpmFailure, Wanted, rpm_failure, unreachable,
@@ -388,6 +388,7 @@ pub(super) async fn records<T: TransportPort + 'static>(
                 object,
                 one_by_one: wanted.len(),
                 origin: None,
+                cut: Cut::No,
                 wanted,
             };
             (!row.wanted.is_empty()).then_some(row)

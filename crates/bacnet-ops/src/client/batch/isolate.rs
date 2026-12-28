@@ -593,7 +593,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
     /// Ask `row` alone: `before` is what is known of it.
     async fn row(&mut self, row: &BatchRow<K>, before: Before) -> Alone {
         let mut whole = before.whole;
-        let fits = row.wanted.len() <= self.room;
+        let fits = row.is_whole(self.room);
         if self.rpm && fits && !whole {
             match self
                 .way

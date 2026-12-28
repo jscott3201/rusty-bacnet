@@ -10,6 +10,7 @@ use bacnet_types::error::RemoteError;
 use bytes::BytesMut;
 
 use super::*;
+use crate::client::batch::Cut;
 
 /// The array property the cases read.
 const P: PropertyIdentifier = PropertyIdentifier::PRIORITY_ARRAY;
@@ -77,6 +78,7 @@ fn rows(asked: &[(ObjectIdentifier, &[Asked])]) -> Vec<BatchRow<usize>> {
         wanted: wanted.to_vec(),
         one_by_one: wanted.len(),
         origin: None,
+        cut: Cut::No,
     };
     asked.iter().enumerate().map(row).collect()
 }

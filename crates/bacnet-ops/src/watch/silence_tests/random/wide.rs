@@ -288,6 +288,7 @@ async fn run((seed, last): Run) {
     let longest = every + 2 * TICK + case.budget + 2 * step + manner.late * (2 * all);
     let mut dead: Option<u32> = None;
     let mut changes = Changes::new(!seed);
+    let mut heavy = Rng(!seed ^ HEAVY);
     for phase in 0..=last {
         let mut faults: Vec<Fault> = Vec::new();
         if phase > 0 {
@@ -296,6 +297,9 @@ async fn run((seed, last): Run) {
             }
             for _ in 0..rng.below(3) {
                 faults.push(Fault::draw(&mut rng, points, tries));
+            }
+            if !FOUND.contains(&(seed, last)) {
+                faults.extend(Fault::together(&mut heavy, points));
             }
         }
         let was = dead;
@@ -384,6 +388,7 @@ async fn run((seed, last): Run) {
                     | Fault::Loses(_)
                     | Fault::Flaky(_)
                     | Fault::Drops(_)
+                    | Fault::Together(..)
                     | Fault::Unsent { .. }
             )
         };

@@ -40,8 +40,9 @@
 //! one object, or the request's size, is at fault. The points of that
 //! request are read one at a time: one that answers neither way is
 //! unreachable alone ([`Why::Unanswered`]) and asked for alone until it
-//! answers, and when every one answers, twice in a row, the client asks that
-//! device for less at a time.
+//! answers. When every one answers, twice in a row, the client asks that
+//! device for less at a time; or, if it answered a request as large before
+//! that one, the watch asks for those points in two.
 //!
 //! A device that refuses the COV service itself is remembered by its
 //! address ([`CovSupport`]), as an RPM refusal is: its later points are
@@ -126,6 +127,7 @@ mod control;
 mod device;
 mod dispatch;
 mod jobs;
+mod notes;
 mod options;
 mod point;
 mod pooled;
