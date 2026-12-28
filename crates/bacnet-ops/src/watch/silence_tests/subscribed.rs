@@ -11,7 +11,7 @@ use bacnet_types::primitives::PropertyValue;
 use tokio::time::Instant;
 
 use super::super::hub::{Lease, Phase, Reads, Source, WatchOptions};
-use super::super::test_lab::{RPM, SUBSCRIBE_COV, ai, object, settle};
+use super::super::test_lab::{RPM, SUBSCRIBE_COV, ai, settle};
 use super::super::{PointOptions, State, Update, Via, Why};
 use super::{
     Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, together, unanswered, wait,
@@ -206,7 +206,7 @@ async fn a_watch_tells_of_a_subscribed_point_cut_off() {
     let case = Case::start(2, first(1, None), REQUESTS[0]).await;
     let polled = case.watch(2);
     let mut watch = case.lab.hub.stream([]).unwrap();
-    let point = (object(ai(1)), PointOptions::default());
+    let point = (case.lab.object(ai(1)), PointOptions::default());
     watch.control().add_with([point]).unwrap();
     let is = |state: State| move |update: &Update| update.state == state;
     let first = until(&mut watch, is(State::Subscribed)).await;
@@ -335,7 +335,7 @@ async fn subscribed_points_come_and_go_while_the_device_is_silent() {
         let from = Instant::now();
         // Its first read is what goes unanswered.
         let more = |input: u32| {
-            let point = (object(ai(input)), PointOptions::default());
+            let point = (case.lab.object(ai(input)), PointOptions::default());
             case.lab.hub.watch_all(vec![point]).unwrap().remove(0)
         };
         leases.push(more(5));
@@ -410,7 +410,7 @@ async fn a_silent_device_with_only_subscribed_points_is_noticed() {
             ..first(16, check_every)
         };
         assert_eq!(options.lifetime.secs(), 300);
-        let case = Case::start(16, options, (3, 0)).await;
+        let case = Case::start(16, options, REQUESTS[1]).await;
         let from = Instant::now();
         let leases = watched(&case, 16, 16).await;
         case.lab.quirks.muted.store(true, Ordering::Relaxed);

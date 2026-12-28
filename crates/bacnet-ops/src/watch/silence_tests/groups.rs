@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use super::super::PointOptions;
 use super::super::hub::Source;
-use super::super::test_lab::{Lost, lab_at};
+use super::super::test_lab::Lost;
 use super::split::{HOUR, costs, cured, drops, finding};
 use super::*;
 
@@ -20,7 +20,7 @@ struct Groups {
 
 impl Groups {
     async fn start(
-        requests: (u64, u8),
+        requests: Requests,
         every: Duration,
         groups: &[RangeInclusive<u32>],
         polled: RangeInclusive<u32>,
@@ -36,7 +36,7 @@ impl Groups {
         let mut case = Case::start(*polled.end(), options, requests).await;
         case.lab.rest();
         let points = |inputs: RangeInclusive<u32>| {
-            let points = inputs.map(|n| (object(ai(n)), PointOptions::default()));
+            let points = inputs.map(|n| (case.lab.object(ai(n)), PointOptions::default()));
             case.lab.hub.watch_all(points.collect()).unwrap()
         };
         let mut checked = Vec::new();
@@ -57,7 +57,7 @@ impl Groups {
     /// Two dozen subscribed points, of which eight are checked in each poll,
     /// and as many polled: each poll takes two requests, the last eight
     /// polled points with the checks.
-    async fn of_eight(requests: (u64, u8)) -> Self {
+    async fn of_eight(requests: Requests) -> Self {
         let groups = Self::start(requests, EVERY, &[1..=8, 9..=16, 17..=24], 25..=48).await;
         costs(&groups.case, &groups.polled(), (2, 0), "checks ride").await;
         groups
@@ -105,7 +105,7 @@ async fn polled_points_are_asked_apart_from_check_reads() {
 /// loss for one of them: none costs a poll anything after that, but a
 /// request more, and the test an hour later is lost after a poll.
 async fn groups_are_found(
-    (requests, every): ((u64, u8), Duration),
+    (requests, every): (Requests, Duration),
     (groups, polled): (&[RangeInclusive<u32>], RangeInclusive<u32>),
     // For each group at fault, what the device drops, and how many of them
     // it answers for at once.
@@ -129,7 +129,7 @@ async fn groups_are_found(
     let late = every + case.budget + case.one + TICK;
     assert!(oldest <= late, "{what}: {oldest:?}");
     assert_eq!(case.budgets_lost(from), misses, "{what}");
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), limit, "{what}");
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), limit, "{what}");
 
     let known = Instant::now();
     let oldest = live(&all, Duration::from_secs(9000)).await;
@@ -142,7 +142,7 @@ async fn groups_are_found(
 
 /// The polls every ten seconds without retries, and the client's defaults
 /// where a poll that loses a request is over before the next.
-const POLLS: [((u64, u8), Duration); 2] =
+const POLLS: [(Requests, Duration); 2] =
     [(REQUESTS[1], EVERY), (REQUESTS[2], Duration::from_secs(60))];
 
 #[tokio::test(start_paused = true)]
@@ -209,7 +209,7 @@ async fn a_check_never_answered_with_others_is_found_in_a_few_polls_of_its_group
         // The points of a poll's request are asked alone right after it.
         let polls = lost.chunk_by(|a, b| b.at - a.at < every / 2);
         assert_eq!(polls.count(), *misses as usize, "{what}: {lost:?}");
-        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None, "{what}");
 
         let known = Instant::now();
         // Its test comes an hour later.
@@ -266,7 +266,7 @@ async fn a_request_dropped_with_checks_once_an_hour_is_split() {
             assert_eq!(snapshot.check_failures, 0, "{what}: {snapshot:?}");
             assert_eq!(snapshot.source, Some(Source::Cov), "{what}: {snapshot:?}");
         }
-        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None, "{what}");
         drop(leases);
         case.lab.stop().await;
     }

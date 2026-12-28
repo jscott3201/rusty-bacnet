@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
+use bacnet_client::discovery::RoutedDeviceConfig;
 use bacnet_encoding::constructed::decode_cov_subscription;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::binary::BinaryValueObject;
@@ -14,9 +15,9 @@ use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
 use bacnet_transport::loopback::LoopbackTransport;
-use bacnet_transport::test_transport::{TestTransport, TestTransportHandle};
+use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::constructed::BACnetCOVSubscription;
-use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bacnet_types::request_settings::RequestSettings;
 use tokio::task::JoinHandle;
@@ -30,23 +31,50 @@ mod held;
 mod link;
 mod quirks;
 mod rest;
+mod router;
 mod silent;
 mod turns;
 mod unasked;
 
 use crate::client::Client;
 use crate::limits::RequestLimits;
-use link::link;
+use link::{Answers, link};
 pub(super) use quirks::Quirks;
 pub(super) use silent::{Lost, Silent};
 pub(super) use turns::Turns;
 
 pub(super) const LAB: u32 = 1001;
 
-/// Where the lab device answers.
+/// Where the lab device answers, unless a test puts it behind a router
+/// ([`Place`]).
 pub(super) fn lab_at() -> crate::DeviceAddress {
-    crate::DeviceAddress::local(&[2]).unwrap()
+    Place::Local.address()
 }
+
+/// The network of a lab device behind a router.
+const NETWORK: u16 = 7;
+
+/// Where the lab device is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// On the client's own network, at MAC 2.
+    Local,
+    /// At MAC 2 of network [`NETWORK`], behind a router that has that MAC
+    /// on the client's.
+    Routed,
+    /// The same, the path there set to so many octets.
+    RoutedBy(u16),
+}
+
+impl Place {
+    fn address(self) -> crate::DeviceAddress {
+        match self {
+            Self::Local => crate::DeviceAddress::local(&[2]).unwrap(),
+            _ => crate::DeviceAddress::new(NETWORK, &[2]).unwrap(),
+        }
+    }
+}
+
 /// A station on network 9 behind the lab device's MAC, as a router, which
 /// the lab device doesn't answer for.
 pub(super) fn routed_at() -> crate::DeviceAddress {
@@ -70,9 +98,11 @@ pub(super) struct Lab {
     pub(super) client: Client<TestTransport>,
     pub(super) server: BACnetServer<LoopbackTransport>,
     pub(super) quirks: Arc<Quirks>,
+    /// The lab device's address.
+    pub(super) at: crate::DeviceAddress,
     sent: Arc<Mutex<Vec<(u8, Instant, u8)>>>,
     /// Frames from the lab device's MAC, as another device there sends.
-    link: TestTransportHandle,
+    link: Answers,
     /// What holds the device's database while it rests ([`rest`]).
     rest: Option<JoinHandle<()>>,
 }
@@ -91,8 +121,13 @@ pub(super) fn nc(instance: u32) -> ObjectIdentifier {
 }
 
 pub(super) fn object(object: ObjectIdentifier) -> Point {
+    object_at(&lab_at(), object)
+}
+
+/// `object` of the device at `at`.
+pub(super) fn object_at(at: &crate::DeviceAddress, object: ObjectIdentifier) -> Point {
     Point {
-        device: super::Binding::At(lab_at()),
+        device: super::Binding::At(at.clone()),
         object,
         watched: Watched::Object,
     }
@@ -120,13 +155,13 @@ impl Lab {
         client: ClientOptions,
         requests: RequestSettings,
     ) -> Self {
-        Self::start_holding(3, options, client, requests).await
+        Self::start_holding((3, Place::Local), options, client, requests).await
     }
 
     /// [`start_asking`](Self::start_asking), the device holding `inputs`
-    /// Analog Inputs, from AI 1.
+    /// Analog Inputs, from AI 1, at `place`.
     pub(super) async fn start_holding(
-        inputs: u32,
+        (inputs, place): (u32, Place),
         options: WatchOptions,
         client: ClientOptions,
         requests: RequestSettings,
@@ -150,7 +185,12 @@ impl Lab {
             ));
         }
         let database = build_database_with_extra(&identity, objects).unwrap();
-        let (client_port, server_port) = LoopbackTransport::pair(vec![1], vec![2]);
+        let (client_port, mut server_port) = LoopbackTransport::pair(vec![1], vec![2]);
+        if place != Place::Local {
+            let (far, device) = LoopbackTransport::pair(vec![1], vec![2]);
+            tokio::spawn(router::run(server_port, far));
+            server_port = device;
+        }
         let server = BACnetServer::generic_builder()
             .device(identity)
             .database(database)
@@ -164,11 +204,22 @@ impl Lab {
             requests,
             ..ClientConfig::default()
         };
-        let (port, link) = link(client_port, Arc::clone(&quirks), Arc::clone(&sent));
+        let port = (client_port, place != Place::Local);
+        let (port, link) = link(port, Arc::clone(&quirks), Arc::clone(&sent));
         let low = BACnetClient::start_with_options(config, port, client)
             .await
             .unwrap();
-        low.add_device(LAB, &[2]).await.unwrap();
+        match place {
+            Place::Local => low.add_device(LAB, &[2]).await.unwrap(),
+            _ => low
+                .add_routed_device(routed(LAB, NETWORK, 2))
+                .await
+                .unwrap(),
+        }
+        if let Place::RoutedBy(octets) = place {
+            let set = low.configure_routed_path_max_npdu(&[2], NETWORK, octets);
+            set.unwrap();
+        }
         let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
         let hub = Hub::new(client.clone(), options).unwrap();
         Self {
@@ -176,6 +227,7 @@ impl Lab {
             client,
             server,
             quirks,
+            at: place.address(),
             sent,
             link,
             rest: None,
@@ -185,20 +237,21 @@ impl Lab {
     /// Give the client's discovery table a router to [`routed_at`]'s
     /// network: the lab device's MAC.
     pub(super) async fn route(&self) {
-        let config = bacnet_client::discovery::RoutedDeviceConfig {
-            instance: 2002,
-            router_mac: vec![2],
-            remote_network: 9,
-            remote_mac: vec![7],
-            max_apdu_length: 1476,
-            segmentation_supported: bacnet_types::enums::Segmentation::NO_SEGMENTATION,
-            max_segments_accepted: None,
-        };
-        self.client
-            .low_level()
-            .add_routed_device(config)
-            .await
-            .unwrap();
+        let low = self.client.low_level();
+        low.add_routed_device(routed(2002, 9, 7)).await.unwrap();
+    }
+
+    /// The client doesn't know which device the lab device is. It does behind
+    /// a router, as it would know no way there either.
+    pub(super) async fn unnamed(&self) {
+        if self.at.is_local() {
+            self.client.low_level().clear_devices().await;
+        }
+    }
+
+    /// `object` of the lab device, where it is.
+    pub(super) fn object(&self, object: ObjectIdentifier) -> Point {
+        object_at(&self.at, object)
     }
 
     /// Confirmed requests of `service` sent so far, at or after `from`.
@@ -313,6 +366,20 @@ impl Lab {
         low.stop().await.unwrap();
         let mut server = self.server;
         server.stop().await.unwrap();
+    }
+}
+
+/// Device `instance` at MAC `mac` of `network`, behind the router at the lab
+/// device's MAC.
+fn routed(instance: u32, network: u16, mac: u8) -> RoutedDeviceConfig {
+    RoutedDeviceConfig {
+        instance,
+        router_mac: vec![2],
+        remote_network: network,
+        remote_mac: vec![mac],
+        max_apdu_length: 1476,
+        segmentation_supported: Segmentation::NO_SEGMENTATION,
+        max_segments_accepted: None,
     }
 }
 

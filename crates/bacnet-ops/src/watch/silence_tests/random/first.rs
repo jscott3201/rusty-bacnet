@@ -9,8 +9,6 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use super::super::super::PointOptions;
-use super::super::super::test_lab::object;
-use super::super::REQUESTS;
 use super::*;
 
 const SEEDS: Range<u64> = 0..60;
@@ -69,7 +67,8 @@ fn within(
 async fn run((seed, _): Run) {
     // Not the runs the same seeds make elsewhere.
     let mut rng = Rng(seed ^ 0xF125_7000_0000);
-    let requests = REQUESTS[rng.below(REQUESTS.len())];
+    let (timeout, retries, _) = REQUESTS[rng.below(LOCAL)];
+    let requests = (timeout, retries, place(seed, FOUND.contains(&(seed, 0))));
     let inputs = 3 + rng.below(14);
     let every = EVERY * [1, 6, 30, 90][rng.below(4)];
     let mut dead: BTreeSet<u32> = BTreeSet::new();
@@ -112,7 +111,7 @@ async fn run((seed, _): Run) {
          {manner:?}, dead {dead:?}, {lost} lost after {answered}"
     );
     println!("{what}");
-    let watched = (1..=points).map(|input| (object(ai(input)), PointOptions::default()));
+    let watched = (1..=points).map(|input| (case.lab.object(ai(input)), PointOptions::default()));
     let leases = case.lab.hub.watch_all(watched.collect()).unwrap();
     let healthy: Vec<&Lease> = leases
         .iter()

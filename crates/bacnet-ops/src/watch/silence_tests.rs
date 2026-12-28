@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use super::Why;
 use super::hub::{Lease, Phase, Reads, WatchOptions};
 use super::origin_tests::Records;
-use super::test_lab::{Lab, Lost, RP, RPM, ai, object};
+use super::test_lab::{Lab, Lost, Place, RP, RPM, ai};
 
 mod alone;
 mod anywhere;
@@ -35,13 +35,27 @@ mod starts;
 mod subscribed;
 mod turns;
 
-/// The APDU timeouts, in seconds, and the retries each claim is tested
-/// with: the lab's, a short pair without retries, and the client's
-/// defaults.
-const REQUESTS: [(u64, u8); 3] = [(1, 0), (3, 0), (6, 3)];
+/// An APDU timeout, in seconds, its retries, and where the device is.
+type Requests = (u64, u8, Place);
+
+/// The octets a path is set to where one is.
+const SET: u16 = 1497;
+
+/// What each claim is tested with: the lab's, a short pair without retries,
+/// and the client's defaults, and those two for a device behind a router.
+const REQUESTS: [Requests; 5] = [
+    (1, 0, Place::Local),
+    (3, 0, Place::Local),
+    (6, 3, Place::Local),
+    (3, 0, Place::Routed),
+    (6, 3, Place::RoutedBy(SET)),
+];
+
+/// So many of those, the first, are for one on the client's own network.
+const LOCAL: usize = 3;
 
 /// Those without the lab's, for the claims that take an hour or more.
-const LONG: [(u64, u8); 2] = [REQUESTS[1], REQUESTS[2]];
+const LONG: [Requests; 4] = [REQUESTS[1], REQUESTS[2], REQUESTS[3], REQUESTS[4]];
 
 /// The poll interval of these tests, the default.
 const EVERY: Duration = Duration::from_secs(10);
@@ -78,7 +92,11 @@ fn values() -> WatchOptions {
 }
 
 impl Case {
-    async fn start(inputs: u32, options: WatchOptions, (timeout, retries): (u64, u8)) -> Self {
+    async fn start(
+        inputs: u32,
+        options: WatchOptions,
+        (timeout, retries, place): Requests,
+    ) -> Self {
         let one = Duration::from_secs(timeout);
         let requests = RequestSettings::new()
             .with_apdu_timeout(one)
@@ -86,7 +104,7 @@ impl Case {
         let (sink, records) = outcome::channel(50_000);
         let client = ClientOptions::default().with_request_records(std::sync::Arc::new(sink));
         Self {
-            lab: Lab::start_holding(inputs, options, client, requests).await,
+            lab: Lab::start_holding((inputs, place), options, client, requests).await,
             records,
             one,
             budget: one * (u32::from(retries) + 1),
@@ -95,7 +113,7 @@ impl Case {
 
     /// Leases on AI 1 to `inputs`, in order.
     fn watch(&self, inputs: u32) -> Vec<Lease> {
-        let points = (1..=inputs).map(|n| (object(ai(n)), super::PointOptions::default()));
+        let points = (1..=inputs).map(|n| (self.lab.object(ai(n)), super::PointOptions::default()));
         self.lab.hub.watch_all(points.collect()).unwrap()
     }
 

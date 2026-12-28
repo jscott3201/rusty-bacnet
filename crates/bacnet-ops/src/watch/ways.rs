@@ -51,7 +51,9 @@ impl Registry {
         if last.replace(router.clone()).as_ref() == Some(router) {
             return;
         }
-        let there = devices.iter().filter(|(to, _)| to.network() == at.network());
+        let there = devices
+            .iter()
+            .filter(|(to, _)| to.network() == at.network());
         for (_, device) in there.filter(|(_, device)| device.contact.router().is_some()) {
             device.contact.learn(router);
         }

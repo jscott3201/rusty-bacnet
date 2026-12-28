@@ -1,0 +1,317 @@
+//! The way to a device behind a router (#3188): the client forgets it 10
+//! minutes after the device's last word, and learns another when the device
+//! announces itself through another router. Neither changes the state of a
+//! device that answers, and each request goes the way last known.
+
+use std::time::Duration;
+
+use bacnet_types::request_settings::RequestSettings;
+use tokio::time::Instant;
+
+use super::hub::{Lease, Lifetime, Phase, Source, WatchOptions};
+use super::options::{MissingDevice, Reads};
+use super::test_lab::{SUBSCRIBE_COV, ai};
+use super::test_site::{Sent, Site, point};
+use super::{PointOptions, Why};
+use crate::limits::RequestLimits;
+
+/// The APDU timeouts, in seconds, and their retries.
+const REQUESTS: [(u64, u8); 2] = [(6, 3), (3, 0)];
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// Longer than the client remembers a device.
+const QUARTER: Duration = Duration::from_secs(15 * 60);
+
+const STEP: Duration = Duration::from_millis(500);
+
+/// The default interval.
+const EVERY: Duration = Duration::from_secs(10);
+
+/// Everything goes to a device every 15 minutes: a poll, or a renewal of a
+/// subscription.
+fn options(subscribe: bool) -> WatchOptions {
+    WatchOptions {
+        subscribe,
+        reads: Reads::value(),
+        poll_every: QUARTER,
+        lifetime: Lifetime::new(960).unwrap(),
+        missing: MissingDevice::Fail,
+        ..WatchOptions::default()
+    }
+}
+
+async fn site(devices: u8, options: WatchOptions, (timeout, retries): (u64, u8)) -> Site {
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(timeout))
+        .with_apdu_retries(retries);
+    Site::start(devices, options, requests, RequestLimits::new(0)).await
+}
+
+/// Each lease is live for `run`.
+async fn live(leases: &[Lease], run: Duration, what: &str) {
+    let until = Instant::now() + run;
+    while Instant::now() < until {
+        for lease in leases {
+            let snapshot = lease.snapshot();
+            assert_eq!(snapshot.state, Phase::Live, "{what}: {snapshot:?}");
+        }
+        tokio::time::sleep(STEP).await;
+    }
+}
+
+/// The subscriptions device `n` holds.
+fn held(site: &Site, n: u8) -> usize {
+    site.devices.lock().unwrap().by[&n].held.len()
+}
+
+fn lost(sent: &[Sent]) -> usize {
+    sent.iter().filter(|sent| sent.lost).count()
+}
+
+/// One device is polled every 15 minutes, and one only subscribed and
+/// renewed as often; neither announces itself. The client has forgotten the
+/// way each time. For two hours every request goes out and is answered, and
+/// no point changes state.
+#[tokio::test(start_paused = true)]
+async fn a_way_forgotten_between_two_requests_changes_nothing() {
+    for requests in REQUESTS {
+        for subscribe in [false, true] {
+            let what = format!("{requests:?}, subscribing {subscribe}");
+            let site = site(2, options(subscribe), requests).await;
+            let leases = site.watch(1, 3);
+            tokio::time::sleep(STEP).await;
+            for _ in 0..8 {
+                live(&leases, QUARTER - MINUTE, &what).await;
+                site.forget().await;
+                let from = Instant::now();
+                live(&leases, MINUTE, &what).await;
+                let sent = site.sent(from);
+                let most = if subscribe { 3 } else { 1 };
+                assert_eq!((sent.len(), lost(&sent)), (most, 0), "{what}: {sent:?}");
+            }
+            assert_eq!(held(&site, 1), if subscribe { 3 } else { 0 }, "{what}");
+            drop(leases);
+            tokio::time::sleep(STEP).await;
+            assert_eq!(held(&site, 1), 0, "{what}: cancelled");
+            site.stop().await;
+        }
+    }
+}
+
+/// The router's address changes, and the client learns it as the device
+/// announces itself: the next request takes the new way, a poll, a renewal
+/// and the cancel of the subscription alike. So does one that comes after
+/// the client has forgotten that way too.
+#[tokio::test(start_paused = true)]
+async fn the_next_request_takes_a_new_way() {
+    for requests in REQUESTS {
+        for subscribe in [false, true] {
+            // Learnt a minute after the last request, or a minute before the
+            // next.
+            for early in [true, false] {
+                let what = format!("{requests:?}, subscribing {subscribe}, early {early}");
+                let site = site(2, options(subscribe), requests).await;
+                let leases = site.watch(1, 1);
+                tokio::time::sleep(STEP).await;
+                live(&leases, QUARTER + MINUTE, &what).await;
+                site.device(1, |device| device.via = 1);
+                let wait = if early { STEP } else { QUARTER - 3 * MINUTE };
+                live(&leases, wait, &what).await;
+                site.announce(1).await;
+                let from = Instant::now();
+                live(&leases, STEP, &what).await;
+                assert!(site.knows(1).await, "{what}");
+                if early {
+                    site.forget().await;
+                }
+                live(&leases, QUARTER - wait, &what).await;
+                let sent = site.sent(from);
+                assert_eq!((sent.len(), lost(&sent)), (1, 0), "{what}: {sent:?}");
+                drop(leases);
+                tokio::time::sleep(STEP).await;
+                assert_eq!(held(&site, 1), 0, "{what}");
+                let sent = site.sent(from);
+                assert!(sent.iter().all(|sent| sent.via == 1), "{what}: {sent:?}");
+                site.stop().await;
+            }
+        }
+    }
+}
+
+/// Another device on the network announces itself through another router
+/// than before: the way there is the same for all of them.
+#[tokio::test(start_paused = true)]
+async fn another_device_shows_the_new_way() {
+    for requests in REQUESTS {
+        let site = site(3, options(false), requests).await;
+        let leases = [site.lease(1, 1), site.lease(2, 1)];
+        tokio::time::sleep(STEP).await;
+        live(&leases, QUARTER - MINUTE, "before").await;
+        site.forget().await;
+        for n in 1..=3 {
+            site.device(n, |device| device.via = 1);
+        }
+        // The client learns device 3's row alone.
+        site.announce(3).await;
+        let from = Instant::now();
+        live(&leases, 2 * MINUTE, "after").await;
+        assert!(site.knows(3).await && !site.knows(1).await);
+        let sent = site.sent(from);
+        assert_eq!((sent.len(), lost(&sent)), (2, 0), "{sent:?}");
+        drop(leases);
+        site.stop().await;
+    }
+}
+
+/// A subscribed point loses its slot to one of a higher priority: its cancel
+/// goes the way its last renewal went, not the way it was made.
+#[tokio::test(start_paused = true)]
+async fn a_slot_is_freed_the_way_last_used() {
+    for requests in REQUESTS {
+        let options = WatchOptions {
+            max_subscriptions: Some(1),
+            ..options(true)
+        };
+        let site = site(1, options, requests).await;
+        let first = site.lease(1, 1);
+        tokio::time::sleep(STEP).await;
+        assert_eq!(held(&site, 1), 1);
+        site.device(1, |device| device.via = 1);
+        site.announce(1).await;
+        tokio::time::sleep(QUARTER + MINUTE).await;
+        let from = Instant::now();
+        let better = PointOptions {
+            priority: 1,
+            ..PointOptions::default()
+        };
+        let watched = site.hub.watch_all(vec![(point(1, 2), better)]).unwrap();
+        let second = &watched[0];
+        tokio::time::sleep(MINUTE).await;
+        let (first_now, second_now) = (first.snapshot(), second.snapshot());
+        assert_eq!(first_now.state, Phase::Live, "{first_now:?}");
+        assert!(matches!(first_now.why, Some(Why::Capped)), "{first_now:?}");
+        assert_eq!(second_now.source, Some(Source::Cov), "{second_now:?}");
+        let sent = site.sent(from);
+        assert_eq!(lost(&sent), 0, "{sent:?}");
+        assert!(sent.iter().all(|sent| sent.via == 1), "{sent:?}");
+        assert_eq!(held(&site, 1), 1);
+        drop((first, watched));
+        tokio::time::sleep(STEP).await;
+        assert_eq!(held(&site, 1), 0);
+        site.stop().await;
+    }
+}
+
+/// The device refuses the renewal of a subscription while the client has
+/// forgotten the way: that is an answer. The point is polled the way the hub
+/// kept, with the renewal's failure as its reason, and none of the device's
+/// points becomes unreachable.
+#[tokio::test(start_paused = true)]
+async fn a_renewal_refused_with_the_way_forgotten_leaves_every_point_live() {
+    for requests in REQUESTS {
+        for points in [1, 2] {
+            let what = format!("{requests:?}, {points} points");
+            let options = WatchOptions {
+                poll_every: MINUTE,
+                ..options(true)
+            };
+            let site = site(1, options, requests).await;
+            let first = site.watch(1, 1);
+            tokio::time::sleep(MINUTE).await;
+            let second = site.watch(1, points);
+            live(&first, QUARTER - 2 * MINUTE + 5 * STEP, &what).await;
+            site.forget().await;
+            site.device(1, |device| device.refuses_cov = true);
+            let from = Instant::now();
+            live(&first, 4 * MINUTE, &what).await;
+            live(&second, STEP, &what).await;
+            let now = first[0].snapshot();
+            assert_eq!(now.source, Some(Source::Poll), "{what}: {now:?}");
+            assert!(matches!(now.why, Some(Why::Lapsed(_))), "{what}: {now:?}");
+            let sent = site.sent(from);
+            assert_eq!(lost(&sent), 0, "{what}: {sent:?}");
+            let refused = sent.iter().filter(|sent| sent.service == SUBSCRIBE_COV);
+            assert!(refused.count() >= 1, "{what}: {sent:?}");
+            drop((first, second));
+            site.stop().await;
+        }
+    }
+}
+
+/// The routers know no way to the network for a while, and refuse each
+/// request there: the device counts as silent, and is back once they pass
+/// requests again, though it never announces itself.
+#[tokio::test(start_paused = true)]
+async fn a_router_that_refuses_the_network_makes_a_silence_that_ends() {
+    for requests in REQUESTS {
+        for subscribe in [false, true] {
+            let what = format!("{requests:?}, subscribing {subscribe}");
+            let options = WatchOptions {
+                poll_every: EVERY,
+                check_every: subscribe.then_some(EVERY),
+                ..options(subscribe)
+            };
+            let site = site(1, options, requests).await;
+            let leases = site.watch(1, 3);
+            tokio::time::sleep(MINUTE).await;
+            live(&leases, STEP, &what).await;
+            site.devices.lock().unwrap().cut = true;
+            tokio::time::sleep(MINUTE).await;
+            for lease in &leases {
+                let now = lease.snapshot();
+                assert_eq!(now.state, Phase::Unreachable, "{what}: {now:?}");
+            }
+            let from = Instant::now();
+            tokio::time::sleep(2 * QUARTER).await;
+            assert!(leases.iter().all(|lease| {
+                let now = lease.snapshot();
+                now.state == Phase::Unreachable && !matches!(now.why, Some(Why::Missing))
+            }));
+            // A request each wait, not one after another.
+            let sent = site.sent(from).len();
+            assert!((20..=80).contains(&sent), "{what}: {sent}");
+            site.devices.lock().unwrap().cut = false;
+            tokio::time::sleep(2 * MINUTE).await;
+            live(&leases, MINUTE, &what).await;
+            drop(leases);
+            site.stop().await;
+        }
+    }
+}
+
+/// Of a subscription that is asked for again as nothing answers, the device
+/// may take the first request late: both are the point's one, and its cancel
+/// ends it. So the device holds none that nobody knows of.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_asked_for_again_is_one() {
+    let requests = REQUESTS[0];
+    let one = Duration::from_secs(requests.0);
+    let site = site(1, options(true), requests).await;
+    // It is read at once, and slow from then on: each answer comes as the
+    // next attempt has gone.
+    site.device(1, |device| device.late = one * 3 / 2);
+    let leases = site.watch(1, 2);
+    tokio::time::sleep(5 * MINUTE).await;
+    for lease in &leases {
+        let now = lease.snapshot();
+        assert_eq!(
+            (now.state, now.source),
+            (Phase::Live, Some(Source::Cov)),
+            "{now:?}"
+        );
+    }
+    let sent = site.sent(Instant::now() - 5 * MINUTE);
+    let asked = sent.iter().filter(|sent| sent.service == SUBSCRIBE_COV);
+    assert!(asked.count() > 2, "{sent:?}");
+    let processes: Vec<_> = {
+        let devices = site.devices.lock().unwrap();
+        devices.by[&1].held.keys().copied().collect()
+    };
+    let objects: Vec<_> = processes.iter().map(|(_, object)| *object).collect();
+    assert_eq!(objects, [ai(1), ai(2)], "{processes:?}");
+    drop(leases);
+    tokio::time::sleep(MINUTE).await;
+    assert_eq!(held(&site, 1), 0);
+    site.stop().await;
+}

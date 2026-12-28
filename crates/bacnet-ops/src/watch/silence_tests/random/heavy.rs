@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use super::super::super::PointOptions;
-use super::super::super::test_lab::{RP, RPM, lab_at, object};
+use super::super::super::test_lab::{RP, RPM};
 use super::*;
 
 /// The seeds of these runs, beside the one that found a fault.
@@ -68,7 +68,8 @@ fn lost_together(case: &Case, from: Instant) -> BTreeMap<Vec<u32>, usize> {
 async fn run((seed, _): Run) {
     // Not the runs the same seeds make elsewhere.
     let mut rng = Rng(seed ^ 0x5B11_7000_0000);
-    let requests = REQUESTS[rng.below(REQUESTS.len())];
+    let (timeout, retries, _) = REQUESTS[rng.below(LOCAL)];
+    let requests = (timeout, retries, place(seed, FOUND.contains(&(seed, 0))));
     let inputs = 17 + rng.below(32);
     let every = EVERY * [1, 1, 3][rng.below(3)];
     let subscribed = [0, 0, 1 + rng.below(12)][rng.below(3)];
@@ -94,14 +95,14 @@ async fn run((seed, _): Run) {
     let mut leases = Vec::new();
     for group in 0..groups {
         let inputs = 1 + group * subscribed / groups..=(group + 1) * subscribed / groups;
-        let point = |n| (object(ai(n as u32)), PointOptions::default());
+        let point = |n| (case.lab.object(ai(n as u32)), PointOptions::default());
         leases.extend(case.lab.hub.watch_all(inputs.map(point).collect()).unwrap());
         if groups > 1 {
             tokio::time::sleep(every - TICK).await;
         }
     }
     let polled = subscribed as u32 + 1..=points;
-    let polled = polled.map(|n| (object(ai(n)), PointOptions::default()));
+    let polled = polled.map(|n| (case.lab.object(ai(n)), PointOptions::default()));
     leases.extend(case.lab.hub.watch_all(polled.collect()).unwrap());
     let what = format!(
         "heavy seed {seed}: {requests:?}, {subscribed} of {inputs} subscribed in {groups}, \
@@ -190,7 +191,7 @@ async fn run((seed, _): Run) {
         println!("{} goes", gone.point().object);
     }
     if rng.chance(30) {
-        let point = vec![(object(ai(points + 1)), PointOptions::default())];
+        let point = vec![(case.lab.object(ai(points + 1)), PointOptions::default())];
         leases.extend(case.lab.hub.watch_all(point).unwrap());
         println!("one comes");
         tokio::time::sleep(every + case.budget).await;
@@ -226,7 +227,7 @@ async fn run((seed, _): Run) {
     let cured = Instant::now();
     live(&leases, 60 * MINUTE + 8 * every, every + TICK, &what).await;
     assert_eq!(case.lab.lost(cured), [], "{what}");
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), None, "{what}");
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None, "{what}");
     let polls = case.polls(Instant::now() - every * 6 + TICK).len();
     let full = polls * leases.len().div_ceil(16);
     let sent = asked();

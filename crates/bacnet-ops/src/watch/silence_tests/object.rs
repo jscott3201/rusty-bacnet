@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::{Lease, Phase, Source, WatchOptions};
-use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, lab_at, settle};
+use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, ai, settle};
 use super::starts::holds;
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, asks_between, is_live, is_unreachable, live, polling,
@@ -68,7 +68,7 @@ async fn a_silent_object_leaves_the_others_live_and_on_time() {
             // Asked after 10, 20 and 40 s, and then once a minute, each
             // fourth twice at 6 s: 60 asks an hour, in 75 frames at most.
             let minutes = usize::try_from(run.as_secs() / 60).unwrap();
-            let twice = requests == (6, 3);
+            let twice = requests.0 == 6;
             let polls = match rpm {
                 true => case.polls(from),
                 false => case.polls_by_rp(from),
@@ -212,7 +212,7 @@ async fn many_silent_objects_are_asked_one_after_each_poll() {
         let (asks, frames) = asks_between(&case, &polls);
         assert!(asks <= polls.len(), "{asks}");
         let fourths = silent.len() * (asks / silent.len()).div_ceil(4);
-        let repeats = if requests == (6, 3) { fourths } else { 0 };
+        let repeats = if requests.0 == 6 { fourths } else { 0 };
         assert!(frames <= asks + repeats, "{asks} {frames}");
         assert!(lost.iter().all(|l| l.service == RP && l.objects.len() == 1));
         let asked: BTreeSet<u32> = lost
@@ -361,7 +361,7 @@ async fn a_silent_property_has_no_value_for_an_hour() {
 #[tokio::test(start_paused = true)]
 async fn one_lost_answer_makes_no_point_silent() {
     for rpm in [true, false] {
-        let case = Case::start(3, polling(), (3, 0)).await;
+        let case = Case::start(3, polling(), REQUESTS[1]).await;
         case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
         let leases = case.watch(3);
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -468,7 +468,7 @@ async fn silent_objects_leave_the_request_size() {
             .silent(|silent| silent.objects = (1..=6).map(ai).collect());
         let within = 4 * (EVERY + case.budget + 6 * case.one);
         wait(within, "known", || leases[..6].iter().all(unanswered)).await;
-        assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
         drop(leases);
         case.lab.stop().await;
     }
@@ -514,7 +514,7 @@ async fn a_silent_object_is_no_probe_of_a_device_that_answers() {
 /// asked again is asked once more, too: one loss mutes nothing.
 #[tokio::test(start_paused = true)]
 async fn one_lost_property_keeps_its_value() {
-    let case = Case::start(3, polling(), (3, 0)).await;
+    let case = Case::start(3, polling(), REQUESTS[1]).await;
     case.lab.quirks.refuse_rpm.store(true, Ordering::Relaxed);
     let leases = case.watch(3);
     tokio::time::sleep(EVERY / 2).await;

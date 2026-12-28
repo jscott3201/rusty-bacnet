@@ -17,8 +17,8 @@ use tokio::time::Instant;
 
 use super::super::Via;
 use super::super::hub::{Hub, Lease, Phase, Source, WatchOptions};
-use super::super::test_lab::{LAB, ai, settle};
-use super::{Case, EVERY, REQUESTS, TICK, values};
+use super::super::test_lab::{LAB, Place, ai, settle};
+use super::{Case, EVERY, LOCAL, REQUESTS, TICK, values};
 
 mod first;
 mod heavy;
@@ -446,11 +446,21 @@ impl Meter {
     }
 }
 
+/// Where the device of the run with `seed` is: behind a router in some,
+/// unless a fault was `found` with it before those were drawn.
+fn place(seed: u64, found: bool) -> Place {
+    match !found && Rng(seed ^ 0x0207_7E12).chance(40) {
+        true => Place::Routed,
+        false => Place::Local,
+    }
+}
+
 /// One run: a device and a watch drawn from `seed`, and its phases, up to
 /// `last`.
 async fn run((seed, last): Run) {
     let mut rng = Rng(seed);
-    let requests = REQUESTS[rng.below(REQUESTS.len())];
+    let (timeout, retries, _) = REQUESTS[rng.below(LOCAL)];
+    let requests = (timeout, retries, place(seed, FOUND.contains(&(seed, last))));
     let inputs = 2 + rng.below(6);
     // All subscribed, all polled, or some of each.
     let subscribed = match rng.below(10) {
@@ -474,7 +484,7 @@ async fn run((seed, last): Run) {
     case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
     if rng.chance(60) {
         // Nothing names the device, so it is asked.
-        case.lab.client.low_level().clear_devices().await;
+        case.lab.unnamed().await;
     }
     let tries = usize::from(requests.1) + 1;
     let manner = Manner::draw(&mut rng, case.one, rpm && tries > 1);

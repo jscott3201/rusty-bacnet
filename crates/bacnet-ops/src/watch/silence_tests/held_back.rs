@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use super::super::device;
 use super::super::hub::{Lease, Phase, WatchOptions, abort_and_join};
 use super::super::test_lab::{RP, RPM, ai, lab_at};
-use super::{Case, EVERY, TICK, is_live, is_unreachable, polling, unanswered};
+use super::{Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, polling, unanswered};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -36,7 +36,7 @@ fn watch(
     // others go on: they take in what the device sends unasked.
     let mut tasks = inner.tasks.lock().unwrap().close();
     tasks.pop().expect("the hub started one").abort();
-    let slot = inner.registry.table().devices.get(&lab_at()).cloned();
+    let slot = inner.registry.table().devices.get(&case.lab.at).cloned();
     let slot = slot.expect("the hub made one");
     (leases, device::run(inner, lab_at(), slot), tasks)
 }
@@ -92,8 +92,8 @@ async fn held_back(
 /// the end the polls go on at once, with no probe before them.
 #[tokio::test(start_paused = true)]
 async fn no_ask_held_back_counts_as_a_silence() {
-    let case = Case::start(4, polling(), (6, 3)).await;
-    case.lab.client.low_level().clear_devices().await;
+    let case = Case::start(4, polling(), REQUESTS[2]).await;
+    case.lab.unnamed().await;
     case.lab.silent(|silent| {
         silent.objects = vec![ai(2)];
         silent.wildcard = true;
@@ -117,7 +117,7 @@ async fn no_ask_held_back_counts_as_a_silence() {
     })
     .await;
     assert_eq!(late[0].snapshot().state, Phase::Failed);
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
 
     let from = Instant::now();
     go(scheduler.as_mut(), EVERY + 2 * case.one, || {}).await;
@@ -156,7 +156,7 @@ async fn a_probe_held_back_leaves_a_silent_device_as_it_is() {
         poll_every: MINUTE,
         ..polling()
     };
-    let case = Case::start(2, options, (3, 0)).await;
+    let case = Case::start(2, options, REQUESTS[1]).await;
     let (leases, scheduler, tasks) = watch(&case, 2);
     let mut scheduler = pin!(scheduler);
     go(scheduler.as_mut(), MINUTE / 2, || {}).await;

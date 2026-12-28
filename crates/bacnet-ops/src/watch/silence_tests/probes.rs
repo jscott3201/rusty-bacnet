@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::super::hub::{Lease, WatchOptions};
 use super::super::test_lab::ai;
-use super::{Case, EVERY, is_live, is_unreachable, polling, values, wait};
+use super::{Case, EVERY, REQUESTS, is_live, is_unreachable, polling, values, wait};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -33,9 +33,9 @@ fn probes(case: &Case, from: Instant) -> Vec<ObjectIdentifier> {
 
 /// `inputs` points of a device that answers, and then nothing.
 async fn silent(inputs: u32, ignores: bool) -> (Case, Vec<Lease>) {
-    let case = Case::start(inputs, polling(), (1, 0)).await;
+    let case = Case::start(inputs, polling(), REQUESTS[0]).await;
     case.lab.silent(|silent| silent.wildcard = ignores);
-    case.lab.client.low_level().clear_devices().await;
+    case.lab.unnamed().await;
     let leases = case.watch(inputs);
     wait(MINUTE, "started", || leases.iter().all(is_live)).await;
     tokio::time::sleep(3 * EVERY).await;
@@ -74,11 +74,11 @@ async fn the_question_goes_first_unless_it_may_be_why() {
             silent_after: 5,
             ..polling()
         };
-        let case = Case::start(6, options, (1, 0)).await;
+        let case = Case::start(6, options, REQUESTS[0]).await;
         case.lab
             .silent(|silent| silent.wildcard = before == Before::Ignores);
         if before != Before::NeverAsked {
-            case.lab.client.low_level().clear_devices().await;
+            case.lab.unnamed().await;
         }
         let reads = |reads| case.lab.silent(|silent| silent.reads = reads);
         reads(before == Before::NeverHeard);
@@ -164,7 +164,7 @@ async fn the_point_that_found_the_silence_is_probed_last() {
             subscribe: second_try,
             ..values()
         };
-        let case = Case::start(4, options, (1, 0)).await;
+        let case = Case::start(4, options, REQUESTS[0]).await;
         case.lab.quirks.late.lock().unwrap().all = case.one / 10;
         case.lab.silent(|silent| {
             silent.next = 1;
@@ -224,8 +224,8 @@ async fn a_device_that_ignores_the_question_is_found_by_its_points() {
             let (case, leases) = if known {
                 silent(POINTS, true).await
             } else {
-                let case = Case::start(POINTS, polling(), (1, 0)).await;
-                case.lab.client.low_level().clear_devices().await;
+                let case = Case::start(POINTS, polling(), REQUESTS[0]).await;
+                case.lab.unnamed().await;
                 case.lab.quirks.muted.store(true, Ordering::Relaxed);
                 let leases = case.watch(POINTS);
                 (case, leases)

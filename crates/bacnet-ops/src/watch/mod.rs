@@ -275,6 +275,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod linger_tests;
 #[cfg(test)]
+mod many_tests;
+#[cfg(test)]
 mod move_cue_tests;
 #[cfg(test)]
 mod moves_tests;
@@ -314,3 +316,5 @@ mod tests;
 mod together_tests;
 #[cfg(test)]
 mod turn_tests;
+#[cfg(test)]
+mod way_tests;

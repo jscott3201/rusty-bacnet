@@ -21,10 +21,10 @@ async fn what_the_polls_leave_out_waits_its_turn_and_no_longer() {
         poll_every: every,
         ..values()
     };
-    let mut case = Case::start(40, options, (3, 0)).await;
+    let mut case = Case::start(40, options, REQUESTS[1]).await;
     case.lab.rest();
     let flags = PropertyIdentifier::STATUS_FLAGS;
-    case.lab.client.low_level().clear_devices().await;
+    case.lab.unnamed().await;
     let dropped: Vec<_> = (17..=32).map(ai).collect();
     case.lab.silent(|silent| {
         silent.objects = vec![ai(40)];

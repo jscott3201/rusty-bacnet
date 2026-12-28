@@ -9,7 +9,7 @@ use bacnet_client::client::outcome::Origin;
 use tokio::time::Instant;
 
 use super::super::hub::{Backoff, Lease, MissingDevice, Phase, Samples, WatchOptions};
-use super::super::test_lab::{LAB, RP, RPM, ai, lab_at, object, routed_at, settle};
+use super::super::test_lab::{LAB, RP, RPM, ai, object, routed_at, settle};
 use super::super::{Binding, Point, Why};
 use super::{
     Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, together,
@@ -182,7 +182,7 @@ async fn no_probe_target_hides_a_device_that_is_back() {
                 })
                 .await;
                 assert!(
-                    !case.lab.client.wildcard_refused(&lab_at()),
+                    !case.lab.client.wildcard_refused(&case.lab.at),
                     "it said nothing"
                 );
                 drop(leases);
@@ -196,7 +196,7 @@ async fn no_probe_target_hides_a_device_that_is_back() {
 /// else is there to find the device by, so it is asked too.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_answers_for_a_silent_point_alone_is_found() {
-    let case = Case::start(2, polling(), (1, 0)).await;
+    let case = Case::start(2, polling(), REQUESTS[0]).await;
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
     let leases = case.watch(2);
     wait(3 * EVERY, "known", || unanswered(&leases[1])).await;
@@ -270,7 +270,7 @@ async fn a_device_the_client_forgot_stays_unreachable() {
 /// on as it was.
 #[tokio::test(start_paused = true)]
 async fn a_point_added_in_a_silence_has_the_device_probed_at_once() {
-    let case = Case::start(3, polling(), (1, 0)).await;
+    let case = Case::start(3, polling(), REQUESTS[0]).await;
     case.lab.quirks.muted.store(true, Ordering::Relaxed);
     let first = case.watch(1);
     // Silent after 2 s, and probed after 10, 20 and 40 s more.
@@ -351,7 +351,7 @@ async fn a_way_that_started_no_point_was_one() {
             missing,
             ..polling()
         };
-        let case = Case::start(2, options, (1, 0)).await;
+        let case = Case::start(2, options, REQUESTS[0]).await;
         // Device 2002, by the table.
         case.lab.route().await;
         *case.lab.quirks.elsewhere.lock().unwrap() = named;
@@ -369,7 +369,7 @@ async fn a_way_that_started_no_point_was_one() {
         case.lab.client.low_level().clear_devices().await;
         let pinned = case.lab.hub.watch(Point {
             device: Binding::At(routed_at()),
-            ..object(ai(2))
+            ..object(ai(1))
         });
         let pinned = pinned.unwrap();
         settle().await;

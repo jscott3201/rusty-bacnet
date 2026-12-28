@@ -21,8 +21,8 @@ use std::time::SystemTime;
 
 use tokio::time::Instant;
 
-use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::ManagedCovSubscription;
+use bacnet_client::client::outcome::Origin;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
@@ -35,8 +35,6 @@ use super::options::{Fallback, Reads, WatchOptions};
 use super::shared::{Shared, by_increment, take_increment};
 use super::support::{CovSupport, fills_table, refuses_service};
 use super::{Binding, Point, Watched, asks};
-use subscription::subscribe;
-pub(super) use subscription::{CancelEnd, cancel};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes, Way};
 use crate::client::batch::{Asked, BatchRow, Cut, Missing};
 use crate::client::tries::Attempts;
@@ -46,6 +44,8 @@ use crate::device::confirm::{left_silence, named, silence};
 use crate::device::{DeviceAddress, Settled, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::reading::owned_octets;
+use subscription::subscribe;
+pub(super) use subscription::{CancelEnd, cancel};
 
 /// How a point's start went.
 pub(super) struct Started {

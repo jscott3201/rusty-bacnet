@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use super::super::PointOptions;
 use super::super::hub::Lease;
-use super::super::test_lab::{RP, RPM, ai, lab_at};
+use super::super::test_lab::{RP, RPM, ai};
 use super::*;
 
 /// The points watched: a poll takes three requests for 16 each.
@@ -98,7 +98,7 @@ async fn costs_nothing_once_known(fault: Fault) {
     let oldest = live(&all, late * (fault.misses as u32 + 1)).await;
     assert!(oldest <= late + TICK, "{oldest:?}");
     assert_eq!(case.budgets_lost(from), fault.misses);
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), fault.limit);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), fault.limit);
 
     let known = Instant::now();
     let oldest = live(&all, Duration::from_secs(9000)).await;
@@ -119,7 +119,7 @@ async fn costs_nothing_once_known(fault: Fault) {
     live(&all, 6 * EVERY).await;
     let polls = each_poll(&case, from);
     assert!(polls.iter().all(|poll| *poll == (3, 0)), "{polls:?}");
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
     drop(leases);
     case.lab.stop().await;
 }
@@ -173,7 +173,7 @@ async fn a_point_at_fault_stays_known_as_others_come_and_go() {
 
     let known = Instant::now();
     let long = Duration::from_secs(4000);
-    leases.push(case.lab.hub.watch(object(ai(POINTS + 1))).unwrap());
+    leases.push(case.lab.hub.watch(case.lab.object(ai(POINTS + 1))).unwrap());
     tokio::time::sleep(TICK).await;
     let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
     assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
@@ -184,7 +184,7 @@ async fn a_point_at_fault_stays_known_as_others_come_and_go() {
     let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
     assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
     assert_eq!(case.budgets_lost(known), 0);
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), None);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
     drop(leases);
     case.lab.stop().await;
 }
@@ -225,7 +225,7 @@ async fn a_healthy_request_ends_no_limit() {
     let mut case = Case::start(40, values(), REQUESTS[2]).await;
     case.lab.rest();
     let points = |inputs: RangeInclusive<u32>| {
-        let points = inputs.map(|n| (object(ai(n)), PointOptions::default()));
+        let points = inputs.map(|n| (case.lab.object(ai(n)), PointOptions::default()));
         case.lab.hub.watch_all(points.collect()).unwrap()
     };
     // The only ones at first, so that nothing as large is answered.
@@ -237,7 +237,7 @@ async fn a_healthy_request_ends_no_limit() {
     let from = Instant::now();
     tokio::time::sleep(4 * (EVERY + case.budget)).await;
     assert_eq!(case.budgets_lost(from), 2);
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), Some(8));
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), Some(8));
 
     // Four requests' worth, of twice the size that was dropped.
     leases.extend(points(9..=40));
@@ -249,7 +249,7 @@ async fn a_healthy_request_ends_no_limit() {
     assert_eq!(case.budgets_lost(known), 0);
     // Two tests, of two attempts each.
     assert_eq!(case.lab.lost(known).len(), 4);
-    assert_eq!(case.lab.client.rpm_limit(&lab_at()), Some(8));
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), Some(8));
     drop(leases);
     case.lab.stop().await;
 }

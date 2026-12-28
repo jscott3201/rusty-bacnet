@@ -10,13 +10,13 @@ use tokio::time::Instant;
 
 use super::super::PointOptions;
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::{Lost, RP, RPM, ai, object, settle};
+use super::super::test_lab::{Lost, RP, RPM, ai, settle};
 use super::{
-    Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
+    Case, EVERY, REQUESTS, Requests, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
 };
 
 /// The client's defaults: a timeout of 6 s, and three retries.
-const DEFAULTS: (u64, u8) = REQUESTS[2];
+const DEFAULTS: Requests = REQUESTS[2];
 
 /// A poll interval much longer than any start.
 const SELDOM: Duration = Duration::from_secs(300);
@@ -39,14 +39,14 @@ impl Start {
         points: u32,
         silent: RangeInclusive<u32>,
         every: Duration,
-        requests: (u64, u8),
+        requests: Requests,
     ) -> Self {
         let options = WatchOptions {
             poll_every: every,
             ..polling()
         };
         let case = Case::start(points, options, requests).await;
-        case.lab.client.low_level().clear_devices().await;
+        case.lab.unnamed().await;
         case.lab
             .silent(|quirk| quirk.objects = silent.clone().map(ai).collect());
         Self {
@@ -270,7 +270,7 @@ async fn a_start_long_after_a_lost_one_has_every_attempt() {
     let first = case.watch(3);
     let from = Instant::now();
     tokio::time::sleep(HOUR).await;
-    let later = [4, 5].map(|n| (object(ai(n)), PointOptions::default()));
+    let later = [4, 5].map(|n| (case.lab.object(ai(n)), PointOptions::default()));
     let later = case.lab.hub.watch_all(later.into()).unwrap();
     wait(5 * MINUTE, "lost", || later.iter().all(unanswered)).await;
     let lost = case.lab.lost(from);
@@ -322,7 +322,7 @@ async fn a_start_of_a_point_just_heard_has_every_attempt() {
     // The next ask is out, and two that never answer arrive.
     let healed = Instant::now();
     wait(5 * MINUTE, "asked again", || lab.sent(RP, healed) > 0).await;
-    let more = [3, 4].map(|n| (object(ai(n)), PointOptions::default()));
+    let more = [3, 4].map(|n| (case.lab.object(ai(n)), PointOptions::default()));
     let more = lab.hub.watch_all(more.into()).unwrap();
     let within = 2 * EVERY + case.budget + 7 * case.one;
     wait(within, "live", || is_live(&first[1])).await;
