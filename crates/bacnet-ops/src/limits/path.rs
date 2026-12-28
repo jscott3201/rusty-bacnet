@@ -352,12 +352,6 @@ impl Path {
         let lost = held.and_then(|holder| holder.waker);
         woken.into_iter().chain(lost).for_each(Waker::wake);
     }
-
-    /// Take the wait or the turn of `ask` from it, polled or not, unless it
-    /// has gone.
-    pub(super) fn withdraw(&self, ask: Ask) {
-        self.give_up(ask, true);
-    }
 }
 
 /// A waiter, until its wait ends: dropped before, it leaves.

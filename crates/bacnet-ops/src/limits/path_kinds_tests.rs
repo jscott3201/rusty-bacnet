@@ -67,6 +67,48 @@ async fn a_watchs_that_didnt_wait_is_owed_nothing() {
     assert_eq!(log.names(), ["own", "unit", "own", "watch"]);
 }
 
+/// What a unit still sends once it has begun is of the units' turn as well:
+/// an own request that comes meanwhile goes before the next unit, though one
+/// went since that unit began.
+#[tokio::test(start_paused = true)]
+async fn a_units_later_requests_are_its_kinds_turn() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    let device = there(1);
+    let begun = limits.together(&device, 9 * SECOND, async {
+        ask(&limits, &log, &device, "begun", ms(20)).await.unwrap();
+        ask(&limits, &log, &there(2), "own", ms(20)).await.unwrap();
+        ask(&limits, &log, &device, "begun", ms(20)).await.unwrap();
+    });
+    let others = async {
+        tokio::time::sleep(ms(50)).await;
+        unit(&limits, &log, 3, "unit").await;
+        poll(&limits, &log, there(4), "own".into()).await;
+    };
+    tokio::join!(begun, others);
+    tokio::time::sleep(SECOND).await;
+    let expected = ["begun", "own", "begun", "own", "unit"];
+    assert_eq!(log.names(), expected);
+    nothing_left(&limits);
+}
+
+/// A request dropped as it waits for its place had no turn: the next of its
+/// kind goes where it would have.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_didnt_go_had_no_turn() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    ask(&limits, &log, &at(0, 1), "first", ms(0)).await.unwrap();
+    let dropped = polled(waits(&limits, &log, 2, "dropped"));
+    watched(&limits, &log, 3, "watch").await;
+    poll(&limits, &log, there(4), "own".into()).await;
+    drop(dropped);
+    tokio::time::sleep(9 * SECOND).await;
+    let expected = [("first", 0), ("own", 1_000), ("watch", 2_000)];
+    assert_eq!(log.all(), log_of(&expected));
+    nothing_left(&limits);
+}
+
 /// A routine whose next unit begins as the last one ends, three requests of
 /// 50 ms each to `device`, `pause` apart.
 fn routine(limits: &Arc<RequestLimits>, log: &Log, device: u32, pause: Duration) {
@@ -174,14 +216,19 @@ async fn a_turn_nobody_polls_is_lost_as_its_place_comes() {
             });
             tokio::task::yield_now().await;
         }
-        for device in [3, 4] {
-            poll(&limits, &log, there(device), format!("{device}")).await;
-        }
+        // By the order, and not as they came.
+        watched(&limits, &log, 3, "watch").await;
+        poll(&limits, &log, there(4), "own".into()).await;
         tokio::time::sleep(5_500 * ms(1)).await;
         // Its own place stays empty.
         let went: &[_] = match moved {
-            false => &[("first", 0), ("3", 2_000), ("4", 3_000)],
-            true => &[("first", 0), ("unit", 1_000), ("3", 3_000), ("4", 4_000)],
+            false => &[("first", 0), ("own", 2_000), ("watch", 3_000)],
+            true => &[
+                ("first", 0),
+                ("unit", 1_000),
+                ("own", 3_000),
+                ("watch", 4_000),
+            ],
         };
         assert_eq!(log.all(), log_of(went), "{moved}");
         match again {
@@ -196,6 +243,32 @@ async fn a_turn_nobody_polls_is_lost_as_its_place_comes() {
         // By the rate behind what went last, and at once where it didn't go.
         let next = if again { 6_500 } else { 5_500 };
         assert_eq!(log.elapsed(), ms(next), "{moved} {again}");
+    }
+}
+
+/// A request has its place in line from when it first waited for the path at
+/// its network's rate too, where others wait that need no turn, as a search
+/// does: it goes ahead of those that came after it.
+#[tokio::test(start_paused = true)]
+async fn a_request_keeps_its_place_in_line_at_its_networks_rate() {
+    for global in [0, 1] {
+        let limits = RequestLimits::new(global).with_network_rates(0, [(ROUTED, 1)]);
+        let limits = Arc::new(limits);
+        let log = Log::new();
+        out(&limits, &log, ms(500)).await;
+        poll(&limits, &log, there(2), "own".into()).await;
+        for _ in 0..3 {
+            let (limits, log) = (Arc::clone(&limits), log.clone());
+            tokio::spawn(async move {
+                limits.without_turn(Some(ROUTED)).await.unwrap();
+                log.put("search");
+            });
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(9 * SECOND).await;
+        assert_eq!(log.names(), ["out", "own", "search", "search", "search"]);
+        assert_eq!(log.when("own"), [1_000], "{global}");
+        nothing_left(&limits);
     }
 }
 

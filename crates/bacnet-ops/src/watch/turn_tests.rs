@@ -169,7 +169,10 @@ async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
     for requests in REQUESTS {
         let one = Duration::from_secs(requests.0);
         let site = site(false, every, requests).await;
-        site.device(1, |device| device.loses.objects.push(ai(1)));
+        site.device(1, |device| {
+            device.loses.objects.push(ai(1));
+            device.late = 2 * STEP;
+        });
         let leases = site.watch(1, 3);
         // The start of the others, and the object is known to be silent.
         tokio::time::sleep(2 * every).await;
@@ -177,13 +180,16 @@ async fn an_ask_that_waited_doesnt_hold_up_the_next_poll() {
         let from = Instant::now();
         let updated = || leases[1].snapshot().updated.unwrap();
         for _ in 0..20 {
-            let last = updated();
-            while updated() == last {
-                assert!(last.elapsed() <= every + one + STEP, "{requests:?}");
-                tokio::time::sleep(STEP).await;
+            let (last, before) = (updated(), Instant::now());
+            // Until the next poll is out: another's request goes after it
+            // then, before the ask.
+            while !site.sent(before).iter().any(|sent| !sent.lost) {
+                assert!(last.elapsed() <= every + one, "{requests:?}");
+                tokio::time::sleep(STEP / 5).await;
             }
             let turn = hold(&site).await;
-            tokio::time::sleep_until(updated() + every - 2 * STEP).await;
+            assert_ne!(updated(), last, "{requests:?}");
+            tokio::time::sleep_until(updated() + every - 3 * STEP).await;
             drop(turn);
         }
         let sent = site.sent(from);
