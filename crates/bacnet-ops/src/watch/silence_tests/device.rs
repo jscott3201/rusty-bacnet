@@ -9,10 +9,11 @@ use bacnet_client::client::outcome::Origin;
 use tokio::time::Instant;
 
 use super::super::hub::{Backoff, Lease, MissingDevice, Phase, Samples, WatchOptions};
+use super::super::test_cases::by_case;
 use super::super::test_lab::{LAB, RP, RPM, ai, object, routed_at, settle};
 use super::super::{Binding, Point, Why};
 use super::{
-    Case, EVERY, LONG, REQUESTS, TICK, is_live, is_unreachable, live, polling, together,
+    Case, EVERY, LONG, REQUESTS, Requests, TICK, is_live, is_unreachable, live, polling, together,
     unanswered, wait,
 };
 
@@ -222,51 +223,53 @@ async fn a_device_that_answers_for_a_silent_point_alone_is_found() {
 /// is given up or missing, polled or subscribed, whatever the hub does with
 /// a device it knows no way to. Silent for half an hour, it is back within a
 /// wait of its first answer.
-#[tokio::test(start_paused = true)]
-async fn a_device_the_client_forgot_stays_unreachable() {
-    for requests in LONG {
-        for missing in [MissingDevice::Poll, MissingDevice::Fail] {
-            for subscribe in [false, true] {
-                let options = WatchOptions {
-                    subscribe,
-                    missing,
-                    ..WatchOptions::default()
-                };
-                let case = Case::start(3, options, requests).await;
-                case.lab.announce(LAB);
-                let leases = case.watch(3);
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                case.lab.quirks.muted.store(true, Ordering::Relaxed);
-                // A subscribed point's renewal fails first.
-                wait(Duration::from_secs(400), "silent", || {
-                    leases.iter().all(is_unreachable)
-                })
-                .await;
-                let why: Vec<_> = leases.iter().map(|l| l.snapshot().why).collect();
-                assert!(why.iter().all(|why| match why {
-                    Some(Why::Lapsed(_)) => subscribe,
-                    Some(Why::PollOnly) => !subscribe,
-                    _ => false,
-                }));
-                let until = Instant::now() + Duration::from_secs(25 * 60);
-                while Instant::now() < until {
-                    assert!(leases.iter().all(is_unreachable));
-                    let now: Vec<_> = leases.iter().map(|l| l.snapshot().why).collect();
-                    assert_eq!(now, why, "the reason they had");
-                    tokio::time::sleep(EVERY).await;
-                }
-                let low = case.lab.client.low_level();
-                assert!(low.discovered_devices().await.is_empty(), "forgotten");
-                case.lab.quirks.muted.store(false, Ordering::Relaxed);
-                let back = || leases.iter().all(is_live);
-                wait(Duration::from_secs(65) + case.one, "back", back).await;
-                drop(leases);
-                settle().await;
-                case.lab.stop().await;
+async fn a_device_the_client_forgot_stays_unreachable(requests: Requests) {
+    for missing in [MissingDevice::Poll, MissingDevice::Fail] {
+        for subscribe in [false, true] {
+            let options = WatchOptions {
+                subscribe,
+                missing,
+                ..WatchOptions::default()
+            };
+            let case = Case::start(3, options, requests).await;
+            case.lab.announce(LAB);
+            let leases = case.watch(3);
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            case.lab.quirks.muted.store(true, Ordering::Relaxed);
+            // A subscribed point's renewal fails first.
+            wait(Duration::from_secs(400), "silent", || {
+                leases.iter().all(is_unreachable)
+            })
+            .await;
+            let why: Vec<_> = leases.iter().map(|l| l.snapshot().why).collect();
+            assert!(why.iter().all(|why| match why {
+                Some(Why::Lapsed(_)) => subscribe,
+                Some(Why::PollOnly) => !subscribe,
+                _ => false,
+            }));
+            let until = Instant::now() + Duration::from_secs(25 * 60);
+            while Instant::now() < until {
+                assert!(leases.iter().all(is_unreachable));
+                let now: Vec<_> = leases.iter().map(|l| l.snapshot().why).collect();
+                assert_eq!(now, why, "the reason they had");
+                tokio::time::sleep(EVERY).await;
             }
+            let low = case.lab.client.low_level();
+            assert!(low.discovered_devices().await.is_empty(), "forgotten");
+            case.lab.quirks.muted.store(false, Ordering::Relaxed);
+            let back = || leases.iter().all(is_live);
+            wait(Duration::from_secs(65) + case.one, "back", back).await;
+            drop(leases);
+            settle().await;
+            case.lab.stop().await;
         }
     }
 }
+
+by_case!(
+    a_device_the_client_forgot_stays_unreachable in LONG:
+    three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// A point added while its device is silent is unreachable at once, and has
 /// the device probed without the wait; that probe unanswered, the wait goes

@@ -12,6 +12,7 @@ use super::name_refusal_tests::{
     EVERY, HOUR, LATE, REQUESTS, following as follows_lab, polling, start_at, waits_for_its_name,
 };
 use super::options::Reads;
+use super::test_cases::by_case;
 use super::test_lab::Place;
 use super::test_site::{Sent, Site, point, station};
 use super::{Binding, Point};
@@ -106,53 +107,52 @@ async fn a_question_answered_without_a_name_is_next_when_it_is_due() {
 /// once an hour, as what is known not to answer: never before three times as
 /// long after the last such ask as that took. It is live all the while, and
 /// no value of the others gets older than an interval and that ask.
-#[tokio::test(start_paused = true)]
-async fn a_question_never_answered_goes_as_any_silent_ask() {
-    for requests in REQUESTS {
-        let one = Duration::from_secs(requests.0);
-        let budget = one * (u32::from(requests.1) + 1);
-        let site = site(4, EVERY, requests).await;
-        site.device(1, |device| device.loses.wildcard = true);
-        let mut others: Vec<Lease> = (2..=4).map(|n| site.lease(n, 1)).collect();
-        tokio::time::sleep(EVERY).await;
-        site.device(4, |device| device.silent = true);
-        let gone = others.pop();
-        let from = Instant::now();
-        let lease = site.hub.watch(following(1)).unwrap();
-        while !is_live(&lease) {
-            assert!(from.elapsed() <= 4 * EVERY, "{requests:?}");
-            tokio::time::sleep(LATE / 2).await;
-        }
-        assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
-        // The one after the first wait, and maybe the probe after that.
-        tokio::time::sleep(HOUR / 12).await;
-        let asked = lost(&site, from).0.len();
-        assert!((2..=3).contains(&asked), "{requests:?}: {asked}");
-        for hour in 1..=5 {
-            let from = Instant::now();
-            while from.elapsed() < HOUR {
-                assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
-                for other in &others {
-                    let age = other.snapshot().updated.unwrap().elapsed();
-                    // Each fourth ask of the silent device takes a budget.
-                    let most = EVERY + budget + LATE;
-                    assert!(age <= most, "{requests:?}, hour {hour}: {age:?}");
-                }
-                tokio::time::sleep(LATE).await;
-            }
-            let (asked, silent) = lost(&site, from);
-            assert!((1..=2).contains(&asked.len()), "{requests:?}: {asked:?}");
-            let before = silent.iter().rfind(|at| **at < asked[0]);
-            let apart = before.map(|before| asked[0] - *before);
-            assert!(
-                apart.is_none_or(|a| a >= 4 * one),
-                "{requests:?}: {apart:?}"
-            );
-        }
-        drop((lease, others, gone));
-        site.stop().await;
+async fn a_question_never_answered_goes_as_any_silent_ask(requests: (u64, u8)) {
+    let one = Duration::from_secs(requests.0);
+    let budget = one * (u32::from(requests.1) + 1);
+    let site = site(4, EVERY, requests).await;
+    site.device(1, |device| device.loses.wildcard = true);
+    let mut others: Vec<Lease> = (2..=4).map(|n| site.lease(n, 1)).collect();
+    tokio::time::sleep(EVERY).await;
+    site.device(4, |device| device.silent = true);
+    let gone = others.pop();
+    let from = Instant::now();
+    let lease = site.hub.watch(following(1)).unwrap();
+    while !is_live(&lease) {
+        assert!(from.elapsed() <= 4 * EVERY, "{requests:?}");
+        tokio::time::sleep(LATE / 2).await;
     }
+    assert_eq!(lost(&site, from).0.len(), 1, "{requests:?}");
+    // The one after the first wait, and maybe the probe after that.
+    tokio::time::sleep(HOUR / 12).await;
+    let asked = lost(&site, from).0.len();
+    assert!((2..=3).contains(&asked), "{requests:?}: {asked}");
+    for hour in 1..=5 {
+        let from = Instant::now();
+        while from.elapsed() < HOUR {
+            assert!(is_live(&lease), "{requests:?}: {:?}", lease.snapshot());
+            for other in &others {
+                let age = other.snapshot().updated.unwrap().elapsed();
+                // Each fourth ask of the silent device takes a budget.
+                let most = EVERY + budget + LATE;
+                assert!(age <= most, "{requests:?}, hour {hour}: {age:?}");
+            }
+            tokio::time::sleep(LATE).await;
+        }
+        let (asked, silent) = lost(&site, from);
+        assert!((1..=2).contains(&asked.len()), "{requests:?}: {asked:?}");
+        let before = silent.iter().rfind(|at| **at < asked[0]);
+        let apart = before.map(|before| asked[0] - *before);
+        assert!(
+            apart.is_none_or(|a| a >= 4 * one),
+            "{requests:?}: {apart:?}"
+        );
+    }
+    drop((lease, others, gone));
+    site.stop().await;
 }
+
+by_case!(a_question_never_answered_goes_as_any_silent_ask in REQUESTS: three_seconds, defaults);
 
 /// The question a device never answers, due for the longer ask of every
 /// fourth, while units follow each other without a pause to another device:

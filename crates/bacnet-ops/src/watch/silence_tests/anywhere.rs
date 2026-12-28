@@ -7,6 +7,7 @@ use std::ops::RangeInclusive;
 
 use super::super::PointOptions;
 use super::super::hub::Lease;
+use super::super::test_cases::by_case;
 use super::super::test_lab::{RP, RPM, ai};
 use super::*;
 
@@ -84,13 +85,7 @@ fn each_poll(case: &Case, from: Instant) -> Vec<(usize, usize)> {
 /// hours: the polls that lose a budget before the hub knows, and none after;
 /// each poll whole, with the same requests; and no value older than a poll
 /// interval and the timeout that a test may take of the next poll.
-async fn costs_nothing_once_known(fault: Fault) {
-    for requests in PLACED {
-        costs_nothing(&fault, requests).await;
-    }
-}
-
-async fn costs_nothing(fault: &Fault, requests: Requests) {
+async fn costs_nothing_once_known(fault: Fault, requests: Requests) {
     let mut case = Case::start(POINTS, values(), requests).await;
     case.lab.rest();
     let leases = case.watch(POINTS);
@@ -133,136 +128,142 @@ async fn costs_nothing(fault: &Fault, requests: Requests) {
     case.lab.stop().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_first_request_goes_in_two() {
-    costs_nothing_once_known(eight(1..=16)).await;
+async fn the_first_request_goes_in_two(requests: Requests) {
+    costs_nothing_once_known(eight(1..=16), requests).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn one_in_the_middle_goes_in_two() {
-    costs_nothing_once_known(eight(17..=32)).await;
+by_case!(the_first_request_goes_in_two in PLACED: defaults, defaults_routed);
+
+async fn one_in_the_middle_goes_in_two(requests: Requests) {
+    costs_nothing_once_known(eight(17..=32), requests).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_last_request_goes_in_two() {
-    costs_nothing_once_known(eight(33..=48)).await;
+by_case!(one_in_the_middle_goes_in_two in PLACED: defaults, defaults_routed);
+
+async fn the_last_request_goes_in_two(requests: Requests) {
+    costs_nothing_once_known(eight(33..=48), requests).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_point_of_the_first_request_goes_by_itself() {
-    costs_nothing_once_known(never(1)).await;
+by_case!(the_last_request_goes_in_two in PLACED: defaults, defaults_routed);
+
+async fn a_point_of_the_first_request_goes_by_itself(requests: Requests) {
+    costs_nothing_once_known(never(1), requests).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_point_of_one_in_the_middle_goes_by_itself() {
-    costs_nothing_once_known(never(24)).await;
+by_case!(a_point_of_the_first_request_goes_by_itself in PLACED: defaults, defaults_routed);
+
+async fn a_point_of_one_in_the_middle_goes_by_itself(requests: Requests) {
+    costs_nothing_once_known(never(24), requests).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_point_of_the_last_request_goes_by_itself() {
-    costs_nothing_once_known(never(48)).await;
+by_case!(a_point_of_one_in_the_middle_goes_by_itself in PLACED: defaults, defaults_routed);
+
+async fn a_point_of_the_last_request_goes_by_itself(requests: Requests) {
+    costs_nothing_once_known(never(48), requests).await;
 }
+
+by_case!(a_point_of_the_last_request_goes_by_itself in PLACED: defaults, defaults_routed);
 
 /// What is known of a point at fault stands as others come and go. Another
 /// is added, and an hour later one goes that was asked for with it: neither
 /// starts the search again, and no poll loses a budget for more than an
 /// hour after each.
-#[tokio::test(start_paused = true)]
-async fn a_point_at_fault_stays_known_as_others_come_and_go() {
-    for requests in PLACED {
-        let mut case = Case::start(POINTS + 1, values(), requests).await;
-        case.lab.rest();
-        let mut leases = case.watch(POINTS);
-        tokio::time::sleep(EVERY / 2).await;
-        case.lab
-            .silent(|silent| silent.together = vec![(vec![ai(24)], 0)]);
-        let from = Instant::now();
-        let late = EVERY + case.budget + case.one;
-        live(&leases.iter().collect::<Vec<_>>(), late * 7).await;
-        assert_eq!(case.budgets_lost(from), 6);
+async fn a_point_at_fault_stays_known_as_others_come_and_go(requests: Requests) {
+    let mut case = Case::start(POINTS + 1, values(), requests).await;
+    case.lab.rest();
+    let mut leases = case.watch(POINTS);
+    tokio::time::sleep(EVERY / 2).await;
+    case.lab
+        .silent(|silent| silent.together = vec![(vec![ai(24)], 0)]);
+    let from = Instant::now();
+    let late = EVERY + case.budget + case.one;
+    live(&leases.iter().collect::<Vec<_>>(), late * 7).await;
+    assert_eq!(case.budgets_lost(from), 6);
 
-        let known = Instant::now();
-        let long = Duration::from_secs(4000);
-        leases.push(case.lab.hub.watch(case.lab.object(ai(POINTS + 1))).unwrap());
-        tokio::time::sleep(TICK).await;
-        let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
-        assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
-        // It shared the first request that was split, and the first half.
-        let gone = leases.remove(17);
-        assert_eq!(gone.point().object, ai(18));
-        drop(gone);
-        let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
-        assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
-        assert_eq!(case.budgets_lost(known), 0);
-        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
-        drop(leases);
-        case.lab.stop().await;
-    }
+    let known = Instant::now();
+    let long = Duration::from_secs(4000);
+    leases.push(case.lab.hub.watch(case.lab.object(ai(POINTS + 1))).unwrap());
+    tokio::time::sleep(TICK).await;
+    let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
+    assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
+    // It shared the first request that was split, and the first half.
+    let gone = leases.remove(17);
+    assert_eq!(gone.point().object, ai(18));
+    drop(gone);
+    let oldest = live(&leases.iter().collect::<Vec<_>>(), long).await;
+    assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
+    assert_eq!(case.budgets_lost(known), 0);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
+    drop(leases);
+    case.lab.stop().await;
 }
 
+by_case!(a_point_at_fault_stays_known_as_others_come_and_go in PLACED: defaults, defaults_routed);
+
 /// The one between them is answered each time before the other is lost.
-#[tokio::test(start_paused = true)]
-async fn the_first_and_the_last_request_go_in_two() {
-    costs_nothing_once_known(Fault {
+async fn the_first_and_the_last_request_go_in_two(requests: Requests) {
+    let fault = Fault {
         dropped: vec![(1..=16, 8), (33..=48, 8)],
         misses: 4,
         normal: (5, 0),
         limit: None,
         tests: 2,
-    })
-    .await;
+    };
+    costs_nothing_once_known(fault, requests).await;
 }
+
+by_case!(the_first_and_the_last_request_go_in_two in PLACED: defaults, defaults_routed);
 
 /// Two in a row with none answered between them: that looks as if the size
 /// were why, and the limit stands as long as either is dropped.
-#[tokio::test(start_paused = true)]
-async fn two_requests_in_a_row_make_a_limit() {
-    costs_nothing_once_known(Fault {
+async fn two_requests_in_a_row_make_a_limit(requests: Requests) {
+    let fault = Fault {
         dropped: vec![(1..=16, 8), (17..=32, 8)],
         misses: 2,
         normal: (6, 0),
         limit: Some(16),
         tests: 1,
-    })
-    .await;
+    };
+    costs_nothing_once_known(fault, requests).await;
 }
+
+by_case!(two_requests_in_a_row_make_a_limit in PLACED: defaults, defaults_routed);
 
 /// The test of a limit asks for the points whose misses made it: a larger
 /// request for others is answered, and would have the limit go, though the
 /// device drops theirs as before. So it stands, and no poll loses a request
 /// for it, hour after hour.
-#[tokio::test(start_paused = true)]
-async fn a_healthy_request_ends_no_limit() {
-    for requests in PLACED {
-        let mut case = Case::start(40, values(), requests).await;
-        case.lab.rest();
-        let points = |inputs: RangeInclusive<u32>| {
-            let points = inputs.map(|n| (case.lab.object(ai(n)), PointOptions::default()));
-            case.lab.hub.watch_all(points.collect()).unwrap()
-        };
-        // The only ones at first, so that nothing as large is answered.
-        let mut leases = points(1..=8);
-        tokio::time::sleep(EVERY / 2).await;
-        let dropped = (1..=8).map(ai).collect();
-        case.lab
-            .silent(|silent| silent.together = vec![(dropped, 4)]);
-        let from = Instant::now();
-        tokio::time::sleep(4 * (EVERY + case.budget)).await;
-        assert_eq!(case.budgets_lost(from), 2);
-        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), Some(8));
+async fn a_healthy_request_ends_no_limit(requests: Requests) {
+    let mut case = Case::start(40, values(), requests).await;
+    case.lab.rest();
+    let points = |inputs: RangeInclusive<u32>| {
+        let points = inputs.map(|n| (case.lab.object(ai(n)), PointOptions::default()));
+        case.lab.hub.watch_all(points.collect()).unwrap()
+    };
+    // The only ones at first, so that nothing as large is answered.
+    let mut leases = points(1..=8);
+    tokio::time::sleep(EVERY / 2).await;
+    let dropped = (1..=8).map(ai).collect();
+    case.lab
+        .silent(|silent| silent.together = vec![(dropped, 4)]);
+    let from = Instant::now();
+    tokio::time::sleep(4 * (EVERY + case.budget)).await;
+    assert_eq!(case.budgets_lost(from), 2);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), Some(8));
 
-        // Four requests' worth, of twice the size that was dropped.
-        leases.extend(points(9..=40));
-        tokio::time::sleep(2 * EVERY).await;
-        let all: Vec<&Lease> = leases.iter().collect();
-        let known = Instant::now();
-        let oldest = live(&all, Duration::from_secs(9000)).await;
-        assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
-        assert_eq!(case.budgets_lost(known), 0);
-        // Two tests, of two attempts each.
-        assert_eq!(case.lab.lost(known).len(), 4);
-        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), Some(8));
-        drop(leases);
-        case.lab.stop().await;
-    }
+    // Four requests' worth, of twice the size that was dropped.
+    leases.extend(points(9..=40));
+    tokio::time::sleep(2 * EVERY).await;
+    let all: Vec<&Lease> = leases.iter().collect();
+    let known = Instant::now();
+    let oldest = live(&all, Duration::from_secs(9000)).await;
+    assert!(oldest <= EVERY + case.one + TICK, "{oldest:?}");
+    assert_eq!(case.budgets_lost(known), 0);
+    // Two tests, of two attempts each.
+    assert_eq!(case.lab.lost(known).len(), 4);
+    assert_eq!(case.lab.client.rpm_limit(&case.lab.at), Some(8));
+    drop(leases);
+    case.lab.stop().await;
 }
+
+by_case!(a_healthy_request_ends_no_limit in PLACED: defaults, defaults_routed);

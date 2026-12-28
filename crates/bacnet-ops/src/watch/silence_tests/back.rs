@@ -10,6 +10,7 @@ use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
 use super::super::hub::{Backoff, Hub, Lease, MissingDevice, Phase, Source, WatchOptions};
+use super::super::test_cases::by_case;
 use super::super::test_lab::{Place, RP, RPM, SUBSCRIBE_COV, ai, object, routed_at, settle};
 use super::super::{Binding, Point, PointOptions, Why};
 use super::{
@@ -456,50 +457,52 @@ async fn an_ask_the_link_refuses_is_tried_once_an_interval() {
 /// unreachable together, and all are back at once with the device. The same
 /// as it dies while a watch starts, and while a point is asked alone after
 /// its renewal failed.
-#[tokio::test(start_paused = true)]
-async fn a_device_that_dies_after_its_probe_makes_no_point_silent() {
-    for requests in REQUESTS {
-        for answered in 1..=4 {
-            for started in [true, false] {
-                for rpm in [true, false] {
-                    let case = Case::start(3, polling(), requests).await;
-                    case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
-                    // The reads of a client that knows it, if it takes no
-                    // ReadPropertyMultiple.
-                    let first = case.watch(1);
-                    tokio::time::sleep(EVERY / 2).await;
-                    if !started {
-                        drop(first);
-                        tokio::time::sleep(MINUTE).await;
-                    }
-                    let leases = if started { case.watch(3) } else { Vec::new() };
-                    tokio::time::sleep(EVERY / 5).await;
-                    let from = Instant::now();
-                    case.lab.silent(|silent| {
-                        silent.next = usize::from(requests.1) + 1;
-                        silent.then = [vec![false; answered], vec![true; 10_000]].concat().into();
-                    });
-                    let leases = if started { leases } else { case.watch(3) };
-                    let within = EVERY + 2 * case.budget + 8 * case.one;
-                    let mut seen = Vec::new();
-                    while from.elapsed() < within + 5 * MINUTE {
-                        seen.extend(leases.iter().filter(|l| unanswered(l)).map(Lease::point));
-                        tokio::time::sleep(TICK).await;
-                    }
-                    let what = format!("{requests:?} {answered} {started} {rpm}");
-                    assert!(seen.is_empty(), "{what}: {:?}", seen.first());
-                    assert!(leases.iter().all(is_unreachable), "{what}");
-                    case.lab.silent(|silent| silent.then.clear());
-                    let within = MINUTE + 2 * case.one + 2 * TICK;
-                    wait(within, "back", || all_live(&leases)).await;
-                    drop(leases);
-                    settle().await;
-                    case.lab.stop().await;
+async fn a_device_that_dies_after_its_probe_makes_no_point_silent(requests: Requests) {
+    for answered in 1..=4 {
+        for started in [true, false] {
+            for rpm in [true, false] {
+                let case = Case::start(3, polling(), requests).await;
+                case.lab.quirks.refuse_rpm.store(!rpm, Ordering::Relaxed);
+                // The reads of a client that knows it, if it takes no
+                // ReadPropertyMultiple.
+                let first = case.watch(1);
+                tokio::time::sleep(EVERY / 2).await;
+                if !started {
+                    drop(first);
+                    tokio::time::sleep(MINUTE).await;
                 }
+                let leases = if started { case.watch(3) } else { Vec::new() };
+                tokio::time::sleep(EVERY / 5).await;
+                let from = Instant::now();
+                case.lab.silent(|silent| {
+                    silent.next = usize::from(requests.1) + 1;
+                    silent.then = [vec![false; answered], vec![true; 10_000]].concat().into();
+                });
+                let leases = if started { leases } else { case.watch(3) };
+                let within = EVERY + 2 * case.budget + 8 * case.one;
+                let mut seen = Vec::new();
+                while from.elapsed() < within + 5 * MINUTE {
+                    seen.extend(leases.iter().filter(|l| unanswered(l)).map(Lease::point));
+                    tokio::time::sleep(TICK).await;
+                }
+                let what = format!("{requests:?} {answered} {started} {rpm}");
+                assert!(seen.is_empty(), "{what}: {:?}", seen.first());
+                assert!(leases.iter().all(is_unreachable), "{what}");
+                case.lab.silent(|silent| silent.then.clear());
+                let within = MINUTE + 2 * case.one + 2 * TICK;
+                wait(within, "back", || all_live(&leases)).await;
+                drop(leases);
+                settle().await;
+                case.lab.stop().await;
             }
         }
     }
 }
+
+by_case!(
+    a_device_that_dies_after_its_probe_makes_no_point_silent in REQUESTS:
+    the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// A device that dies between a poll it answered and the ask of a point
 /// whose renewal failed: that point is no silent object either.

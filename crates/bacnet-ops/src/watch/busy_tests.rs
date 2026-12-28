@@ -13,12 +13,16 @@ use tokio::time::Instant;
 
 use super::hub::{Lease, Phase, WatchOptions};
 use super::options::Reads;
+use super::test_cases::by_case;
 use super::test_lab::ai;
 use super::test_site::{Sent, Site, station};
 use crate::limits::RequestLimits;
 
-/// The APDU timeouts, in seconds, and their retries.
-const REQUESTS: [(u64, u8); 2] = [(6, 3), (3, 0)];
+/// An APDU timeout, in seconds, and its retries.
+type Requests = (u64, u8);
+
+/// The client's defaults, and a short pair without retries.
+const REQUESTS: [Requests; 2] = [(6, 3), (3, 0)];
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -29,11 +33,11 @@ const READ: Duration = Duration::from_millis(100);
 
 const STEP: Duration = Duration::from_millis(250);
 
-async fn site(devices: u8, requests: (u64, u8)) -> Site {
+async fn site(devices: u8, requests: Requests) -> Site {
     site_every(EVERY, devices, requests).await
 }
 
-async fn site_every(poll_every: Duration, devices: u8, (timeout, retries): (u64, u8)) -> Site {
+async fn site_every(poll_every: Duration, devices: u8, (timeout, retries): Requests) -> Site {
     let options = WatchOptions {
         subscribe: false,
         reads: Reads::value(),
@@ -129,61 +133,104 @@ impl App {
 /// long as the lost one took. So the value gets no older than that. Beside
 /// silent devices one of their asks may go first, with such a wait of its
 /// own, however many of them there are.
-async fn a_lost_answer_is_made_good_beside(others: u8) {
-    for requests in REQUESTS {
-        let one = Duration::from_secs(requests.0);
-        let budget = one * (u32::from(requests.1) + 1);
-        for reads in [vec![1, 2], vec![1, 1, 2], vec![1, 1, 1, 2, 2]] {
-            let what = format!("{requests:?}, {others} silent, {reads:?} read");
-            let site = site(2 + others, requests).await;
-            let lease = site.lease(1, 1);
-            let gone = silent(&site, 3..3 + others).await;
-            let app = App::reads(&site, &reads);
-            tokio::time::sleep(100 * SECOND).await;
-            let most = match others {
-                0 => 4 * one,
-                _ => 2 * one + 4 * budget,
-            };
-            // At different points of the silent ones' waits.
-            for i in 0..10 {
-                site.device(1, |device| device.loses.next = 1);
-                let from = Instant::now();
-                while from.elapsed() < (150 + 17 * i) * SECOND {
-                    assert_eq!(state(&lease), Phase::Live, "{what}");
-                    let age = age(&lease);
-                    assert!(age <= EVERY + most + 2 * SECOND, "{what}: {age:?}");
-                    tokio::time::sleep(STEP).await;
-                }
-                let sent = site.sent(from);
-                let lost = sent.iter().filter(|sent| sent.to == 1 && sent.lost);
-                assert_eq!(lost.count(), 1, "{what}");
-            }
-            app.stop().await;
-            drop((lease, gone));
-            site.stop().await;
+async fn a_lost_answer_is_made_good_beside(others: u8, (requests, reads): (Requests, &[u8])) {
+    let one = Duration::from_secs(requests.0);
+    let budget = one * (u32::from(requests.1) + 1);
+    let what = format!("{requests:?}, {others} silent, {reads:?} read");
+    let site = site(2 + others, requests).await;
+    let lease = site.lease(1, 1);
+    let gone = silent(&site, 3..3 + others).await;
+    let app = App::reads(&site, reads);
+    tokio::time::sleep(100 * SECOND).await;
+    let most = match others {
+        0 => 4 * one,
+        _ => 2 * one + 4 * budget,
+    };
+    // At different points of the silent ones' waits.
+    for i in 0..10 {
+        site.device(1, |device| device.loses.next = 1);
+        let from = Instant::now();
+        while from.elapsed() < (150 + 17 * i) * SECOND {
+            assert_eq!(state(&lease), Phase::Live, "{what}");
+            let age = age(&lease);
+            assert!(age <= EVERY + most + 2 * SECOND, "{what}: {age:?}");
+            tokio::time::sleep(STEP).await;
         }
+        let sent = site.sent(from);
+        let lost = sent.iter().filter(|sent| sent.to == 1 && sent.lost);
+        assert_eq!(lost.count(), 1, "{what}");
     }
+    app.stop().await;
+    drop((lease, gone));
+    site.stop().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_lost_answer_is_made_good_beside_an_application() {
-    a_lost_answer_is_made_good_beside(0).await;
+/// For each of [`REQUESTS`], the device that each of the application's tasks
+/// reads.
+const READS: [(Requests, &[u8]); 6] = [
+    (REQUESTS[0], &[1, 2]),
+    (REQUESTS[0], &[1, 1, 2]),
+    (REQUESTS[0], &[1, 1, 1, 2, 2]),
+    (REQUESTS[1], &[1, 2]),
+    (REQUESTS[1], &[1, 1, 2]),
+    (REQUESTS[1], &[1, 1, 1, 2, 2]),
+];
+
+async fn a_lost_answer_is_made_good_beside_an_application(reads: (Requests, &[u8])) {
+    a_lost_answer_is_made_good_beside(0, reads).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_lost_answer_is_made_good_beside_three_silent_devices() {
-    a_lost_answer_is_made_good_beside(3).await;
+by_case!(
+    a_lost_answer_is_made_good_beside_an_application in READS:
+    defaults_two_tasks,
+    defaults_three_tasks,
+    defaults_five_tasks,
+    three_seconds_two_tasks,
+    three_seconds_three_tasks,
+    three_seconds_five_tasks,
+);
+
+async fn a_lost_answer_is_made_good_beside_three_silent_devices(reads: (Requests, &[u8])) {
+    a_lost_answer_is_made_good_beside(3, reads).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_lost_answer_is_made_good_beside_ten_silent_devices() {
-    a_lost_answer_is_made_good_beside(10).await;
+by_case!(
+    a_lost_answer_is_made_good_beside_three_silent_devices in READS:
+    defaults_two_tasks,
+    defaults_three_tasks,
+    defaults_five_tasks,
+    three_seconds_two_tasks,
+    three_seconds_three_tasks,
+    three_seconds_five_tasks,
+);
+
+async fn a_lost_answer_is_made_good_beside_ten_silent_devices(reads: (Requests, &[u8])) {
+    a_lost_answer_is_made_good_beside(10, reads).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_lost_answer_is_made_good_beside_thirty_silent_devices() {
-    a_lost_answer_is_made_good_beside(30).await;
+by_case!(
+    a_lost_answer_is_made_good_beside_ten_silent_devices in READS:
+    defaults_two_tasks,
+    defaults_three_tasks,
+    defaults_five_tasks,
+    three_seconds_two_tasks,
+    three_seconds_three_tasks,
+    three_seconds_five_tasks,
+);
+
+async fn a_lost_answer_is_made_good_beside_thirty_silent_devices(reads: (Requests, &[u8])) {
+    a_lost_answer_is_made_good_beside(30, reads).await;
 }
+
+by_case!(
+    a_lost_answer_is_made_good_beside_thirty_silent_devices in READS:
+    defaults_two_tasks,
+    defaults_three_tasks,
+    defaults_five_tasks,
+    three_seconds_two_tasks,
+    three_seconds_three_tasks,
+    three_seconds_five_tasks,
+);
 
 /// The number of devices that answer in the two tests that follow.
 const ANSWERING: u8 = 5;
@@ -192,35 +239,49 @@ const ANSWERING: u8 = 5;
 /// silent ones. The next request goes to the device again if no other waits,
 /// and else once the ask of a silent one that is out is over. So no value
 /// gets older than an interval, the lost request and one such ask.
-#[tokio::test(start_paused = true)]
-async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices() {
-    for (requests, every, most) in [((3, 0), 5, 15), ((6, 3), 10, 40)] {
-        for gone in [1, 30] {
-            let what = format!("{requests:?}, {gone} silent");
-            let site = site_every(every * SECOND, ANSWERING + gone, requests).await;
-            let leases: Vec<_> = (1..=ANSWERING).map(|n| site.lease(n, 1)).collect();
-            let lost = silent(&site, ANSWERING + 1..ANSWERING + 1 + gone).await;
-            // At different points of the silent ones' waits.
-            for i in 0..40 {
-                let to = 1 + i % ANSWERING;
-                site.device(to, |device| device.loses.next = 1);
-                let from = Instant::now();
-                while from.elapsed() < 100 * SECOND + u32::from(i) * 13 % 97 * STEP {
-                    for lease in &leases {
-                        assert_eq!(state(lease), Phase::Live, "{what}");
-                        assert!(age(lease) <= most * SECOND, "{what}: {:?}", age(lease));
-                    }
-                    tokio::time::sleep(STEP).await;
-                }
-                let sent = site.sent(from);
-                let lost = sent.iter().filter(|sent| sent.to == to && sent.lost);
-                assert_eq!(lost.count(), 1, "{what}");
+async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices(
+    (requests, every, most, gone): (Requests, u32, u32, u8),
+) {
+    let what = format!("{requests:?}, {gone} silent");
+    let site = site_every(every * SECOND, ANSWERING + gone, requests).await;
+    let leases: Vec<_> = (1..=ANSWERING).map(|n| site.lease(n, 1)).collect();
+    let lost = silent(&site, ANSWERING + 1..ANSWERING + 1 + gone).await;
+    // At different points of the silent ones' waits.
+    for i in 0..40 {
+        let to = 1 + i % ANSWERING;
+        site.device(to, |device| device.loses.next = 1);
+        let from = Instant::now();
+        while from.elapsed() < 100 * SECOND + u32::from(i) * 13 % 97 * STEP {
+            for lease in &leases {
+                assert_eq!(state(lease), Phase::Live, "{what}");
+                assert!(age(lease) <= most * SECOND, "{what}: {:?}", age(lease));
             }
-            drop((leases, lost));
-            site.stop().await;
+            tokio::time::sleep(STEP).await;
         }
+        let sent = site.sent(from);
+        let lost = sent.iter().filter(|sent| sent.to == to && sent.lost);
+        assert_eq!(lost.count(), 1, "{what}");
     }
+    drop((leases, lost));
+    site.stop().await;
 }
+
+/// The requests, the poll interval and the oldest a value may get, both in
+/// seconds, and how many devices are silent.
+const SILENT: [(Requests, u32, u32, u8); 4] = [
+    (REQUESTS[1], 5, 15, 1),
+    (REQUESTS[1], 5, 15, 30),
+    (REQUESTS[0], 10, 40, 1),
+    (REQUESTS[0], 10, 40, 30),
+];
+
+by_case!(
+    no_value_gets_old_by_a_lost_answer_beside_silent_devices in SILENT:
+    three_seconds_one,
+    three_seconds_thirty,
+    defaults_one,
+    defaults_thirty,
+);
 
 /// The same with an application that reads one of 30 silent devices without
 /// a pause, each time with all of its timeouts. The polls and the asks of
@@ -228,53 +289,61 @@ async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices() {
 /// one device each other has one, and at most one of them, which came before
 /// this one was due again, has two. A lost answer costs its device a round of
 /// them more, as it is polled again only once it has answered an ask.
-#[tokio::test(start_paused = true)]
-async fn polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device() {
+async fn polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device(
+    (requests, every): (Requests, Duration),
+) {
     const GONE: u8 = 30;
-    for (requests, every) in [((3, 0), 5 * SECOND), ((6, 3), EVERY)] {
-        let what = format!("{requests:?}");
-        let one = Duration::from_secs(requests.0);
-        let budget = one * (u32::from(requests.1) + 1);
-        let site = site_every(every, ANSWERING + GONE, requests).await;
-        let leases: Vec<_> = (1..=ANSWERING).map(|n| site.lease(n, 1)).collect();
-        let lost = silent(&site, ANSWERING + 1..ANSWERING + 1 + GONE).await;
-        let app = App::reads_silent(&site, &[ANSWERING + 1], budget);
-        tokio::time::sleep(600 * SECOND).await;
+    let what = format!("{requests:?}");
+    let one = Duration::from_secs(requests.0);
+    let budget = one * (u32::from(requests.1) + 1);
+    let site = site_every(every, ANSWERING + GONE, requests).await;
+    let leases: Vec<_> = (1..=ANSWERING).map(|n| site.lease(n, 1)).collect();
+    let lost = silent(&site, ANSWERING + 1..ANSWERING + 1 + GONE).await;
+    let app = App::reads_silent(&site, &[ANSWERING + 1], budget);
+    tokio::time::sleep(600 * SECOND).await;
 
-        // An ask before each poll, and one read before each of the two.
-        let round = 3 * u32::from(ANSWERING) * budget;
+    // An ask before each poll, and one read before each of the two.
+    let round = 3 * u32::from(ANSWERING) * budget;
+    let from = Instant::now();
+    while from.elapsed() < 7_200 * SECOND {
+        for lease in &leases {
+            assert_eq!(state(lease), Phase::Live, "{what}");
+            assert!(age(lease) <= every + round, "{what}: {:?}", age(lease));
+        }
+        tokio::time::sleep(SECOND).await;
+    }
+    let asks = asks(&site.sent(from), one);
+    let (polls, silent): (Vec<u8>, Vec<u8>) = asks.into_iter().partition(|n| *n <= ANSWERING);
+    in_order(&polls, 1..=ANSWERING, &what);
+    in_order(&silent, ANSWERING + 1..=ANSWERING + GONE, &what);
+
+    for to in 1..=ANSWERING {
+        site.device(to, |device| device.loses.next = 1);
         let from = Instant::now();
-        while from.elapsed() < 7_200 * SECOND {
+        let answered = |sent: &Sent| sent.to == to && !sent.lost;
+        // The poll that is lost, the ask, and the poll after it.
+        while site.sent(from).iter().filter(|sent| answered(sent)).count() < 2 {
             for lease in &leases {
                 assert_eq!(state(lease), Phase::Live, "{what}");
-                assert!(age(lease) <= every + round, "{what}: {:?}", age(lease));
+                let most = every + 2 * round;
+                assert!(age(lease) <= most, "{what}: {:?}", age(lease));
             }
             tokio::time::sleep(SECOND).await;
         }
-        let asks = asks(&site.sent(from), one);
-        let (polls, silent): (Vec<u8>, Vec<u8>) = asks.into_iter().partition(|n| *n <= ANSWERING);
-        in_order(&polls, 1..=ANSWERING, &what);
-        in_order(&silent, ANSWERING + 1..=ANSWERING + GONE, &what);
-
-        for to in 1..=ANSWERING {
-            site.device(to, |device| device.loses.next = 1);
-            let from = Instant::now();
-            let answered = |sent: &Sent| sent.to == to && !sent.lost;
-            // The poll that is lost, the ask, and the poll after it.
-            while site.sent(from).iter().filter(|sent| answered(sent)).count() < 2 {
-                for lease in &leases {
-                    assert_eq!(state(lease), Phase::Live, "{what}");
-                    let most = every + 2 * round;
-                    assert!(age(lease) <= most, "{what}: {:?}", age(lease));
-                }
-                tokio::time::sleep(SECOND).await;
-            }
-        }
-        app.stop().await;
-        drop((leases, lost));
-        site.stop().await;
     }
+    app.stop().await;
+    drop((leases, lost));
+    site.stop().await;
 }
+
+/// The requests, and the poll interval.
+const POLLS: [(Requests, Duration); 2] =
+    [(REQUESTS[1], Duration::from_secs(5)), (REQUESTS[0], EVERY)];
+
+by_case!(
+    polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device in POLLS:
+    three_seconds, defaults,
+);
 
 /// Between two of `asks` for one of `devices` there is one for each other,
 /// and at most one second.
@@ -329,54 +398,75 @@ fn asks(sent: &[Sent], one: Duration) -> Vec<u8> {
 /// on both sides of it. So the values of three healthy devices have a
 /// bound, whatever the number of silent ones, and each of those is asked
 /// still.
-async fn healthy_devices_are_polled_beside(gone: u8) {
+async fn healthy_devices_are_polled_beside(gone: u8, (requests, each): (Requests, bool)) {
     const HEALTHY: u8 = 3;
-    for requests in REQUESTS {
-        let one = Duration::from_secs(requests.0);
-        let budget = one * (u32::from(requests.1) + 1);
-        for read in [1, gone] {
-            let what = format!("{requests:?}, {gone} silent, {read} of them read");
-            let site = site(HEALTHY + gone, requests).await;
-            let devices = HEALTHY + 1..HEALTHY + 1 + gone;
-            let leases: Vec<_> = (1..=HEALTHY).map(|n| site.lease(n, 1)).collect();
-            let lost = silent(&site, devices.clone()).await;
-            let of = devices.clone().take(read.into()).collect::<Vec<_>>();
-            let app = App::reads_silent(&site, &of, budget);
-            tokio::time::sleep(300 * SECOND).await;
-            let from = Instant::now();
-            // The read that is out as a poll comes due, and then before each
-            // of the three polls one ask, with a read before it and after.
-            // The one after is the next one's before.
-            let most = EVERY + 9 * budget + SECOND;
-            while from.elapsed() < 3_600 * SECOND {
-                for lease in &leases {
-                    assert_eq!(state(lease), Phase::Live, "{what}");
-                    assert!(age(lease) <= most, "{what}: {:?}", age(lease));
-                }
-                tokio::time::sleep(SECOND).await;
-            }
-            let asks = asks(&site.sent(from), one);
-            let two = |pair: &[u8]| pair.iter().all(|n| *n > HEALTHY);
-            assert!(!asks.windows(2).any(two), "{what}: {asks:?}");
-            for n in devices {
-                assert!(asks.contains(&n), "{what}: {n}");
-            }
-            app.stop().await;
-            drop((leases, lost));
-            site.stop().await;
+    let one = Duration::from_secs(requests.0);
+    let budget = one * (u32::from(requests.1) + 1);
+    let read = if each { gone } else { 1 };
+    let what = format!("{requests:?}, {gone} silent, {read} of them read");
+    let site = site(HEALTHY + gone, requests).await;
+    let devices = HEALTHY + 1..HEALTHY + 1 + gone;
+    let leases: Vec<_> = (1..=HEALTHY).map(|n| site.lease(n, 1)).collect();
+    let lost = silent(&site, devices.clone()).await;
+    let of = devices.clone().take(read.into()).collect::<Vec<_>>();
+    let app = App::reads_silent(&site, &of, budget);
+    tokio::time::sleep(300 * SECOND).await;
+    let from = Instant::now();
+    // The read that is out as a poll comes due, and then before each
+    // of the three polls one ask, with a read before it and after.
+    // The one after is the next one's before.
+    let most = EVERY + 9 * budget + SECOND;
+    while from.elapsed() < 3_600 * SECOND {
+        for lease in &leases {
+            assert_eq!(state(lease), Phase::Live, "{what}");
+            assert!(age(lease) <= most, "{what}: {:?}", age(lease));
         }
+        tokio::time::sleep(SECOND).await;
     }
+    let asks = asks(&site.sent(from), one);
+    let two = |pair: &[u8]| pair.iter().all(|n| *n > HEALTHY);
+    assert!(!asks.windows(2).any(two), "{what}: {asks:?}");
+    for n in devices {
+        assert!(asks.contains(&n), "{what}: {n}");
+    }
+    app.stop().await;
+    drop((leases, lost));
+    site.stop().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn healthy_devices_are_polled_beside_ten_silent_ones_that_are_read() {
-    healthy_devices_are_polled_beside(10).await;
+/// The requests, and whether each silent device is read, not only one.
+const SILENT_READ: [(Requests, bool); 4] = [
+    (REQUESTS[0], false),
+    (REQUESTS[0], true),
+    (REQUESTS[1], false),
+    (REQUESTS[1], true),
+];
+
+async fn healthy_devices_are_polled_beside_ten_silent_ones_that_are_read(read: (Requests, bool)) {
+    healthy_devices_are_polled_beside(10, read).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn healthy_devices_are_polled_beside_thirty_silent_ones_that_are_read() {
-    healthy_devices_are_polled_beside(30).await;
+by_case!(
+    healthy_devices_are_polled_beside_ten_silent_ones_that_are_read in SILENT_READ:
+    defaults_one,
+    defaults_each,
+    three_seconds_one,
+    three_seconds_each,
+);
+
+async fn healthy_devices_are_polled_beside_thirty_silent_ones_that_are_read(
+    read: (Requests, bool),
+) {
+    healthy_devices_are_polled_beside(30, read).await;
 }
+
+by_case!(
+    healthy_devices_are_polled_beside_thirty_silent_ones_that_are_read in SILENT_READ:
+    defaults_one,
+    defaults_each,
+    three_seconds_one,
+    three_seconds_each,
+);
 
 /// A device loses every second answer for an hour, beside ten silent ones,
 /// with and without an application. Those are asked in turn all the same,
@@ -424,52 +514,51 @@ async fn a_flaky_device_doesnt_hold_silent_ones_back() {
 /// that ignores the question which instance it is; and a device watched only
 /// then has its value soon. No unit waits for more than one attempt of what
 /// goes before it.
-#[tokio::test(start_paused = true)]
-async fn what_answers_again_is_found_between_units() {
-    for requests in REQUESTS {
-        let one = Duration::from_secs(requests.0);
-        for routines in [1, 2] {
-            for ignores in [false, true] {
-                let what = format!("{requests:?}, {routines} routines, ignores {ignores}");
-                let site = site(5, requests).await;
-                let gone = site.lease(2, 1);
-                let object = site.watch(3, 2);
-                tokio::time::sleep(SECOND).await;
-                site.device(2, |device| {
-                    device.silent = true;
-                    device.loses.wildcard = ignores;
-                });
-                site.device(3, |device| device.loses.objects.push(ai(1)));
-                let app = App::units(&site, &[1, 4][..routines]);
-                tokio::time::sleep(1_800 * SECOND).await;
-                assert_eq!(state(&gone), Phase::Unreachable, "{what}");
-                assert_eq!(state(&object[0]), Phase::Unreachable, "{what}");
-                site.device(2, |device| device.silent = false);
-                site.device(3, |device| device.loses.objects.clear());
-                site.announce(5).await;
-                let new = site.lease(5, 1);
-                let within = async |lease: &Lease, seconds: u32| {
-                    let from = Instant::now();
-                    while state(lease) != Phase::Live {
-                        let long = from.elapsed();
-                        assert!(long <= seconds * SECOND, "{what}: {long:?}");
-                        tokio::time::sleep(STEP).await;
-                    }
-                };
-                // Asked once a minute, one after the other; of a device that
-                // ignores the question, every second time.
-                let device = if ignores { 180 } else { 90 };
-                tokio::join!(
-                    within(&new, 30),
-                    within(&object[0], 90),
-                    within(&gone, device)
-                );
-                let most = one * u32::try_from(routines).unwrap() + SECOND;
-                let longest = app.waited().await;
-                assert!(longest <= most, "{what}: {longest:?}");
-                drop((gone, object, new));
-                site.stop().await;
-            }
+async fn what_answers_again_is_found_between_units(requests: Requests) {
+    let one = Duration::from_secs(requests.0);
+    for routines in [1, 2] {
+        for ignores in [false, true] {
+            let what = format!("{requests:?}, {routines} routines, ignores {ignores}");
+            let site = site(5, requests).await;
+            let gone = site.lease(2, 1);
+            let object = site.watch(3, 2);
+            tokio::time::sleep(SECOND).await;
+            site.device(2, |device| {
+                device.silent = true;
+                device.loses.wildcard = ignores;
+            });
+            site.device(3, |device| device.loses.objects.push(ai(1)));
+            let app = App::units(&site, &[1, 4][..routines]);
+            tokio::time::sleep(1_800 * SECOND).await;
+            assert_eq!(state(&gone), Phase::Unreachable, "{what}");
+            assert_eq!(state(&object[0]), Phase::Unreachable, "{what}");
+            site.device(2, |device| device.silent = false);
+            site.device(3, |device| device.loses.objects.clear());
+            site.announce(5).await;
+            let new = site.lease(5, 1);
+            let within = async |lease: &Lease, seconds: u32| {
+                let from = Instant::now();
+                while state(lease) != Phase::Live {
+                    let long = from.elapsed();
+                    assert!(long <= seconds * SECOND, "{what}: {long:?}");
+                    tokio::time::sleep(STEP).await;
+                }
+            };
+            // Asked once a minute, one after the other; of a device that
+            // ignores the question, every second time.
+            let device = if ignores { 180 } else { 90 };
+            tokio::join!(
+                within(&new, 30),
+                within(&object[0], 90),
+                within(&gone, device)
+            );
+            let most = one * u32::try_from(routines).unwrap() + SECOND;
+            let longest = app.waited().await;
+            assert!(longest <= most, "{what}: {longest:?}");
+            drop((gone, object, new));
+            site.stop().await;
         }
     }
 }
+
+by_case!(what_answers_again_is_found_between_units in REQUESTS: defaults, three_seconds);

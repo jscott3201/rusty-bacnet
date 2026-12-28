@@ -8,6 +8,7 @@ use bacnet_transport::test_transport::TestTransport;
 
 use super::super::PointOptions;
 use super::super::hub::{Hub, POINT_PROPERTIES};
+use super::super::test_cases::by_case;
 use super::super::test_lab::lab_at;
 use super::*;
 use crate::client::Client;
@@ -55,50 +56,52 @@ pub(super) async fn costs(case: &Case, leases: &[&Lease], (rpm, rp): (usize, usi
 /// down to one point, which goes property by property. Every point stays live
 /// meanwhile, and then no poll loses a request any more, but takes one more
 /// for each split. The size of the device's requests is as before.
-#[tokio::test(start_paused = true)]
-async fn a_request_always_dropped_beside_others_is_split() {
-    for requests in REQUESTS {
-        // The points it doesn't answer together, and how many it does; the
-        // polls that lose a request until the splits are found; and what
-        // each takes then, by ReadPropertyMultiple and by ReadProperty.
-        for (dropped, misses, normal) in [
-            // In two; in four, by one more split of each half.
-            ((17..=32, 8), 2, (3, 0)),
-            ((17..=32, 4), 4, (5, 0)),
-            // Two points beside each other: down to one of each.
-            ((17..=18, 1), 5, (6, 0)),
-            // One point, for whose two properties there is no request.
-            ((32..=32, 0), 6, (5, 2)),
-        ] {
-            let case = Case::start(32, values(), requests).await;
-            let leases = case.watch(32);
-            let all: Vec<&Lease> = leases.iter().collect();
-            tokio::time::sleep(EVERY / 2).await;
-            let what = format!("{requests:?} {dropped:?}");
-            let from = Instant::now();
-            drops(&case, dropped);
-            let oldest = live(&all, finding(&case, misses as u32)).await;
-            let late = EVERY + case.budget + 4 * case.one + TICK;
-            assert!(oldest <= late, "{what}: {oldest:?}");
-            let lost = case.lab.lost(from);
-            let tries = usize::from(requests.1) + 1;
-            // With as many attempts as the settings allow, once a poll.
-            let polls = lost.chunk_by(|a, b| b.at - a.at == case.one && a.objects == b.objects);
-            let full = polls.filter(|lost| lost.len() == tries).count();
-            // Without retries so has each ask alone, that of a point which
-            // answers no request for both but was in one with others.
-            let alone = match tries == 1 && normal.1 > 0 {
-                true => misses - 1,
-                false => 0,
-            };
-            assert_eq!(full, misses + alone, "{what}: {lost:?}");
-            costs(&case, &all, normal, &what).await;
-            assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None, "{what}");
-            drop(leases);
-            case.lab.stop().await;
-        }
+async fn a_request_always_dropped_beside_others_is_split(requests: Requests) {
+    // The points it doesn't answer together, and how many it does; the
+    // polls that lose a request until the splits are found; and what
+    // each takes then, by ReadPropertyMultiple and by ReadProperty.
+    for (dropped, misses, normal) in [
+        // In two; in four, by one more split of each half.
+        ((17..=32, 8), 2, (3, 0)),
+        ((17..=32, 4), 4, (5, 0)),
+        // Two points beside each other: down to one of each.
+        ((17..=18, 1), 5, (6, 0)),
+        // One point, for whose two properties there is no request.
+        ((32..=32, 0), 6, (5, 2)),
+    ] {
+        let case = Case::start(32, values(), requests).await;
+        let leases = case.watch(32);
+        let all: Vec<&Lease> = leases.iter().collect();
+        tokio::time::sleep(EVERY / 2).await;
+        let what = format!("{requests:?} {dropped:?}");
+        let from = Instant::now();
+        drops(&case, dropped);
+        let oldest = live(&all, finding(&case, misses as u32)).await;
+        let late = EVERY + case.budget + 4 * case.one + TICK;
+        assert!(oldest <= late, "{what}: {oldest:?}");
+        let lost = case.lab.lost(from);
+        let tries = usize::from(requests.1) + 1;
+        // With as many attempts as the settings allow, once a poll.
+        let polls = lost.chunk_by(|a, b| b.at - a.at == case.one && a.objects == b.objects);
+        let full = polls.filter(|lost| lost.len() == tries).count();
+        // Without retries so has each ask alone, that of a point which
+        // answers no request for both but was in one with others.
+        let alone = match tries == 1 && normal.1 > 0 {
+            true => misses - 1,
+            false => 0,
+        };
+        assert_eq!(full, misses + alone, "{what}: {lost:?}");
+        costs(&case, &all, normal, &what).await;
+        assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None, "{what}");
+        drop(leases);
+        case.lab.stop().await;
     }
 }
+
+by_case!(
+    a_request_always_dropped_beside_others_is_split in REQUESTS:
+    the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// A half that loses one answer by chance, though the device takes it, is
 /// split at once too. That costs one request more a poll for an hour, and no

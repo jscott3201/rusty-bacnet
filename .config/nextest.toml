@@ -29,7 +29,10 @@ final-status-level = "leak"
 # more of them run at once. In December 2026, on Linux, the first group below
 # used a twelfth of a core each on average, and the second a quarter to a
 # half. Don't add tests that compute: too many at once push the heaviest past
-# the two-minute limit. The watch hub's random tests do, on a paused clock.
+# the two-minute limit. The watch hub's long tests do, for hours on a paused
+# clock, which never waits: with two threads each, eight ran at once on four
+# cores, and took about twice their time on Windows. So their modules, which
+# the second group leaves out, take four.
 test-threads = 16
 
 # The first override that sets a value wins, and these come before the default
@@ -51,7 +54,7 @@ threads-required = 1
 filter = '''
     binary_id(bacnet-client)
   | binary_id(bacnet-endpoint)
-  | (binary_id(bacnet-ops) & test(/^watch::/) - test(/^watch::silence_tests::random::/))
+  | (binary_id(bacnet-ops) & test(/^watch::/) - test(/^watch::(busy|name_[a-z]+|silence)_tests::/))
   | (binary_id(bacnet-server) & test(/^server::/))
   | binary_id(bacnet-transport)
 '''

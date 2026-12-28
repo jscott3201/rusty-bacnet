@@ -9,9 +9,11 @@ use bacnet_types::enums::PropertyIdentifier;
 use tokio::time::Instant;
 
 use super::super::hub::{Backoff, Fallback, Lease, Phase, Reads, WatchOptions};
+use super::super::test_cases::by_case;
 use super::super::test_lab::{Place, RP, ai, settle};
 use super::{
-    Case, EVERY, REQUESTS, TICK, is_live, is_unreachable, live, polling, unanswered, values, wait,
+    Case, EVERY, REQUESTS, Requests, TICK, is_live, is_unreachable, live, polling, unanswered,
+    values, wait,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -305,42 +307,44 @@ async fn the_probes_in_full_take_the_targets_in_turn() {
 /// that finds them, which the question follows; but not for an ask of one of
 /// them later, which is no doubt that the device is there: the ask of the
 /// other, before the next poll, needs no probe either.
-#[tokio::test(start_paused = true)]
-async fn asks_of_two_silent_objects_make_no_device_silent() {
-    for requests in REQUESTS {
-        for every in [20, 60, 300].map(Duration::from_secs) {
-            let options = WatchOptions {
-                silent_after: 1,
-                poll_every: every,
-                ..values()
-            };
-            // Two requests a poll: the question rides with the first, and
-            // the silent ones are in the second.
-            let case = Case::start(20, options, requests).await;
-            let leases = case.watch(20);
-            let polled = || leases.iter().all(|lease| lease.snapshot().polls > 0);
-            wait(4 * every, "polled", polled).await;
-            case.lab.silent(|silent| {
-                silent.objects = vec![ai(19), ai(20)];
-                silent.wildcard_alone = true;
-            });
-            let silent = || case.lab.hub.inner.registry.turns.silent_since();
-            let within = every + case.budget + 2 * case.one;
-            wait(within, "silent", || silent().is_some()).await;
-            let found = silent();
-            let known = || leases[18..].iter().all(unanswered);
-            wait(every + 2 * MINUTE, "known", known).await;
-            let from = Instant::now();
-            while from.elapsed() < 10 * every {
-                tokio::time::sleep(TICK).await;
-                assert!(silent().is_none_or(|at| Some(at) == found), "{requests:?}");
-                assert!(leases[..18].iter().all(is_live), "{requests:?}, {every:?}");
-            }
-            drop(leases);
-            case.lab.stop().await;
+async fn asks_of_two_silent_objects_make_no_device_silent(requests: Requests) {
+    for every in [20, 60, 300].map(Duration::from_secs) {
+        let options = WatchOptions {
+            silent_after: 1,
+            poll_every: every,
+            ..values()
+        };
+        // Two requests a poll: the question rides with the first, and
+        // the silent ones are in the second.
+        let case = Case::start(20, options, requests).await;
+        let leases = case.watch(20);
+        let polled = || leases.iter().all(|lease| lease.snapshot().polls > 0);
+        wait(4 * every, "polled", polled).await;
+        case.lab.silent(|silent| {
+            silent.objects = vec![ai(19), ai(20)];
+            silent.wildcard_alone = true;
+        });
+        let silent = || case.lab.hub.inner.registry.turns.silent_since();
+        let within = every + case.budget + 2 * case.one;
+        wait(within, "silent", || silent().is_some()).await;
+        let found = silent();
+        let known = || leases[18..].iter().all(unanswered);
+        wait(every + 2 * MINUTE, "known", known).await;
+        let from = Instant::now();
+        while from.elapsed() < 10 * every {
+            tokio::time::sleep(TICK).await;
+            assert!(silent().is_none_or(|at| Some(at) == found), "{requests:?}");
+            assert!(leases[..18].iter().all(is_live), "{requests:?}, {every:?}");
         }
+        drop(leases);
+        case.lab.stop().await;
     }
 }
+
+by_case!(
+    asks_of_two_silent_objects_make_no_device_silent in REQUESTS:
+    the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// With nothing polled, the asks of a silent object are all that is sent
 /// between two renewals, or two check reads far apart. So the one after an
