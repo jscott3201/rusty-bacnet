@@ -13,7 +13,7 @@ use super::name_refusal_tests::{
     EVERY, HOUR, LATE, REQUESTS, asked, fails, following, polling, start, waits_for_its_name,
 };
 use super::takeover_tests::present;
-use super::test_lab::{LAB, Lab, READ_PROPERTY, RPM, SUBSCRIBE_COV, lab_at, settle};
+use super::test_lab::{LAB, Lab, READ_PROPERTY, RPM, SUBSCRIBE_COV, ai, lab_at, object, settle};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
@@ -29,16 +29,25 @@ fn is_live(lease: &Lease) -> bool {
 /// The device aborted the question or refused it, so the first point waits.
 /// It announces itself, which ends the client's mark, and loses the next
 /// answer to the question. A second point that starts then waits too, and
-/// neither runs until the device names itself.
+/// neither runs until the device names itself. A point at the address,
+/// polled without the question, tells that the device is there all the
+/// while: that the answer is lost is then the question's alone.
 #[tokio::test(start_paused = true)]
 async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
-    for (requests, how) in REQUESTS
+    for (requests, how, beside) in REQUESTS
         .into_iter()
-        .flat_map(|r| [Failure::BUSY, Failure::UNKNOWN_OBJECT].map(|how| (r, how)))
+        .flat_map(|r| [Failure::BUSY, Failure::UNKNOWN_OBJECT].map(|how| (r, how, false)))
+        .chain([(REQUESTS[0], Failure::BUSY, true)])
     {
-        let what = format!("{requests:?}, {how:?}");
-        let lab = start(WatchOptions::default(), requests).await;
+        let what = format!("{requests:?}, {how:?}, beside {beside}");
+        let options = match beside {
+            true => polling(),
+            false => WatchOptions::default(),
+        };
+        let lab = start(options, requests).await;
+        lab.quirks.refuse_rpm.store(beside, Ordering::Relaxed);
         fails(&lab, Some(how));
+        let beside = beside.then(|| lab.hub.watch(object(ai(3))).unwrap());
         let from = Instant::now();
         let first = lab.hub.watch(following(1)).unwrap();
         settle().await;
@@ -51,16 +60,19 @@ async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
         // lost answer, until the second point's first read finds it there.
         tokio::time::sleep(EVERY * 8).await;
         let second = lab.hub.watch(following(2)).unwrap();
-        tokio::time::sleep(EVERY * 24).await;
+        for _ in 0..24 {
+            tokio::time::sleep(EVERY).await;
+            for lease in [&first, &second] {
+                assert!(!is_live(lease), "{what}: {:?}", lease.snapshot());
+                assert!(present(lease).is_none(), "{what}");
+            }
+            assert!(beside.as_ref().is_none_or(is_live), "{what}");
+        }
         assert!(
             waits_for_its_name(&second),
             "{what}: {:?}",
             second.snapshot()
         );
-        for lease in [&first, &second] {
-            assert!(!is_live(lease), "{what}: {:?}", lease.snapshot());
-            assert!(present(lease).is_none(), "{what}");
-        }
         assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0, "{what}");
         fails(&lab, None);
         drops_the_question(&lab, false);
@@ -69,9 +81,118 @@ async fn a_point_started_after_a_lost_answer_waits_as_the_one_before_it() {
             assert!(is_live(lease), "{what}: {:?}", lease.snapshot());
             assert_eq!(lease.shared.confirmed(), Some(LAB), "{what}");
         }
-        drop((first, second));
+        drop((first, second, beside));
         lab.stop().await;
     }
+}
+
+/// The first read of a start is lost, and with it one request of those that
+/// follow, whichever: a probe asks the device its name, or the start does
+/// once the point is read alone. Whichever of them was answered decides: with
+/// no name, the point doesn't run for a moment, though the other was lost;
+/// with another device's, it is given up for that one, and nothing is
+/// subscribed there.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_a_probe_is_the_start_s_own() {
+    let other = LAB + 1;
+    let answers = [
+        (Some(Failure::BUSY), None),
+        (Some(Failure::UNKNOWN_OBJECT), None),
+        (None, Some(other)),
+    ];
+    let runs = REQUESTS
+        .into_iter()
+        .flat_map(|requests| answers.map(|answer| (requests, answer)));
+    // The point's ten properties are read alone between the two questions.
+    for ((requests, (how, named)), kept) in runs.flat_map(|run| (0..16).map(move |k| (run, k))) {
+        let what = format!("{requests:?}, {how:?}, {named:?}, {kept} answered between");
+        let lab = start(WatchOptions::default(), requests).await;
+        fails(&lab, how);
+        *lab.quirks.named.lock().unwrap() = named;
+        // Every attempt of each of the two.
+        let attempts = usize::from(requests.1) + 1;
+        lab.silent(|silent| {
+            silent.next = attempts;
+            let lost = std::iter::repeat_n(true, attempts);
+            silent.then = std::iter::repeat_n(false, kept).chain(lost).collect();
+        });
+        let from = Instant::now();
+        let lease = lab.hub.watch(following(1)).unwrap();
+        while from.elapsed() < EVERY * 12 {
+            tokio::time::sleep(LATE / 2).await;
+            assert!(!is_live(&lease), "{what}: {:?}", lease.snapshot());
+            assert!(present(&lease).is_none(), "{what}");
+        }
+        assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0, "{what}");
+        let why = lease.snapshot().why;
+        let (watched, found) = (LAB, other);
+        match named {
+            Some(_) => assert_eq!(why, Some(Why::Replaced { watched, found }), "{what}"),
+            None => assert_eq!(why, Some(Why::Unconfirmed), "{what}"),
+        }
+        drop(lease);
+        lab.stop().await;
+    }
+}
+
+/// A probe that finds the device there by its name is answered for the
+/// start: the question goes once, and the point runs, confirmed.
+#[tokio::test(start_paused = true)]
+async fn a_start_doesnt_ask_again_what_its_probe_was_told() {
+    for (requests, how) in REQUESTS
+        .into_iter()
+        .flat_map(|r| [None, Some(Failure::BUSY)].map(|how| (r, how)))
+    {
+        let what = format!("{requests:?}, {how:?}");
+        let lab = start(WatchOptions::default(), requests).await;
+        fails(&lab, how);
+        lab.silent(|silent| silent.next = usize::from(requests.1) + 1);
+        let from = Instant::now();
+        let lease = lab.hub.watch(following(1)).unwrap();
+        while from.elapsed() < EVERY * 3 {
+            tokio::time::sleep(LATE / 10).await;
+            let waits = waits_for_its_name(&lease);
+            assert!(!waits || how.is_some(), "{what}: not for a moment");
+        }
+        // Then by the waits.
+        let asked = asked(&lab, from);
+        let soon = asked.iter().filter(|at| **at < asked[0] + EVERY / 2);
+        assert_eq!(soon.count(), 1, "{what}: {asked:?}");
+        match how {
+            None => {
+                assert!(is_live(&lease), "{what}: {:?}", lease.snapshot());
+                assert_eq!(lease.shared.confirmed(), Some(LAB), "{what}");
+                // The point started once: the first read lost, then the
+                // question, its ten properties and the restart time.
+                let lost = usize::from(requests.1) + 1;
+                assert_eq!(lab.sent(RPM, from), lost, "{what}");
+                assert_eq!(lab.sent(READ_PROPERTY, from), 12, "{what}");
+            }
+            Some(_) => assert!(waits_for_its_name(&lease), "{what}"),
+        }
+        drop(lease);
+        lab.stop().await;
+    }
+}
+
+/// The name a start is told is the device's last answer, as one in a poll
+/// is: a poll that then loses the question says nothing yet, and the next
+/// one has it again.
+#[tokio::test(start_paused = true)]
+async fn a_name_told_to_a_start_outweighs_one_lost_answer() {
+    let lab = start(polling(), REQUESTS[0]).await;
+    let lease = lab.hub.watch(following(1)).unwrap();
+    settle().await;
+    assert_eq!(lease.shared.confirmed(), Some(LAB));
+    drops_the_question(&lab, true);
+    tokio::time::sleep(EVERY + LATE).await;
+    drops_the_question(&lab, false);
+    let from = Instant::now();
+    tokio::time::sleep(EVERY * 6).await;
+    let (_, polls) = lab.asked(from);
+    assert!((5..=6).contains(&polls.len()), "{polls:?}");
+    drop(lease);
+    lab.stop().await;
 }
 
 /// The device fails a point's whole first read, as one short of resources
@@ -105,8 +226,9 @@ async fn a_point_whose_first_read_fails_is_asked_for_all_the_same() {
 
 /// The question a start asks is lost, which says nothing of the device: the
 /// point runs without a name. The next time the device is asked, it answers
-/// with no name: the point waits from there, subscribed or polled, and runs
-/// again once the device names itself.
+/// with no name: the point waits from there, subscribed or polled, with no
+/// value of what may be another device, and runs again once the device names
+/// itself.
 #[tokio::test(start_paused = true)]
 async fn a_point_running_without_a_name_waits_once_its_device_gives_none() {
     for (subscribe, how) in [(true, Failure::BUSY), (false, Failure::UNKNOWN_OBJECT)] {
@@ -128,6 +250,7 @@ async fn a_point_running_without_a_name_waits_once_its_device_gives_none() {
         drops_the_question(&lab, false);
         tokio::time::sleep(HOUR).await;
         assert!(waits_for_its_name(&lease), "{what}: {:?}", lease.snapshot());
+        assert!(lease.snapshot().rows.is_empty(), "{what}");
         assert!(!asked(&lab, from).is_empty(), "{what}");
         fails(&lab, None);
         tokio::time::sleep(HOUR + EVERY).await;
@@ -348,6 +471,7 @@ async fn a_point_that_waits_costs_only_the_question() {
     assert!((8..=9).contains(&questions), "{questions}");
     assert_eq!(lab.sent(READ_PROPERTY, from), questions);
     assert_eq!(lab.sent(RPM, from), 0);
+    assert!(waits_for_its_name(&lease), "{:?}", lease.snapshot());
     drop(lease);
     lab.stop().await;
 }

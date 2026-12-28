@@ -90,6 +90,27 @@ pub(super) struct Started {
     pub(super) naming: Option<NameAnswer>,
 }
 
+impl Started {
+    /// A start that read nothing and asked for no subscription, of the
+    /// device `before` names, by its own word if `vouched`.
+    fn nothing(before: Option<u32>, vouched: bool, cov: CovSupport) -> Self {
+        Self {
+            target: None,
+            before,
+            vouched,
+            instance: before,
+            first: None,
+            read_at: None,
+            increment: None,
+            outcome: Outcome::NotAsked,
+            cov,
+            skipped: None,
+            found: None,
+            naming: None,
+        }
+    }
+}
+
 /// What a start may ask of its device beside its own requests.
 pub(super) struct Asking {
     /// How often the first read is sent at most.
@@ -215,18 +236,9 @@ pub(super) async fn start<T: TransportPort + 'static>(
         };
         if skipped.is_some() {
             return Started {
-                target: None,
-                before: None,
-                vouched: false,
                 instance: Some(instance),
-                first: None,
-                read_at: None,
-                increment: None,
-                outcome: Outcome::NotAsked,
-                cov: client.cov_known(address, sends),
                 skipped,
-                found: None,
-                naming: None,
+                ..Started::nothing(None, false, client.cov_known(address, sends))
             };
         }
     }
@@ -242,20 +254,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let target = path_to(client.low_level(), address).await;
     // No route: nothing is sent, and the point waits for one.
     let Ok(target) = target else {
-        return Started {
-            target: None,
-            before,
-            vouched: said.is_some(),
-            instance: before,
-            first: None,
-            read_at: None,
-            increment: None,
-            outcome: Outcome::NotAsked,
-            cov: known,
-            skipped: None,
-            found: None,
-            naming: None,
-        };
+        return Started::nothing(before, said.is_some(), known);
     };
     // Before anything is sent: the device may notify as soon as it takes
     // the subscription, before this job is back with the scheduler, and
@@ -291,6 +290,11 @@ pub(super) async fn start<T: TransportPort + 'static>(
         Err(_) => None,
     };
     let read_at = Some((Instant::now(), SystemTime::now()));
+    // One of the probes may have asked which device this is: its answer is
+    // the start's own, and the question doesn't go again.
+    let probed = found.as_ref().and_then(asks::named_by);
+    let said = probed.and_then(NameAnswer::instance).or(said);
+    let before = said.or(before);
     // The point's device, from what answered at its address, unless an
     // answer named it already or the device refused that read before. A
     // following point's device is its own instance (#2795): the table's row
@@ -305,11 +309,12 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // go next.
     let unsent = first.as_ref().is_err_and(failed_locally);
     let answered = first.is_ok() || (follows.is_some() && !unread && !unsent);
-    let mut nameless = follows.is_some() && said.is_none() && (asking.unsaid || marked);
+    let unsaid = asking.unsaid || marked || probed.is_some();
+    let mut nameless = follows.is_some() && said.is_none() && unsaid;
     let mut naming = None;
     let (before, vouched) = match before {
-        // It didn't name itself before, and is asked again later.
-        _ if ask && unknown && answered && !asking.name => (None, true),
+        // It didn't name itself, now or before, and is asked again later.
+        _ if ask && unknown && answered && (probed.is_some() || !asking.name) => (None, true),
         _ if ask && unknown && answered => {
             let asked = NameAnswer::from(&client.ask_instance(address).await);
             nameless = match asked {
@@ -338,17 +343,10 @@ pub(super) async fn start<T: TransportPort + 'static>(
     if skipped.is_some() {
         return Started {
             target: Some(target),
-            before,
-            vouched,
-            instance: before,
-            first: None,
-            read_at: None,
-            increment: None,
-            outcome: Outcome::NotAsked,
-            cov: known,
             skipped,
             found,
             naming,
+            ..Started::nothing(before, vouched, known)
         };
     }
     let (outcome, observed, cov) = if first.as_ref().is_err_and(unreachable) {

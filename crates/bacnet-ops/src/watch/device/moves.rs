@@ -19,13 +19,13 @@
 //! router reject can be forged. It isn't asked when no route to the
 //! address is known, when none of its points is watched any more, or when
 //! the cue came from the scheduler's own look and the address is failing
-//! (in its backoff, or a point there unreachable), as the look followed a
-//! request of the scheduler's own that went unanswered there. Asked, still
-//! the device, the watch goes on (a warning once a lifetime for each
-//! address it is also said to answer at); its request timing out (no other
-//! failure counts), without that device's Device object, or answering for
-//! it with another identifier, the points are given up as moved; named
-//! another device, they are given up for it first ([`Why::Replaced`]),
+//! (in its backoff, or a point it still watches there unreachable), as the
+//! look followed a request of the scheduler's own that went unanswered
+//! there. Asked, still the device, the watch goes on (a warning once a
+//! lifetime for each address it is also said to answer at); its request
+//! timing out (no other failure counts), without that device's Device
+//! object, or answering for it with another identifier, the points are
+//! given up as moved; named another device, they are given up for it first ([`Why::Replaced`]),
 //! then say where their own went. Any other answer, a router's reject, or
 //! the client's own failure changes nothing. The answer is taken when it
 //! comes, however long the cue waited for its turn.
@@ -259,10 +259,14 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Whether the device at the address is failing: silent, or a point
-    /// there unreachable for more than its own object's silence.
+    /// there unreachable for more than its own object's silence. A point
+    /// given up says nothing of that, whatever for: a following one is
+    /// unreachable as another device answers here, or as the one that
+    /// answers doesn't say which it is ([`Why::Unconfirmed`]).
     fn failing(&self) -> bool {
         let unreachable = |row: &Row| {
-            !row.alone.is_silent() && row.shared.lock().snapshot.state == Phase::Unreachable
+            let watched = !matches!(row.mode, Mode::Gone) && !row.alone.is_silent();
+            watched && row.shared.lock().snapshot.state == Phase::Unreachable
         };
         self.line.is_silent() || self.rows.values().any(unreachable)
     }
@@ -352,11 +356,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// (#2824): nothing confirms it there, so nothing it answered is taken
     /// or subscribed, and the point is given up as unconfirmed. In the first
     /// case it starts again once the device names itself, here or, the
-    /// device gone, elsewhere ([`naming`](super::naming), #2833).
+    /// device gone, elsewhere ([`naming`](super::naming), #2833), and its
+    /// note says when the device is asked again, by its last answer.
     pub(super) fn unconfirmed(&mut self, process: u32, why: Skipped) {
-        let refused = self.inner.client.wildcard_refused(&self.address);
-        let seq = &self.inner.registry.seq;
-        let at = &self.address;
+        let refused = self.name_refuses();
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };
@@ -364,10 +367,14 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         if row.removing || row.shared.is_stopped() {
-            let row = self.rows.remove(&process).expect("looked up above");
-            self.finish(row);
+            if matches!(row.mode, Mode::Starting) {
+                row.mode = Mode::Gone;
+            }
+            self.remove(process);
             return;
         }
+        let seq = &self.inner.registry.seq;
+        let at = &self.address;
         let note = match why {
             Skipped::Ambiguous => format!(
                 "two or more addresses claiming device {instance} answer as it, or may, so \
@@ -388,7 +395,7 @@ impl<T: TransportPort + 'static> Device<T> {
             ),
             Skipped::Unconfirmed | Skipped::Elsewhere => format!(
                 "the device at {at} couldn't say which it is just now, so device {instance} isn't \
-                 confirmed there yet; it is asked again later"
+                 confirmed there yet; it is asked again later, or watch it by its address"
             ),
         };
         give_up(
