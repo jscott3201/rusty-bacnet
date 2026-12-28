@@ -41,7 +41,7 @@ use super::audit::{Audit, Context, utc_now};
 use super::certs::CertFiles;
 use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin};
 use super::lock::{Marker, WorkspaceLock, lock, serving};
-use super::place::{Asked, Unsent, revert_address, still_there, turn, turn_asking};
+use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan;
 use super::send::{item_json, revert_json, send, write_property};
 use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
@@ -206,7 +206,8 @@ pub trait Caller: Sync {
     }
 
     /// The text of a revert of `entry` not sent for `unsent`, its device
-    /// not placed: [`Unsent`]'s own by default, which may name addresses
+    /// not placed, or not to be found there any more as the write's turn
+    /// came: [`Unsent`]'s own by default, which may name addresses
     /// for a person to choose from. MCP asks the operator instead, naming
     /// none an agent could pick (#2824).
     fn unsent_text(&self, _entry: &Entry, unsent: &Unsent) -> String {
@@ -852,9 +853,11 @@ impl Desk {
     /// row which device it is, once per address in `asked`), read the target in
     /// that turn (#2968: one that holds neither what the entry wrote nor the old
     /// value was changed by someone since, and is left), ask the discovery table
-    /// again whether the address is still the device's once the write may go,
-    /// record that it goes (one that can't be recorded doesn't, #2969), ask
-    /// that table once more as the record may take long, then write.
+    /// again whether the address is still the device's once the write may go
+    /// (and whether another one claims the device of an entry kept without an
+    /// address, #3268), record that it goes (one that can't be recorded
+    /// doesn't, #2969), ask that table once more as the record may take long,
+    /// then write.
     async fn revert_entry<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
@@ -867,21 +870,22 @@ impl Desk {
             return Outcome::NotSent(UNKNOWN_PRE_IMAGE.into());
         };
         let gate = |claim: &DeviceAddress| caller.claim_refusal(entry, claim);
-        let at = match revert_address(client, rate, entry, caller.may_look(), &gate).await {
-            Ok(at) => at,
+        let to = match revert_address(client, rate, entry, caller.may_look(), &gate).await {
+            Ok(to) => to,
             Err(unsent) => return Outcome::NotSent(caller.unsent_text(entry, &unsent)),
         };
-        if let Some(why) = caller.revert_refusal(entry, &at) {
+        let at = &to.at;
+        if let Some(why) = caller.revert_refusal(entry, at) {
             return Outcome::NotSent(why);
         }
-        if let Some(why) = prepare::revert_for_a_person(client, rate, caller, entry, &at).await {
+        if let Some(why) = prepare::revert_for_a_person(client, rate, caller, entry, at).await {
             return Outcome::NotSent(why);
         }
-        let held = match turn_asking(client, rate, &at, entry.device, asked).await {
+        let held = match turn_asking(client, rate, at, entry.device, asked).await {
             Ok(held) => held,
             Err(error) => return Outcome::NotSent(error.to_string()),
         };
-        if let Some(why) = super::undo::changed(client, &at, (entry, object), &undo).await {
+        if let Some(why) = super::undo::changed(client, at, (entry, object), &undo).await {
             return Outcome::NotSent(why);
         }
         // The write is a request of its own, but no other of ours goes to the
@@ -891,8 +895,8 @@ impl Desk {
             Ok(held) => held,
             Err(error) => return Outcome::NotSent(error.to_string()),
         };
-        if let Err(moved) = still_there(client, &at, entry.device).await {
-            return Outcome::NotSent(moved.to_string());
+        if let Err(moved) = to.stands(client, entry.device).await {
+            return Outcome::NotSent(caller.unsent_text(entry, &moved));
         }
         let recorded = self.recorded(caller, "sending", revert_json(entry)).await;
         if let Err(error) = recorded {
@@ -901,11 +905,11 @@ impl Desk {
             ));
         }
         // The record may have waited for another front end's.
-        if let Err(moved) = still_there(client, &at, entry.device).await {
-            return Outcome::NotSent(moved.to_string());
+        if let Err(moved) = to.stands(client, entry.device).await {
+            return Outcome::NotSent(caller.unsent_text(entry, &moved));
         }
         let target = (object, entry.property(), entry.index);
-        let result = write_property(client, &at, target, undo.bytes, entry.priority).await;
+        let result = write_property(client, at, target, undo.bytes, entry.priority).await;
         drop(held);
         Outcome::of(&result)
     }

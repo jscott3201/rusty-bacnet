@@ -24,6 +24,7 @@ use tokio::sync::OwnedMutexGuard;
 use super::DeviceAddress;
 use super::confirm::{Answer, every, left_silence, over_cap, placed};
 use super::follow::{FollowKey, Joining, keep_room};
+use super::raw_place::alone;
 use super::resolve::SETTLE;
 use crate::client::{Client, ResolveScope, Scope, lock};
 use crate::error::OpsError;
@@ -201,18 +202,27 @@ impl<T: TransportPort + 'static> Client<T> {
     /// claims alone are asked, and no Who-Is is sent. A claim whose device
     /// confirmed it before, or a row registered by hand, isn't asked again;
     /// over [`MAX_ASKED`](super::MAX_ASKED) claims, only a row registered by
-    /// hand places it.
+    /// hand places it. `claims` are all that the discovery table has, on
+    /// `network` where the device is named on one: another that it has by
+    /// the end came meanwhile, and is told of rather than asked (#3268).
     ///
     /// # Errors
     ///
     /// As [`placed`]: [`OpsError::NotConfirmed`] for one claim that didn't
-    /// confirm it, [`OpsError::Ambiguous`] for several.
+    /// confirm it, [`OpsError::Ambiguous`] for several, or for the one that
+    /// did and a claim that isn't among them; [`OpsError::TableFull`] when
+    /// the table had no room for such a claim.
     pub async fn confirm_among(
         &self,
         instance: u32,
+        network: Option<u16>,
         claims: &[DeviceAddress],
     ) -> Result<DeviceAddress, OpsError> {
-        self.confirm(instance, claims, None).await.0
+        let since = now();
+        let at = self.confirm(instance, claims, None).await.0?;
+        let named = (instance, network);
+        alone(self.low_level(), named, (&at, claims.iter()), since).await?;
+        Ok(at)
     }
 
     /// The instance the device at `address` confirmed to one of this

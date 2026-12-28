@@ -498,6 +498,9 @@ mod path_turn_tests;
 mod proxy_tests;
 
 #[cfg(test)]
+mod raw_place_tests;
+
+#[cfg(test)]
 mod resolve_scope_tests;
 
 #[cfg(test)]

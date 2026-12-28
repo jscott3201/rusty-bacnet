@@ -390,6 +390,36 @@ async fn a_claim_dropped_while_a_write_waits_holds_it_back() {
     stop(servers).await;
 }
 
+/// So is one dropped while the low-level placement asks the impostor: with
+/// no address to name, it says that the table is full.
+#[tokio::test(start_paused = true)]
+async fn a_claim_dropped_while_the_first_is_asked_places_nothing() {
+    for dropped in [true, false] {
+        let (bus, client, sent, servers, _) = placed_with_rows_left(1).await;
+        let (low, limits) = (client.low_level(), client.limits());
+        let asked = requests(&sent, READ, 3);
+        let busy = limits.turn(&at(3)).await.unwrap();
+        let place = place_instance(low, limits, N, None, look(), &|_| None);
+        let (placement, ()) = tokio::join!(place, async {
+            tokio::time::sleep(RESOLVE_WAIT).await;
+            last_row_taken(&bus, &client).await;
+            if dropped {
+                claim_dropped(&bus, &client, N).await;
+            }
+            assert_eq!(requests(&sent, READ, 3), asked, "the question waits");
+            drop(busy);
+        });
+        let placed = placement.unwrap().placed;
+        if dropped {
+            let full = matches!(placed, Err(OpsError::TableFull { instance: N }));
+            assert!(full, "{placed:?}");
+        } else {
+            assert_eq!(placed.unwrap(), at(3));
+        }
+        stop(servers).await;
+    }
+}
+
 /// The same in a write's second wait: the first claim, which had it ask
 /// again, was another station's, which is silent, and there was a row left
 /// then. The device's own claim is dropped, so no address of it could be

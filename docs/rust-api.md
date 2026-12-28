@@ -14903,7 +14903,11 @@ low-level client places an instance the same way with
 `bacnet_ops::device::place_instance` (the CLI, the TUI's command bar and
 the desk's revert of an old ledger entry do), each claim passing the
 caller's `Gate` before any is asked (MCP's policy), the first refused
-returned as `Withheld` with nothing asked. The handle's async reads are
+returned as `Withheld` with nothing asked. A claim that comes while they are
+asked isn't asked, and leaves the instance `Ambiguous` with both addresses; a
+caller that waits before it uses the place looks again with
+`Placement::uncontested`, which sends nothing, as the desk does before each
+revert of an entry without an address (#3268). The handle's async reads are
 `read` (one property, as a `Value`), `read_many` (a bulk read, as
 `Readings`), `read_object` (an object's properties, all or a list),
 `list_objects`, `describe_device`, `read_trend` (trend, event and audit log

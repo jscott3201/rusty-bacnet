@@ -507,9 +507,10 @@ impl<T: TransportPort + 'static> Ctx<T> {
             }
         }
         // Exactly the claims the policy checked are asked, no Who-Is: an
-        // I-Am landing meanwhile adds no address the policy never saw.
+        // I-Am landing meanwhile adds no address the policy never saw, and
+        // leaves the device ambiguous (#3268).
         let at = client
-            .confirm_among(instance, &addresses)
+            .confirm_among(instance, network, &addresses)
             .await
             .map_err(|error| match error {
                 OpsError::UnknownDevice { .. } => unknown(),
