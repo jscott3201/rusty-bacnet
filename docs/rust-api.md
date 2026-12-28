@@ -11394,14 +11394,19 @@ a subscription under the address the request came from and notifies back
 through its router, so the helpers match notifications by the station's
 network and MAC, whatever router relays them; `Station::is_source_of` is
 that rule, for an application matching its own. A station named by its
-address goes through the router its discovery-table row names when the
-subscription starts, and every renewal keeps that router, so a row the
-purge takes later doesn't end the subscription. The helpers only renew: to
-end a subscription, keep a clone of `ManagedCovSubscription::station()` (the
-station with that route, `Local` or `Routed`), call
-`ManagedCovSubscription::stop`, then cancel to that station with
-`unsubscribe_cov` or `unsubscribe_cov_property`. A cancel to the bare
-address looks the row up again and fails once the purge has taken it.
+address needs a row in the discovery table when the subscription starts,
+and goes through the router that names. The client looks again before each
+renewal (#3188): it goes through the router the row names then, so it
+follows a station whose router changed, and with no row the way the last
+one went, so a row the purge takes doesn't end the subscription. A router
+the caller named (`Station::Routed`) stays the way, with no lookup. The
+helpers only renew: to end a subscription, take
+`ManagedCovSubscription::station()` (the station with the way the last
+request went, `Local` or `Routed`), call `ManagedCovSubscription::stop`,
+then cancel to that station with `unsubscribe_cov` or
+`unsubscribe_cov_property`. A renewal under way can still change that way;
+none is while the caller holds the `renewal_gate`'s permit. A cancel to the
+bare address looks the row up again and fails once the purge has taken it.
 
 The full server owns the served Device execution profile. Every Device's
 `Protocol_Services_Supported` reports the fixed `EXECUTED_SERVICES`, with the

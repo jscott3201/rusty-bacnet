@@ -12,6 +12,8 @@ use bacnet_transport::port::{ReceivedNpdu, TransportPort};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation};
 use bacnet_types::primitives::ObjectIdentifier;
 
+mod ways;
+
 const CLIENT: [u8; 1] = [0x01];
 const ROUTER: [u8; 1] = [0x02];
 const NETWORK: u16 = 7;
@@ -320,7 +322,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     // The cancel goes to the station the subscription went to, through the
     // same router, with the table still empty; to the bare address it has
     // no route.
-    let station = managed.station().clone();
+    let station = managed.station();
     assert_eq!(station, Station::routed(&ROUTER, NETWORK, &STATION));
     managed.stop().await;
     let refused = client.unsubscribe_cov(&to, 9, ai(1)).await.err();
