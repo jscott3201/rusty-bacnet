@@ -188,6 +188,41 @@ async fn devices_that_come_back_together_are_read_within_a_minute() {
     site.stop().await;
 }
 
+/// Three devices are silent for half an hour, each asked once a minute by
+/// then, at times apart from each other's. As they answer again, the first one
+/// asked shows that the line may be repaired: the others are asked at once.
+#[tokio::test(start_paused = true)]
+async fn one_that_is_back_has_the_others_asked_at_once() {
+    let settings = Settings {
+        silent_after: 1,
+        ..QUICK
+    };
+    let site = settings.site(3).await;
+    let leases: Vec<_> = (1..=3).map(|n| site.lease(n, 1)).collect();
+    tokio::time::sleep(20 * SECOND).await;
+    let state = |lease: &Lease| lease.snapshot().state;
+    for round in 0..3 {
+        assert!(all(&leases, Phase::Live), "round {round}");
+        for n in 1..=3 {
+            silent(&site, n..=n, true);
+            tokio::time::sleep(17 * SECOND).await;
+        }
+        tokio::time::sleep(1_800 * SECOND + round * 7 * SECOND).await;
+        assert!(all(&leases, Phase::Unreachable), "round {round}");
+        silent(&site, 1..=3, false);
+        let from = Instant::now();
+        while !leases.iter().any(|lease| state(lease) == Phase::Live) {
+            assert!(from.elapsed() <= 70 * SECOND, "round {round}");
+            tokio::time::sleep(STEP).await;
+        }
+        tokio::time::sleep(2 * SECOND).await;
+        assert!(all(&leases, Phase::Live), "round {round}");
+        tokio::time::sleep(20 * SECOND).await;
+    }
+    drop(leases);
+    site.stop().await;
+}
+
 /// The asks of silent devices never take more than a quarter of the path's
 /// time, however many there are, and each device is asked in turn. A silent
 /// point of a device that answers has its turn among them.

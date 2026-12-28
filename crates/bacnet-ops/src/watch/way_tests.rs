@@ -232,7 +232,10 @@ async fn a_renewal_refused_with_the_way_forgotten_leaves_every_point_live() {
             let second = site.watch(1, points);
             live(&first, QUARTER - 2 * MINUTE + 5 * STEP, &what).await;
             site.forget().await;
-            site.device(1, |device| device.refuses_cov = true);
+            // The poll after it takes a moment.
+            site.device(1, |device| {
+                (device.refuses_cov, device.late) = (true, 2 * STEP);
+            });
             let from = Instant::now();
             live(&first, 4 * MINUTE, &what).await;
             live(&second, STEP, &what).await;
@@ -320,6 +323,33 @@ async fn a_subscription_asked_for_again_is_one() {
     };
     let objects: Vec<_> = processes.iter().map(|(_, object)| *object).collect();
     assert_eq!(objects, [ai(1), ai(2)], "{processes:?}");
+    drop(leases);
+    tokio::time::sleep(MINUTE).await;
+    assert_eq!(site.held(1), 0);
+    site.stop().await;
+}
+
+/// The device takes a subscription too late for the hub, and refuses it as
+/// it is asked for again: the point is polled for that, and still the device
+/// may hold the first. It is cancelled as the watch ends.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_taken_late_and_then_refused_is_cancelled() {
+    let requests = REQUESTS[0];
+    let one = Duration::from_secs(requests.0);
+    let site = site(1, options(true), requests).await;
+    site.device(1, |device| device.late = one * 3 / 2);
+    let leases = site.watch(1, 1);
+    while site.held(1) == 0 {
+        tokio::time::sleep(STEP / 5).await;
+    }
+    site.device(1, |device| {
+        (device.refuses_cov, device.late) = (true, Duration::ZERO);
+    });
+    tokio::time::sleep(MINUTE).await;
+    let now = leases[0].snapshot();
+    assert_eq!(now.state, Phase::Live, "{now:?}");
+    assert!(matches!(now.why, Some(Why::Refused(_))), "{now:?}");
+    assert_eq!(site.held(1), 1);
     drop(leases);
     tokio::time::sleep(MINUTE).await;
     assert_eq!(site.held(1), 0);

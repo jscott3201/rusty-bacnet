@@ -66,3 +66,6 @@ impl Registry {
         table.routers.values_mut().for_each(|last| *last = None);
     }
 }
+
+#[cfg(test)]
+mod tests;

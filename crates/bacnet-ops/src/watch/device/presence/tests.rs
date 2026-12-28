@@ -1,7 +1,10 @@
 //! What a silent device makes of its points, on a scheduler built bare
 //! (#3188).
 
+use std::time::Duration;
+
 use super::super::bare::{bare, lab, subscribed};
+use super::Presence;
 use crate::watch::Why;
 use crate::watch::hub::{Phase, Source};
 
@@ -40,6 +43,25 @@ async fn a_point_cut_off_twice_says_what_the_device_did_last() {
     assert_eq!(own.0, Why::Unanswered);
     device.went_silent("timed out");
     assert_eq!(shown(&device), own);
+    drop(device);
+    lab.stop().await;
+}
+
+/// A renewal goes by the client's own request, and not as one of the hub's:
+/// unanswered, it leaves the device in doubt for the hub's next requests all
+/// the same.
+#[tokio::test(start_paused = true)]
+async fn a_renewal_left_unanswered_puts_the_device_in_doubt() {
+    let lab = lab(None).await;
+    let mut device = bare(&lab);
+    subscribed(&lab, &mut device, 1).await;
+    device.answered();
+    lab.silent(|silent| silent.next = 100);
+    tokio::time::sleep(Duration::from_secs(320)).await;
+    assert!(!device.slot.contact.in_doubt());
+    device.tick();
+    assert!(device.slot.contact.in_doubt());
+    assert_eq!(device.line.presence(), Presence::InDoubt);
     drop(device);
     lab.stop().await;
 }

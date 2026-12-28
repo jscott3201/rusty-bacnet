@@ -193,3 +193,6 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

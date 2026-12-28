@@ -117,6 +117,12 @@ impl Contact {
         self.known.locked().standing = Standing::InDoubt;
     }
 
+    /// Whether its last request went unanswered, for a test.
+    #[cfg(test)]
+    pub(crate) fn in_doubt(&self) -> bool {
+        self.standing() == Standing::InDoubt
+    }
+
     /// The client learnt that `router` leads to its network.
     pub(crate) fn learn(&self, router: &MacAddr) {
         let known = &mut self.known.locked().router;
