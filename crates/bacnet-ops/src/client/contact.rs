@@ -23,8 +23,10 @@
 //! every fourth has all attempts. Were the ways strictly in turn, each of
 //! those would go the same way for good. So a way has two probes in a row
 //! after every eight ([`SAME_AGAIN`]). Any 16 of them ask for both, both
-//! ways and at both lengths. Only the probes count for that: what else goes
-//! meanwhile, a cancel say, has turns of its own ([`Kind::Beside`]).
+//! ways and at both lengths, unless a unit cut a longer one of them short:
+//! what that one was for takes longer once. Only the probes count for that:
+//! what else goes meanwhile, a cancel say, has turns of its own
+//! ([`Kind::Beside`]).
 //!
 //! **Behind a router the hub repeats a request itself.** The path to a
 //! network takes one confirmed request at a time, and one that the client
@@ -248,14 +250,24 @@ impl Contact {
         }
     }
 
-    /// The router to cancel a subscription through whose own last request went
-    /// through `last`: the one of the device's last answer to another request,
-    /// if it moved since. The one kept tells of a renewal after that answer.
-    fn cancels(&self, last: MacAddr) -> MacAddr {
-        let known = self.known.locked();
-        let moved = known.router.as_ref() != Some(&last);
-        let answered = known.answered.clone().filter(|_| moved);
-        answered.unwrap_or(last)
+    /// It answered a renewal that went by `path`, so that way led there last.
+    /// The client sends those, and no job of the hub's: they have no part in
+    /// the turns, and an announcement since may name a newer way.
+    ///
+    /// The hub hears of one a little late: at the scheduler's next tick, or as
+    /// the subscription's cancel goes. If the device answered by another way
+    /// in that time, another renewal say, the older of the two may count until
+    /// its next answer. A cancel that goes there is lost, and the subscription
+    /// ends with its lifetime.
+    pub(crate) fn renewed(&self, path: &Station) {
+        if let Station::Routed { router, .. } = path {
+            self.known.locked().answered = Some(router.clone());
+        }
+    }
+
+    /// The router of its last answer, a cancel's way.
+    fn cancels(&self) -> Option<MacAddr> {
+        self.known.locked().answered.clone()
     }
 
     /// The router that is kept.
@@ -382,9 +394,16 @@ pub(crate) fn goes_by(device: &DeviceAddress, path: &Station) {
     }
 }
 
-/// The way a hub's job cancels a subscription at `device` whose own last
-/// request went by `last`.
-pub(crate) fn cancels_by(device: &DeviceAddress, last: Station) -> Station {
+/// The way a hub's job cancels a subscription at `device`: the one of the
+/// device's last answer. The subscription's own last request went by `last`,
+/// and was a renewal the job hears of only now if it is `renewed`.
+pub(crate) fn cancels_by(device: &DeviceAddress, last: Station, renewed: bool) -> Station {
+    let Ok(contact) = JOB.try_with(|job| job.contact(device)) else {
+        return last;
+    };
+    if renewed {
+        contact.renewed(&last);
+    }
     let Station::Routed {
         router,
         network,
@@ -394,13 +413,8 @@ pub(crate) fn cancels_by(device: &DeviceAddress, last: Station) -> Station {
     else {
         return last;
     };
-    let known = JOB.try_with(|job| job.contact(device));
-    let router = match known {
-        Ok(contact) => contact.cancels(router),
-        Err(_) => router,
-    };
     Station::Routed {
-        router,
+        router: contact.cancels().unwrap_or(router),
         network,
         mac,
         one_station,

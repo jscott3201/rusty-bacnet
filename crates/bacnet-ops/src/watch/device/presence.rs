@@ -63,8 +63,9 @@
 //! last answer, they have turns of their own too. The contact counts those
 //! by the probes left unanswered, and the way changes out of step with what
 //! is asked and how long. So whatever a device answers since, by whichever
-//! router and however late, one of any 16 probes in a row is that. A point's
-//! turn is two of the probes in full then, one each way.
+//! router and however late, one of any 16 probes in a row is that; if one of
+//! them was cut short, it can take longer once. A point's turn is two of the
+//! probes in full then, one each way.
 //!
 //! One that names itself in its polls and ignores the question asked alone
 //! isn't known for that: each poll's answer counts for the question, so it

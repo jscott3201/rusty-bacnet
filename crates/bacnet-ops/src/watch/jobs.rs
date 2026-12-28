@@ -45,7 +45,7 @@ use crate::device::{DeviceAddress, Settled, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::reading::owned_octets;
 use subscription::subscribe;
-pub(super) use subscription::{CancelEnd, cancel};
+pub(super) use subscription::{CancelEnd, Renewing, cancel, renewals};
 
 /// How a point's start went.
 pub(super) struct Started {

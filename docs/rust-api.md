@@ -15436,9 +15436,10 @@ that short:
   lead to this one: that costs it one request with its attempts, as the next
   goes the way of its last answer, and the two take turns until one is answered.
   A silent device is probed both ways, for its instance and for a point, with
-  one attempt and with all: 16 probes are enough for every combination, so one
-  that changed its router and got slow meanwhile is found too. A subscription is
-  cancelled the way the device answered last.
+  one attempt and with all: 16 probes are enough for every combination, or a few
+  more once if a unit cut a longer one short. So one that changed its router and
+  got slow meanwhile is found too. A subscription is cancelled the way of the
+  device's last answer, to a renewal or to anything else the hub asked.
   Only a point whose device no router was ever known for is `Missing`, and
   `watch::hub::WatchOptions::missing` says what becomes of it. A device's row in
   the discovery table names that router, so where that table is full (4,096

@@ -149,3 +149,113 @@ async fn an_answered_cancel_tells_the_way_too() {
         assert_eq!(probed, [true; 2], "{requests:?}");
     }
 }
+
+/// Drop `leases` of device 1: all it is sent is one cancel for each of the
+/// `held` subscriptions, through the second router, and it holds none then.
+async fn cancelled(site: Site, leases: Vec<Lease>, held: usize, what: &str) {
+    assert_eq!(site.held(1), held, "{what}");
+    let from = Instant::now();
+    drop(leases);
+    tokio::time::sleep(MINUTE).await;
+    let mut sent = site.sent(from);
+    sent.retain(|sent| sent.to == 1);
+    let ways: Vec<_> = sent.iter().map(|sent| (sent.service, sent.via)).collect();
+    assert_eq!(ways, vec![(SUBSCRIBE_COV, 1); held], "{what}: {sent:?}");
+    assert_eq!((lost(&sent), site.held(1)), (0, 0), "{what}: {sent:?}");
+    site.stop().await;
+}
+
+/// A device goes behind the second router and says so, and its subscription is
+/// renewed there. Then another one's announcement names the first router. The
+/// renewal is the device's last answer, so the cancel goes that way: also
+/// where the hub reads nothing of the device in between.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_goes_the_way_of_the_last_renewal() {
+    for requests in REQUESTS {
+        for renewals in [1, 3] {
+            let what = format!("{requests:?}, {renewals} renewals");
+            let site = site(2, options(true), requests).await;
+            let leases = site.watch(1, 1);
+            // A renewal goes every 15 minutes.
+            tokio::time::sleep(QUARTER - MINUTE).await;
+            site.forget().await;
+            site.device(1, |device| device.via = 1);
+            site.announce(1).await;
+            tokio::time::sleep(renewals * QUARTER).await;
+            assert_eq!(leases[0].snapshot().renewals, u64::from(renewals), "{what}");
+            site.announce(2).await;
+            tokio::time::sleep(STEP).await;
+            cancelled(site, leases, 1, &what).await;
+        }
+    }
+}
+
+/// It says so between the renewals of two subscriptions: the way of the later
+/// one is that of both cancels.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_goes_the_way_of_another_ones_renewal() {
+    for requests in REQUESTS {
+        let what = format!("{requests:?}");
+        let site = site(2, options(true), requests).await;
+        let mut leases = vec![site.lease(1, 1)];
+        tokio::time::sleep(2 * MINUTE).await;
+        leases.push(site.lease(1, 2));
+        // The first one's renewal went a minute ago, and the other's goes in
+        // a minute.
+        tokio::time::sleep(QUARTER - MINUTE).await;
+        site.device(1, |device| device.via = 1);
+        site.announce(1).await;
+        tokio::time::sleep(2 * MINUTE).await;
+        let renewals = leases.iter().map(|lease| lease.snapshot().renewals);
+        assert_eq!(renewals.collect::<Vec<_>>(), [1, 1], "{what}");
+        cancelled(site, leases, 2, &what).await;
+    }
+}
+
+/// The same with the renewal answered while the cancel waits for the device,
+/// which an application's request holds: it goes before the cancel.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_hears_of_a_renewal_that_went_before_it() {
+    let site = site(2, options(true), REQUESTS[0]).await;
+    let leases = site.watch(1, 1);
+    tokio::time::sleep(QUARTER - MINUTE).await;
+    site.forget().await;
+    site.device(1, |device| device.via = 1);
+    site.announce(1).await;
+    tokio::time::sleep(MINUTE - STEP).await;
+    let from = Instant::now();
+    let own = site.client.limits().turn(&station(1)).await.unwrap();
+    site.announce(2).await;
+    tokio::time::sleep(2 * STEP).await;
+    drop(leases);
+    tokio::time::sleep(2 * STEP).await;
+    drop(own);
+    tokio::time::sleep(MINUTE).await;
+    let mut sent = site.sent(from);
+    sent.retain(|sent| sent.to == 1);
+    let ways: Vec<_> = sent.iter().map(|sent| (sent.service, sent.via)).collect();
+    assert_eq!(ways, [(SUBSCRIBE_COV, 1); 2], "{sent:?}");
+    assert_eq!((lost(&sent), site.held(1)), (0, 0), "{sent:?}");
+    site.stop().await;
+}
+
+/// The device went behind the second router, and a poll was answered there
+/// since the subscription was made. Then another one's announcement names the
+/// first router, which the subscription went by: the cancel goes the new way.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_goes_the_way_of_a_poll_since() {
+    for requests in REQUESTS {
+        let what = format!("{requests:?}");
+        let site = site(2, both(3_600), requests).await;
+        let leases = site.watch(1, 2);
+        tokio::time::sleep(MINUTE - EVERY / 2).await;
+        site.forget().await;
+        site.device(1, |device| device.via = 1);
+        site.announce(1).await;
+        live(&leases, EVERY, &what).await;
+        site.forget().await;
+        site.announce(2).await;
+        tokio::time::sleep(STEP).await;
+        cancelled(site, leases, 1, &what).await;
+    }
+}

@@ -76,7 +76,7 @@ use bacnet_client::client::{ManagedCovSubscription, ManagedCovSubscriptionEvent}
 use bacnet_client::host::renewal_error;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
-use tokio::sync::broadcast::{self, error::TryRecvError};
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 
 use super::Why;
@@ -166,7 +166,7 @@ enum Op {
         shared: Arc<Shared>,
         /// What the cancel keeps counted until it ends.
         holder: Holder,
-        managed: Option<ManagedCovSubscription>,
+        managed: Option<jobs::Renewing>,
     },
 }
 
@@ -424,7 +424,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         let managed = match std::mem::replace(&mut row.mode, Mode::Gone) {
-            Mode::Cov(managed, _) => Some(*managed),
+            Mode::Cov(managed, events) => Some((managed, events)),
             _ => None,
         };
         self.cancel(row, managed);
@@ -432,7 +432,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Queue `row`'s cancel if it holds or may hold a subscription;
     /// otherwise it is done.
-    fn cancel(&mut self, row: Row, managed: Option<ManagedCovSubscription>) {
+    fn cancel(&mut self, row: Row, managed: Option<jobs::Renewing>) {
         if managed.is_none() && !self.lingering.uncancelled(row.shared.process) {
             return self.finish(row);
         }
@@ -444,7 +444,7 @@ impl<T: TransportPort + 'static> Device<T> {
         &mut self,
         shared: &Arc<Shared>,
         holder: Holder,
-        managed: Option<ManagedCovSubscription>,
+        managed: Option<jobs::Renewing>,
     ) {
         self.lingering.cancelling(shared.process, managed.is_some());
         self.inner
@@ -748,7 +748,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let refusal = match started.outcome {
             Outcome::Asked(Ok(managed)) if leaving => {
                 let row = self.rows.remove(&process).expect("looked up above");
-                self.cancel(row, Some(managed));
+                let events = managed.events();
+                self.cancel(row, Some((Box::new(managed), events)));
                 return;
             }
             Outcome::Asked(Ok(managed)) => {
@@ -844,14 +845,10 @@ impl<T: TransportPort + 'static> Device<T> {
             let Mode::Cov(managed, events) = &mut row.mode else {
                 continue;
             };
-            loop {
-                match events.try_recv() {
-                    Ok(ManagedCovSubscriptionEvent::Renewed { .. }) => {
-                        row.shared.lock().snapshot.renewals += 1;
-                    }
-                    Ok(_) | Err(TryRecvError::Lagged(_)) => {}
-                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                }
+            let renewals = jobs::renewals(events);
+            if renewals > 0 {
+                row.shared.lock().snapshot.renewals += renewals;
+                self.slot.contact.renewed(&managed.station());
             }
             if !managed.is_finished() {
                 continue;

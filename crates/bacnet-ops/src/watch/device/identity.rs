@@ -701,7 +701,7 @@ impl<T: TransportPort + 'static> Device<T> {
             if !live(row) || row.shared.identity() != Some(device) {
                 continue;
             }
-            let Mode::Cov(managed, _) = std::mem::replace(&mut row.mode, Mode::Polled) else {
+            let Mode::Cov(managed, events) = std::mem::replace(&mut row.mode, Mode::Polled) else {
                 continue;
             };
             row.resubscribe = None;
@@ -712,7 +712,7 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             row.shared
                 .set_state(seq, Some(Source::Poll), state, note.clone());
-            cancels.push((Arc::clone(&row.shared), *managed));
+            cancels.push((Arc::clone(&row.shared), (managed, events)));
         }
         for (shared, managed) in cancels {
             let running = Running::new(&self.inner.registry);

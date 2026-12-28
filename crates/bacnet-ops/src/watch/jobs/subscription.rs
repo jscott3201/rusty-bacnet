@@ -2,8 +2,8 @@
 //!
 //! A device behind a router is named by its address, and the client looks
 //! its router up for each request of the subscription: the first, the
-//! renewals, and the cancel, which goes the way the last of them went, or
-//! one that the device answered the hub by since. While the client has no
+//! renewals, and the cancel, which goes the way of the device's last answer
+//! to any of the hub's requests, a renewal included. While the client has no
 //! row for the device, the way is the one the hub kept ([`contact`], #3188).
 //! So a subscription follows its device to another router, and is cancelled
 //! where it is held.
@@ -12,11 +12,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bacnet_client::client::{
-    CovPropertySubscription, ManagedCovSubscription, ManagedCovSubscriptionOptions, Station,
+    CovPropertySubscription, ManagedCovSubscription, ManagedCovSubscriptionEvent,
+    ManagedCovSubscriptionOptions, Station,
 };
 use bacnet_client::host::with_known_router;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
+use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{sleep, sleep_until};
 
 use super::super::hub::Inner;
@@ -33,6 +35,26 @@ use crate::device::{DeviceAddress, path_to};
 /// because they end apart ([`CancelEnd`]): without a turn nothing was sent,
 /// and the device isn't silent.
 const CANCEL_WAIT: Duration = Duration::from_secs(30);
+
+/// A subscription the client renews, and what it tells of that.
+pub(in crate::watch) type Renewing = (
+    Box<ManagedCovSubscription>,
+    broadcast::Receiver<ManagedCovSubscriptionEvent>,
+);
+
+/// How many renewals were answered of which `events` tells only now.
+pub(in crate::watch) fn renewals(
+    events: &mut broadcast::Receiver<ManagedCovSubscriptionEvent>,
+) -> u64 {
+    let mut count = 0;
+    loop {
+        match events.try_recv() {
+            Ok(ManagedCovSubscriptionEvent::Renewed { .. }) => count += 1,
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return count,
+        }
+    }
+}
 
 /// Ask for the managed subscription: SubscribeCOV for an object,
 /// SubscribeCOVProperty for one property, or for an object's Present_Value
@@ -124,16 +146,16 @@ pub(in crate::watch) enum CancelEnd {
 /// Cancel `point`'s subscription, held or possibly made: stop renewing it,
 /// then send a subscription of the service it `sends` with neither a
 /// lifetime nor the confirmed flag, which the device takes as a
-/// cancellation, the way the subscription's last request went, or the hub's
-/// if the device moved since, and with none `managed` the way there now. It
-/// takes the device's turn first, so no renewal is in flight when the
-/// renewals stop. It waits [`CANCEL_WAIT`] for that turn, then as long again
-/// for the answer. Not charged to the hub's bucket. How it ended.
+/// cancellation, the way of the device's last answer, and with none
+/// `managed` the way there now. It takes the device's turn first, so no
+/// renewal is in flight when the renewals stop. It waits [`CANCEL_WAIT`] for
+/// that turn, then as long again for the answer. Not charged to the hub's
+/// bucket. How it ended.
 pub(in crate::watch) async fn cancel<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     process: u32,
     (point, sends, address): (Point, Watched, DeviceAddress),
-    mut managed: Option<ManagedCovSubscription>,
+    mut managed: Option<Renewing>,
 ) -> CancelEnd {
     let client = inner.client.low_level();
     let target = OnceLock::new();
@@ -143,9 +165,10 @@ pub(in crate::watch) async fn cancel<T: TransportPort + 'static>(
         async move {
             let target = match (target.get(), managed) {
                 (Some(target), _) => target,
-                (None, Some(managed)) => {
+                (None, Some((managed, mut events))) => {
                     let last = managed.stop().await;
-                    target.get_or_init(|| contact::cancels_by(address, last))
+                    let renewed = renewals(&mut events) > 0;
+                    target.get_or_init(|| contact::cancels_by(address, last, renewed))
                 }
                 (None, None) => {
                     let way = path_to(client, address).await?;
