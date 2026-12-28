@@ -12,25 +12,30 @@ use super::super::*;
 use super::{Ask, Rank};
 
 /// The network behind a router that the devices are on.
-const ROUTED: u16 = 5;
+pub(super) const ROUTED: u16 = 5;
 
 /// Device `device` behind the router.
-fn there(device: u32) -> DeviceAddress {
+pub(super) fn there(device: u32) -> DeviceAddress {
     at(ROUTED, device)
 }
 
 /// A wait polled when the test says so.
-type Wait<'a, T = ()> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(super) type Wait<'a, T = ()> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// `wait` polled once, which doesn't end it.
-fn polled<T>(mut wait: Wait<'_, T>) -> Wait<'_, T> {
+pub(super) fn polled<T>(mut wait: Wait<'_, T>) -> Wait<'_, T> {
     let once = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     assert!(once.is_pending(), "it waits");
     wait
 }
 
 /// [`ask`] of `device`, answered at once, as a wait.
-fn waits<'a>(limits: &'a RequestLimits, log: &'a Log, device: u32, name: &'a str) -> Wait<'a> {
+pub(super) fn waits<'a>(
+    limits: &'a RequestLimits,
+    log: &'a Log,
+    device: u32,
+    name: &'a str,
+) -> Wait<'a> {
     let wait = async move {
         ask(limits, log, &there(device), name, ms(0)).await.unwrap();
     };
@@ -38,7 +43,7 @@ fn waits<'a>(limits: &'a RequestLimits, log: &'a Log, device: u32, name: &'a str
 }
 
 /// A request to device 1 that is out for `time` from now.
-async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) {
+pub(super) async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) {
     let (limits, log) = (Arc::clone(limits), log.clone());
     tokio::spawn(async move { ask(&limits, &log, &there(1), "out", time).await });
     tokio::task::yield_now().await;
@@ -46,7 +51,7 @@ async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) {
 
 /// Nobody has the turn on the path or waits for it, no gate is held, and no
 /// place is booked.
-fn nothing_left(limits: &RequestLimits) {
+pub(super) fn nothing_left(limits: &RequestLimits) {
     for path in limits.paths.locked().values() {
         assert!(path.is_idle());
     }
@@ -58,7 +63,7 @@ fn nothing_left(limits: &RequestLimits) {
     assert_eq!(limits.state.locked().schedule.begun(later).count(), 0);
 }
 
-fn log_of(expected: &[(&str, u128)]) -> Vec<(String, u128)> {
+pub(super) fn log_of(expected: &[(&str, u128)]) -> Vec<(String, u128)> {
     let expected = expected.iter();
     expected.map(|(n, at)| ((*n).to_string(), *at)).collect()
 }
@@ -289,41 +294,11 @@ async fn a_unit_goes_first_on_the_path_and_doesnt_keep_it() {
 
 /// A watch's request to `device`, polled by a task until it goes: it is out
 /// for 20 ms.
-async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32, name: &str) {
+pub(super) async fn watched(limits: &Arc<RequestLimits>, log: &Log, device: u32, name: &str) {
     let (limits, log, name) = (Arc::clone(limits), log.clone(), name.to_string());
     let asked = async move { ask(&limits, &log, &there(device), &name, ms(20)).await };
     tokio::spawn(for_a_watch(asked));
     tokio::task::yield_now().await;
-}
-
-/// The application's own requests go ahead of a watch's that wait for the
-/// path, though those came first, but no two of them in a row: else a scan
-/// would stop the watch. What was out before counts, and a unit's doesn't.
-#[tokio::test(start_paused = true)]
-async fn own_requests_go_ahead_of_a_watchs_but_not_twice_in_a_row() {
-    for (own_out, expected) in [
-        (true, ["unit", "w1", "own 1", "w2", "own 2", "w3", "own 3"]),
-        (false, ["unit", "own 1", "w1", "own 2", "w2", "own 3", "w3"]),
-    ] {
-        let limits = Arc::new(RequestLimits::new(0));
-        let log = Log::new();
-        match own_out {
-            true => out(&limits, &log, ms(100)).await,
-            false => watched(&limits, &log, 1, "out").await,
-        }
-        for device in [2, 3, 4] {
-            watched(&limits, &log, device, &format!("w{}", device - 1)).await;
-        }
-        for device in [5, 6, 7] {
-            poll(&limits, &log, there(device), format!("own {}", device - 4)).await;
-        }
-        let device = there(9);
-        let unit = ask(&limits, &log, &device, "unit", ms(20));
-        limits.together(&device, SECOND, unit).await.unwrap();
-        tokio::time::sleep(SECOND).await;
-        assert_eq!(log.names()[1..], expected, "{own_out}");
-        nothing_left(&limits);
-    }
 }
 
 /// A scan, whose next request comes as the last is answered, has the path to

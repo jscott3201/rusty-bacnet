@@ -23,20 +23,51 @@ use std::future::Future;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use bacnet_client::host::with_attempts;
 use bacnet_types::error::Error;
+use tokio::time::Instant;
 
 use super::{failed_locally, unreachable};
 
-/// How often a request is sent before it counts as unanswered. The fewer
-/// sort first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// How often a request is sent before it counts as unanswered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Attempts {
     /// So often at most, and no more often than the client's settings allow.
     Most(NonZeroU8),
     /// As often as those allow.
     Budget,
+    /// As often as there is time for, as it goes: it may have waited for its
+    /// turn for long.
+    Before(Before),
+}
+
+/// So many attempts that the last ends one APDU timeout after `next` at the
+/// latest, but `least` in any case and no more than `most`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Before {
+    pub(crate) next: Instant,
+    pub(crate) timeout: Duration,
+    pub(crate) least: NonZeroU8,
+    pub(crate) most: NonZeroU8,
+}
+
+impl Attempts {
+    /// The number for a request that goes now; `None` for as many as the
+    /// client's settings allow.
+    fn now(self) -> Option<NonZeroU8> {
+        let before = match self {
+            Self::Budget => return None,
+            Self::Most(most) => return Some(most),
+            Self::Before(before) => before,
+        };
+        let left = before.next.saturating_duration_since(Instant::now());
+        let whole = left.as_nanos() / before.timeout.as_nanos().max(1);
+        let whole = u8::try_from(whole).unwrap_or(u8::MAX);
+        let fit = NonZeroU8::MIN.saturating_add(whole);
+        Some(fit.min(before.most).max(before.least))
+    }
 }
 
 /// How often one device's requests have to be sent, as its answers showed.
@@ -55,17 +86,13 @@ impl Tries {
         NonZeroU8::MIN.saturating_add(self.needed.load(Ordering::Relaxed))
     }
 
-    /// Poll `requests`, each sent with `attempts`.
+    /// Poll `requests`, each sent with `attempts`, as many as those are now.
     pub(crate) fn within<F: Future>(
         &self,
         attempts: Attempts,
         requests: F,
     ) -> impl Future<Output = F::Output> {
-        let most = match attempts {
-            Attempts::Budget => None,
-            Attempts::Most(most) => Some(most),
-        };
-        with_attempts(most, &self.resent, requests)
+        with_attempts(attempts.now(), &self.resent, requests)
     }
 
     /// Send `request` with `attempts`, and remember how often it was sent if

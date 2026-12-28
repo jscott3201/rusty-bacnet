@@ -24,23 +24,33 @@
 //! until it is polled again: so each that nobody polls costs the others that
 //! time once.
 //!
-//! **The order** ([`Rank`]): a unit's requests, then the application's own,
-//! then those a watch hub sends for its watches, and among equals the one
-//! that came first. A person or a routine may wait for an own one, and a
-//! watch can do with an older value. But a scan of many devices would then
-//! stop every watch behind that router, so no two own ones go in a row while
-//! a watch's waits: once the first has ended, the watch's is owed the turn.
-//! Only this turn has that rank. At the rates an own request and a watch's
-//! are alike, first come, first served.
+//! **The order** ([`Rank`]): what a unit that has begun still sends goes
+//! first. After that, new units, the application's own requests and those a
+//! watch hub sends for its watches go in turn: of the kinds that wait, the
+//! one whose last request is longest ago, and in a kind the one that came
+//! first. Where nothing went yet a unit is before an own one, and that
+//! before a watch's: a person or a routine may wait for it, and a watch can
+//! do with an older value. An own one stays before a watch's that came
+//! after the last own one had ended, as nothing was owed to that.
+//!
+//! So neither a scan, nor a routine whose units follow each other without a
+//! pause, stops the others. **An own request waits for the one that is out,
+//! for the units that have begun, and then, for itself and for each own one
+//! that came before it, for one more unit and one of a watch's at the
+//! most.** The same holds for a watch's, with one unit and one own request,
+//! and for a unit's first, with one own request and one of a watch's. Only
+//! this turn has that order. At the rates an own request and a watch's are
+//! alike, first come, first served.
 //!
 //! **A request that hasn't gone yet**, as it waits for its place, loses the
 //! turn to one that goes before it, and gives that place back, so none waits
-//! at the rate behind a request that only waits itself. Whether it goes or
-//! loses the turn is settled in one step ([`PathTurn::goes`]). One that has
-//! gone keeps the turn until it is dropped, polled or not. The one that took
-//! the turn lets the other's task run before it asks for a place, so it can
-//! have that very one ([`Path::turn`]); a place of a request nobody polls
-//! stays empty.
+//! at the rate behind a request that only waits itself. It loses it to any
+//! other that waits, too, if its place comes and it doesn't go within
+//! [`GRACE`], as nobody polls it. Whether it goes or loses the turn is
+//! settled in one step ([`PathTurn::goes`]). One that has gone keeps the
+//! turn until it is dropped, polled or not. The one that took the turn lets
+//! the other's task run before it asks for a place, so it can have that very
+//! one ([`Path::turn`]); a place of a request nobody polls stays empty.
 
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
@@ -54,7 +64,8 @@ use tokio::time::{Instant, Sleep};
 
 use super::schedule::Class;
 
-/// How long the turn, come free, is left to the first of those that wait.
+/// How long the turn, come free, is left to the first of those that wait,
+/// and how long one that has it may be late for its place.
 const GRACE: Duration = Duration::from_millis(1);
 
 tokio::task_local! {
@@ -80,10 +91,10 @@ pub(super) fn goes_now() {
     let _ = WATCH.try_with(|went| went.set(Instant::now()));
 }
 
-/// What a request takes the turn as, first served first.
+/// What a request takes the turn as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Rank {
-    /// A later request of a unit that has begun.
+    /// A later request of a unit that has begun: before all the others.
     Later,
     /// The first request of a unit.
     First,
@@ -115,14 +126,14 @@ pub(super) struct Ask {
     pub(super) number: u64,
 }
 
+/// The kinds of requests that go in turn, the next one first.
+type Turns = [Rank; 3];
+
 impl Ask {
-    /// Where it stands among the others: a watch's before the own ones if
-    /// one is `owed` the turn.
-    fn order(self, owed: bool) -> (Rank, bool, u64) {
-        match self.rank {
-            Rank::Watch if owed => (Rank::Own, false, self.number),
-            rank => (rank, true, self.number),
-        }
+    /// Where it stands among the others by `turns`, the lowest first.
+    fn order(self, turns: &Turns) -> (usize, u64) {
+        let turn = turns.iter().position(|rank| *rank == self.rank);
+        (turn.map_or(0, |i| i + 1), self.number)
     }
 }
 
@@ -133,16 +144,24 @@ pub(super) struct Path {
     state: Mutex<State>,
 }
 
-#[derive(Default)]
 struct State {
     holder: Option<Holder>,
     /// Until when the turn that is free is left to the first in order.
     left_until: Option<Instant>,
     /// The requests that wait.
     waiting: BTreeMap<Ask, Waiter>,
-    /// The application's own request went last, but for units', and a
-    /// watch's waited as it ended.
-    owed: bool,
+    turns: Turns,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            holder: None,
+            left_until: None,
+            waiting: BTreeMap::new(),
+            turns: [Rank::First, Rank::Own, Rank::Watch],
+        }
+    }
 }
 
 /// The request that has the turn.
@@ -150,6 +169,8 @@ struct Holder {
     ask: Ask,
     /// It went, or is about to.
     gone: bool,
+    /// When it is to be polled next: as its place comes, once it has one.
+    due: Instant,
     /// Wakes it as it loses the turn.
     waker: Option<Waker>,
 }
@@ -165,17 +186,21 @@ struct Waiter {
 impl State {
     /// Whose the turn is for `ask`, which is polled `now`.
     fn whose(&mut self, ask: Ask, now: Instant) -> Whose {
-        let owed = self.owed;
-        let goes_before = |other: &Ask| other.order(owed) < ask.order(owed);
-        match &self.holder {
+        let turns = self.turns;
+        let goes_before = |other: &Ask| other.order(&turns) < ask.order(&turns);
+        let left_until = match &self.holder {
+            None => self.left_until,
             Some(holder) if holder.gone || holder.ask == ask => return Whose::Held,
-            Some(holder) if goes_before(&holder.ask) => return Whose::Held,
-            Some(_) => return Whose::Mine,
-            None => {}
-        }
+            Some(holder) if !goes_before(&holder.ask) => return Whose::Mine,
+            Some(holder) => match holder.due + GRACE {
+                until if until > now => return Whose::Another(until),
+                // It didn't come.
+                until => Some(until + GRACE),
+            },
+        };
         let waiting = self.waiting.iter_mut();
         let mut before = waiting.filter(|(other, w)| !w.absent && goes_before(other));
-        match self.left_until.filter(|until| *until > now) {
+        match left_until.filter(|until| *until > now) {
             Some(until) if before.next().is_some() => Whose::Another(until),
             _ => {
                 before.for_each(|(_, waiter)| waiter.absent = true);
@@ -184,13 +209,21 @@ impl State {
         }
     }
 
-    /// The request `ask`, which went, has ended.
+    /// The request `ask`, which went, has ended: its kind is the last to go
+    /// now.
     fn ended(&mut self, ask: Ask) {
-        match ask.rank {
-            Rank::Later | Rank::First => {}
-            Rank::Own => self.owed = self.waiting.keys().any(|other| other.rank == Rank::Watch),
-            Rank::Watch => self.owed = false,
+        // Each request of a unit is one of the units' turn.
+        let went = ask.rank.max(Rank::First);
+        self.goes_last(went);
+        // With none of a watch's waiting, an own one went ahead of none.
+        if went == Rank::Own && !self.waiting.keys().any(|other| other.rank == Rank::Watch) {
+            self.goes_last(Rank::Watch);
         }
+    }
+
+    fn goes_last(&mut self, kind: Rank) {
+        // Stable, so the others keep their order.
+        self.turns.sort_by_key(|rank| *rank == kind);
     }
 
     /// Those who sleep, to be woken.
@@ -204,9 +237,10 @@ impl State {
 enum Whose {
     /// Its own.
     Mine,
-    /// Free, and until then that of one that goes before it.
+    /// Until then that of one that goes before it: free, or in the hands
+    /// of one that hasn't gone.
     Another(Instant),
-    /// Another request's, which doesn't lose it.
+    /// Another request's, which has gone.
     Held,
 }
 
@@ -249,7 +283,8 @@ impl Path {
     ) -> Poll<bool> {
         loop {
             let mut state = self.state.locked();
-            let until = match state.whose(ask, Instant::now()) {
+            let now = Instant::now();
+            let until = match state.whose(ask, now) {
                 Whose::Mine => {
                     let waited = state.waiting.remove(&ask);
                     let (lost, woken) = match take {
@@ -257,6 +292,7 @@ impl Path {
                             let holder = Holder {
                                 ask,
                                 gone: false,
+                                due: now,
                                 waker: None,
                             };
                             (state.holder.replace(holder), Vec::new())
@@ -316,12 +352,6 @@ impl Path {
         let lost = held.and_then(|holder| holder.waker);
         woken.into_iter().chain(lost).for_each(Waker::wake);
     }
-
-    /// Take the wait or the turn of `ask` from it, polled or not, unless it
-    /// has gone.
-    pub(super) fn withdraw(&self, ask: Ask) {
-        self.give_up(ask, true);
-    }
 }
 
 /// A waiter, until its wait ends: dropped before, it leaves.
@@ -343,6 +373,22 @@ pub(super) struct PathTurn {
 }
 
 impl PathTurn {
+    /// What the request took it as.
+    pub(super) fn ask(&self) -> Ask {
+        self.ask
+    }
+
+    /// The request, which hasn't gone, waits for a place that comes `at`
+    /// then. Nobody has to be woken: it is never earlier than what was said
+    /// before.
+    pub(super) fn comes(&self, at: Instant) {
+        let mut state = self.path.state.locked();
+        let held = state.holder.as_mut().filter(|h| h.ask == self.ask);
+        if let Some(holder) = held {
+            holder.due = at;
+        }
+    }
+
     /// The request goes now, and keeps the turn from here on; false when it
     /// lost it.
     pub(super) fn goes(&self) -> bool {
@@ -385,3 +431,7 @@ impl Path {
 #[cfg(test)]
 #[path = "path_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "path_kinds_tests.rs"]
+mod kinds_tests;

@@ -15806,16 +15806,33 @@ order, and takes the next only once it has the one before:
    request at a time to a network (#3188), as the client sends no more there
    and the ones behind it would only wait with their places taken. So the
    requests that wait behind a device that doesn't answer still leave one by
-   one at the rate, not all at once when it is given up. The turn goes to
-   requests [kept together](#requests-kept-together) first, then to the
-   application's own, then to those of the watch hubs. While one of a hub's
-   waits, no two of the application's own go in a row, so a scan of many
-   devices there doesn't stop the watches.
-3. **A place under the rates**, its network's and the global one.
+   one at the rate, not all at once when it is given up. Who has the turn
+   next is said below.
+3. **A place under the rates**, its network's and the global one. A request
+   behind a router has its place in the order it came, though it takes it only
+   with the turn, so many devices there have as many seats in the global
+   rate's queue as local ones.
+
+On the path, what a [unit](#requests-kept-together) that has begun still
+sends goes first. After that three kinds go in turn: new units, the
+application's own requests, and those of the watch hubs. Of the kinds that
+wait, the one whose last request is longest ago has the next turn, and at the
+start they go in this order. So neither a scan of many devices, nor a routine
+that sends one unit after another, stops the other two:
+
+- **A request of the application's own** waits for the one that is out, for
+  the units that have begun, and then, for itself and for each own request that
+  came before it, for one more unit and one of a hub's requests at the most.
+- **A hub's request** waits so for one more unit and one own request each time.
+- **A unit's first request** waits so for one own request and one of a hub's
+  each time. A unit doesn't follow another while one of the others waits.
+
+Each of those can take all the attempts it has, if its device doesn't answer.
 
 The gate and the turn are held until the answer, the error or the drop of
 the request's future. A request that nobody polls is never given the turn on
-the path, so it stops no network. A Who-Is, a Who-Has and the BBMD reads go
+the path, and loses it if it doesn't go as its place at the rates comes, so it
+stops no network. A Who-Is, a Who-Has and the BBMD reads go
 to no single device: they take a place alone, so a discovery on a network
 doesn't wait behind a silent device there. A renewal of a managed COV
 subscription and a request made on the low-level client take no turn on the
@@ -15828,8 +15845,17 @@ turn the next request's with `let turn = limits.again(turn).await?`: that
 keeps the gate, gives the path to whoever waits for it, and takes a new
 place. For a request to no single device it takes
 `limits.without_turn(network).await?`, `network` being the one it goes to if
-that is behind a router. A task that holds a turn for a device behind a
-router and asks for one of another device on that network waits for itself.
+that is behind a router.
+
+**A task that holds a turn and takes a second one waits for ever**, for the
+same device, and for another device on the same network behind a router. For
+several requests to one device use `again`. Drop the turn before asking another
+device on that network.
+
+A write that depends on what was just read shouldn't wait behind the others.
+`limits.again_keeping_path(turn).await?` keeps the path as well, so nothing
+else of the client's goes to that network between the two requests. All others
+there wait meanwhile, so use it for no more than such a pair.
 
 ### Requests kept together
 

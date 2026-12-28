@@ -14,7 +14,8 @@
 //! own, which end with it, wait for the gate, watch for that turn, taking
 //! none, and then wait for the deadline. So a unit left in a `select!` or a
 //! stream neither keeps the gate when it is handed over nor between two of
-//! its requests, nor the turn for one that hasn't gone. Two of its requests
+//! its requests. Nor does it keep the turn for one that hasn't gone, as
+//! nobody does ([`path`](super::path)). Two of its requests
 //! can hold a device's gate, or a path's turn, for longer in a future nobody
 //! polls, as any request can, until that future is polled on or dropped: one
 //! that is out ([`UnitTurn`], or a plain turn at another device), as whether
@@ -89,9 +90,6 @@ struct State {
     begun: bool,
     /// A request of it is out.
     out: bool,
-    /// What the latest of its requests to its device behind a router has or
-    /// waits for on the path there.
-    asks: Option<(Arc<Path>, Ask)>,
     /// Its longest time has ended.
     over: bool,
 }
@@ -225,17 +223,17 @@ impl Unit {
         }
     }
 
-    /// The places of a request to no device, on the heap as
-    /// [`turn`](Self::turn) is.
+    /// The places of a request that waits for nothing else, to no device
+    /// or in a turn it has, on the heap as [`turn`](Self::turn) is.
     #[inline(never)]
-    pub(super) fn without_turn<'a>(
+    pub(super) fn paced<'a>(
         self: &'a Arc<Self>,
         limits: &'a RequestLimits,
         network: Option<u16>,
+        mut tickets: Tickets,
         agent: bool,
     ) -> Pin<Box<impl Future<Output = Result<(), TogetherError>> + 'a>> {
         Box::pin(async move {
-            let mut tickets = Tickets::new(Class::Other);
             let paced = limits.pace(network, &mut tickets, agent, self.deadline());
             self.within(paced).await?
         })
@@ -317,11 +315,6 @@ impl Unit {
         agent: bool,
     ) -> Result<Option<PathTurn>, TogetherError> {
         let mut tickets = Tickets::new(self.class());
-        let asks = limits.path(network).map(|path| {
-            let ask = tickets.on_path(&limits.tickets);
-            (path, ask)
-        });
-        self.state.locked().asks = asks;
         let until = || {
             self.begins();
             self.deadline()
@@ -499,12 +492,8 @@ impl Unit {
         let mut state = self.state.locked();
         state.over = true;
         let kept = state.free();
-        let asks = state.asks.take();
         drop(state);
         drop(kept);
-        if let Some((path, ask)) = asks {
-            path.withdraw(ask);
-        }
         self.family.changed.notify_waiters();
     }
 }
