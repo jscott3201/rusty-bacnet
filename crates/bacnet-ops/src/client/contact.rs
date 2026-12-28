@@ -306,6 +306,15 @@ pub(crate) fn kept_router(device: &DeviceAddress) -> Option<MacAddr> {
     kept.ok().flatten()
 }
 
+/// Whether `error` refused a request as too long for the link, for the path
+/// or for the device: that didn't get there, and nothing answered.
+fn too_long(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::SendTooLong { .. } | Error::RoutedPathTooLong { .. } | Error::Segmentation(_)
+    )
+}
+
 /// Send `request`, a read or a subscription, to `device` in a turn of its
 /// own there: a hub's to a device behind a router again after each turn it
 /// goes unanswered in, as the module's docs say, and any other once.
@@ -392,9 +401,13 @@ where
                     continue;
                 }
             }
-            Err(error) if failed_locally(error) => {}
+            Err(error) if failed_locally(error) || too_long(error) => {}
             _ => contact.answered(),
         }
         return came;
     }
 }
+
+#[cfg(test)]
+#[path = "contact_tests.rs"]
+mod tests;
