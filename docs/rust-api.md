@@ -11410,12 +11410,11 @@ renewal (#3188): it goes through the router the row names then, so it
 follows a station whose router changed, and with no row the way the last
 one went, so a row the purge takes doesn't end the subscription. A router
 the caller named (`Station::Routed`) stays the way, with no lookup. The
-helpers only renew: to end a subscription, take
-`ManagedCovSubscription::station()` (the station with the way the last
-request went, `Local` or `Routed`), call `ManagedCovSubscription::stop`,
-then cancel to that station with `unsubscribe_cov` or
-`unsubscribe_cov_property`. A renewal under way can still change that way;
-none is while the caller holds the `renewal_gate`'s permit. A cancel to the
+helpers only renew: to end a subscription, call
+`ManagedCovSubscription::stop`, which gives the station with the way the
+last request went (`Local` or `Routed`), then cancel to that station with
+`unsubscribe_cov` or `unsubscribe_cov_property`. `station()` gives it while
+the subscription lives, and a renewal can still change it. A cancel to the
 bare address looks the row up again and fails once the purge has taken it.
 
 The full server owns the served Device execution profile. Every Device's

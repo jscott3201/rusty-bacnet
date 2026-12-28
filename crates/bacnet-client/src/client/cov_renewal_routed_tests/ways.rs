@@ -151,8 +151,7 @@ impl Link {
 
     /// Stop `managed` and cancel to its station: the way is `router`.
     async fn cancelled_through(&mut self, managed: ManagedCovSubscription, router: [u8; 1]) {
-        let station = managed.station();
-        managed.stop().await;
+        let station = managed.stop().await;
         let cancel = self.client.unsubscribe_cov(&station, 9, ai(1)).await;
         cancel.unwrap();
         self.goes_through(router, Asked::Cancel).await;
@@ -182,6 +181,23 @@ async fn a_station_named_by_its_address_is_looked_up_before_each_renewal() {
         link.renewed_through(&managed, router).await;
     }
     link.cancelled_through(managed, OTHER).await;
+}
+
+/// A renewal between a look at the way and the stop changes it: the stop
+/// gives the one it took.
+#[tokio::test(start_paused = true)]
+async fn the_stop_gives_the_way_of_a_renewal_that_came_before_it() {
+    let mut link = Link::start().await;
+    link.row(Some(ROUTER));
+    let to = Station::remote(NETWORK, &STATION);
+    let managed = link.subscribe(&to, renew_early()).await.unwrap();
+    link.goes_through(ROUTER, Asked::Subscribe).await;
+    let before = managed.station();
+    link.row(Some(OTHER));
+    link.renewed_through(&managed, OTHER).await;
+    let after = managed.stop().await;
+    assert_eq!(before, Station::routed(&ROUTER, NETWORK, &STATION));
+    assert_eq!(after, Station::routed(&OTHER, NETWORK, &STATION));
 }
 
 /// The same for a subscription to one property. The station's one-station

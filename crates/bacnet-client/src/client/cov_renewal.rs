@@ -208,16 +208,9 @@ pub struct ManagedCovSubscription {
 impl ManagedCovSubscription {
     /// The station with the way the last request to it went, the first one
     /// or a renewal: [`Station::Routed`] for one behind a router, however
-    /// the caller named it. Cancel to it after [`Self::stop`] (take it
-    /// first, since `stop` takes the handle): a cancel to the station's bare
-    /// address would look its discovery-table row up again, which fails once
-    /// the purge has taken it.
-    ///
-    /// A renewal under way, or one that comes before the stop, can still
-    /// change it, for a station named by its address
-    /// ([`Station::Remote`]). None is under way while the permit of the
-    /// [`renewal_gate`](ManagedCovSubscriptionOptions::renewal_gate) is
-    /// held.
+    /// the caller named it. A renewal can still change it, for a station
+    /// named by its address ([`Station::Remote`]), so the one to cancel to
+    /// is what [`Self::stop`] gives.
     pub fn station(&self) -> Station {
         self.way.last()
     }
@@ -238,14 +231,19 @@ impl ManagedCovSubscription {
         self.failure.get()
     }
 
-    /// Stop renewing and wait for the renewal task to exit.
-    pub async fn stop(mut self) {
+    /// Stop renewing, wait for the renewal task to exit, and give the station
+    /// with the way the last request to it went ([`Self::station`]), which
+    /// no renewal changes any more. Cancel to that one: a cancel to the
+    /// station's bare address would look its discovery-table row up again,
+    /// which fails once the purge has taken it.
+    pub async fn stop(mut self) -> Station {
         if let Some(stop_tx) = self.stop_tx.take() {
             let _ = stop_tx.send(());
         }
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+        self.way.last()
     }
 
     /// Return whether the renewal task has already finished.
@@ -361,10 +359,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// subscription. With no row for such a station at the start, this
     /// fails with [`Error::UnknownDevice`] before anything is sent.
     ///
-    /// The helper only renews. To end the subscription, keep a clone of
-    /// [`ManagedCovSubscription::station`], call
+    /// The helper only renews. To end the subscription, call
     /// [`ManagedCovSubscription::stop`], then cancel with
-    /// [`Self::unsubscribe_cov`] to that station. The helper stops by
+    /// [`Self::unsubscribe_cov`] to the station it gives. The helper stops by
     /// itself once the client's receive side has ended, a stop included
     /// ([`ManagedCovSubscriptionEvent::ReceiveEnded`], #3160).
     ///
@@ -398,8 +395,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///
     /// Every renewal repeats `subscription` as given, its lifetime included.
     /// The helper only renews; after [`ManagedCovSubscription::stop`], cancel
-    /// with [`Self::unsubscribe_cov_property`] to
-    /// [`ManagedCovSubscription::station`].
+    /// with [`Self::unsubscribe_cov_property`] to the station that gives.
     pub async fn manage_cov_property_subscription(
         self: Arc<Self>,
         to: &(impl ToStation + ?Sized),
