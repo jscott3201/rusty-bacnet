@@ -1,7 +1,7 @@
 use super::*;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::sync::MutexExt;
-use std::sync::Mutex as StdMutex;
+use std::sync::{Mutex as StdMutex, OnceLock};
 use tokio::sync::oneshot;
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
@@ -38,6 +38,9 @@ pub struct ManagedCovSubscriptionOptions {
     /// [`renewal_margin`](Self::renewal_margin) to cover that wait as well as
     /// the renewal's own request, or the subscription can lapse first.
     pub renewal_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// The router to a station named by its address while the discovery
+    /// table has no row for it ([`crate::host::with_known_router`]).
+    pub(crate) known_router: Option<MacAddr>,
 }
 
 impl Default for ManagedCovSubscriptionOptions {
@@ -46,6 +49,7 @@ impl Default for ManagedCovSubscriptionOptions {
             renewal_margin: DEFAULT_COV_RENEWAL_MARGIN,
             event_channel_capacity: DEFAULT_COV_RENEWAL_EVENT_CAPACITY,
             renewal_gate: None,
+            known_router: None,
         }
     }
 }
@@ -132,25 +136,83 @@ pub enum ManagedCovSubscriptionEvent {
     },
 }
 
+/// The way the requests of a managed subscription go.
+struct Way {
+    /// The station, if the caller named its address
+    /// ([`Station::Remote`]) and left the way to the client.
+    address: Option<Station>,
+    /// The way used last.
+    last: StdMutex<Station>,
+}
+
+impl Way {
+    /// The way to `to` now, for the first request: to an address with no
+    /// row in the discovery table through `known_router`, if there is one.
+    fn new<T: TransportPort + 'static>(
+        client: &BACnetClient<T>,
+        to: Station,
+        known_router: Option<MacAddr>,
+    ) -> Result<Self, Error> {
+        let address = matches!(to, Station::Remote { .. }).then(|| to.clone());
+        let last = match (client.with_fixed_route(to.clone()), to, known_router) {
+            (
+                Err(Error::UnknownDevice { .. }),
+                Station::Remote {
+                    network,
+                    mac,
+                    one_station,
+                },
+                Some(router),
+            ) => Station::Routed {
+                router,
+                network,
+                mac,
+                one_station,
+            },
+            (way, ..) => way?,
+        };
+        Ok(Self {
+            address,
+            last: StdMutex::new(last),
+        })
+    }
+
+    /// The way of the request sent next: to an address the one the client
+    /// knows now, and with none the one used last, so the purge taking the
+    /// station's row doesn't end the subscription.
+    fn next<T: TransportPort + 'static>(&self, client: &BACnetClient<T>) -> Station {
+        if let Some(address) = &self.address
+            && let Ok(way) = client.with_fixed_route(address.clone())
+        {
+            *self.last.locked() = way;
+        }
+        self.last()
+    }
+
+    fn last(&self) -> Station {
+        self.last.locked().clone()
+    }
+}
+
 /// Handle for a managed finite COV subscription renewal task.
 pub struct ManagedCovSubscription {
-    station: Station,
+    way: Arc<Way>,
     events_tx: broadcast::Sender<ManagedCovSubscriptionEvent>,
     last_event: Arc<StdMutex<Option<ManagedCovSubscriptionEvent>>>,
+    /// Why the renewal that failed did, set before its event.
+    failure: Arc<OnceLock<Error>>,
     stop_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
 
 impl ManagedCovSubscription {
-    /// The station the subscription went to, with the route fixed when it
-    /// started: [`Station::Local`] or [`Station::Routed`]. Cancel to it
-    /// after [`Self::stop`] (clone it first, since `stop` takes the
-    /// handle): the device keeps the subscription under the client's
-    /// address as this route delivers it, and a cancel to the station's
-    /// bare address would look its discovery-table row up again, which
-    /// fails once the purge has taken it.
-    pub fn station(&self) -> &Station {
-        &self.station
+    /// The station with the way the last request to it went, the first one
+    /// or a renewal: [`Station::Routed`] for one behind a router, however
+    /// the caller named it. A renewal can still change it, for a station
+    /// named by its address ([`Station::Remote`]), so the one to cancel to
+    /// is what [`Self::stop`] gives.
+    pub fn station(&self) -> Station {
+        self.way.last()
     }
 
     /// Subscribe to lifetime observations and renewal outcomes.
@@ -163,14 +225,25 @@ impl ManagedCovSubscription {
         self.last_event.locked().clone()
     }
 
-    /// Stop renewing and wait for the renewal task to exit.
-    pub async fn stop(mut self) {
+    /// The error of [`ManagedCovSubscriptionEvent::RenewalFailed`], whose
+    /// text names it, once the renewal has failed.
+    pub(crate) fn renewal_error(&self) -> Option<&Error> {
+        self.failure.get()
+    }
+
+    /// Stop renewing, wait for the renewal task to exit, and give the station
+    /// with the way the last request to it went ([`Self::station`]), which
+    /// no renewal changes any more. Cancel to that one: a cancel to the
+    /// station's bare address would look its discovery-table row up again,
+    /// which fails once the purge has taken it.
+    pub async fn stop(mut self) -> Station {
         if let Some(stop_tx) = self.stop_tx.take() {
             let _ = stop_tx.send(());
         }
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+        self.way.last()
     }
 
     /// Return whether the renewal task has already finished.
@@ -274,19 +347,21 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// notification matches when it comes from the station's address, the
     /// one the device keeps the subscription under (its network and MAC,
     /// whatever router it came through), and names this subscription's
-    /// process and object. Every renewal goes the way the first request
-    /// went: through the router named, or, for a station named by its
-    /// address ([`Station::Remote`]), through the router its discovery-table
-    /// row named when the subscription started, so the purge taking that
-    /// row later (a device silent past its age limit while it only
-    /// notifies) doesn't end the subscription. With no row for such a
-    /// station, this fails with [`Error::UnknownDevice`] before anything is
-    /// sent.
+    /// process and object.
     ///
-    /// The helper only renews. To end the subscription, keep a clone of
-    /// [`ManagedCovSubscription::station`], call
+    /// A renewal goes through the router the caller named
+    /// ([`Station::Routed`]), whatever the discovery table says. For a
+    /// station named by its address ([`Station::Remote`]) the client looks
+    /// before each renewal: it goes through the router the station's row
+    /// names then, so it follows one whose router changed, and with no row
+    /// the way the last one went. So the purge taking the row (of a device
+    /// silent past its age limit while it only notifies) doesn't end the
+    /// subscription. With no row for such a station at the start, this
+    /// fails with [`Error::UnknownDevice`] before anything is sent.
+    ///
+    /// The helper only renews. To end the subscription, call
     /// [`ManagedCovSubscription::stop`], then cancel with
-    /// [`Self::unsubscribe_cov`] to that station. The helper stops by
+    /// [`Self::unsubscribe_cov`] to the station it gives. The helper stops by
     /// itself once the client's receive side has ended, a stop included
     /// ([`ManagedCovSubscriptionEvent::ReceiveEnded`], #3160).
     ///
@@ -320,8 +395,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///
     /// Every renewal repeats `subscription` as given, its lifetime included.
     /// The helper only renews; after [`ManagedCovSubscription::stop`], cancel
-    /// with [`Self::unsubscribe_cov_property`] to
-    /// [`ManagedCovSubscription::station`].
+    /// with [`Self::unsubscribe_cov_property`] to the station that gives.
     pub async fn manage_cov_property_subscription(
         self: Arc<Self>,
         to: &(impl ToStation + ?Sized),
@@ -338,25 +412,26 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 
     async fn manage(
         self: Arc<Self>,
-        target: Station,
+        to: Station,
         request: ManagedRequest,
-        options: ManagedCovSubscriptionOptions,
+        mut options: ManagedCovSubscriptionOptions,
     ) -> Result<ManagedCovSubscription, Error> {
         let lifetime = request.lifetime();
         options.validate(lifetime)?;
         let (subscriber_process_identifier, monitored_object_identifier) = request.identity();
 
-        // The route is fixed once, for the first request and every renewal.
-        let target = self.with_fixed_route(target)?;
-        let station = target.clone();
+        let way = Arc::new(Way::new(&self, to, options.known_router.take())?);
+        let way_for_task = Arc::clone(&way);
         let mut notifications = self.cov_notifications();
 
-        request.send(&self, &target).await?;
+        request.send(&self, &way.last()).await?;
 
         let (events_tx, _) = broadcast::channel(options.event_channel_capacity);
         let events_tx_for_task = events_tx.clone();
         let last_event = Arc::new(StdMutex::new(None));
         let last_event_for_task = Arc::clone(&last_event);
+        let failure = Arc::new(OnceLock::new());
+        let failed = Arc::clone(&failure);
         let (stop_tx, mut stop_rx) = oneshot::channel();
         let client = Arc::clone(&self);
         let mut renew_at = TokioInstant::now() + options.renewal_delay(lifetime);
@@ -365,6 +440,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         // stops then, rather than renewing against it (#3160).
         let ended = self.receive_ended();
         let task = tokio::spawn(async move {
+            let way = way_for_task;
             tokio::pin!(ended);
             loop {
                 let renew_sleep = sleep_until(renew_at);
@@ -388,7 +464,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                 Some(gate) => gate.acquire().await.ok(),
                                 None => None,
                             };
-                            request.send(&client, &target).await
+                            request.send(&client, &way.next(&client)).await
                         };
                         // The client's own request, in this task (#3149).
                         let renewal = outcome::own(outcome::Origin::CovRenewal, renewal);
@@ -409,12 +485,14 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                     renew_at = TokioInstant::now() + renew_after;
                                 }
                                 Err(error) => {
+                                    let event = ManagedCovSubscriptionEvent::RenewalFailed {
+                                        error: error.to_string(),
+                                    };
+                                    let _ = failed.set(error);
                                     publish_managed_cov_event(
                                         &events_tx_for_task,
                                         &last_event_for_task,
-                                        ManagedCovSubscriptionEvent::RenewalFailed {
-                                            error: error.to_string(),
-                                        },
+                                        event,
                                     );
                                     break;
                                 }
@@ -429,7 +507,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         };
                         if !matches_managed_cov_notification(
                             &received,
-                            &target,
+                            &way.last.locked(),
                             client.network.local_network_number().get(),
                             subscriber_process_identifier,
                             monitored_object_identifier,
@@ -468,9 +546,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         });
 
         Ok(ManagedCovSubscription {
-            station,
+            way,
             events_tx,
             last_event,
+            failure,
             stop_tx: Some(stop_tx),
             task: Some(task),
         })

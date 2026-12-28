@@ -18,7 +18,7 @@ async fn the_rate_cap_spaces_requests_evenly() {
     let start = Instant::now();
     let mut slots = Vec::new();
     for _ in 0..3 {
-        cap.acquire().await.unwrap();
+        cap.without_turn(None).await.unwrap();
         slots.push(Instant::now() - start);
     }
     assert_eq!(
@@ -32,12 +32,12 @@ async fn the_rate_cap_spaces_requests_evenly() {
     // After an idle second the next request goes at once.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let before = Instant::now();
-    cap.acquire().await.unwrap();
+    cap.without_turn(None).await.unwrap();
     assert_eq!(Instant::now(), before);
     let none = RequestLimits::new(0);
     let before = Instant::now();
     for _ in 0..10 {
-        none.acquire().await.unwrap();
+        none.without_turn(None).await.unwrap();
     }
     assert_eq!(Instant::now(), before);
 }
@@ -48,11 +48,11 @@ async fn the_rate_cap_spaces_requests_evenly() {
 async fn waiting_for_a_free_slot_takes_none() {
     let cap = RequestLimits::new(4);
     let start = Instant::now();
-    cap.acquire().await.unwrap();
+    cap.without_turn(None).await.unwrap();
     cap.wait_free().await;
     assert_eq!(Instant::now() - start, Duration::from_millis(250));
     cap.wait_free().await;
-    cap.acquire().await.unwrap();
+    cap.without_turn(None).await.unwrap();
     assert_eq!(Instant::now() - start, Duration::from_millis(250));
     assert_eq!(cap.recent(), 2);
 }
@@ -164,7 +164,7 @@ async fn a_charged_call_counts_requests_and_waits() {
         for _ in 0..3 {
             drop(limits.turn(&at(0, 1)).await.unwrap());
         }
-        limits.slot(None).await.unwrap();
+        limits.without_turn(None).await.unwrap();
     })
     .await;
     assert_eq!(account.requests(), 4);
@@ -181,11 +181,11 @@ async fn a_charged_call_counts_requests_and_waits() {
 async fn the_meter_counts_agents_requests_apart() {
     let limits = RequestLimits::new(10);
     drop(limits.turn(&at(0, 1)).await.unwrap());
-    let charge = charged(Arc::new(Account::new(None)), limits.slot(None));
+    let charge = charged(Arc::new(Account::new(None)), limits.without_turn(None));
     charge.await.unwrap();
     charged(Arc::new(Account::agent(None)), async {
         drop(limits.turn(&at(0, 2)).await.unwrap());
-        limits.slot(None).await.unwrap();
+        limits.without_turn(None).await.unwrap();
     })
     .await;
     assert_eq!((limits.recent(), limits.recent_agents()), (4, 2));

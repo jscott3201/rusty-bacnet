@@ -170,9 +170,8 @@ async fn a_unit_inside_another() {
     assert_eq!(log.when("other poll"), [600], "as the inner one ended");
 }
 
-/// The requests under one turn of the unit's, as a log page's later ones,
-/// go as the unit's; one of no device, or of another network, in the
-/// ordinary order.
+/// The later requests in one turn of the unit's, as a log page's are, go as
+/// the unit's; one that is no device's in the ordinary order.
 #[tokio::test(start_paused = true)]
 async fn a_later_request_under_the_units_turn_goes_as_the_units() {
     let limits = Arc::new(RequestLimits::new(10));
@@ -185,16 +184,16 @@ async fn a_later_request_under_the_units_turn_goes_as_the_units() {
         .together(&own, 60 * SECOND, async {
             let turn = limits.turn(&own).await.unwrap();
             log.put("page");
-            limits.slot(Some(0)).await.unwrap();
+            let turn = limits.again(turn).await.unwrap();
             log.put("more");
-            limits.slot(Some(9)).await.unwrap();
-            log.put("elsewhere");
+            limits.without_turn(Some(0)).await.unwrap();
+            log.put("broadcast");
             drop(turn);
         })
         .await;
     assert_eq!(log.when("page"), [100]);
     assert_eq!(log.when("more"), [200]);
-    assert_eq!(log.when("elsewhere"), [700]);
+    assert_eq!(log.when("broadcast"), [700]);
 }
 
 /// A device that answers elsewhere from now on is held there from the

@@ -472,6 +472,9 @@ mod name_refusal_tests;
 mod one_station_tests;
 
 #[cfg(test)]
+mod path_turn_tests;
+
+#[cfg(test)]
 mod proxy_tests;
 
 #[cfg(test)]

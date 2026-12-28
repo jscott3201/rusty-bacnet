@@ -88,7 +88,7 @@ fn named(service: u8, data: &[u8]) -> Named {
 impl Silent {
     /// Whether the device leaves a confirmed request of `service`, with
     /// service data `data`, unanswered. Noted if so.
-    pub(super) fn takes(&mut self, service: u8, data: &[u8]) -> bool {
+    pub(in crate::watch) fn takes(&mut self, service: u8, data: &[u8]) -> bool {
         let named = named(service, data);
         let read = [RP, RPM].contains(&service);
         let objects = named.iter().any(|(object, asked)| {

@@ -22,7 +22,7 @@ fn booked<T>(mut wait: Wait<'_, T>) -> Wait<'_, T> {
 /// `count` waits under the global cap alone, each booked.
 fn global_waits(limits: &RequestLimits, count: usize) -> Vec<Wait<'_>> {
     (0..count)
-        .map(|_| booked(Box::pin(async { limits.acquire().await.unwrap() })))
+        .map(|_| booked(Box::pin(async { limits.without_turn(None).await.unwrap() })))
         .collect()
 }
 
@@ -40,7 +40,7 @@ fn network_waits(limits: &RequestLimits, network: u16, count: u32) -> Vec<Wait<'
 /// How long one more request under the global cap waits from now.
 async fn next_global(limits: &RequestLimits) -> Duration {
     let start = Instant::now();
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     Instant::now() - start
 }
 
@@ -56,7 +56,7 @@ async fn next_on(limits: &RequestLimits, network: u16) -> Duration {
 #[tokio::test(start_paused = true)]
 async fn dropped_waits_give_their_slots_back() {
     let limits = RequestLimits::new(10);
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     let mut waits: Vec<Option<Wait<'_>>> = global_waits(&limits, 5).into_iter().map(Some).collect();
     for i in [2, 0, 4, 1, 3] {
         drop(waits[i].take());
@@ -71,11 +71,11 @@ async fn dropped_waits_give_their_slots_back() {
 async fn a_slot_given_back_between_live_waits_is_taken_first() {
     let limits = RequestLimits::new(10);
     let start = Instant::now();
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     let mut waits: Vec<Wait<'_, Duration>> = (0..3)
         .map(|_| {
             booked(Box::pin(async {
-                limits.acquire().await.unwrap();
+                limits.without_turn(None).await.unwrap();
                 Instant::now() - start
             }) as Wait<'_, Duration>)
         })
@@ -119,7 +119,7 @@ async fn waits_under_an_overlay_give_their_slots_back() {
         ..overlay
     }));
     tokio::time::sleep(Duration::from_secs(2)).await;
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     let waits = global_waits(&limits, 4);
     limits.set_overlay(None);
     drop(waits);
@@ -135,8 +135,8 @@ async fn waits_under_an_overlay_give_their_slots_back() {
 #[tokio::test(start_paused = true)]
 async fn a_wait_dropped_after_its_instant_frees_nothing() {
     let limits = RequestLimits::new(10);
-    limits.acquire().await.unwrap();
-    let wait = booked(Box::pin(limits.acquire()));
+    limits.without_turn(None).await.unwrap();
+    let wait = booked(Box::pin(limits.without_turn(None)));
     tokio::time::advance(Duration::from_millis(150)).await;
     drop(wait);
     assert_eq!(next_global(&limits).await, Duration::from_millis(50));
@@ -146,9 +146,9 @@ async fn a_wait_dropped_after_its_instant_frees_nothing() {
 #[tokio::test(start_paused = true)]
 async fn the_meter_leaves_out_slots_given_back() {
     let limits = RequestLimits::new(10);
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     drop(global_waits(&limits, 3));
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(limits.recent(), 2);
 }
@@ -181,9 +181,9 @@ async fn a_request_withdrawn_after_its_token_gives_it_back() {
 
     let limits = RequestLimits::new(1);
     let (bucket, account) = fresh();
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     let wait = booked(Box::pin(charged(account, async {
-        limits.slot(None).await.unwrap();
+        limits.without_turn(None).await.unwrap();
     })));
     drop(wait);
     assert!(at_once(&bucket), "given back while waiting for a slot");
@@ -196,7 +196,7 @@ async fn a_request_withdrawn_after_its_token_gives_it_back() {
 async fn waiting_until_free_counts_a_slot_given_back() {
     let limits = RequestLimits::new(10);
     let start = Instant::now();
-    limits.acquire().await.unwrap();
+    limits.without_turn(None).await.unwrap();
     let mut waits = global_waits(&limits, 3);
     drop(waits.remove(1));
     limits.wait_free().await;

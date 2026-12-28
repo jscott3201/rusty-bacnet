@@ -33,6 +33,11 @@ fn nothing_left(limits: &RequestLimits, device: &DeviceAddress) {
     let gate = limits.device_gate(device);
     assert!(!gate.claimed());
     assert_eq!(gate.permit().available_permits(), 1);
+    assert!(
+        limits
+            .path(device.network())
+            .is_none_or(|path| path.is_idle())
+    );
     let later = Instant::now() + 60 * SECOND;
     assert_eq!(limits.state.locked().schedule.begun(later).count(), 0);
 }
@@ -319,8 +324,8 @@ async fn a_request_dropped_inside_a_unit_leaves_it_working() {
 }
 
 /// A unit inside another whose own time is over: its requests to its own
-/// device and to a third fail, those to the outer one's go on, and so does
-/// a further one under the outer one's turn.
+/// device, to a third and to none fail, those to the outer one's go on, a
+/// later one in the same turn too.
 #[tokio::test(start_paused = true)]
 async fn an_inner_units_end_leaves_the_outer_ones_requests() {
     let limits = Arc::new(RequestLimits::new(0));
@@ -336,11 +341,13 @@ async fn an_inner_units_end_leaves_the_outer_ones_requests() {
         }
         let turn = limits.turn(&own).await.unwrap();
         log.put("page");
-        limits.slot(Some(5)).await.unwrap();
+        let turn = limits.again(turn).await.unwrap();
         log.put("more");
-        assert_eq!(limits.slot(Some(6)).await, Err(TogetherError::TimeOver));
         drop(turn);
-        assert_eq!(limits.slot(Some(5)).await, Err(TogetherError::TimeOver));
+        assert_eq!(
+            limits.without_turn(Some(5)).await,
+            Err(TogetherError::TimeOver)
+        );
     };
     let unit = limits.together(&own, 9 * SECOND, async {
         ask(&limits, &log, &own, "own", ms(10)).await.unwrap();
@@ -390,7 +397,10 @@ async fn a_claim_that_replaced_another_is_woken() {
             tokio::time::sleep(ms(10)).await;
             let mut cx = Context::from_waker(Waker::noop());
             let unit = unit::current().unwrap();
-            assert!(unit.poll_gate(1, &mut cx).is_ready(), "its claim is gone");
+            assert!(
+                unit.poll_gate(1, true, &mut cx).is_ready(),
+                "its claim is gone"
+            );
         };
         let (asked, ()) = tokio::join!(ask(&limits, &log, &new, "new", ms(10)), old_task);
         asked.unwrap();

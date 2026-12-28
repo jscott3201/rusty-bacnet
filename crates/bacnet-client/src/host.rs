@@ -22,6 +22,12 @@
 //! - [`with_attempts`]: the watch hub's probes and its asks of one object
 //!   run under it, so each ends after an APDU timeout or two, and the hub
 //!   learns how often a device had to be asked (#3188).
+//! - [`with_known_router`]: a subscription started by it goes a way that
+//!   its owner kept, though the client has forgotten the device. It is there
+//!   for the watch hub (#3188).
+//! - [`renewal_error`]: it tells a device that refused a renewal from one
+//!   that didn't answer it, and from a renewal that never went out. It is
+//!   there for the watch hub (#3188).
 //! - [`device_table_full_for`] and [`device_answer_dropped`]: how
 //!   `bacnet-ops`'s placement of a device by its instance tells an answer
 //!   the full discovery table dropped from a device that didn't answer, and
@@ -36,12 +42,16 @@ use std::time::Instant;
 
 use bacnet_endpoint_core::seat::ClientSeat;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
 
 use crate::client::outcome::Origin;
 pub use crate::client::source_audit::{AuditedRequest, SourceAuditor};
 pub use crate::client::source_audit_targets::{AuditTarget, AuditedOutcome};
-use crate::client::{BACnetClient, ClientConfig, ClientOptions};
+use crate::client::{
+    BACnetClient, ClientConfig, ClientOptions, ManagedCovSubscription,
+    ManagedCovSubscriptionOptions,
+};
 
 /// Run `request`, work the stack does for itself, so that the record of
 /// every request the client sends while polling it names `origin`
@@ -78,6 +88,36 @@ pub fn with_attempts<F: Future>(
     requests: F,
 ) -> impl Future<Output = F::Output> {
     crate::client::attempts::scope(most, resent, requests)
+}
+
+/// `options` for a managed subscription to a station named by its address
+/// ([`Station::Remote`](crate::client::Station::Remote)) that goes through
+/// `router` while the discovery table has no row for the station (#3188):
+/// the first request too, which fails with [`Error::UnknownDevice`]
+/// otherwise. A row that is there, then or before a later renewal, names the
+/// router instead. A station named in another form needs none, and doesn't
+/// take it.
+///
+/// For the workspace's own crates: an application names a router it knows
+/// itself ([`Station::Routed`](crate::client::Station::Routed)), and the
+/// renewals keep to it.
+pub fn with_known_router(
+    mut options: ManagedCovSubscriptionOptions,
+    router: MacAddr,
+) -> ManagedCovSubscriptionOptions {
+    options.known_router = Some(router);
+    options
+}
+
+/// Why `managed`'s renewal failed: the error whose text
+/// [`ManagedCovSubscriptionEvent::RenewalFailed`] carries, there once that
+/// event is.
+///
+/// For the workspace's own crates.
+///
+/// [`ManagedCovSubscriptionEvent::RenewalFailed`]: crate::client::ManagedCovSubscriptionEvent::RenewalFailed
+pub fn renewal_error(managed: &ManagedCovSubscription) -> Option<&Error> {
+    managed.renewal_error()
 }
 
 /// Whether an answer to `client`'s Who-Is for `instance` alone, sent at

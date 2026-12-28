@@ -270,7 +270,10 @@ impl<T: TransportPort + 'static> Device<T> {
                 "device at {} is silent with no points left: a cancel is left to lapse",
                 self.address
             );
-            self.done(Done::Cancelled(shared.process, holder, CancelEnd::Unsent));
+            self.done(
+                Done::Cancelled(shared.process, holder, CancelEnd::Unsent),
+                None,
+            );
         }
     }
 
