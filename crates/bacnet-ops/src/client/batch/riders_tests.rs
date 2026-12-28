@@ -64,10 +64,12 @@ async fn a_batch_failed_with_its_rider_is_no_answer_to_the_others() {
         assert_eq!(riders.blamed, answered);
         assert_eq!(read.stopped.is_none(), answered);
         assert_eq!(read.rows.len(), if answered { 2 } else { 0 });
+        // From which row to which.
+        let together: Vec<_> = read.together.iter().map(|r| (r.start, r.end)).collect();
         let unanswered = read.unanswered.map(|lost| (lost.from, lost.rows, lost.rpm));
         match answered {
-            true => assert_eq!((read.together, unanswered), (vec![1..3], None)),
-            false => assert_eq!((read.together, unanswered), (vec![], Some((1, 2, true)))),
+            true => assert_eq!((together, unanswered), (vec![(1, 3)], None)),
+            false => assert_eq!((together, unanswered), (vec![], Some((1, 2, true)))),
         }
         stop(client, server).await;
     }
