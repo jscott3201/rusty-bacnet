@@ -15399,14 +15399,20 @@ that short:
   the earliest.
 - **Silent devices don't add up.** Each such wait lets one request go, and
   begins again for the rest. That one goes in turn with the polls of the
-  devices that answer, so a poll waits behind one of them at the most. And the
-  devices in doubt take turns with the silent ones, so one lost answer is made
-  good after one ask of a silent device, not after an ask of each. Beside five
-  devices that answer at once, with the default settings and polls every 10 s,
-  no value gets older than 40 s by a lost answer, whether 1 or 30 devices are
-  silent. With a timeout of 3 s, no retries and polls every 5 s that is 15 s.
-  Polls that fill the path themselves, or an application's own requests on it,
-  add to that.
+  devices that answer. So where no application uses the path itself, a poll
+  waits behind one of them at the most. And the devices in doubt take turns with
+  the silent ones, so one lost answer is made good after one ask of a silent
+  device, not after an ask of each. Beside five devices that answer at once,
+  with the default settings and polls every 10 s, no value gets older than 40 s
+  as one device loses an answer, whether 1 or 30 are silent. With a timeout of
+  3 s, no retries and polls every 5 s that is 15 s. Two devices that lose one at
+  the same time add up, to 46 s with the default settings. Polls that fill the
+  path themselves add to that too.
+- **Beside an application's own requests several can be due at once.** An ask
+  waits for its device while the application uses that, and the next ones become
+  due meanwhile. One goes between each two polls then, so a poll waits behind
+  one for itself and one for each poll that came before it, and behind the
+  application's requests in between.
 - **Leave a pause between own reads of a silent device.** Each takes the path
   for all of its attempts, 24 s with the default settings. An application that
   reads such a device without a pause leaves a watch one request between two
@@ -15429,6 +15435,10 @@ that short:
   point's way. An announcement of another device may name a router that doesn't
   lead to this one: that costs it one request with its attempts, as the next
   goes the way of its last answer, and the two take turns until one is answered.
+  A silent device is probed both ways, for its instance and for a point, with
+  one attempt and with all: 16 probes are enough for every combination, so one
+  that changed its router and got slow meanwhile is found too. A subscription is
+  cancelled the way the device answered last.
   Only a point whose device no router was ever known for is `Missing`, and
   `watch::hub::WatchOptions::missing` says what becomes of it. A device's row in
   the discovery table names that router, so where that table is full (4,096
@@ -15436,21 +15446,34 @@ that short:
 - **They come back together.** Once one silent device answers again, the others
   on its network are probed at once, one after another.
 
-These times are of runs on simulated time, with one healthy device beside those
-that go silent at the same moment. The first of each pair is with the default
-settings, the second with a timeout of 3 s, no retries and polls every 5 s:
+**A live point's value need not be fresh.** `State::Polled` and
+`State::Subscribed`, or `watch::hub::Phase::Live`, say that the device answered
+its last request, also while the next poll waits for its turn. While several
+devices behind one router go silent at once, the values of the others there get
+old, once, and their points stay live. An application that needs to know
+compares `Update::updated` with its poll interval.
+
+These times are of runs on simulated time, the worst of 20 moments, with one
+healthy device beside those that go silent at the same moment. The first of each
+pair is with the default settings, the second with a timeout of 3 s, no retries
+and polls every 5 s:
 
 | Devices that go silent | The last is reported after | The healthy one's oldest value |
 |---|---|---|
 | 1 | 40 s, 14 s | 16 s, 8 s |
-| 5 | 159 s, 49 s | 40 s, 20 s |
-| 10 | 308 s, 93 s | 70 s, 35 s |
+| 5 | 165 s, 49 s | 46 s, 23 s |
+| 10 | 332 s, 106 s | 88 s, 44 s |
+
+With the second settings the healthy one's oldest value is 11 s beside two such
+devices, 14 s beside three and 20 s beside four.
 
 Once they are known to be silent, no value of the healthy one gets older than
 34 s or 8 s, which is the poll interval and one ask with every attempt. If ten
 are silent as the watch starts, a healthy one after them has its first value
-after 60 s or 30 s, and the last is reported after 6 minutes or 90 s. Thirty
-that answer again after half an hour are all read within 6 s or 3 s.
+after 84 s or 36 s at the latest, and the last is reported after 6.4 minutes or
+102 s. Thirty that answer again after half an hour are all read within 23 s or
+12 s, at once after the first answer. One that answers again as thirty others go
+silent waits up to 4 or 2 minutes for its turn among them.
 
 A device or a point that needs more than one timeout is found by a request with
 more attempts. As the watch starts that is the device's second one. One that got
