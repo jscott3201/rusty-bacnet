@@ -94,11 +94,11 @@ async fn a_wait_for_the_path_is_no_silence() {
     }
 }
 
-/// The path is another's for half of a poll interval as the watch of two
-/// points starts, of which the device never answers for the first. How long
-/// the next start may take is what the first took once it went. So the
-/// second goes at once, and not after the next poll because it wouldn't
-/// seem to fit before that.
+/// The path is another's for half of a poll interval as two points come to a
+/// device that is polled, and never answers for the first. How long the next
+/// start may take is what the first took once it went. So the second goes at
+/// once, and not after the next poll because it wouldn't seem to fit before
+/// that.
 #[tokio::test(start_paused = true)]
 async fn a_start_is_timed_from_when_it_went() {
     let every = Duration::from_secs(300);
@@ -106,8 +106,11 @@ async fn a_start_is_timed_from_when_it_went() {
         let one = Duration::from_secs(requests.0);
         let site = site(false, every, requests).await;
         site.device(1, |device| device.loses.objects.push(ai(1)));
+        let polled = site.lease(1, 3);
+        tokio::time::sleep(STEP).await;
+        assert_eq!(polled.snapshot().state, Phase::Live);
         let turn = hold(&site).await;
-        let leases = site.watch(1, 2);
+        let leases = [site.lease(1, 1), site.lease(1, 2)];
         tokio::time::sleep(every / 2).await;
         drop(turn);
         let from = Instant::now();
@@ -117,7 +120,7 @@ async fn a_start_is_timed_from_when_it_went() {
         // The first's request, and then that point asked alone.
         let most = one * (u32::from(requests.1) + 2) + STEP;
         assert!(from.elapsed() <= most, "{requests:?}: {:?}", from.elapsed());
-        drop(leases);
+        drop((polled, leases));
         site.stop().await;
     }
 }

@@ -44,6 +44,15 @@ pub(super) fn station(n: u8) -> DeviceAddress {
     DeviceAddress::new(NETWORK, &[n]).unwrap()
 }
 
+/// AI `input` of device `n`.
+fn point(n: u8, input: u32) -> Point {
+    Point {
+        device: Binding::At(station(n)),
+        object: ai(input),
+        watched: Watched::Object,
+    }
+}
+
 /// How one device answers: at once, by default, for every Analog Input it is
 /// asked for.
 #[derive(Debug, Default)]
@@ -136,15 +145,13 @@ impl Site {
 
     /// Leases on AI 1 to `inputs` of device `n`.
     pub(super) fn watch(&self, n: u8, inputs: u32) -> Vec<Lease> {
-        let points = (1..=inputs).map(|input| {
-            let point = Point {
-                device: Binding::At(station(n)),
-                object: ai(input),
-                watched: Watched::Object,
-            };
-            (point, PointOptions::default())
-        });
+        let points = (1..=inputs).map(|input| (point(n, input), PointOptions::default()));
         self.hub.watch_all(points.collect()).unwrap()
+    }
+
+    /// A lease on AI `input` of device `n`.
+    pub(super) fn lease(&self, n: u8, input: u32) -> Lease {
+        self.hub.watch(point(n, input)).unwrap()
     }
 
     /// Change how device `n` answers from here.

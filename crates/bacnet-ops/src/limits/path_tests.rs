@@ -195,11 +195,13 @@ async fn a_request_nobody_polls_holds_up_no_other() {
     poll(&limits, &log, there(3), "3".into()).await;
     let also_left = polled(waits(&limits, &log, 4, "also left"));
     poll(&limits, &log, there(5), "5".into()).await;
+    poll(&limits, &log, there(7), "7".into()).await;
     tokio::time::sleep(10 * SECOND).await;
     poll(&limits, &log, there(6), "6".into()).await;
     tokio::time::sleep(SECOND).await;
     // The first that comes waits a moment for each of the two, once.
-    let went = [("out", 0), ("3", 1_001), ("5", 1_022), ("6", 10_000)];
+    let went = [("out", 0), ("3", 1_001), ("5", 1_022), ("7", 1_042)];
+    let went = [&went[..], &[("6", 10_000)]].concat();
     assert_eq!(log.all(), log_of(&went));
     drop(also_left);
     left.await;
