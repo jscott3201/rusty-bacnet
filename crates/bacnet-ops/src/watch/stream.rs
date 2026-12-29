@@ -103,7 +103,12 @@ pub enum State {
     /// ([`Why::Missing`]). Or, for a following point
     /// ([`Binding::Follows`](super::Binding::Follows)), another device
     /// answers at its address now, and the hub looks for its own
-    /// ([`Why::Replaced`], #2795).
+    /// ([`Why::Replaced`], #2795). Or, for a point that names its device's
+    /// instance with the address
+    /// ([`Binding::Exactly`](super::Binding::Exactly), #3234), another
+    /// device answers there (`Replaced` too, and the point goes on once its
+    /// own does), or one that doesn't say whether it is that instance
+    /// ([`Why::Unconfirmed`]).
     Unreachable {
         /// Why it isn't subscribed, or why no notification is expected.
         why: Why,
@@ -170,7 +175,7 @@ pub struct Update {
     /// Where the point is watched now: a pinned point's address, or where
     /// the hub follows a following point's device (#2795).
     pub at: DeviceAddress,
-    /// The device's instance, when known: a following point's own, else
+    /// The device's instance, when known: the one the point names, else
     /// the one the device at the address named, or the discovery table's
     /// row there.
     pub instance: Option<u32>,

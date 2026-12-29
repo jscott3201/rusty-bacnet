@@ -6,7 +6,7 @@
 use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
 use bacnet_ops::label::{kebab, object_label};
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{Mark, Moved, State, Update, Via, Why};
+use bacnet_ops::watch::{Binding, Mark, Moved, State, Update, Via, Why};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, StatusFlags};
 use pyo3::prelude::*;
@@ -94,7 +94,12 @@ impl PyWatchUpdate {
             .transpose()?;
         let (state, why) = state_name(&update.state);
         let why = why
-            .map(|why| Py::new(py, PyWatchReason::new(why, &address, style)))
+            .map(|why| {
+                Py::new(
+                    py,
+                    PyWatchReason::new(why, &update.point.device, &address, style),
+                )
+            })
             .transpose()?;
         let value = update
             .value
@@ -314,8 +319,9 @@ pub(crate) struct PyWatchReason {
 }
 
 impl PyWatchReason {
-    /// `why`, for a point at `address`, an address in it shown in `style`.
-    pub(super) fn new(why: &Why, address: &str, style: AddressStyle) -> Self {
+    /// `why`, for a point bound to `device` that is at `address`, an address
+    /// in it shown in `style`.
+    pub(super) fn new(why: &Why, device: &Binding, address: &str, style: AddressStyle) -> Self {
         let reason = |kind, error: Option<&String>, text: String| Self {
             kind,
             error: error.cloned(),
@@ -384,11 +390,17 @@ impl PyWatchReason {
             Why::Unconfirmed => reason(
                 "unconfirmed",
                 None,
-                format!(
-                    "the device at {address} doesn't name itself when asked, so it isn't \
-                     confirmed there; it is asked again later; watch one that never does \
-                     by its address"
-                ),
+                match device {
+                    Binding::Exactly { instance, .. } => format!(
+                        "the device at {address} didn't say whether it is device {instance}; it \
+                         is asked again with the next poll"
+                    ),
+                    Binding::At(_) | Binding::Follows { .. } => format!(
+                        "the device at {address} doesn't name itself when asked, so it isn't \
+                         confirmed there; it is asked again later; watch one that never does \
+                         by its address"
+                    ),
+                },
             ),
             Why::ForeignSender { sender } => Self {
                 sender: Some(*sender),
@@ -422,7 +434,9 @@ impl PyWatchReason {
     /// there, so it is polled); `"unconfirmed"` (a following watch's device
     /// doesn't name itself at its address when asked, so nothing it answers is taken
     /// there; it is asked again later, and the point starts once it does: watch a device
-    /// that never does by its address). `"other"` for a reason this version
+    /// that never does by its address; or, for a watch of an address and an
+    /// instance, the device there didn't say whether it is that one, and is
+    /// asked again with the next poll). `"other"` for a reason this version
     /// doesn't name.
     #[getter]
     fn kind(&self) -> &'static str {
@@ -443,8 +457,8 @@ impl PyWatchReason {
         self.to.as_deref()
     }
 
-    /// For `"replaced"`: the instance an earlier answer named for the
-    /// point; else None.
+    /// For `"replaced"`: the instance the watch names, or else an earlier
+    /// answer named for the point; else None.
     #[getter]
     fn watched(&self) -> Option<u32> {
         self.watched

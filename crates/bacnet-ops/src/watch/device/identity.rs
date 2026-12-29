@@ -105,8 +105,11 @@
 //! Not caught: a device taking the address before the watched device named
 //! itself, or at all for a device that refuses the wildcard read (it is
 //! taken as the point's device); and a device that never announces itself
-//! taking the address of a point polled by ReadProperty alone. A forged
-//! answer needs the request's invoke id.
+//! taking the address of a point polled by ReadProperty alone. A point that
+//! names its device's instance with the address
+//! ([`Binding::Exactly`](super::super::Binding::Exactly), #3234) is for those:
+//! none of the rules here is for it, and what it doesn't catch either is in
+//! [`exact`](super::exact). A forged answer needs the request's invoke id.
 //!
 //! A device announcing itself again for its own instance, or sending a
 //! restart notification (Clause 19.3), may have restarted and lost its

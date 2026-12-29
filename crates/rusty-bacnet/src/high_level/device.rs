@@ -601,34 +601,44 @@ impl PyDevice {
     /// (`"gone"`, `why.kind == "moved"`), another device there too
     /// (`"replaced"`). An announcement alone moves nothing.
     ///
+    /// With `instance`, 0 to 4194302, a watch of a handle made from an
+    /// address takes values from that device at the address only: each read
+    /// asks for the proof too, the Object_Identifier of that instance's own
+    /// Device object. While another device answers there the points are
+    /// `"unreachable"` (`"replaced"`), with no value, and they go on once the
+    /// device is back.
+    ///
     /// The watch runs on its own until it ends: `close()` (or leaving
     /// `async with`), the object going away, or the client's `stop()`.
     /// Its iterator then raises StopAsyncIteration, and its subscriptions
     /// are cancelled, waiting up to 5 s for the device's answers. Raised: a
     /// bad argument TypeError or ValueError (one str, no points, more than
     /// 4096, ALL, REQUIRED or OPTIONAL, a timer that isn't an int of
-    /// milliseconds in range, a subscribe that isn't a bool)
+    /// milliseconds in range, a subscribe that isn't a bool, an instance
+    /// that isn't an int in range, or any for a handle that follows its own)
     /// before the Future is made; on await what any call raises on a
     /// stopped client, BacnetLookupError for a following handle whose
     /// device can't be placed, and RuntimeError when the client already
     /// holds watches of 256 different settings. Nothing is sent until the
     /// watch starts.
     #[pyo3(
-        signature = (points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None),
-        text_signature = "($self, points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None)"
+        signature = (points, *, instance=None, lifetime_ms=None, poll_interval_ms=None, subscribe=None),
+        text_signature = "($self, points, *, instance=None, lifetime_ms=None, poll_interval_ms=None, subscribe=None)"
     )]
     fn watch<'py>(
         &self,
         py: Python<'py>,
         points: &Bound<'py, PyAny>,
+        instance: Option<&Bound<'py, PyAny>>,
         lifetime_ms: Option<&Bound<'py, PyAny>>,
         poll_interval_ms: Option<&Bound<'py, PyAny>>,
         subscribe: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let wanted = super::watch::points_arg(points)?;
+        let instance = super::watch::instance_arg(instance, self.follows())?;
         let overrides = super::watch::Overrides::new(lifetime_ms, poll_interval_ms, subscribe)?;
         let core = Arc::clone(&self.core);
-        future_into_py(py, super::watch::open(core, wanted, overrides))
+        future_into_py(py, super::watch::open(core, wanted, instance, overrides))
     }
 
     /// The device instance: as known (`instance`), or from one read of the

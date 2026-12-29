@@ -5,7 +5,7 @@
 
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{State, Why};
+use bacnet_ops::watch::{Binding, State, Why};
 
 use super::{PyWatchReason, state_name};
 
@@ -229,11 +229,29 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
             ),
         ),
     ];
+    let alone = Binding::At(DeviceAddress::local(&[9]).unwrap());
     for (why, style, expected) in cases {
         assert_eq!(
-            fields(PyWatchReason::new(&why, at, style)),
+            fields(PyWatchReason::new(&why, &alone, at, style)),
             expected,
             "{why:?}"
         );
+    }
+    // What a device leaves open depends on what the point names.
+    let exactly = Binding::Exactly {
+        address: alone.address().unwrap().clone(),
+        instance: 1234,
+    };
+    let follows = Binding::Follows {
+        instance: 1234,
+        network: None,
+    };
+    for (device, says) in [
+        (follows, "doesn't name itself when asked"),
+        (exactly, "didn't say whether it is device 1234"),
+    ] {
+        let why = PyWatchReason::new(&Why::Unconfirmed, &device, at, AddressStyle::Bip);
+        assert_eq!(why.kind, "unconfirmed");
+        assert!(why.text.starts_with(&format!("the device at {at} {says}")));
     }
 }

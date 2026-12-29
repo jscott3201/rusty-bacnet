@@ -16,6 +16,7 @@ use super::hub::{Lease, Phase, Snapshot, WatchOptions};
 use super::sample::Samples;
 
 mod bench;
+mod named;
 mod polled;
 mod random;
 mod replaced;

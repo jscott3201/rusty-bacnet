@@ -29,6 +29,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// names when the watch starts: when that device answers elsewhere the
     /// watch reports the move ([`Why::Moved`](crate::watch::Why::Moved))
     /// once the device there names itself so to the hub's read (#2812).
+    /// [`Point::exactly`] names the instance too, and the watch then takes
+    /// nothing of another device there (#3234).
     /// A following handle's point follows its instance
     /// ([`Binding::Follows`], #2795): the hub watches it where the handle
     /// reaches the device, and moves the watch, with the handle, once its

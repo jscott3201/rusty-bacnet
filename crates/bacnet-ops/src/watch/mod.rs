@@ -125,6 +125,18 @@
 //! meanwhile start where it follows the device then, and a move it took
 //! takes them all.
 //!
+//! A point may name an address and the instance that has to be there
+//! ([`Binding::Exactly`], #3234). Then no value counts without a proof from
+//! the same device: that it answers for that instance's Device object, by its
+//! own Object_Identifier. The proof goes in front of the rows of each
+//! ReadPropertyMultiple, or before and after the reads of a poll by
+//! ReadProperty, and nothing else says who is there: no announcement, no row
+//! of the discovery table, no answer to the wildcard instance. Another device
+//! at the address makes all points of that instance unreachable at once
+//! ([`Why::Replaced`]), until the proof holds again. The hub runs one
+//! scheduler for each instance named at an address, beside the one for the
+//! points that name the address alone.
+//!
 //! Lifetimes are finite by construction ([`hub::Lifetime`] can't be zero)
 //! and at most eight hours, the longest every device must take: a
 //! subscription that never lapses is a write in the `bacnet` tool's
@@ -179,8 +191,10 @@ pub enum WatchError {
     NoRuntime,
     /// Settings a hub doesn't take, which
     /// [`WatchOptions::validate`](hub::WatchOptions::validate) (or
-    /// [`Lifetime::new`](hub::Lifetime::new)) refuses: the text says which
-    /// and why. It is for a person; the limits a caller acts on are
+    /// [`Lifetime::new`](hub::Lifetime::new)) refuses, or a point's (its
+    /// increment, or an instance no device can prove to be,
+    /// [`Point::exactly`]): the text says which and why. It is for a person;
+    /// the limits a caller acts on are
     /// constants ([`Lifetime::MAX`](hub::Lifetime::MAX),
     /// [`hub::MAX_POLL`], [`hub::POLL_FLOOR`]).
     Settings(Refusal),

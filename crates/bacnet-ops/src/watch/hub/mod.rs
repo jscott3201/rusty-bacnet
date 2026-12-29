@@ -71,7 +71,6 @@ pub use super::settings::Lifetime;
 use super::shared::{Arrival, DeviceSlot, Registry, Running, Shared};
 use super::{Binding, Point, PointOptions, WatchError, device, dispatch, shared};
 use crate::client::Client;
-use crate::client::batch::proof::Proof;
 use crate::client::contact::Contact;
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::limits::Account;
@@ -479,16 +478,7 @@ impl<T: TransportPort + 'static> Hub<T> {
         let client = &self.inner.client;
         for (point, options) in &points {
             options.validate()?;
-            if point
-                .device
-                .exact()
-                .is_some_and(|named| Proof::of(named).is_none())
-            {
-                return Err(WatchError::Settings(Refusal::new(
-                    "a point that names its device's instance needs one from 0 to 4194302: every \
-                     device answers for 4194303",
-                )));
-            }
+            point.device.validate()?;
         }
         // Where each followed instance is, before the table's lock: the
         // client's own locks are never taken under it.

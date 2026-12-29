@@ -15163,7 +15163,10 @@ takes, and `device.watch(["ai:1", "bv:3 pv"])` is shorthand for a watch of
 those. A point names its device by a `watch::Binding`: a pinned handle's
 `Binding::At(address)`, or a following handle's `Binding::Follows { instance,
 network }` (#2795), which the hub follows from address to address
-(`device.binding()` gives a handle's). Two
+(`device.binding()` gives a handle's). A pinned handle's point may name the
+instance too: `device.point("ai:1")?.exactly(1234)?` is a `Binding::Exactly {
+address, instance }` and takes nothing of another device at that address (see
+"One device at one address"). Two
 devices sharing an instance, each named by its address, are two points,
 and one station named two ways is one. A Present_Value is watched by
 SubscribeCOV on its object; any other property, or an element, by
@@ -15224,7 +15227,10 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Replaced { watched, found }`
   (another device answers at the point's address now: `found` is the instance
   it names itself by, `None` if it doesn't say; a following point is
-  `Unreachable` for it while the hub looks for its device), `Capped` (the
+  `Unreachable` for it while the hub looks for its device, and one that names
+  its instance with the address until that device is back), `Unconfirmed` (the
+  device there doesn't say which it is, or whether it is the one named),
+  `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's
   own increment) or `Silent` (a check read found the subscription silent);
@@ -15283,7 +15289,9 @@ once it is full (`Why::Full`). A watch that shares a device with another
 client sets `WatchSettings::with_max_subscriptions(n)`, `n` below the table's
 size, so the other client keeps room: the hub subscribes at most `n` points of
 each device, every watch on it together, and polls the rest with
-`Why::Capped`. Which points hold the subscriptions goes by the priority each
+`Why::Capped`. (Points that name an instance with the address count apart from
+those that name the address alone: name a device one way, or leave room for
+both.) Which points hold the subscriptions goes by the priority each
 point is given (`watch::PointOptions::with_priority`, higher first; 0 by
 default), then by which point the hub was asked to watch first; when a
 subscribed point is unwatched, or a point of higher priority comes, the slot
@@ -15875,8 +15883,65 @@ find its device elsewhere, and goes there. Not
 caught: a device taking the address before the watched device named
 itself, or at all for a device that refuses the wildcard read (it is
 taken as the point's device), and a device that never announces itself
-taking the address of a point polled by ReadProperty alone. A forged
+taking the address of a point polled by ReadProperty alone. A point that names
+the instance with the address is for those (below). A forged
 answer needs the request's invoke id.
+
+**One device at one address (#3234).** Where another device may take an
+address, and its values must never be taken for the first one's, name both:
+
+```rust
+let ahu = client.device("192.168.1.10").await?;
+let point = ahu.point("ai:1")?.exactly(1234)?;
+let mut watch = client.watch([point])?;
+```
+
+`exactly` refuses, with `WatchError::Settings`, an instance past 4194302 (every
+device answers for 4194303) and a point of a following handle, which has no
+address of its own. The point is another than `ahu.point("ai:1")?`, with a
+subscription and requests of its own.
+
+What shows which device is there is one read, the proof: the Object_Identifier
+of that instance's own Device object. No value, name or state text is taken
+without it. It goes in front of the rows of every ReadPropertyMultiple, so it
+costs no request, and before the first and after the last read of a poll by
+ReadProperty, two requests more. Nothing else counts: not an I-Am, not the
+discovery table, not what a device answers to the wildcard instance. So it works
+for a device that refuses that question, and a gateway that answers for the
+instance is taken for it. What the device answers decides for its points:
+
+| The device at the address | The points of that instance |
+|---|---|
+| answers as the instance | go on, or start again |
+| has no such Device object, or names another | all are `Unreachable` with `Why::Replaced { watched, found }` at once, their values dropped. One proof for all of them goes after each wait of `poll_backoff` (for a watch, the poll interval at first, doubling to a minute), sooner after an I-Am there, and they start again by themselves once it holds. `found` is what the other device names itself, asked once |
+| answers with another error, or without the proof | those of the request are `Unreachable` with `Why::Unconfirmed`, keep the last value that had its proof, and are asked for with the next poll. A subscribed point stays so |
+| doesn't answer | the instance is silent, as in "When a device stops answering"; each probe is the proof |
+
+They are never `Gone` or `Why::Moved`: the hub looks for the device nowhere
+else. A notification is a value only if it names the instance as its sender. One
+that names another sender from a device that proves to be the instance has the
+point polled (`Why::ForeignSender`). A refused subscription or renewal counts
+once the proof holds. An accepted renewal doesn't say which device accepted it,
+but a device sends a notification after it. If one APDU timeout later neither a
+notification that names the instance nor a proof that held has come, one proof
+goes alone: at most one for an instance in a lifetime less the renewal margin,
+and none for a device that notifies. So an exchange shows at the next renewal at
+the latest.
+
+What this costs, and what it doesn't catch:
+
+- Points with and without the instance, or with two instances, at one address
+  are polled apart: at least two requests a poll there.
+- What the hub learns of a device's silence and of its COV service, and the
+  subscriptions `with_max_subscriptions` allows, are for each instance named at
+  the address on its own. What it learns of request sizes and of
+  ReadPropertyMultiple is the address's.
+- By ReadProperty, a device that is exchanged and exchanged back within one poll
+  isn't noticed.
+- A point that answers ReadProperty but never ReadPropertyMultiple, at a device
+  that takes ReadPropertyMultiple for others, may get no value: its answer to a
+  request for it alone comes without the proof, and only sends it back into the
+  batches.
 
 A watched device announcing itself again at its address, for its own
 instance, or sending a restart notification (process identifier 0, about

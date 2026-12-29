@@ -350,6 +350,94 @@ class LifetimeTests(Lab):
         self.assertNotIn(999.0, values)
 
 
+class InstanceTests(Lab):
+    """A watch of an address that names the instance too (#3234)."""
+
+    async def test_a_watch_with_an_instance_takes_only_that_device(self) -> None:
+        for subscribe in (True, False):
+            with self.subTest(subscribe=subscribe):
+                await self.watch_an_exchange(subscribe)
+
+    async def watch_an_exchange(self, subscribe: bool) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], instance=DEVICE, lifetime_ms=4_000,
+                                    poll_interval_ms=1_000, subscribe=subscribe)
+            self.assertEqual((watch.instance, watch.follows), (DEVICE, False))
+            first = await next_where(watch, lambda u: u.value is not None)
+            self.assertEqual((first.instance, first.value.value.value), (DEVICE, 20.0))
+            await self.restart_as(OTHER, 999.0)
+            seen = []
+
+            def told(update: WatchUpdate) -> bool:
+                seen.append(update)
+                return update.why is not None and update.why.found == OTHER
+
+            replaced = await next_where(watch, told, 30)
+            self.assertEqual((replaced.state, replaced.why.kind, replaced.why.watched),
+                             ("unreachable", "replaced", DEVICE))
+            self.assertIsNone(replaced.value)
+            # A point added meanwhile waits with the others.
+            self.assertEqual(await watch.add(["ai:2"]), 1)
+            added = await next_where(
+                watch, lambda u: u.object_id == AI2 and u.why is not None)
+            self.assertEqual((added.state, added.why.kind), ("unreachable", "replaced"))
+            # The device back, both go on by themselves: the proof goes alone
+            # a poll interval after the exchange was seen, then after 2 s, 4 s
+            # and so on.
+            await self.restart_as(DEVICE, 21.0)
+            back = await next_where(
+                watch, lambda u: u.object_id == AI and u.value is not None, 45)
+            self.assertEqual(back.value.value.value, 21.0)
+            await watch.close()
+        values = [u.value.value.value for u in seen if u.value is not None]
+        self.assertNotIn(999.0, values)
+        # The device for the next one.
+        await self.restart_as(DEVICE, 20.0)
+
+    async def test_another_device_there_at_the_start_gives_no_value(self) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            # One of the address alone takes it.
+            alone = await dev.watch(["ai:1"], subscribe=False)
+            self.assertIsNone(alone.instance)
+            await next_where(alone, valued(20.0))
+            async with await dev.watch(["ai:1"], instance=OTHER) as watch:
+                update = await next_where(
+                    watch, lambda u: u.why is not None and u.why.found is not None)
+                self.assertEqual((update.why.watched, update.why.found), (OTHER, DEVICE))
+                self.assertIsNone(update.value)
+                self.assertEqual(str(update.why),
+                                 f"device {DEVICE} answers at {self.address} now, "
+                                 f"not device {OTHER}")
+            await alone.close()
+
+    async def test_an_instance_no_device_can_prove_is_refused(self) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            for instance, error, text in (
+                (4_194_303, ValueError, "0 to 4194302, not 4194303: every device answers"),
+                (4_194_304, ValueError, "0 to 4194302"),
+                (-1, ValueError, "0 to 4194302, not -1"),
+                (2**70, ValueError, "0 to 4194302"),
+                (True, TypeError, "instance is an int, not bool"),
+                ("1234", TypeError, "instance is an int, not str"),
+                (1234.0, TypeError, "instance is an int, not float"),
+            ):
+                with self.subTest(instance=instance):
+                    with self.assertRaisesRegex(error, text):
+                        dev.watch(["ai:1"], instance=instance)
+            self.assertEqual(self.relay.services, [])
+            # A handle that follows an instance has that one already.
+            await c.add_device(DEVICE, self.address)
+            follows = await c.device(DEVICE)
+            self.assertTrue(follows.follows)
+            with self.assertRaisesRegex(ValueError, "made from an address"):
+                follows.watch(["ai:1"], instance=DEVICE)
+            async with await follows.watch(["ai:1"]) as watch:
+                self.assertEqual(watch.instance, DEVICE)
+
+
 class FollowTests(Lab):
     async def test_a_watch_of_an_instance_follows_its_device(self) -> None:
         # The same device answering at its own address too: where it goes
@@ -888,13 +976,15 @@ class StubParityTests(unittest.TestCase):
     def test_the_device_call_matches_the_stub(self) -> None:
         runtime = runtime_parameters(Device.watch)
         self.assertEqual([n for n, _ in runtime],
-                         ["points", "lifetime_ms", "poll_interval_ms", "subscribe"])
+                         ["points", "instance", "lifetime_ms", "poll_interval_ms",
+                          "subscribe"])
         self.assertEqual(runtime, stub_parameters(stub_method("Device", "watch")))
         defaults = {n: p.default for n, p in inspect.signature(Device.watch).parameters.items()}
         # None: the client's watch_* settings.
         self.assertEqual(
             (defaults["lifetime_ms"], defaults["poll_interval_ms"], defaults["subscribe"]),
             (None, None, None))
+        self.assertIsNone(defaults["instance"])
         # On the handle only: the client has no second spelling.
         self.assertFalse(hasattr(BACnetClient, "watch"))
 
