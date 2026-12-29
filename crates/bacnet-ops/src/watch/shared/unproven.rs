@@ -17,11 +17,17 @@ use crate::watch::hub::{Phase, Source};
 use crate::watch::sample::Via;
 
 impl EntryState {
-    /// The device proved to be the point's: the reason it had stands again.
+    /// The device proved to be the point's: the reason it had stands again,
+    /// unless it was given another since.
     pub(super) fn proves(&mut self) {
-        if let Some(why) = self.unproven.take() {
+        let unconfirmed = self.is_unconfirmed();
+        if let Some(why) = self.unproven.take().filter(|_| unconfirmed) {
             self.snapshot.why = why;
         }
+    }
+
+    fn is_unconfirmed(&self) -> bool {
+        self.snapshot.why == Some(Why::Unconfirmed)
     }
 }
 
@@ -34,10 +40,9 @@ impl Shared {
         if entry.ended() {
             return;
         }
-        let had = match entry.unproven.take() {
-            Some(had) => had,
-            None => entry.snapshot.why.take(),
-        };
+        // The reason before that, if it is so already.
+        entry.proves();
+        let had = entry.snapshot.why.take();
         entry.unproven = Some(why.or(had));
         let snapshot = &mut entry.snapshot;
         snapshot.why = Some(Why::Unconfirmed);
@@ -55,8 +60,8 @@ impl Shared {
     /// notification named another sender.
     pub(in crate::watch) fn misnamed(&self, at: &DeviceAddress) -> Option<String> {
         let entry = self.lock();
-        let why = entry.unproven.as_ref().unwrap_or(&entry.snapshot.why);
-        let why = why.as_ref();
+        let had = entry.unproven.as_ref().filter(|_| entry.is_unconfirmed());
+        let why = had.unwrap_or(&entry.snapshot.why).as_ref();
         why.filter(|why| matches!(why, Why::ForeignSender { .. }))?
             .note(at)
     }

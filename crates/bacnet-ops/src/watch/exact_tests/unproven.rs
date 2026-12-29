@@ -1,9 +1,11 @@
 //! Answers that prove nothing of the device they come from, and what is told
 //! of the network while another one is there.
 
+use super::super::PointOptions;
+use super::super::hub::Source;
 use super::super::test_lab::ai;
-use super::bench::{Site, World, point_of};
-use super::subscribed::live;
+use super::bench::{Site, World, point, point_of};
+use super::subscribed::{is_subscribe, live};
 use super::*;
 
 /// The device answers a cancel, and not the proof: that starts nothing. The
@@ -89,4 +91,48 @@ async fn a_network_that_is_back_brings_no_proof_forward() {
         drop(seen);
         bench.stop().await;
     }
+}
+
+/// A point whose subscription had no answer is polled, and unconfirmed while
+/// the device doesn't say which it is. It has its reason again with the next
+/// proof, but not if it was given another meanwhile: here another point has
+/// the only subscription.
+#[tokio::test(start_paused = true)]
+async fn a_reason_given_since_stands_after_the_proof() {
+    let capped = WatchOptions {
+        max_subscriptions: Some(1),
+        ..options()
+    };
+    let quiet = Unit::new(N).with(|unit| unit.notifies = false);
+    let bench = Bench::start(vec![quiet], Some(N), capped).await;
+    bench.meets(|world: &mut World, asks| {
+        world.turn.unheard = is_subscribe(asks);
+        true
+    });
+    let mut seen = Seen::of(&bench, 1);
+    seen.after(15).await;
+    let why = |seen: &Seen| seen.leases[0].snapshot().why;
+    let is_unanswered = |seen: &Seen| matches!(why(seen), Some(Why::NoAnswer(_)));
+    assert!(seen.all_live() && is_unanswered(&seen), "{:?}", seen.told());
+    let unclear = |unclear| bench.world(|world| world.unit(N).unclear = unclear);
+    unclear(true);
+    seen.after(12).await;
+    assert_eq!(why(&seen), Some(Why::Unconfirmed));
+    unclear(false);
+    seen.after(12).await;
+    assert!(seen.all_live() && is_unanswered(&seen), "{:?}", seen.told());
+    unclear(true);
+    seen.after(12).await;
+    assert_eq!(why(&seen), Some(Why::Unconfirmed));
+    bench.meets(|_, _| true);
+    let first = PointOptions::default().with_priority(1);
+    let first = bench.hub.watch_all(vec![(point(2), first)]).unwrap();
+    seen.after(1).await;
+    unclear(false);
+    seen.after(30).await;
+    assert_eq!(first[0].snapshot().source, Some(Source::Cov));
+    assert!(seen.all_live());
+    assert_eq!(why(&seen), Some(Why::Capped));
+    drop((seen, first));
+    bench.stop().await;
 }

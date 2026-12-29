@@ -107,7 +107,7 @@ pub(super) struct EntryState {
     fixed: bool,
     /// The device didn't say whether it is the point's when it was last
     /// asked, which is why the point is unreachable; the reason it had
-    /// before, if it had one ([`unproven`]).
+    /// before, if it had one, for as long as it says so ([`unproven`]).
     unproven: Option<Option<Why>>,
     /// The note the point had before a claim of another device at its
     /// address put its own: given back once the claim is settled.
