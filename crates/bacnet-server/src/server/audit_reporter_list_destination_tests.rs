@@ -146,7 +146,8 @@ async fn audit_reporter_list_framed_destinations_decode_before_observation() {
 
 /// On a router's application port a Recipient_List with a link address is
 /// refused (#3291), and the audit log gets the attempt with the error the
-/// client got, from an AddListElement as from a WriteProperty.
+/// client got, from an AddListElement as from a WriteProperty, and from a
+/// local write.
 #[tokio::test]
 async fn audit_reporter_list_records_a_refused_link_address_recipient() {
     use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
@@ -234,6 +235,18 @@ async fn audit_reporter_list_records_a_refused_link_address_recipient() {
         assert_eq!(record.current_value, Some(Vec::new()), "{service:?}");
         assert_eq!(record.result, Some(refused), "{service:?}");
     }
+    // A local caller gets a text; the log gets the same error as above.
+    let source = crate::LocalCommandSource::ServerDevice;
+    let value = PropertyValue::ApplicationData(list.to_vec());
+    let write = fixture
+        .server
+        .write_local(&target, property, None, value, None, source);
+    let error = write.await.unwrap_err();
+    assert!(matches!(error, Error::InvalidConfig(_)), "{error:?}");
+    settle().await;
+    let records = notifications(&fixture.transport.sent);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2].notifications[0].result, Some(refused));
     fixture.server.stop().await.unwrap();
     router.stop().await.unwrap();
 }
