@@ -252,7 +252,9 @@ impl<T: TransportPort + 'static> Device<T> {
         if members.is_empty() {
             return None;
         }
-        let probes = self.probes(self.inner.options.silent_after);
+        let mut probes = self.probes(self.inner.options.silent_after);
+        // Nothing shows yet how many attempts a slow one needs.
+        probes.in_full = !self.line.known;
         let client = &self.inner.client;
         let refuses = client.wildcard_refused(&self.address);
         // Lost with them, it would cost a request budget.

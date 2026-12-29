@@ -188,7 +188,9 @@ pub struct WatchOptions {
     /// poll or to check, and never fewer than its other requests need. So at
     /// the defaults, with 10 s between polls, a point whose object alone
     /// takes two attempts to answer is found again, and one that takes three
-    /// isn't while others are polled.
+    /// isn't while others are polled. After a first request for several points
+    /// to a device that never answered, the last probe has all the attempts the
+    /// client's settings allow too.
     ///
     /// Behind a router all that is silent there shares a quarter of the
     /// network's time, so the next probe of a device can come far later than

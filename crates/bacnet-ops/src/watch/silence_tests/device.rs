@@ -19,7 +19,8 @@ use super::{
 
 /// A device that answers nothing any more, or never did, is found so after
 /// one budget and one timeout for each probe, counted from when the request
-/// goes, and all of its points are unreachable together. Then one probe
+/// goes, and all of its points are unreachable together. One that never
+/// answered has a whole budget for the last probe, as it may be slow. Then one probe
 /// goes after each wait, twice as long as the last up to a minute, and each
 /// one unanswered gives every point a sample that says so.
 #[tokio::test(start_paused = true)]
@@ -43,7 +44,8 @@ async fn a_silent_device_takes_every_point_at_once() {
                 from = case.polls(from)[0];
             }
             let request = if answered { case.budget } else { case.first() };
-            let within = request + case.one * u32::from(silent_after);
+            let last = if answered { case.one } else { case.budget };
+            let within = request + case.one * u32::from(silent_after - 1) + last;
             wait(within + EVERY, "silent", || together(&leases)).await;
             let took = from.elapsed();
             assert!(took <= within + 2 * TICK, "{requests:?} {took:?}");
@@ -58,8 +60,11 @@ async fn a_silent_device_takes_every_point_at_once() {
             let reads = case.reads();
             let probes = reads.iter().filter(|read| read.service == RP);
             assert_eq!(probes.clone().count(), usize::from(silent_after));
-            for probe in probes {
-                assert_eq!((probe.retries, probe.origin), (0, Origin::WatchPoll));
+            for (probe, left) in probes.zip((0..silent_after).rev()) {
+                let full = left == 0 && !answered;
+                let retries = if full { requests.1 } else { 0 };
+                assert_eq!(probe.retries, retries, "{requests:?}");
+                assert_eq!(probe.origin, Origin::WatchPoll);
                 assert!(probe.timed_out);
             }
 
@@ -81,9 +86,14 @@ async fn a_silent_device_takes_every_point_at_once() {
                 .iter()
                 .filter(|read| read.origin == Origin::WatchPoll);
             // Waits of 10, 20, 40 s and then a minute, but behind a router
-            // three times what a fourth, with every attempt, took.
+            // three times what a fourth, with every attempt, took; so did that
+            // which found out that one never answered.
             let probes = probes.count();
-            let fewest = if case.is_routed() { 9 } else { 10 };
+            let fewest = match (case.is_routed(), answered) {
+                (false, _) => 10,
+                (true, true) => 9,
+                (true, false) => 8,
+            };
             assert!((fewest..=12).contains(&probes), "{requests:?}: {probes}");
             assert!(together(&leases));
             // The last probe may be out still.

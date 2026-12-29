@@ -15326,7 +15326,8 @@ it was last asked; the next asks for one of its points, and so on by turns.
   at the next one.
   With the client's default timeout and retries (6 s, three), a device that is
   gone is reported 30 s after the request; behind a router it can take longer
-  (see "Behind a router"). A link that loses answers wants a larger `n`; each
+  (see "Behind a router"). One that never answered is reported after 48 s if
+  several of its points are only polled (see "Slower devices"). A link that loses answers wants a larger `n`; each
   probe takes one timeout more.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
@@ -15435,6 +15436,11 @@ that is more. One that takes a timeout and a half has two: it is reported one
 timeout later when it is gone, and found again as any other. A poll answered in
 time sets that back to one. A quick answer to anything else doesn't, as a
 gateway may name itself at once and need longer for its points.
+
+Of a device that never answered nothing is known yet, and its first request for
+several points may be lost for one silent point. So the last probe after that
+has every attempt the client's settings allow. With the default settings a
+device that takes 9 s for each answer has its first values after 42 s then.
 
 Every fourth of those in a row left unanswered goes with more, so one that got
 slow during its silence is found too. For a silent device that is every attempt

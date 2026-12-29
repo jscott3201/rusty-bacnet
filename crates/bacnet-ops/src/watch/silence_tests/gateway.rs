@@ -94,9 +94,7 @@ async fn a_quick_answer_between_two_polls_keeps_the_healthy_points() {
         case.lab.silent(|silent| silent.wildcard = true);
         case.lab.strange().await;
         let leases = case.watch(8);
-        // Their first reads are lost with the question, and nothing says then
-        // that the device needs two attempts: a probe that has them does.
-        wait(10 * MINUTE, "started", || leases.iter().all(is_live)).await;
+        wait(5 * MINUTE, "started", || leases.iter().all(is_live)).await;
         tokio::time::sleep(3 * EVERY).await;
         case.lab.silent(|silent| silent.wildcard = false);
         let from = Instant::now();

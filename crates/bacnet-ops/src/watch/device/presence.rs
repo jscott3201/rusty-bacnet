@@ -13,6 +13,12 @@
 //! | Answering | on any answer, an Error, a Reject or an Abort included; a router's refusal is none | everything |
 //! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`], every fourth in a row with all the attempts the client's settings allow; no poll, no start and no point asked alone; a cancel only as the module above says; a question that an announcement at the address cues still goes, as that is a sign of life |
 //!
+//! One of them goes with every attempt the client's settings allow: the last
+//! after a request for several points ([`groups`](super::groups)) of a device
+//! that never answered. That request had them all in vain, for a silent point
+//! or the question, so nothing has shown yet how often a slow device's requests
+//! have to be sent.
+//!
 //! What follows an unanswered request is part of the job that sent it when
 //! that is a poll, a start or a point asked alone, so the answer is known as
 //! the job ends. After a cancel, or a question of which device answers, the
@@ -183,6 +189,8 @@ struct Target {
 #[derive(Debug, Default)]
 pub(super) struct Line {
     presence: Presence,
+    /// It answered a request of the scheduler's, however long ago.
+    pub(super) known: bool,
     /// The probes that settle the doubt are to go before anything else.
     owed: bool,
     /// The wait after the last probe a silent device left unanswered, and
@@ -408,6 +416,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The device answered a request.
     pub(super) fn answered(&mut self) {
         let was = std::mem::replace(&mut self.line.presence, Presence::Answering);
+        self.line.known = true;
         self.line.owed = false;
         self.line.name_last = false;
         if was == Presence::Silent {

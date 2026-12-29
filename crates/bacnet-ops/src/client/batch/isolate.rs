@@ -111,8 +111,8 @@ pub(crate) struct Probes<K> {
     pub(crate) doubtful: Vec<Ask<K>>,
     /// How many unanswered in a row make the device silent.
     pub(crate) count: usize,
-    /// Each has every attempt the client's settings allow, and not as many
-    /// as the device needs.
+    /// The last of `count` has every attempt the client's settings allow, and
+    /// not as many as the device needs.
     pub(crate) in_full: bool,
     /// How often the device's requests have to be sent, for whatever the
     /// caller asks it beside the probes.
@@ -295,8 +295,8 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
     async fn probe_each<K: Copy>(&self, probes: &Probes<K>, targets: Vec<Ask<K>>) -> Probed<K> {
         let mut missed = Vec::new();
         let mut last = None;
-        for target in &targets {
-            let attempts = match probes.in_full {
+        for (n, target) in targets.iter().enumerate() {
+            let attempts = match probes.in_full && n + 1 == targets.len() {
                 true => Attempts::InOne,
                 false => self.needed(),
             };

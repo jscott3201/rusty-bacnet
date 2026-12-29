@@ -187,8 +187,8 @@ async fn an_answer_as_large_between_two_losses_leaves_the_size() {
 }
 
 /// A silent device: all its points are unreachable at once, those of the
-/// group that found it and those that wait, after that and one probe. No
-/// other request goes until it is back, and then they are read in groups
+/// group that found it and those that wait, after that and one probe, which
+/// has every attempt too, as nothing shows how slow it is. No other request goes until it is back, and then they are read in groups
 /// again.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_has_no_group_searched() {
@@ -196,9 +196,9 @@ async fn a_silent_device_has_no_group_searched() {
         let what = format!("{requests:?}");
         let gone = |case: &Case| case.lab.silent(|quirk| quirk.reads = true);
         let watched = Watched::new(50, two(EVERY), requests, gone).await;
-        let (first, one) = (watched.case.first(), watched.case.one);
+        let (first, budget) = (watched.case.first(), watched.case.budget);
         let took = wait(HOUR, &what, || super::super::together(&watched.leases)).await;
-        assert!(took <= first + one + TICK, "{what}: {took:?}");
+        assert!(took <= first + budget + TICK, "{what}: {took:?}");
         for lease in &watched.leases {
             let why = lease.snapshot().why;
             assert!(matches!(why, Some(Why::NoAnswer(_))), "{what}: {why:?}");
@@ -256,5 +256,56 @@ async fn a_device_gone_in_a_search_ends_it() {
         assert!(groups.iter().any(|group| group.len() == 16), "{what}");
         assert!(groups.contains(&vec![1, 3]), "{what}: {groups:?}");
         watched.stop().await;
+    }
+}
+
+/// What a device never answers.
+#[derive(Debug, Clone, Copy)]
+enum Never {
+    /// What it is asked for AI 2,
+    Point,
+    /// or which instance it is.
+    Question,
+}
+
+/// A device that answers each request after one and a half timeouts, and
+/// leaves its first one, with every attempt, unanswered: the probe after it
+/// is answered, so the first values are there after that and one request
+/// more, and not after minutes of silence. For a quick one that takes no
+/// longer than before.
+#[tokio::test(start_paused = true)]
+async fn a_slow_device_that_drops_its_first_group_is_found_there() {
+    let requests = REQUESTS.into_iter().filter(|(_, retries, _)| *retries > 0);
+    for requests in requests {
+        for silent_after in [1, 3] {
+            for never in [Never::Point, Never::Question] {
+                for slow in [true, false] {
+                    let what = format!("{requests:?}, {silent_after}, {never:?}, slow: {slow}");
+                    let options = WatchOptions {
+                        silent_after,
+                        ..polling()
+                    };
+                    let case = Case::start(8, options, requests).await;
+                    let late = if slow {
+                        case.one * 3 / 2
+                    } else {
+                        Duration::ZERO
+                    };
+                    case.lab.quirks.late.lock().unwrap().all = late;
+                    case.lab.silent(|quirk| match never {
+                        Never::Point => quirk.objects = vec![ai(2)],
+                        Never::Question => quirk.wildcard = true,
+                    });
+                    let leases = case.watch(8);
+                    let took = wait(HOUR, &what, || leases.iter().any(is_live)).await;
+                    // The probes before the last are lost, sent once each.
+                    let lost = if slow { silent_after - 1 } else { 0 };
+                    let most = case.first() + case.one * u32::from(lost) + 2 * late;
+                    assert!(took <= most + TICK, "{what}: {took:?}");
+                    drop(leases);
+                    case.lab.stop().await;
+                }
+            }
+        }
     }
 }
