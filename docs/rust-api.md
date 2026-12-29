@@ -16270,6 +16270,10 @@ rates and, behind a router, a turn on the path. None is charged to an account.
 For managed subscriptions of your own, give
 `limits.renewals(&device)` to
 `ManagedCovSubscriptionOptions::with_renewal_turns`: they go by the same rules.
+One rule of a watch's is not among them. Once one of its renewals goes
+unanswered, those of the device's other points wait for the device to answer,
+for up to three quarters of their margin. Yours don't, so each finds a silent
+device by itself.
 
 - **When one is due.** `WatchOptions::renewal_margin` before the lifetime ends.
   The first renewal of each subscription is due at a time of its own within the

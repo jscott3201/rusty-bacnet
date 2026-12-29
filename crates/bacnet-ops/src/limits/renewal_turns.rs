@@ -49,6 +49,10 @@ impl RequestLimits {
     /// subscription's lifetime, it isn't sent, and fails with
     /// [`Error::LimitReached`]. Behind a router one that goes unanswered goes
     /// again in a turn of its own.
+    ///
+    /// One rule of a hub's is not among these: once one of its renewals goes
+    /// unanswered, the others wait for the device to answer. These don't, so
+    /// each finds a silent device by itself.
     pub fn renewals(&self, device: &DeviceAddress) -> Arc<dyn RenewalTurns> {
         Arc::new(self.turns_at(device, None, Doubt::default()))
     }
