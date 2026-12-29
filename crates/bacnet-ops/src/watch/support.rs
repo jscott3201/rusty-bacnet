@@ -2,7 +2,7 @@
 //! from its Protocol_Services_Supported and from the hub's own requests,
 //! and remembered by the [`Client`] per address, as its RPM refusals are.
 
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 use bacnet_transport::port::TransportPort;
 use bacnet_types::bitstring::ServicesSupported;
@@ -51,7 +51,8 @@ pub enum CovSupport {
 /// goes to make room, and is learned again.
 const REMEMBERED: usize = 4096;
 
-/// The most instances at one address whose support it remembers apart.
+/// The most instances at one address whose support it remembers apart; past
+/// it, the one that taught nothing for longest goes.
 const EXACT: usize = 64;
 
 /// What a client knows of one address's two COV services and whether its
@@ -70,8 +71,9 @@ pub(crate) struct CovMemory {
     /// the first one announced at the address after.
     instance: Option<u32>,
     services: Services,
-    /// The services of the devices that proved to be these instances.
-    exact: BTreeMap<u32, Services>,
+    /// The services of the devices that proved to be these instances, the one
+    /// that taught something last at the end.
+    exact: VecDeque<(u32, Services)>,
     /// The device refused a read by the wildcard instance
     /// ([`refuses_wildcard`]): it isn't asked so again until then.
     no_wildcard: Option<Instant>,
@@ -108,12 +110,21 @@ impl Known {
 }
 
 impl CovMemory {
-    /// The services of the device that proved to be `instance`.
+    /// What is known of the services of the device that proved to be
+    /// `instance`.
+    fn known_of(&mut self, instance: u32) -> Option<&mut Services> {
+        let mut exact = self.exact.iter_mut();
+        exact.find_map(|(of, services)| (*of == instance).then_some(services))
+    }
+
+    /// The same, for it to be taught something.
     fn services_of(&mut self, instance: u32) -> &mut Services {
-        if self.exact.len() >= EXACT && !self.exact.contains_key(&instance) {
-            self.exact.pop_first();
+        let services = self.known_of(instance).copied().unwrap_or_default();
+        self.exact.retain(|(of, _)| *of != instance);
+        if self.exact.len() >= EXACT {
+            self.exact.pop_front();
         }
-        self.exact.entry(instance).or_default()
+        &mut self.exact.push_back_mut((instance, services)).1
     }
 }
 
@@ -233,7 +244,7 @@ impl<T: TransportPort + 'static> Client<T> {
         self.sweep();
         let mut known = lock(&self.shared.cov);
         let services = known.get_mut(device).and_then(|memory| match exact {
-            Some(instance) => memory.exact.get_mut(&instance),
+            Some(instance) => memory.known_of(instance),
             None => Some(&mut memory.services),
         });
         services.map_or(CovSupport::Unknown, |services| {
@@ -404,6 +415,27 @@ mod tests {
         memory.of(&object).observed = Some(false);
         assert_eq!(memory.of(&object).support(), CovSupport::Refused);
         assert_eq!(memory.of(&property).support(), CovSupport::Unknown);
+    }
+
+    /// With no room for another instance the one that taught nothing for
+    /// longest goes, whatever their numbers.
+    #[test]
+    fn the_instance_learnt_longest_ago_makes_room() {
+        let mut memory = CovMemory::default();
+        let most = u32::try_from(EXACT).unwrap();
+        for instance in (1..=most).rev() {
+            memory.services_of(instance).object.observed = Some(true);
+        }
+        memory.services_of(most).property.observed = Some(false);
+        memory.services_of(most + 1).object.observed = Some(true);
+        assert!(memory.known_of(most - 1).is_none());
+        assert_eq!(memory.exact.len(), EXACT);
+        let first = *memory.known_of(most).expect("taught since");
+        assert_eq!(
+            (first.object.observed, first.property.observed),
+            (Some(true), Some(false))
+        );
+        assert!(memory.known_of(1).is_some() && memory.known_of(most + 1).is_some());
     }
 
     /// Only an unknown service or a services-class denial refuses the

@@ -56,6 +56,12 @@ pub enum Binding {
     /// again. The hub looks for the device nowhere else. Instance 4194303 is
     /// refused, as every device answers for it. [`Point::exactly`] makes such
     /// a point.
+    ///
+    /// [`max_subscriptions`](super::WatchSettings::max_subscriptions) counts
+    /// for each instance named at an address. The address may hold more: with
+    /// points that name it alone, with several instances named there, and for
+    /// one lifetime after an exchange. A host that names several there divides
+    /// the number itself.
     Exactly {
         /// Where the device is.
         address: DeviceAddress,

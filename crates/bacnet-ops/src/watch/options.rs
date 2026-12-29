@@ -243,7 +243,9 @@ pub struct WatchOptions {
     /// and then by which the hub was asked to watch first. A subscription
     /// the device may still hold counts until a cancel of it is answered or
     /// its lifetime has passed: one asked for with no answer, one being
-    /// cancelled, one the hub stopped renewing. At least 1.
+    /// cancelled, one the hub stopped renewing. At least 1. An address may
+    /// hold more than that where its points name an instance: see
+    /// [`WatchSettings::max_subscriptions`](super::WatchSettings::max_subscriptions).
     pub max_subscriptions: Option<usize>,
     /// How often each subscribed point is read again beside its
     /// notifications (#3137), to see that its subscription still

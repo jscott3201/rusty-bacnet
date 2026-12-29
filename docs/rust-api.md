@@ -15289,11 +15289,11 @@ once it is full (`Why::Full`). A watch that shares a device with another
 client sets `WatchSettings::with_max_subscriptions(n)`, `n` below the table's
 size, so the other client keeps room: the hub subscribes at most `n` points of
 each device, every watch on it together, and polls the rest with
-`Why::Capped`. (Points that name an instance with the address count apart from
-those that name the address alone: name a device one way, or leave room for
-both.) Which points hold the subscriptions goes by the priority each
-point is given (`watch::PointOptions::with_priority`, higher first; 0 by
-default), then by which point the hub was asked to watch first; when a
+`Why::Capped`. (For points that name an instance with the address, `n` counts
+for each instance there: see "What this costs" below.) Which points hold the
+subscriptions goes by the priority each point is given
+(`watch::PointOptions::with_priority`, higher first; 0 by default), then by
+which point the hub was asked to watch first; when a
 subscribed point is unwatched, or a point of higher priority comes, the slot
 passes to the next point in that order (the point ranked out is cancelled
 first, and polled). A subscription the device may still hold counts against
@@ -15947,12 +15947,23 @@ What this costs, and what it doesn't catch:
   device that got slower in its silence is found, goes there once an hour and not
   every fourth time: a poll of the others is up to 24 s late for it at the
   default 6 s and three retries.
-- What the hub learns of a device's silence and of its COV service, and the
-  subscriptions `with_max_subscriptions` allows, are for each instance named at
-  the address on its own. What it learns of request sizes and of
-  ReadPropertyMultiple is the address's.
+- What the hub learns of a device's silence and of its COV service is for each
+  instance named at the address on its own. What it learns of request sizes and
+  of ReadPropertyMultiple is the address's.
+- The number given with `with_max_subscriptions` counts for each instance named
+  at an address, and apart for the points that name the address alone. So the
+  address can hold more subscriptions than that in three ways: it is watched both
+  with and without an instance; several instances are named there, as of a gateway
+  that answers for each; or a device was exchanged for another, and the first
+  one's subscriptions may be held there for one lifetime more. A host that names
+  several at one address divides the number itself.
 - By ReadProperty, a device that is exchanged and exchanged back within one poll
   isn't noticed.
+- If another device accepted the renewals just before the right one is back, the
+  right one holds no subscription until the next renewal, though its points are
+  `Subscribed`: for a lifetime less the renewal margin at the most, about 4 minutes
+  by default. A value that changes in that time comes with the next check read, if
+  `check_every` is set.
 - A point that answers ReadProperty but never ReadPropertyMultiple, at a device
   that takes ReadPropertyMultiple for others, may get no value: its answer to a
   request for it alone comes without the proof, and only sends it back into the

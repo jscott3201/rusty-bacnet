@@ -124,7 +124,10 @@ struct Trial {
 /// A renewal the device accepted.
 #[derive(Debug, Clone, Copy)]
 struct Renewal {
-    /// It came after then: the scheduler sees it a tick late at most.
+    /// The scheduler's last look before it, one tick (250 ms) earlier at the
+    /// most. So a notification that came just before it counts as one sent
+    /// for it: the proof doesn't go for it then, and an exchange in that time
+    /// shows with the next renewal.
     since: Instant,
     /// The scheduler's last job as it did.
     job: u64,
@@ -181,12 +184,6 @@ impl Renewals {
             self.next = Some(now + apart);
         }
         goes
-    }
-
-    /// The device is silent, or another: the proof goes anyway.
-    fn forget(&mut self) {
-        self.fresh.clear();
-        self.late = None;
     }
 }
 
@@ -468,7 +465,10 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let backoff = self.inner.options.poll_backoff;
         let first = exact.replaced.is_none();
-        // Whatever announced itself before.
+        // Whatever announced itself before, and also while this proof was out:
+        // that may be older than the answer or newer, and nothing says which.
+        // If it was the points' device, the next proof finds it, one wait
+        // later at the most.
         exact.cued = false;
         self.line.replaced(backoff, Instant::now(), first);
         if !first {
@@ -478,7 +478,6 @@ impl<T: TransportPort + 'static> Device<T> {
         exact.refused.clear();
         exact.unstarted.clear();
         exact.trials.clear();
-        exact.renewals.forget();
         (exact.foreign, exact.wanted, exact.again) = (None, None, None);
         tracing::info!(
             "another device answers at {} now, not device {}; its watches stop until that is back",
@@ -749,7 +748,6 @@ impl<T: TransportPort + 'static> Device<T> {
             .retain(|process, _| rows.contains_key(process));
         if silent {
             // Its next probe is the proof.
-            exact.renewals.forget();
             exact.refused.clear();
             exact.again = None;
             if exact.cued && exact.cues.ready(now) {
