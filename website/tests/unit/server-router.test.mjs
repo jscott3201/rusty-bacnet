@@ -130,7 +130,13 @@ test('router page shows the exact programs, says they follow dev, and the Python
   splitDevSection(body, 'integrate/router');
   assert.deepEqual(fences(body, 'rust'), [program]);
   assert.deepEqual(fences(body, 'toml'), [manifest]);
-  assert.deepEqual(fences(body, 'python'), [python]);
+  const [onRouter, ...programs] = fences(body, 'python');
+  assert.deepEqual(programs, [python]);
+  // A node on the router's one application port, with a Network Port for each
+  // router port added to its server (#3191).
+  for (const line of ['application=True', 'BACnetNode.router(router, ', 'node.server.add_bip_network_port(number, ', 'network_number=number', 'async with router, node:']) {
+    assert.ok(onRouter.includes(line), line);
+  }
   // The manifest shown takes the BACnet crates from dev (or pins the release),
   // and the page says so for each program (#2648).
   assertManifestSource(manifest, 'bip-router');
@@ -152,10 +158,11 @@ test('router page shows the exact programs, says they follow dev, and the Python
     assert.ok(rustTest.includes(line) && pythonTest.includes(`"${line}"`), line);
   }
   // Names that came with the router changes are in the page body.
-  for (const name of ['BipRouterPort', 'RouterStopError', 'router.ports()', 'originate', 'into_application_ports()', 'application="client_and_server"', 'file-read', 'alarm-summary', 'enrollment-summary']) {
+  for (const name of ['BipRouterPort', 'RouterStopError', 'router.ports()', 'originate', 'into_application_port()', '`BACnetClient(transport="router", router=router)`', 'file-read', 'alarm-summary', 'enrollment-summary']) {
     assert.ok(body.includes(name), name);
   }
-  for (const heading of ['A router in Python', 'Stop the router', 'Example: two B/IP networks on one host', 'Read the contracts']) {
+  assert.doesNotMatch(body, /into_application_ports|client_and_server/, 'the two-port form is gone');
+  for (const heading of ['A router in Python', 'Run a device on the router in Python', 'Stop the router', 'Example: two B/IP networks on one host', 'Read the contracts']) {
     assert.ok(body.includes(`\n## ${heading}\n`), heading);
   }
   for (const path of ['docs/rust-api.md#bacnet-network', 'docs/rust-api.md#who-may-change-routes-518', 'docs/CLI.md', 'docs/python-api.md#bip-router']) {
