@@ -5,7 +5,7 @@ use super::*;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::sync::MutexExt;
 use std::sync::{Mutex as StdMutex, OnceLock};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
 mod task;
@@ -228,6 +228,8 @@ pub struct ManagedCovSubscription {
     last_event: Arc<StdMutex<Option<ManagedCovSubscriptionEvent>>>,
     /// Why the renewal that failed did, set before its event.
     failure: Arc<OnceLock<Error>>,
+    /// Whether no renewal is to begin any more.
+    no_more_tx: watch::Sender<bool>,
     stop_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
@@ -256,6 +258,13 @@ impl ManagedCovSubscription {
     /// text names it, once the renewal has failed.
     pub(crate) fn renewal_error(&self) -> Option<&Error> {
         self.failure.get()
+    }
+
+    /// Let no renewal begin any more. One that waits for its turn
+    /// ([`RenewalTurns`]) gives that up at once, and one that is out goes on
+    /// until its answer; only [`Self::stop`] ends that too.
+    pub fn stop_renewing(&self) {
+        self.no_more_tx.send_replace(true);
     }
 
     /// Stop renewing, wait for the renewal task to exit, and give the station
@@ -457,6 +466,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             last: Arc::clone(&last_event),
         };
         let failure = Arc::new(OnceLock::new());
+        let (no_more_tx, no_more) = watch::channel(false);
         let (stop_tx, stop_rx) = oneshot::channel();
         let renewals = Renewals {
             client: Arc::clone(&self),
@@ -467,6 +477,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             notifications,
             events,
             failure: Arc::clone(&failure),
+            no_more,
         };
         let task = tokio::spawn(renewals.run(stop_rx));
 
@@ -475,6 +486,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             events_tx,
             last_event,
             failure,
+            no_more_tx,
             stop_tx: Some(stop_tx),
             task: Some(task),
         })

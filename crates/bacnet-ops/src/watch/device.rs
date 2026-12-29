@@ -462,6 +462,11 @@ impl<T: TransportPort + 'static> Device<T> {
         holder: Holder,
         managed: Option<jobs::Renewing>,
     ) {
+        // A renewal that waits gives its place back, and one that is out has
+        // its answer before the cancel goes.
+        if let Some((managed, _)) = &managed {
+            managed.stop_renewing();
+        }
         self.lingering.cancelling(shared.process, managed.is_some());
         self.inner
             .registry

@@ -90,6 +90,8 @@ enum Over {
     Failed(Error),
     /// The client's receive side ended before it was sent.
     Ended(crate::client::ReceiveEnd),
+    /// No more is wanted, and it wasn't out.
+    Stopped,
 }
 
 /// The renewals of one subscription.
@@ -102,6 +104,7 @@ pub(super) struct Renewals<T: TransportPort + 'static> {
     pub(super) notifications: broadcast::Receiver<CovEvent>,
     pub(super) events: Events,
     pub(super) failure: Arc<OnceLock<Error>>,
+    pub(super) no_more: watch::Receiver<bool>,
 }
 
 impl<T: TransportPort + 'static> Renewals<T> {
@@ -112,6 +115,7 @@ impl<T: TransportPort + 'static> Renewals<T> {
         loop {
             tokio::select! {
                 _ = &mut stop => return,
+                () = stopped(&mut self.no_more) => return,
                 end = &mut ended => {
                     return self.events.publish(ManagedCovSubscriptionEvent::ReceiveEnded { end });
                 }
@@ -131,6 +135,7 @@ impl<T: TransportPort + 'static> Renewals<T> {
             };
             match renewed {
                 Ok(()) => self.renewed(),
+                Err(Over::Stopped) => return,
                 Err(Over::Ended(end)) => {
                     return self
                         .events
@@ -193,6 +198,7 @@ impl<T: TransportPort + 'static> Renewals<T> {
             tokio::select! {
                 biased;
                 end = &mut ended => return Err(Over::Ended(end)),
+                () = stopped(&mut self.no_more) => return Err(Over::Stopped),
                 // Asked first: none is sent once it is too late.
                 () = sleep_until(self.times.ends) => return Ok(None),
                 turn = &mut *wait => return Ok(Some(turn)),
@@ -277,6 +283,14 @@ impl<T: TransportPort + 'static> Renewals<T> {
 /// Of a renewal that wasn't sent, as its turn didn't come in time.
 fn too_late() -> Error {
     Error::limit_reached("the renewal's turn didn't come before the subscription's lifetime ended")
+}
+
+/// Until no renewal is to begin any more.
+async fn stopped(no_more: &mut watch::Receiver<bool>) {
+    if no_more.wait_for(|no_more| *no_more).await.is_err() {
+        // The handle is gone, and ends the task itself.
+        std::future::pending().await
+    }
 }
 
 /// The next of the `notifications` that came already, or that some were

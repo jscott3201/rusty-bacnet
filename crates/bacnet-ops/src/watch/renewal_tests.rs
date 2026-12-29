@@ -9,13 +9,14 @@ use bacnet_client::client::outcome::{Origin, Service};
 use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::primitives::PropertyValue;
 use bacnet_types::request_settings::RequestSettings;
+use bacnet_types::sync::MutexExt;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::hub::{Hub, Source, WatchOptions};
 use super::origin_tests::recorded;
 use super::test_lab::{Lab, SUBSCRIBE_COV, ai, lab_at, object, settle};
 use super::test_site::{NEAR, Site};
-use crate::limits::RequestLimits;
+use crate::limits::{Overlay, RequestLimits};
 
 mod load;
 mod routed;
@@ -112,6 +113,46 @@ async fn without_a_rate_renewals_go_as_they_are_due() {
     let sent = sent.filter(|one| one.service == SUBSCRIBE_COV);
     let sent: Vec<_> = sent.map(|one| (one.at - start).as_secs()).collect();
     assert_eq!(sent, [0, 0, 0, 240, 241, 242, 481, 482, 483]);
+    drop(leases);
+    site.stop().await;
+}
+
+/// Four renewals are due at once, for which there is a place a second. The
+/// second one's point is let go of while its renewal waits: that is never
+/// sent, and the others go a place earlier for it.
+#[tokio::test(start_paused = true)]
+async fn one_that_is_stopped_while_its_renewal_waits_gives_its_place_back() {
+    let site = Site::start_with(
+        &[NEAR],
+        WatchOptions::default(),
+        RequestSettings::default(),
+        RequestLimits::new(0),
+    )
+    .await;
+    let limits = site.client.limits();
+    limits.renew_together();
+    let start = Instant::now();
+    let mut leases = site.watch(NEAR, 4);
+    sleep(secs(200)).await;
+    limits.set_overlay(Some(&Overlay {
+        global: 1,
+        network: 0,
+        rates: Vec::new(),
+    }));
+    sleep_until(start + Duration::from_millis(240_500)).await;
+    drop(leases.remove(1));
+    sleep(secs(20)).await;
+    let after = |at: &Instant| (*at - start).as_secs();
+    let subscribed = site.devices.locked().subscribed.clone();
+    let asked = subscribed.values().map(|times| {
+        let asked = times.iter().map(|(at, _)| after(at));
+        asked.collect::<Vec<_>>()
+    });
+    let asked: Vec<_> = asked.collect();
+    assert_eq!(asked, [vec![0, 240], vec![0], vec![0, 241], vec![0, 242]]);
+    let sent = site.sent(start + secs(200));
+    let sent: Vec<_> = sent.iter().map(|one| after(&one.at)).collect();
+    assert_eq!(sent, [240, 241, 242, 243], "the cancel is the last");
     drop(leases);
     site.stop().await;
 }

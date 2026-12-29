@@ -124,6 +124,41 @@ async fn renewals_wait_for_and_hold_their_turns() {
     bench.close().await;
 }
 
+/// No renewal begins any more: one that waits gives its turn up, and with none
+/// due the task ends too. One that is out has its answer before, and none
+/// follows it.
+#[tokio::test(start_paused = true)]
+async fn no_renewal_begins_once_they_are_to_stop() {
+    let mut bench = Bench::new().await;
+    let gate = Gate::new(1, None);
+    let is_over = async |managed: &ManagedCovSubscription| {
+        tokio::time::sleep(SECOND / 100).await;
+        managed.is_finished()
+    };
+    let held = Arc::clone(&gate.permit).acquire_owned().await.unwrap();
+    for due in [false, true] {
+        let managed = bench.managed(gated(&gate)).await;
+        let mut events = managed.events();
+        tokio::time::sleep(if due { DUE + SECOND } else { SECOND }).await;
+        managed.stop_renewing();
+        assert!(is_over(&managed).await, "{due}");
+        assert!(events.try_recv().is_err(), "nothing failed");
+    }
+    drop(held);
+    assert!(gate.is_free() && bench.is_idle());
+
+    let managed = bench.managed(gated(&gate)).await;
+    let mut events = managed.events();
+    let renewal = bench.request().await;
+    managed.stop_renewing();
+    assert!(!is_over(&managed).await && !gate.is_free());
+    bench.answer(renewal).await;
+    assert!(is_over(&managed).await && gate.is_free());
+    let event = events.try_recv().unwrap();
+    assert!(matches!(event, ManagedCovSubscriptionEvent::Renewed { .. }));
+    bench.close().await;
+}
+
 /// A first renewal with a time of its own is due then, by the same margin, and
 /// ends with the lifetime all the same.
 #[tokio::test(start_paused = true)]
