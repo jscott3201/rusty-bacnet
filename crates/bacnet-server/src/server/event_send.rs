@@ -7,7 +7,7 @@ use super::binding_probes::{DeviceLookup, LookupMiss, LookupStart, can_look_for}
 use super::device_bindings::{BindingFreshness, DeviceResolution};
 use super::event_forwarding::ForwardingBudget;
 use super::event_recipient_route::{
-    ConfirmedRecipientRoute, ConfirmedRouteRefusal, RecipientRoute, answered_by_its_router,
+    ConfirmedRecipientRoute, ConfirmedRouteRefusal, RecipientRoute, answers_from,
 };
 use super::event_suppression::EventSuppression;
 use super::notification_transactions::{Attempt, NotificationReserveError, run_attempts};
@@ -552,11 +552,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                                     }
                                     (None, _, _) => None,
                                 };
-                                // Before the send: only an answer through this
-                                // router completes the attempt (#2831), but on a
-                                // router's application port (#3191).
-                                let answers = answered_by_its_router(&network);
-                                path.through(router.as_deref().filter(|_| answers));
+                                // Before the send: only an answer arriving from
+                                // there completes the attempt (#2831).
+                                path.through(answers_from(
+                                    &network,
+                                    dnet,
+                                    &dadr,
+                                    router.as_deref(),
+                                ));
                                 match router {
                                     Some(router_mac) => {
                                         let sent = network

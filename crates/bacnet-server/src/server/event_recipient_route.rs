@@ -138,32 +138,45 @@ pub(super) struct ConfirmedRecipientRoute {
     pub(super) one_station: bool,
 }
 
-/// Whether the answer to a request sent through a router has to arrive from
-/// that router (#2831). Not on a router's application port, as for the
-/// client there: the port sends by the router's own table, whichever router
-/// a binding or a subscription was heard through, so the answer comes back
-/// from the table's (#3191).
-pub(super) fn answered_by_its_router<T: TransportPort + 'static>(
-    network: &NetworkLayer<T>,
-) -> bool {
-    network.transport().attached_networks().is_empty()
+/// The link station the answer to a request sent to `station` on `network`
+/// has to arrive from (#2831), or `None` when any may bring it.
+///
+/// On a link of its own that is the `router` the request goes to, if one is
+/// known. A router's application port sends by the router's own table,
+/// whichever router a binding or a subscription was heard through (#3191).
+/// So a station on one of the port's networks has to answer itself: its
+/// answer has no SNET, and the port hands it up from the station's own MAC,
+/// so another station that names it in SNET and SADR is refused. The answer
+/// of a station behind another router comes back through whichever router
+/// the table used, and may come through any.
+pub(super) fn answers_from<'a, T: TransportPort + 'static>(
+    link: &NetworkLayer<T>,
+    network: u16,
+    station: &'a [u8],
+    router: Option<&'a [u8]>,
+) -> Option<&'a [u8]> {
+    let attached = link.transport().attached_networks();
+    if attached.is_empty() {
+        router
+    } else {
+        attached.contains(&network).then_some(station)
+    }
 }
 
 impl ConfirmedRecipientRoute {
-    /// Record, on `operation`, the router every attempt on this route goes
-    /// through, so only an answer arriving from it completes the request
-    /// (#2831). A route to a station on this link, or one with no router
-    /// known, records nothing, nor does any route on a router's application
-    /// port ([`answered_by_its_router`]).
+    /// Record, on `operation`, the station the answer to every attempt on
+    /// this route has to arrive from ([`answers_from`]). A route to a
+    /// station on this link, or one any station may bring the answer of,
+    /// records nothing.
     pub(super) fn record_next_hop<T: TransportPort + 'static>(
         &self,
-        network: &NetworkLayer<T>,
+        link: &NetworkLayer<T>,
         operation: &super::notification_transactions::NotificationOperation,
     ) {
-        if let Some((_, _, Some(router))) = &self.remote
-            && answered_by_its_router(network)
+        if let Some((network, station, router)) = &self.remote
+            && let Some(from) = answers_from(link, *network, station, router.as_deref())
         {
-            operation.route_through(Some(router));
+            operation.route_through(Some(from));
         }
     }
 

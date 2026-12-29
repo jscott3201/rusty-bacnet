@@ -57,7 +57,9 @@ fn database() -> ObjectDatabase {
 /// A confirmed request to a station of network 9, bound through the router
 /// at MAC 7: on a link of its own the server takes the answer from that
 /// router alone (#2831), and on a router's application port from the one
-/// the table sent the request through, at MAC 8, too.
+/// the table sent the request through, at MAC 8, too. One to a station on
+/// the router's own network is answered by that station alone, whatever
+/// router the binding names.
 #[tokio::test]
 async fn a_routers_port_takes_the_answer_from_the_tables_router() {
     let link = || TestTransport::builder().local_mac(&[1]).build();
@@ -65,18 +67,27 @@ async fn a_routers_port_takes_the_answer_from_the_tables_router() {
         .await
         .unwrap();
     let (mut router, port, _) = started.into_application_port();
-    assert!(!completed_through(&NetworkLayer::new(link()), &[8]));
-    assert!(completed_through(&NetworkLayer::new(link()), &[7]));
-    assert!(completed_through(&NetworkLayer::new(port), &[8]));
+    assert!(!completed_through(&NetworkLayer::new(link()), 9, &[8]));
+    assert!(completed_through(&NetworkLayer::new(link()), 9, &[7]));
+    let port = NetworkLayer::new(port);
+    assert!(completed_through(&port, 9, &[8]));
+    // Station 5 of network 1, which the router is on, answers itself.
+    assert!(!completed_through(&port, 1, &[8]));
+    assert!(!completed_through(&port, 1, &[7]));
+    assert!(completed_through(&port, 1, &[5]));
     router.stop().await.unwrap();
 }
 
 /// Whether an acknowledgement that arrives from link station `from`
-/// completes a request sent on `network` to station 5 of network 9, bound
+/// completes a request sent on `link` to station 5 of `network`, bound
 /// through the router at MAC 7.
-fn completed_through<T: TransportPort + 'static>(network: &NetworkLayer<T>, from: &[u8]) -> bool {
+fn completed_through<T: TransportPort + 'static>(
+    link: &NetworkLayer<T>,
+    network: u16,
+    from: &[u8],
+) -> bool {
     let route = RecipientRoute::BoundRoutedUnicast {
-        network: 9,
+        network,
         mac: MacAddr::from_slice(&[5]),
         router: MacAddr::from_slice(&[7]),
         freshness: BindingFreshness::Configured,
@@ -88,9 +99,9 @@ fn completed_through<T: TransportPort + 'static>(network: &NetworkLayer<T>, from
     let (operation, _answer) = transactions
         .reserve(route.canonical_peer.clone(), service_choice)
         .unwrap();
-    route.record_next_hop(network, &operation);
+    route.record_next_hop(link, &operation);
     let station = NpduAddress {
-        network: 9,
+        network,
         mac_address: MacAddr::from_slice(&[5]),
     };
     let ack = Apdu::SimpleAck(SimpleAck {

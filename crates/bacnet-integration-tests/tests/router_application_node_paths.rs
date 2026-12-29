@@ -3,7 +3,8 @@
 //! network 1: R1, through which its devices are heard, and R2, which the
 //! router's own table names. A request the node sends goes by the table,
 //! through R2, and its answer comes back that way; a request it receives
-//! through R1 is answered through R1, by its reply plan.
+//! through R1 is answered through R1, by its reply plan. The stations of
+//! network 1 itself are in `router_application_node_attached.rs`.
 
 use std::time::Duration;
 
@@ -11,7 +12,9 @@ use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, SimpleAck, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_endpoint::Node;
 use bacnet_endpoint::link::Prebuilt;
-use bacnet_network::router::{BACnetRouter, RouterApplicationPort, RouterOptions, RouterPort};
+use bacnet_network::router::{
+    BACnetRouter, RouterApplicationPort, RouterOptions, RouterPort, SourceSelection,
+};
 use bacnet_network::router_table::PortId;
 use bacnet_npdu::Mac;
 use bacnet_objects::database::ObjectDatabase;
@@ -43,13 +46,13 @@ const FAR: u16 = 9;
 const R1: [u8; 1] = [7];
 const R2: [u8; 1] = [8];
 /// The device there, and its MAC.
-const DEVICE: u32 = 91;
+pub(crate) const DEVICE: u32 = 91;
 const AT: u8 = 0x33;
 
 /// Network 1's link, with R1 and R2 on it.
-struct Link {
-    inbound: Sender<ReceivedNpdu>,
-    sent: SendLog,
+pub(crate) struct Link {
+    pub(crate) inbound: Sender<ReceivedNpdu>,
+    pub(crate) sent: SendLog,
 }
 
 impl Link {
@@ -114,7 +117,7 @@ fn for_far(frame: &SentFrame) -> Option<ToFar> {
     })
 }
 
-fn request(invoke_id: u8, service: ConfirmedServiceChoice, parameters: Bytes) -> Apdu {
+pub(crate) fn request(invoke_id: u8, service: ConfirmedServiceChoice, parameters: Bytes) -> Apdu {
     Apdu::ConfirmedRequest(ConfirmedRequest {
         segmented: false,
         more_follows: false,
@@ -130,10 +133,10 @@ fn request(invoke_id: u8, service: ConfirmedServiceChoice, parameters: Bytes) ->
 }
 
 /// The router, its node, and the link with R1 and R2 on it.
-struct Site {
+pub(crate) struct Site {
     router: BACnetRouter,
-    node: Node<RouterApplicationPort>,
-    link: Link,
+    pub(crate) node: Node<RouterApplicationPort>,
+    pub(crate) link: Link,
     /// Network 2's link stays up while this is held.
     _other: Sender<ReceivedNpdu>,
 }
@@ -141,6 +144,15 @@ struct Site {
 /// The site, whose table has network [`FAR`] behind R2, with the node's
 /// database as `extend` leaves it and `server`.
 async fn site(
+    server: ServerBuilder<RouterApplicationPort>,
+    extend: impl FnOnce(&mut ObjectDatabase),
+) -> Site {
+    site_from(SourceSelection::EgressPort, server, extend).await
+}
+
+/// [`site`], whose requests name the router's address `source` selects.
+pub(crate) async fn site_from(
+    source: SourceSelection,
     server: ServerBuilder<RouterApplicationPort>,
     extend: impl FnOnce(&mut ObjectDatabase),
 ) -> Site {
@@ -164,7 +176,7 @@ async fn site(
     );
     let (identity, mut database) = hosted(NODE, 480);
     extend(&mut database);
-    let node = Node::builder(Prebuilt::new(port))
+    let node = Node::builder(Prebuilt::new(port.with_source(source)))
         .device(identity)
         .database(database)
         .server(server)
@@ -215,7 +227,7 @@ impl Site {
         assert_eq!((sent.through.as_slice(), sent.to), (&R1[..], AT));
     }
 
-    async fn stop(mut self) {
+    pub(crate) async fn stop(mut self) {
         self.node.stop().await.unwrap();
         self.router.stop().await.unwrap();
     }
@@ -223,7 +235,7 @@ impl Site {
 
 /// The sensor reports a high-limit alarm above 80 to Device [`DEVICE`],
 /// confirmed.
-fn alarming(db: &mut ObjectDatabase) {
+pub(crate) fn alarming(db: &mut ObjectDatabase) {
     let mut class = NotificationClass::new(0, "Alarms").unwrap();
     class
         .add_destination(BACnetDestination {
@@ -267,6 +279,37 @@ fn alarming(db: &mut ObjectDatabase) {
     }
 }
 
+/// Device [`DEVICE`]'s I-Am.
+pub(crate) fn i_am() -> Apdu {
+    let mut i_am = BytesMut::new();
+    IAmRequest {
+        object_identifier: device(DEVICE),
+        max_apdu_length: 480,
+        segmentation_supported: Segmentation::NO_SEGMENTATION,
+        vendor_id: 42,
+    }
+    .encode(&mut i_am);
+    Apdu::UnconfirmedRequest(bacnet_encoding::apdu::UnconfirmedRequest {
+        service_choice: UnconfirmedServiceChoice::I_AM,
+        service_request: i_am.freeze(),
+    })
+}
+
+/// A subscription to the sensor's confirmed COV notifications, request 200.
+pub(crate) fn subscribe() -> Apdu {
+    let mut subscribe = BytesMut::new();
+    SubscribeCOVRequest {
+        subscriber_process_identifier: 1,
+        monitored_object_identifier: sensor(),
+        issue_confirmed_notifications: Some(true),
+        lifetime: Some(3600),
+    }
+    .encode(&mut subscribe)
+    .unwrap();
+    let service = ConfirmedServiceChoice::SUBSCRIBE_COV;
+    request(200, service, subscribe.freeze())
+}
+
 /// A recipient Device is heard through R1, and the table sends its event
 /// notification through R2. Its acknowledgement comes back through R2 and
 /// completes the notification, whichever router its I-Am came by.
@@ -276,22 +319,10 @@ async fn an_acknowledgement_through_the_tables_router_completes_a_notification()
     let server = site.node.server().unwrap();
     let sensor = sensor();
     let above = server.set_present_value_local(&sensor, PropertyValue::Real(90.0));
-    let mut i_am = BytesMut::new();
-    IAmRequest {
-        object_identifier: device(DEVICE),
-        max_apdu_length: 480,
-        segmentation_supported: Segmentation::NO_SEGMENTATION,
-        vendor_id: 42,
-    }
-    .encode(&mut i_am);
-    let i_am = Apdu::UnconfirmedRequest(bacnet_encoding::apdu::UnconfirmedRequest {
-        service_choice: UnconfirmedServiceChoice::I_AM,
-        service_request: i_am.freeze(),
-    });
     let heard = async {
         // The node's Who-Is for the device is out by now.
         sleep(Duration::from_millis(100)).await;
-        site.link.relay(R1, AT, &i_am).await;
+        site.link.relay(R1, AT, &i_am()).await;
     };
     let (above, ()) = tokio::join!(above, heard);
     above.unwrap();
@@ -305,18 +336,7 @@ async fn an_acknowledgement_through_the_tables_router_completes_a_notification()
 #[tokio::test(start_paused = true)]
 async fn an_acknowledgement_through_the_tables_router_completes_a_cov_report() {
     let mut site = site(BACnetServer::generic_builder(), |_| {}).await;
-    let mut subscribe = BytesMut::new();
-    SubscribeCOVRequest {
-        subscriber_process_identifier: 1,
-        monitored_object_identifier: sensor(),
-        issue_confirmed_notifications: Some(true),
-        lifetime: Some(3600),
-    }
-    .encode(&mut subscribe)
-    .unwrap();
-    let service = ConfirmedServiceChoice::SUBSCRIBE_COV;
-    let subscribe = request(200, service, subscribe.freeze());
-    site.link.relay(R1, AT, &subscribe).await;
+    site.link.relay(R1, AT, &subscribe()).await;
     site.answered_through_r1().await;
     site.acknowledged_through_r2(ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION)
         .await;
