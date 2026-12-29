@@ -1,0 +1,255 @@
+//! The starts of a device's points: the job each is, and what becomes of the
+//! point as it ends.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bacnet_transport::port::TransportPort;
+use bacnet_types::error::Error;
+use tokio::time::Instant;
+
+use super::super::Why;
+use super::super::hub::{Phase, Source};
+use super::super::jobs::{self, Asking, Outcome, Skipped, Started};
+use super::super::notes::REFUSED_BEFORE;
+use super::super::shared::FirstSample;
+use super::super::support::fills_table;
+use super::presence::Silence;
+use super::{Device, Done, Job, Mode};
+use crate::client::{failed_locally, unreachable};
+use crate::format::PropertyError;
+use crate::limits::charged;
+
+impl<T: TransportPort + 'static> Device<T> {
+    /// The job that starts the point of `process`; `None` when it is gone.
+    pub(super) fn start_job(&mut self, process: u32) -> Option<Job> {
+        let inner = Arc::clone(&self.inner);
+        let account = Arc::clone(&inner.account);
+        self.supersede(process);
+        // The device an answer named for the address's other points
+        // is this one's too, unless an answer named one for it.
+        let known = self.known();
+        let slot = self.may_subscribe(process);
+        let name = self.line.may_name();
+        let probes = self.probes(self.inner.options.silent_after);
+        let row = self.rows.get_mut(&process)?;
+        row.alone.restart();
+        let asking = Asking {
+            attempts: self
+                .line
+                .start_goes(row.alone.answers(), row.alone.needed.take()),
+            slot,
+            name,
+            unsaid: self.line.unsaid(),
+            probes,
+            mute: row.alone.mute(),
+        };
+        if known.is_some() {
+            row.shared.learn(known, true);
+        }
+        row.mode = Mode::Starting;
+        // Nothing reported before stands; what its subscription
+        // reports, even before the start ends, does.
+        row.shared.lock().reference.restart();
+        let shared = Arc::clone(&row.shared);
+        let address = self.address.clone();
+        Some(self.job(async move {
+            let start = jobs::start(inner, shared, address, asking);
+            let started = charged(account, start).await;
+            Done::Started(process, Box::new(started))
+        }))
+    }
+
+    /// The start of `process` ended, as `started` says, having taken `took`
+    /// from its first request.
+    pub(super) fn started(&mut self, process: u32, mut started: Started, took: Duration) {
+        self.asked_along(started.naming, true);
+        let silence = self.first_unanswered(process, &mut started);
+        if self.started_elsewhere(process, &started) {
+            return;
+        }
+        if let Some(
+            skipped @ (Skipped::Unconfirmed
+            | Skipped::Ambiguous
+            | Skipped::Unsent
+            | Skipped::TableFull),
+        ) = started.skipped
+        {
+            self.unconfirmed(process, skipped);
+            return;
+        }
+        let retry_cov = self.inner.options.retry_cov;
+        let seq = &self.inner.registry.seq;
+        let Some(row) = self.rows.get_mut(&process) else {
+            return;
+        };
+        let shared = Arc::clone(&row.shared);
+        let leaving = row.removing || shared.is_stopped();
+        // An unanswered subscription may have reached the device.
+        let unheld = !matches!(started.outcome, Outcome::Asked(Ok(_)));
+        if unheld && (started.asked_again || may_hold(&started.outcome)) {
+            self.lingering.lapses(process);
+        }
+        {
+            let mut entry = shared.lock();
+            entry.snapshot.cov = started.cov;
+            entry.reference.measured(started.increment);
+        }
+        let Some(first) = started.first else {
+            self.no_route(process);
+            return;
+        };
+        let read_first = first.is_ok();
+        let unread = |error: &Error| unreachable(error) || failed_locally(error);
+        if !first.as_ref().is_err_and(unread) {
+            self.line.starts_whole();
+        }
+        let read_at = started
+            .read_at
+            .unwrap_or_else(|| (Instant::now(), std::time::SystemTime::now()));
+        let first_at = read_at.0;
+        if read_first {
+            row.alone.answered = Some(first_at);
+        }
+        // Handed on as this returns, whichever way.
+        let _first_sample = FirstSample {
+            shared: &shared,
+            values: Some(
+                first
+                    .as_ref()
+                    .map(Clone::clone)
+                    .map_err(ToString::to_string),
+            ),
+            read_at,
+        };
+        let mut lost = false;
+        match first {
+            Ok(rows) => {
+                *shared.lock().own_note() = None;
+                shared.read(seq, rows, false, Some(first_at));
+            }
+            // Said below, with the others the poll finds so.
+            Err(_) if silence == Some(Silence::Object) => lost = true,
+            Err(error) => {
+                let note = error.to_string();
+                let (source, state) = if unreachable(&error) {
+                    lost = true;
+                    shared.lock().snapshot.why = Some(Why::NoAnswer(note.clone()));
+                    (Some(Source::Poll), Phase::Unreachable)
+                } else {
+                    shared.lock().failure = Some(PropertyError::from(error));
+                    (None, Phase::Failed)
+                };
+                shared.set_state(seq, source, state, Some(note));
+            }
+        }
+        // A subscription with no answer, one the client itself failed to
+        // ask (its link reconnecting, say: no word of the device's), or one
+        // refused for a full table, is asked for again; any other refusal
+        // isn't.
+        let unanswered = matches!(
+            &started.outcome,
+            Outcome::Asked(Err(e)) if unreachable(e) || failed_locally(e)
+        );
+        let full = matches!(&started.outcome, Outcome::Asked(Err(e)) if fills_table(e));
+        let capped = matches!(started.outcome, Outcome::Capped);
+        let transient = match &started.outcome {
+            Outcome::Asked(Err(_)) => unanswered || full,
+            Outcome::Refused | Outcome::PollOnly | Outcome::Capped => false,
+            Outcome::Asked(Ok(_)) | Outcome::NotAsked => true,
+        };
+        let refused = match shared.increment {
+            Some(_) => Why::IncrementRefused,
+            None => Why::Refused,
+        };
+        // `None` when nothing was asked: the first read had no answer.
+        let refusal = match started.outcome {
+            Outcome::Asked(Ok(managed)) if leaving => {
+                let row = self.rows.remove(&process).expect("looked up above");
+                let events = managed.events();
+                self.cancel(row, Some((Box::new(managed), events)));
+                return;
+            }
+            Outcome::Asked(Ok(managed)) => {
+                let events = managed.events();
+                row.mode = Mode::Cov(Box::new(managed), events);
+                row.resubscribe = None;
+                row.capped = false;
+                self.lingering.subscribed(process);
+                row.checked = Some(Instant::now());
+                {
+                    let mut entry = shared.lock();
+                    entry.snapshot.why = None;
+                    // Subscribed: a first read's error no longer stands.
+                    entry.failure = None;
+                }
+                shared.set_state(seq, Some(Source::Cov), Phase::Live, None);
+                self.subscribed();
+                if read_first {
+                    self.answered_at(started.instance);
+                }
+                return;
+            }
+            Outcome::Asked(Err(error)) if full => Some(Why::Full(error.to_string())),
+            Outcome::Asked(Err(error)) if unanswered => Some(Why::NoAnswer(error.to_string())),
+            // `Refused` only for the device's own no.
+            Outcome::Asked(Err(error)) => Some(refused(error.to_string())),
+            Outcome::Refused => Some(refused(REFUSED_BEFORE.to_string())),
+            Outcome::PollOnly => Some(Why::PollOnly),
+            Outcome::Capped => Some(Why::Capped),
+            Outcome::NotAsked => None,
+        };
+        row.capped = capped;
+        lost |= unanswered;
+        if leaving {
+            let row = self.rows.remove(&process).expect("looked up above");
+            self.cancel(row, None);
+            return;
+        }
+        row.mode = Mode::Polled;
+        if read_first {
+            // The first read stands in for a poll.
+            let every = self.inner.options.poll_every;
+            self.schedule.read_first(Instant::now(), every);
+        }
+        // Transient failures retry; a refusal stops retries without
+        // forgetting a subscription an earlier attempt may have made.
+        row.resubscribe = transient.then(|| {
+            let previous = row.resubscribe.map_or(Duration::ZERO, |(_, w)| w);
+            let wait = retry_cov.next(previous);
+            (Instant::now() + wait, wait)
+        });
+        if let Some(why) = refusal {
+            let state = if unanswered {
+                Phase::Unreachable
+            } else {
+                shared.lock().snapshot.state
+            };
+            let note = why.note(&self.address);
+            shared.lock().snapshot.why = Some(why);
+            shared.set_state(seq, Some(Source::Poll), state, note);
+        }
+        if let Some(silence) = silence {
+            self.start_unanswered(process, silence, took);
+        } else if lost {
+            // The first read was answered, and its subscription not.
+            self.line.doubt();
+            self.line.start_lost(took, false);
+            if let Some(instance) = shared.identity() {
+                self.locate(instance);
+            }
+        } else if read_first {
+            self.answered_at(started.instance);
+        }
+    }
+}
+
+/// Whether the device may hold a subscription `outcome` asked for: it took
+/// it, or the request ended with no word of the device's.
+pub(super) fn may_hold(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Asked(Ok(_)) => true,
+        Outcome::Asked(Err(e)) => unreachable(e) || failed_locally(e),
+        _ => false,
+    }
+}
