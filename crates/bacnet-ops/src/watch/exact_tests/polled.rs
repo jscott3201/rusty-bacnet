@@ -91,6 +91,12 @@ async fn a_poll_ends_where_the_device_is_exchanged() {
                 seen.told()
             );
             assert!(all_reads_carry_the_proof(&bench.asked(from)));
+            if !matches!(way, Way::AfterSilence) {
+                // Those of its rows that were proven aren't taken either.
+                let snapshots = seen.snapshots();
+                let polls: BTreeSet<u64> = snapshots.iter().map(|said| said.polls).collect();
+                assert_eq!(polls.len(), 1, "{way:?} after {after_request}: {polls:?}");
+            }
             drop(seen);
             bench.stop().await;
             after_request += 1;

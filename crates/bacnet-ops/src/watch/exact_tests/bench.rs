@@ -22,6 +22,7 @@ use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{
     ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, Segmentation, UnconfirmedServiceChoice,
 };
+use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::request_settings::RequestSettings;
 use bacnet_types::sync::MutexExt;
@@ -34,6 +35,7 @@ use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, oid};
 use super::super::{Binding, Point, PointOptions, Watched, Why};
 use crate::DeviceAddress;
 use crate::client::Client;
+use crate::device::test_bus::failure::Failure;
 use crate::format::RawRow;
 use crate::limits::RequestLimits;
 
@@ -84,8 +86,10 @@ pub(super) struct Unit {
     /// The instance its notifications name.
     pub(super) sender: u32,
     pub(super) rpm: Rpm,
-    /// An answer for more properties than so many is too large.
+    /// An answer for more properties than so many is too large, and it says
+    /// so, or leaves the request unanswered.
     pub(super) most: usize,
+    pub(super) drops: bool,
     pub(super) cov: Cov,
     /// It sends a notification after each subscription.
     pub(super) notifies: bool,
@@ -94,6 +98,8 @@ pub(super) struct Unit {
     pub(super) missing: BTreeSet<u32>,
     /// Its values never change.
     pub(super) steady: bool,
+    /// When it last restarted, as it says, if it has that property.
+    pub(super) restarted: Option<u8>,
 }
 
 impl Unit {
@@ -107,11 +113,13 @@ impl Unit {
             sender: instance,
             rpm: Rpm::Takes,
             most: usize::MAX,
+            drops: false,
             cov: Cov::Takes,
             notifies: true,
             silent: BTreeSet::new(),
             missing: BTreeSet::new(),
             steady: false,
+            restarted: None,
         }
     }
 
@@ -168,6 +176,26 @@ pub(super) struct Went {
     pub(super) asks: Asks,
     /// Nothing answered it.
     pub(super) lost: bool,
+    /// When its answer came here, if one did.
+    pub(super) answered: Option<Instant>,
+    /// What that says of the instance [`N`], if it was asked for the proof:
+    /// that it is there, or not; nothing if it doesn't say.
+    pub(super) proof: Option<bool>,
+    /// The device took the subscription this is.
+    pub(super) accepted: bool,
+}
+
+/// What becomes of the request a [`Meets`] looks at.
+#[derive(Debug, Default)]
+pub(super) struct Turn {
+    /// Its answer takes so long.
+    pub(super) late: Duration,
+    /// The device fails it as a whole.
+    pub(super) fails: Option<Failure>,
+    /// The notifications that follow it are lost.
+    pub(super) deaf: bool,
+    /// The client can't send it.
+    pub(super) unsent: bool,
 }
 
 /// What a test has a request meet, before the device there gets it.
@@ -186,6 +214,12 @@ pub(super) struct World {
     count: u32,
     /// The notifications to send.
     notes: VecDeque<Bytes>,
+    /// What becomes of the request that is met.
+    pub(super) turn: Turn,
+    /// Another device than that of [`N`] answered a ReadProperty for a value,
+    /// and no proof since. Were that one back now, nothing would show it: the
+    /// limit of ReadProperty.
+    pub(super) unseen: bool,
 }
 
 impl World {
@@ -200,6 +234,11 @@ impl World {
     pub(super) fn unit(&mut self, instance: u32) -> &mut Unit {
         let mut units = self.units.iter_mut();
         units.find(|unit| unit.instance == instance).unwrap()
+    }
+
+    /// Whether a device is there that `is` so.
+    pub(super) fn there_is(&self, is: impl Fn(&Unit) -> bool) -> bool {
+        self.there.is_some_and(|there| is(&self.units[there]))
     }
 
     /// Have the device there send a notification for each subscription it
@@ -261,15 +300,55 @@ impl World {
             return None;
         }
         let asks = asks(service, data);
+        self.turn = Turn::default();
         let goes = meets.as_mut().is_none_or(|meets| meets(self, &asks));
         let there = self.there;
         let at = Instant::now();
         let to = there.map(|there| self.units[there].instance);
         let answer = there.filter(|_| goes);
-        let answer = answer.and_then(|there| self.reply(there, (invoke, service), &asks, data));
+        let answer = answer.and_then(|there| match self.turn.fails {
+            Some(failure) => Some(Bytes::from(failure.apdu(invoke, service))),
+            None => self.reply(there, (invoke, service), &asks, data),
+        });
         let lost = answer.is_none();
-        self.sent.push(Went { at, to, asks, lost });
+        // A simple acknowledgement.
+        let accepted = answer.as_ref().is_some_and(|apdu| apdu[0] == 0x20);
+        if self.turn.deaf {
+            self.notes.clear();
+        }
+        let proof = there.filter(|_| self.turn.fails.is_none() && !lost);
+        let proof = proof.and_then(|there| self.says(there, &asks));
+        if self.turn.late < Duration::from_secs(1) && !lost && to != Some(N) {
+            self.unseen |= matches!(asks, Asks::Value(..));
+            self.unseen &= proof.is_none();
+        }
+        self.sent.push(Went {
+            at,
+            to,
+            asks,
+            lost,
+            answered: (!lost).then(|| at + self.turn.late),
+            proof,
+            accepted,
+        });
         answer
+    }
+
+    /// What the answer of the unit `there` to `asks` says of the instance
+    /// [`N`].
+    fn says(&self, there: usize, asks: &Asks) -> Option<bool> {
+        let unit = &self.units[there];
+        let device = oid(ObjectType::DEVICE, N);
+        let whole = match asks {
+            Asks::Proof(N) => false,
+            Asks::Batch(Some(N), objects) => {
+                let asked = objects.iter().map(|(_, count)| count).sum::<usize>() + 1;
+                let unknown = unit.rpm == Rpm::AllOrNothing && !has(unit, device);
+                unit.rpm == Rpm::Refuses || asked > unit.most || unknown
+            }
+            _ => return None,
+        };
+        (!whole && !unit.unclear).then(|| has(unit, device))
     }
 
     fn reply(
@@ -300,6 +379,9 @@ impl World {
                     if rpm == Rpm::AllOrNothing && unknown {
                         refuse(&mut apdu, (ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT));
                     } else if specs.iter().map(properties).sum::<usize>() > unit.most {
+                        if unit.drops {
+                            return None;
+                        }
                         // BUFFER_OVERFLOW.
                         apdu = BytesMut::from(&[0x71, invoke, 1][..]);
                     } else {
@@ -423,6 +505,10 @@ impl World {
             }
             PropertyIdentifier::PRESENT_VALUE => {
                 primitives::encode_app_real(&mut value, self.next(unit));
+            }
+            PropertyIdentifier::TIME_OF_DEVICE_RESTART if unit.restarted.is_some() => {
+                let at = unit.restarted.unwrap();
+                primitives::encode_app_unsigned(&mut value, at.into());
             }
             PropertyIdentifier::STATUS_FLAGS => {
                 primitives::encode_app_bit_string(&mut value, 4, &[0]);
@@ -580,6 +666,7 @@ impl Bench {
             .inbound(inbound)
             .on_send(move |frame: SentFrame| {
                 let npdu = frame.decode_npdu();
+                let mut sent = Ok(());
                 if frame.mac[..] == MAC {
                     let mut world = played.locked();
                     let answer = world.answer(&mut met.locked(), &npdu.payload);
@@ -588,11 +675,28 @@ impl Bench {
                         npdu.extend_from_slice(&apdu);
                         npdu.freeze()
                     });
-                    for npdu in answer.into_iter().chain(world.notes.drain(..)) {
-                        replies.try_send(from_here(npdu)).unwrap();
+                    if world.turn.unsent {
+                        sent = Err(Error::unsupported("nothing goes"));
+                    }
+                    let late = world.turn.late;
+                    let all: Vec<Bytes> = answer.into_iter().chain(world.notes.drain(..)).collect();
+                    let replies = replies.clone();
+                    let send = move || {
+                        for npdu in all {
+                            // The hub may be gone by then.
+                            let _ = replies.try_send(from_here(npdu));
+                        }
+                    };
+                    if late.is_zero() {
+                        send();
+                    } else {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(late).await;
+                            send();
+                        });
                     }
                 }
-                async { Ok(()) }
+                async move { sent }
             })
             .build();
         let requests = RequestSettings::new()

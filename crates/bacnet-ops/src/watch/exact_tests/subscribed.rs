@@ -427,3 +427,252 @@ async fn an_instance_that_goes_silent_takes_no_other_with_it() {
         bench.stop().await;
     }
 }
+
+/// Another device refuses the renewals, and the answer to the proof takes a
+/// while: until it is there nothing says that a subscription is over.
+#[tokio::test(start_paused = true)]
+async fn a_refused_renewal_waits_for_the_answer_to_the_proof() {
+    let other = Unit::new(OTHER).with(|unit| unit.cov = Cov::Full);
+    let (bench, mut seen) = live(vec![Unit::new(N), other], 3, options()).await;
+    bench.world(|world| world.put(Some(OTHER)));
+    bench.meets(|world: &mut World, asks| {
+        if asks.proves() {
+            world.turn.late = Duration::from_millis(900);
+        }
+        true
+    });
+    let from = Instant::now();
+    while !seen.all_replaced(Some(OTHER)) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        seen.look();
+        let told = seen.told();
+        let lapsed = |why: &Option<Why>| matches!(why, Some(Why::Lapsed(_)));
+        assert!(!told.iter().any(|(_, why)| lapsed(why)), "{told:?}");
+        assert!(from.elapsed() < Duration::from_secs(RENEWS + 5), "{told:?}");
+    }
+    assert_eq!(bench.count(from, Asks::proves), 1);
+    drop(seen);
+    bench.stop().await;
+}
+
+/// The renewals are refused and then nobody is there to prove anything: the
+/// subscriptions are over all the same, and a late notification makes no
+/// point live again that has none.
+#[tokio::test(start_paused = true)]
+async fn a_refused_renewal_is_over_once_the_device_is_silent() {
+    let (bench, mut seen) = live(both(), 3, options()).await;
+    bench.world(|world| world.unit(N).cov = Cov::Full);
+    bench.meets(|world: &mut World, asks| {
+        if asks.proves() {
+            world.put(None);
+        }
+        true
+    });
+    seen.after(RENEWS + 5).await;
+    let gone = |seen: &Seen| {
+        let told = seen.told();
+        let over = |(state, why): &(Phase, Option<Why>)| {
+            *state == Phase::Unreachable && matches!(why, Some(Why::Lapsed(Some(_))))
+        };
+        assert!(told.iter().all(over), "{told:?}");
+    };
+    gone(&seen);
+    bench.world(|world| world.put(Some(N)));
+    bench.notify();
+    bench.world(|world| world.put(None));
+    seen.after(30).await;
+    gone(&seen);
+    bench.meets(|world: &mut World, _| {
+        world.put(Some(N));
+        true
+    });
+    seen.after(70).await;
+    assert!(seen.all_live(), "{:?}", seen.told());
+    drop(seen);
+    bench.stop().await;
+}
+
+/// A check read whose proof has no clear answer gives no verdict: the point
+/// stays subscribed and live, with the value it had.
+#[tokio::test(start_paused = true)]
+async fn a_check_read_with_no_word_changes_nothing() {
+    let checked = WatchOptions {
+        check_every: Some(Duration::from_secs(20)),
+        ..options()
+    };
+    let steady = Unit::new(N).with(|unit| unit.steady = true);
+    let (bench, mut seen) = live(vec![steady], 3, checked).await;
+    bench.world(|world| world.unit(N).unclear = true);
+    let before = seen.snapshots();
+    seen.after(100).await;
+    assert!(subscribed(&seen), "{:?}", seen.told());
+    for (before, now) in before.iter().zip(seen.snapshots()) {
+        assert_eq!(before.rows, now.rows);
+        assert_eq!(before.checks, now.checks, "none ended with a verdict");
+    }
+    bench.world(|world| world.unit(N).unclear = false);
+    seen.after(30).await;
+    assert!(seen.snapshots().iter().all(|said| said.checks > 0));
+    assert!(subscribed(&seen));
+    drop(seen);
+    bench.stop().await;
+}
+
+/// The device doesn't say which it is as the points start: they are polled,
+/// and subscribed as soon as a poll proves it, not after the wait for a new
+/// subscription.
+#[tokio::test(start_paused = true)]
+async fn a_start_with_no_word_goes_again_with_the_first_proof() {
+    let unit = Unit::new(N).with(|unit| unit.unclear = true);
+    let bench = Bench::start(vec![unit], Some(N), options()).await;
+    let mut seen = Seen::of(&bench, 3);
+    seen.after(35).await;
+    for said in seen.snapshots() {
+        assert_eq!(
+            (said.state, said.why),
+            (Phase::Unreachable, Some(Why::Unconfirmed))
+        );
+        assert!(marks(&said.rows).is_empty());
+    }
+    assert_eq!(
+        bench.count(Instant::now() - Duration::from_secs(40), is_subscribe),
+        0
+    );
+    bench.world(|world| world.unit(N).unclear = false);
+    seen.after(11).await;
+    assert!(subscribed(&seen), "{:?}", seen.told());
+    drop(seen);
+    bench.stop().await;
+}
+
+/// A subscription is to be cancelled as its device is away. It isn't
+/// cancelled at another one.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_cancelled_at_another_device() {
+    let (bench, mut seen) = live(both(), 3, options()).await;
+    bench.world(|world| world.put(None));
+    let from = Instant::now();
+    let gone = seen.leases.pop().unwrap();
+    seen.samples.pop();
+    drop(gone);
+    seen.after(3).await;
+    let is_cancel = |asks: &Asks| matches!(asks, Asks::Cancel(_));
+    assert_eq!(bench.count(from, is_cancel), 1, "and that was lost");
+    bench.world(|world| world.put(Some(OTHER)));
+    let from = Instant::now();
+    seen.after(300).await;
+    assert!(seen.all_replaced(Some(OTHER)));
+    assert_eq!(bench.count(from, is_cancel), 0);
+    drop(seen);
+    bench.stop().await;
+}
+
+/// The device restarts and announces itself: that is found by a read that
+/// carries the proof as well, and the points are subscribed again at once.
+/// Another device that says so there is found by it to be another.
+#[tokio::test(start_paused = true)]
+async fn a_restart_is_found_with_the_proof() {
+    for other in [false, true] {
+        let mut units = both();
+        units[0].restarted = Some(1);
+        units[1].restarted = Some(2);
+        let (bench, mut seen) = live(units, 3, options()).await;
+        // It has read the time it goes by.
+        bench.announce(N);
+        seen.after(400).await;
+        bench.world(|world| {
+            world.held.clear();
+            world.unit(N).restarted = Some(3);
+            world.put(Some(if other { OTHER } else { N }));
+        });
+        let from = Instant::now();
+        bench.announce(N);
+        seen.after(60).await;
+        let asked = bench.asked(from);
+        let device = super::super::test_lab::oid(bacnet_types::enums::ObjectType::DEVICE, N);
+        assert_eq!(
+            asked[0],
+            Asks::Batch(Some(N), vec![(device, 1)]),
+            "{asked:?}"
+        );
+        match other {
+            true => assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told()),
+            false => {
+                assert_eq!(asked.iter().filter(|asks| is_subscribe(asks)).count(), 3);
+                assert!(subscribed(&seen));
+            }
+        }
+        assert!(seen.is_clean());
+        drop(seen);
+        bench.stop().await;
+    }
+}
+
+/// The cap on the subscriptions of a device counts those of each instance: a
+/// gateway's devices have a table each.
+#[tokio::test(start_paused = true)]
+async fn each_instance_has_its_own_cap() {
+    let gateway = Unit::new(N).with(|unit| unit.also = BTreeSet::from([OTHER]));
+    let capped = WatchOptions {
+        max_subscriptions: Some(2),
+        ..options()
+    };
+    let bench = Bench::start(vec![gateway], Some(N), capped).await;
+    bench.world(|world| world.unit(N).notifies = false);
+    let ai = super::super::test_lab::ai;
+    let points = [N, OTHER].map(|instance| {
+        let of = |input| super::bench::point_of(Some(instance), ai(input));
+        (1..=3).map(of).collect::<Vec<_>>()
+    });
+    let leases = points.into_iter().flatten();
+    let leases = leases.map(|point| bench.hub.watch(point).unwrap());
+    let mut seen = Seen::new(leases.collect());
+    seen.after(5).await;
+    let told = seen.told();
+    for of_one in told.chunks(3) {
+        let capped = of_one
+            .iter()
+            .filter(|(_, why)| matches!(why, Some(Why::Capped)));
+        assert_eq!(capped.count(), 1, "{told:?}");
+    }
+    drop(seen);
+    bench.stop().await;
+}
+
+/// A cancel that waited as another device was found there isn't sent, and its
+/// subscription counts to the cap until it lapses, not for good.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_that_is_dropped_frees_its_slot_in_time() {
+    let capped = WatchOptions {
+        max_subscriptions: Some(1),
+        ..options()
+    };
+    let (bench, mut seen) = live(both(), 2, capped).await;
+    let source = |seen: &Seen, at: usize| seen.leases[at].snapshot().source;
+    assert_eq!(source(&seen, 0), Some(Source::Cov));
+    assert_eq!(source(&seen, 1), Some(Source::Poll));
+    bench.world(|world| world.put(Some(OTHER)));
+    bench.meets(|world: &mut World, asks| {
+        if asks.reads() {
+            world.turn.late = Duration::from_millis(900);
+        }
+        true
+    });
+    let from = Instant::now();
+    while bench.count(from, Asks::reads) == 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // While the poll of the other point is out.
+    drop((seen.leases.remove(0), seen.samples.remove(0)));
+    seen.after(20).await;
+    assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told());
+    assert_eq!(bench.count(from, |asks| matches!(asks, Asks::Cancel(_))), 0);
+    bench.world(|world| world.put(Some(N)));
+    seen.after(30).await;
+    assert!(seen.all_live());
+    assert_eq!(source(&seen, 0), Some(Source::Poll), "it may still be held");
+    seen.after(300).await;
+    assert_eq!(source(&seen, 0), Some(Source::Cov), "{:?}", seen.told());
+    drop(seen);
+    bench.stop().await;
+}

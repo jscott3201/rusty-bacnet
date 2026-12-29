@@ -17,8 +17,11 @@ use super::sample::Samples;
 
 mod bench;
 mod polled;
+mod random;
 mod replaced;
+mod silence;
 mod subscribed;
+mod ways_out;
 
 use bench::{Asks, Bench, N, OTHER, Unit, after, is_live, is_replaced, marks};
 

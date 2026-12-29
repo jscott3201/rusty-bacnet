@@ -24,7 +24,8 @@
 //! for it counts once one that was asked for since holds, one for all of
 //! them:
 //!
-//! - a refused renewal: the point's subscription is over then;
+//! - a refused renewal: the point's subscription is over then. It is as well
+//!   if the proof goes unanswered, as one whose renewal does;
 //! - a notification that names another sender: the points are polled then
 //!   ([`Why::ForeignSender`]). The first has the proof go at once and the
 //!   next at the pace of [`Pace`], as the polls and starts bring one too;
@@ -327,6 +328,8 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let backoff = self.inner.options.poll_backoff;
         let first = exact.replaced.is_none();
+        // Whatever announced itself before.
+        exact.cued = false;
         self.line.replaced(backoff, Instant::now(), first);
         if !first {
             return;
@@ -346,7 +349,6 @@ impl<T: TransportPort + 'static> Device<T> {
         self.checking = None;
         // Its restart is told by its points' starts, once it is back.
         self.ids = super::identity::Ids::default();
-        self.schedule.idle();
         // Not to another device: they lapse where they are.
         self.drop_cancels();
         self.ops.clear();
@@ -604,6 +606,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if silent {
             // Its next probe is the proof.
             exact.renewals.forget();
+            exact.refused.clear();
             exact.again = None;
             if exact.cued && exact.cues.ready(now) {
                 self.cue();

@@ -352,10 +352,12 @@ impl Line {
 
     /// Another device answers in place of the points', which are probed for as
     /// those of a silent device are: from the first wait on if that is news.
+    /// It said so to a probe sent early as well as to any, so the next is a
+    /// whole wait away.
     pub(super) fn replaced(&mut self, backoff: Backoff, now: Instant, first: bool) {
-        (self.unanswered, self.cut_short) = (0, 0);
+        (self.unanswered, self.cut_short, self.early) = (0, 0, false);
         if first {
-            (self.wait, self.until, self.early) = (Duration::ZERO, None, false);
+            (self.wait, self.until) = (Duration::ZERO, None);
             self.cancel_turn = false;
         }
         self.silence(backoff, now);

@@ -691,16 +691,18 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             }
             // The word of whoever answers there, until the device proves to.
-            if let Some(exact) = &mut self.exact
-                && renewal_error(managed).is_some_and(exact::refuses)
-                && !exact.refusal_counts(*process)
-            {
+            // None does while it is silent, and the subscription is over all
+            // the same.
+            let refused = renewal_error(managed).is_some_and(exact::refuses);
+            let exact = self.exact.as_mut().filter(|_| refused);
+            let unproven = exact.is_some_and(|exact| !exact.refusal_counts(*process));
+            if unproven && !self.line.is_silent() {
                 continue;
             }
             let failed = renewal_failure(managed);
             // Refused by the device, which is an answer, or failed by the
             // client, it says nothing of whether the device is there.
-            let unanswered = renewal_error(managed).is_some_and(unreachable);
+            let unanswered = unproven || renewal_error(managed).is_some_and(unreachable);
             let stays = failed.is_some() && !unanswered;
             if unanswered {
                 // The device was silent, or its object: the point is asked

@@ -28,7 +28,7 @@ mod together;
 mod wide;
 
 /// A run's seed and its last phase.
-type Run = (u64, usize);
+pub(in crate::watch) type Run = (u64, usize);
 
 /// The seeds of the runs besides [`FOUND`]: any few. The three tests share
 /// both.
@@ -91,7 +91,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 const LOOKS: Duration = Duration::from_millis(1750);
 
 /// A small deterministic generator (SplitMix64), so every failure repeats.
-struct Rng {
+pub(in crate::watch) struct Rng {
     state: u64,
     /// It draws devices that abort the question which instance they are.
     aborts: bool,
@@ -102,7 +102,7 @@ struct Rng {
 impl Rng {
     /// The generator of the run of `seed`, set apart from the seed's other
     /// ones by `stream`.
-    fn new(seed: u64, stream: u64) -> Self {
+    pub(in crate::watch) fn new(seed: u64, stream: u64) -> Self {
         Self {
             state: seed ^ stream,
             aborts: seed >= ABORTING,
@@ -119,12 +119,12 @@ impl Rng {
     }
 
     /// One of `0..bound`.
-    fn below(&mut self, bound: usize) -> usize {
+    pub(in crate::watch) fn below(&mut self, bound: usize) -> usize {
         usize::try_from(self.next() % bound as u64).unwrap()
     }
 
     /// True `percent` times in a hundred.
-    fn chance(&mut self, percent: usize) -> bool {
+    pub(in crate::watch) fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 
@@ -702,7 +702,11 @@ fn all_come_back(third: usize) {
 /// `found`, and those of `few` more seeds up to phase `last`; or, for a
 /// search by hand, those of the range that `WATCH_SEEDS` gives, as `0..200`,
 /// in place of both. Each takes about half a second.
-fn runs(found: &[Run], few: Range<u64>, last: usize) -> impl Iterator<Item = Run> {
+pub(in crate::watch) fn runs(
+    found: &[Run],
+    few: Range<u64>,
+    last: usize,
+) -> impl Iterator<Item = Run> {
     let wide = std::env::var("WATCH_SEEDS").ok().map(|range| {
         let range = range.split_once("..").expect("a range, as 0..200");
         let seed = |text: &str| text.parse().expect("a seed");
@@ -714,7 +718,10 @@ fn runs(found: &[Run], few: Range<u64>, last: usize) -> impl Iterator<Item = Run
 }
 
 /// `run` passes for each of `runs`, each on a paused clock of its own.
-fn passes<R: Future<Output = ()>>(runs: impl Iterator<Item = Run>, run: impl Fn(Run) -> R) {
+pub(in crate::watch) fn passes<R: Future<Output = ()>>(
+    runs: impl Iterator<Item = Run>,
+    run: impl Fn(Run) -> R,
+) {
     let failed: Vec<Run> = runs
         .filter(|one| {
             let runtime = tokio::runtime::Builder::new_current_thread()

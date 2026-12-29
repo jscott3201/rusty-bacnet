@@ -30,7 +30,7 @@ mod held_back;
 mod notes;
 mod object;
 mod probes;
-mod random;
+pub(super) mod random;
 mod size;
 mod split;
 mod starts;

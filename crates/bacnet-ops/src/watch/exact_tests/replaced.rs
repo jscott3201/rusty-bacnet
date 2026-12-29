@@ -1,6 +1,8 @@
 //! Another device at the address: what the points say, what goes there
 //! meanwhile, and how they start again.
 
+use bacnet_types::enums::ObjectType;
+
 use super::bench::{Cov, Rpm};
 use super::*;
 
@@ -127,16 +129,37 @@ async fn the_right_device_back_starts_the_points_again() {
         (false, polls()),
         (true, polls()),
     ] {
+        let subscribe = options.subscribe;
         let bench = Bench::start(both(), Some(N), options).await;
-        bench.world(|world| world.put(Some(OTHER)));
+        if subscribe {
+            bench.world(|world| world.put(Some(OTHER)));
+        }
         let mut seen = Seen::of(&bench, 3);
+        if !subscribe {
+            // Exchanged while they are polled.
+            seen.after(12).await;
+            bench.world(|world| world.put(Some(OTHER)));
+        }
         // Past the waits of 10, 20 and 40 s, into one of 60.
         seen.after(75).await;
         assert!(seen.all_replaced(Some(OTHER)));
         bench.world(|world| world.put(Some(N)));
         if announced {
+            let from = Instant::now();
             bench.announce(N);
             seen.after(2).await;
+            let asked = bench.asked(from);
+            let of_point = |asks: &&Asks| match asks {
+                Asks::Batch(_, objects) => {
+                    let mut objects = objects.iter();
+                    objects.any(|(object, _)| object.object_type() == ObjectType::ANALOG_INPUT)
+                }
+                _ => false,
+            };
+            let reads = asked.iter().filter(of_point).count();
+            assert_eq!(asked[0], Asks::Proof(N));
+            // Their first reads, and no poll on top.
+            assert_eq!(reads, if subscribe { 3 } else { 1 }, "{asked:?}");
         } else {
             seen.after(2).await;
             assert!(seen.all_replaced(Some(OTHER)), "not asked yet");
