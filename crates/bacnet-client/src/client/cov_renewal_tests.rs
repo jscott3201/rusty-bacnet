@@ -8,7 +8,7 @@ use bacnet_transport::port::{ReceivedNpdu, TransportPort};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
-fn analog_object(instance: u32) -> ObjectIdentifier {
+pub(super) fn analog_object(instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::ANALOG_INPUT, instance).unwrap()
 }
 
@@ -49,7 +49,7 @@ fn received_cov_notification(
     ))
 }
 
-async fn send_local_simple_ack<T: TransportPort>(
+pub(super) async fn send_local_simple_ack<T: TransportPort>(
     transport: &T,
     client_mac: &[u8],
     invoke_id: u8,
@@ -71,7 +71,7 @@ async fn send_local_simple_ack<T: TransportPort>(
     transport.send_unicast(&npdu_buf, client_mac).await.unwrap();
 }
 
-async fn receive_local_subscribe_cov(
+pub(super) async fn receive_local_subscribe_cov(
     peer_rx: &mut tokio::sync::mpsc::Receiver<ReceivedNpdu>,
     client_mac: &[u8],
 ) -> (u8, SubscribeCOVRequest) {
@@ -102,7 +102,7 @@ async fn receive_local_subscribe_cov(
     )
 }
 
-async fn send_unconfirmed_cov_notification<T: TransportPort>(
+pub(super) async fn send_unconfirmed_cov_notification<T: TransportPort>(
     transport: &T,
     client_mac: &[u8],
     subscriber_process_identifier: u32,

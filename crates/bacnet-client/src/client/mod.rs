@@ -1066,6 +1066,8 @@ mod cov_renewal_gate_tests;
 #[cfg(test)]
 mod cov_renewal_routed_tests;
 #[cfg(test)]
+mod cov_renewal_schedule_tests;
+#[cfg(test)]
 mod cov_renewal_tests;
 #[cfg(test)]
 mod cov_tests;
