@@ -273,10 +273,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// Wait for this request's turn at the device, unless the job was
     /// stopped. Hold it for the one request: a job that holds it and takes
     /// another, for this device or for one on the same network behind a
-    /// router, waits for ever (see [`RequestLimits::turn`]).
+    /// router, waits for ever (see [`RequestLimits::turn`]). Send it with
+    /// [`rpm_in`](Self::rpm_in) or [`Turn::send`].
     /// A scheduling hook for the TUI's own request loops; the read methods
     /// take their turns themselves. A device with no path, a routed one the
-    /// discovery table has no row for, fails first, taking no turn, slot or
+    /// discovery table has no row for, fails first, taking no turn, place or
     /// charge.
     pub async fn turn(&self) -> Result<Turn, Halt> {
         self.path().await?;
@@ -306,7 +307,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     }
 
     /// Wait until a request could go at once, without taking the device's
-    /// gate or a slot, unless the job was stopped (see
+    /// gate or a place, unless the job was stopped (see
     /// [`RequestLimits::wait_free`]). Another worker can take the gate
     /// before [`Self::turn`]; the TUI's name reads, the hook's one caller,
     /// check again then which names are still wanted.

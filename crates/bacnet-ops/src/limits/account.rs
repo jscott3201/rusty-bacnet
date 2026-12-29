@@ -152,7 +152,7 @@ pub(super) fn for_record() -> Option<(Arc<Account>, Duration)> {
 /// is booked as it starts waiting, so callers are served in turn. A
 /// request through [`RequestLimits`](super::RequestLimits) holds its token
 /// until it goes: withdrawn before, waiting for the bucket, its device's
-/// gate or a slot, it gives the token back (#2202).
+/// gate or a place, it gives the token back (#2202).
 #[derive(Debug)]
 pub struct TokenBucket {
     per_second: f64,

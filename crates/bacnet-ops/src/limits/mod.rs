@@ -154,6 +154,10 @@ impl RequestLimits {
     /// the networks named, network 0 being the local one. The network
     /// number doesn't say what link lies behind a router, so a slow MS/TP
     /// trunk has to be named.
+    ///
+    /// As the global rate, each is an upper limit: two requests to a
+    /// network leave at least its spacing apart, whatever waits for other
+    /// networks meanwhile (#3237).
     pub fn with_network_rates(
         self,
         default: u32,
@@ -211,14 +215,8 @@ impl RequestLimits {
     /// [`Device::together`](crate::Device::together) is the same for a
     /// handle, and says how the requests go; this is for a front end that
     /// holds no [`Client`](crate::Client), and so names the `longest` time
-    /// the device is held itself, counted from when the unit has its gate,
-    /// and behind a router from when its first request could also have its
-    /// turn on the path.
-    ///
-    /// Units go ahead of all other requests at the rates. So those that
-    /// follow one another without a pause can take the whole rate, and leave
-    /// none of it to other requests, a watch hub's polls included. A pause
-    /// between them makes room for the others.
+    /// the device is held itself. That counts from when the unit has its
+    /// device and its first place, and not while it waits for these.
     ///
     /// ```
     /// # use std::time::Duration;
@@ -253,11 +251,12 @@ impl RequestLimits {
             .await
     }
 
-    /// Wait for `device`'s gate, for one behind a router then for the turn
-    /// on the path to its network, and then for this request's slot under
-    /// its network's rate (when the limits pace networks) and the global
-    /// one. The turn holds the gate and the path until it is dropped, so
-    /// keep it for exactly the one request.
+    /// Wait until one request may go to `device`: until that has no other
+    /// under these limits, a place has come at its network's rate and at the
+    /// global one, and, behind a router, the path to its network is free.
+    /// The turn holds the device and the path until it is dropped, so keep
+    /// it for exactly the one request, and send that with
+    /// [`Turn::send`], which tells the limits whether it was answered.
     ///
     /// **A job that holds a turn and takes a second one waits for ever**, for
     /// the same device, and for another device on the same network behind a
@@ -267,25 +266,27 @@ impl RequestLimits {
     ///
     /// The caller's token, when its [`Account`] has a bucket, comes first,
     /// so a caller waiting for its own rate doesn't hold the device's gate.
-    /// The gate and the path come next so a request queued behind another
-    /// one to the same device, or to the same network behind a router, holds
-    /// no slot meanwhile. The wait is cancel-safe: a dropped wait leaves the
-    /// queues. One that nobody polls is handed the gate all the same, and
-    /// waits for the path without holding it up. While requests kept
-    /// [`together`](Self::together) wait for the gate or the path, this one
-    /// lets them go first, giving up what they wait for and its slot if it
-    /// had them and hasn't gone. On the path new units, requests like this
-    /// one and those of a watch [`Hub`](crate::watch::hub::Hub) go in turn
-    /// where all of them wait, in this order at first; but once a request
-    /// like this one or a hub's was out for a second or longer, a unit is
-    /// next. So this one waits there for the request that is out, for units
-    /// that have begun, and then, for itself and for each like it that came
-    /// before, for one more unit, or two where such requests go unanswered,
-    /// and one request of a hub's at the most.
+    /// Then the gate, and with that the request waits in line for its place.
+    /// Who goes is chosen as a place comes: a request like this one goes in
+    /// the order it came, in the places that those kept
+    /// [`together`](Self::together) leave, which is every second one or so
+    /// while many of them wait. Behind a router it also takes turns with
+    /// those and with the requests of a watch [`Hub`](crate::watch::hub::Hub)
+    /// for the path.
     ///
-    /// While it waits for its slot with the path in hand, nothing else goes
-    /// to that network. Units that follow one another without a pause can
-    /// make that long, as [`together`](Self::together) says.
+    /// **Behind a router a silent device is asked less often.** After an own
+    /// request there that wasn't answered, the next one to a device that
+    /// left its last one unanswered waits for as long as that was out, if
+    /// requests kept together or a watch's to devices that answer want the
+    /// path. An answer ends that.
+    ///
+    /// The wait is cancel-safe: one that is dropped leaves no place empty.
+    /// But a place waits for the request it is given to, 50 ms at first and
+    /// up to 800 ms as that misses more of them. So **poll the wait at least
+    /// twice a second**, and don't leave it in a `select!` or a stream while
+    /// awaiting something else: one polled seldom can wait for very long
+    /// while others fill the rate, though it holds these up for 1.6 s in all
+    /// at the most.
     ///
     /// # Errors
     ///
@@ -317,10 +318,10 @@ impl RequestLimits {
     }
 
     /// Make `turn`, whose request has ended, that of one more to the same
-    /// device, as a log page's later requests are: the caller's token, the
-    /// turn on the path for a device behind a router, waited for anew as
-    /// others may have come, and slots under the rates, charged as a request
-    /// of its own. The device's gate is kept throughout.
+    /// device, as a log page's later requests are: with the caller's token
+    /// it waits in line anew, for a place at the rates and for the path to a
+    /// device behind a router, and is charged as a request of its own. The
+    /// device's gate is kept throughout.
     ///
     /// ```
     /// # use bacnet_ops::DeviceAddress;
@@ -373,10 +374,10 @@ impl RequestLimits {
     /// meanwhile, so use it for no more than such a pair. As with a request
     /// that is out, they do so whether or not the wait is polled.
     ///
-    /// So it waits for as little as it can: for a slot under the rates,
-    /// which it takes as the later requests of a unit do. Only those of
-    /// units that have begun go before it there, and only if they came
-    /// before the turn's first request. It doesn't wait for the caller's
+    /// So it waits for as little as it can: for a place at the rates, which
+    /// it takes as the later requests of a unit do. Those of units that came
+    /// before the turn's first request go before it there, and one request
+    /// that is no unit's after eight places of units in a row. It doesn't wait for the caller's
     /// token. It owes that, and the caller's next request waits for one
     /// more; if it doesn't go, it owes nothing.
     ///
@@ -407,7 +408,7 @@ impl RequestLimits {
         Ok(turn)
     }
 
-    /// Wait for the slot of a request that is no one device's, as a Who-Is
+    /// Wait for the place of a request that is no one device's, as a Who-Is
     /// is, and so takes no turn: the caller's token, then the rate of the
     /// `network` it goes to, if that is a single one, and the global rate. It
     /// waits for no device and for no path, so a device that doesn't answer
@@ -452,14 +453,14 @@ impl RequestLimits {
         self.wait_free().await;
     }
 
-    /// Wait until a request could go at once, without reserving a slot: a
+    /// Wait until a request could go at once, without taking a place: a
     /// caller that decides only then what to send (the name reads) spends
-    /// no slot on work withdrawn while it waited.
+    /// none on work withdrawn while it waited.
     ///
     /// That holds only while the caller doesn't await between this and the
     /// request's [`turn`](Self::turn): deciding what to send must be
     /// synchronous (the TUI's name reads take their batch under a std
-    /// mutex). An await there lets other jobs book the free slot first, and
+    /// mutex). An await there lets other jobs take the free place first, and
     /// the caller's request then waits for a later one, for rows that may
     /// have been withdrawn meanwhile.
     ///

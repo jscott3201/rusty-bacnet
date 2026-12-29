@@ -15962,8 +15962,9 @@ makes, which the tool's planner shares.
 
 Everything that shares one `RequestLimits` waits in the same lines: the
 `Device` handles, the paged reads and the watch hubs of one `Client`. Two
-clients share none. A request to a device waits for three things, in this
-order, and takes the next only once it has the one before:
+clients share none. A request to a device needs three things. It waits for the
+first, and then in one line for the other two, which it takes together (#3237,
+#3270):
 
 1. **The device's gate.** One confirmed request at a time to a device.
 2. **The turn on the path, for a device behind a router.** One confirmed
@@ -15972,19 +15973,35 @@ order, and takes the next only once it has the one before:
    requests that wait behind a device that doesn't answer still leave one by
    one at the rate, not all at once when it is given up. Who has the turn
    next is said below.
-3. **A place under the rates**, its network's and the global one. A request
-   behind a router has its place in the order it came, though it takes it only
-   with the turn, so many devices there have as many seats in the global
-   rate's queue as local ones.
+3. **A place at the rates**, its network's and the global one. Both are upper
+   limits: a place comes a spacing after the last request went, so one that goes
+   a little late moves the next. Who goes is chosen as the place comes. None is
+   booked ahead, so a request that is dropped leaves none empty.
+
+Of those that wait and could go now, a place takes, in this order:
+
+1. after eight places of [units](#requests-kept-together) in a row, one request
+   that is no unit's;
+2. the next request of a unit that has begun;
+3. the first request of a new unit, if nothing is owed to the others or none of
+   them could go. A place that a unit takes while another request could have gone
+   is owed to those, so they have half of the places while they wait;
+4. the others, in the order they came.
+
+The unit that is next keeps its network free, if that is behind a router or has
+a rate of its own: another request there goes before it only if nobody elsewhere
+can.
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the
 application's own requests, and those of the watch hubs. Of the kinds that
 wait, the one whose last request is longest ago has the next turn, and at the
-start they go in this order. But once a request of one of the last two was out
-for a second or longer, as one that isn't answered is, a unit is next, and the
-other of the two goes after that unit. So neither a scan of many devices, nor a
-routine that sends one unit after another, stops the other two:
+start they go in this order. The time that a unit had the path is owed to the
+other two: the next unit goes once they had it for as long. But once a request
+of one of them was out for a second or longer, as one that isn't answered is, a
+unit is next, nothing is owed any more, and the other of the two goes after that
+unit. So neither a scan of many devices, nor a routine that sends one unit after
+another, stops the other two. As far as the rates go:
 
 - **A request of the application's own** waits for the one that is out, for
   the units that have begun, and then, for itself and for each own request that
@@ -15992,9 +16009,17 @@ routine that sends one unit after another, stops the other two:
   Where such requests go unanswered it can be two units, one after each.
 - **A hub's request** waits so for as many units and one own request each time.
 - **A unit's first request** waits so for one own request and one of a hub's
-  each time, only one of them unanswered. A unit doesn't follow another while
+  each time, or for more until they had the path for as long as the unit before,
+  and for only one that isn't answered. A unit doesn't follow another while
   one of the others waits. Where a unit that has begun leaves pauses between
   its requests, the others go in those too, before the next unit.
+
+An application that reads a silent device without a pause would hold up all
+others there. So after an own request there that wasn't answered, the next one
+to a device that left its last one unanswered waits for as long as that was out,
+while a unit or a hub's request to a device that answers wants the path. An
+answer ends that. Pause between two reads of such a device all the same: the
+values of a watch there get old beside it.
 
 A request of the application's own that isn't answered can take all the
 attempts it has. A hub's goes with as many as its device needs, one for nearly
@@ -16015,19 +16040,23 @@ for each such wait. Of those, the devices in doubt and the silent ones take
 turns in the same way.
 
 The gate and the turn are held until the answer, the error or the drop of
-the request's future. A request that nobody polls is never given the turn on
-the path, and loses it if it hasn't gone 250 ms after its place at the rates
-came, so it stops no network. One that waits for its place with the turn holds
-up the others to its network. Where a unit waits behind it, it takes its place
-as that unit's request would; else units to other devices without a pause can
-make this wait long. A Who-Is, a Who-Has and the BBMD reads go
+the request's future. A place waits for the request that it is given to, for
+50 ms at first, and then goes to another. It waits for twice as long each time
+that the same request misses one, up to 800 ms, and after the fifth no more. So
+one that nobody polls stops nothing, and costs the others 1.6 s at the most. **A
+request that waits has to be polled at least twice a second**: don't leave it in
+a `select!` or a stream while awaiting something else, or it can wait for very
+long while others fill the rate. A Who-Is, a Who-Has and the BBMD reads go
 to no single device: they take a place alone, so a discovery on a network
 doesn't wait behind a silent device there. A renewal of a managed COV
 subscription and a request made on the low-level client take no turn on the
 path: a request that has one can still wait for those in the client.
 
 A caller that paces requests of its own takes `limits.turn(&device).await?`
-for each and holds it for that one. For several with nothing of the
+for each and holds it for that one. It sends the request with
+`turn.send(request).await`, which gives what the request does and tells the
+limits whether the device answered. Without that a request that was out for a
+second or longer counts as unanswered. For several with nothing of the
 client's own to the device between them, as a log page's are, it makes the
 turn the next request's with `let turn = limits.again(turn).await?`: that
 keeps the gate, gives the path to whoever waits for it, and takes a new
@@ -16075,25 +16104,29 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   the future makes, as with `limits::charged`; a task it spawns doesn't. The
   requests go one at a time, joined ones too, each charged and recorded as
   if alone.
-- **The device.** Its gate is held from the first request to the end of the
-  future, dropped or done, so no poll, subscription, renewal, cancel or
-  other read of this client goes between. Behind a router the path isn't:
-  requests to other devices there go between them, but no more than the one
-  that is out goes before a request that waits. The request that is out when
+- **The device.** Its gate is held from when the first request's place comes to
+  the end of the future, dropped or done. Until then its other requests go on.
+  If one is out as that place comes, somebody else has it, and the unit claims
+  the device a second later. While the gate is held, no poll, subscription,
+  renewal, cancel or other read of this client goes between. Behind a router the
+  path isn't held: requests to other devices there go between them, but no more
+  than the one that is out goes before a request that waits. The request that is out when
   the unit comes ends first, and a renewal that waited already goes first.
-- **The rates.** Each request takes the next place that hasn't begun, under
-  its network's rate and the global one, and the places booked behind it
-  move back by one: the rates hold. No place is kept while an answer is
-  awaited. Before other requests come, in this order, the later requests of
-  a unit and the first request of one. So units that follow one another
-  without a pause can take the whole rate, and leave none of it to other
-  requests, a hub's polls included. A pause between them makes room.
+- **The rates.** The rates hold, and no place is kept while an answer is
+  awaited. The later requests of a unit go ahead of all others. But half of the
+  places stay with those while they wait: see
+  [the order of the requests](#the-order-of-the-requests).
+- **The wait for the first request** can be long among many units, and isn't
+  part of the longest time. The documentation of `Device::together` gives
+  numbers and the cases that take longest, one of them without an end
+  (#3290). A timeout of your own around the call limits it, and has to leave
+  room for it. That timeout alone doesn't tell whether something was sent: note
+  inside the future, just before its write, that it got there.
 - **The longest time.** `TogetherOptions::longest`, by default four times the
   client's APDU timeout with its retries, counts from when the unit has the
-  gate, and behind a router from when its first request could also have its
-  turn on the path. After it the gate is free, whether or not the future is
-  polled, and the future's next request fails. One that is out by then isn't
-  cut off. The call needs a Tokio runtime, whose task ends the longest time.
+  gate and its first place, behind a router with the path free. After it the
+  gate is free, whether or not the future is polled, and the future's next
+  request fails. One that is out by then isn't cut off. The call needs a Tokio runtime, whose task ends the longest time.
 - **A future nobody polls.** As with any request, one of the future's that is
   out keeps its device's gate until the future is polled on or dropped. So
   does a request to another device that waits for its turn there, once that
