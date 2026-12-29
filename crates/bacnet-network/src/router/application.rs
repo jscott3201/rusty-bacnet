@@ -1,7 +1,6 @@
 //! The router's application entity as a [`TransportPort`], so a stack built
-//! for one link, such as `bacnet-client`'s `BACnetClient` with its
-//! transaction state machine, runs on the router itself (#1808); or as two,
-//! so a client and a server share it (#2069).
+//! for one link runs on the router itself (#1808): a client, a server, or a
+//! node with both roles (#3191).
 //!
 //! # The seam
 //!
@@ -51,9 +50,8 @@ use bacnet_types::sync::MutexExt;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::application_feed::{Feed, outbound, slot};
-use super::application_replies::Plan;
-use super::application_transactions::Side;
+use super::application_feed::Feed;
+use super::application_replies::Replies;
 use super::dispatch::{Outputs, Shared};
 use super::originate::{OriginateFailure, originate, originate_attached};
 use super::replies::ReplyLifetime;
@@ -65,13 +63,18 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 
 /// The application entity of a running [`BACnetRouter`] as a
 /// [`TransportPort`] (#1808): give it to a stack that runs on a transport,
-/// such as `bacnet-client`'s `BACnetClient`, and the stack's requests go
-/// through the router's table, and its replies come back from the router.
+/// and the stack's requests go through the router's table, and its replies
+/// come back from the router. The stack is a client alone (`bacnet-client`'s
+/// `BACnetClient`), a server alone (`bacnet-server`'s `BACnetServer`), or a
+/// node with both roles (`bacnet-endpoint`'s `Node`, #3191), whose Device
+/// is then the router's own (Clause 6.1).
 ///
 /// Made by [`StartedRouter::into_application_port`], from the router's own
 /// local APDU receiver: the stack on the port gets every APDU the router
-/// delivers to its application. [`StartedRouter::into_application_ports`]
-/// makes two instead, for a client and a server ([`RouterApplicationPorts`]).
+/// delivers to its application, and a node shares them out between its
+/// roles. The port holds only a few of them: when the stack stops taking
+/// them, the router's local queue fills and drops, with its accounting.
+///
 /// A remote device is addressed by its network and MAC, as a routed device
 /// (with any MAC as the router's; the table picks the next hop), whether its
 /// network is directly attached or not. A device's reply carries its network
@@ -124,12 +127,14 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 /// port's own send that is too long for it fails with
 /// [`Error::SendTooLong`].
 ///
-/// [`TransportPort::stop`] closes the port's queue. Stopping the router
-/// closes its local receiver, which closes the port's queue too, and every
-/// later send fails with [`OriginateFailure::Stopped`]'s closed state, as
-/// does one made while the stop runs, once it has closed an egress queue
-/// (#2865). A stopped port or router is this side's own state, not a
-/// failure of a link: a client counts such a send as not attempted.
+/// [`TransportPort::stop`] closes the port's queue and lets go of the
+/// router's local receiver. The router runs on, and the port doesn't start
+/// again. Stopping the router closes its local receiver, which closes the
+/// port's queue too, and every later send fails with
+/// [`OriginateFailure::Stopped`]'s closed state, as does one made while the
+/// stop runs, once it has closed an egress queue (#2865). A stopped port or
+/// router is this side's own state, not a failure of a link: a client
+/// counts such a send as not attempted.
 ///
 /// ```no_run
 /// # use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
@@ -137,17 +142,20 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 /// # async fn run(ports: Vec<RouterPort<LoopbackTransport>>) -> Result<(), bacnet_types::error::Error> {
 /// let started = BACnetRouter::start(ports, RouterOptions::new()).await?;
 /// let (router, port, _controls) = started.into_application_port();
-/// // `BACnetClient::generic_builder().transport(port).build()` gives a
-/// // client whose requests the router originates.
+/// // `Node::builder(Prebuilt::new(port)).device(identity).start()` hosts the
+/// // router's Device, with a client beside it whose requests the router
+/// // originates. `BACnetClient::generic_builder().transport(port)` is the
+/// // client alone.
 /// # Ok(())
 /// # }
 /// ```
 pub struct RouterApplicationPort {
     outputs: Weak<Outputs>,
     shared: Arc<Shared>,
-    feed: Arc<Feed>,
-    /// `None` for the whole entity.
-    side: Option<Side>,
+    /// Only `start`, `stop`, `abort` and the drop lock it.
+    feed: std::sync::Mutex<Feed>,
+    /// The plans of the requests handed up, which their answers go by.
+    replies: Arc<Replies>,
     started: bool,
     local_mac: MacAddr,
     /// The router ports' smallest limits, as they change.
@@ -169,69 +177,6 @@ pub struct RouterApplicationPort {
     source: SourceSelection,
 }
 
-/// The router's application entity split between a client and a server
-/// (#2069), from [`StartedRouter::into_application_ports`]: give
-/// [`Self::client`] to a `BACnetClient` and [`Self::server`] to a
-/// `BACnetServer`, each with its `generic_builder`.
-///
-/// Both send as [`RouterApplicationPort`] does. What the router delivers is
-/// shared out by what it is:
-///
-/// - a Confirmed-Request goes to the server, except a
-///   ConfirmedCOVNotification or ConfirmedCOVNotificationMultiple, which
-///   goes to the client, and a
-///   ConfirmedEventNotification, which goes to both: the server's answer is
-///   sent and the client's dropped, unless the server's port can't take it
-///   (not started, stopped or full), when the client's answer is sent. A
-///   ConfirmedAuditNotification goes to the server alone;
-/// - an Unconfirmed-Request goes to both, so the client hears I-Am, I-Have
-///   and unconfirmed notifications, and the server Who-Is and Who-Has;
-/// - an answer (Simple-ACK, Complex-ACK, Error, Reject, and a Segment-ACK or
-///   Abort sent by the answering side) goes to the port whose stack sent the
-///   request, matched by device and invoke ID among requests open or closed
-///   within the last 10 seconds, or to the client when neither did. One the
-///   client could mistake for a request that went out under another ID is
-///   dropped;
-/// - a Segment-ACK or Abort sent by a requester goes to the server.
-///
-/// The two stacks choose invoke IDs on their own. When both have a request
-/// open to one device under the same ID, the later one goes out under
-/// another ID free for that device, and its answers come back under its own.
-/// Up to 1,024 requests are tracked, each for 60 seconds from its last
-/// segment, retry or answer; past that the least recently used goes. Each
-/// of the stacks' waits for one answer or segment, such as a client's APDU
-/// timeout, must be shorter than 60 seconds, or a late answer goes
-/// unmatched.
-///
-/// Each port's queue is small, and the router's local queue stays the one
-/// that fills and drops. A stack that stops taking what its port holds for
-/// 100 ms is taken as stalled: the other no longer waits for it, and what
-/// arrives for it is dropped while its queue is full. It holds the other up
-/// for at most 100 ms each time it frees a slot and stays full again.
-///
-/// ```no_run
-/// # use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
-/// # use bacnet_transport::loopback::LoopbackTransport;
-/// # async fn run(ports: Vec<RouterPort<LoopbackTransport>>) -> Result<(), bacnet_types::error::Error> {
-/// let started = BACnetRouter::start(ports, RouterOptions::new()).await?;
-/// let (router, ports, _controls) = started.into_application_ports();
-/// // `BACnetServer::generic_builder().transport(ports.server)` hosts a
-/// // device on the router; `BACnetClient::generic_builder()
-/// // .transport(ports.client)` reads others through it.
-/// # Ok(())
-/// # }
-/// ```
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct RouterApplicationPorts {
-    /// The port for the client: the answers to its requests, notifications
-    /// and every Unconfirmed-Request.
-    pub client: RouterApplicationPort,
-    /// The port for the server: the requests to the entity, the answers to
-    /// its own requests and every Unconfirmed-Request.
-    pub server: RouterApplicationPort,
-}
-
 impl<A: LocalApduReceiver, C> StartedRouter<A, C> {
     /// The router, its application entity as a [`TransportPort`] fed by
     /// the router's own local APDU receiver, raw or tracked, and the
@@ -246,39 +191,12 @@ impl<A: LocalApduReceiver, C> StartedRouter<A, C> {
         let port = self.router.application_port(self.apdus);
         (self.router, port, self.network_control)
     }
-
-    /// [`Self::into_application_port`], with the entity split between a
-    /// client and a server (#2069). See [`RouterApplicationPorts`], whose
-    /// invoke-ID tracking needs each stack's APDU and segment timeouts under
-    /// 60 seconds.
-    pub fn into_application_ports(self) -> (BACnetRouter, RouterApplicationPorts, Option<C>) {
-        let ports = self.router.application_ports(self.apdus);
-        (self.router, ports, self.network_control)
-    }
 }
 
 impl BACnetRouter {
     /// [`StartedRouter::into_application_port`], with `apdus`, which must
     /// be this router's own local receiver.
     pub(super) fn application_port<A: LocalApduReceiver>(&self, apdus: A) -> RouterApplicationPort {
-        let feed = Arc::new(Feed::new(apdus.into_source(), false));
-        self.port_on(feed, None)
-    }
-
-    /// [`StartedRouter::into_application_ports`], with `apdus`, which must
-    /// be this router's own local receiver.
-    pub(super) fn application_ports<A: LocalApduReceiver>(
-        &self,
-        apdus: A,
-    ) -> RouterApplicationPorts {
-        let feed = Arc::new(Feed::new(apdus.into_source(), true));
-        RouterApplicationPorts {
-            client: self.port_on(Arc::clone(&feed), Some(Side::Client)),
-            server: self.port_on(feed, Some(Side::Server)),
-        }
-    }
-
-    fn port_on(&self, feed: Arc<Feed>, side: Option<Side>) -> RouterApplicationPort {
         let local_mac = {
             let router = self.shared.engine.lock();
             let longest = router.ports().iter().map(|port| port.mac.as_slice()).fold(
@@ -298,8 +216,8 @@ impl BACnetRouter {
         RouterApplicationPort {
             outputs: self.outputs.clone(),
             shared: Arc::clone(&self.shared),
-            feed,
-            side,
+            feed: std::sync::Mutex::new(Feed::new(apdus.into_source())),
+            replies: Arc::default(),
             started: false,
             local_mac,
             limits,
@@ -360,35 +278,25 @@ impl RouterApplicationPort {
             return originate_attached(&self.outputs, &self.shared, &npdu, self.source)
                 .map_err(failure_error);
         };
-        let replies = &self.feed.replies[slot(self.side)];
-        match replies.plan_for(destination, npdu.payload) {
-            Some(Plan::Send(response)) => {
-                return replies
-                    .send(&response, npdu.payload, npdu.expecting_reply, npdu.priority)
-                    .await;
-            }
-            // The server answers this one.
-            Some(Plan::Silenced) => return Ok(()),
-            None => {}
+        if let Some(response) = self.replies.plan_for(destination, npdu.payload) {
+            return self
+                .replies
+                .send(&response, npdu.payload, npdu.expecting_reply, npdu.priority)
+                .await;
         }
-        let apdu = match (self.side, &self.feed.transactions) {
-            (Some(side), Some(transactions)) => {
-                outbound(transactions, side, destination, npdu.payload)?
-            }
-            _ => npdu.payload.into(),
-        };
-        let mut request = Request::new(destination, &apdu);
+        let mut request = Request::new(destination, npdu.payload);
         request.expecting_reply = npdu.expecting_reply;
         request.priority = npdu.priority;
         request.source = self.source;
         originate(&self.outputs, &self.shared, &request).map_err(failure_error)
     }
 
-    /// Detach from the feed, which lets go of its sender to this port's
-    /// receive channel, and abort the limit follower: what a stop, an abort
-    /// and a drop all do.
+    /// End the feed, which closes this port's receive channel and lets go of
+    /// the router's local receiver, and the limit follower: what a stop, an
+    /// abort and a drop all do.
     fn end_tasks(&self) {
-        self.feed.detach(slot(self.side));
+        let feed = std::mem::take(&mut *self.feed.locked());
+        drop(feed);
         let follow = self.follow.locked().take();
         if let Some(task) = follow {
             task.abort();
@@ -398,7 +306,7 @@ impl RouterApplicationPort {
     /// How many reply plans the port keeps now.
     #[cfg(test)]
     pub(super) fn saved_replies(&self) -> usize {
-        self.feed.replies[slot(self.side)].len()
+        self.replies.len()
     }
 }
 
@@ -411,7 +319,6 @@ impl Drop for RouterApplicationPort {
 impl std::fmt::Debug for RouterApplicationPort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RouterApplicationPort")
-            .field("side", &self.side)
             .field("local_mac", &self.local_mac)
             .field("max_npdu", &self.max_npdu())
             .field("source", &self.source)
@@ -421,7 +328,12 @@ impl std::fmt::Debug for RouterApplicationPort {
 }
 
 impl TransportPort for RouterApplicationPort {
+    /// A second start is refused: while the port runs, as already started;
+    /// once it was stopped, as closed, since it doesn't start again (#1833).
     async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
+        if self.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(bacnet_transport::port::stopped_for_good());
+        }
         if std::mem::replace(&mut self.started, true) {
             return Err(Error::state(
                 Lifecycle::AlreadyStarted,
@@ -442,7 +354,8 @@ impl TransportPort for RouterApplicationPort {
                 }
             }
         }));
-        Ok(self.feed.attach(slot(self.side)))
+        let replies = Arc::clone(&self.replies);
+        Ok(self.feed.get_mut_locked().start(replies))
     }
 
     /// Stop through a shared reference (#2617): every later send fails with

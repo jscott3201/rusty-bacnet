@@ -11,12 +11,6 @@
 //! SADR as the stack sees them) and the invoke ID, and sends the answer
 //! through it: from the endpoint that was asked, back along the path the
 //! request took, as the server does for its own replies.
-//!
-//! A ConfirmedEventNotification goes to both stacks on
-//! [split ports](super::RouterApplicationPorts), and the server's answer is
-//! the one sent: the client's port keeps a silenced plan for it, which
-//! swallows the client's answer. When the server's port can't take the
-//! notification, the client's port keeps the real plan instead.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -47,18 +41,8 @@ struct Saved {
     network: u16,
     mac: MacAddr,
     invoke_id: u8,
-    /// `None` when another stack answers it.
-    response: Option<RouterResponse>,
+    response: RouterResponse,
     saved_at: Instant,
-}
-
-/// What becomes of an answer to a request the port received.
-#[derive(Debug)]
-pub(super) enum Plan {
-    /// Send it through the request's saved plan.
-    Send(RouterResponse),
-    /// Drop it: the other stack answers the request.
-    Silenced,
 }
 
 /// The saved plans of the requests the port received, and the owner of the
@@ -86,17 +70,6 @@ impl Replies {
     /// the server matches it to its live session first, and every segment
     /// used to move the plan anyway.
     pub(super) fn save(&self, network: u16, mac: &[u8], apdu: &[u8], response: RouterResponse) {
-        self.keep(network, mac, apdu, Some(response));
-    }
-
-    /// Keep a silenced plan for the Confirmed-Request `apdu` from `network`
-    /// and `mac`, which the other stack answers: this port's answer to it
-    /// is dropped.
-    pub(super) fn silence(&self, network: u16, mac: &[u8], apdu: &[u8]) {
-        self.keep(network, mac, apdu, None);
-    }
-
-    fn keep(&self, network: u16, mac: &[u8], apdu: &[u8], response: Option<RouterResponse>) {
         // Confirmed-Request: the invoke ID is its third octet.
         let &[first, _, invoke_id, ..] = apdu else {
             return;
@@ -145,7 +118,7 @@ impl Replies {
     /// transaction takes the plan with it; a Segment-ACK or a segment with
     /// more to follow leaves it for the rest, renewed and at the back of the
     /// queue.
-    pub(super) fn plan_for(&self, destination: Address<'_>, apdu: &[u8]) -> Option<Plan> {
+    pub(super) fn plan_for(&self, destination: Address<'_>, apdu: &[u8]) -> Option<RouterResponse> {
         let (&first, &invoke_id) = (apdu.first()?, apdu.get(1)?);
         let as_server = first & 0x01 != 0;
         let ends = match first >> 4 {
@@ -164,18 +137,15 @@ impl Replies {
                 && entry.invoke_id == invoke_id
         })?;
         let mut entry = saved.remove(index)?;
-        let response = if ends {
-            entry.response
-        } else {
-            // Still going: its lifetime counts from this answer, and it goes
-            // to the back of the queue, so a long segmented exchange keeps
-            // its plan.
-            entry.saved_at = now;
-            let response = entry.response.clone();
-            saved.push_back(entry);
-            response
-        };
-        Some(response.map_or(Plan::Silenced, Plan::Send))
+        if ends {
+            return Some(entry.response);
+        }
+        // Still going: its lifetime counts from this answer, and it goes to
+        // the back of the queue, so a long segmented exchange keeps its plan.
+        entry.saved_at = now;
+        let response = entry.response.clone();
+        saved.push_back(entry);
+        Some(response)
     }
 
     /// Send `apdu` through `response`'s plan, and wait for the router to
