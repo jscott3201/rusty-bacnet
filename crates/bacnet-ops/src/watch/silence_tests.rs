@@ -31,6 +31,7 @@ mod notes;
 mod object;
 mod probes;
 mod random;
+mod renewals;
 mod size;
 mod split;
 mod starts;

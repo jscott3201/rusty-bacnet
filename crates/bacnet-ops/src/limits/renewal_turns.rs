@@ -63,6 +63,16 @@ impl RequestLimits {
         Arc::new(self.turns_at(device, Some(tries.clone())))
     }
 
+    /// The hub knows that `device` may not answer: its renewals wait.
+    pub(crate) fn renewals_wait(&self, device: &DeviceAddress) {
+        self.device_gate(device).doubt(true);
+    }
+
+    /// `device` answered: its renewals go.
+    pub(crate) fn renewals_go(&self, device: &DeviceAddress) {
+        self.device_gate(device).doubt(false);
+    }
+
     fn turns_at(&self, device: &DeviceAddress, hub: Option<Tries>) -> Turns {
         Turns {
             queue: Arc::clone(&self.queue),

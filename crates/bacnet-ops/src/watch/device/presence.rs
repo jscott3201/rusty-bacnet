@@ -423,6 +423,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.known = true;
         self.line.owed = false;
         self.line.name_last = false;
+        self.inner.client.limits().renewals_go(&self.address);
         if was == Presence::Silent {
             self.came_back();
         }
@@ -481,6 +482,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let turns = !self.line.is_silent();
         let now = Instant::now();
         self.line.silence(backoff, now);
+        self.inner.client.limits().renewals_wait(&self.address);
         self.search.forget();
         self.service.forget();
         self.ops.retain(|op| !matches!(op, Op::Service(_)));
