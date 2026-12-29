@@ -468,8 +468,10 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
             unanswered: 0,
             found: &mut found,
             proven: (0, 0),
+            served: 0,
         };
         let all = rest.rows(&mut read, left, before, failed.0).await;
+        read.answered = read.answered.max(rest.served);
         if rest.unproven() {
             // First what the device answered just now, and last what it
             // didn't since.
@@ -529,6 +531,9 @@ struct Rest<'a, K, T: TransportPort + 'static> {
     /// How many of the silent rows and properties found the device has
     /// answered something after.
     proven: (usize, usize),
+    /// The most properties of a row that it answered in one
+    /// ReadPropertyMultiple.
+    served: usize,
 }
 
 impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
@@ -642,6 +647,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
             {
                 Ok(mut read) => {
                     self.answered();
+                    self.served = self.served.max(row.wanted.len());
                     let read = read.pop().map_or(Err(Missing), |(_, read)| read);
                     return Alone::Read(read, true);
                 }

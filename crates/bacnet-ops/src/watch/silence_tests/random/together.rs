@@ -39,6 +39,11 @@ use drawn::{Drawn, Large, Question, Request, asked};
 /// The seeds of the runs in CI.
 const SEEDS: Range<u64> = 0..120;
 
+/// Those of the first 12,000 that found a loss counted for the size by
+/// mistake (three), a last step that held up a poll, and one that went
+/// although the device had answered a row of a lost poll.
+const FOUND: [Run; 5] = [(142, 0), (277, 0), (562, 0), (207, 0), (9797, 0)];
+
 /// No device's requests go out later than this for the hub's own work.
 const SLACK: Duration = TICK;
 
@@ -237,7 +242,12 @@ impl Judge<'_> {
         // No poll, nor a row of one asked by itself.
         let row = self.poll.contains(&input) && self.drawn.single.contains(&input);
         let polls = request.question || row;
-        if self.takes || request.service != RPM || request.properties > 1 || polls {
+        if request.service != RPM || request.properties > 1 || polls {
+            return false;
+        }
+        if self.takes {
+            let all = self.drawn.single.contains(&input) || self.drawn.missing.contains(&input);
+            assert!(all, "{what}: it takes the service: {request:?}");
             return false;
         }
         assert!(self.answer.contains(&input), "{what}: {request:?}");
@@ -810,7 +820,7 @@ async fn run((seed, _): Run) {
 /// Each fourth run from the one of number `quarter`: in one test, all of them
 /// take a minute on a slow machine.
 fn first_reads_go_together(quarter: usize) {
-    passes(runs(&[], SEEDS, 0).skip(quarter).step_by(4), run);
+    passes(runs(&FOUND, SEEDS, 0).skip(quarter).step_by(4), run);
 }
 
 #[test]
