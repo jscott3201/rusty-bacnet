@@ -57,7 +57,7 @@ pub struct AccessRightsObject {
     oid: ObjectIdentifier,
     name: String,
     description: String,
-    global_identifier: u64,
+    global_identifier: u32,
     enable: bool,
     positive_access_rules: Vec<BACnetAccessRule>,
     negative_access_rules: Vec<BACnetAccessRule>,
@@ -353,7 +353,7 @@ impl BACnetObject for AccessRightsObject {
                 ObjectType::ACCESS_RIGHTS.to_raw(),
             )),
             p if p == PropertyIdentifier::GLOBAL_IDENTIFIER => {
-                Ok(PropertyValue::Unsigned(self.global_identifier))
+                Ok(PropertyValue::Unsigned(self.global_identifier.into()))
             }
             // Table 12-39's Enable row is property 133, which the enum names
             // after the log objects' Enable.
@@ -392,12 +392,11 @@ impl BACnetObject for AccessRightsObject {
         }
         match property {
             p if p == PropertyIdentifier::GLOBAL_IDENTIFIER => {
-                if let PropertyValue::Unsigned(v) = value {
-                    self.global_identifier = v;
-                    Ok(())
-                } else {
-                    Err(common::invalid_data_type_error())
-                }
+                let PropertyValue::Unsigned(raw) = value else {
+                    return Err(common::invalid_data_type_error());
+                };
+                self.global_identifier = common::u64_to_u32(raw)?;
+                Ok(())
             }
             // Table 12-39 makes Enable and both rule arrays R rows and
             // Accompaniment an O row, so taking their writes is this
