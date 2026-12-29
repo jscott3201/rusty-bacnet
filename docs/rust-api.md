@@ -5309,6 +5309,15 @@ router.stop().await?;
   refused at build, and so is an Audit recipient provisioned as a link address
   (#3191). A write of such a recipient at run time is refused as one without a
   route.
+- An Audit recipient can also be an address with the number of one of the
+  router's networks. It needs no binding: its records go to that station on
+  that network, whatever the length of its MAC there (#3291). An address on a
+  network the router is not on has no route, and a write of one is refused; bind
+  a Device there instead.
+- A Notification Class recipient can't be a link address on the port either: a
+  `Recipient_List` holding one is refused when it is written. Give the address
+  its network's number, or name a Device
+  ([Constructed property framing](#constructed-property-framing), #3291).
 - The port is for one start, and a start that is refused spends it too: a
   `NodeBuilder` that refuses its `build` or `start`, and a `Node` whose link
   had started, hand back the database without the port. Restart the router
@@ -6893,6 +6902,16 @@ framing, through the shared `bacnet-encoding` codecs.
   `RecipientLookupOutcome::RecipientListTooLong`, and the transition reaches
   none of its destinations. A Notification Forwarder's Recipient_List takes the
   same writes, with the same cap.
+  On a router's application port the server refuses a list holding a link address
+  (network 0 and a MAC), which names no one station on the router's networks, so
+  that nothing could be sent to it (#3291). WriteProperty,
+  WritePropertyMultiple, AddListElement and an initial value of CreateObject
+  answer PROPERTY / VALUE_OUT_OF_RANGE, the last two with the position of the
+  element or initial value; `write_local` fails with `Error::InvalidConfig`,
+  whose text says to name the recipient's network. The stored list stays, and no
+  refused one is saved. A list the application gives the class itself, or one
+  loaded from storage, isn't checked: the port refuses each send to such an
+  address. A Notification Forwarder's lists aren't checked either.
 - **Notification Forwarder `Subscribed_Recipients`** is a BACnetLIST of
   BACnetEventNotificationSubscription (Clause 12.51.9): a recipient, a process
   identifier, a confirmation flag and the minutes the entry has left, under
