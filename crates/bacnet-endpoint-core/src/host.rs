@@ -78,16 +78,11 @@ pub trait NodeIngress {
     /// [`LinkReceivers::local_mac`].
     fn link_unicast_facts(&self) -> Option<(MacAddr, GroupDestinations)>;
 
-    /// Whether the transport is a router's application port, which is on
-    /// each of the router's networks
-    /// ([`TransportPort::attached_networks`]), so that a link address alone
-    /// names no station on it (#3191).
-    fn on_a_routers_port(&self) -> bool;
-
     /// The numbers of the networks the link's transport is directly
     /// attached to when it has no link of its own
     /// ([`TransportPort::attached_networks`]): a router's application port
-    /// is on each of the router's networks. Empty on any other link.
+    /// is on each of the router's networks, so that a link address alone
+    /// names no station on it (#3191). Empty on any other link.
     fn attached_networks(&self) -> &[u16];
 
     /// Pre-bind B/IP registration capability, with the configured mode.

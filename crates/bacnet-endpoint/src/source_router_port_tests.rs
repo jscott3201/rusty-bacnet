@@ -60,13 +60,31 @@ fn names_no_station(error: &Error) -> bool {
         if why.to_string().contains("Audit recipient") && why.to_string().contains("by its network"))
 }
 
-/// Confirmed records reach Device 999 on one of the router's networks, and
-/// its answers complete them: a record it leaves unanswered sets
-/// COMMUNICATION_FAILURE, and the next, answered, clears it.
+/// Confirmed records reach Device 999, bound on one of the router's
+/// networks.
 #[tokio::test(start_paused = true)]
 async fn a_routed_binding_delivers_from_a_routers_port() {
+    confirmed_records_complete(None).await;
+}
+
+/// Confirmed records reach an Address on one of the router's networks, with
+/// no Device bound at all (#3291).
+#[tokio::test(start_paused = true)]
+async fn an_address_recipient_takes_confirmed_records_on_a_routers_port() {
+    confirmed_records_complete(Some(address(2, &STATION))).await;
+}
+
+/// Confirmed records reach [`STATION`] on network 2, and its answers
+/// complete them: a record it leaves unanswered sets COMMUNICATION_FAILURE,
+/// and the next, answered, clears it. The recipient is the `address` given,
+/// or else Device 999, bound there.
+async fn confirmed_records_complete(address: Option<BACnetRecipient>) {
     let (mut router, port, [_quiet, station]) = router().await;
     let mut db = provisioned();
+    let binds_a_device = address.is_none();
+    if let Some(address) = address {
+        provision(&mut db, address);
+    }
     let mut resets = AuditOperationFlags::empty();
     resets.insert(AuditOperation::DEVICE_RESET);
     db.get_mut(&selected())
@@ -82,7 +100,7 @@ async fn a_routed_binding_delivers_from_a_routers_port() {
             None,
         )
         .unwrap();
-    let mut node = Node::builder(Prebuilt::new(port))
+    let mut builder = Node::builder(Prebuilt::new(port))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .requests(
             RequestSettings::new()
@@ -91,15 +109,15 @@ async fn a_routed_binding_delivers_from_a_routers_port() {
         )
         .database(db)
         .server(allowing())
-        .source_audit_reporter(selected())
-        .source_audit_routed_device_binding(
+        .source_audit_reporter(selected());
+    if binds_a_device {
+        builder = builder.source_audit_routed_device_binding(
             oid(ObjectType::DEVICE, 999),
             2,
             MacAddr::from_slice(&STATION),
-        )
-        .start()
-        .await
-        .unwrap();
+        );
+    }
+    let mut node = builder.start().await.unwrap();
     let mut peer = NetworkLayer::new(station);
     let mut rx = peer.start().await.unwrap();
 
@@ -186,7 +204,7 @@ async fn a_recipient_at_a_link_address_is_refused_on_a_routers_port() {
 /// Written while the node runs, a recipient with no route is refused and
 /// the value stays: one with no network number, and one on a network the
 /// router is not on. One naming a network the router is on is written: it
-/// is a station on that network (#3191).
+/// is a station on that network (#3291).
 #[tokio::test(start_paused = true)]
 async fn a_recipient_with_no_route_is_not_written_on_a_routers_port() {
     let (mut router, port, _links) = router().await;
@@ -224,7 +242,7 @@ async fn a_recipient_with_no_route_is_not_written_on_a_routers_port() {
 
 /// Provisioned with the number of a network the router is on, an Address
 /// recipient is delivered to that station on that network, whatever the
-/// length of its MAC there (#3191). Here the router joins a B/IP-shaped
+/// length of its MAC there (#3291). Here the router joins a B/IP-shaped
 /// network 1, with six-octet MACs, and an MS/TP-shaped network 2, with
 /// one-octet MACs: the application port's own MAC is the longer, six-octet
 /// one, so the one-octet MAC is shorter than it.
