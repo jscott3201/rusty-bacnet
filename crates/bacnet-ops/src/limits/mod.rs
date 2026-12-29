@@ -544,6 +544,9 @@ mod renewal_tests;
 mod renewal_turns_tests;
 
 #[cfg(test)]
+mod renewal_doubt_tests;
+
+#[cfg(test)]
 mod renewal_gate_tests;
 
 #[cfg(test)]

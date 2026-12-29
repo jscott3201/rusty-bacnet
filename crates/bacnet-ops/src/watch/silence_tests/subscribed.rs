@@ -398,8 +398,9 @@ async fn one_check_unanswered_changes_nothing() {
 /// A hub that only subscribes, to 16 points of a device that goes silent.
 /// The first check left unanswered has the device asked, and all of them are
 /// unreachable together. Without checks before the renewals nothing notices
-/// it till then. Those are due at once, and some of them go between the
-/// probes and are lost too.
+/// it till then: the first renewal is lost, and its point is unreachable. The
+/// others wait for what the probes find, and are unreachable together, with
+/// their subscriptions kept (#3241).
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_with_only_subscribed_points_is_noticed() {
     let checks = [Some(MINUTE), None, Some(5 * MINUTE)];
@@ -422,19 +423,28 @@ async fn a_silent_device_with_only_subscribed_points_is_noticed() {
             let now = leases.iter().filter(|lease| is_unreachable(lease)).count();
             gone.resize(now.max(gone.len()), from.elapsed());
         }
+        let lapsed = |lease: &&Lease| matches!(lease.snapshot().why, Some(Why::Lapsed(_)));
+        let lapsed = leases.iter().filter(lapsed).count();
         // The start and the looks take a second at most.
         let near = |at: Duration, secs: u64| at.as_secs().abs_diff(secs) <= 1;
-        let (first, last) = (gone[0], gone[15]);
-        if check_every == Some(MINUTE) {
-            // The check read, its timeout, and an ask for each timeout.
-            assert!(near(first, 60 + 3 + 2 * 3), "{gone:?}");
+        let (first, second, last) = (gone[0], gone[1], gone[15]);
+        // The check read, or the renewals a minute before the lifetime ends.
+        let checked = check_every == Some(MINUTE);
+        let lost = if checked { 60 } else { 240 };
+        // Its timeout, a read of the point whose renewal was lost, and an ask
+        // for each timeout.
+        let read = if checked { 0 } else { 3 };
+        assert!(
+            near(last, lost + 3 + read + 2 * 3),
+            "{check_every:?}: {gone:?}"
+        );
+        assert_eq!(second, last, "{check_every:?}: all at once");
+        if checked {
             assert_eq!(first, last, "all at once");
         } else {
-            // The renewals are due a minute before the lifetime ends.
-            assert!(near(first, 240 + 3), "{check_every:?}: {gone:?}");
-            let each = MINUTE * 4 + 16 * case.one + Duration::from_secs(1);
-            assert!(last < each, "{check_every:?}: {gone:?}");
+            assert!(near(first, lost + 3), "{check_every:?}: {gone:?}");
         }
+        assert_eq!(lapsed, usize::from(!checked), "{check_every:?}");
         drop(leases);
         settle().await;
         case.lab.stop().await;

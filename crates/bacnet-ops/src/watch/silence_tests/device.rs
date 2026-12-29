@@ -250,17 +250,23 @@ async fn a_device_the_client_forgot_stays_unreachable(requests: Requests) {
             let leases = case.watch(3);
             tokio::time::sleep(Duration::from_secs(30)).await;
             case.lab.quirks.muted.store(true, Ordering::Relaxed);
-            // A subscribed point's renewal fails first.
+            // A subscribed point's renewal fails first. The others' wait, and
+            // fail before their subscriptions end.
             wait(Duration::from_secs(400), "silent", || {
                 leases.iter().all(is_unreachable)
             })
             .await;
-            let why: Vec<_> = leases.iter().map(|l| l.snapshot().why).collect();
-            assert!(why.iter().all(|why| match why {
-                Some(Why::Lapsed(_)) => subscribe,
-                Some(Why::PollOnly) => !subscribe,
-                _ => false,
-            }));
+            let reasons = || leases.iter().map(|lease| lease.snapshot().why);
+            wait(Duration::from_secs(60), "over", || {
+                let mut all = reasons();
+                all.all(|why| match why {
+                    Some(Why::Lapsed(_)) => subscribe,
+                    Some(Why::PollOnly) => !subscribe,
+                    _ => false,
+                })
+            })
+            .await;
+            let why: Vec<_> = reasons().collect();
             let until = Instant::now() + Duration::from_secs(25 * 60);
             while Instant::now() < until {
                 assert!(leases.iter().all(is_unreachable));

@@ -9,12 +9,21 @@
 //! out is repeated. The path is free for the others between two, where a
 //! renewal to a silent device held it for all of its timeouts. It keeps its
 //! place in line, by which it was due.
+//!
+//! **A device in doubt.** As a renewal of a hub's goes unanswered, the others
+//! of its device wait ([`DeviceGate::doubt`]): of a device that is gone each
+//! would fail after timeouts of its own, and end its subscription. The hub's
+//! probes find out, and any answer lets them go. That is the hub's to say, or
+//! a later attempt's that is answered. They wait for no longer than three
+//! quarters of their margins, so that a device which is slow to come back, or
+//! was found silent, keeps its subscriptions if it answers by then.
 
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use bacnet_client::client::{DueRenewal, RenewalTurn, RenewalTurns, RenewalWait};
 use bacnet_types::error::Error;
+use tokio::time::Instant;
 
 use super::gate::DeviceGate;
 use super::queue::Queue;
@@ -44,7 +53,8 @@ impl RequestLimits {
     }
 
     /// [`renewals`](Self::renewals) for a watch hub, which knows by `tries` how
-    /// often the device's requests have to be sent.
+    /// often the device's requests have to be sent, and says when the doubt
+    /// about it is over.
     pub(crate) fn hub_renewals(
         &self,
         device: &DeviceAddress,
@@ -83,6 +93,8 @@ impl std::fmt::Debug for Turns {
 #[derive(Clone, Copy)]
 struct Asked {
     renewal: Renewal,
+    /// Until when it waits while its device is in doubt.
+    patient_until: Instant,
     /// How often it was sent so far, and may be in all.
     sent: u8,
     budget: NonZeroU8,
@@ -100,6 +112,7 @@ impl Asked {
                 urgent: due.due + margin / 2,
                 ends: due.ends,
             },
+            patient_until: due.due + margin * 3 / 4,
             sent: 0,
             budget: due.attempts,
         }
@@ -124,10 +137,23 @@ impl Turns {
     /// The next turn of the renewal that `asked`; never, if none comes in
     /// time.
     async fn comes(&self, asked: &Asked) -> Turn {
-        match renewals::turn(&self.queue, asked.renewal, &self.gate).await {
-            Some(turn) => turn,
-            // Its subscription ends: the client knows when.
-            None => std::future::pending().await,
+        // One that went already is what the others wait for.
+        let until = Some(asked.patient_until).filter(|_| asked.sent == 0);
+        loop {
+            if let Some(until) = until {
+                self.gate.trusted(until).await;
+            }
+            tokio::select! {
+                // Asked first: the doubt begins before the gate is free, so
+                // none goes that could have known.
+                biased;
+                () = self.gate.doubted(until) => {}
+                turn = renewals::turn(&self.queue, asked.renewal, &self.gate) => match turn {
+                    Some(turn) => return turn,
+                    // Its subscription ends: the client knows when.
+                    None => std::future::pending().await,
+                },
+            }
         }
     }
 
@@ -174,7 +200,15 @@ impl RenewalTurn for Held {
             mut asked,
             attempts,
         } = *self;
-        out.ends(Became::of(result));
+        let gate = &turns.gate;
+        let became = Became::of(result);
+        match became {
+            Became::Answered => gate.doubt(false),
+            Became::Unanswered if turns.hub.is_some() => gate.doubt(true),
+            Became::Unanswered | Became::Unsent => {}
+        }
+        // Not before that: the others go as this lets go of the device.
+        out.ends(became);
         asked.sent = asked.sent.saturating_add(attempts?.get());
         let again = result.is_err_and(timed_out) && asked.sent < asked.budget.get();
         again.then(|| turns.waits(asked))
