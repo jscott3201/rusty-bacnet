@@ -58,12 +58,13 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// **Units leave half of the places to the others that wait.** A place
     /// that a unit takes while another request could have gone is owed to
-    /// those, and the next unit begins once nothing is owed. After eight
-    /// places of units in a row one other request goes between. So polls go
-    /// on however many units follow one another. Behind a router the same
-    /// holds for the time that a unit has the path to its network. None of
-    /// this is for one device: two callers that keep units to the same one
-    /// going, each longer than a second, let no other request to it between.
+    /// those, and the next unit begins once nothing is owed, or while none of
+    /// them can go. After eight places of units in a row one other request
+    /// goes between. So polls go on however many units follow one another.
+    /// Behind a router the same holds for the time that a unit has the path
+    /// to its network. None of this is for one device: two callers that keep
+    /// units to the same one going, each longer than a second, let no other
+    /// request to it between.
     ///
     /// # How long the first request can wait
     ///
@@ -89,11 +90,20 @@ impl<T: TransportPort + 'static> Device<T> {
     /// (#3290): it waited 2 to 12 s at ten requests a second. It can wait for
     /// longer
     ///
-    /// - if its answers take much longer than the others' there, which then
-    ///   have the path for as long as it had: nine requests answered in
-    ///   900 ms, beside reads answered in 150 ms, waited 53 s;
+    /// - if its answers take much longer than the others' there. These then
+    ///   have the path for as long as the unit before had it, and need a
+    ///   place for each request: so the wait is about the time that unit had
+    ///   the path, divided by the time of one of the others' answers, times
+    ///   the time from one of their places to the next. Nine requests
+    ///   answered in 900 ms had it for 8.1 s, which is 54 reads answered in
+    ///   150 ms; beside one routine of local units of nine these have a
+    ///   place a second, and the unit waited 53 s. That is an example, not a
+    ///   limit: quicker reads, a lower rate or longer units make it minutes;
     /// - if many came before it, as units begin in the order they were asked
-    ///   for: behind 200 local units of nine it waited 245 s.
+    ///   for: 200 local units of nine that came at once took 200 s, and it
+    ///   went just after them. How long units ran before it came makes no
+    ///   difference: it waits for about as many of the others' requests as
+    ///   the longest of them made.
     ///
     /// For a limit on the whole wait put a timeout of your own around the
     /// call, one that leaves room for it. Dropped while it waits, the unit
