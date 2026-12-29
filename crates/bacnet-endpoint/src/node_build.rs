@@ -428,6 +428,16 @@ impl Prepared {
             sc_ports: _,
         } = self;
         let settings = *settings;
+        // On a router's application port the node is on each of the router's
+        // networks, where a link address alone names no station (#2601).
+        if !settings.bindings.is_empty() && !transport.attached_networks().is_empty() {
+            let error = refused(
+                "source_audit_device_binding(): a link address names no station on a router's \
+                 application port; bind the Device by its network with \
+                 source_audit_routed_device_binding()",
+            );
+            return Err(start_refused(error, settings.database));
+        }
         let config = NodeConfig {
             queue_capacity: settings.queue_capacity,
             requests: settings.requests,

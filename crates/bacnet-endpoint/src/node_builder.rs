@@ -555,7 +555,11 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// has started ([`Prebuilt`](bacnet_transport::link::Prebuilt),
     /// B/IPv6) is checked as far as it is known, and again by the start: a
     /// B/IPv6 binding to the node's own VMAC starts, and the Reporter reads
-    /// CONFIGURATION_ERROR.
+    /// CONFIGURATION_ERROR. On a router's application port every such
+    /// binding is refused with [`Error::InvalidConfig`], since the port is
+    /// on each of the router's networks: bind the Device by its network
+    /// with
+    /// [`source_audit_routed_device_binding`](Self::source_audit_routed_device_binding).
     pub fn source_audit_device_binding(mut self, device: ObjectIdentifier, peer: L::Peer) -> Self {
         self.settings.bindings.push((device, L::peer_mac(&peer)));
         self
