@@ -261,6 +261,41 @@ impl<T: TransportPort + 'static> Device<T> {
         Some(Probes::of_the_proof(usize::from(count), in_full, tries))
     }
 
+    /// The next probe of a silent instance, which is to go with every attempt
+    /// the client's settings allow, or not, by its number.
+    ///
+    /// That is for one alone at its address. While another scheduler is there,
+    /// for another instance or for the points of the address alone, its
+    /// requests wait for this one at the device's gate. So it goes as often as
+    /// the instance's requests had to be when it last answered, which is once
+    /// for nearly every device, and with every attempt once an hour: a device
+    /// that got slower in its silence than one timeout is found by that. The
+    /// schedulers of a hub with other settings, on the same client, aren't
+    /// seen.
+    pub(super) fn silent_proof(&self, in_full: bool) -> Option<Probes<u32>> {
+        self.exact.as_ref()?;
+        let in_full = match self.is_alone_there() {
+            true => in_full,
+            false => self.line.hourly.is_some_and(|at| at <= Instant::now()),
+        };
+        self.proofs(1, in_full)
+    }
+
+    /// The probe with every attempt goes as its hour is over, and not after
+    /// the wait that is on then.
+    pub(super) fn probe_hourly(&mut self) {
+        if self.exact.is_some() && !self.is_alone_there() {
+            self.line.by_the_hour(Instant::now());
+        }
+    }
+
+    /// Whether the hub has no other scheduler at the address.
+    pub(super) fn is_alone_there(&self) -> bool {
+        let table = self.inner.registry.table();
+        let exact = table.exact_at(&self.address).count();
+        exact + usize::from(table.devices.contains_key(&self.address)) <= 1
+    }
+
     /// Whether the proof is to go alone at `now`, the device being there for
     /// all that is known.
     pub(super) fn proof_due(&mut self, now: Instant) -> bool {

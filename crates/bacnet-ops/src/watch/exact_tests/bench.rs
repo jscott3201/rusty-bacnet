@@ -31,13 +31,18 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::super::hub::{Hub, Lease, Phase, Snapshot, WatchOptions};
-use super::super::test_lab::{RP, RPM, SUBSCRIBE_COV, oid};
+use super::super::test_lab::{oid, routed, routed_at};
 use super::super::{Binding, Point, PointOptions, Watched, Why};
 use crate::DeviceAddress;
 use crate::client::Client;
 use crate::device::test_bus::failure::Failure;
 use crate::format::RawRow;
 use crate::limits::RequestLimits;
+
+mod asks;
+
+pub(super) use asks::Asks;
+use asks::asks;
 
 /// The instance the points name, the right device's.
 pub(super) const N: u32 = 700;
@@ -46,9 +51,44 @@ pub(super) const OTHER: u32 = 800;
 
 const MAC: [u8; 1] = [2];
 
-/// The address everything happens at.
+/// The address everything happens at, but for a test behind a router.
 pub(super) fn here() -> DeviceAddress {
     DeviceAddress::local(&MAC).unwrap()
+}
+
+/// Where the address of a bench is, and the client's settings.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Site {
+    /// It is [`routed_at`], behind the router at the MAC that is the device's
+    /// otherwise.
+    pub(super) routed: bool,
+    pub(super) timeout: Duration,
+    pub(super) retries: u8,
+}
+
+impl Site {
+    /// On the local link: requests are sent once, and each has a second.
+    pub(super) const QUICK: Self = Self {
+        routed: false,
+        timeout: Duration::from_secs(1),
+        retries: 0,
+    };
+
+    pub(super) fn at(self) -> DeviceAddress {
+        match self.routed {
+            true => routed_at(),
+            false => here(),
+        }
+    }
+
+    /// The network header of what comes from there.
+    fn header(self) -> BytesMut {
+        match self.routed {
+            // With the device's network and address as the source.
+            true => BytesMut::from(&[1u8, 0x08, 0, 9, 1, 7][..]),
+            false => BytesMut::from(&[1u8, 0][..]),
+        }
+    }
 }
 
 /// How a device answers a ReadPropertyMultiple.
@@ -129,44 +169,6 @@ impl Unit {
     }
 }
 
-/// What a request asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Asks {
-    /// The Object_Identifier of this instance's Device object, by
-    /// ReadProperty.
-    Proof(u32),
-    /// The same of the wildcard instance.
-    Wildcard,
-    /// A property, by ReadProperty.
-    Value(ObjectIdentifier, PropertyIdentifier),
-    /// By ReadPropertyMultiple: the instance of the proof in front, and the
-    /// objects after it, with how many properties of each.
-    Batch(Option<u32>, Vec<(ObjectIdentifier, usize)>),
-    /// A subscription, or its renewal, of this process.
-    Subscribe(u32),
-    Cancel(u32),
-}
-
-impl Asks {
-    /// Whether it asks for any value of a point.
-    pub(super) fn reads(&self) -> bool {
-        match self {
-            Self::Value(..) => true,
-            Self::Batch(_, objects) => !objects.is_empty(),
-            _ => false,
-        }
-    }
-
-    /// Whether it asks for the proof and nothing else.
-    pub(super) fn proves(&self) -> bool {
-        match self {
-            Self::Proof(_) => true,
-            Self::Batch(Some(_), objects) => objects.is_empty(),
-            _ => false,
-        }
-    }
-}
-
 /// A request as it went.
 #[derive(Debug, Clone)]
 pub(super) struct Went {
@@ -202,8 +204,8 @@ pub(super) struct Turn {
 type Meets = Box<dyn FnMut(&mut World, &Asks) -> bool + Send>;
 
 /// The address, and who is there.
-#[derive(Default)]
 pub(super) struct World {
+    site: Site,
     pub(super) units: Vec<Unit>,
     /// The device there, of `units`.
     pub(super) there: Option<usize>,
@@ -223,6 +225,24 @@ pub(super) struct World {
 }
 
 impl World {
+    /// `units` at `site`, the first of which is there.
+    fn new(site: Site, mut units: Vec<Unit>) -> Self {
+        for (mark, unit) in (1..).zip(&mut units) {
+            unit.mark = mark;
+        }
+        Self {
+            site,
+            units,
+            there: Some(0),
+            sent: Vec::new(),
+            held: BTreeMap::new(),
+            count: 0,
+            notes: VecDeque::new(),
+            turn: Turn::default(),
+            unseen: false,
+        }
+    }
+
     /// Put the device of `instance` there, or none.
     pub(super) fn put(&mut self, instance: Option<u32>) {
         self.there = instance.map(|instance| {
@@ -286,7 +306,7 @@ impl World {
             service_choice: UnconfirmedServiceChoice::UNCONFIRMED_COV_NOTIFICATION,
             service_request: service.freeze(),
         });
-        let mut npdu = BytesMut::from(&[1u8, 0][..]);
+        let mut npdu = self.site.header();
         encode_apdu(&mut npdu, &apdu).unwrap();
         self.notes.push_back(npdu.freeze());
     }
@@ -571,53 +591,6 @@ fn refuse(apdu: &mut BytesMut, (class, code): (ErrorClass, ErrorCode)) {
     primitives::encode_app_enumerated(apdu, code.to_raw().into());
 }
 
-/// What a request of `service` with `data` asks for.
-fn asks(service: u8, data: &[u8]) -> Asks {
-    match service {
-        RP => {
-            let asked = ReadPropertyRequest::decode(data).unwrap();
-            let (object, property) = (asked.object_identifier, asked.property_identifier);
-            match instance_of(object).filter(|_| property == PropertyIdentifier::OBJECT_IDENTIFIER)
-            {
-                Some(ObjectIdentifier::WILDCARD_INSTANCE) => Asks::Wildcard,
-                Some(instance) => Asks::Proof(instance),
-                None => Asks::Value(object, property),
-            }
-        }
-        RPM => {
-            let asked = ReadPropertyMultipleRequest::decode(data).unwrap();
-            let mut specs = asked.list_of_read_access_specs.iter().peekable();
-            let proof = specs.next_if(|spec| {
-                let references = &spec.list_of_property_references;
-                let own =
-                    references[0].property_identifier == PropertyIdentifier::OBJECT_IDENTIFIER;
-                instance_of(spec.object_identifier).is_some() && own && references.len() == 1
-            });
-            let properties = specs.map(|spec| {
-                let properties = spec.list_of_property_references.len();
-                (spec.object_identifier, properties)
-            });
-            let proof = proof.and_then(|spec| instance_of(spec.object_identifier));
-            Asks::Batch(proof, properties.collect())
-        }
-        SUBSCRIBE_COV => {
-            let asked = SubscribeCOVRequest::decode(data).unwrap();
-            let process = asked.subscriber_process_identifier;
-            match asked.is_cancellation() {
-                true => Asks::Cancel(process),
-                false => Asks::Subscribe(process),
-            }
-        }
-        _ => panic!("no hub sends service {service}"),
-    }
-}
-
-/// The instance of `object`, if that is a Device object.
-fn instance_of(object: ObjectIdentifier) -> Option<u32> {
-    let is_device = object.object_type() == ObjectType::DEVICE;
-    is_device.then(|| object.instance_number())
-}
-
 /// AI `input` of device `N` at the address.
 pub(super) fn point(input: u32) -> Point {
     point_of(Some(N), oid(ObjectType::ANALOG_INPUT, input))
@@ -625,7 +598,15 @@ pub(super) fn point(input: u32) -> Point {
 
 /// `object` at the address, of the device of `instance`, or of none named.
 pub(super) fn point_of(instance: Option<u32>, object: ObjectIdentifier) -> Point {
-    let address = here();
+    point_at(here(), instance, object)
+}
+
+/// The same at `address`.
+pub(super) fn point_at(
+    address: DeviceAddress,
+    instance: Option<u32>,
+    object: ObjectIdentifier,
+) -> Point {
     Point {
         device: match instance {
             Some(instance) => Binding::Exactly { address, instance },
@@ -639,6 +620,7 @@ pub(super) fn point_of(instance: Option<u32>, object: ObjectIdentifier) -> Point
 pub(super) struct Bench {
     pub(super) hub: Hub<TestTransport>,
     pub(super) client: Client<TestTransport>,
+    site: Site,
     world: Arc<Mutex<World>>,
     meets: Arc<Mutex<Option<Meets>>>,
     inbox: mpsc::Sender<ReceivedNpdu>,
@@ -646,18 +628,20 @@ pub(super) struct Bench {
 
 impl Bench {
     /// `units` are the devices of the bench, the first of which is there. The
-    /// client's table names the address `said`, if anything. Requests are sent
-    /// once, and each has a second.
+    /// client's table names the address `said`, if anything. It is at
+    /// [`Site::QUICK`].
     pub(super) async fn start(units: Vec<Unit>, said: Option<u32>, options: WatchOptions) -> Self {
-        let mut world = World {
-            units,
-            there: Some(0),
-            ..World::default()
-        };
-        for (mark, unit) in (1..).zip(&mut world.units) {
-            unit.mark = mark;
-        }
-        let world = Arc::new(Mutex::new(world));
+        Self::start_at(Site::QUICK, units, said, options).await
+    }
+
+    /// The same at `site`.
+    pub(super) async fn start_at(
+        site: Site,
+        units: Vec<Unit>,
+        said: Option<u32>,
+        options: WatchOptions,
+    ) -> Self {
+        let world = Arc::new(Mutex::new(World::new(site, units)));
         let meets: Arc<Mutex<Option<Meets>>> = Arc::default();
         let (inbox, inbound) = mpsc::channel(1024);
         let (played, met, replies) = (Arc::clone(&world), Arc::clone(&meets), inbox.clone());
@@ -671,7 +655,7 @@ impl Bench {
                     let mut world = played.locked();
                     let answer = world.answer(&mut met.locked(), &npdu.payload);
                     let answer = answer.map(|apdu| {
-                        let mut npdu = BytesMut::from(&[1u8, 0][..]);
+                        let mut npdu = site.header();
                         npdu.extend_from_slice(&apdu);
                         npdu.freeze()
                     });
@@ -700,22 +684,25 @@ impl Bench {
             })
             .build();
         let requests = RequestSettings::new()
-            .with_apdu_timeout(Duration::from_secs(1))
-            .with_apdu_retries(0);
+            .with_apdu_timeout(site.timeout)
+            .with_apdu_retries(site.retries);
         let config = ClientConfig {
             requests,
             ..ClientConfig::default()
         };
         let low = BACnetClient::start_with_options(config, transport, ClientOptions::default());
         let low = low.await.unwrap();
-        if let Some(said) = said {
-            low.add_device(said, &MAC).await.unwrap();
+        match said {
+            Some(said) if site.routed => low.add_routed_device(routed(said, 9, 7)).await.unwrap(),
+            Some(said) => low.add_device(said, &MAC).await.unwrap(),
+            None => {}
         }
         let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
         let hub = Hub::new(client.clone(), options).unwrap();
         Self {
             hub,
             client,
+            site,
             world,
             meets,
             inbox,
@@ -735,7 +722,19 @@ impl Bench {
 
     /// Leases on AI 1 to `inputs`, by the instance `N`.
     pub(super) fn watch(&self, inputs: u32) -> Vec<Lease> {
-        let points = (1..=inputs).map(|input| (point(input), PointOptions::default()));
+        self.watch_of(Some(N), inputs)
+    }
+
+    /// The same by `instance`, or by none.
+    pub(super) fn watch_of(&self, instance: Option<u32>, inputs: u32) -> Vec<Lease> {
+        let of = |input| {
+            point_at(
+                self.site.at(),
+                instance,
+                oid(ObjectType::ANALOG_INPUT, input),
+            )
+        };
+        let points = (1..=inputs).map(|input| (of(input), PointOptions::default()));
         self.hub.watch_all(points.collect()).unwrap()
     }
 
@@ -752,8 +751,8 @@ impl Bench {
 
     /// Device `instance` announces itself at the address.
     pub(super) fn announce(&self, instance: u32) {
-        let mut npdu = BytesMut::from(&[1u8, 0, 0x10][..]);
-        npdu.extend_from_slice(&[UnconfirmedServiceChoice::I_AM.to_raw()]);
+        let mut npdu = self.site.header();
+        npdu.extend_from_slice(&[0x10, UnconfirmedServiceChoice::I_AM.to_raw()]);
         IAmRequest {
             object_identifier: oid(ObjectType::DEVICE, instance),
             max_apdu_length: 1476,

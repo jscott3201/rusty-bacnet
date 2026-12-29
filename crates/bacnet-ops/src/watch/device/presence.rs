@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | In doubt | at the start, nothing answered yet; and on the first request left unanswered | after a request left unanswered, the probes at once, one after another: any answer ends the doubt, and [`WatchOptions::silent_after`] unanswered in a row make the device silent |
 //! | Answering | on any answer, an Error, a Reject or an Abort included; a router's refusal is none | everything |
-//! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`], every fourth in a row with all the attempts the client's settings allow; no poll, no start and no point asked alone; a cancel only as the module above says; a question that an announcement at the address cues still goes, as that is a sign of life |
+//! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`], every fourth in a row with all the attempts the client's settings allow (once an hour for an instance whose address others share: [`Device::silent_proof`]); no poll, no start and no point asked alone; a cancel only as the module above says; a question that an announcement at the address cues still goes, as that is a sign of life |
 //!
 //! One of them goes with every attempt the client's settings allow: the last
 //! after a request for several points ([`groups`](super::groups)) of a device
@@ -158,6 +158,10 @@ pub(super) enum Silence {
 /// requests need.
 const IN_FULL: u32 = 4;
 
+/// How long after one a silent instance whose address others share has the
+/// next such probe.
+const HOUR: Duration = Duration::from_secs(3600);
+
 /// Whether an ask of something goes so, `unanswered` in a row having been
 /// left unanswered, of a silent device and a silent object alike: one that
 /// got slow in its silence is found by that.
@@ -209,6 +213,11 @@ pub(super) struct Line {
     cut_short: u32,
     /// The ask of the job that ended last went so.
     pub(super) short: bool,
+    /// The probe that is out is to go with every attempt.
+    whole: bool,
+    /// When the next is to, at an address that others share: an hour after
+    /// the last went, or after the device turned silent.
+    pub(super) hourly: Option<Instant>,
     /// The last probe it left unanswered before that was the question which
     /// instance it is.
     name_last: bool,
@@ -363,9 +372,18 @@ impl Line {
         self.silence(backoff, now);
     }
 
+    /// The wait that begins `now` ends no later than the hour does.
+    pub(super) fn by_the_hour(&mut self, now: Instant) {
+        let hour = self.hourly.filter(|hour| *hour > now);
+        self.until = self.until.map(|until| until.min(hour.unwrap_or(until)));
+    }
+
     /// The device left a probe or a cancel unanswered: the next wait, longer
     /// than the last. A probe sent early leaves the wait it cut into.
     fn silence(&mut self, backoff: Backoff, now: Instant) {
+        if !self.is_silent() {
+            self.hourly = Some(now + HOUR);
+        }
         self.presence = Presence::Silent;
         self.owed = false;
         if std::mem::take(&mut self.early) && self.until.is_some_and(|until| until > now) {
@@ -668,7 +686,9 @@ impl<T: TransportPort + 'static> Device<T> {
             if self.line.waits(now) || !self.watches() {
                 return None;
             }
-            self.silent_probe()
+            let probes = self.silent_probe();
+            self.line.whole = probes.in_full;
+            probes
         } else if self.line.owed || self.proof_due(now) {
             self.probes(self.inner.options.silent_after)
         } else {
@@ -796,7 +816,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn silent_probe(&self) -> Probes<u32> {
         let (before, cut_short) = (self.line.unanswered, self.line.cut_short);
         let in_full = in_full(before);
-        if let Some(proof) = self.proofs(1, in_full) {
+        if let Some(proof) = self.silent_proof(in_full) {
             return proof;
         }
         let mut targets = match asks_name(before, cut_short, self.line.name_last) {
@@ -899,8 +919,8 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The probes of a job of their own came back.
-    pub(super) fn probes_done(&mut self, probed: Probed<u32>) {
+    /// The probes of a job of their own came back, whose first `went` then.
+    pub(super) fn probes_done(&mut self, probed: Probed<u32>, went: Instant) {
         if let Some(why) = probed.end.unproven() {
             return self.judged(why);
         }
@@ -914,11 +934,15 @@ impl<T: TransportPort + 'static> Device<T> {
             Some(true) => {}
             Some(false) => {
                 if self.line.is_silent() {
+                    if self.line.whole && !self.line.short {
+                        self.line.hourly = Some(went + HOUR);
+                    }
                     let unanswered = self.line.one_more(self.line.unanswered);
                     self.line.cut_short += u32::from(unanswered == self.line.unanswered);
                     self.line.unanswered = unanswered;
                 }
                 self.went_silent(&error);
+                self.probe_hourly();
             }
             // The client's own failure is no word of the device's: tried
             // again after the same wait, or as the next request.

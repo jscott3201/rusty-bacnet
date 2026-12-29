@@ -16,6 +16,7 @@ use super::hub::{Lease, Phase, Snapshot, WatchOptions};
 use super::sample::Samples;
 
 mod bench;
+mod beside;
 mod foreign;
 mod named;
 mod polled;
@@ -25,7 +26,7 @@ mod silence;
 mod subscribed;
 mod ways_out;
 
-use bench::{Asks, Bench, N, OTHER, Unit, after, is_live, is_replaced, marks};
+use bench::{Asks, Bench, N, OTHER, Unit, Went, after, is_live, is_replaced, marks};
 
 /// Leases, and all that their points were told.
 struct Seen {

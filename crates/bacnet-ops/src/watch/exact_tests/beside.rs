@@ -1,0 +1,273 @@
+//! Silent instances beside one that answers at the same address, as behind a
+//! gateway: how long the requests of the one wait for the probes of the
+//! others, and that those are found again.
+
+use super::bench::{Site, World};
+use super::*;
+
+/// The client's APDU timeout, with three retries.
+const TIMEOUT: Duration = Duration::from_secs(6);
+
+/// How long two polls are apart, the second of which waited for an ordinary
+/// probe of a device that needs one attempt, and for one with all four.
+const ORDINARY: Duration = Duration::from_secs(10 + 6);
+const LONGEST: Duration = Duration::from_secs(10 + 24);
+
+const HOUR: u64 = 3600;
+
+/// The first of the instances that fall silent, and the last there may be.
+const SILENT: u32 = 801;
+const LAST: u32 = 809;
+
+/// The client's own timers, on the local link or behind a router.
+fn site(routed: bool) -> Site {
+    Site {
+        routed,
+        timeout: TIMEOUT,
+        retries: 3,
+    }
+}
+
+/// A gateway that answers for [`N`] and nine more.
+async fn gateway(site: Site) -> Bench {
+    let gateway = Unit::new(N).with(|unit| unit.also = (SILENT..=LAST).collect());
+    Bench::start_at(site, vec![gateway], Some(N), polls()).await
+}
+
+/// Whether `asks` is for one of the instances from [`SILENT`] on.
+fn is_for_another(asks: &Asks) -> bool {
+    matches!(
+        asks,
+        Asks::Proof(SILENT..=LAST) | Asks::Batch(Some(SILENT..=LAST), _)
+    )
+}
+
+/// When each proof of `instance` that went alone went first, and how often it
+/// was sent: the client does it again after each timeout.
+fn probes(sent: &[Went], instance: u32) -> Vec<(Instant, u32)> {
+    let mut probes: Vec<(Instant, u32)> = Vec::new();
+    let proofs = sent
+        .iter()
+        .filter(|went| went.asks == Asks::Proof(instance));
+    for went in proofs {
+        match probes.last_mut() {
+            Some((first, times)) if went.at == *first + TIMEOUT * *times => *times += 1,
+            _ => probes.push((went.at, 1)),
+        }
+    }
+    probes
+}
+
+/// When those were that had all attempts, in seconds since `from`.
+fn longest(probes: &[(Instant, u32)], from: Instant) -> Vec<u64> {
+    let longest = probes.iter().filter(|(_, times)| *times == 4);
+    longest.map(|(at, _)| (*at - from).as_secs()).collect()
+}
+
+/// The times between two polls of [`N`], but for those of the usual ten
+/// seconds and less.
+fn gaps(sent: &[Went]) -> Vec<Duration> {
+    let polls = sent
+        .iter()
+        .filter(|went| matches!(&went.asks, Asks::Batch(Some(N), rows) if !rows.is_empty()));
+    let polls: Vec<Instant> = polls.map(|went| went.at).collect();
+    let gaps = polls.windows(2).map(|two| two[1] - two[0]);
+    gaps.filter(|gap| *gap > Duration::from_secs(10)).collect()
+}
+
+/// `silent` instances fall silent beside one that answers, at `site`. For
+/// three hours from there, each ordinary probe is sent once and holds a poll
+/// up for one timeout, and each instance has one with all attempts an hour.
+async fn an_hourly_one_is_longer(site: Site, silent: u32) {
+    let bench = gateway(site).await;
+    let mut seen = Seen::of(&bench, 3);
+    let silent = SILENT..SILENT + silent;
+    let others = silent.clone().map(|one| bench.watch_of(Some(one), 1));
+    let others: Vec<_> = others.collect();
+    seen.after(15).await;
+    assert!(seen.all_live() && others.iter().flatten().all(is_live));
+    bench.meets(|_, asks| !is_for_another(asks));
+    let start = Instant::now();
+    // Each has a poll left, with all attempts. On the local link those go
+    // in one turn.
+    seen.after(600).await;
+    assert!(!others.iter().flatten().any(is_live));
+    let from = Instant::now();
+    seen.after(3 * HOUR + 600).await;
+    assert!(seen.all_live() && seen.is_clean());
+    let sent = bench.sent(from);
+    let what = format!("{site:?}, {silent:?}");
+    let count = silent.len();
+    for one in silent {
+        let probes = probes(&sent, one);
+        assert!(probes.len() > 100, "{what}: {}", probes.len());
+        let long = longest(&probes, start);
+        match site.retries {
+            0 => assert_eq!(long, [] as [u64; 0], "{what}"),
+            _ => {
+                assert_eq!(long.len(), 3, "{what}: {long:?}");
+                let mut apart = long.windows(2).map(|two| two[1] - two[0]);
+                // Its turn comes later, behind a router by some minutes.
+                assert!(
+                    apart.all(|apart| (HOUR..HOUR + 300).contains(&apart)),
+                    "{what}: {long:?}"
+                );
+            }
+        }
+        let ordinary = probes.iter().filter(|(_, times)| *times != 1).count();
+        assert_eq!(ordinary, long.len(), "{what}: {probes:?}");
+    }
+    let gaps = gaps(&sent);
+    assert!(!gaps.is_empty(), "{what}");
+    assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{what}: {gaps:?}");
+    let long = gaps.iter().filter(|gap| **gap > ORDINARY).count();
+    let most = if site.retries == 0 { 0 } else { 3 * count };
+    assert!(long <= most, "{what}: {gaps:?}");
+    drop((seen, others));
+    bench.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_probe_an_hour_is_longer_on_the_local_link() {
+    for silent in [1, 4] {
+        an_hourly_one_is_longer(site(false), silent).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_probe_an_hour_is_longer_behind_a_router() {
+    for silent in [1, 4] {
+        an_hourly_one_is_longer(site(true), silent).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_retries_no_probe_is_longer() {
+    for routed in [false, true] {
+        let site = Site {
+            retries: 0,
+            ..site(routed)
+        };
+        an_hourly_one_is_longer(site, 4).await;
+    }
+}
+
+/// An instance that never answered has a probe with all attempts at the start,
+/// after the first request for its points, and then one an hour.
+#[tokio::test(start_paused = true)]
+async fn one_that_never_answered_has_a_longer_probe_at_the_start() {
+    for routed in [false, true] {
+        let bench = gateway(site(routed)).await;
+        let mut seen = Seen::of(&bench, 3);
+        seen.after(15).await;
+        bench.meets(|_, asks| !is_for_another(asks));
+        let from = Instant::now();
+        let other = bench.watch_of(Some(SILENT), 3);
+        seen.after(2 * HOUR).await;
+        let sent = bench.sent(from);
+        let long = longest(&probes(&sent, SILENT), from);
+        let [start, hour] = long[..] else {
+            panic!("routed {routed}: {long:?}");
+        };
+        assert!(start < 60 && hour - start >= HOUR, "{long:?}");
+        let gaps = gaps(&sent);
+        assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{gaps:?}");
+        drop((seen, other));
+        bench.stop().await;
+    }
+}
+
+/// An instance that answers after nine seconds since it was silent is found
+/// within an hour, by the longer probe. It needs two attempts from there: so
+/// its ordinary probes have two after the next silence, and find it at once.
+/// Those of the instances beside it aren't sent more often for that.
+#[tokio::test(start_paused = true)]
+async fn one_that_got_slow_is_found_within_the_hour() {
+    for routed in [false, true] {
+        let bench = gateway(site(routed)).await;
+        let mut seen = Seen::of(&bench, 3);
+        let slow = bench.watch_of(Some(SILENT), 1).remove(0);
+        let other = bench.watch_of(Some(SILENT + 1), 1);
+        seen.after(15).await;
+        assert!(is_live(&slow) && other.iter().all(is_live));
+        let start = Instant::now();
+        bench.meets(|_, asks| !is_for_another(asks));
+        seen.after(300).await;
+        assert!(!is_live(&slow));
+        let slowly = |world: &mut World, asks: &Asks| {
+            world.turn.late = match asks {
+                Asks::Proof(SILENT) | Asks::Batch(Some(SILENT), _) => Duration::from_secs(9),
+                _ => Duration::ZERO,
+            };
+            matches!(
+                asks,
+                Asks::Proof(..=SILENT) | Asks::Batch(Some(..=SILENT), _)
+            )
+        };
+        bench.meets(slowly);
+        seen.after(HOUR - 400).await;
+        assert!(!is_live(&slow), "routed {routed}");
+        seen.after(200).await;
+        assert!(is_live(&slow), "routed {routed}: {:?}", slow.snapshot());
+        // Silent again.
+        seen.after(300).await;
+        bench.meets(|_, asks| !is_for_another(asks));
+        seen.after(300).await;
+        assert!(!is_live(&slow));
+        let from = Instant::now();
+        seen.after(600).await;
+        let sent = bench.sent(from);
+        let times = |one| probes(&sent, one).into_iter().map(|(_, times)| times);
+        assert!(times(SILENT).count() > 5 && times(SILENT).all(|times| times == 2));
+        assert!(times(SILENT + 1).count() > 5 && times(SILENT + 1).all(|times| times == 1));
+        bench.meets(slowly);
+        seen.after(90).await;
+        assert!(is_live(&slow), "routed {routed}: {:?}", slow.snapshot());
+        assert!(seen.all_live() && start.elapsed() < Duration::from_secs(2 * HOUR));
+        drop((seen, slow, other));
+        bench.stop().await;
+    }
+}
+
+/// Alone at its address, an instance has every fourth probe with all attempts.
+/// While the points of the address alone are there too it is one an hour.
+#[tokio::test(start_paused = true)]
+async fn alone_at_its_address_every_fourth_probe_is_longer() {
+    for routed in [false, true] {
+        let bench = gateway(site(routed)).await;
+        bench.meets(|_, asks| !is_for_another(asks));
+        let one = bench.watch_of(Some(SILENT), 1);
+        after(1500).await;
+        let every_fourth = |from| {
+            let probes = probes(&bench.sent(from), SILENT);
+            let times: Vec<u32> = probes.iter().map(|(_, times)| *times).collect();
+            let first = times.iter().position(|times| *times == 4);
+            let first = first.unwrap_or_else(|| panic!("{times:?}"));
+            assert!(times.len() > 8 && first < 4, "{times:?}");
+            for (n, times) in times.iter().enumerate() {
+                assert_eq!(*times, if n % 4 == first { 4 } else { 1 });
+            }
+        };
+        // After the first of them, which follows its start.
+        after(60).await;
+        let from = Instant::now();
+        after(1500).await;
+        every_fourth(from);
+        // The client forgot the way there.
+        bench.announce(N);
+        let bare = bench.watch_of(None, 1);
+        after(120).await;
+        let from = Instant::now();
+        after(2 * HOUR + 600).await;
+        assert!(is_live(&bare[0]), "{routed}: {:?}", bare[0].snapshot());
+        let long = longest(&probes(&bench.sent(from), SILENT), from);
+        assert_eq!(long.len(), 2, "routed {routed}: {long:?}");
+        drop(bare);
+        after(120).await;
+        let from = Instant::now();
+        after(1500).await;
+        every_fourth(from);
+        drop(one);
+        bench.stop().await;
+    }
+}

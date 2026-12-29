@@ -631,7 +631,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Left(instance, answer) => self.left(instance, answer),
             Done::Checked(checked) => self.checked(checked),
             Done::Other(asked) => self.other_named(asked),
-            Done::Probes(probed) => self.probes_done(probed),
+            Done::Probes(probed) => self.probes_done(probed, went),
             Done::Alone(purpose, asked) => self.asked_alone(purpose, went, asked),
             Done::Served(served) => self.served(served),
             Done::Tested(tested, came) => self.tested(tested, came),

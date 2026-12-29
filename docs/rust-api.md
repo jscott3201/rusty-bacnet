@@ -15934,6 +15934,12 @@ What this costs, and what it doesn't catch:
 
 - Points with and without the instance, or with two instances, at one address
   are polled apart: at least two requests a poll there.
+- While others are watched at the address (another instance, or points without
+  one), their requests wait for the probe of a silent instance: for one APDU
+  timeout as a rule. A probe with all of the client's attempts, by which a
+  device that got slower in its silence is found, goes there once an hour and not
+  every fourth time: a poll of the others is up to 24 s late for it at the
+  default 6 s and three retries.
 - What the hub learns of a device's silence and of its COV service, and the
   subscriptions `with_max_subscriptions` allows, are for each instance named at
   the address on its own. What it learns of request sizes and of

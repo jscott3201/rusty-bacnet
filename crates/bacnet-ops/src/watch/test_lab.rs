@@ -423,7 +423,7 @@ impl Lab {
 
 /// Device `instance` at MAC `mac` of `network`, behind the router at the lab
 /// device's MAC.
-fn routed(instance: u32, network: u16, mac: u8) -> RoutedDeviceConfig {
+pub(super) fn routed(instance: u32, network: u16, mac: u8) -> RoutedDeviceConfig {
     RoutedDeviceConfig {
         instance,
         router_mac: vec![2],
