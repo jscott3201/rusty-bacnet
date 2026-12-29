@@ -96,9 +96,9 @@ fn write_property(class: ObjectIdentifier, list: &[BACnetDestination]) -> Bytes 
     request.freeze()
 }
 
-fn kept_class(storage: &Arc<ClassStorage>) -> NotificationClass {
+fn kept_class(instance: u32, storage: &Arc<ClassStorage>) -> NotificationClass {
     let storage = Arc::clone(storage) as Arc<dyn NotificationClassPersistence>;
-    NotificationClass::with_persistence(1, "NC", storage).unwrap()
+    NotificationClass::with_persistence(instance, format!("NC{instance}"), storage).unwrap()
 }
 
 /// What `storage` was last given to keep as the class's list, and how many
@@ -117,7 +117,13 @@ async fn a_refused_list_is_neither_stored_nor_saved() {
     let mut fixture = Fixture::new(None);
     fixture.network = Arc::new(NetworkLayer::new(link));
     let class = oid(ObjectType::NOTIFICATION_CLASS, 1);
-    let object = Box::new(kept_class(&storage));
+    let object = Box::new(kept_class(1, &storage));
+    fixture.db.write().await.add(object).unwrap();
+    // A second class with storage of its own, which only the request of
+    // several writes names, after the attempt that is refused.
+    let later = Arc::new(ClassStorage::default());
+    let later_class = oid(ObjectType::NOTIFICATION_CLASS, 2);
+    let object = Box::new(kept_class(2, &later));
     fixture.db.write().await.add(object).unwrap();
     let write = ConfirmedServiceChoice::WRITE_PROPERTY;
     let multiple = ConfirmedServiceChoice::WRITE_PROPERTY_MULTIPLE;
@@ -141,15 +147,21 @@ async fn a_refused_list_is_neither_stored_nor_saved() {
     assert_eq!(saved(&storage), (kept.clone(), 1), "AddListElement");
 
     // The request stops at its second attempt: the first is made and saved,
-    // and neither the second nor the third is.
-    let request = wpm(vec![WriteAccessSpecification {
-        object_identifier: class,
-        list_of_properties: vec![
-            description("first"),
-            list_value(&refused),
-            description("third"),
-        ],
-    }]);
+    // and none after it is, on this class or on the next.
+    let request = wpm(vec![
+        WriteAccessSpecification {
+            object_identifier: class,
+            list_of_properties: vec![
+                description("first"),
+                list_value(&refused),
+                description("third"),
+            ],
+        },
+        WriteAccessSpecification {
+            object_identifier: later_class,
+            list_of_properties: vec![description("fourth")],
+        },
+    ]);
     let answer = wire(&fixture, multiple, request).await;
     // A WritePropertyMultiple-Error opens with the class and code.
     assert_eq!(answer[..8], [0x50, 5, 16, 0x0E, 0x91, 2, 0x91, 37]);
@@ -159,6 +171,16 @@ async fn a_refused_list_is_neither_stored_nor_saved() {
         PropertyValue::CharacterString("first".into())
     );
     assert_eq!(saved(&storage), (kept, 2), "WritePropertyMultiple");
+    // The first class's count could miss a save that was made and put back,
+    // which its writer finishes later. The second class's can't: a save asked
+    // of it would be done before the request is answered.
+    assert_eq!(
+        fixture
+            .read(later_class, PropertyIdentifier::DESCRIPTION)
+            .await,
+        PropertyValue::CharacterString(String::new())
+    );
+    assert_eq!(saved(&later), (None, 0), "the class after the refusal");
 
     // A recipient on the router's network, and a Device, are added.
     let request = list_request(class, RECIPIENT_LIST, None, &encoded(&[destination(4)]));
@@ -234,7 +256,7 @@ async fn a_local_write_is_refused_with_a_text() {
         .unwrap(),
     ))
     .unwrap();
-    db.add(Box::new(kept_class(&storage))).unwrap();
+    db.add(Box::new(kept_class(1, &storage))).unwrap();
     let mut server = BACnetServer::generic_builder()
         .device(identity)
         .transport(link)
