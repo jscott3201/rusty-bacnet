@@ -11,10 +11,10 @@
 //! place in line, by which it was due.
 //!
 //! **A device in doubt.** As a renewal of a hub's goes unanswered, the others
-//! of its device wait ([`DeviceGate::doubt`]): of a device that is gone each
-//! would fail after timeouts of its own, and end its subscription. The hub's
-//! probes find out, and any answer lets them go. That is the hub's to say, or
-//! a later attempt's that is answered. They wait for no longer than three
+//! of its scheduler wait ([`Doubt`]): of a device that is gone each would fail
+//! after timeouts of its own, and end its subscription. The hub's probes find
+//! out, and any answer lets them go. That is the scheduler's to say, or a
+//! later attempt's that is answered. They wait for no longer than three
 //! quarters of their margins, so that a device which is slow to come back, or
 //! was found silent, keeps its subscriptions if it answers by then.
 
@@ -27,6 +27,7 @@ use tokio::time::Instant;
 
 use super::gate::DeviceGate;
 use super::queue::Queue;
+use super::renewal_doubt::Doubt;
 use super::renewals::{self, Renewal};
 use super::sent::{Became, OutTurn};
 use super::{RequestLimits, Turn};
@@ -49,35 +50,28 @@ impl RequestLimits {
     /// [`Error::LimitReached`]. Behind a router one that goes unanswered goes
     /// again in a turn of its own.
     pub fn renewals(&self, device: &DeviceAddress) -> Arc<dyn RenewalTurns> {
-        Arc::new(self.turns_at(device, None))
+        Arc::new(self.turns_at(device, None, Doubt::default()))
     }
 
-    /// [`renewals`](Self::renewals) for a watch hub, which knows by `tries` how
-    /// often the device's requests have to be sent, and says when the doubt
-    /// about it is over.
+    /// [`renewals`](Self::renewals) for a scheduler of a watch hub's, which
+    /// knows by `tries` how often the device's requests have to be sent. They
+    /// wait while there is `doubt`: that begins as one goes unanswered or the
+    /// scheduler says so, and ends as one is answered or, again, by its word.
     pub(crate) fn hub_renewals(
         &self,
         device: &DeviceAddress,
         tries: &Tries,
+        doubt: &Doubt,
     ) -> Arc<dyn RenewalTurns> {
-        Arc::new(self.turns_at(device, Some(tries.clone())))
+        Arc::new(self.turns_at(device, Some(tries.clone()), doubt.clone()))
     }
 
-    /// The hub knows that `device` may not answer: its renewals wait.
-    pub(crate) fn renewals_wait(&self, device: &DeviceAddress) {
-        self.device_gate(device).doubt(true);
-    }
-
-    /// `device` answered: its renewals go.
-    pub(crate) fn renewals_go(&self, device: &DeviceAddress) {
-        self.device_gate(device).doubt(false);
-    }
-
-    fn turns_at(&self, device: &DeviceAddress, hub: Option<Tries>) -> Turns {
+    fn turns_at(&self, device: &DeviceAddress, hub: Option<Tries>, doubt: Doubt) -> Turns {
         Turns {
             queue: Arc::clone(&self.queue),
             gate: self.device_gate(device),
             hub,
+            doubt,
         }
     }
 }
@@ -89,6 +83,9 @@ struct Turns {
     gate: Arc<DeviceGate>,
     /// Of a watch hub's: how often the device's requests have to be sent.
     hub: Option<Tries>,
+    /// Of the same scheduler's renewals. An application's own have none:
+    /// nobody probes their device.
+    doubt: Doubt,
 }
 
 impl std::fmt::Debug for Turns {
@@ -151,13 +148,13 @@ impl Turns {
         let until = (asked.sent == 0).then_some(asked.patient_until);
         loop {
             if let Some(until) = until {
-                self.gate.trusted(until).await;
+                self.doubt.over(until).await;
             }
             tokio::select! {
                 // Asked first: the doubt begins before the gate is free, so
                 // none goes that could have known.
                 biased;
-                () = self.gate.doubted(until) => {}
+                () = self.doubt.comes(until) => {}
                 turn = renewals::turn(&self.queue, asked.renewal, &self.gate) => match turn {
                     Some(turn) => return turn,
                     // Its subscription ends: the client knows when.
@@ -210,11 +207,10 @@ impl RenewalTurn for Held {
             mut asked,
             attempts,
         } = *self;
-        let gate = &turns.gate;
         let became = Became::of(result);
         match became {
-            Became::Answered => gate.doubt(false),
-            Became::Unanswered if turns.hub.is_some() => gate.doubt(true),
+            Became::Answered => turns.doubt.ends(),
+            Became::Unanswered if turns.hub.is_some() => turns.doubt.begins(),
             Became::Unanswered | Became::Unsent => {}
         }
         // Not before that: the others go as this lets go of the device.

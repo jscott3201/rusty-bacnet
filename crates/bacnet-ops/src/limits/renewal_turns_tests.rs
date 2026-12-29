@@ -74,7 +74,7 @@ async fn an_unanswered_one_goes_again_behind_a_router() {
         let log = Log::new();
         let device = at(network, 1);
         let turns = match &hub {
-            Some(tries) => limits.hub_renewals(&device, tries),
+            Some(tries) => limits.hub_renewals(&device, tries, &Doubt::default()),
             None => limits.renewals(&device),
         };
         let mut wait = Some(turns.turn(due_now(3)));

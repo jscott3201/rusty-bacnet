@@ -28,6 +28,7 @@ use crate::client::contact::{self, in_turns};
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{failed_locally, unreachable};
 use crate::device::{DeviceAddress, path_to};
+use crate::limits::Doubt;
 
 /// How long a cancel waits, twice over: this long at most for its device's
 /// turn, and then, from when it went, this long at most for its answer,
@@ -66,7 +67,7 @@ pub(super) async fn subscribe<T: TransportPort + 'static>(
     inner: &Inner<T>,
     address: &DeviceAddress,
     shared: &Shared,
-    tries: &Tries,
+    (tries, doubt): (&Tries, &Doubt),
 ) -> (Result<ManagedCovSubscription, Error>, bool) {
     let (process, point) = (shared.process, &shared.point);
     let options = &inner.options;
@@ -80,7 +81,7 @@ pub(super) async fn subscribe<T: TransportPort + 'static>(
     let managed = ManagedCovSubscriptionOptions::default()
         .with_renewal_margin(options.renewal_margin)
         .with_first_renewal_after(first)
-        .with_renewal_turns(limits.hub_renewals(address, tries));
+        .with_renewal_turns(limits.hub_renewals(address, tries, doubt));
     let sends = shared.sends();
     let mut asked = 0;
     let subscribe = in_turns(limits, address, || {

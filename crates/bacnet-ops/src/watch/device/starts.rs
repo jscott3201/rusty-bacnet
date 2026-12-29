@@ -61,6 +61,7 @@ impl<T: TransportPort + 'static> Device<T> {
             mute: row.alone.mute(),
             round,
             whole: once.is_none_or(|once| once.whole),
+            renewal_doubt: self.line.renewal_doubt.clone(),
         };
         row.starts(known);
         let shared = Arc::clone(&row.shared);

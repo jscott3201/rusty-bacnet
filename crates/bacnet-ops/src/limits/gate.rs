@@ -17,9 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use bacnet_types::sync::MutexExt;
-use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::unconstrained;
-use tokio::time::{Instant, timeout_at};
 
 use super::queue::Queue;
 use super::queue::renewals::InLine;
@@ -50,10 +49,6 @@ pub(super) struct DeviceGate {
     /// The device left the last request of the application's own unanswered,
     /// and has answered none since.
     silent: AtomicBool,
-    /// Whether it answers is in doubt since a renewal of a hub's wasn't
-    /// answered, so that its others wait
-    /// ([`renewal_turns`](super::renewal_turns)).
-    doubt: watch::Sender<bool>,
 }
 
 impl DeviceGate {
@@ -68,7 +63,6 @@ impl DeviceGate {
             waits: AtomicU64::new(0),
             renewal_next: AtomicBool::new(false),
             silent: AtomicBool::new(false),
-            doubt: watch::Sender::new(false),
         }
     }
 
@@ -160,31 +154,6 @@ impl DeviceGate {
 
     pub(super) fn set_silent(&self, silent: bool) {
         self.silent.store(silent, Ordering::Relaxed);
-    }
-
-    /// Whether it answers is in doubt from here on, or no more.
-    pub(super) fn doubt(&self, is: bool) {
-        self.doubt
-            .send_if_modified(|was| std::mem::replace(was, is) != is);
-    }
-
-    /// Wait until that is in no doubt, but not past `until`.
-    pub(super) async fn trusted(&self, until: Instant) {
-        let mut doubt = self.doubt.subscribe();
-        let _ = timeout_at(until, doubt.wait_for(|is| !is)).await;
-    }
-
-    /// Wait until it is in doubt, before `until`: for ever, if that is over
-    /// or `None`.
-    pub(super) async fn doubted(&self, until: Option<Instant>) {
-        // A doubt that outlasts `until` would end this at once, each time.
-        if let Some(until) = until.filter(|until| Instant::now() < *until) {
-            let mut doubt = self.doubt.subscribe();
-            if let Ok(Ok(_)) = timeout_at(until, doubt.wait_for(|is| *is)).await {
-                return;
-            }
-        }
-        std::future::pending().await
     }
 
     /// One unit more has the gate, or is queued for it. The caller wakes
