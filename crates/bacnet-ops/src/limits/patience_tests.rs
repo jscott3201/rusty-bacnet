@@ -181,28 +181,32 @@ async fn several_requests_polled_seldom_wait_side_by_side() {
     assert!(lost <= 16, "{lost}");
 }
 
-/// One was asked five times at the same moment as a quicker one, as the
-/// first in line was late each time. No place waits for it any more, but it
-/// is woken as its turn comes: it goes, though others fill the rate.
+/// Behind a router one was asked five times at the same moment as a quicker
+/// one, as the first in line was late each time. No place waits for it any
+/// more, but it is woken as its turn comes: it goes, though others have the
+/// path without a pause.
 #[tokio::test(start_paused = true)]
 async fn one_that_others_were_quicker_than_is_still_woken() {
-    let (limits, log) = (Arc::new(RequestLimits::new(10)), Log::new());
-    waits(&limits, &log, at(0, 200), "own").await;
-    let (mut late, mut slow) = (Vec::new(), None);
+    let (limits, log) = (Arc::new(RequestLimits::new(0)), Log::new());
+    let mut late = waits(&limits, &log, at(5, 99), "late");
+    let mut slow = waits(&limits, &log, at(5, 100), "slow");
     for device in 1..=5 {
-        let mut wait = waits(&limits, &log, at(0, device), "late");
-        assert!(!polled(&mut wait));
-        late.push(wait);
-        let slow = slow.get_or_insert_with(|| waits(&limits, &log, at(0, 100), "slow"));
-        // Back in line, before those that come now.
-        assert!(!polled(slow));
-        waits(&limits, &log, at(0, 200 + device), "own").await;
-        late.clear();
+        let out = limits.turn(&at(5, 200)).await.unwrap();
+        assert!(!polled(&mut late) && !polled(&mut slow));
+        let mut own = waits(&limits, &log, at(5, 200 + device), "own");
+        assert!(!polled(&mut own));
+        drop(out);
+        own.await;
     }
-    let slow = tokio::spawn(slow.unwrap());
+    assert_eq!(log.when("own").len(), 5);
+    let out = limits.turn(&at(5, 200)).await.unwrap();
+    let slow = tokio::spawn(slow);
+    tokio::task::yield_now().await;
     for device in 1..=40 {
-        reader(&limits, &log, at(0, device));
+        reader(&limits, &log, at(5, device));
     }
+    tokio::task::yield_now().await;
+    drop(out);
     let gone = tokio::time::timeout(5 * SECOND, slow).await;
     gone.expect("it goes").unwrap();
 }

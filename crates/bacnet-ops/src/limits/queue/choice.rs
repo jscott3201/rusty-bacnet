@@ -124,12 +124,14 @@ impl State {
 
     /// The network of `other`, which would go at a place that units owe, if a
     /// new unit there goes in its place or would with its device: one that a
-    /// younger one went before, and that nothing holds back there.
+    /// younger one went before, and that nothing holds back there. Not where
+    /// all wait in one line, at the global rate alone: a unit is next there
+    /// as soon as nothing is owed. Nor for one that takes no turn on the path,
+    /// which goes while that is busy.
     pub(super) fn gives_place(&self, other: Key) -> Option<&Lane> {
         let network = self.entries.get(&other.id)?.network;
         let lane = self.lanes.get(&network)?;
-        let begun = lane.head(Rank::Later).or(lane.head(Rank::Keeping));
-        let gives = other.rank != Rank::Free && lane.is_kept() && begun.is_none();
+        let gives = other.rank != Rank::Free && lane.is_kept();
         (gives && !lane.holds_unit_for(other)).then_some(lane)
     }
 

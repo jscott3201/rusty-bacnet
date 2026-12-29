@@ -33,10 +33,10 @@
 //! hold up the others. A place that has come waits for it for [`GRACE`], and
 //! for twice as long each further time that a place went on without it; one
 //! that was passed over five times is woken, but no place waits for it any
-//! more: it goes when it is polled while one is free. As the chosen one was late the next [`AT_ONCE`] are asked at the
-//! same time, and the place is that of the first that comes: so any number
-//! that nobody polls costs the others that time once. One that comes back
-//! has its number still.
+//! more: it goes when it is polled while one is free. As the chosen one was
+//! late the next [`AT_ONCE`] are asked at the same time, and the place is
+//! that of the first that comes: so any number that nobody polls costs the
+//! others that time once. One that comes back has its number still.
 //!
 //! **The locks.** A unit's own, then a gate's semaphore, then this one, held
 //! for a few steps and never across an await. Wakers are woken and permits

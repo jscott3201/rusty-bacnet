@@ -515,10 +515,12 @@ async fn no_place_stays_empty_on_any_network() {
 
 /// Loads that kept a unit behind a router waiting for as long as they ran
 /// (#3290): three found first, which wait for long after 120 s already, and
-/// two found by others; and three that need longer runs to show it.
-const STARVED: [(&[u64], Duration); 2] = [
+/// two found by others; and three that need 40 minutes to show it.
+const STARVED: [(&[u64], Duration); 4] = [
     (&[78, 85, 144, 675, 770], RUN),
-    (&[474, 770, 804], Duration::from_secs(2_400)),
+    (&[474], Duration::from_secs(2_400)),
+    (&[770], Duration::from_secs(2_400)),
+    (&[804], Duration::from_secs(2_400)),
 ];
 
 async fn nobody_waits_without_an_end((seeds, time): (&[u64], Duration)) {
@@ -528,4 +530,10 @@ async fn nobody_waits_without_an_end((seeds, time): (&[u64], Duration)) {
     }
 }
 
-by_case!(nobody_waits_without_an_end in STARVED: in_two_minutes, in_forty_minutes);
+by_case!(
+    nobody_waits_without_an_end in STARVED:
+    in_two_minutes,
+    seed_474,
+    seed_770,
+    seed_804,
+);

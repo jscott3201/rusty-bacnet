@@ -2,7 +2,9 @@
 //! place that waits for one is to go on without it, as a unit whose device
 //! is busy claims that, and as a wait ends that nobody else watches; and it
 //! waits for the gates that somebody could go with. So one that nobody polls
-//! holds up no other.
+//! holds up no other. It runs on the runtime of whoever was polled as there
+//! was none, and does nothing while that one isn't driven. After the last one
+//! that waited has gone it ends with the sleep that it is in.
 
 use std::future::poll_fn;
 use std::pin::Pin;

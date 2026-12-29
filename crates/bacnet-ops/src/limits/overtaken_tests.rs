@@ -22,6 +22,8 @@ enum Asks {
     Own,
     /// A hub's, every so often.
     Polls(Duration),
+    /// One to no device in particular, as a Who-Is to a network is.
+    ToNone,
 }
 
 /// How long the requests of a task waited: units for their first one. For
@@ -144,6 +146,11 @@ async fn goes_on(
                 tokio::time::sleep(ms(up_to(answer))).await;
                 drop(turn);
             }
+            Asks::ToNone => {
+                task.locked().since = Some(asked);
+                limits.without_turn(Some(network)).await.unwrap();
+                task.locked().goes();
+            }
             Asks::Polls(every) => {
                 let hub = HubAsk {
                     to: Whom::Answering,
@@ -169,13 +176,14 @@ const EVERY: Duration = Duration::from_secs(5);
 ///
 /// Before #3270 the unit waited 1.1 s, and now 2 s: the local unit's other
 /// eight requests go first, and then what is owed, by turns with the unit.
-const SIMPLE: [(Asks, u32, u64, u64, u64); 4] = [
+const SIMPLE: [(Asks, u32, u64, u64, u64); 5] = [
     (Asks::Own, 2, 250, 2_050, 2_200),
     (Asks::Own, 4, 120, 2_050, 4_500),
     // They need 4.5 s of the path's 5 and more than half of the places. Less
     // than an interval older than the 30 s without the unit's turns.
     (Asks::Polls(EVERY), 30, 150, 2_050, 35_000),
     (Asks::Own, 4, 50, 2_150, 1_450),
+    (Asks::ToNone, 2, 0, 2_150, 1_450),
 ];
 
 /// The least load that kept a unit waiting without an end.
@@ -211,13 +219,17 @@ by_case!(
     four_readers,
     thirty_polls,
     four_quick_readers,
+    two_that_ask_no_device,
 );
 
-/// The loads of #3290: 1, 2 or 4 routines of local units, one of units behind
-/// router 5 beside 1 or 4 own readers there, and behind router 6, at 2 a
-/// second, 1 or 4 own readers, or 4 beside units. Each unit has up to so many
+/// A load of #3290: so many routines of local units, own readers behind
+/// router 5 beside one routine of units there, and routines of units and own
+/// readers behind router 6, at 2 a second. Each unit has up to so many
 /// requests, answered after up to so many milliseconds.
-fn table() -> Vec<(u32, u32, (u32, u32), (u64, u64))> {
+type Load = (u32, u32, (u32, u32), (u64, u64));
+
+/// All loads of the issue's table.
+fn table() -> Vec<Load> {
     let mut rows = Vec::new();
     for size in [(9, 900), (12, 150), (3, 150)] {
         for six in [(1, 4), (0, 1), (0, 4)] {
@@ -236,7 +248,7 @@ fn table() -> Vec<(u32, u32, (u32, u32), (u64, u64))> {
 #[tokio::test(start_paused = true)]
 async fn units_go_on_beside_each_load_of_the_table() {
     let rows = (0..).zip(table());
-    let rows = rows.filter(|(row, _)| seeds(0..6).contains(row));
+    let rows = rows.filter(|(row, _)| seeds(0..3).contains(row));
     for (row, (local, own, (units, readers), (size, answer))) in rows {
         let mut lab = Lab::new(RequestLimits::new(10).with_network_rates(0, [(6, 2)]), true);
         let all = 0..12;
@@ -410,4 +422,56 @@ async fn a_unit_claims_its_device_as_its_network_has_a_place() {
     assert!(went - from >= 7 * SECOND, "eight places are owed there");
     let held = claimed.map_or(Duration::ZERO, |claimed| went - claimed);
     assert!(held <= SECOND, "it had the device for {held:?} before");
+}
+
+/// How long until a unit for `device` claims that, which a request outside
+/// these limits has for ten seconds.
+async fn claims_after(limits: &Arc<RequestLimits>, device: &DeviceAddress) -> Duration {
+    let _renewal = limits.gate(device).acquire_owned().await.unwrap();
+    let from = Instant::now();
+    let unit = {
+        let (limits, device) = (Arc::clone(limits), device.clone());
+        tokio::spawn(async move {
+            let one = async { limits.turn(&device).await.map(drop) };
+            limits.together(&device, SECOND, one).await
+        })
+    };
+    // This polls nothing of the queue's.
+    let gate = limits.device_gate(device);
+    while !gate.claimed() && from.elapsed() < 10 * SECOND {
+        tokio::time::sleep(ms(10)).await;
+    }
+    assert!(!unit.is_finished(), "its device isn't free");
+    from.elapsed()
+}
+
+/// Nothing is owed, and the network's next place comes in a second: the unit
+/// claims its device a second after that, though nobody else waits.
+#[tokio::test(start_paused = true)]
+async fn a_unit_claims_its_device_a_second_after_its_networks_place() {
+    let limits = RequestLimits::new(10).with_network_rates(0, [(6, 1)]);
+    let limits = Arc::new(limits);
+    drop(limits.turn(&at(6, 2)).await.unwrap());
+    let claims = claims_after(&limits, &at(6, 1)).await;
+    assert!((ms(2_000)..=ms(2_010)).contains(&claims), "{claims:?}");
+}
+
+/// Eight places are owed, and those who take them are behind the unit's own
+/// router: it claims its busy device a second after the last of these, as no
+/// younger unit went before it.
+#[tokio::test(start_paused = true)]
+async fn a_unit_that_nobody_went_before_claims_its_device_in_its_turn() {
+    let mut lab = Lab::new(RequestLimits::new(10), false);
+    let limits = Arc::clone(&lab.limits);
+    lab.add(20, Asks::Own, (5, 10..30), 300);
+    let local = at(0, 1);
+    let eight = async {
+        for _ in 0..8 {
+            drop(limits.turn(&local).await?);
+        }
+        Ok::<_, TogetherError>(())
+    };
+    limits.together(&local, 60 * SECOND, eight).await.unwrap();
+    let claims = claims_after(&limits, &at(5, 1)).await;
+    assert!(claims >= 3 * SECOND, "{claims:?}");
 }

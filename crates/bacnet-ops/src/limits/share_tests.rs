@@ -562,3 +562,68 @@ async fn nothing_is_owed_once_a_place_came_and_nobody_waited() {
         assert_eq!(log.when("poll"), [0, 600, 1_010, 1_210], "{of_network}");
     }
 }
+
+/// A unit behind a router was overtaken, and the path is busy: at places that
+/// are owed, requests there that take no turn go, and it goes once the path
+/// is free.
+#[tokio::test(start_paused = true)]
+async fn an_overtaken_unit_takes_no_place_while_its_path_is_busy() {
+    let limits = Arc::new(RequestLimits::new(10));
+    let log = Log::new();
+    let mut all = JoinSet::new();
+    let behind = |device, answer, name: &'static str| {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        async move {
+            let device = at(5, device);
+            let one = ask(&limits, &log, &device, name, answer);
+            match name {
+                "out" => one.await.unwrap(),
+                _ => limits.together(&device, SECOND, one).await.unwrap(),
+            }
+        }
+    };
+    all.spawn(behind(1, 2 * SECOND, "out"));
+    tokio::time::sleep(ms(10)).await;
+    all.spawn(behind(2, ms(20), "behind"));
+    tokio::task::yield_now().await;
+    for _ in 0..6 {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        all.spawn(async move {
+            limits.without_turn(Some(5)).await.unwrap();
+            log.put("no turn");
+        });
+    }
+    tokio::task::yield_now().await;
+    unit(&limits, &log, 101, 3).await;
+    while let Some(ended) = all.join_next().await {
+        ended.unwrap();
+    }
+    assert_eq!(log.when("unit"), [100, 200, 300]);
+    assert_eq!(log.when("no turn"), [400, 500, 600, 700, 800, 900]);
+    assert_eq!(log.when("behind"), [2_000]);
+}
+
+/// A unit's device was busy as its turn came, and a younger unit went on the
+/// local network, at the global rate alone. The older one goes once nothing
+/// is owed for the younger, and not at a place that is.
+#[tokio::test(start_paused = true)]
+async fn a_local_unit_waits_until_nothing_is_owed_though_overtaken() {
+    let limits = Arc::new(RequestLimits::new(10));
+    let log = Log::new();
+    {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        tokio::spawn(async move {
+            ask(&limits, &log, &at(0, 101), "out", ms(350))
+                .await
+                .unwrap();
+        });
+    }
+    tokio::time::sleep(ms(10)).await;
+    for device in 1..=10 {
+        poll(&limits, &log, at(0, device), "poll".into()).await;
+    }
+    unit(&limits, &log, 101, 1).await;
+    unit(&limits, &log, 102, 4).await;
+    tokio::time::sleep(2 * SECOND).await;
+    assert_eq!(log.when("unit"), [100, 200, 300, 400, 900]);
+}

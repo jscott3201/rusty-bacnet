@@ -92,6 +92,11 @@ pub const METER_WINDOW_SECS: u64 = 10;
 /// itself, take no turn: one to the same network may still go first there,
 /// and a request that has its turn then waits in the client, its place at
 /// the rates taken.
+///
+/// Requests on several Tokio runtimes can share these limits while each
+/// runtime runs. If one stops running and still has a wait that began there,
+/// neither polled nor dropped, a request elsewhere can wait behind that until
+/// another one is made or polled, or that runtime is dropped.
 pub struct RequestLimits {
     /// Those that wait, and the rates and paths that they wait for.
     queue: Arc<Queue>,
