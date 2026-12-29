@@ -18,6 +18,7 @@ use super::sample::Samples;
 mod bench;
 mod beside;
 mod foreign;
+mod holds;
 mod named;
 mod polled;
 mod random;

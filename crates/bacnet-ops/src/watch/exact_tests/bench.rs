@@ -212,8 +212,9 @@ pub(super) struct World {
     pub(super) sent: Vec<Went>,
     /// What each unit holds: process, object, and until when.
     pub(super) held: BTreeMap<(usize, u32), (ObjectIdentifier, Instant)>,
-    /// Counts up with every value given, which has it.
-    count: u32,
+    /// Counts up with every value given, which has it, but those of a steady
+    /// device.
+    pub(super) count: u32,
     /// The notifications to send.
     notes: VecDeque<Bytes>,
     /// What becomes of the request that is met.
