@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::hub::{Lease, Lifetime, Phase, Source, WatchOptions};
 use super::options::{MissingDevice, Reads};
 use super::test_lab::{RP, SUBSCRIBE_COV, ai};
-use super::test_site::{Sent, Site, point, router, station};
+use super::test_site::{Sent, Site, exactly, point, router, station};
 use super::{PointOptions, Why};
 use crate::client::batch::isolate::{self, Ask, Probes, Reply, Way};
 use crate::client::batch::{BatchRow, Cut, Room};
@@ -152,12 +152,14 @@ async fn the_next_request_takes_a_new_way() {
 }
 
 /// Another device on the network announces itself through another router
-/// than before: the way there is the same for all of them.
+/// than before: the way there is the same for all of them, those named with
+/// their address too.
 #[tokio::test(start_paused = true)]
 async fn another_device_shows_the_new_way() {
-    for requests in REQUESTS {
+    let points = [point, exactly];
+    for (requests, point) in REQUESTS.into_iter().flat_map(|r| points.map(|p| (r, p))) {
         let site = site(3, options(false), requests).await;
-        let leases = [site.lease(1, 1), site.lease(2, 1)];
+        let leases = [1, 2].map(|n| site.hub.watch(point(n, 1)).unwrap());
         tokio::time::sleep(STEP).await;
         live(&leases, QUARTER - MINUTE, "before").await;
         site.forget().await;

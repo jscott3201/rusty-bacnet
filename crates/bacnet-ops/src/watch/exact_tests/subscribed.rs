@@ -567,12 +567,14 @@ async fn nothing_is_cancelled_at_another_device() {
     bench.stop().await;
 }
 
-/// The device restarts and announces itself: that is found by a read that
-/// carries the proof as well, and the points are subscribed again at once.
-/// Another device that says so there is found by it to be another.
+/// The device restarts and announces itself, or sends the notice of that: it
+/// is found by a read that carries the proof as well, and the points are
+/// subscribed again at once. Another device that announces itself so there is
+/// found by it to be another.
 #[tokio::test(start_paused = true)]
 async fn a_restart_is_found_with_the_proof() {
-    for other in [false, true] {
+    let device = super::super::test_lab::oid(bacnet_types::enums::ObjectType::DEVICE, N);
+    for (other, notice) in [(false, false), (false, true), (true, false)] {
         let mut units = both();
         units[0].restarted = Some(1);
         units[1].restarted = Some(2);
@@ -586,10 +588,14 @@ async fn a_restart_is_found_with_the_proof() {
             world.put(Some(if other { OTHER } else { N }));
         });
         let from = Instant::now();
-        bench.announce(N);
+        if notice {
+            bench.world(|world| world.note(0, 0, device));
+            bench.notify();
+        } else {
+            bench.announce(N);
+        }
         seen.after(60).await;
         let asked = bench.asked(from);
-        let device = super::super::test_lab::oid(bacnet_types::enums::ObjectType::DEVICE, N);
         assert_eq!(
             asked[0],
             Asks::Batch(Some(N), vec![(device, 1)]),

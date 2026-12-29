@@ -75,6 +75,15 @@ pub(super) fn point(n: u8, input: u32) -> Point {
     }
 }
 
+/// The same, by the instance [`Site::start`] gives the device as well.
+pub(super) fn exactly(n: u8, input: u32) -> Point {
+    let (address, instance) = (station(n), 2000 + u32::from(n));
+    Point {
+        device: Binding::Exactly { address, instance },
+        ..point(n, input)
+    }
+}
+
 /// How one device answers: at once, by default, for every Analog Input it is
 /// asked for.
 #[derive(Default)]

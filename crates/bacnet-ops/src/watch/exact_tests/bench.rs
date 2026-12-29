@@ -282,7 +282,9 @@ impl World {
         mark(unit.mark, self.count)
     }
 
-    fn note(&mut self, from: usize, process: u32, object: ObjectIdentifier) {
+    /// Have `units[from]` send a notification of `object` for `process`: of
+    /// its own Device object for none, 0, that is the notice of a restart.
+    pub(super) fn note(&mut self, from: usize, process: u32, object: ObjectIdentifier) {
         let unit = self.units[from].clone();
         let value = self.next(&unit);
         let mut encoded = BytesMut::new();
@@ -707,6 +709,10 @@ impl Bench {
             meets,
             inbox,
         }
+    }
+
+    pub(super) fn at(&self) -> DeviceAddress {
+        self.site.at()
     }
 
     /// Change who is there, or look.
