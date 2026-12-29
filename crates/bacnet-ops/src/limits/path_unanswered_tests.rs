@@ -364,3 +364,16 @@ async fn only_the_time_a_request_was_out_counts() {
         nothing_left(&limits);
     }
 }
+
+/// A turn that is kept for a second request, held for long and given back
+/// with nothing sent says nothing of the device.
+#[tokio::test(start_paused = true)]
+async fn a_kept_turn_that_sends_nothing_marks_no_device() {
+    let limits = RequestLimits::new(0);
+    let turn = limits.turn(&there(1)).await.unwrap();
+    turn.send(async { Ok(()) }).await.unwrap();
+    let turn = limits.again_keeping_path(turn).await.unwrap();
+    tokio::time::sleep(3 * SECOND).await;
+    drop(turn);
+    assert!(!limits.left_silent(&there(1)));
+}

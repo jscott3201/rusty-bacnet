@@ -104,9 +104,11 @@ impl State {
             return;
         };
         entry.stage = Stage::Absent(asked);
-        match asked {
-            Some(_) => after.wake(&mut entry.waker),
-            None => entry.times = entry.times.saturating_add(1),
+        // Also one that no place waits for any more: its task may be there,
+        // and have been late only as others were quicker.
+        after.wake(&mut entry.waker);
+        if asked.is_none() {
+            entry.times = entry.times.saturating_add(1);
         }
         let (network, key) = (entry.network, entry.key);
         let lane = self.lane(network);
@@ -133,7 +135,9 @@ impl State {
     }
 
     /// The one with `id` goes: a place went on without those that were asked
-    /// with it, are before it in line and didn't come.
+    /// with it, are before it in line and didn't come. That counts though the
+    /// 50 ms of these aren't over, or the next places would wait for each of
+    /// them in turn.
     fn went_on_without(&mut self, id: u64) {
         let asked = std::mem::take(&mut self.asked);
         for before in asked.into_iter().take_while(|asked| *asked != id) {

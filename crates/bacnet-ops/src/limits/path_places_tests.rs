@@ -217,7 +217,7 @@ async fn a_callers_other_calls_dont_hold_a_kept_path_up() {
 /// time. So they do with a watch's poll in place of the own request, and at
 /// whichever rate it is. No place is lost, and none used twice.
 #[tokio::test(start_paused = true)]
-async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
+async fn local_units_leave_both_kinds_behind_a_router_their_places() {
     for watch in [false, true] {
         // Local units fill the global rate, and those of another device
         // there its network's, where that has one.

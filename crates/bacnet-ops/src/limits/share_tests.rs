@@ -472,3 +472,93 @@ async fn a_unit_for_a_busy_device_goes_after_the_request_that_is_out() {
         );
     }
 }
+
+/// A unit of `requests` to `device` on a task of its own, in line before this
+/// returns.
+async fn unit(limits: &Arc<RequestLimits>, log: &Log, device: u32, requests: u32) {
+    let (limits, log) = (Arc::clone(limits), log.clone());
+    tokio::spawn(async move {
+        let device = at(0, device);
+        let row = row(&limits, &log, &device, requests, ms(20));
+        limits.together(&device, 60 * SECOND, row).await.unwrap();
+    });
+    tokio::task::yield_now().await;
+}
+
+/// Someone waits as a unit takes a place, but could not go: nothing is owed
+/// for that place, and what was owed before it still is.
+#[tokio::test(start_paused = true)]
+async fn what_is_owed_stays_while_others_wait_and_cant_go() {
+    let limits = Arc::new(RequestLimits::new(10));
+    let log = Log::new();
+    {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        tokio::spawn(async move {
+            ask(&limits, &log, &at(5, 1), "out", SECOND).await.unwrap();
+        });
+    }
+    tokio::time::sleep(ms(10)).await;
+    poll(&limits, &log, at(5, 2), "behind it".into()).await;
+    poll(&limits, &log, at(0, 1), "first poll".into()).await;
+    // Three places before that poll, which pays one.
+    unit(&limits, &log, 101, 3).await;
+    tokio::time::sleep(ms(400)).await;
+    assert_eq!(log.when("first poll"), [400]);
+    unit(&limits, &log, 102, 1).await;
+    tokio::time::sleep(ms(100)).await;
+    // Two are owed still.
+    unit(&limits, &log, 103, 1).await;
+    for device in 2..=4 {
+        poll(&limits, &log, at(0, device), "poll".into()).await;
+    }
+    tokio::time::sleep(SECOND).await;
+    assert_eq!(log.when("unit"), [100, 200, 300, 500, 800]);
+    assert_eq!(log.when("poll"), [600, 700, 900]);
+}
+
+/// One waits for its slow network's next place only: it could not go in
+/// place of a unit's requests, so these owe nothing, and the next unit goes
+/// ahead of a poll.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_owed_to_one_whose_network_has_no_place() {
+    let limits = Arc::new(RequestLimits::new(10).with_network_rates(0, [(6, 1)]));
+    let log = Log::new();
+    for device in 1..=2 {
+        poll(&limits, &log, at(6, device), "slow".into()).await;
+    }
+    unit(&limits, &log, 101, 5).await;
+    tokio::time::sleep(ms(510)).await;
+    poll(&limits, &log, at(0, 1), "poll".into()).await;
+    unit(&limits, &log, 102, 1).await;
+    tokio::time::sleep(SECOND).await;
+    assert_eq!(log.when("slow"), [0, 1_000]);
+    assert_eq!(log.when("unit"), [100, 200, 300, 400, 500, 600]);
+    assert_eq!(log.when("poll"), [700]);
+}
+
+/// A place came and nobody waited for it: nothing is owed from then on, at
+/// the global rate and at a network's.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_owed_once_a_place_came_and_nobody_waited() {
+    for of_network in [false, true] {
+        let limits = Arc::new(match of_network {
+            false => RequestLimits::new(10),
+            true => RequestLimits::new(0).with_network_rates(10, []),
+        });
+        let log = Log::new();
+        poll(&limits, &log, at(0, 1), "poll".into()).await;
+        poll(&limits, &log, at(0, 2), "poll".into()).await;
+        // Five places before the second poll, which pays one.
+        unit(&limits, &log, 101, 5).await;
+        tokio::time::sleep(ms(1_010)).await;
+        assert_eq!(log.when("poll"), [0, 600], "{of_network}");
+        for device in 3..=4 {
+            poll(&limits, &log, at(0, device), "poll".into()).await;
+        }
+        unit(&limits, &log, 102, 1).await;
+        tokio::time::sleep(SECOND).await;
+        let units = log.when("unit");
+        assert_eq!(units, [100, 200, 300, 400, 500, 1_110], "{of_network}");
+        assert_eq!(log.when("poll"), [0, 600, 1_010, 1_210], "{of_network}");
+    }
+}

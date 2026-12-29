@@ -180,3 +180,29 @@ async fn several_requests_polled_seldom_wait_side_by_side() {
     let lost = places - log.names().len() as u128;
     assert!(lost <= 16, "{lost}");
 }
+
+/// One was asked five times at the same moment as a quicker one, as the
+/// first in line was late each time. No place waits for it any more, but it
+/// is woken as its turn comes: it goes, though others fill the rate.
+#[tokio::test(start_paused = true)]
+async fn one_that_others_were_quicker_than_is_still_woken() {
+    let (limits, log) = (Arc::new(RequestLimits::new(10)), Log::new());
+    waits(&limits, &log, at(0, 200), "own").await;
+    let (mut late, mut slow) = (Vec::new(), None);
+    for device in 1..=5 {
+        let mut wait = waits(&limits, &log, at(0, device), "late");
+        assert!(!polled(&mut wait));
+        late.push(wait);
+        let slow = slow.get_or_insert_with(|| waits(&limits, &log, at(0, 100), "slow"));
+        // Back in line, before those that come now.
+        assert!(!polled(slow));
+        waits(&limits, &log, at(0, 200 + device), "own").await;
+        late.clear();
+    }
+    let slow = tokio::spawn(slow.unwrap());
+    for device in 1..=40 {
+        reader(&limits, &log, at(0, device));
+    }
+    let gone = tokio::time::timeout(5 * SECOND, slow).await;
+    gone.expect("it goes").unwrap();
+}

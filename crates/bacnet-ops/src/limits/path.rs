@@ -145,7 +145,7 @@ impl Rank {
     }
 
     /// The kind it goes in turn as on a path; units go as [`First`](Self::First).
-    fn kind(self) -> Self {
+    pub(super) fn kind(self) -> Self {
         match self {
             Self::Later | Self::Keeping | Self::First => Self::First,
             Self::Own | Self::Free => Self::Own,
@@ -309,7 +309,10 @@ impl Path {
             if let Some(mut out) = self.out.take() {
                 self.heard(&out, now);
                 out.gone = now;
-                out.note = Note::Unsaid;
+                // One that said what became of the last will say it of this.
+                if out.note != Note::Unsaid {
+                    out.note = Note::Nothing;
+                }
                 self.out = Some(out);
             }
             return;
