@@ -188,6 +188,18 @@ async fn values_read_after_a_silence_wait_for_their_proof() {
     assert_eq!((keys(&all), found.unwrap().missed), (vec![0], Some(2)));
     assert_own(&all.rows);
 
+    // The proof after them lost once: the device is there, and they are none.
+    let lost: Link = |inner| {
+        scripted(inner, |service, n, _| match (service, n) {
+            (Service::Rpm, _) | (Service::Rp, 3) => Script::Silent,
+            _ => Script::Forward,
+        })
+    };
+    let (Isolated { read: none, found }, went) = read(lost, &rows, true).await;
+    assert_eq!(went, [&sent[..], &[Alone]].concat());
+    assert_eq!((keys(&none), found.unwrap().unasked), (vec![], vec![0]));
+    assert!(none.stopped.is_none() && none.unproven.is_none());
+
     let silent: Link = |inner| {
         scripted(inner, |service, n, _| match (service, n) {
             (Service::Rp, 0..=2) => Script::Forward,
@@ -210,6 +222,57 @@ async fn values_read_after_a_silence_wait_for_their_proof() {
     assert_eq!(went, sent);
     assert_eq!(none.unproven, Some(Unproven::Refuted));
     assert_eq!((keys(&none), found.unwrap().missed), (vec![], None));
+}
+
+/// By ReadProperty, a request in the middle goes unanswered: the proof that
+/// follows it decides of the values before it. One that holds keeps them;
+/// one that goes unanswered too drops them, that of a row begun included,
+/// which is read anew, and the one that then holds brings none back.
+#[tokio::test(start_paused = true)]
+async fn the_first_proof_after_the_values_decides() {
+    let rows = [row(0, input(), &[VALUE]), row(1, input(), &[VALUE, UNITS])];
+    let held: Link = |inner| {
+        scripted(inner, |_, n, _| match n {
+            3 => Script::Silent,
+            _ => Script::Forward,
+        })
+    };
+    let (Isolated { read: all, found }, sent) = read(held, &rows, false).await;
+    assert_eq!(sent, [Alone, Asks, Asks, Asks, Alone, Asks, Alone]);
+    assert_eq!((keys(&all), found.unwrap().unasked), (vec![0, 1], vec![]));
+    assert_own(&all.rows);
+
+    let lost: Link = |inner| {
+        scripted(inner, |_, n, _| match n {
+            3 | 4 => Script::Silent,
+            _ => Script::Forward,
+        })
+    };
+    let (Isolated { read: some, found }, sent) = read(lost, &rows, false).await;
+    let first = [Alone, Asks, Asks, Asks, Alone];
+    assert_eq!(sent, [&first[..], &[Alone, Asks, Asks, Alone]].concat());
+    assert_eq!((keys(&some), found.unwrap().unasked), (vec![1], vec![0]));
+    assert_eq!(some.rows[0].1.as_ref().map(Vec::len).unwrap(), 2);
+}
+
+/// Among the rows asked alone, one fails its request and leaves the proof
+/// after that unanswered, so the values read by ReadProperty before it are
+/// dropped with it: the next row's proof comes too late for them.
+#[tokio::test(start_paused = true)]
+async fn a_proof_lost_among_rows_alone_drops_the_values_before_it() {
+    let link: Link = |inner| {
+        scripted(inner, |service, n, _| match (service, n) {
+            (Service::Rpm, 0 | 1) | (Service::Rp, 3) => Script::Silent,
+            (Service::Rpm, 2) => Script::Abort(AbortReason::OTHER),
+            _ => Script::Forward,
+        })
+    };
+    let mut rows = rows(3);
+    rows[0].wanted.push((UNITS, None));
+    let (Isolated { read, found }, sent) = read(link, &rows, true).await;
+    let alone = [Proven(2), Asks, Asks, Proven(1), Alone, Proven(1)];
+    assert_eq!(sent, [&[Proven(4), Alone], &alone[..]].concat());
+    assert_eq!((keys(&read), found.unwrap().unasked), (vec![2], vec![0, 1]));
 }
 
 /// Rows read a row at a time, which nothing asks further after a silence:

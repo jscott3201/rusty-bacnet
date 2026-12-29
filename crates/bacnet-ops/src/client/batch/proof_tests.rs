@@ -587,12 +587,14 @@ async fn by_read_property_the_proof_holds_before_and_after() {
     assert_eq!((keys(&all), all.unproven), (vec![0, 1, 2, 3], None));
     assert_own(&all.rows);
 
-    // The one after the last, lost once and for good.
-    let (Isolated { read: again, .. }, sent) =
+    // The one after the last goes unanswered: the next finds the device
+    // there, and brings nothing back. Then for good.
+    let (Isolated { read: lost, found }, sent) =
         read(|inner| scripted(inner, |_, n, _| nth(n, 5, Script::Silent))).await;
     assert_eq!(sent, [&SOME[..], &[Alone]].concat());
-    assert_eq!((keys(&again), again.unproven), (vec![0, 1, 2, 3], None));
-    assert!(again.stopped.is_none());
+    assert_eq!((keys(&lost), lost.unproven), (vec![], None));
+    assert!(lost.stopped.is_none());
+    assert_eq!(found.unwrap().unasked, [0, 1, 2, 3]);
     let (Isolated { read: gone, found }, sent) = read(|inner| {
         scripted(inner, |_, n, _| match n {
             0..=4 => Script::Forward,

@@ -38,7 +38,10 @@
 //! its answer tells which device is there too, and each row asked alone
 //! carries it. What is read by ReadProperty counts, and what is found silent
 //! is a verdict, only once the proof held after it: the last probes go for
-//! that too. The first answer without it ends the read
+//! that too. The values count only if the first proof asked for after them
+//! holds. That one unanswered, they are dropped and their rows not read
+//! ([`Found::unasked`]), and what a later probe finds is only whether the
+//! device is there. The first answer without the proof ends the read
 //! ([`Batched::unproven`]).
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -205,7 +208,8 @@ pub(crate) struct Found<K> {
     pub(crate) silent: Vec<K>,
     /// The properties that went unanswered both ways, of rows that didn't.
     pub(crate) mute: Vec<(K, Asked)>,
-    /// The rows not come to, or not settled, when the read ended.
+    /// The rows not come to, or not settled, when the read ended, and those
+    /// dropped as the proof after them went unanswered.
     pub(crate) unasked: Vec<K>,
     /// How many properties the unanswered request asked for, its riders'
     /// aside, when each of its rows answered alone.
@@ -497,13 +501,25 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     (room, rpm): (Room, bool),
     mut read: Batched<K>,
     (left, failed): (&[BatchRow<K>], (usize, bool)),
-    before: Before,
+    mut before: Before,
     probes: &Probes<K>,
 ) -> Isolated<K> {
     let batch = &left[..failed.0];
     let given_up = Instant::now();
     let asked = |key: &K| batch.iter().any(|row| row.key == *key);
+    // The request may have been the proof that open rows waited for.
+    let mut dropped = match batch {
+        [] => read.drop_open(),
+        _ => Vec::new(),
+    };
     let probed = way.probe(probes, asked).await;
+    if !probed.missed.is_empty() {
+        dropped.extend(read.drop_open());
+        if way.proof.is_some() && !before.read.is_empty() {
+            // Nor does the part of a row read before count: it is read anew.
+            before = Before::default();
+        }
+    }
     let there = match &probed.end {
         ProbeEnd::Answered(key, answer) => match way.judge(answer) {
             Ok(()) => {
@@ -562,6 +578,8 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     if read.unproven.is_some() {
         // That is said of every row not read.
         found.unasked.clear();
+    } else if read.stopped.is_none() {
+        found.unasked.append(&mut dropped);
     }
     if read.unproven == Some(Unproven::Refuted) {
         // What was found was found of the device that isn't there any more.
@@ -672,8 +690,13 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 }
                 ProbeEnd::Failed(_) => false,
             };
+            // The first of them was to prove the open rows.
+            let lost = !probed.missed.is_empty();
             self.found.probed.push(probed);
             if there {
+                if lost {
+                    self.found.unasked.extend(read.drop_open());
+                }
                 read.holds();
                 return true;
             }
@@ -757,9 +780,11 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                     return Alone::Read(values, true);
                 }
                 Ok(Told::Unproven(unproven)) => return Alone::Unproven(unproven),
-                // It failed the row's request, but may be gone since.
+                // It failed the row's request, but may be gone since; and no
+                // proof came after the open rows.
                 Ok(Told::ProofLost(_)) => {
                     self.unanswered += 1;
+                    self.found.unasked.extend(read.drop_open());
                     return Alone::Unsettled;
                 }
                 Err(error) if unreachable(&error) => {

@@ -12,7 +12,10 @@
 //! - A ReadProperty can't carry it. Rows read so are *open* until the proof
 //!   holds in an answer after them, and one held in the same read before
 //!   the first of them. That may be the proof of a ReadPropertyMultiple; if
-//!   none comes the proof is asked alone, before and after.
+//!   none comes the proof is asked alone, before and after. The first one
+//!   asked for alone after them decides: left unanswered, with the attempts
+//!   any request of the read has, it drops them, and a later one that holds
+//!   brings none back.
 //! - A batch that the device fails as a whole may have failed for the
 //!   proof's sake, by a device without that Device object. So the proof is
 //!   asked alone before anything else is made of the failure: only once it
@@ -292,8 +295,9 @@ impl<K> Batched<K> {
     }
 
     /// The proof asked alone, for the rows from `place` in the read on, went
-    /// unanswered with `error`: that ends the read. The open rows stay until
-    /// it is settled whether the device is silent.
+    /// unanswered with `error`: that ends the read. The open rows are none of
+    /// it any more; who takes the read up from here drops them, and says so
+    /// ([`gives_up`](Self::gives_up), [`isolate`](super::isolate)).
     pub(super) fn proof_lost(&mut self, place: usize, error: Error) {
         self.unanswered = Some(Unanswered {
             from: place,
