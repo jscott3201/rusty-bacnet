@@ -37,23 +37,51 @@ pub enum Binding {
         /// The network it is looked for on; any for `None`.
         network: Option<u16>,
     },
+    /// The device of this instance at this address, and no other (#3234):
+    /// no value, name or state of another device that answers there is ever
+    /// taken for its. Each read carries a proof, the Object_Identifier of
+    /// that instance's own Device object, and gives nothing without it; a
+    /// notification counts only if it names the instance as its sender. So
+    /// it also holds for a device that refuses to be asked which instance it
+    /// is, and a gateway that answers for the instance is taken for it.
+    ///
+    /// While another device answers there the point is
+    /// [`State::Unreachable`](super::State::Unreachable) as
+    /// [`Why::Replaced`], and it goes on by itself once the proof holds
+    /// again. The hub looks for the device nowhere else. Instance 4194303 is
+    /// refused, as every device answers for it.
+    Exactly {
+        /// Where the device is.
+        address: DeviceAddress,
+        /// The instance that has to answer there.
+        instance: u32,
+    },
 }
 
 impl Binding {
-    /// The address a pinned point is at; `None` for a following one, whose
+    /// The address the point is at; `None` for a following one, whose
     /// address is state ([`Update::at`](super::Update::at)).
     pub fn address(&self) -> Option<&DeviceAddress> {
         match self {
-            Self::At(address) => Some(address),
+            Self::At(address) | Self::Exactly { address, .. } => Some(address),
             Self::Follows { .. } => None,
         }
     }
 
-    /// The instance a following point follows; `None` for a pinned one.
+    /// The instance the point names; `None` for one that names an address
+    /// alone.
     pub fn instance(&self) -> Option<u32> {
         match self {
             Self::At(_) => None,
-            Self::Follows { instance, .. } => Some(*instance),
+            Self::Follows { instance, .. } | Self::Exactly { instance, .. } => Some(*instance),
+        }
+    }
+
+    /// The instance that has to prove itself at the point's address.
+    pub(crate) fn exact(&self) -> Option<u32> {
+        match self {
+            Self::At(_) | Self::Follows { .. } => None,
+            Self::Exactly { instance, .. } => Some(*instance),
         }
     }
 
@@ -61,7 +89,7 @@ impl Binding {
     /// any other binding stays at the address it is watched at.
     pub(crate) fn follows(&self) -> Option<u32> {
         match self {
-            Self::At(_) => None,
+            Self::At(_) | Self::Exactly { .. } => None,
             Self::Follows { instance, .. } => Some(*instance),
         }
     }
@@ -75,7 +103,8 @@ impl From<DeviceAddress> for Binding {
 
 impl fmt::Display for Binding {
     /// In the target grammar: the address, or the instance (`1234`, or
-    /// `2:1234` on network 2).
+    /// `2:1234` on network 2). One with both has the instance before the
+    /// address (`1234@192.168.1.10:47808`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::At(address) => write!(f, "{address}"),
@@ -84,6 +113,7 @@ impl fmt::Display for Binding {
                 network: Some(network),
             } => write!(f, "{network}:{instance}"),
             Self::Follows { instance, .. } => write!(f, "{instance}"),
+            Self::Exactly { address, instance } => write!(f, "{instance}@{address}"),
         }
     }
 }

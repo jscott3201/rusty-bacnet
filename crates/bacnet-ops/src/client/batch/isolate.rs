@@ -214,6 +214,16 @@ pub(crate) enum ProbeEnd<K> {
     Failed(Error),
 }
 
+impl<K> ProbeEnd<K> {
+    /// Why the way's proof didn't hold, if a device answered for it.
+    pub(crate) fn unproven(&self) -> Option<Unproven> {
+        match self {
+            Self::Proved(proved) => proved.err(),
+            _ => None,
+        }
+    }
+}
+
 /// What a read that went on past an unanswered request found.
 #[derive(Debug)]
 pub(crate) struct Found<K> {
@@ -442,8 +452,9 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
     }
 
     /// Read `rows` a row at a time, as a batch is whose answer is too large
-    /// ([`super::read`]), up to the first request left unanswered
-    /// ([`Batched::unanswered`]). Each request is sent with `attempts`. If
+    /// ([`super::read`]), by ReadPropertyMultiple while `rpm` holds, up to the
+    /// first request left unanswered ([`Batched::unanswered`]). Each request
+    /// is sent with `attempts`. If
     /// rows read one property at a time wait for their proof then, it ended
     /// before the first of those.
     ///
@@ -454,7 +465,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         &self,
         rows: &[BatchRow<K>],
         room: Room,
-        attempts: Attempts,
+        (rpm, attempts): (bool, Attempts),
     ) -> Result<Batched<K>, Error> {
         let mut rows = rows.to_vec();
         for row in rows.iter_mut().filter(|row| row.one_by_one > 0) {
@@ -463,7 +474,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         let path = path_to(self.client, self.device).await?;
         let to = self.by(&path);
         let sending = self.sending(attempts);
-        let read = read_within(self.client, sending, to, room, &rows, true, &NEVER_STOPPED).await;
+        let read = read_within(self.client, sending, to, room, &rows, rpm, &NEVER_STOPPED).await;
         let mut read = read?;
         read.gives_up();
         Ok(read)
@@ -484,9 +495,24 @@ pub(crate) async fn read<K: Copy + PartialEq, T: TransportPort + 'static>(
     rpm: bool,
     probes: &Probes<K>,
 ) -> Result<Isolated<K>, Error> {
+    read_with(way, room, rows, (rpm, Attempts::Budget), probes).await
+}
+
+/// [`read`], each request before an unanswered one sent with `attempts`.
+///
+/// # Errors
+///
+/// As [`super::read`].
+pub(crate) async fn read_with<K: Copy + PartialEq, T: TransportPort + 'static>(
+    way: &Way<'_, T>,
+    room: Room,
+    rows: &[BatchRow<K>],
+    (rpm, attempts): (bool, Attempts),
+    probes: &Probes<K>,
+) -> Result<Isolated<K>, Error> {
     let to = way.by(&way.path);
     let poll = way.tries.of_a_poll();
-    let sending = (way.limits, Some((&poll, Attempts::Budget)));
+    let sending = (way.limits, Some((&poll, attempts)));
     let read = read_within(way.client, sending, to, room, rows, rpm, &NEVER_STOPPED).await;
     let throughout = |read: &Batched<K>| read.stopped.is_none() && read.unproven.is_none();
     let answered = read.as_ref().is_ok_and(throughout);

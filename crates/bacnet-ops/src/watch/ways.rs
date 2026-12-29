@@ -12,23 +12,28 @@ use crate::client::contact::Contact;
 use crate::device::DeviceAddress;
 
 impl Table {
-    /// The scheduler's slot of the device at `at`, and whether it is a new
-    /// one, for which a scheduler is to be started, with its contact by
+    /// The scheduler's slot of the device at `at`, for the points that name
+    /// `exact` there or for those that name no instance, and whether it is a
+    /// new one, for which a scheduler is to be started, with its contact by
     /// `contact`.
     pub(super) fn device(
         &mut self,
-        at: &DeviceAddress,
+        (at, exact): (&DeviceAddress, Option<u32>),
         contact: impl FnOnce() -> Contact,
     ) -> (Arc<DeviceSlot>, bool) {
-        if let Some(known) = self.devices.get(at) {
+        if let Some(known) = self.slot(at, exact) {
             return (Arc::clone(known), false);
         }
         if !at.is_local() {
             self.routers.entry(at.network()).or_default();
         }
         let contact = contact().straying(&self.strayed);
-        let slot = Arc::new(DeviceSlot::new(contact));
-        self.devices.insert(at.clone(), Arc::clone(&slot));
+        let slot = Arc::new(DeviceSlot::new(contact, exact));
+        let known = Arc::clone(&slot);
+        match exact {
+            None => drop(self.devices.insert(at.clone(), known)),
+            Some(instance) => drop(self.exact.insert((at.clone(), instance), known)),
+        }
         (slot, true)
     }
 
@@ -49,21 +54,19 @@ impl Registry {
         if table.strayed.swap(false, Ordering::Relaxed) {
             table.no_last_router();
         }
-        let Table {
-            routers, devices, ..
-        } = &mut *table;
-        let Some(last) = routers.get_mut(&at.network()) else {
+        let Some(last) = table.routers.get_mut(&at.network()) else {
             return;
         };
-        if let Some(device) = devices.get(at) {
+        let known = last.replace(router.clone()).as_ref() == Some(router);
+        for device in table.devices.get(at).into_iter().chain(table.exact_at(at)) {
             device.contact.learn(router);
         }
-        if last.replace(router.clone()).as_ref() == Some(router) {
+        if known {
             return;
         }
-        let there = devices
-            .iter()
-            .filter(|(to, _)| to.network() == at.network());
+        let exact = table.exact.iter().map(|((to, _), device)| (to, device));
+        let there = table.devices.iter().chain(exact);
+        let there = there.filter(|(to, _)| to.network() == at.network());
         for (_, device) in there.filter(|(_, device)| device.contact.router().is_some()) {
             device.contact.learn(router);
         }

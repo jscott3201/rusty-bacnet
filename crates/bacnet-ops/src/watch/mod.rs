@@ -139,6 +139,7 @@ mod dispatch;
 mod jobs;
 mod notes;
 mod options;
+mod place;
 mod point;
 mod pooled;
 mod sample;
@@ -274,6 +275,8 @@ mod check_tests;
 mod claimants_tests;
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod exact_tests;
 #[cfg(test)]
 mod follow_race_tests;
 #[cfg(test)]

@@ -301,7 +301,9 @@ async fn rows_that_wait_when_a_read_gives_up_are_not_read() {
     let (tries, at) = (Tries::default(), lab_at());
     let way = Way::to(client.low_level(), client.limits(), &at, &tries).await;
     let way = way.unwrap().proving(proof());
-    let read = way.each(&rows(4), Room::default(), Attempts::Budget).await;
+    let read = way
+        .each(&rows(4), Room::default(), (true, Attempts::Budget))
+        .await;
     let read = read.unwrap();
     let sent = went(&client);
     assert_eq!(sent, [Proven(1), Proven(1), Alone, Asks, Proven(1)]);

@@ -110,7 +110,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let kind = match quiet {
             Some(_) => Kind::Quiet,
             // The probes take their turns without it.
-            None if self.line.is_silent() && self.watches() => Kind::Beside,
+            None if self.line.is_silent() && self.watches() && !self.is_replaced() => Kind::Beside,
             None => Kind::Usual,
         };
         let of = contact::Job::new(Arc::clone(&self.slot.contact), kind);

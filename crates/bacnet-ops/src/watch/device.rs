@@ -50,11 +50,14 @@
 //! a following point the instance it follows ([`identity`]): another device
 //! answering there is never taken for it, and the device announcing itself
 //! again is subscribed again early. When the device is asked which instance
-//! it is, [`naming`] says.
+//! it is, [`naming`] says. Points that name the instance with the address have
+//! a scheduler of their own, which takes nothing without the device's proof
+//! ([`exact`]).
 
 mod alone;
 #[cfg(test)]
 mod bare;
+mod exact;
 mod follow;
 mod groups;
 mod identity;
@@ -62,6 +65,7 @@ mod job;
 mod missing;
 mod moves;
 mod naming;
+mod pace;
 mod polls;
 mod presence;
 mod schedule;
@@ -88,6 +92,7 @@ use super::hub::{Inner, Phase, Source};
 use super::jobs::group::Grouped;
 use super::jobs::{self, Answer, CancelEnd, Polled, Started};
 use super::shared::{Arrival, DeviceSlot, Running, Shared};
+use super::support::NameAnswer;
 use crate::client::batch::isolate::Probed;
 use crate::client::batch::proof::Proved;
 use crate::client::unreachable;
@@ -165,6 +170,9 @@ enum Op {
     Left(u32),
     /// Which device answers at the address, or when it restarted.
     Check(identity::Check),
+    /// Ask the device that answers in place of the points' which it is
+    /// ([`exact`]).
+    Other,
     Cancel {
         shared: Arc<Shared>,
         /// What the cancel keeps counted until it ends.
@@ -210,6 +218,8 @@ enum Done {
     /// of an instance is still there.
     Left(u32, Answer),
     Checked(identity::Checked),
+    /// What the device in place of the points' named itself.
+    Other(NameAnswer),
     /// What the probes found ([`presence`]).
     Probes(Probed<u32>),
     /// What came of points asked alone, and why they were.
@@ -250,6 +260,8 @@ struct Device<T: TransportPort + 'static> {
     search: groups::Search,
     /// Whether it takes ReadPropertyMultiple ([`service`]).
     service: service::Service,
+    /// The instance its points name with the address, if they do.
+    exact: Option<exact::Exact>,
 }
 
 /// Run `device`'s points until it has none left.
@@ -258,7 +270,12 @@ pub(super) async fn run<T: TransportPort + 'static>(
     address: DeviceAddress,
     slot: Arc<DeviceSlot>,
 ) {
-    let left = inner.registry.table().lapsing.remove(&address);
+    let key = (address.clone(), slot.exact);
+    let left = inner.registry.table().lapsing.remove(&key);
+    // The hub made no point of one that proves nothing.
+    let exact = slot.exact.map(|instance| {
+        exact::Exact::of(instance).expect("a point names an instance that has a proof")
+    });
     let lifetime = inner.options.lifetime.duration();
     let mut device = Device {
         inner,
@@ -276,6 +293,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         splits: splits::Splits::default(),
         search: groups::Search::default(),
         service: service::Service::default(),
+        exact,
     };
     let mut job: Option<Job> = None;
     // Told of silent devices behind the same router that answer again.
@@ -300,6 +318,9 @@ pub(super) async fn run<T: TransportPort + 'static>(
         }
         if job.is_none() {
             job = device.launch();
+            if let (Some(_), Some(exact)) = (&job, &mut device.exact) {
+                exact.job_goes();
+            }
         }
         if job.is_none() && device.rows.is_empty() && device.ops.is_empty() {
             #[cfg(test)]
@@ -313,17 +334,13 @@ pub(super) async fn run<T: TransportPort + 'static>(
             // the table's lock none can come, so an empty inbox ends it.
             let mut table = device.inner.registry.table();
             if slot.inbox().is_empty() {
-                if table
-                    .devices
-                    .get(&device.address)
-                    .is_some_and(|known| Arc::ptr_eq(known, &slot))
-                {
-                    table.devices.remove(&device.address);
+                table.ends(&device.address, &slot);
+                if slot.exact.is_none() {
+                    table.replaced.retain(|_, addresses| {
+                        addresses.remove(&device.address);
+                        !addresses.is_empty()
+                    });
                 }
-                table.replaced.retain(|_, addresses| {
-                    addresses.remove(&device.address);
-                    !addresses.is_empty()
-                });
                 // What may linger on the device still counts for the next
                 // scheduler there.
                 let now = Instant::now();
@@ -333,7 +350,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
                 });
                 let left = device.lingering.left();
                 if !left.is_empty() {
-                    table.lapsing.insert(device.address.clone(), left);
+                    table.lapsing.insert(key, left);
                 }
                 return;
             }
@@ -351,6 +368,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         let room = job.as_ref().and_then(|job| device.waits_until(job));
         let next = room.or(next);
         // Only what is told while it is silent matters.
+        let silent = silent && !device.is_replaced();
         if let Some(back) = back.as_mut().filter(|_| !silent) {
             back.mark_unchanged();
         }
@@ -556,6 +574,10 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             Op::Service(process) => self.service_job(process).or_else(|| self.launch()),
             Op::Check(check) => Some(self.check_job(check)),
+            Op::Other => {
+                let address = self.address.clone();
+                Some(self.job(async move { Done::Other(jobs::exact::other(inner, address).await) }))
+            }
             Op::Arrived(instance, to) => self.arrival_job(instance, to).or_else(|| self.launch()),
             Op::Left(instance) => self.left_job(instance).or_else(|| self.launch()),
             Op::Cancel {
@@ -608,6 +630,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Arrived(instance, to, found) => self.arrived(instance, to, found),
             Done::Left(instance, answer) => self.left(instance, answer),
             Done::Checked(checked) => self.checked(checked),
+            Done::Other(asked) => self.other_named(asked),
             Done::Probes(probed) => self.probes_done(probed),
             Done::Alone(purpose, asked) => self.asked_alone(purpose, went, asked),
             Done::Served(served) => self.served(served),
@@ -615,9 +638,10 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// Ask where the device of `instance` went, unless that is under way.
+    /// Ask where the device of `instance` went, unless that is under way, or
+    /// the points name its address with it.
     fn locate(&mut self, instance: u32) {
-        if self.locating.insert(instance) {
+        if self.exact.is_none() && self.locating.insert(instance) {
             self.ops.push_back(Op::Locate(instance));
         }
     }
@@ -644,6 +668,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.moves_due(now);
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
+        let mut accepted = false;
         for (process, row) in &mut self.rows {
             if matches!(row.mode, Mode::Polled | Mode::Waiting)
                 && !row.shared.is_stopped()
@@ -660,14 +685,19 @@ impl<T: TransportPort + 'static> Device<T> {
             if renewals > 0 {
                 row.shared.lock().snapshot.renewals += renewals;
                 self.slot.contact.renewed(&managed.station());
+                accepted = true;
             }
             if !managed.is_finished() {
                 continue;
             }
-            let failed = match managed.last_event() {
-                Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) => Some(error),
-                _ => None,
-            };
+            // The word of whoever answers there, until the device proves to.
+            if let Some(exact) = &mut self.exact
+                && renewal_error(managed).is_some_and(exact::refuses)
+                && !exact.refusal_counts(*process)
+            {
+                continue;
+            }
+            let failed = renewal_failure(managed);
             // Refused by the device, which is an answer, or failed by the
             // client, it says nothing of whether the device is there.
             let unanswered = renewal_error(managed).is_some_and(unreachable);
@@ -702,5 +732,14 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             row.shared.set_state(seq, Some(Source::Poll), state, note);
         }
+        self.exact_due(now, accepted);
+    }
+}
+
+/// Why the renewal of `managed` failed, if it did.
+fn renewal_failure(managed: &ManagedCovSubscription) -> Option<String> {
+    match managed.last_event() {
+        Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) => Some(error),
+        _ => None,
     }
 }

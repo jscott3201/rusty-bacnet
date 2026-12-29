@@ -6,6 +6,7 @@
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
 
+use super::super::place::Place;
 use super::super::support::NameAnswer;
 use super::super::{Binding, Point};
 use super::{Shared, Skipped};
@@ -15,9 +16,14 @@ use crate::device::{DeviceAddress, Settled};
 use crate::format::RawRow;
 
 /// The device at an address, as a start finds it.
+///
+/// Of one whose points name its instance nothing is asked or known here: that
+/// it is theirs is proven with each answer (#3234).
 pub(super) struct There<'a, T: TransportPort + 'static> {
     pub(super) client: &'a Client<T>,
     pub(super) address: &'a DeviceAddress,
+    /// Its answers have to prove that.
+    proves: bool,
     pub(super) tries: &'a Tries,
     /// What it last named itself to the client.
     pub(super) said: Option<u32>,
@@ -31,6 +37,7 @@ pub(super) struct There<'a, T: TransportPort + 'static> {
 }
 
 /// Which device answered a point's first read, as far as is known.
+#[derive(Default)]
 pub(super) struct Whose {
     /// [`Started::before`](super::Started::before).
     pub(super) before: Option<u32>,
@@ -63,26 +70,40 @@ pub(super) async fn settle<T: TransportPort + 'static>(
 }
 
 impl<'a, T: TransportPort + 'static> There<'a, T> {
-    /// The device at `address` now. Sends nothing.
+    /// The device at `place` now. Sends nothing.
     pub(super) async fn now(
         client: &'a Client<T>,
-        address: &'a DeviceAddress,
+        place: &'a Place,
         tries: &'a Tries,
         (name, unsaid): (bool, bool),
     ) -> Self {
-        let said = client.said(address);
-        let before = match said {
-            Some(said) => Some(said),
-            None => client.instance_at(address).await,
-        };
-        Self {
+        let address = &place.address;
+        let mut there = Self {
             client,
             address,
+            proves: place.proof.is_some(),
             tries,
-            said,
-            before,
+            said: None,
+            before: None,
             name,
             unsaid,
+        };
+        if !there.proves {
+            there.said = client.said(address);
+            there.before = match there.said {
+                Some(said) => Some(said),
+                None => there.table().await,
+            };
+        }
+        there
+    }
+
+    /// The instance the discovery table, or a read by the wildcard instance,
+    /// names there now. Sends nothing.
+    pub(super) async fn table(&self) -> Option<u32> {
+        match self.proves {
+            true => None,
+            false => self.client.instance_at(self.address).await,
         }
     }
 
@@ -95,6 +116,9 @@ impl<'a, T: TransportPort + 'static> There<'a, T> {
         first: Result<&Vec<RawRow>, &Error>,
         probed: Option<NameAnswer>,
     ) -> Whose {
+        if self.proves {
+            return Whose::default();
+        }
         let told = probed.and_then(NameAnswer::instance);
         let said = told.or(self.said);
         let before = said.or(self.before);

@@ -64,6 +64,7 @@ use super::super::shared::Verdict;
 use super::{Device, Done, Job, Mode, Row};
 use crate::client::REMEMBERED_FOR;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
+use crate::client::batch::proof::Unproven;
 use crate::client::batch::{BatchRow, Missing};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
@@ -187,9 +188,9 @@ impl<T: TransportPort + 'static> Device<T> {
             probes: self.probes(options.silent_after),
         };
         let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
+        let place = self.place();
         Some(self.job(async move {
-            let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, poll));
+            let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, place, poll));
             Done::Polled(charged(account, poll).await)
         }))
     }
@@ -205,8 +206,12 @@ impl<T: TransportPort + 'static> Device<T> {
             let checked = checking.processes.contains(process);
             checked.then_some(checking.asked)
         };
-        self.asked_together(&polled);
         let now = Instant::now();
+        let unproven = polled.unproven;
+        if let Some(why @ Unproven::Refuted) = unproven {
+            return self.judged(why);
+        }
+        self.asked_together(&polled);
         self.asked_along(polled.unnamed, false);
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
@@ -222,7 +227,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let every = self.inner.options.poll_every;
         self.schedule.ended(now, every);
         let unreachable = polled.unreachable();
-        if !polled.rows.is_empty() || polled.answered.is_some() {
+        if (!polled.rows.is_empty() || polled.answered.is_some()) && unproven.is_none() {
             self.answered();
         }
         let found = polled.found.take();
@@ -289,7 +294,14 @@ impl<T: TransportPort + 'static> Device<T> {
                 Err(Missing) => failed(row, MISSING.to_string(), PropertyError::NoValue),
             }
         }
-        if let Some(error) = &stopped {
+        if unproven.is_some() {
+            for process in unread {
+                match checks(&process) {
+                    Some(asked) => answers.push((process, None, asked)),
+                    None => self.unconfirmed_exact(process, None),
+                }
+            }
+        } else if let Some(error) = &stopped {
             for process in unread {
                 if let Some(asked) = checks(&process) {
                     answers.push((process, None, asked));
@@ -320,6 +332,9 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         for (process, read, asked) in answers {
             self.checked_read(process, read, asked);
+        }
+        if let Some(why) = unproven {
+            return self.judged(why);
         }
         if unreachable
             && there == Some(false)

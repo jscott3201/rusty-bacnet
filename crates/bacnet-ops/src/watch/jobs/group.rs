@@ -14,6 +14,7 @@
 //! | fails as a whole otherwise | it goes once more without the question; if that fails too, nothing | each point starts singly |
 //! | fails by the client's or its link's doing | nothing | each point starts singly, and says so itself |
 //! | goes unanswered | the probe | the points of that request, and those not come to |
+//! | doesn't prove the device to be the one its points name (#3234) | nothing | the points not read before that |
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,12 +29,13 @@ use tokio::time::Instant;
 use super::super::asks;
 use super::super::hub::Inner;
 use super::super::options::WatchOptions;
+use super::super::place::Place;
 use super::super::shared::Shared;
 use super::super::support::{CovSupport, NameAnswer, refuses_service};
 use super::whose::{self, There, Whose};
 use super::{First, IDENTITY_ROW, Outcome, Started, identity_row, kept};
 use crate::client::batch::isolate::{Probed, Probes, Way};
-use crate::client::batch::proof::Told;
+use crate::client::batch::proof::{Told, Unproven};
 use crate::client::batch::{Asked, BatchRow, Batched, Missing, Room};
 use crate::client::tries::Attempts;
 use crate::client::{Client, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -134,8 +136,11 @@ pub(in crate::watch) struct Grouped {
     pub(in crate::watch) size: usize,
     /// The points to start one at a time.
     pub(in crate::watch) singly: Vec<u32>,
-    /// The points not come to, for a request left unanswered before.
+    /// The points not come to, for a request left unanswered before, or as
+    /// the device didn't prove to be theirs.
     pub(in crate::watch) unread: Vec<u32>,
+    /// A device answered, and didn't prove to be the points'.
+    pub(in crate::watch) unproven: Option<Unproven>,
     pub(in crate::watch) lost: Option<Lost>,
     /// What came of the question which instance the device is, and whether
     /// that was asked alone.
@@ -181,11 +186,14 @@ enum Left {
     Singly,
     /// The request for these of the rows went unanswered, and those after
     /// them weren't asked for. It was a ReadPropertyMultiple if `by_rpm`.
+    /// None if it was the proof alone, for those from there on.
     Unanswered {
         rows: Range<usize>,
         by_rpm: bool,
         error: Error,
     },
+    /// The device didn't prove to be theirs.
+    Unproven(Unproven),
 }
 
 impl Came {
@@ -207,6 +215,9 @@ impl Came {
             read.rows.pop();
         }
         let left = match (read.unanswered(), read.stopped.take()) {
+            _ if read.unproven.is_some() => {
+                Left::Unproven(read.unproven.take().expect("checked just now"))
+            }
             (Some((rows, by_rpm)), Some(error)) => Left::Unanswered {
                 rows: from + rows.start..from + rows.end,
                 by_rpm,
@@ -217,7 +228,7 @@ impl Came {
         Self {
             rows: read.rows,
             blamed: None,
-            answered: true,
+            answered: read.unproven.is_none(),
             size: read.answered,
             left,
         }
@@ -250,8 +261,23 @@ async fn together<T: TransportPort + 'static>(
                     left: Left::Singly,
                 };
             }
-            // No group asks for a proof yet.
-            Ok(Told::Unproven(_) | Told::ProofLost(_)) => return Came::singly(true),
+            Ok(Told::Unproven(unproven)) => {
+                return Came {
+                    left: Left::Unproven(unproven),
+                    ..Came::singly(false)
+                };
+            }
+            // It failed the request, and left the proof unanswered.
+            Ok(Told::ProofLost(error)) => {
+                return Came {
+                    left: Left::Unanswered {
+                        rows: from..from,
+                        by_rpm: false,
+                        error,
+                    },
+                    ..Came::singly(false)
+                };
+            }
             Err(error) => error,
         };
         if unreachable(&error) {
@@ -269,7 +295,7 @@ async fn together<T: TransportPort + 'static>(
         }
         match rpm_failure(&error) {
             RpmFailure::TooLarge => {
-                let Ok(read) = way.each(batch, room, attempts).await else {
+                let Ok(read) = way.each(batch, room, (true, attempts)).await else {
                     return Came::singly(true);
                 };
                 client.batch_answered(address, read.answered);
@@ -302,17 +328,17 @@ fn size(rows: &[BatchRow<u32>]) -> usize {
     points.map(|row| row.wanted.len()).sum()
 }
 
-/// Read the points of `asking` in one request to the device at `address`,
+/// Read the points of `asking` in one request to the device at `place`,
 /// as the module's docs say. The place of each instance that some follow is
 /// settled first, and which device answers is asked alone only as a start of
 /// one point would, if the answer doesn't say.
 pub(in crate::watch) async fn group<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
-    address: DeviceAddress,
+    place: Place,
     asking: Asking,
 ) -> Grouped {
     let client = &inner.client;
-    let address = &address;
+    let address = &place.address;
     let mut done = Grouped::default();
     let mut places = HashMap::new();
     let mut members = Vec::with_capacity(asking.members.len());
@@ -343,12 +369,12 @@ pub(in crate::watch) async fn group<T: TransportPort + 'static>(
         return done;
     }
     let tries = &asking.probes.tries;
-    let mut there = There::now(client, address, tries, asking.name).await;
+    let mut there = There::now(client, &place, tries, asking.name).await;
     let (before, vouched) = (there.before, there.said.is_some());
     for member in &members {
         member.shared.learn(before, vouched);
     }
-    let way = match Way::to(client.low_level(), client.limits(), address, tries).await {
+    let way = match place.way(client, tries).await {
         Ok(way) => way,
         // No route: nothing is sent, and the points wait for one.
         Err(_) => {
@@ -421,7 +447,7 @@ pub(in crate::watch) async fn group<T: TransportPort + 'static>(
         done.started.push((member.shared.process, started));
     }
     // What the table names there now, once the points are read.
-    let instance = client.instance_at(address).await;
+    let instance = there.table().await;
     for (_, started) in &mut done.started {
         if started.first.is_some() {
             started.instance = instance;
@@ -436,13 +462,14 @@ pub(in crate::watch) async fn group<T: TransportPort + 'static>(
     }
     match came.left {
         Left::Singly => done.singly = left,
+        Left::Unproven(unproven) => (done.unproven, done.unread) = (Some(unproven), left),
         Left::Unanswered {
             rows: lost,
             by_rpm,
             error,
         } => {
             let asked: Vec<u32> = rows[lost.clone()].iter().map(|row| row.key).collect();
-            let probed = asks::there(&inner, address, &asked, &asking.probes).await;
+            let probed = asks::there(&inner, &place, &asked, &asking.probes).await;
             (done.lost, done.unread) = (
                 Some(Lost {
                     size: size(&rows[lost]),

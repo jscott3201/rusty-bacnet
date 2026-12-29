@@ -64,6 +64,9 @@ struct Heard {
     /// The newest I-Am seen at the address, on the discovery table's
     /// clock: the slot's making at first.
     seen: std::time::Instant,
+    /// When a notification last named the instance of an exact point's
+    /// device as its sender.
+    named: Option<Instant>,
     alias: Option<Alias>,
 }
 
@@ -85,6 +88,9 @@ fn keep<V: PartialEq>(list: &mut Vec<V>, value: V) -> (bool, bool) {
 /// where a handle following its instance moved it to, what was announced
 /// at its address, and its wake-up.
 pub(super) struct DeviceSlot {
+    /// The instance its points name with the address; `None` for those that
+    /// name none ([`place`](super::place)).
+    pub(super) exact: Option<u32>,
     pub(super) inbox: Mutex<Vec<Arrival>>,
     /// Set by the notification receiver when a handle following an
     /// instance moved it from the device's address
@@ -100,14 +106,16 @@ pub(super) struct DeviceSlot {
 }
 
 impl DeviceSlot {
-    pub(super) fn new(contact: Contact) -> Self {
+    pub(super) fn new(contact: Contact, exact: Option<u32>) -> Self {
         Self {
+            exact,
             contact: Arc::new(contact),
             inbox: Mutex::new(Vec::new()),
             moved: Mutex::new(None),
             heard: Mutex::new(Heard {
                 notes: Notes::default(),
                 seen: tokio::time::Instant::now().into_std(),
+                named: None,
                 alias: None,
             }),
             wake: Notify::new(),
@@ -156,6 +164,16 @@ impl DeviceSlot {
     /// another than its point's: whether that is news for the scheduler.
     pub(super) fn sender(&self, sender: u32) -> bool {
         keep(&mut self.heard().notes.senders, sender).0
+    }
+
+    /// A notification named the instance the points name with the address.
+    pub(super) fn named(&self) {
+        self.heard().named = Some(Instant::now());
+    }
+
+    /// When one last did.
+    pub(super) fn last_named(&self) -> Option<Instant> {
+        self.heard().named
     }
 
     /// A device at the address, `instance`, said it restarted: whether

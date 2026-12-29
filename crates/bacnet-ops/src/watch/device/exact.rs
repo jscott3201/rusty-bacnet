@@ -1,0 +1,641 @@
+//! The scheduler of the points that name their device's instance with its
+//! address ([`Binding::Exactly`], #3234).
+//!
+//! It is one of its own for that instance ([`place`](super::super::place)),
+//! and does all a scheduler does but ask which device answers, look for it
+//! elsewhere or take another name for it. In place of that each answer comes
+//! with a proof, and what becomes of the points is here, by the last one:
+//!
+//! | The proof | The points |
+//! |---|---|
+//! | holds | go on; those given up start again, and so do those whose start had none |
+//! | is refuted: another device is there | all of them are given up together as [`Why::Replaced`], unreachable and with no value. What waits for the device is dropped, cancels too: it isn't there to take them |
+//! | is unclear | those a poll or a start asked for in vain are unreachable as [`Why::Unconfirmed`], with the last value that was proven, and polled. Subscribed ones stay as they are, a check read of theirs counted as failed. While the points are given up it changes nothing |
+//! | goes unanswered | the instance is silent ([`presence`](super::presence)): the proof is every probe. Given up, they stay so |
+//!
+//! **Given up**, the instance is probed as a silent one is: one proof after
+//! each wait of [`WatchOptions::poll_backoff`], from the first, for all its
+//! points. An I-Am at the address, whichever device it names, brings the next
+//! forward, at the pace of the questions which device answers ([`Pace`]).
+//! `found` is what the other device names itself, asked once.
+//!
+//! **What a device says of a subscription** has no proof. So the proof goes
+//! alone, before anything else does ([`Device::proof_due`]), and what waits
+//! for it counts once one that was asked for since holds, one for all of
+//! them:
+//!
+//! - a refused renewal: the point's subscription is over then;
+//! - a notification that names another sender: the points are polled then
+//!   ([`Why::ForeignSender`]). The first has the proof go at once and the
+//!   next at the pace of [`Pace`], as the polls and starts bring one too;
+//! - an accepted renewal, which another device may accept as well
+//!   ([`Renewals`]).
+//!
+//! An answer to a cancel, or to a point asked alone, says only that something
+//! is there.
+//!
+//! **Not caught:** by ReadProperty, a device that is exchanged and exchanged
+//! back within one poll, as the proof goes before and after its reads.
+//!
+//! [`Binding::Exactly`]: super::super::Binding::Exactly
+//! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bacnet_transport::port::TransportPort;
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
+use tokio::time::Instant;
+
+use super::super::Why;
+use super::super::jobs::{IDENTITY_ROW, Outcome, Started};
+use super::super::place::Place;
+use super::super::shared::FirstSample;
+use super::super::slot::Notes;
+use super::super::support::NameAnswer;
+use super::alone::Purpose;
+use super::identity::given_up_for;
+use super::moves::give_up;
+use super::pace::Pace;
+use super::starts::{may_hold, refusal};
+use super::{Device, Mode, Op, Row};
+use crate::client::batch::isolate::{Ask, Probes};
+use crate::client::batch::proof::{Proof, Unproven};
+use crate::client::{failed_locally, unreachable};
+
+/// What a scheduler knows of the instance its points name.
+pub(super) struct Exact {
+    instance: u32,
+    proof: Proof,
+    /// Another device answers at the address: the instance it names itself,
+    /// if it does.
+    replaced: Option<Option<u32>>,
+    /// The number of the scheduler's last job.
+    job: u64,
+    /// That of the last one in which a proof held.
+    held: u64,
+    /// The proof is to go alone, unless one held in a job after that one.
+    wanted: Option<u64>,
+    /// The client failed the last that went alone: it goes again then.
+    again: Option<Instant>,
+    /// The sender a notification named in place of the device, and the last
+    /// job as the first of them came.
+    foreign: Option<(u32, u64)>,
+    /// The points whose renewals were refused, each with the last job then.
+    refused: BTreeMap<u32, u64>,
+    renewals: Renewals,
+    /// When the scheduler last looked at the renewals.
+    looked: Instant,
+    /// The points whose start had no proof.
+    unstarted: BTreeSet<u32>,
+    /// The pace of the proofs for a foreign sender.
+    asks: Pace,
+    /// That of those for an announcement, and whether one waits for its turn.
+    cues: Pace,
+    cued: bool,
+}
+
+/// A renewal the device accepted.
+#[derive(Debug, Clone, Copy)]
+struct Renewal {
+    /// It came after then: the scheduler sees it a tick late at most.
+    since: Instant,
+    /// The scheduler's last job as it did.
+    job: u64,
+    /// When whatever has to follow it is late.
+    late: Instant,
+}
+
+/// The renewals a device accepted, for the one proof that goes for them.
+///
+/// Another device may accept them as well. But a device sends a notification
+/// after each (Clause 13.14.2), and that names its sender. So the proof goes
+/// alone only if, one APDU timeout after an accepted renewal, neither has
+/// come since that: a notification that names the instance, for any of its
+/// points, or a proof that held. After such a proof the next goes no sooner
+/// than a lifetime less the renewal margin later. That is one request for an
+/// instance and lifetime at most, however its renewals are spread, and none
+/// for a device that notifies as it has to.
+#[derive(Debug, Default)]
+struct Renewals {
+    /// Those not late yet, in order: one a tick at most, and so no more than
+    /// there are ticks in an APDU timeout.
+    fresh: VecDeque<Renewal>,
+    /// The last that is. What came since that came since all before it too.
+    late: Option<Renewal>,
+    /// No proof goes for one before then.
+    next: Option<Instant>,
+}
+
+impl Renewals {
+    /// Some were `accepted`, or none, by `now`.
+    fn look(&mut self, accepted: Option<Renewal>, now: Instant) {
+        self.fresh.extend(accepted);
+        while let Some(renewal) = self.fresh.pop_front_if(|renewal| renewal.late <= now) {
+            self.late = Some(renewal);
+        }
+    }
+
+    /// Whether the proof goes for them at `now`, the device last having been
+    /// `named` then, and proven in the job `held`. If so the next goes no
+    /// sooner than after `apart`.
+    fn proof_goes(
+        &mut self,
+        (named, held): (Option<Instant>, u64),
+        now: Instant,
+        apart: Duration,
+    ) -> bool {
+        let told = |renewal: &mut Renewal| {
+            named.is_some_and(|named| named >= renewal.since) || held > renewal.job
+        };
+        self.late.take_if(told);
+        let goes = self.late.is_some() && self.next.is_none_or(|next| next <= now);
+        if goes {
+            self.late = None;
+            self.next = Some(now + apart);
+        }
+        goes
+    }
+
+    /// The device is silent, or another: the proof goes anyway.
+    fn forget(&mut self) {
+        self.fresh.clear();
+        self.late = None;
+    }
+}
+
+impl Exact {
+    /// For points that name `instance`; `None` if that proves nothing.
+    pub(super) fn of(instance: u32) -> Option<Self> {
+        Some(Self {
+            instance,
+            proof: Proof::of(instance)?,
+            replaced: None,
+            job: 0,
+            held: 0,
+            wanted: None,
+            again: None,
+            foreign: None,
+            refused: BTreeMap::new(),
+            renewals: Renewals::default(),
+            looked: Instant::now(),
+            unstarted: BTreeSet::new(),
+            asks: Pace::default(),
+            cues: Pace::default(),
+            cued: false,
+        })
+    }
+
+    /// The scheduler's next job goes.
+    pub(super) fn job_goes(&mut self) {
+        self.job += 1;
+    }
+
+    /// Whether the refusal of the renewal of `process` counts: a proof held
+    /// that was asked for since it was seen. The first time the proof is to
+    /// go.
+    pub(super) fn refusal_counts(&mut self, process: u32) -> bool {
+        let Some(seen) = self.refused.get(&process) else {
+            self.refused.insert(process, self.job);
+            self.wanted = Some(self.job);
+            return false;
+        };
+        let counts = self.held > *seen;
+        if counts {
+            self.refused.remove(&process);
+        }
+        counts
+    }
+
+    /// The question by which a device tells whether it takes
+    /// ReadPropertyMultiple at all: it answered the same by ReadProperty.
+    pub(super) fn service_ask(&self) -> Ask<u32> {
+        let device = ObjectIdentifier::new(ObjectType::DEVICE, self.instance);
+        Ask {
+            key: IDENTITY_ROW,
+            object: device.expect("the proof has the same instance"),
+            property: (PropertyIdentifier::OBJECT_IDENTIFIER, None),
+        }
+    }
+}
+
+impl<T: TransportPort + 'static> Device<T> {
+    /// Where the scheduler's requests go, and what their answers prove.
+    pub(super) fn place(&self) -> Place {
+        Place {
+            address: self.address.clone(),
+            proof: self.exact.as_ref().map(|exact| exact.proof),
+        }
+    }
+
+    /// Whether another device answers at the address than the one its points
+    /// name with it.
+    pub(super) fn is_replaced(&self) -> bool {
+        let exact = self.exact.as_ref();
+        exact.is_some_and(|exact| exact.replaced.is_some())
+    }
+
+    /// Whether any point was given up for that, and waits for its device.
+    pub(super) fn waits_for_device(&self) -> bool {
+        let exact = self.exact.as_ref().filter(|exact| exact.replaced.is_some());
+        exact.is_some_and(|exact| {
+            let mut rows = self.rows.values();
+            rows.any(|row| given_up_for(row, exact.instance))
+        })
+    }
+
+    /// What tells whether the device is there, for one whose points name it:
+    /// the proof, `count` times.
+    pub(super) fn proofs(&self, count: u8, in_full: bool) -> Option<Probes<u32>> {
+        self.exact.as_ref()?;
+        let tries = self.line.tries.clone();
+        Some(Probes::of_the_proof(usize::from(count), in_full, tries))
+    }
+
+    /// Whether the proof is to go alone at `now`, the device being there for
+    /// all that is known.
+    pub(super) fn proof_due(&mut self, now: Instant) -> bool {
+        let options = &self.inner.options;
+        let apart = options.lifetime.duration() - options.renewal_margin;
+        let named = self.slot.last_named();
+        let Some(exact) = &mut self.exact else {
+            return false;
+        };
+        let renewed = exact.renewals.proof_goes((named, exact.held), now, apart);
+        renewed || exact.wanted.is_some_and(|seen| exact.held <= seen)
+    }
+
+    /// The client failed the proof that went alone.
+    pub(super) fn proof_failed(&mut self) {
+        let wait = self.inner.options.poll_backoff.first;
+        if let Some(exact) = &mut self.exact {
+            exact.wanted = None;
+            exact.again = Some(Instant::now() + wait);
+        }
+    }
+
+    /// A device answered, and didn't prove to be the points'.
+    pub(super) fn judged(&mut self, why: Unproven) {
+        match why {
+            Unproven::Refuted => self.refuted(),
+            Unproven::Unclear => self.unclear(),
+        }
+    }
+
+    /// The proof held in the job that ended.
+    pub(super) fn proven(&mut self) {
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        exact.held = exact.job;
+        (exact.wanted, exact.again) = (exact.wanted.filter(|seen| *seen >= exact.held), None);
+        let (instance, was) = (exact.instance, exact.replaced.take());
+        let unstarted = std::mem::take(&mut exact.unstarted);
+        let held = exact.held;
+        let foreign = exact.foreign.take_if(|(_, seen)| *seen < held);
+        if was.is_some() {
+            exact.cued = false;
+            // What the other one names itself is no news any more.
+            self.ops.retain(|op| !matches!(op, Op::Other));
+            if self.revive(instance) {
+                tracing::info!(
+                    "device {instance} answers at {} again; its watches start again",
+                    self.address
+                );
+            }
+        }
+        for process in unstarted {
+            let row = self.rows.get_mut(&process);
+            if let Some(row) = row.filter(|row| matches!(row.mode, Mode::Polled) && !row.removing) {
+                row.mode = Mode::Queued;
+                self.ops.push_back(Op::Start(process));
+            }
+        }
+        if let Some((sender, _)) = foreign {
+            self.poll_instead(instance, sender);
+        }
+    }
+
+    /// Another device answers at the address: every point is given up for
+    /// that, and what waits for the device is dropped.
+    fn refuted(&mut self) {
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        let backoff = self.inner.options.poll_backoff;
+        let first = exact.replaced.is_none();
+        self.line.replaced(backoff, Instant::now(), first);
+        if !first {
+            return;
+        }
+        exact.replaced = Some(None);
+        exact.refused.clear();
+        exact.unstarted.clear();
+        exact.renewals.forget();
+        (exact.foreign, exact.wanted, exact.again) = (None, None, None);
+        tracing::info!(
+            "another device answers at {} now, not device {}; its watches stop until that is back",
+            self.address,
+            exact.instance
+        );
+        self.search.forget();
+        self.service.forget();
+        self.checking = None;
+        // Its restart is told by its points' starts, once it is back.
+        self.ids = super::identity::Ids::default();
+        self.schedule.idle();
+        // Not to another device: they lapse where they are.
+        self.drop_cancels();
+        self.ops.clear();
+        let processes: Vec<u32> = self.rows.keys().copied().collect();
+        for process in processes {
+            self.give_up_replaced(process);
+        }
+        self.ops.push_back(Op::Other);
+    }
+
+    /// The point of `process` is given up, as another device answers there.
+    pub(super) fn give_up_replaced(&mut self, process: u32) {
+        let (Some(exact), Some(row)) = (&self.exact, self.rows.get_mut(&process)) else {
+            return;
+        };
+        let (at, watched, found) = (&self.address, exact.instance, exact.replaced.flatten());
+        let note = match found {
+            Some(found) => format!(
+                "device {found} answers at {at} now, not device {watched}; \
+                 nothing from there is taken as this point's"
+            ),
+            None => format!(
+                "another device answers at {at} now, not device {watched}, and which one isn't \
+                 known; nothing from there is taken as this point's"
+            ),
+        };
+        // No start of it runs any more: one that leaves does so as any other.
+        row.removing = false;
+        let why = Why::Replaced { watched, found };
+        let seq = &self.inner.registry.seq;
+        give_up(row, (why, note), seq, watched, &mut self.lingering);
+    }
+
+    /// What the device that answers in place of the points' said, asked which
+    /// it is.
+    pub(super) fn other_named(&mut self, asked: NameAnswer) {
+        let exact = self.exact.as_mut().filter(|exact| exact.replaced.is_some());
+        let (Some(exact), Some(found)) = (exact, asked.instance()) else {
+            return;
+        };
+        let instance = exact.instance;
+        if found == instance {
+            // It is back meanwhile, or two devices are there: the proof says.
+            return self.cue();
+        }
+        exact.replaced = Some(Some(found));
+        let rows = self.rows.iter();
+        let given_up = rows.filter(|(_, row)| given_up_for(row, instance));
+        let processes: Vec<u32> = given_up.map(|(process, _)| *process).collect();
+        for process in processes {
+            self.give_up_replaced(process);
+        }
+    }
+
+    /// A device answered, and didn't say whether it is the points'.
+    fn unclear(&mut self) {
+        if self.is_replaced() {
+            let backoff = self.inner.options.poll_backoff;
+            return self.line.replaced(backoff, Instant::now(), false);
+        }
+        self.there();
+        let wait = self.inner.options.retry_cov.first;
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        (exact.wanted, exact.again) = (None, None);
+        // Whoever refused them, they are over: the polls find out who is
+        // there.
+        for process in std::mem::take(&mut exact.refused).into_keys() {
+            let Some(row) = self.rows.get_mut(&process) else {
+                continue;
+            };
+            let Mode::Cov(managed, _) = &row.mode else {
+                continue;
+            };
+            let why = Why::Lapsed(super::renewal_failure(managed));
+            row.mode = Mode::Polled;
+            self.lingering.lapses(process);
+            row.resubscribe = Some((Instant::now() + wait, wait));
+            self.unconfirmed_exact(process, Some(why));
+        }
+    }
+
+    /// The device didn't say whether it is that of the point of `process`,
+    /// which is polled, for `why` if that is new.
+    pub(super) fn unconfirmed_exact(&mut self, process: u32, why: Option<Why>) {
+        let (Some(row), Some(exact)) = (self.rows.get_mut(&process), &self.exact) else {
+            return;
+        };
+        // It goes first in the next poll.
+        row.alone.first = true;
+        let note = format!(
+            "the device at {} didn't say whether it is device {}; it is asked again with the \
+             next poll",
+            self.address, exact.instance
+        );
+        let seq = &self.inner.registry.seq;
+        row.shared.unconfirmed(seq, why, &note);
+    }
+
+    /// The start of `process` ended with a device's answer that didn't prove
+    /// it to be the point's: `started` has the values that did before.
+    pub(super) fn start_unproven(&mut self, process: u32, why: Unproven, started: Started) {
+        if started.asked_again || may_hold(&started.outcome) {
+            self.lingering.lapses(process);
+        }
+        self.judged(why);
+        if !self.is_replaced() {
+            self.start_unclear(process, Some(started));
+        }
+    }
+
+    /// The starts of several points ended so, with no value for any.
+    pub(super) fn starts_unproven(&mut self, why: Unproven, processes: &[u32]) {
+        self.judged(why);
+        if !self.is_replaced() {
+            for process in processes {
+                self.start_unclear(*process, None);
+            }
+        }
+    }
+
+    /// The device didn't say whether it is that of the point of `process`,
+    /// which started, as `started` says: it is polled, and starts again once
+    /// a proof holds, or as one whose subscription has no answer.
+    fn start_unclear(&mut self, process: u32, started: Option<Started>) {
+        self.searched(process, false);
+        let (every, retry_cov) = {
+            let options = &self.inner.options;
+            (options.poll_every, options.retry_cov)
+        };
+        let Some(row) = self.rows.get_mut(&process) else {
+            return;
+        };
+        if row.removing || row.shared.is_stopped() {
+            let row = self.rows.remove(&process).expect("looked up above");
+            return self.cancel(row, None);
+        }
+        let now = Instant::now();
+        row.mode = Mode::Polled;
+        row.capped = false;
+        let wait = retry_cov.next(row.resubscribe.map_or(Duration::ZERO, |(_, wait)| wait));
+        row.resubscribe = Some((now + wait, wait));
+        let mut why = None;
+        if let Some(started) = started
+            && let (Some(Ok(rows)), Some(read_at)) = (started.first, started.read_at)
+        {
+            // Read before that, with a proof.
+            row.alone.answered = Some(read_at.0);
+            let shared = Arc::clone(&row.shared);
+            shared.lock().reference.measured(started.increment);
+            let _first_sample = FirstSample {
+                shared: &shared,
+                values: Some(Ok(rows.clone())),
+                read_at,
+            };
+            shared.read(&self.inner.registry.seq, rows, false, Some(read_at.0));
+            if let Outcome::Asked(Err(error)) = &started.outcome {
+                why = Some(refusal(&shared, error));
+            }
+        }
+        if let Some(exact) = &mut self.exact {
+            exact.unstarted.insert(process);
+        }
+        // The answer stands in for a poll.
+        self.schedule.read_first(now, every);
+        self.unconfirmed_exact(process, why);
+    }
+
+    /// Something answered for the point of `process`, asked alone at `at` for
+    /// `purpose` with no proof. So its value isn't taken: the point goes back
+    /// among the others, and its value comes with theirs.
+    pub(super) fn heard_alone(&mut self, purpose: Purpose, process: u32, at: Instant) {
+        let now = Instant::now();
+        let needed = self.line.tries.needed();
+        let Some(row) = self.rows.get_mut(&process) else {
+            return;
+        };
+        match purpose {
+            Purpose::Proof => row.alone.proven(),
+            Purpose::Mute(property) => row.alone.speaks(property),
+            Purpose::Object => {
+                let starts = matches!(row.mode, Mode::Polled);
+                if starts {
+                    row.alone.needed = Some(needed);
+                }
+                self.point_answered(process, now);
+                if starts {
+                    self.line.start_again(now - at);
+                }
+            }
+            Purpose::Name => {}
+        }
+    }
+
+    /// Take in what the receiver noted at the address.
+    pub(super) fn heard_exact(&mut self, notes: Notes) {
+        let now = Instant::now();
+        let subscribed = |row: &Row| matches!(row.mode, Mode::Cov(..) | Mode::Starting);
+        let any = self.rows.values().any(subscribed);
+        let cap = self.lifetime();
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        if let Some(sender) = notes.senders.last().filter(|_| any) {
+            // From the first of them on, or a proof would never be new.
+            let seen = exact.foreign.map_or(exact.job, |(_, seen)| seen);
+            exact.foreign = Some((*sender, seen));
+            exact.foreign_turn(now, cap);
+        }
+        let instance = exact.instance;
+        let restarted = notes.restart == Some(instance);
+        if self.line.is_silent() {
+            if !notes.announced.is_empty() || notes.missed || restarted {
+                self.cue();
+            }
+            return;
+        }
+        let mut announced = notes.announced.iter();
+        if restarted || announced.any(|(found, fresh)| *fresh && *found == instance) {
+            self.restart_notice(instance);
+        }
+    }
+
+    /// Something at the address announced itself while the points' device
+    /// isn't there: the next proof goes now, or in its turn.
+    fn cue(&mut self) {
+        let (now, cap) = (Instant::now(), self.lifetime());
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        exact.cued = !exact.cues.ready(now);
+        if !exact.cued {
+            exact.cues.spend(now, cap);
+            self.line.probe_now();
+        }
+    }
+
+    /// What is due by `now`, every tick, some renewals having been `accepted`
+    /// since the last, or none.
+    pub(super) fn exact_due(&mut self, now: Instant, accepted: bool) {
+        let silent = self.line.is_silent();
+        let (cap, timeout) = (
+            self.lifetime(),
+            self.inner.client.low_level().apdu_timeout(),
+        );
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        let since = std::mem::replace(&mut exact.looked, now);
+        let rows = &self.rows;
+        exact
+            .refused
+            .retain(|process, _| rows.contains_key(process));
+        if silent {
+            // Its next probe is the proof.
+            exact.renewals.forget();
+            exact.again = None;
+            if exact.cued && exact.cues.ready(now) {
+                self.cue();
+            }
+            return;
+        }
+        let renewal = Renewal {
+            since,
+            job: exact.job,
+            late: now + timeout,
+        };
+        exact.renewals.look(accepted.then_some(renewal), now);
+        if exact.foreign.is_some() {
+            exact.foreign_turn(now, cap);
+        }
+        if exact.again.take_if(|at| *at <= now).is_some() {
+            exact.wanted = Some(exact.job);
+        }
+    }
+}
+
+impl Exact {
+    /// The proof for a foreign sender goes alone if its turn has come.
+    fn foreign_turn(&mut self, now: Instant, cap: Duration) {
+        if self.asks.ready(now) {
+            self.asks.spend(now, cap);
+            self.wanted = Some(self.job);
+        }
+    }
+}
+
+/// Whether `error`, a renewal's, is an answer, which refused it.
+pub(super) fn refuses(error: &Error) -> bool {
+    !unreachable(error) && !failed_locally(error)
+}

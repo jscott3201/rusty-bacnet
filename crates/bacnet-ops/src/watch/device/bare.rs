@@ -30,7 +30,7 @@ pub(super) async fn lab(max: Option<usize>) -> Lab {
 /// A scheduler at the lab device's address with no points.
 pub(super) fn bare(lab: &Lab) -> Device<TestTransport> {
     let contact = Contact::of(lab.client.low_level(), lab_at());
-    let slot = Arc::new(DeviceSlot::new(contact));
+    let slot = Arc::new(DeviceSlot::new(contact, None));
     Device {
         inner: Arc::clone(&lab.hub.inner),
         address: lab_at(),
@@ -47,6 +47,7 @@ pub(super) fn bare(lab: &Lab) -> Device<TestTransport> {
         splits: Default::default(),
         search: Default::default(),
         service: Default::default(),
+        exact: None,
     }
 }
 

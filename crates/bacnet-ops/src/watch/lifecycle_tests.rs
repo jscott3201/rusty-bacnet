@@ -62,7 +62,7 @@ async fn no_scheduler_starts_after_the_shutdown() {
     let lab = Lab::start(WatchOptions::default()).await;
     assert!(lab.hub.shutdown(Duration::from_secs(1)).await);
     let contact = Contact::of(lab.client.low_level(), lab_at());
-    let slot = Arc::new(super::shared::DeviceSlot::new(contact));
+    let slot = Arc::new(super::shared::DeviceSlot::new(contact, None));
     lab.hub.inner.spawn_device(lab_at(), slot);
     let started = lab.hub.inner.tasks.lock().unwrap().close();
     assert!(started.is_empty(), "nothing started");

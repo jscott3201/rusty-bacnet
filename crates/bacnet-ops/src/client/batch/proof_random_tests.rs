@@ -96,7 +96,10 @@ async fn judged(case: u64) -> (usize, bool) {
     };
     let kind = below(&mut seed, 4);
     let (read, found) = match kind {
-        0 => (way.each(&all, room, Attempts::Budget).await.ok(), None),
+        0 => (
+            way.each(&all, room, (true, Attempts::Budget)).await.ok(),
+            None,
+        ),
         1 => {
             all.truncate(1);
             let read = isolate::row(&way, &all[0], case.is_multiple_of(2), &probes).await;

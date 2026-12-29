@@ -44,7 +44,7 @@ use std::sync::Arc;
 use bacnet_transport::port::TransportPort;
 
 use super::super::asks::{self, Served};
-use super::super::jobs::Round;
+use super::super::jobs::{IDENTITY_ROW, Round};
 use super::{Device, Done, Job, Op};
 use crate::limits::charged;
 
@@ -110,7 +110,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// the second group in a row being lost, and else its group goes first
     /// and tells as much.
     pub(super) fn search_begins(&mut self) {
-        if self.service.takes {
+        if self.service.takes || self.exact.is_some() {
             return;
         }
         // It is under way with one.
@@ -150,7 +150,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The first read of `process` alone went unanswered in a search, the
     /// device being there, and it waits for its second.
     pub(super) fn first_lost(&mut self, process: u32) {
-        if self.service.takes {
+        if self.service.takes || self.exact.is_some() {
             return;
         }
         if self.service.first == Some(process) {
@@ -189,6 +189,15 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
+    /// A group went unanswered, and the device proved by ReadProperty to be
+    /// there. Points that name its instance need no other to tell whether it
+    /// takes the service: it goes at once for the proof itself.
+    pub(super) fn proof_serves(&mut self) {
+        if self.exact.is_some() && !self.service.takes {
+            self.ask_service(IDENTITY_ROW);
+        }
+    }
+
     /// The next request is for one property of the point of `process`, by
     /// ReadPropertyMultiple.
     fn ask_service(&mut self, process: u32) {
@@ -199,18 +208,23 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The job that asks that; `None` when the point is gone, or the device
     /// took or refused the service since.
     pub(super) fn service_job(&mut self, process: u32) -> Option<Job> {
-        let row = self.rows.get(&process).filter(|row| !row.removing)?;
         if self.service.takes || self.inner.client.refused_rpm(&self.address) {
             return None;
         }
-        let ask = self.watched_ask(row);
+        let ask = match &self.exact {
+            Some(exact) => exact.service_ask(),
+            None => {
+                let row = self.rows.get(&process).filter(|row| !row.removing)?;
+                self.watched_ask(row)
+            }
+        };
         let probes = self.first_probes();
         let attempts = self.line.start_goes(false, None);
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
+        let place = self.place();
         Some(self.job(async move {
-            let served = asks::service(inner, address, (ask, attempts), probes);
+            let served = asks::service(inner, place, (ask, attempts), probes);
             Done::Served(charged(account, served).await)
         }))
     }
@@ -228,9 +242,12 @@ impl<T: TransportPort + 'static> Device<T> {
             self.search.answered(1);
             return self.service.answered();
         }
-        // Another device answered, or the client failed it: no word of the
-        // device's.
-        let Some(probed) = probed.filter(|_| unproven.is_none()) else {
+        let after = probed.as_ref().and_then(|probed| probed.end.unproven());
+        if let Some(why) = unproven.or(after) {
+            return self.judged(why);
+        }
+        // The client failed it: no word of the device's.
+        let Some(probed) = probed else {
             return;
         };
         self.line.doubt();

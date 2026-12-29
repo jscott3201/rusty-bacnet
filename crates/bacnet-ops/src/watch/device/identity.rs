@@ -144,6 +144,7 @@ use super::super::jobs::{self, Answer, Polled, Restart, Skipped, Started};
 use super::super::shared::{Alias, Running};
 use super::super::support::NameAnswer;
 use super::moves::give_up;
+use super::pace::Pace;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
 use crate::client::tries::Attempts;
 use crate::device::{DeviceAddress, QUIET};
@@ -152,40 +153,6 @@ use crate::limits::charged;
 /// The longest a restart check waits after an announcement: a part of it
 /// set by the device's address and the hub.
 pub(super) const SPREAD: Duration = Duration::from_secs(10);
-
-/// The wait after the first ask of which device answers, which doubles at
-/// each ask up to the subscription lifetime and stays there.
-const ASK_AGAIN: Duration = Duration::from_secs(60);
-
-/// When asks of which device answers may go: the first at once, the next
-/// [`ASK_AGAIN`] after it, the wait doubling at each ask up to a cap (the
-/// subscription lifetime) and staying there. A claim's asks keep one, and
-/// so do the reads at an address the device is said to have moved to
-/// (#2812).
-#[derive(Debug, Default)]
-pub(super) struct Pace {
-    /// When the last ask went.
-    asked: Option<Instant>,
-    /// The wait after it.
-    wait: Duration,
-}
-
-impl Pace {
-    /// Whether an ask may go at `now`.
-    pub(super) fn ready(&self, now: Instant) -> bool {
-        self.asked.is_none_or(|at| now >= at + self.wait)
-    }
-
-    /// An ask goes at `now`, which sets the wait before the next.
-    pub(super) fn spend(&mut self, now: Instant, cap: Duration) {
-        let first = ASK_AGAIN.min(cap);
-        self.wait = match self.asked {
-            Some(_) => (self.wait * 2).clamp(first, cap),
-            None => first,
-        };
-        self.asked = Some(now);
-    }
-}
 
 /// A check a scheduler runs as a job.
 pub(super) enum Check {
@@ -269,7 +236,7 @@ pub(super) fn live(row: &Row) -> bool {
 }
 
 /// Whether `row` was given up for the device of `instance`.
-fn given_up_for(row: &Row, instance: u32) -> bool {
+pub(super) fn given_up_for(row: &Row, instance: u32) -> bool {
     !row.removing && matches!(row.mode, Mode::Gone) && row.moved == Some(instance)
 }
 
@@ -359,10 +326,13 @@ impl<T: TransportPort + 'static> Device<T> {
                     answer,
                 })
             }),
-            Check::RestartTime { instance } => self.job(async move {
-                let time = charged(account, jobs::restart_time(inner, address, instance)).await;
-                Done::Checked(Checked::RestartTime(instance, time))
-            }),
+            Check::RestartTime { instance } => {
+                let (place, tries) = (self.place(), self.line.tries.clone());
+                self.job(async move {
+                    let time = jobs::restart_time(inner, place, instance, tries);
+                    Done::Checked(Checked::RestartTime(instance, charged(account, time).await))
+                })
+            }
         }
     }
 
@@ -398,6 +368,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Take in what the receiver noted at the address since the last look.
     pub(super) fn heard(&mut self) {
         let notes = self.slot.take_notes();
+        if self.exact.is_some() {
+            return self.heard_exact(notes);
+        }
         for (found, fresh) in notes.announced {
             self.announced(found, fresh);
         }
@@ -687,7 +660,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// address. Their subscriptions are cancelled; nothing is remembered of
     /// the device's COV service, so a later start subscribes and probes
     /// again.
-    fn poll_instead(&mut self, device: u32, sender: u32) {
+    pub(super) fn poll_instead(&mut self, device: u32, sender: u32) {
         let at = &self.address;
         tracing::info!(
             "device {device} at {at} names device {sender} in its notifications, which \
@@ -786,6 +759,20 @@ impl<T: TransportPort + 'static> Device<T> {
         let Some(instance) = instance else {
             return;
         };
+        if self.revive(instance) {
+            self.slot.set_alias(None);
+            self.inner
+                .registry
+                .unindex_replaced(Some(instance), &self.address);
+            tracing::info!(
+                "device {instance} answers at {} again; its watches start again",
+                self.address
+            );
+        }
+    }
+
+    /// The points given up for `instance` start again. Whether any was.
+    pub(super) fn revive(&mut self, instance: u32) -> bool {
         let seq = &self.inner.registry.seq;
         let mut revived = false;
         for (process, row) in &mut self.rows {
@@ -797,16 +784,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 revived = true;
             }
         }
-        if revived {
-            self.slot.set_alias(None);
-            self.inner
-                .registry
-                .unindex_replaced(Some(instance), &self.address);
-            tracing::info!(
-                "device {instance} answers at {} again; its watches start again",
-                self.address
-            );
-        }
+        revived
     }
 
     /// Whether `started`, the start of `process`, was answered while the
@@ -884,6 +862,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// which it is, those points' rows skipped while that ask runs. The
     /// points skipped.
     pub(super) fn poll_identity(&mut self, polled: &Polled) -> BTreeSet<u32> {
+        if self.exact.is_some() {
+            return BTreeSet::new();
+        }
         if let Some(found) = polled.answered {
             self.settle(found, None);
             return BTreeSet::new();
@@ -953,7 +934,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Device `instance` at the address said it restarted: a cue to read
     /// its restart time, when it is the points' device.
-    fn restart_notice(&mut self, instance: u32) {
+    pub(super) fn restart_notice(&mut self, instance: u32) {
         if self.watched() == Some(instance) {
             self.restart_cue();
         }
@@ -988,6 +969,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.ids.timing = false;
         match time {
             Restart::Silent => {}
+            Restart::Unproven(why) => self.judged(why),
             Restart::NoDevice => self.name_device(),
             // Of an instance no answer named (a forged row's, say): it may
             // not be the device's, so it doesn't turn restart reads off.

@@ -40,6 +40,7 @@ impl EntryState {
     /// reason it is polled for. What a start's read leads to is said by its
     /// outcome.
     pub(super) fn lives(&mut self, polled: bool) {
+        self.proves();
         let was = std::mem::replace(&mut self.snapshot.state, Phase::Live);
         if polled && was != Phase::Live {
             let why = self.snapshot.why.as_ref();

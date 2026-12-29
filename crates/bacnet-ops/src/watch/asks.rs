@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use super::hub::Inner;
 use super::hub::first::state_texts;
 use super::jobs::{First, IDENTITY_ROW};
+use super::place::Place;
 use super::shared::Shared;
 use super::support::NameAnswer;
 use crate::client::batch::isolate::{self, Ask, Found, ProbeEnd, Probed, Probes, Reply, Way};
@@ -64,25 +65,24 @@ pub(super) struct Served {
 /// Why a device is silent whose last request was that one.
 pub(super) const UNSERVED: &str = "the device isn't answering";
 
-/// Whether the device at `address` is there, as `probes` tell.
+/// Whether the device at `place` is there, as `probes` tell.
 pub(super) async fn probe<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
-    address: DeviceAddress,
+    place: Place,
     probes: Probes<u32>,
 ) -> Probed<u32> {
-    there(&inner, &address, &[], &probes).await
+    there(&inner, &place, &[], &probes).await
 }
 
 /// The same after a request for the points of `asked` went unanswered.
 pub(super) async fn there<T: TransportPort + 'static>(
     inner: &Inner<T>,
-    address: &DeviceAddress,
+    place: &Place,
     asked: &[u32],
     probes: &Probes<u32>,
 ) -> Probed<u32> {
-    let client = &inner.client;
     let probe = async {
-        match Way::to(client.low_level(), client.limits(), address, &probes.tries).await {
+        match place.way(&inner.client, &probes.tries).await {
             Ok(way) => way.probe(probes, |key| asked.contains(key)).await,
             Err(error) => Probed {
                 missed: Vec::new(),
@@ -99,13 +99,13 @@ pub(super) async fn there<T: TransportPort + 'static>(
 /// there.
 pub(super) async fn once<T: TransportPort + 'static>(
     inner: &Inner<T>,
-    address: &DeviceAddress,
+    place: &Place,
     process: u32,
     probes: &Probes<u32>,
 ) -> Found<u32> {
     let given_up = Instant::now();
     Found {
-        probed: vec![there(inner, address, &[process], probes).await],
+        probed: vec![there(inner, place, &[process], probes).await],
         asked: (vec![process], given_up),
         rode: false,
         silent: Vec::new(),
@@ -116,12 +116,12 @@ pub(super) async fn once<T: TransportPort + 'static>(
     }
 }
 
-/// Send `ask` to the device at `address` by ReadPropertyMultiple, with
+/// Send `ask` to the device at `place` by ReadPropertyMultiple, with
 /// `attempts`. Left unanswered it is followed by `probes`, from the point
 /// that answered last, be it the same: that shows the service to be why.
 pub(super) async fn service<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
-    address: DeviceAddress,
+    place: Place,
     (ask, attempts): (Ask<u32>, Attempts),
     probes: Probes<u32>,
 ) -> Served {
@@ -142,8 +142,7 @@ pub(super) async fn service<T: TransportPort + 'static>(
         cut: Cut::No,
     };
     let asked = async {
-        let way = Way::to(client.low_level(), client.limits(), &address, &probes.tries).await;
-        let Ok(way) = way else {
+        let Ok(way) = place.way(client, &probes.tries).await else {
             return;
         };
         let read = way.batch(&[row], attempts).await;
@@ -156,7 +155,7 @@ pub(super) async fn service<T: TransportPort + 'static>(
             Err(error) => {
                 served.answered = true;
                 if rpm_failure(&error) == RpmFailure::Refused {
-                    client.refuse_rpm(&address);
+                    client.refuse_rpm(&place.address);
                 }
             }
             Ok(Told::Rows(_)) => served.answered = true,
@@ -182,24 +181,24 @@ pub(super) enum After {
     Known,
 }
 
-/// Send `asks` to the device at `address` one after another, each with
+/// Send `asks` to the device at `place` one after another, each with
 /// `attempts`, up to the first left unanswered. That one is followed by
 /// `probes`, as the device may have gone since its last answer, unless it is
-/// known to be the object's silence. `after` says what they follow.
+/// known to be the object's silence. `after` says what they follow. The
+/// answers have no proof of the device, be there one to ask for: they say
+/// that something answers, and no more ([`Way::ask`]).
 pub(super) async fn alone<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
-    address: DeviceAddress,
+    place: Place,
     (asks, attempts, after): (Vec<Ask<u32>>, Attempts, After),
     probes: Probes<u32>,
 ) -> Alone {
-    let client = &inner.client;
     let mut found = Alone {
         replies: Vec::with_capacity(asks.len()),
         probed: None,
     };
     let ask = async {
-        let way = match Way::to(client.low_level(), client.limits(), &address, &probes.tries).await
-        {
+        let way = match place.way(&inner.client, &probes.tries).await {
             Ok(way) => way,
             Err(error) => {
                 let failed = |ask: &Ask<u32>| (ask.key, Reply::Failed(error));
@@ -224,7 +223,7 @@ pub(super) async fn alone<T: TransportPort + 'static>(
     found
 }
 
-/// Send the device at `address` one ReadPropertyMultiple for `rows` with
+/// Send the device at `place` one ReadPropertyMultiple for `rows` with
 /// `attempts`: the test of a limit its silence taught. The values are
 /// dropped. Whether the device answered with the way's proof: if not, the
 /// answer says nothing of the limit.
@@ -235,13 +234,12 @@ pub(super) async fn alone<T: TransportPort + 'static>(
 /// proof after that.
 pub(super) async fn large<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
-    address: DeviceAddress,
+    place: Place,
     (rows, attempts): (Vec<BatchRow<u32>>, Attempts),
     tries: Tries,
 ) -> Result<Proved, Error> {
-    let client = &inner.client;
     let ask = async {
-        let way = Way::to(client.low_level(), client.limits(), &address, &tries).await?;
+        let way = place.way(&inner.client, &tries).await?;
         match way.batch(&rows, attempts).await? {
             Told::Rows(_) => Ok(Ok(())),
             Told::Unproven(unproven) => Ok(Err(unproven)),
@@ -279,7 +277,9 @@ pub(super) struct Rescued {
 /// Go on after `shared`'s first read, as `first` has it, went unanswered
 /// with `error`: a ReadPropertyMultiple when `whole`, and a ReadProperty
 /// otherwise. `probes` tell whether the device is there; if so, the point
-/// is asked alone, its state texts last when its settings want them.
+/// is asked alone, its state texts last when its settings want them. A point
+/// that names its device's instance starts otherwise
+/// ([`exact`](super::jobs::exact)).
 pub(super) async fn rescue<T: TransportPort + 'static>(
     inner: &Inner<T>,
     (shared, address): (&Shared, &DeviceAddress),
