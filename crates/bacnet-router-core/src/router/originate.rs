@@ -56,6 +56,13 @@ pub enum SourceSelection {
     /// broadcast leaves by every port: with SNET and SADR on the others,
     /// and without them on this one. For an application that answers to one
     /// address.
+    ///
+    /// A station on another of the router's networks may then answer
+    /// by any router it knows to this port's network, so its answer can arrive
+    /// from a second router's MAC. An application that takes the answer of
+    /// a station on the router's own networks from that station alone, as
+    /// the hosted server does, drops it: use [`Self::EgressPort`] there, or
+    /// have the stations reach this port's network through this router.
     Port(PortId),
 }
 

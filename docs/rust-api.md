@@ -5201,7 +5201,11 @@ let ack = client
   and the next hop, so address each device by its network and MAC, as a routed
   device, whether its network is directly attached or not. The MAC passed as
   the router's is ignored. The router's address on the egress port is the
-  source unless `with_source(SourceSelection::Port(p))` names one port.
+  source unless `with_source(SourceSelection::Port(p))` names one port. With
+  that, a station on another of the router's networks may answer through a
+  second router on its network, and a server drops that answer to a confirmed
+  request of its own (#3191). Keep the default source, or have the stations
+  reach port `p`'s network through this router.
 - Every APDU the router delivers to its application reaches the client with
   its origin as SNET and SADR. One a router relayed keeps its own; one from a
   device on an attached network gets that network and the device's MAC, so its
@@ -13745,16 +13749,19 @@ learned and replaced only through the server's own router query
 
 A routed answer completes a request the server sent through a router only
 when it arrives from that router; any other counts in
-`BACnetServer::off_path_answer_drops()`. An answer to an attempt sent by
-local broadcast, every attempt while no router is known and every retry,
-may come through any station. Not covered: those broadcast attempts; a
-Device recipient bound from an I-Am, whose link source is its next hop
-(#2825); a station that is the only one to answer two of the server's
-queries a minute apart while no router is known, or while the known one
-carries nothing back; forwarded B/IP frames and B/IPv6 virtual addresses,
-whose link source is the sender's claim (#2837). The former
-public `ServerTsm` type and its unused transaction methods have been removed
-without a compatibility alias. `CovAckResult` remains available at its existing
+`BACnetServer::off_path_answer_drops()`. On a router's application port the
+router's own table picks the way, so there the answer of a station behind
+another router may come through any router, and that of a station on one of
+the router's networks counts only when it arrives from the station itself
+(#3191). On any other link, an answer to an attempt sent by local broadcast,
+every attempt while no router is known and every retry, may come through any
+station. Not covered: those broadcast attempts; a Device recipient bound from
+an I-Am, whose link source is its next hop (#2825); a station that is the only
+one to answer two of the server's queries a minute apart while no router is
+known, or while the known one carries nothing back; forwarded B/IP frames and
+B/IPv6 virtual addresses, whose link source is the sender's claim (#2837).
+The former public `ServerTsm` type and its unused transaction methods have
+been removed without a compatibility alias. `CovAckResult` remains available at its existing
 `bacnet_server::server` path. A refused confirmed request ends as
 `CovAckResult::Error(RemoteError)`: `RemoteError::Error { class, code }` for an
 Error PDU, `RemoteError::Reject { reason }` or `RemoteError::Abort { reason }`

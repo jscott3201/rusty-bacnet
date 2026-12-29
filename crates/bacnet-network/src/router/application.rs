@@ -235,6 +235,13 @@ impl BACnetRouter {
 impl RouterApplicationPort {
     /// The router's address each request names as its source, by default
     /// [`SourceSelection::EgressPort`]: see [`Request::source`].
+    ///
+    /// With [`SourceSelection::Port`], a station on another of the router's
+    /// networks may answer through a second router on its network, and a
+    /// server on this port drops that answer to a confirmed request of its
+    /// own, as nothing tells it from a forged one (#3191). Keep the default
+    /// source, or have the stations reach that port's network through this
+    /// router.
     #[must_use]
     pub fn with_source(mut self, source: SourceSelection) -> Self {
         self.source = source;

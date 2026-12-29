@@ -251,8 +251,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Answers to this server's own confirmed requests to devices on other
     /// networks (event and COV notifications, Command and Channel writes and
     /// reads, Audit records) dropped since start because they arrived from
-    /// another station than the router the request went through (#2831).
-    /// Such an answer completes nothing: the request waits for its own, and
+    /// another station than the router the request went through (#2831). On
+    /// a router's application port the router's own table picks the way, so
+    /// the answer of a device behind another router may come through any
+    /// router, and that of one on the router's own networks counts only
+    /// when it arrives from the device itself (#3191).
+    /// A dropped answer completes nothing: the request waits for its own, and
     /// is retried or ends unanswered. On a node's server seat the count
     /// covers the node's shared invoke-ID pool, the source Audit's requests
     /// included; the client's requests check their path themselves and are
