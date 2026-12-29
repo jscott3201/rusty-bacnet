@@ -359,7 +359,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let first = std::mem::take(&mut group.first).into_iter();
             let once = Once {
                 at: lost.at,
-                whole: true,
+                whole: lost.by_rpm,
                 answered: 0,
             };
             group.second = first.map(|process| (process, once)).collect();

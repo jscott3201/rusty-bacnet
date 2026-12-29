@@ -83,6 +83,38 @@ by_case!(
     the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
 );
 
+/// The device refuses each ReadPropertyMultiple for the size of its answer,
+/// and loses a ReadProperty in each of two groups, which are read so: that
+/// says nothing of the size it takes.
+#[tokio::test(start_paused = true)]
+async fn a_lost_read_property_leaves_the_size() {
+    for lose in [&[][..], &[2], &[2, 6]] {
+        let set = |case: &Case| {
+            let failure = Failure::Abort(AbortReason::SEGMENTATION_NOT_SUPPORTED);
+            *case.lab.quirks.rpm_above.lock().unwrap() = Some((0, failure));
+            let mut left = lose.to_vec();
+            case.lab.silent(|quirk| {
+                quirk.by = Some(Box::new(move |ask: &Noted| {
+                    let has = |n: &u32| ask.objects.iter().any(|(object, _)| *object == ai(*n));
+                    let of = left.iter().position(|n| ask.service == RP && has(n));
+                    of.map(|at| left.remove(at)).is_some()
+                }));
+            });
+        };
+        let what = format!("{lose:?}");
+        // No repeats, each of which would be answered.
+        let mut watched = Watched::among((4, 8), two(SELDOM), (REQUESTS[1], 0), set).await;
+        all_live(&watched, 4, &what).await;
+        let refused = limit(&watched);
+        watched.add(5..=8);
+        all_live(&watched, 8, &what).await;
+        let asks = watched.asks(watched.from).into_iter();
+        assert_eq!(asks.filter(|ask| ask.lost).count(), lose.len(), "{what}");
+        assert_eq!(limit(&watched), refused, "{what}");
+        watched.stop().await;
+    }
+}
+
 /// Two points added one by one lose their first read, and one between them has
 /// it answered: a request as large, so neither was lost for its size.
 #[tokio::test(start_paused = true)]

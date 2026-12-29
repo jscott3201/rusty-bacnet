@@ -149,6 +149,8 @@ pub(in crate::watch) struct Lost {
     pub(in crate::watch) asked: Vec<u32>,
     /// How many properties, for those.
     pub(in crate::watch) size: usize,
+    /// It was a ReadPropertyMultiple: a ReadProperty says nothing of the size.
+    pub(in crate::watch) by_rpm: bool,
     /// The question rode in it.
     pub(in crate::watch) rode: bool,
     /// When it was given up.
@@ -177,8 +179,12 @@ enum Left {
     /// They are to be read one at a time; or there are none.
     Singly,
     /// The request for these of the rows went unanswered, and those after
-    /// them weren't asked for.
-    Unanswered(Range<usize>, Error),
+    /// them weren't asked for. It was a ReadPropertyMultiple if `by_rpm`.
+    Unanswered {
+        rows: Range<usize>,
+        by_rpm: bool,
+        error: Error,
+    },
 }
 
 impl Came {
@@ -200,9 +206,11 @@ impl Came {
             read.rows.pop();
         }
         let left = match (read.unanswered(), read.stopped.take()) {
-            (Some(rows), Some(error)) => {
-                Left::Unanswered(from + rows.start..from + rows.end, error)
-            }
+            (Some((rows, by_rpm)), Some(error)) => Left::Unanswered {
+                rows: from + rows.start..from + rows.end,
+                by_rpm,
+                error,
+            },
             _ => Left::Singly,
         };
         Self {
@@ -245,7 +253,11 @@ async fn together<T: TransportPort + 'static>(
         };
         if unreachable(&error) {
             return Came {
-                left: Left::Unanswered(from..rows.len(), error),
+                left: Left::Unanswered {
+                    rows: from..rows.len(),
+                    by_rpm: true,
+                    error,
+                },
                 ..Came::singly(from > 0)
             };
         }
@@ -421,12 +433,17 @@ pub(in crate::watch) async fn group<T: TransportPort + 'static>(
     }
     match came.left {
         Left::Singly => done.singly = left,
-        Left::Unanswered(lost, error) => {
+        Left::Unanswered {
+            rows: lost,
+            by_rpm,
+            error,
+        } => {
             let asked: Vec<u32> = rows[lost.clone()].iter().map(|row| row.key).collect();
             let probed = asks::there(&inner, address, &asked, &asking.probes).await;
             (done.lost, done.unread) = (
                 Some(Lost {
                     size: size(&rows[lost]),
+                    by_rpm,
                     rode: asked.contains(&IDENTITY_ROW),
                     asked: left.iter().copied().filter(|p| asked.contains(p)).collect(),
                     at,

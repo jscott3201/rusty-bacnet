@@ -224,10 +224,11 @@ impl<K> Batched<K> {
     }
 
     /// The rows of the request that went unanswered, by their places in the
-    /// read, when that ended it.
-    pub(crate) fn unanswered(&self) -> Option<Range<usize>> {
+    /// read, when that ended it, and whether it was a ReadPropertyMultiple.
+    pub(crate) fn unanswered(&self) -> Option<(Range<usize>, bool)> {
         let unanswered = self.unanswered.as_ref()?;
-        Some(unanswered.from..unanswered.from + unanswered.rows)
+        let rows = unanswered.from..unanswered.from + unanswered.rows;
+        Some((rows, unanswered.rpm))
     }
 
     /// How the rows were read; `None` when none was.
