@@ -3,6 +3,7 @@
 
 use std::sync::atomic::Ordering;
 
+use super::super::super::test_cases::by_case;
 use super::support::*;
 use super::*;
 use crate::device::test_bus::failure::Failure;
@@ -62,23 +63,25 @@ async fn after_a_lost_group(
 /// after it: neither if that was a ReadProperty, as it is for a point of one
 /// property, nor if it was the last of its round, which is settled before
 /// the group is. Two lost ReadProperty requests say no more than one.
-#[tokio::test(start_paused = true)]
-async fn a_lost_group_and_a_lost_ask_leave_the_size() {
-    for requests in REQUESTS {
-        for property in [false, true] {
-            let one: [&[u32]; 4] = [&[5], &[12], &[19], &[20]];
-            let two: &[&[u32]] = if property {
-                &[&[5, 12], &[19, 20]]
-            } else {
-                &[]
-            };
-            for alone in one.iter().chain(two) {
-                let limit = after_a_lost_group(requests, property, alone).await;
-                assert_eq!(limit, None, "{requests:?}, {property}, {alone:?}");
-            }
+async fn a_lost_group_and_a_lost_ask_leave_the_size(requests: Requests) {
+    for property in [false, true] {
+        let one: [&[u32]; 4] = [&[5], &[12], &[19], &[20]];
+        let two: &[&[u32]] = if property {
+            &[&[5, 12], &[19, 20]]
+        } else {
+            &[]
+        };
+        for alone in one.iter().chain(two) {
+            let limit = after_a_lost_group(requests, property, alone).await;
+            assert_eq!(limit, None, "{requests:?}, {property}, {alone:?}");
         }
     }
 }
+
+by_case!(
+    a_lost_group_and_a_lost_ask_leave_the_size in REQUESTS:
+    the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
+);
 
 /// Two points added one by one lose their first read, and one between them has
 /// it answered: a request as large, so neither was lost for its size.
