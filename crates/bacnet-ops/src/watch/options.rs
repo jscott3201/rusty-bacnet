@@ -216,7 +216,9 @@ pub struct WatchOptions {
     /// A point found silent again, its device having sent nothing since but
     /// each subscription's first notification, waits the next wait: longer
     /// only if this backoff grows, which the default, a fixed 300 seconds,
-    /// doesn't. So does one whose device named another sender again.
+    /// doesn't. One whose device names another sender each time waits twice as
+    /// long each time, up to an hour, or up to `longest` if that is more. The
+    /// first wait is next once a notification has named the instance.
     pub retry_cov: Backoff,
     /// What a point does whose device no way was ever known to.
     pub missing: MissingDevice,

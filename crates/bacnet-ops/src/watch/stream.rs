@@ -65,7 +65,8 @@ pub enum State {
     /// - [`Why::ForeignSender`]: its notifications name a device that
     ///   can't be told from another at its address; subscribed again when
     ///   the point starts again, or after a backoff if it names its
-    ///   device's instance with the address.
+    ///   device's instance with the address. Then the state stays until a
+    ///   notification of the new subscription names that instance.
     /// - [`Why::NoAnswer`]: the first read or the subscription had no
     ///   answer; subscribed again after a backoff.
     /// - [`Why::Full`]: the device's subscription table was full;

@@ -27,9 +27,10 @@
 //! - a refused renewal: the point's subscription is over then. It is as well
 //!   if the proof goes unanswered, as one whose renewal does;
 //! - a notification that names another sender: the points are polled then
-//!   ([`Why::ForeignSender`]), and subscribed again after a wait. The first
-//!   has the proof go at once and the next at the pace of [`Pace`], as the
-//!   polls and starts bring one too;
+//!   ([`Why::ForeignSender`]), and subscribed again after a wait. They are
+//!   shown as polled until a notification names the instance ([`Trial`]).
+//!   The first other sender has the proof go at once and the next at the pace
+//!   of [`Pace`], as the polls and starts bring one too;
 //! - an accepted renewal, which another device may accept as well
 //!   ([`Renewals`]).
 //!
@@ -54,6 +55,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::jobs::{IDENTITY_ROW, Outcome, Started};
+use super::super::options::Backoff;
 use super::super::place::Place;
 use super::super::shared::FirstSample;
 use super::super::slot::{Notes, Probing};
@@ -62,6 +64,7 @@ use super::alone::Purpose;
 use super::identity::given_up_for;
 use super::moves::give_up;
 use super::pace::Pace;
+use super::presence::HOUR;
 use super::starts::{may_hold, refusal};
 use super::{Device, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Probes};
@@ -89,6 +92,8 @@ pub(super) struct Exact {
     /// The wait its points are polled for, as the device named another sender,
     /// and when it ends or ended.
     misnamed: Option<(Instant, Duration)>,
+    /// The points that subscribed again after that.
+    trials: BTreeMap<u32, Trial>,
     /// The points whose renewals were refused, each with the last job then.
     refused: BTreeMap<u32, u64>,
     renewals: Renewals,
@@ -101,6 +106,19 @@ pub(super) struct Exact {
     /// That of those for an announcement, and whether one waits for its turn.
     cues: Pace,
     cued: bool,
+}
+
+/// A subscription of a point whose device named another sender before. It may
+/// do so again, for good if that is its habit: so the point is shown as
+/// polled, for [`Why::ForeignSender`], until a notification names the
+/// instance, for any of its points. If the device sends none, that is until
+/// one APDU timeout is over, as nothing polls the point.
+#[derive(Debug, Clone, Copy)]
+struct Trial {
+    /// When the point's start went: a notification since may be of this
+    /// subscription, and may come before the answer to it.
+    went: Instant,
+    ends: Instant,
 }
 
 /// A renewal the device accepted.
@@ -185,6 +203,7 @@ impl Exact {
             again: None,
             foreign: None,
             misnamed: None,
+            trials: BTreeMap::new(),
             refused: BTreeMap::new(),
             renewals: Renewals::default(),
             looked: Instant::now(),
@@ -383,23 +402,62 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// That needn't be the device's own habit. Another one may have sent it
     /// and be gone, as the proof waits for its turn or was lost. So the
-    /// points are polled for [`WatchOptions::retry_cov`], and longer each time
-    /// nothing named the instance since they subscribed again: a device that
-    /// does name another sender costs one subscription and one cancel for each
-    /// such wait and point. The points share the wait, whenever each subscribed.
+    /// points are polled for the first wait of [`WatchOptions::retry_cov`],
+    /// and for twice as long each time, up to an hour, or to that backoff's
+    /// longest if it is longer: a device that does name another sender costs
+    /// one subscription and one cancel for each such wait and point. The
+    /// first wait is next once a notification has named the instance. The
+    /// points share the wait, whenever each subscribed.
     ///
     /// [`WatchOptions::retry_cov`]: super::super::hub::WatchOptions::retry_cov
     fn misnamed(&mut self) -> Option<(Instant, Duration)> {
         let retry_cov = self.inner.options.retry_cov;
+        let waits = Backoff {
+            longest: retry_cov.longest.max(HOUR),
+            ..retry_cov
+        };
         let (now, named) = (Instant::now(), self.slot.last_named());
         let exact = self.exact.as_mut()?;
         let known = exact.misnamed;
-        let last = known.filter(|(until, _)| named.is_none_or(|named| named < *until));
+        let unnamed =
+            |(until, wait): &(Instant, Duration)| named.is_none_or(|named| named < *until - *wait);
         exact.misnamed = known.filter(|(until, _)| *until > now).or_else(|| {
-            let wait = retry_cov.next(last.map_or(Duration::ZERO, |(_, wait)| wait));
+            let last = known.filter(unnamed);
+            let wait = waits.next(last.map_or(Duration::ZERO, |(_, wait)| wait));
             Some((now + wait, wait))
         });
         exact.misnamed
+    }
+
+    /// The point of `process` subscribed, its start having gone at `went`:
+    /// its note if that is a [`Trial`], for which it is shown as polled.
+    pub(super) fn tries(&mut self, process: u32, went: Instant) -> Option<String> {
+        let exact = self.exact.as_mut()?;
+        let note = self.rows.get(&process)?.shared.misnamed(&self.address)?;
+        let ends = Instant::now() + self.inner.client.low_level().apdu_timeout();
+        exact.trials.insert(process, Trial { went, ends });
+        Some(note)
+    }
+
+    /// The points of the trials that are `over` are shown as subscribed, but
+    /// those that aren't any more.
+    fn tried(&mut self, over: impl Fn(&Trial) -> bool) {
+        let Some(exact) = &mut self.exact else {
+            return;
+        };
+        let seq = &self.inner.registry.seq;
+        for (process, _) in exact.trials.extract_if(.., |_, trial| over(trial)) {
+            let row = self.rows.get(&process);
+            if let Some(row) = row.filter(|row| matches!(row.mode, Mode::Cov(..))) {
+                row.shared.subscribed(seq);
+            }
+        }
+    }
+
+    /// All trials are over, as nothing more is found out by them: the device
+    /// turns silent, or doesn't say which it is.
+    pub(super) fn trials_end(&mut self) {
+        self.tried(|_| true);
     }
 
     /// Another device answers at the address: every point is given up for
@@ -419,6 +477,7 @@ impl<T: TransportPort + 'static> Device<T> {
         exact.replaced = Some(None);
         exact.refused.clear();
         exact.unstarted.clear();
+        exact.trials.clear();
         exact.renewals.forget();
         (exact.foreign, exact.wanted, exact.again) = (None, None, None);
         tracing::info!(
@@ -497,9 +556,11 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         (exact.wanted, exact.again) = (None, None);
+        let refused = std::mem::take(&mut exact.refused);
+        self.trials_end();
         // Whoever refused them, they are over: the polls find out who is
         // there.
-        for process in std::mem::take(&mut exact.refused).into_keys() {
+        for process in refused.into_keys() {
             let Some(row) = self.rows.get_mut(&process) else {
                 continue;
             };
@@ -706,6 +767,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         if exact.again.take_if(|at| *at <= now).is_some() {
             exact.wanted = Some(exact.job);
+        }
+        // Another sender named since: its proof decides.
+        if exact.foreign.is_none() {
+            let named = self.slot.last_named();
+            self.tried(|trial| trial.ends <= now || named.is_some_and(|at| at >= trial.went));
         }
     }
 }

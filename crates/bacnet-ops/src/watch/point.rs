@@ -358,8 +358,9 @@ pub enum Why {
     /// service: the point is subscribed and the name read again when it
     /// starts again, as is another watch of the device. A point that names
     /// its device's instance with the address ([`Binding::Exactly`]) starts
-    /// again by itself, after the wait a lapsed subscription has: another
-    /// device may have sent that one and be gone.
+    /// again by itself, first after the wait a lapsed subscription has, as
+    /// another device may have sent that one and be gone, and then after ever
+    /// longer ones ([`WatchOptions::retry_cov`](super::hub::WatchOptions::retry_cov)).
     ForeignSender {
         /// The instance the notifications name.
         sender: u32,

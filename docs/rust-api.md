@@ -15920,15 +15920,22 @@ instance is taken for it. What the device answers decides for its points:
 They are never `Gone` or `Why::Moved`: the hub looks for the device nowhere
 else. A notification is a value only if it names the instance as its sender.
 After one that names another sender, from a device that proves to be the
-instance, the subscribed points are polled (`Why::ForeignSender`) and
-subscribed again after 5 minutes, as another device may have sent it and be
-gone. A refused subscription or renewal counts
-once the proof holds. An accepted renewal doesn't say which device accepted it,
-but a device sends a notification after it. If one APDU timeout later neither a
-notification that names the instance nor a proof that held has come, one proof
-goes alone: at most one for an instance in a lifetime less the renewal margin,
-and none for a device that notifies. So an exchange shows at the next renewal at
-the latest.
+instance, the subscribed points are polled (`Why::ForeignSender`). They
+subscribe again after 5 minutes (`retry_cov`), as another device may have sent
+it and be gone. For a device that does name another sender, the wait doubles each
+time, up to an hour, or up to `retry_cov` if that is longer. The points stay
+`Polled` until a notification names the instance, and that starts the wait anew:
+a gateway that names itself costs one subscription and one cancel for each point
+and wait, and its points don't change state for it. If a device sends no
+notification at all, its points are `Subscribed` one APDU timeout after the
+subscription.
+
+A refused subscription or renewal counts once the proof holds. An accepted
+renewal doesn't say which device accepted it, but a device sends a notification
+after it. If one APDU timeout later neither a notification that names the
+instance nor a proof that held has come, one proof goes alone: at most one for an
+instance in a lifetime less the renewal margin, and none for a device that
+notifies. So an exchange shows at the next renewal at the latest.
 
 What this costs, and what it doesn't catch:
 

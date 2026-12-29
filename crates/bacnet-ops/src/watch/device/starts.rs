@@ -121,6 +121,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         self.searched(process, answered && !mute);
         let retry_cov = self.inner.options.retry_cov;
+        let tries = match (&started.first, &started.outcome) {
+            (Some(Ok(_)), Outcome::Asked(Ok(_))) => self.tries(process, Instant::now() - took),
+            _ => None,
+        };
+        let is_shown = tries.is_none();
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
             return;
@@ -183,7 +188,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut lost = false;
         match first {
             Ok(rows) => {
-                *shared.lock().own_note() = None;
+                *shared.lock().own_note() = tries;
                 shared.read(seq, rows, false, Some(first_at));
             }
             // Said below, with the others the poll finds so.
@@ -225,13 +230,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.capped = false;
                 self.lingering.subscribed(process);
                 row.checked = Some(Instant::now());
-                {
-                    let mut entry = shared.lock();
-                    entry.snapshot.why = None;
-                    // Subscribed: a first read's error no longer stands.
-                    entry.failure = None;
+                if is_shown {
+                    shared.subscribed(seq);
                 }
-                shared.set_state(seq, Some(Source::Cov), Phase::Live, None);
                 self.subscribed();
                 if read_first {
                     self.answered_at(started.instance);

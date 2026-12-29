@@ -160,7 +160,7 @@ const IN_FULL: u32 = 4;
 
 /// How long after one a silent instance whose address others share has the
 /// next such probe.
-const HOUR: Duration = Duration::from_secs(3600);
+pub(super) const HOUR: Duration = Duration::from_secs(3600);
 
 /// Whether an ask of something goes so, `unanswered` in a row having been
 /// left unanswered, of a silent device and a silent object alike: one that
@@ -530,6 +530,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let backoff = self.inner.options.poll_backoff;
         let turns = !self.line.is_silent();
         let now = Instant::now();
+        self.trials_end();
         self.line.silence(backoff, now);
         self.search.forget();
         self.service.forget();
