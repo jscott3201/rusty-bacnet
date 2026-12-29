@@ -120,34 +120,18 @@ async fn from_a_slow_network(network: u16, unit: bool) -> (Vec<u128>, [u128; 3])
     (log.when("unit"), three)
 }
 
-/// Where nothing is kept together, requests to the local network go in the
-/// order they book their place at each rate: one that comes from a slow
-/// network's rate goes behind the ones booked at the global rate while it
-/// waited there, however long ago it was made. A unit's request goes ahead
-/// of them all.
+/// Requests go in the order they came, at both rates (#3237): each of a slow
+/// network's goes as its place there comes, ahead of all that came after it,
+/// though those wait for the global rate alone. A unit's goes ahead of them,
+/// at the network's next place.
 #[tokio::test(start_paused = true)]
-async fn without_a_unit_local_requests_go_in_the_order_they_book() {
-    // "b" is through its network's rate at 1 s: the global one has places
-    // booked up to 3 s.
-    let without = from_a_slow_network(0, false).await;
-    assert_eq!(without, (vec![], [0, 3_100, 3_200]));
-    // The network's next place is at 1 s; the global one there has begun by
-    // then, so the unit takes the one after. The others are a place later.
-    let with = from_a_slow_network(0, true).await;
-    assert_eq!(with, (vec![1_100], [0, 3_200, 3_300]));
-}
-
-/// Behind a router they go in the order they came, wherever they wait: one
-/// that comes from its network's rate goes ahead of the ones made after it
-/// that are booked at the global rate by then. A unit's goes ahead of them.
-#[tokio::test(start_paused = true)]
-async fn without_a_unit_requests_behind_a_router_go_in_the_order_they_came() {
-    // The network has a place each second, and the global one there has
-    // begun.
-    let without = from_a_slow_network(5, false).await;
-    assert_eq!(without, (vec![], [0, 1_100, 2_100]));
-    let with = from_a_slow_network(5, true).await;
-    assert_eq!(with, (vec![1_100], [0, 2_100, 3_100]));
+async fn requests_to_a_slow_network_go_as_its_places_come() {
+    for network in [0, 5] {
+        let without = from_a_slow_network(network, false).await;
+        assert_eq!(without, (vec![], [0, 1_000, 2_000]), "{network}");
+        let with = from_a_slow_network(network, true).await;
+        assert_eq!(with, (vec![1_000], [0, 2_000, 3_000]), "{network}");
+    }
 }
 
 /// 50 devices on `network` have a poll waiting, the unit's own device too;
@@ -242,14 +226,12 @@ async fn the_rate_is_never_exceeded() {
 }
 
 /// Later requests of two units ready at the same moment go one place apart,
-/// ahead of the first request of a third, which goes ahead of the polls.
+/// ahead of the first request of a third, which waits until the polls had
+/// the two places that those took.
 #[tokio::test(start_paused = true)]
 async fn units_ready_at_once_wait_a_place_for_each_other() {
     let limits = Arc::new(RequestLimits::new(10));
     let log = Log::new();
-    for device in 0..20 {
-        poll(&limits, &log, at(0, device), format!("poll {device}")).await;
-    }
     let unit = async |number: u32, start, answer| {
         tokio::time::sleep(ms(start)).await;
         let device = at(0, number);
@@ -261,14 +243,22 @@ async fn units_ready_at_once_wait_a_place_for_each_other() {
         };
         limits.together(&device, 60 * SECOND, asks).await;
     };
-    // The first two are both ready again at 250, the third at 240.
-    tokio::join!(unit(30, 50, 150), unit(31, 60, 50), unit(32, 240, 10));
+    let polls = async {
+        tokio::time::sleep(ms(160)).await;
+        for device in 0..20 {
+            poll(&limits, &log, at(0, device), format!("poll {device}")).await;
+        }
+    };
+    // The first two are both ready again at 200, the third at 190.
+    let units = async { tokio::join!(unit(30, 50, 150), unit(31, 150, 50), unit(32, 190, 10)) };
+    tokio::join!(units, polls);
     let when = |name| log.when(name)[0];
-    assert_eq!((when("30 0"), when("31 0")), (100, 200));
+    assert_eq!((when("30 0"), when("31 0")), (50, 150));
     let mut later = [when("30 1"), when("31 1")];
     later.sort();
-    assert_eq!(later, [300, 400]);
-    assert_eq!((when("32 0"), when("32 1")), (500, 600));
+    assert_eq!(later, [250, 350]);
+    assert_eq!((when("poll 0"), when("poll 1")), (450, 550));
+    assert_eq!((when("32 0"), when("32 1")), (650, 750));
 }
 
 /// A request that waits for its answer holds no place: the others go on

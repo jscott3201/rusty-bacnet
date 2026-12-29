@@ -4,10 +4,10 @@
 //! that waits behind one isn't held up for want of a place. The clock is
 //! paused, so every instant is exact.
 
+use super::super::queue::GRACE;
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
-use super::GRACE;
 use super::doubt_tests::{LIVE, hub_ask};
 use super::tests::{ROUTED, log_of, nothing_left, out, polled, there, waits};
 
@@ -49,12 +49,13 @@ fn reader(limits: &Arc<RequestLimits>, log: &Log, device: DeviceAddress, watch: 
 async fn a_request_polled_late_keeps_its_turn_and_its_place() {
     for (late, went) in [
         (0, [("late", 1_000), ("other", 2_000)]),
-        (3, [("late", 1_003), ("other", 2_000)]),
-        (249, [("late", 1_249), ("other", 2_000)]),
-        // Nobody polls that one, as far as the others know: it lost both,
-        // but goes before one that hasn't gone.
-        (251, [("late", 1_251), ("other", 2_251)]),
-        (1_010, [("other", 2_000), ("late", 3_000)]),
+        // The next place comes as long after the request as the rate says.
+        (3, [("late", 1_003), ("other", 2_003)]),
+        (49, [("late", 1_049), ("other", 2_049)]),
+        // Nobody polls that one, as far as the others know: that place went
+        // on without it, and it has the next.
+        (51, [("other", 1_050), ("late", 2_050)]),
+        (1_010, [("other", 1_050), ("late", 2_050)]),
     ] {
         let limits = Arc::new(RequestLimits::new(1));
         let log = Log::new();
@@ -211,12 +212,10 @@ async fn a_callers_other_calls_dont_hold_a_kept_path_up() {
     assert_eq!(log.when("call"), calls);
 }
 
-/// Local units without a pause fill the rate, so an own request has no place
-/// before they stop (#3270). It has the turn on the path to its network: a
-/// unit there that waits for that would have got a place, so the one before
-/// it gets one as a unit's first request. Both go on all the time, and so
-/// they do with a watch's poll in place of the own request, and at whichever
-/// rate it is. No place is lost, and none used twice.
+/// Local units without a pause leave an own request behind a router its share
+/// of the places (#3270), and as units go there too, all three go on all the
+/// time. So they do with a watch's poll in place of the own request, and at
+/// whichever rate it is. No place is lost, and none used twice.
 #[tokio::test(start_paused = true)]
 async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
     for watch in [false, true] {
@@ -228,13 +227,12 @@ async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
             let log = Log::new();
             units(&limits, &log, at(0, 9), "local");
             tokio::time::sleep(ms(350)).await;
-            // The last kind to go, so that the unit doesn't take the turn.
-            limits.path(ROUTED).unwrap().unit_went();
+            limits.queue.unit_went(ROUTED);
             reader(&limits, &log, there(3), watch);
             tokio::time::sleep(5 * SECOND).await;
             let case = format!("{watch} {network}");
-            assert_eq!(log.when("reader"), [], "{case}: it has no place");
-            // It comes as the reader waits for its place.
+            // It comes at 350, and the unit that is on has places until 500.
+            assert_eq!(log.when("reader").first(), Some(&600), "{case}");
             units(&limits, &log, there(4), "unit");
             tokio::time::sleep(600 * SECOND).await;
             let first = [log.when("reader")[0], log.when("unit")[0]];
@@ -256,16 +254,15 @@ async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
     }
 }
 
-/// A place that came as a unit began to wait is used, and not given up for
-/// an earlier one: at a rate of 3 a second it comes within a millisecond,
-/// and the clock's timers a little later.
+/// A place that has come is used at once, though the clock's timers come a
+/// little later: at a rate of 3 a second it comes within a millisecond.
 #[tokio::test(start_paused = true)]
-async fn a_place_that_has_come_is_not_booked_again() {
+async fn a_place_that_has_come_is_used_at_once() {
     let limits = Arc::new(RequestLimits::new(3));
     let log = Log::new();
     limits.without_turn(None).await.unwrap();
     // The last kind to go, so that this unit doesn't take the turn.
-    limits.path(ROUTED).unwrap().unit_went();
+    limits.queue.unit_went(ROUTED);
     reader(&limits, &log, there(3), false);
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_micros(333_500)).await;
@@ -275,7 +272,7 @@ async fn a_place_that_has_come_is_not_booked_again() {
         drop(unit.together(&device, SECOND, turn).await.unwrap());
     });
     unit.await.unwrap();
-    assert_eq!(log.when("reader"), [334]);
+    assert_eq!(log.when("reader"), [333]);
     assert_eq!(log.elapsed().as_millis(), 667);
 }
 
@@ -289,7 +286,7 @@ async fn a_unit_brings_the_place_before_it_forward() {
     for device in 0..10 {
         poll(&limits, &log, at(0, device), "local".into()).await;
     }
-    limits.path(ROUTED).unwrap().unit_went();
+    limits.queue.unit_went(ROUTED);
     poll(&limits, &log, there(2), "own".into()).await;
     tokio::time::sleep(ms(500)).await;
     let device = there(3);
@@ -308,8 +305,8 @@ async fn a_unit_brings_the_place_before_it_forward() {
     nothing_left(&limits);
 }
 
-/// The unit learns that the request before it has an earlier place now: as
-/// nobody polls that one any more, the unit has the turn soon after it.
+/// The place of the request before it goes on without that, as nobody polls
+/// it any more: the unit behind it waits a moment longer and no whole place.
 #[tokio::test(start_paused = true)]
 async fn a_unit_doesnt_wait_for_a_place_given_up() {
     let limits = Arc::new(RequestLimits::new(1));
@@ -318,20 +315,20 @@ async fn a_unit_doesnt_wait_for_a_place_given_up() {
     for device in 0..10 {
         poll(&limits, &log, at(0, device), "local".into()).await;
     }
-    limits.path(ROUTED).unwrap().unit_went();
+    limits.queue.unit_went(ROUTED);
     let left = polled(waits(&limits, &log, 2, "left"));
     let device = there(3);
     let unit = ask(&limits, &log, &device, "unit", ms(0));
     let unit = limits.together(&device, 9 * SECOND, unit);
     let left = async {
         tokio::time::sleep(ms(500)).await;
-        // It books the place at 1 s, and is left again.
+        // It is polled once more before its place comes, and left again.
         let left = polled(left);
         tokio::time::sleep(20 * SECOND).await;
         drop(left);
     };
     let (unit, ()) = tokio::join!(unit, left);
     unit.unwrap();
-    assert_eq!(log.when("unit"), [2_000]);
+    assert_eq!(log.when("unit"), [2_050]);
     nothing_left(&limits);
 }

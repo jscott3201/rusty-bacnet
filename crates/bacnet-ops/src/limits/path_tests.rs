@@ -6,11 +6,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker};
 
+use bacnet_types::error::Error;
+
+use super::super::queue::Ask;
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
+use super::Rank;
 use super::doubt_tests::{LIVE, hub_ask};
-use super::{Ask, Rank};
 
 /// The network behind a router that the devices are on.
 pub(super) const ROUTED: u16 = 5;
@@ -50,18 +53,26 @@ pub(super) async fn out(limits: &Arc<RequestLimits>, log: &Log, time: Duration) 
     tokio::task::yield_now().await;
 }
 
-/// Nobody has the turn on the path or waits for it, no gate is held, and no
-/// place is booked.
+/// Nobody has the turn on a path, no gate is held, and nobody waits for one
+/// or for a place.
 pub(super) fn nothing_left(limits: &RequestLimits) {
-    for path in limits.paths.locked().values() {
-        assert!(path.is_idle());
-    }
+    assert!(limits.queue.is_idle());
     for gate in limits.gates.locked().values() {
         assert!(!gate.claimed());
         assert_eq!(gate.permit().available_permits(), 1);
     }
-    let later = Instant::now() + 60 * SECOND;
-    assert_eq!(limits.state.locked().schedule.begun(later).count(), 0);
+}
+
+/// The request of `turn`, out for `time` and then `answered` or not.
+pub(super) async fn sends(turn: &Turn, time: Duration, answered: bool) {
+    let request = async {
+        tokio::time::sleep(time).await;
+        match answered {
+            true => Ok(()),
+            false => Err(Error::Timeout(time)),
+        }
+    };
+    assert_eq!(turn.send(request).await.is_ok(), answered);
 }
 
 pub(super) fn log_of(expected: &[(&str, u128)]) -> Vec<(String, u128)> {
@@ -205,8 +216,8 @@ async fn a_request_nobody_polls_holds_up_no_other() {
     tokio::time::sleep(10 * SECOND).await;
     poll(&limits, &log, there(6), "6".into()).await;
     tokio::time::sleep(SECOND).await;
-    // The first that comes waits a moment for each of the two, once.
-    let went = [("out", 0), ("3", 1_050), ("5", 1_120), ("7", 1_140)];
+    // The first that comes waits a moment, and for both of them at once.
+    let went = [("out", 0), ("3", 1_050), ("5", 1_070), ("7", 1_090)];
     let went = [&went[..], &[("6", 10_000)]].concat();
     assert_eq!(log.all(), log_of(&went));
     drop(also_left);
@@ -492,8 +503,8 @@ async fn the_longest_time_begins_with_the_first_turn_on_the_path() {
 }
 
 /// A unit that nobody polls, at each step of its requests: as it waits for
-/// its first turn, as it has the turn and waits for its place, between two
-/// requests and as it waits for a later turn. Its device is free when its
+/// its first turn, or for its first place, between two requests and as it
+/// waits for a later turn. Its device is free when its
 /// longest time is over, and the path was all along, or is then. Polled on,
 /// it says that the time is over, and nothing of it goes.
 #[tokio::test(start_paused = true)]
@@ -503,8 +514,8 @@ async fn an_unpolled_unit_frees_its_device_and_the_path_in_time() {
     for (until, rate, busy, begins, sent) in [
         // The path is free at 1 s.
         (500, 0, true, 1_000, 0),
-        // It has the turn at once, and a place at 10 s.
-        (500, 1, false, 0, 0),
+        // Its place comes at 1 s.
+        (500, 1, false, 1_000, 0),
         (150, 0, false, 0, 1),
         // The request to another device goes at 250 ms and takes 1 s.
         (400, 0, false, 0, 1),
@@ -542,13 +553,8 @@ async fn an_unpolled_unit_frees_its_device_and_the_path_in_time() {
         let case = format!("{until} {rate} {busy}: {:?}", log.all());
         assert_eq!(log.when("unit").len(), sent, "{case}");
         let free = begins + 2_000;
-        if rate == 0 {
-            assert_eq!(log.when("own device"), [free], "{case}");
-            assert!(log.when("another")[0] < free, "{case}");
-        } else {
-            assert!(log.when("another")[0] >= free, "{case}");
-            assert_eq!(log.names().len(), 2, "{case}");
-        }
+        assert_eq!(log.when("own device"), [free], "{case}");
+        assert!(log.when("another")[0] < free, "{case}");
         assert_eq!(unit.await, Err(TogetherError::TimeOver), "{case}");
         assert_eq!(log.when("unit").len(), sent, "{case}");
         nothing_left(&limits);
@@ -688,16 +694,19 @@ async fn a_turn_taken_again_and_dropped_or_over_time_frees_the_device() {
         let limits = Arc::new(RequestLimits::new(0));
         // One that ranks before the later requests of any other unit.
         let ahead = Ask {
+            network: Some(ROUTED),
             rank: Rank::Later,
             number: 0,
+            agent: false,
         };
-        let path = limits.path(ROUTED).unwrap();
+        let others = Arc::clone(&limits);
         let mut unit = Box::pin(limits.together(&device, 2 * SECOND, async {
             let turn = limits.turn(&device).await.unwrap();
             tokio::spawn(async move {
-                let ahead = path.turn(ahead).await;
-                assert!(ahead.goes());
+                let gate = others.device_gate(&there(1));
+                let ahead = others.placed(ahead, Some(&gate), never).await.unwrap();
                 tokio::time::sleep(24 * SECOND).await;
+                drop(ahead);
             });
             tokio::task::yield_now().await;
             limits.again(turn).await.map(drop)

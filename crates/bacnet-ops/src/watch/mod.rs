@@ -324,7 +324,7 @@ mod suspect_tests;
 #[cfg(test)]
 mod takeover_tests;
 #[cfg(test)]
-mod test_cases;
+pub(crate) mod test_cases;
 #[cfg(test)]
 mod test_lab;
 #[cfg(test)]

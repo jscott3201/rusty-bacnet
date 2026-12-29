@@ -433,7 +433,7 @@ pub(crate) fn kept_router(device: &DeviceAddress) -> Option<MacAddr> {
 
 /// Whether `error` refused a request as too long for the link, for the path
 /// or for the device: that didn't get there, and nothing answered.
-fn too_long(error: &Error) -> bool {
+pub(crate) fn too_long(error: &Error) -> bool {
     matches!(
         error,
         Error::SendTooLong { .. } | Error::RoutedPathTooLong { .. } | Error::Segmentation(_)

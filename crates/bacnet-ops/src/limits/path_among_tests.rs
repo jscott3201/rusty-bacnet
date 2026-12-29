@@ -5,17 +5,16 @@
 use super::super::unit_tests::{Log, SECOND, ms};
 use super::super::*;
 use super::doubt_tests::{DOUBT, LIVE, SILENT, hub_ask, hubs};
-use super::tests::{log_of, nothing_left, there};
+use super::tests::{log_of, nothing_left, sends, there};
 
-/// An application that reads device 1 without a pause, `answer` a read,
-/// until it is stopped.
+/// An application that reads device 1 without a pause, which answers each
+/// read after `answer`, until it is stopped.
 fn reads(limits: &Arc<RequestLimits>, answer: Duration) -> tokio::task::JoinHandle<()> {
     let limits = Arc::clone(limits);
     tokio::spawn(async move {
         loop {
             let turn = limits.turn(&there(1)).await.unwrap();
-            tokio::time::sleep(answer).await;
-            drop(turn);
+            sends(&turn, answer, true).await;
         }
     })
 }

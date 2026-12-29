@@ -509,15 +509,16 @@ async fn a_claim_that_cannot_be_asked_inside_together_sends_nothing() {
         });
         let asking = here.together(longest(), async {
             settle().await;
-            // A second between two requests, so the claim comes while the
-            // question waits.
+            // A second between two requests, from the last that went on: the
+            // Who-Is goes at 1 s, and the claim comes while the question
+            // waits for its place at 2 s.
             lab.client.limits().set_overlay(Some(&Overlay {
                 global: 1,
                 network: 0,
                 rates: Vec::new(),
             }));
             let (device, ()) = tokio::join!(lab.placed(), async {
-                sleep(SECOND).await;
+                sleep(3 * SECOND / 2).await;
                 lab.claims();
             });
             let error = write(&device).await.unwrap_err();
