@@ -4,8 +4,8 @@
 //! table picks the way, and the node's router query, a network message the
 //! port refuses, is not needed.
 use super::*;
-use crate::Node;
-use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
+use crate::{Node, NodeBuilder};
+use bacnet_network::router::{BACnetRouter, RouterApplicationPort, RouterOptions, RouterPort};
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 
@@ -14,18 +14,58 @@ const ROUTER: [u8; 1] = [0xFD];
 /// The recipient Device 999's MAC on network 2.
 const STATION: [u8; 1] = [5];
 
-/// Confirmed records reach Device 999 on one of the router's networks, and
-/// its answers complete them: a record it leaves unanswered sets
-/// COMMUNICATION_FAILURE, and the next, answered, clears it.
-#[tokio::test(start_paused = true)]
-async fn a_routed_binding_delivers_from_a_routers_port() {
-    let (near, _quiet) = LoopbackTransport::pair(vec![0xFE], vec![1]);
+/// A router between networks 1 and 2, its application port, and the station
+/// end of each network.
+async fn router() -> (BACnetRouter, RouterApplicationPort, [LoopbackTransport; 2]) {
+    let (near, quiet) = LoopbackTransport::pair(vec![0xFE], vec![1]);
     let (far, station) = LoopbackTransport::pair(ROUTER.to_vec(), STATION.to_vec());
     let ports = vec![RouterPort::new(near, 1), RouterPort::new(far, 2)];
     let started = BACnetRouter::start(ports, RouterOptions::new())
         .await
         .unwrap();
-    let (mut router, port, _) = started.into_application_port();
+    let (router, port, _) = started.into_application_port();
+    (router, port, [quiet, station])
+}
+
+/// A node on `port` whose Reporter's Device recipient is Device 999, bound
+/// on network 2 at [`STATION`].
+fn reporting_on(port: RouterApplicationPort) -> NodeBuilder<Prebuilt<RouterApplicationPort>> {
+    reporting(Prebuilt::new(port)).source_audit_routed_device_binding(
+        oid(ObjectType::DEVICE, 999),
+        2,
+        MacAddr::from_slice(&STATION),
+    )
+}
+
+fn address(network_number: u16, mac: &[u8]) -> BACnetRecipient {
+    BACnetRecipient::Address(BACnetAddress {
+        network_number,
+        mac_address: MacAddr::from_slice(mac),
+    })
+}
+
+/// Provision `recipient` on Device 123 of `db`.
+fn provision(db: &mut ObjectDatabase, recipient: BACnetRecipient) {
+    db.get_mut(&oid(ObjectType::DEVICE, 123))
+        .unwrap()
+        .device_authority()
+        .unwrap()
+        .provision_audit_recipient(recipient)
+        .unwrap();
+}
+
+/// Whether `error` refuses an Audit recipient as naming no station here.
+fn names_no_station(error: &Error) -> bool {
+    matches!(error, Error::InvalidConfig(why)
+        if why.to_string().contains("Audit recipient") && why.to_string().contains("by its network"))
+}
+
+/// Confirmed records reach Device 999 on one of the router's networks, and
+/// its answers complete them: a record it leaves unanswered sets
+/// COMMUNICATION_FAILURE, and the next, answered, clears it.
+#[tokio::test(start_paused = true)]
+async fn a_routed_binding_delivers_from_a_routers_port() {
+    let (mut router, port, [_quiet, station]) = router().await;
     let mut db = provisioned();
     let mut resets = AuditOperationFlags::empty();
     resets.insert(AuditOperation::DEVICE_RESET);
@@ -98,13 +138,7 @@ async fn a_routed_binding_delivers_from_a_routers_port() {
 /// refused by the build, which hands the database back.
 #[tokio::test]
 async fn a_binding_to_a_link_address_is_refused_on_a_routers_port() {
-    let (near, _quiet) = LoopbackTransport::pair(vec![0xFE], vec![1]);
-    let (far, _station) = LoopbackTransport::pair(ROUTER.to_vec(), STATION.to_vec());
-    let ports = vec![RouterPort::new(near, 1), RouterPort::new(far, 2)];
-    let started = BACnetRouter::start(ports, RouterOptions::new())
-        .await
-        .unwrap();
-    let (mut router, port, _) = started.into_application_port();
+    let (mut router, port, _links) = router().await;
     let refused = Node::builder(Prebuilt::new(port))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .database(provisioned())
@@ -121,5 +155,76 @@ async fn a_binding_to_a_link_address_is_refused_on_a_routers_port() {
         "{error}"
     );
     assert!(database.is_some());
+    router.stop().await.unwrap();
+}
+
+/// Nor does an Address recipient with no network number: the port would
+/// refuse each record to it, so the build refuses the recipient and hands
+/// the database back, and the start does if it was provisioned since.
+#[tokio::test]
+async fn a_recipient_at_a_link_address_is_refused_on_a_routers_port() {
+    for mac in [&STATION[..], &[]] {
+        let (mut router, port, _links) = router().await;
+        let mut db = provisioned();
+        provision(&mut db, address(0, mac));
+        let refused = reporting_on(port).database(db).build().await.err();
+        let (error, database) = refused.expect("refused").into_parts();
+        assert!(names_no_station(&error), "{mac:?}: {error}");
+        assert!(database.is_some());
+        router.stop().await.unwrap();
+    }
+    let (mut router, port, _links) = router().await;
+    let mut node = reporting_on(port).build().await.unwrap();
+    let database = Arc::clone(node.database.as_ref().unwrap());
+    provision(&mut *database.write().await, address(0, &STATION));
+    drop(database);
+    let (error, _) = node.start().await.unwrap_err().into_parts();
+    assert!(names_no_station(&error), "{error}");
+    router.stop().await.unwrap();
+}
+
+/// Written while the node runs, a recipient with no route is refused and
+/// the value stays: one with no network number, and one with the number of
+/// a network the router is on, which only a bound Device's address has a
+/// route to.
+#[tokio::test(start_paused = true)]
+async fn a_recipient_with_no_route_is_not_written_on_a_routers_port() {
+    let (mut router, port, _links) = router().await;
+    let mut node = reporting_on(port).start().await.unwrap();
+    let recipient = async |node: &Node<RouterApplicationPort>| {
+        let db = node.database.as_ref().unwrap().read().await;
+        db.get(&oid(ObjectType::DEVICE, 123))
+            .unwrap()
+            .read_property(PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT, None)
+            .unwrap()
+    };
+    let before = recipient(&node).await;
+    for refused in [address(0, &STATION), address(0, &[]), address(2, &STATION)] {
+        let error = node.write_audit_recipient(Some(refused.clone())).await;
+        assert!(
+            matches!(&error, Err(Error::Remote(bacnet_types::error::RemoteError::Error { class, code }))
+                if (*class, *code) == (ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED)),
+            "{refused:?}: {error:?}"
+        );
+        assert_eq!(recipient(&node).await, before, "{refused:?}");
+    }
+    node.stop().await.unwrap();
+    router.stop().await.unwrap();
+}
+
+/// Provisioned with the number of a network the router is on, an Address
+/// starts as one on any other network does: with no route, which its
+/// Reporter reads as CONFIGURATION_ERROR.
+#[tokio::test(start_paused = true)]
+async fn an_attached_networks_address_starts_with_a_configuration_error() {
+    let (mut router, port, _links) = router().await;
+    let mut db = provisioned();
+    provision(&mut db, address(2, &STATION));
+    let mut node = reporting_on(port).database(db).start().await.unwrap();
+    assert_eq!(
+        reliability(&node).await,
+        Reliability::CONFIGURATION_ERROR.to_raw()
+    );
+    node.stop().await.unwrap();
     router.stop().await.unwrap();
 }

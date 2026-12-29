@@ -485,7 +485,10 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// The built-in Device must have a typed Audit recipient provision, even
     /// at Audit_Level NONE. Device choices use the builder's route bindings
     /// ([`source_audit_device_binding`](Self::source_audit_device_binding)
-    /// and the routed ones); direct Address choices need no binding.
+    /// and the routed ones); direct Address choices need no binding. On a
+    /// router's application port a link address names no station of any one
+    /// network: a provisioned one is refused at build, and a write of one at
+    /// run time is refused.
     /// Monitored_Objects must be absent. A standalone `BACnetClient` reports
     /// no source Audit.
     ///

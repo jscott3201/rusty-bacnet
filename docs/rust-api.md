@@ -5299,7 +5299,9 @@ router.stop().await?;
 - Source Audit bindings name a Device by its network and address there, with
   `NodeBuilder::source_audit_routed_device_binding`. A link address names no
   one station on the port, so `NodeBuilder::source_audit_device_binding` is
-  refused at build (#3191).
+  refused at build, and so is an Audit recipient provisioned as a link address
+  (#3191). A write of such a recipient at run time is refused as one without a
+  route.
 - Stop the node first, then the router. A router that stops first closes the
   port: the node's sends then fail with `Error::State` and
   `Lifecycle::Closed`, and its `stop()` still ends cleanly. A node that stops
