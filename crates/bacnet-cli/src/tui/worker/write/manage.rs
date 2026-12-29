@@ -112,10 +112,14 @@ async fn send<T: TransportPort + 'static>(
     };
     let result = match request.action {
         Action::Dcc { state, time } => {
-            to.device_communication_control(client, state, time.minutes(), password)
-                .await
+            let minutes = time.minutes();
+            let sent = to.device_communication_control(client, state, minutes, password);
+            held.send(sent).await
         }
-        Action::Reinit { state } => to.reinitialize_device(client, state, password).await,
+        Action::Reinit { state } => {
+            let sent = to.reinitialize_device(client, state, password);
+            held.send(sent).await
+        }
     };
     drop(held);
     Outcome::of(&result)
