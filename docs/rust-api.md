@@ -15944,9 +15944,25 @@ What this costs, and what it doesn't catch:
 - While others are watched at the address (another instance, or points without
   one), their requests wait for the probe of a silent instance: for one APDU
   timeout as a rule. A probe with all of the client's attempts, by which a
-  device that got slower in its silence is found, goes there once an hour and not
-  every fourth time: a poll of the others is up to 24 s late for it at the
-  default 6 s and three retries.
+  device that got slower in its silence is found, goes there once an hour for
+  each silent instance and not every fourth time: a poll of the others is up to
+  24 s late for it at the default 6 s and three retries.
+- On the local link the probes of several silent instances at one address go one
+  at a time, the one that has waited longest first, and before it that of a
+  device that announced itself or sent a notification. From about ten on that is
+  longer than the wait of a minute: at the defaults, twelve were each probed
+  every 77 s and nineteen every two minutes, and one that answers again is found
+  by its next probe. Once an hour that round has their probes with all attempts
+  and takes longer, about 5 and 8 minutes.
+- An instance that falls silent holds the others at its address on the local
+  link up for longer, once: the last request that goes to it has all of the
+  client's attempts, 24 s at the defaults, and that is so for a poll and for
+  each renewal and cancel of its points. The others' next poll waits for all of
+  them. With polls every 10 s, two polls of an instance that answers were 96 s
+  apart as 4 others fell silent together, 288 s as 12 did and 456 s as 19 did
+  (120 s without retries). As one with 8 subscribed points did, it was 202 s for
+  their renewals. With 7 of the 8 let go just then it was 152 s, and about 30 s
+  five times after that, for their cancels. These are measurements, not limits.
 - What the hub learns of a device's silence and of its COV service is for each
   instance named at the address on its own. What it learns of request sizes and
   of ReadPropertyMultiple is the address's.
@@ -15964,6 +15980,11 @@ What this costs, and what it doesn't catch:
   `Subscribed`: for a lifetime less the renewal margin at the most, about 4 minutes
   by default. A value that changes in that time comes with the next check read, if
   `check_every` is set.
+- If another device refused the first subscription of a point and the right one
+  was back for the proof after that, two exchanges within one start, the point is
+  polled as `Why::Refused` from then on, and so are the points of that instance
+  watched later with the same `Client`; a watch with a new `Client` subscribes
+  again.
 - A point that answers ReadProperty but never ReadPropertyMultiple, at a device
   that takes ReadPropertyMultiple for others, may get no value: its answer to a
   request for it alone comes without the proof, and only sends it back into the
