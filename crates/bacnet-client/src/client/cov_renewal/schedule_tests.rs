@@ -174,3 +174,30 @@ async fn a_shorter_lifetime_that_comes_with_the_answer_counts() {
     }
     managed.stop().await;
 }
+
+/// The first renewal goes at the time it was given, unless the margin has it
+/// go sooner, and each later one a lifetime without the margin after the
+/// last. A notification still moves it to an earlier time.
+#[tokio::test(start_paused = true)]
+async fn the_first_renewal_may_have_a_time_of_its_own() {
+    let secs = Duration::from_secs;
+    let later = secs(u64::from(LIFETIME) - MARGIN);
+    for (after, first) in [(2, 2), (100, 100), (240, 240), (299, 240), (9_999, 240)] {
+        let mut bench = Bench::new().await;
+        let own = options().with_first_renewal_after(secs(after));
+        let managed = bench.managed(own).await;
+        for expected in [secs(first), later, later] {
+            let request = bench.request().await;
+            assert_eq!(bench.since(), expected, "{after}");
+            bench.answer(request).await;
+        }
+        managed.stop().await;
+    }
+    let mut bench = Bench::new().await;
+    let own = options().with_first_renewal_after(secs(100));
+    let managed = bench.managed(own).await;
+    bench.notify(MARGIN as u32 + 40).await;
+    bench.request().await;
+    assert_eq!(bench.since(), secs(40));
+    managed.stop().await;
+}

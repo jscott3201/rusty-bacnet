@@ -32,6 +32,15 @@ pub struct ManagedCovSubscriptionOptions {
     /// the requested lifetime until inbound notifications provide a fresher
     /// `time_remaining` value.
     pub renewal_margin: Duration,
+    /// How long after the first answer the first renewal goes, if that is
+    /// sooner than the margin says (#3241). `None` (the default) leaves it to
+    /// the margin.
+    ///
+    /// Many subscriptions that start together are otherwise renewed together,
+    /// in each lifetime. With a time of its own for each they stay apart, as
+    /// every later renewal goes a lifetime without the margin after the last.
+    /// It costs one renewal more in the first lifetime.
+    pub first_renewal_after: Option<Duration>,
     /// Capacity of the renewal event broadcast channel.
     ///
     /// Accepted range is `1..=MAX_COV_CHANNEL_CAPACITY`.
@@ -57,6 +66,7 @@ impl Default for ManagedCovSubscriptionOptions {
     fn default() -> Self {
         Self {
             renewal_margin: DEFAULT_COV_RENEWAL_MARGIN,
+            first_renewal_after: None,
             event_channel_capacity: DEFAULT_COV_RENEWAL_EVENT_CAPACITY,
             renewal_turns: None,
             known_router: None,
@@ -68,6 +78,13 @@ impl ManagedCovSubscriptionOptions {
     /// Set the renewal margin.
     pub fn with_renewal_margin(mut self, margin: Duration) -> Self {
         self.renewal_margin = margin;
+        self
+    }
+
+    /// Have the first renewal go no later than `after` the first answer (see
+    /// [`first_renewal_after`](Self::first_renewal_after)).
+    pub fn with_first_renewal_after(mut self, after: Duration) -> Self {
+        self.first_renewal_after = Some(after);
         self
     }
 
@@ -445,7 +462,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             client: Arc::clone(&self),
             request,
             way: Arc::clone(&way),
-            times: Times::answered(lifetime, &options),
+            times: Times::started(lifetime, &options),
             options,
             notifications,
             events,

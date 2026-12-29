@@ -40,8 +40,19 @@ pub(super) struct Times {
 }
 
 impl Times {
-    /// Of one that was answered now.
-    pub(super) fn answered(lifetime: u32, options: &ManagedCovSubscriptionOptions) -> Self {
+    /// Of a subscription whose first request was answered now: its first
+    /// renewal may have a time of its own, which is no later than the next
+    /// ones have.
+    pub(super) fn started(lifetime: u32, options: &ManagedCovSubscriptionOptions) -> Self {
+        let mut times = Self::answered(lifetime, options);
+        if let Some(after) = options.first_renewal_after {
+            times.renew_at = times.renew_at.min(TokioInstant::now() + after);
+        }
+        times
+    }
+
+    /// Of one that was renewed now.
+    fn answered(lifetime: u32, options: &ManagedCovSubscriptionOptions) -> Self {
         let now = TokioInstant::now();
         Self {
             renew_at: now + options.renewal_delay(lifetime),

@@ -124,6 +124,24 @@ async fn renewals_wait_for_and_hold_their_turns() {
     bench.close().await;
 }
 
+/// A first renewal with a time of its own is due then, by the same margin, and
+/// ends with the lifetime all the same.
+#[tokio::test(start_paused = true)]
+async fn an_early_first_renewal_ends_with_its_lifetime() {
+    let mut bench = Bench::new().await;
+    let gate = Gate::new(1, None);
+    let options = gated(&gate).with_first_renewal_after(10 * SECOND);
+    let managed = bench.managed(options).await;
+    let answered = tokio::time::Instant::now();
+    bench.request().await;
+    let asked = gate.asked.locked().pop().unwrap();
+    assert_eq!(asked.due - answered, 10 * SECOND);
+    assert_eq!(asked.ends - answered, DUE + MARGIN);
+    assert_eq!(asked.margin, MARGIN);
+    managed.stop().await;
+    bench.close().await;
+}
+
 /// A renewal whose turn doesn't come within its lifetime isn't sent. It fails
 /// as one that the client's own side held back, which says nothing of the
 /// device; also if its turn comes in that very instant.
