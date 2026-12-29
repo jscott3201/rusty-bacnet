@@ -239,6 +239,37 @@ async fn a_units_request_elsewhere_never_waits_for_a_unit_that_claims() {
     }
 }
 
+/// A request that waits with its device's gate lets one unit for the device go
+/// before it as the path is free. The next unit there finds it still waiting,
+/// as an older one and a hub's had their turns between, and goes after it.
+#[tokio::test(start_paused = true)]
+async fn a_request_gives_its_gate_to_one_unit_only() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    let device = at(5, 1);
+    poll(&limits, &log, at(5, 9), "out".into()).await;
+    poll(&limits, &log, at(5, 8), "older".into()).await;
+    poll(&limits, &log, device.clone(), "alone".into()).await;
+    let unit = async |name: &str| {
+        let one = ask(&limits, &log, &device, name, ms(20));
+        limits.together(&device, SECOND, one).await.unwrap();
+    };
+    let hub = async {
+        let asks = HubAsk {
+            to: Whom::Answering,
+            number: None,
+        };
+        let turn = limits.hub_turn(&at(5, 2), asks).await.unwrap();
+        log.put("hub");
+        tokio::time::sleep(ms(500)).await;
+        drop(turn);
+    };
+    tokio::join!(unit("unit 1"), unit("unit 2"), hub);
+    tokio::time::sleep(SECOND).await;
+    let expected = ["out", "unit 1", "hub", "older", "alone", "unit 2"];
+    assert_eq!(log.names(), expected);
+}
+
 /// One of a hub's to a device in doubt.
 const DOUBT: HubAsk = HubAsk {
     to: Whom::InDoubt,
@@ -268,16 +299,14 @@ async fn one_in_doubt_goes_as_a_renewal_leaves_its_device() {
     let (limits, log) = after_a_lost_one().await;
     let device = at(5, 60);
     let renewal = limits.gate(&device).acquire_owned().await.unwrap();
-    let doubt = async {
-        let turn = limits.hub_turn(&device, DOUBT).await.unwrap();
-        log.put("doubt");
-        drop(turn);
-    };
-    let renewal = async {
+    // On a task of its own: its end polls nobody.
+    tokio::spawn(async move {
         tokio::time::sleep(2 * SECOND).await;
         drop(renewal);
-    };
-    tokio::join!(doubt, renewal);
+    });
+    let turn = limits.hub_turn(&device, DOUBT).await.unwrap();
+    log.put("doubt");
+    drop(turn);
     assert_eq!(log.when("doubt"), [2_000]);
     nothing_left(&limits);
 }

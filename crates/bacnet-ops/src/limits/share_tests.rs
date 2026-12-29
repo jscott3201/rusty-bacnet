@@ -208,6 +208,115 @@ fn rows(names: &[String]) -> Vec<(&str, usize)> {
     rows
 }
 
+/// The only other request that waits is on the network that the next unit
+/// keeps free. One of a unit's elsewhere goes on place after place: as the
+/// ninth goes the other one all the same.
+#[tokio::test(start_paused = true)]
+async fn one_goes_between_from_a_network_that_a_unit_keeps() {
+    let limits = Arc::new(RequestLimits::new(10).with_network_rates(0, [(6, 5)]));
+    let log = Log::new();
+    let long = async {
+        let device = at(0, 1);
+        let all = row(&limits, &log, &device, 20, ms(20));
+        limits.together(&device, 60 * SECOND, all).await
+    };
+    let others = async {
+        tokio::time::sleep(ms(50)).await;
+        poll(&limits, &log, at(6, 1), "poll".into()).await;
+        let device = at(6, 2);
+        let one = ask(&limits, &log, &device, "next", ms(20));
+        limits.together(&device, SECOND, one).await
+    };
+    let (long, others) = tokio::join!(long, others);
+    long.and(others).unwrap();
+    // Nobody waited as the first went, and eight since.
+    assert_eq!(log.when("poll"), [900]);
+    assert_eq!(log.when("next"), [2_100]);
+}
+
+/// The paths of two units are busy as a younger one begins and goes on. Both
+/// keep their networks from then on, not only the one that is next: what the
+/// younger one owes goes to those on the local network first, though one
+/// behind a router came before them.
+#[tokio::test(start_paused = true)]
+async fn an_overtaken_unit_keeps_its_network_too() {
+    let limits = Arc::new(RequestLimits::new(10));
+    let log = Log::new();
+    let mut all = JoinSet::new();
+    for network in [5, 6] {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        all.spawn(async move {
+            let out = ms(950 - 100 * (u64::from(network) - 5));
+            ask(&limits, &log, &at(network, 1), "out", out).await?;
+            Ok(())
+        });
+    }
+    tokio::time::sleep(ms(150)).await;
+    for (network, requests) in [(5, 1), (6, 1), (0, 8)] {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        all.spawn(async move {
+            let device = at(network, 2);
+            let unit = row(&limits, &log, &device, requests, ms(20));
+            limits.together(&device, 60 * SECOND, unit).await
+        });
+        tokio::time::sleep(ms(10)).await;
+    }
+    tokio::time::sleep(ms(50)).await;
+    poll(&limits, &log, at(6, 3), "behind a router".into()).await;
+    for device in 11..=13 {
+        poll(&limits, &log, at(0, device), "local".into()).await;
+    }
+    while let Some(ended) = all.join_next().await {
+        ended.unwrap().unwrap();
+    }
+    assert_eq!(log.when("local"), [1_000, 1_100, 1_200]);
+    let behind = log.when("behind a router");
+    assert!(behind[0] > 1_200, "{behind:?}");
+}
+
+/// A unit of six is owed for with six places, and the first of the others is
+/// out for a second or longer: the next unit goes after that one, though five
+/// places are owed still, at the global rate or at the network's own. After a
+/// quick one it waits for all of these, and until the others had the path for as
+/// long as the unit.
+#[tokio::test(start_paused = true)]
+async fn a_unit_goes_after_a_long_request_whatever_is_owed() {
+    for limits in [
+        || RequestLimits::new(10),
+        || RequestLimits::new(0).with_network_rates(10, []),
+    ] {
+        for (out, others) in [(20, 10), (1_500, 1)] {
+            let limits = Arc::new(limits());
+            let log = Log::new();
+            let (device, silent, other) = (at(5, 1), at(5, 10), at(5, 2));
+            let first = async {
+                row(&limits, &log, &device, 1, ms(80)).await?;
+                row(&limits, &log, &device, 6, ms(20)).await
+            };
+            let first = limits.together(&device, 60 * SECOND, first);
+            let rest = async {
+                tokio::time::sleep(ms(50)).await;
+                let slow = ask(&limits, &log, &silent, "poll", ms(out));
+                let quick = async {
+                    for device in 11..=20 {
+                        poll(&limits, &log, at(5, device), "poll".into()).await;
+                    }
+                    let next = ask(&limits, &log, &other, "next", ms(20));
+                    limits.together(&other, SECOND, next).await
+                };
+                let (slow, quick) = tokio::join!(slow, quick);
+                slow.and(quick)
+            };
+            let (first, rest) = tokio::join!(first, rest);
+            first.and(rest).unwrap();
+            let names = log.names();
+            let next = names.iter().position(|name| name == "next").unwrap();
+            let before = names[..next].iter().filter(|name| *name == "poll");
+            assert_eq!(before.count(), others, "{out}: {names:?}");
+        }
+    }
+}
+
 /// Units that have begun have eight places in a row, all together, and then
 /// one other request goes: one unit of 100 requests, and seven of nine that
 /// have all begun. On the local network a rate of its own does the same.

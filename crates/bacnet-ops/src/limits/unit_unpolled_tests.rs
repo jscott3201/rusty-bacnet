@@ -376,8 +376,9 @@ fn a_unit_outside_a_runtime_panics() {
     nothing_left(&limits, &device);
 }
 
-/// A unit whose device answers elsewhere, its first request dropped at the
-/// old gate, waits at the new one and is woken as it gets that.
+/// A unit that has claimed its device, which then answers elsewhere: the
+/// claim at the old gate ends with the request that made it, and the unit
+/// claims the new one and is woken as it gets that.
 #[tokio::test(start_paused = true)]
 async fn a_unit_whose_device_moved_is_woken_at_its_new_gate() {
     let limits = Arc::new(RequestLimits::new(0));
@@ -389,18 +390,25 @@ async fn a_unit_whose_device_moved_is_woken_at_its_new_gate() {
         limits.turn(&old).await.unwrap(),
         limits.turn(&new).await.unwrap(),
     ];
+    let claimed = |device| limits.device_gate(device).claimed();
     let unit = limits.together_at(move || follows.locked().clone(), 9 * SECOND, async {
-        let first = ask(&limits, &log, &old, "old", ms(10));
-        assert!(tokio::time::timeout(ms(10), first).await.is_err());
+        let mut first = Box::pin(ask(&limits, &log, &old, "old", ms(10)));
+        polled_for(ms(1_100), &mut first).await;
+        assert!(claimed(&old));
+        drop(first);
+        assert!(!claimed(&old));
         *place.locked() = new.clone();
         ask(&limits, &log, &new, "new", ms(10)).await.unwrap();
     });
-    let ends = async {
-        tokio::time::sleep(ms(50)).await;
+    // On a task of its own: its end polls nobody.
+    let gate = limits.device_gate(&new);
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(2_500)).await;
+        assert!(gate.claimed());
         drop(out);
-    };
-    tokio::join!(unit, ends);
-    assert_eq!(log.all(), [("new".to_string(), 50)]);
+    });
+    unit.await;
+    assert_eq!(log.all(), [("new".to_string(), 2_500)]);
     nothing_left(&limits, &old);
     nothing_left(&limits, &new);
 }
