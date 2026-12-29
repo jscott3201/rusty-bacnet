@@ -74,6 +74,9 @@ pub(crate) struct SourceRoutes {
     link: SourceLink,
     /// The link is a router's application port ([`Self::on_a_routers_port`]).
     routers_port: bool,
+    /// The networks the router is on, when `routers_port`: a station there
+    /// is named by its network number and its MAC on that network.
+    router_networks: Vec<u16>,
     local_network: LocalNetworkNumber,
     routers: Arc<SourceRouters>,
 }
@@ -106,6 +109,7 @@ impl SourceRoutes {
             devices: HashMap::new(),
             link,
             routers_port: false,
+            router_networks: Vec::new(),
             local_network: LocalNetworkNumber::default(),
             routers: Arc::default(),
         };
@@ -117,12 +121,14 @@ impl SourceRoutes {
         }
         Ok(routes)
     }
-    /// The routes of a node whose link is a router's application port, or
-    /// isn't (`routers_port`). The port is on each of the router's networks
-    /// and refuses a unicast with no DNET, so an Address with network 0 and
-    /// a MAC has no route there (#3191).
-    pub(crate) fn on_a_routers_port(mut self, routers_port: bool) -> Self {
-        self.routers_port = routers_port;
+    /// The routes of a node whose link is a router's application port, on
+    /// `networks`, the router's own: an Address naming one of them is a
+    /// station on that network, sent by its number and its MAC there. The
+    /// port refuses a unicast with no DNET, so an Address with network 0
+    /// and a MAC has no route there (#3191). Any other link passes `&[]`.
+    pub(crate) fn on_a_routers_port(mut self, networks: &[u16]) -> Self {
+        self.routers_port = !networks.is_empty();
+        self.router_networks = networks.to_vec();
         self
     }
     /// Add routed bindings, each a Device behind a router by its network
@@ -226,6 +232,22 @@ impl SourceRoutes {
                 if here(address.network_number) && !self.routers_port =>
             {
                 &address.mac_address
+            }
+            // On a router's application port the node sits on each of the
+            // router's networks but never learns one local network number,
+            // so an Address naming one of those networks with a station's
+            // MAC on it goes to that station through the router, whatever
+            // the length of its MAC there (#3191).
+            BACnetRecipient::Address(address)
+                if self.routers_port
+                    && self.router_networks.contains(&address.network_number)
+                    && routed_unicast(address.network_number, &address.mac_address) =>
+            {
+                return Some(SourceRoute::Routed {
+                    network: address.network_number,
+                    mac: address.mac_address.clone(),
+                    one_station: false,
+                });
             }
             _ => return None,
         };

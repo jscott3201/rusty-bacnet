@@ -760,6 +760,12 @@ impl<T: TransportPort + 'static> crate::host::NodeIngress for EndpointIngress<T>
             .is_some_and(|network| !network.transport().attached_networks().is_empty())
     }
 
+    fn attached_networks(&self) -> &[u16] {
+        self.network
+            .as_ref()
+            .map_or(&[], |network| network.transport().attached_networks())
+    }
+
     fn bip_port(&self) -> Option<bacnet_transport::port::BipPort> {
         self.network.as_ref()?.transport().bip_port()
     }

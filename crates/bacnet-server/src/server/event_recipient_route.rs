@@ -470,6 +470,114 @@ impl RecipientRoute {
     }
 }
 
+/// Why a Notification Class Recipient_List is refused on a router's
+/// application port: a link address (network 0 with a MAC) is a local
+/// unicast there, and the port refuses a unicast with no DNET because it
+/// names no one station on any of the router's networks (#3191).
+fn link_address_error() -> bacnet_types::error::Error {
+    bacnet_types::error::Error::invalid_config(
+        "Notification Class Recipient_List: a link address (network 0 and a MAC) names no one \
+         station on a router's application port; name the recipient's network",
+    )
+}
+
+/// The index of the first destination that is a link address on a router's
+/// application port: one [`RecipientRoute::resolve_address`] makes a local
+/// unicast (network 0 with a MAC that is no link broadcast).
+fn link_address_destination<T: bacnet_transport::port::TransportPort + 'static>(
+    network: &NetworkLayer<T>,
+    destinations: &[bacnet_types::constructed::BACnetDestination],
+) -> Option<usize> {
+    let is_link_broadcast = |mac: &[u8]| network.transport().is_broadcast_mac(mac);
+    destinations.iter().position(|destination| {
+        let bacnet_types::constructed::BACnetRecipient::Address(address) = &destination.recipient
+        else {
+            return false;
+        };
+        matches!(
+            RecipientRoute::resolve_address(address, is_link_broadcast),
+            RecipientRoute::LocalUnicast(_)
+        )
+    })
+}
+
+/// Refuse a Notification Class Recipient_List write holding a link address
+/// on a router's application port (#3191): the port would refuse each send
+/// to it, so the whole-list write is refused before the class stores it.
+/// Any other object, property, index or link passes; so does a value that
+/// does not decode, for the class to refuse with its own error.
+pub(super) fn check_notification_recipients<T: bacnet_transport::port::TransportPort + 'static>(
+    network: &NetworkLayer<T>,
+    oid: bacnet_types::primitives::ObjectIdentifier,
+    property: bacnet_types::enums::PropertyIdentifier,
+    array_index: Option<u32>,
+    value: &bacnet_types::primitives::PropertyValue,
+) -> Result<(), bacnet_types::error::Error> {
+    if oid.object_type() != bacnet_types::enums::ObjectType::NOTIFICATION_CLASS
+        || property != bacnet_types::enums::PropertyIdentifier::RECIPIENT_LIST
+        || array_index.is_some()
+        || network.transport().attached_networks().is_empty()
+    {
+        return Ok(());
+    }
+    let Ok(destinations) = bacnet_objects::notification_class::decode_recipient_list(value) else {
+        return Ok(());
+    };
+    match link_address_destination(network, &destinations) {
+        Some(_) => Err(link_address_error()),
+        None => Ok(()),
+    }
+}
+
+/// [`check_notification_recipients`] for the destinations an
+/// AddListElement adds to a Notification Class Recipient_List on a router's
+/// application port (#3191). A malformed request or element passes, for
+/// the list handler to refuse; a link address is refused naming the element
+/// in the request.
+pub(super) fn check_added_notification_recipients<
+    T: bacnet_transport::port::TransportPort + 'static,
+>(
+    network: &NetworkLayer<T>,
+    service_request: &[u8],
+) -> Result<(), bacnet_types::error::Error> {
+    if network.transport().attached_networks().is_empty() {
+        return Ok(());
+    }
+    let Ok(request) =
+        bacnet_services::list_manipulation::ListElementRequest::decode(service_request)
+    else {
+        return Ok(());
+    };
+    if request.object_identifier.object_type()
+        != bacnet_types::enums::ObjectType::NOTIFICATION_CLASS
+        || request.property_identifier != bacnet_types::enums::PropertyIdentifier::RECIPIENT_LIST
+        || request.property_array_index.is_some()
+    {
+        return Ok(());
+    }
+    let mut destinations = Vec::new();
+    let mut offset = 0;
+    while offset < request.list_of_elements.len() {
+        let Ok((destination, next)) =
+            bacnet_encoding::constructed::decode_destination(&request.list_of_elements, offset)
+        else {
+            return Ok(());
+        };
+        destinations.push(destination);
+        offset = next;
+    }
+    match link_address_destination(network, &destinations) {
+        Some(index) => Err(bacnet_types::error::Error::with_detail(
+            bacnet_types::enums::ErrorClass::SERVICES,
+            bacnet_types::enums::ErrorCode::OTHER,
+            Some(bacnet_types::error::ErrorDetail::FirstFailedElementNumber(
+                u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1)),
+            )),
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 #[path = "broadcast_station_tests.rs"]
 pub(super) mod broadcast_station_tests;

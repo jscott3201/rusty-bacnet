@@ -639,6 +639,18 @@ impl Request<'_> {
         {
             return self.error(&error);
         }
+        // An added Notification Class recipient that is a link address names
+        // no station on a router's application port (#3191): refuse it
+        // before the list is edited, instead of refusing every send later.
+        if !remove
+            && let Err(error) =
+                crate::server::event_recipient_route::check_added_notification_recipients(
+                    &services.network,
+                    &self.req.service_request,
+                )
+        {
+            return self.error(&error);
+        }
         // A list the object saves first saves here, without the guard.
         let staged = durable_writes::stage(
             db,
