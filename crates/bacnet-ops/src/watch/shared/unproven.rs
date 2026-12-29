@@ -1,8 +1,8 @@
 //! A point that names its device's instance with its address, where the device
 //! answered and didn't say whether it is that one (#3234): the point is
 //! unreachable as [`Why::Unconfirmed`], with the last value that was proven
-//! and with its subscription, until a proof holds. Then it has the reason it
-//! had before.
+//! and with its subscription, until a proof holds or a poll fails for another
+//! cause. Then it has the reason it had before.
 //!
 //! And one whose device proved to be that one, though a notification named
 //! another sender, and that is subscribed again.
@@ -12,13 +12,15 @@ use std::time::Duration;
 
 use super::{EntryState, Shared, release};
 use crate::DeviceAddress;
+use crate::format::PropertyError;
 use crate::watch::Why;
 use crate::watch::hub::{Phase, Source};
 use crate::watch::sample::Via;
 
 impl EntryState {
-    /// The device proved to be the point's: the reason it had stands again,
-    /// unless it was given another since.
+    /// The point isn't unconfirmed any more, as its device proved to be the
+    /// one it names, say: the reason it had stands again, unless it was given
+    /// another since.
     pub(super) fn proves(&mut self) {
         let unconfirmed = self.is_unconfirmed();
         if let Some(why) = self.unproven.take().filter(|_| unconfirmed) {
@@ -54,6 +56,15 @@ impl Shared {
         }
         release(entry);
         self.sample(Err(note.to_string()), Via::Poll);
+    }
+
+    /// A poll gave no value of the point, for `failure`. That is what is wrong
+    /// from here, and not that its device didn't say which it is: it proved to
+    /// be the point's and left the point out, or the client failed.
+    pub(in crate::watch) fn fails(&self, failure: PropertyError) {
+        let mut entry = self.lock();
+        entry.failure = Some(failure);
+        entry.proves();
     }
 
     /// The note that the point at `at` has if it is polled because a

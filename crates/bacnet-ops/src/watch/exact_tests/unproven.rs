@@ -136,3 +136,42 @@ async fn a_reason_given_since_stands_after_the_proof() {
     drop((seen, first));
     bench.stop().await;
 }
+
+/// An unconfirmed point whose next poll fails for another cause has the reason
+/// it had before, beside that failure: the device proved to be the point's and
+/// left the point out of its answer, or the client couldn't send the poll.
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_fails_leaves_no_point_unconfirmed() {
+    for omitted in [true, false] {
+        let bench = Bench::start(vec![Unit::new(N)], Some(N), polls()).await;
+        let mut seen = Seen::of(&bench, 2);
+        seen.after(12).await;
+        let unclear = |unclear| bench.world(|world| world.unit(N).unclear = unclear);
+        for _ in 0..2 {
+            assert!(seen.all_live(), "{:?}", seen.told());
+            unclear(true);
+            seen.after(12).await;
+            let unconfirmed = (Phase::Unreachable, Some(Why::Unconfirmed));
+            assert_eq!(seen.told(), [unconfirmed.clone(), unconfirmed]);
+            unclear(false);
+            if omitted {
+                bench.world(|world| world.unit(N).omitted = [1, 2].into());
+            } else {
+                bench.meets(|world: &mut World, _| {
+                    world.turn.unsent = true;
+                    false
+                });
+            }
+            seen.after(12).await;
+            let failed = (Phase::Failed, Some(Why::PollOnly));
+            assert_eq!(seen.told(), [failed.clone(), failed], "{omitted}");
+            bench.world(|world| world.unit(N).omitted.clear());
+            bench.meets(|_, _| true);
+            seen.after(12).await;
+            let live = (Phase::Live, Some(Why::PollOnly));
+            assert_eq!(seen.told(), [live.clone(), live], "{omitted}");
+        }
+        drop(seen);
+        bench.stop().await;
+    }
+}

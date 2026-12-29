@@ -266,7 +266,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let stopped = stopped.map(|error| error.to_string());
         let failed = |row: &Row, error: String, failure: PropertyError| {
             let shared = &row.shared;
-            shared.lock().failure = Some(failure);
+            shared.fails(failure);
             shared.set_state(seq, Some(Source::Poll), Phase::Failed, Some(error.clone()));
             shared.sample(Err(error), Via::Poll);
         };

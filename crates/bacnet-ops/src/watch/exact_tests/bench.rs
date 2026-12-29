@@ -136,6 +136,8 @@ pub(super) struct Unit {
     /// The Analog Inputs that answer nothing, and those it doesn't have.
     pub(super) silent: BTreeSet<u32>,
     pub(super) missing: BTreeSet<u32>,
+    /// Those its answers to a batch leave out.
+    pub(super) omitted: BTreeSet<u32>,
     /// Its values never change.
     pub(super) steady: bool,
     /// When it last restarted, as it says, if it has that property.
@@ -158,6 +160,7 @@ impl Unit {
             notifies: true,
             silent: BTreeSet::new(),
             missing: BTreeSet::new(),
+            omitted: BTreeSet::new(),
             steady: false,
             restarted: None,
         }
@@ -473,8 +476,7 @@ impl World {
     }
 
     fn mute(&self, unit: &Unit, object: ObjectIdentifier) -> bool {
-        object.object_type() == ObjectType::ANALOG_INPUT
-            && unit.silent.contains(&object.instance_number())
+        holds(&unit.silent, object)
     }
 
     fn read_multiple(
@@ -483,8 +485,9 @@ impl World {
         asked: &ReadPropertyMultipleRequest,
         apdu: &mut BytesMut,
     ) {
-        let specs = asked.list_of_read_access_specs.iter();
-        let results = specs.map(|spec| {
+        let mut specs = asked.list_of_read_access_specs.clone();
+        specs.retain(|spec| !holds(&unit.omitted, spec.object_identifier));
+        let results = specs.iter().map(|spec| {
             let mut object_identifier = spec.object_identifier;
             let references = spec.list_of_property_references.iter();
             let list_of_results = references.map(|reference| {
@@ -562,6 +565,11 @@ impl World {
         }
         (named, Ok(value))
     }
+}
+
+/// Whether `object` is one of the Analog `inputs`.
+fn holds(inputs: &BTreeSet<u32>, object: ObjectIdentifier) -> bool {
+    object.object_type() == ObjectType::ANALOG_INPUT && inputs.contains(&object.instance_number())
 }
 
 /// Whether `unit` has `object`.
