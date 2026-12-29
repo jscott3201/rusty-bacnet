@@ -463,7 +463,9 @@ impl<T: TransportPort + 'static> Device<T> {
         managed: Option<jobs::Renewing>,
     ) {
         // A renewal that waits gives its place back, and one that is out has
-        // its answer before the cancel goes.
+        // its answer before the cancel goes. That goes the way of the device's
+        // last answer to anything: a wrong one only if its router changed and
+        // it has answered nothing since. Then the subscription runs out.
         if let Some((managed, _)) = &managed {
             managed.stop_renewing();
         }

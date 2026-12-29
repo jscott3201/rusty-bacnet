@@ -263,6 +263,12 @@ impl ManagedCovSubscription {
     /// Let no renewal begin any more. One that waits for its turn
     /// ([`RenewalTurns`]) gives that up at once, and one that is out goes on
     /// until its answer; only [`Self::stop`] ends that too.
+    ///
+    /// A renewal given up finds no new way to a station whose router changed,
+    /// so a cancel is best sent the way of the station's last answer to
+    /// anything. That goes wrong only if the router changed and the station has
+    /// answered nothing since, and then the subscription ends with its
+    /// lifetime.
     pub fn stop_renewing(&self) {
         self.no_more_tx.send_replace(true);
     }
