@@ -36,6 +36,7 @@ mod path;
 mod queue;
 mod rates;
 pub mod records;
+mod renewal_turns;
 mod renewals;
 mod sent;
 mod together;
@@ -53,7 +54,7 @@ use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use self::gate::{DeviceGate, Holds};
@@ -71,7 +72,8 @@ use crate::device::DeviceAddress;
 pub const METER_WINDOW_SECS: u64 = 10;
 
 /// Spaces requests evenly: at most `per_second` a second across every job,
-/// the browser's and the watch list's alike. Whoever waits for a place waits
+/// the browser's and the watch list's alike, renewals of its subscriptions
+/// among them. Whoever waits for a place waits
 /// in one line, and who goes is chosen as the place comes: no place is
 /// booked ahead, so a wait that is dropped leaves none empty (#2202, #3270).
 /// It also remembers when recent requests went, for the request-rate meter.
@@ -88,11 +90,11 @@ pub const METER_WINDOW_SECS: u64 = 10;
 ///
 /// Everything that shares these limits shares the turns: the
 /// [`Device`](crate::Device) handles and the watch hubs of one
-/// [`Client`](crate::Client). Those of two clients don't. A renewal of a
-/// managed COV subscription, and a request made on the low-level client
-/// itself, take no turn: one to the same network may still go first there,
-/// and a request that has its turn then waits in the client, its place at
-/// the rates taken.
+/// [`Client`](crate::Client). Those of two clients don't. A request made on
+/// the low-level client itself takes no turn, nor does a renewal of a managed
+/// subscription that was made there without [`renewals`](Self::renewals): one
+/// to the same network may still go first there, and a request that has its
+/// turn then waits in the client, its place at the rates taken.
 ///
 /// Requests on several Tokio runtimes can share these limits while each
 /// runtime runs. If one stops running and still has a wait that began there,
@@ -194,14 +196,6 @@ impl RequestLimits {
     /// True when requests are spaced per network too.
     pub fn paces_networks(&self) -> bool {
         self.queue.paces_networks()
-    }
-
-    /// `device`'s gate: one permit, held by whichever request to it is
-    /// outstanding, and from request to request by the ones kept
-    /// [`together`](Self::together). A managed COV subscription takes it
-    /// for its renewals.
-    pub fn gate(&self, device: &DeviceAddress) -> Arc<Semaphore> {
-        self.device_gate(device).permit()
     }
 
     fn device_gate(&self, device: &DeviceAddress) -> Arc<DeviceGate> {
@@ -545,6 +539,9 @@ mod queue_random_tests;
 
 #[cfg(test)]
 mod renewal_tests;
+
+#[cfg(test)]
+mod renewal_turns_tests;
 
 #[cfg(test)]
 mod renewal_gate_tests;

@@ -458,8 +458,7 @@ async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
             assert_eq!(went, 0, "{claim:?}");
         }
         assert_eq!(requests(&sent, WRITE, 2) + requests(&sent, AWF, 2), 0);
-        let free = client.limits().gate(&at(3)).available_permits();
-        assert_eq!(free, 1, "{claim:?}");
+        assert!(client.limits().is_free(&at(3)), "{claim:?}");
         // Staged again, what was announced is asked about, and it goes.
         if matches!(claim, Claim::Nobody | Claim::Another) {
             let stage = device.stage_sc_certificate(&files, SLOT, &pem);

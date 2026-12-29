@@ -44,7 +44,7 @@ use tokio::time::Instant;
 
 use super::gate::DeviceGate;
 use super::path::Rank;
-use super::queue::{Ask, Came};
+use super::queue::{Ask, Came, Queue};
 use super::{RequestLimits, Turn};
 
 /// How many renewals go in a row while another request waits, if the one in
@@ -86,10 +86,6 @@ impl Renewals {
 }
 
 /// What a renewal asks for its place with.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the client's hook for renewals uses it next")
-)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Renewal {
     /// Its place in line, drawn as it was due: it keeps that.
@@ -100,29 +96,27 @@ pub(super) struct Renewal {
     pub(super) ends: Instant,
 }
 
-impl RequestLimits {
-    /// The turn of a `renewal` at `gate`. `None` if none comes before its
-    /// subscription ends.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the client's hook for renewals uses it next")
-    )]
-    pub(super) async fn renewal(&self, renewal: Renewal, gate: &Arc<DeviceGate>) -> Option<Turn> {
-        let asks = Ask {
-            network: Some(gate.network),
-            rank: Rank::Renewal,
-            number: renewal.number,
-            // It is charged to no account.
-            agent: false,
-        };
-        loop {
-            let waiting = self.queue.enters_renewal(asks, gate, renewal);
-            match waiting.comes(|| Some(renewal.ends)).await {
-                Ok(Came::Goes(goes)) => return Some(Self::turn_of(gate, goes)),
-                // A unit took the gate from it.
-                Ok(Came::Back(_) | Came::Aside(_)) => {}
-                Err(_) => return None,
-            }
+/// The turn of a `renewal` at `gate`, once it has come in `queue`. `None` if
+/// none comes before its subscription ends.
+pub(super) async fn turn(
+    queue: &Arc<Queue>,
+    renewal: Renewal,
+    gate: &Arc<DeviceGate>,
+) -> Option<Turn> {
+    let asks = Ask {
+        network: Some(gate.network),
+        rank: Rank::Renewal,
+        number: renewal.number,
+        // It is charged to no account.
+        agent: false,
+    };
+    loop {
+        let waiting = queue.enters_renewal(asks, gate, renewal);
+        match waiting.comes(|| Some(renewal.ends)).await {
+            Ok(Came::Goes(goes)) => return Some(RequestLimits::turn_of(gate, goes)),
+            // A unit took the gate from it.
+            Ok(Came::Back(_) | Came::Aside(_)) => {}
+            Err(_) => return None,
         }
     }
 }

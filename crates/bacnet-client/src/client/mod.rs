@@ -1021,7 +1021,8 @@ pub use cov_notifications::{
     CovNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
 };
 pub use cov_renewal::{
-    ManagedCovSubscription, ManagedCovSubscriptionEvent, ManagedCovSubscriptionOptions,
+    DueRenewal, ManagedCovSubscription, ManagedCovSubscriptionEvent, ManagedCovSubscriptionOptions,
+    RenewalTurn, RenewalTurns, RenewalWait,
 };
 pub use event_notifications::{
     DEFAULT_EVENT_CHANNEL_CAPACITY, EventNotificationDelivery, MAX_EVENT_CHANNEL_CAPACITY,
@@ -1062,13 +1063,13 @@ mod cov_multiple_notification_tests;
 #[cfg(test)]
 mod cov_notification_tests;
 #[cfg(test)]
-mod cov_renewal_gate_tests;
-#[cfg(test)]
 mod cov_renewal_routed_tests;
 #[cfg(test)]
 mod cov_renewal_schedule_tests;
 #[cfg(test)]
 mod cov_renewal_tests;
+#[cfg(test)]
+mod cov_renewal_turns_tests;
 #[cfg(test)]
 mod cov_tests;
 #[cfg(test)]

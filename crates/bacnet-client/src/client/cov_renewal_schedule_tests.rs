@@ -15,7 +15,7 @@ const CLIENT: [u8; 1] = [0x31];
 const PEER: [u8; 1] = [0x32];
 const PROCESS: u32 = 7;
 /// The lifetime that each test asks for, and the margin.
-const LIFETIME: u32 = 300;
+pub(super) const LIFETIME: u32 = 300;
 const MARGIN: u64 = 60;
 
 /// A device that is asked for one subscription, and the client's end of it.
@@ -84,13 +84,32 @@ impl Bench {
         send_unconfirmed_cov_notification(&self.peer, &CLIENT, PROCESS, object, left).await;
     }
 
+    /// Whether it was asked for nothing more.
+    pub(super) fn is_idle(&mut self) -> bool {
+        self.asked.try_recv().is_err()
+    }
+
+    /// The link's other end goes, and with that the client's receive side.
+    pub(super) fn unplugged(self) -> Arc<BACnetClient<LoopbackTransport>> {
+        self.client
+    }
+
+    /// Nothing holds the client any more.
+    pub(super) async fn close(self) {
+        let Ok(client) = Arc::try_unwrap(self.client) else {
+            panic!("a managed subscription kept a client reference after its stop");
+        };
+        client.stop().await.unwrap();
+        self.peer.stop().await.unwrap();
+    }
+
     /// The time since its last answer.
     pub(super) fn since(&self) -> Duration {
         self.answered.elapsed()
     }
 }
 
-fn options() -> ManagedCovSubscriptionOptions {
+pub(super) fn options() -> ManagedCovSubscriptionOptions {
     ManagedCovSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(MARGIN))
 }
 

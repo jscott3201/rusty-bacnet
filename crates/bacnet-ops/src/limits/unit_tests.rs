@@ -2,6 +2,7 @@
 //! a wait dropped leaves behind, and the longest time. The clock is paused,
 //! so every instant is exact. `unit_circle_tests` has the rest.
 
+use super::renewal_tests::renewal;
 use super::tests::at;
 use super::*;
 
@@ -440,19 +441,16 @@ async fn no_request_begins_after_the_longest_time() {
     assert_eq!(log.when("poll"), [2_000], "in that place");
 }
 
-/// A renewal, which takes the bare gate, goes before a unit that came
-/// after it, and after one that came before.
+/// A unit goes before the renewals that wait for its device, whenever those
+/// came. A poll that waits there goes after one of them.
 #[tokio::test(start_paused = true)]
-async fn a_renewal_that_waited_goes_first() {
+async fn a_unit_goes_before_renewals_of_its_device() {
     let limits = Arc::new(RequestLimits::new(0));
     let log = Log::new();
     let device = at(0, 1);
     let renew = async |name: &str, start| {
         tokio::time::sleep(ms(start)).await;
-        let permit = limits.gate(&device).acquire_owned().await.unwrap();
-        log.put(name);
-        tokio::time::sleep(ms(20)).await;
-        drop(permit);
+        renewal(&limits, &log, device.clone(), name, 60 * SECOND).await;
     };
     let unit = async {
         tokio::time::sleep(ms(20)).await;
@@ -465,9 +463,10 @@ async fn a_renewal_that_waited_goes_first() {
         ask(&limits, &log, &device, "poll", ms(10)).await.unwrap();
     };
     tokio::join!(polls, renew("before", 10), unit, renew("after", 30));
+    tokio::time::sleep(SECOND).await;
     let names = log.names();
-    assert_eq!(names[..5], ["out", "before", "read", "write", "back"]);
-    assert_eq!(names[5..], ["after", "poll"]);
+    assert_eq!(names[..4], ["out", "read", "write", "back"]);
+    assert_eq!(names[4..], ["before", "poll", "after"]);
 }
 
 /// A poll that waits at the gate gets it before a unit that came later,

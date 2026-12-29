@@ -1,14 +1,14 @@
 //! One device's gate, and the units that go ahead of others at it
 //! ([`RequestLimits::together`](super::RequestLimits::together), #3231).
 //!
-//! The gate is a semaphore of one permit, first come first served, because
-//! a managed COV renewal takes it inside the low-level client, which knows
-//! nothing of units. A request that waits in the [`queue`](super::queue)
-//! holds the permit there. A unit goes ahead all the same: as its place
-//! comes it takes the permit over from such a request, or claims the gate if
-//! that is out. A request that gets the permit while a unit has a claim
-//! queues again behind it and passes the permit on. A renewal ahead of the
-//! unit goes first; one after it waits.
+//! The gate is a semaphore of one permit, first come first served. A request
+//! that waits in the [`queue`](super::queue) holds the permit there. A unit
+//! goes ahead all the same: as its place comes it takes the permit over from
+//! such a request, or claims the gate if that is out. A request that gets the
+//! permit while a unit has a claim queues again behind it and passes the
+//! permit on. A renewal of a managed subscription waits in the queue without
+//! the permit, and takes it as its place comes, as a unit does
+//! ([`renewals`](super::renewals)).
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -66,7 +66,6 @@ impl DeviceGate {
         }
     }
 
-    /// The semaphore itself, for a renewal.
     pub(super) fn permit(&self) -> Arc<Semaphore> {
         Arc::clone(&self.permit)
     }

@@ -1,9 +1,18 @@
+//! Managed COV subscriptions: the client renews them before they end, each
+//! in a task of its own ([`task`]).
+
 use super::*;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::sync::MutexExt;
 use std::sync::{Mutex as StdMutex, OnceLock};
 use tokio::sync::oneshot;
 use tokio::time::{Instant as TokioInstant, sleep_until};
+
+mod task;
+mod turns;
+
+use self::task::{Events, Renewals, Times};
+pub use self::turns::{DueRenewal, RenewalTurn, RenewalTurns, RenewalWait};
 
 const DEFAULT_COV_RENEWAL_MARGIN: Duration = Duration::from_secs(30);
 const DEFAULT_COV_RENEWAL_EVENT_CAPACITY: usize = 16;
@@ -22,22 +31,18 @@ pub struct ManagedCovSubscriptionOptions {
     ///
     /// Accepted range is `1..=MAX_COV_CHANNEL_CAPACITY`.
     pub event_channel_capacity: usize,
-    /// A semaphore each renewal takes one permit of before it is sent and
-    /// holds until its answer, its failure or [`ManagedCovSubscription::stop`]
-    /// (#1791). An application that limits its own requests to a device
-    /// (one outstanding at a time, say) passes that limit here, so renewals
-    /// keep to it too. `None` (the default) sends renewals ungated.
+    /// Who gives each renewal its turn (#1791, #3241), for an application that
+    /// limits its own requests: one at a time to a device, say, or so many a
+    /// second. `None` (the default) sends a renewal as it falls due.
     ///
-    /// The first request is not gated: it is sent from the caller's
-    /// context, which may already hold a permit for it. A closed semaphore
-    /// stops gating.
+    /// The first request takes no turn: it is sent from the caller's
+    /// context, which may already have one for it.
     ///
-    /// A gated renewal goes only once the permit comes, so whatever holds
-    /// the gate delays it, by up to that request's whole time with retries
-    /// on a device that stops answering. Size
-    /// [`renewal_margin`](Self::renewal_margin) to cover that wait as well as
-    /// the renewal's own request, or the subscription can lapse first.
-    pub renewal_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// A renewal whose turn hasn't come as the subscription's lifetime ends
+    /// isn't sent any more, and fails. So size
+    /// [`renewal_margin`](Self::renewal_margin) to cover the wait as well as
+    /// the renewal's own request.
+    pub renewal_turns: Option<Arc<dyn RenewalTurns>>,
     /// The router to a station named by its address while the discovery
     /// table has no row for it ([`crate::host::with_known_router`]).
     pub(crate) known_router: Option<MacAddr>,
@@ -48,7 +53,7 @@ impl Default for ManagedCovSubscriptionOptions {
         Self {
             renewal_margin: DEFAULT_COV_RENEWAL_MARGIN,
             event_channel_capacity: DEFAULT_COV_RENEWAL_EVENT_CAPACITY,
-            renewal_gate: None,
+            renewal_turns: None,
             known_router: None,
         }
     }
@@ -67,10 +72,10 @@ impl ManagedCovSubscriptionOptions {
         self
     }
 
-    /// Gate every renewal on a permit of `gate` (see
-    /// [`renewal_gate`](Self::renewal_gate)).
-    pub fn with_renewal_gate(mut self, gate: Arc<tokio::sync::Semaphore>) -> Self {
-        self.renewal_gate = Some(gate);
+    /// Have `turns` say when each renewal goes (see
+    /// [`renewal_turns`](Self::renewal_turns)).
+    pub fn with_renewal_turns(mut self, turns: Arc<dyn RenewalTurns>) -> Self {
+        self.renewal_turns = Some(turns);
         self
     }
 
@@ -134,68 +139,6 @@ pub enum ManagedCovSubscriptionEvent {
         /// How it ended.
         end: super::ReceiveEnd,
     },
-}
-
-/// Where a managed subscription's events go.
-struct Events {
-    tx: broadcast::Sender<ManagedCovSubscriptionEvent>,
-    last: Arc<StdMutex<Option<ManagedCovSubscriptionEvent>>>,
-}
-
-impl Events {
-    fn publish(&self, event: ManagedCovSubscriptionEvent) {
-        *self.last.locked() = Some(event.clone());
-        let _ = self.tx.send(event);
-    }
-
-    /// A notification named `time_remaining`, of which the renewal goes
-    /// `renew_after`.
-    fn observed(&self, time_remaining: u32, renew_after: Duration) {
-        self.publish(ManagedCovSubscriptionEvent::NotificationObserved {
-            time_remaining,
-            renew_after,
-        });
-        if renew_after.is_zero() {
-            self.publish(ManagedCovSubscriptionEvent::ImpendingExpiry { time_remaining });
-        }
-    }
-}
-
-/// When a subscription is renewed, and when it ends at its device, as far as
-/// its answers and notifications tell.
-struct Times {
-    renew_at: TokioInstant,
-    ends: TokioInstant,
-}
-
-impl Times {
-    /// Of one that was answered now.
-    fn answered(lifetime: u32, options: &ManagedCovSubscriptionOptions) -> Self {
-        let now = TokioInstant::now();
-        Self {
-            renew_at: now + options.renewal_delay(lifetime),
-            ends: now + Duration::from_secs(u64::from(lifetime)),
-        }
-    }
-
-    /// Whether a notification that names `time_remaining` now tells of the
-    /// subscription as it was renewed since: more is left than these times
-    /// have, by over a second, as a device may round its seconds up.
-    fn were_renewed(&self, time_remaining: u32) -> bool {
-        let left = self.ends.saturating_duration_since(TokioInstant::now());
-        Duration::from_secs(u64::from(time_remaining)) > left + Duration::from_secs(1)
-    }
-
-    /// A notification of the subscription as it is now names
-    /// `time_remaining`: it ends no later. How soon the renewal goes by that.
-    fn hears(&mut self, time_remaining: u32, options: &ManagedCovSubscriptionOptions) -> Duration {
-        let now = TokioInstant::now();
-        let renew_after = options.renewal_delay(time_remaining);
-        let ends = now + Duration::from_secs(u64::from(time_remaining));
-        self.ends = self.ends.min(ends);
-        self.renew_at = self.renew_at.min(now + renew_after);
-        renew_after
-    }
 }
 
 /// The way the requests of a managed subscription go.
@@ -480,11 +423,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) -> Result<ManagedCovSubscription, Error> {
         let lifetime = request.lifetime();
         options.validate(lifetime)?;
-        let (subscriber_process_identifier, monitored_object_identifier) = request.identity();
-
         let way = Arc::new(Way::new(&self, to, options.known_router.take())?);
-        let way_for_task = Arc::clone(&way);
-        let mut notifications = self.cov_notifications();
+        let notifications = self.cov_notifications();
 
         request.send(&self, &way.last()).await?;
 
@@ -495,108 +435,18 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             last: Arc::clone(&last_event),
         };
         let failure = Arc::new(OnceLock::new());
-        let failed = Arc::clone(&failure);
-        let (stop_tx, mut stop_rx) = oneshot::channel();
-        let client = Arc::clone(&self);
-        let mut times = Times::answered(lifetime, &options);
-
-        // Nothing can be heard once the receive side has ended: the helper
-        // stops then, rather than renewing against it (#3160).
-        let ended = self.receive_ended();
-        let task = tokio::spawn(async move {
-            let way = way_for_task;
-            // The time that a notification of this subscription names.
-            let of_ours = |received: Result<CovEvent, broadcast::error::RecvError>| {
-                let received = received.ok()?;
-                matches_managed_cov_notification(
-                    &received,
-                    &way.last.locked(),
-                    client.network.local_network_number().get(),
-                    subscriber_process_identifier,
-                    monitored_object_identifier,
-                    request.property(),
-                )
-                .then(|| received.time_remaining())
-            };
-            tokio::pin!(ended);
-            loop {
-                let renew_sleep = sleep_until(times.renew_at);
-                tokio::pin!(renew_sleep);
-                tokio::select! {
-                    _ = &mut stop_rx => break,
-                    end = &mut ended => {
-                        events.publish(ManagedCovSubscriptionEvent::ReceiveEnded { end });
-                        break;
-                    }
-                    _ = &mut renew_sleep => {
-                        // The permit lives as long as this future: until the
-                        // answer, or until a stop drops it mid-wait or
-                        // mid-request.
-                        let renewal = async {
-                            let _permit = match &options.renewal_gate {
-                                Some(gate) => gate.acquire().await.ok(),
-                                None => None,
-                            };
-                            request.send(&client, &way.next(&client)).await
-                        };
-                        // The client's own request, in this task (#3149).
-                        let renewal = outcome::own(outcome::Origin::CovRenewal, renewal);
-                        tokio::pin!(renewal);
-                        // What comes before the answer tells of the time that
-                        // was left before this renewal: listeners hear of it,
-                        // and it moves nothing (#3241).
-                        let result = loop {
-                            tokio::select! {
-                                biased;
-                                _ = &mut stop_rx => return,
-                                result = &mut renewal => break result,
-                                Some(received) = heard(&mut notifications) => {
-                                    if let Some(time_remaining) = of_ours(received) {
-                                        let renew_after = options.renewal_delay(time_remaining);
-                                        events.observed(time_remaining, renew_after);
-                                    }
-                                }
-                            }
-                        };
-                        if let Err(error) = result {
-                            let event = ManagedCovSubscriptionEvent::RenewalFailed {
-                                error: error.to_string(),
-                            };
-                            let _ = failed.set(error);
-                            events.publish(event);
-                            break;
-                        }
-                        // What is there already came before the answer or with
-                        // it. A device that keeps the subscription for less
-                        // than it was asked for says so just after that.
-                        let mut with_it = Vec::new();
-                        while let Some(received) = there(&mut notifications) {
-                            match of_ours(received) {
-                                Some(left) if times.were_renewed(left) => with_it.push(left),
-                                Some(left) => events.observed(left, options.renewal_delay(left)),
-                                None => {}
-                            }
-                        }
-                        times = Times::answered(lifetime, &options);
-                        events.publish(ManagedCovSubscriptionEvent::Renewed {
-                            requested_lifetime: lifetime,
-                            renew_after: options.renewal_delay(lifetime),
-                        });
-                        for time_remaining in with_it {
-                            let renew_after = times.hears(time_remaining, &options);
-                            events.observed(time_remaining, renew_after);
-                        }
-                    }
-                    received = heard(&mut notifications) => {
-                        let Some(received) = received else { break };
-                        if let Some(time_remaining) = of_ours(received) {
-                            let renew_after = times.hears(time_remaining, &options);
-                            events.observed(time_remaining, renew_after);
-                        }
-                    }
-                }
-            }
-        });
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let renewals = Renewals {
+            client: Arc::clone(&self),
+            request,
+            way: Arc::clone(&way),
+            times: Times::answered(lifetime, &options),
+            options,
+            notifications,
+            events,
+            failure: Arc::clone(&failure),
+        };
+        let task = tokio::spawn(renewals.run(stop_rx));
 
         Ok(ManagedCovSubscription {
             way,
@@ -607,28 +457,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             task: Some(task),
         })
     }
-}
-
-/// The next of the `notifications` that came already, or that some were
-/// missed.
-fn there(
-    notifications: &mut broadcast::Receiver<CovEvent>,
-) -> Option<Result<CovEvent, broadcast::error::RecvError>> {
-    use broadcast::error::{RecvError, TryRecvError};
-    match notifications.try_recv() {
-        Ok(received) => Some(Ok(received)),
-        Err(TryRecvError::Lagged(missed)) => Some(Err(RecvError::Lagged(missed))),
-        Err(TryRecvError::Empty | TryRecvError::Closed) => None,
-    }
-}
-
-/// The next of `notifications`, or that some were missed; `None` once no more
-/// can come.
-async fn heard(
-    notifications: &mut broadcast::Receiver<CovEvent>,
-) -> Option<Result<CovEvent, broadcast::error::RecvError>> {
-    let received = notifications.recv().await;
-    (received != Err(broadcast::error::RecvError::Closed)).then_some(received)
 }
 
 /// True when `received` answers this subscription: a single-object

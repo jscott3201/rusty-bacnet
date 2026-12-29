@@ -72,11 +72,11 @@ pub(super) async fn subscribe<T: TransportPort + 'static>(
     let options = &inner.options;
     let client = inner.client.low_level();
     let limits = inner.client.limits();
-    // The first request goes under the turn taken for it; renewals take the
-    // gate themselves.
+    // The first request goes under the turn taken for it; renewals have turns
+    // of their own.
     let managed = ManagedCovSubscriptionOptions::default()
         .with_renewal_margin(options.renewal_margin)
-        .with_renewal_gate(limits.gate(address));
+        .with_renewal_turns(limits.hub_renewals(address, tries));
     let sends = shared.sends();
     let mut asked = 0;
     let subscribe = in_turns(limits, address, || {

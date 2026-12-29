@@ -792,10 +792,6 @@ impl Queue {
     }
 
     /// A `renewal`, which has nothing of its `gate` as it waits.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the client's hook for renewals uses it next")
-    )]
     pub(super) fn enters_renewal(
         self: &Arc<Self>,
         asks: Ask,

@@ -1,6 +1,24 @@
 //! The rate cap, the rates per network, overlays, accounts and the meter.
 
 use super::*;
+use crate::limits::gate::DeviceGate;
+use crate::limits::renewals::{self, Renewal};
+
+impl RequestLimits {
+    /// Whether nobody has `device`'s gate.
+    pub(crate) fn is_free(&self, device: &DeviceAddress) -> bool {
+        self.device_gate(device).permit().available_permits() == 1
+    }
+
+    /// The turn of a `renewal` at `gate`, or `None` if it came too late.
+    pub(in crate::limits) async fn renewal(
+        &self,
+        renewal: Renewal,
+        gate: &Arc<DeviceGate>,
+    ) -> Option<Turn> {
+        renewals::turn(&self.queue, renewal, gate).await
+    }
+}
 
 /// Device `device` on `network`, as a test names it: a six-octet MAC
 /// holding the number.

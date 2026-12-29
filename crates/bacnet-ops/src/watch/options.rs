@@ -148,8 +148,9 @@ impl Reads {
 pub struct WatchOptions {
     /// Each subscription's lifetime.
     pub lifetime: Lifetime,
-    /// How long before a lifetime ends the renewal goes. It covers a wait
-    /// for the device's gate and the renewal's own request with retries
+    /// How long before a lifetime ends the renewal is due. It covers the wait
+    /// for its turn under the client's request limits and the renewal's own
+    /// request with retries
     /// (see [`renewal_margin`](super::hub::renewal_margin)).
     pub renewal_margin: Duration,
     /// The time from the start of one poll of a device to the start of the

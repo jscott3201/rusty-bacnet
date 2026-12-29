@@ -423,12 +423,12 @@ async fn a_unit_claims_its_device_as_its_network_has_a_place() {
         }
     };
     unit(8).await;
-    // No request of these limits' has it, for two seconds.
+    // One that is in no line here has it, for two seconds.
     let gate = limits.device_gate(&device);
-    let renewal = limits.gate(&device).acquire_owned().await.unwrap();
+    let out = gate.permit().acquire_owned().await.unwrap();
     tokio::spawn(async move {
         tokio::time::sleep(2 * SECOND).await;
-        drop(renewal);
+        drop(out);
     });
     let from = Instant::now();
     let mut unit = std::pin::pin!(unit(1));
@@ -447,10 +447,10 @@ async fn a_unit_claims_its_device_as_its_network_has_a_place() {
     assert!(held <= SECOND, "it had the device for {held:?} before");
 }
 
-/// How long until a unit for `device` claims that, which a request outside
-/// these limits has for ten seconds.
+/// How long until a unit for `device` claims that, whose gate is held for ten
+/// seconds by one that is in no line here.
 async fn claims_after(limits: &Arc<RequestLimits>, device: &DeviceAddress) -> Duration {
-    let _renewal = limits.gate(device).acquire_owned().await.unwrap();
+    let _out = limits.device_gate(device).permit().acquire_owned().await;
     let from = Instant::now();
     let unit = {
         let (limits, device) = (Arc::clone(limits), device.clone());

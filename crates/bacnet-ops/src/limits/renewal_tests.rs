@@ -579,7 +579,9 @@ async fn one_that_nobody_polls_holds_up_nobody_for_long() {
 }
 
 /// One poll of `future`.
-pub(super) async fn futures_poll_once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Option<F::Output> {
+pub(super) async fn futures_poll_once<F: Future + ?Sized>(
+    mut future: Pin<&mut F>,
+) -> Option<F::Output> {
     std::future::poll_fn(|cx| {
         let polled = future.as_mut().poll(cx);
         std::task::Poll::Ready(match polled {

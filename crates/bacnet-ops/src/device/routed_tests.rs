@@ -310,8 +310,7 @@ async fn an_address_on_the_own_network_is_local() {
         lab.client.device(2002).await.unwrap().address(),
         local.address()
     );
-    let held = lab.client.limits().gate(&local.address()).acquire_owned();
-    let held = held.await.unwrap();
+    let held = lab.client.limits().turn(&local.address()).await.unwrap();
     let read = tokio::time::timeout(Duration::from_secs(10), name_of(&aliased)).await;
     assert!(read.is_err(), "the aliased name went past the local gate");
     drop(held);
@@ -358,8 +357,7 @@ async fn handles_named_before_the_number_is_learned_are_local_after() {
     assert_eq!(following.address(), local.address());
     let by_instance = lab.client.device(2002).await.unwrap();
     assert_eq!(by_instance.address(), local.address());
-    let held = lab.client.limits().gate(&local.address()).acquire_owned();
-    let held = held.await.unwrap();
+    let held = lab.client.limits().turn(&local.address()).await.unwrap();
     for handle in [&pinned, &following] {
         let read = tokio::time::timeout(Duration::from_secs(10), name_of(handle)).await;
         assert!(read.is_err(), "{handle:?} went past the local gate");

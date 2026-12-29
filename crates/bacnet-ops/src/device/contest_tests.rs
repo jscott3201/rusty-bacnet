@@ -414,11 +414,7 @@ async fn steady_claims_end_a_change_at_its_second_turn() {
             ambiguous(ended, &[3, 5], &what);
             assert_eq!(lab.changes(3), 0, "{what}");
             assert_eq!(who_is(&lab.sent), 2, "{what}");
-            assert_eq!(
-                lab.client.limits().gate(&at(3)).available_permits(),
-                1,
-                "{what}"
-            );
+            assert!(lab.client.limits().is_free(&at(3)), "{what}");
             let _ = change.by(&device).await;
             assert_eq!(lab.changes(3), 1, "{what}");
             lab.stop().await;
@@ -549,7 +545,7 @@ async fn a_change_inside_together_asks_and_goes_on() {
             let busy = lab.busy(3).await;
             let unit = device.together(longest(), async {
                 let ended = write(&device).await;
-                (ended, lab.client.limits().gate(&at(3)).available_permits())
+                (ended, lab.client.limits().is_free(&at(3)))
             });
             let ((ended, free), ()) = tokio::join!(unit, async {
                 sleep(SECOND).await;
@@ -564,7 +560,7 @@ async fn a_change_inside_together_asks_and_goes_on() {
                 true => ambiguous(ended, &[2, 3], &what),
                 false => ended.unwrap(),
             }
-            assert_eq!(free, 0, "{what}: the unit keeps the gate");
+            assert!(!free, "{what}: the unit keeps the gate");
             assert_eq!(lab.changes(3), usize::from(!answers), "{what}");
             lab.stop().await;
         }

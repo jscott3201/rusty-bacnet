@@ -398,10 +398,8 @@ async fn one_check_unanswered_changes_nothing() {
 /// A hub that only subscribes, to 16 points of a device that goes silent.
 /// The first check left unanswered has the device asked, and all of them are
 /// unreachable together. Without checks before the renewals nothing notices
-/// it till then. Those are due at once and stand at the device's gate ahead
-/// of a probe, so the points go one after another, a timeout apart. That is
-/// how it is and not how it is meant to stay: #3241 orders the renewals, and
-/// changes the second half of this test.
+/// it till then. Those are due at once, and some of them go between the
+/// probes and are lost too.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_with_only_subscribed_points_is_noticed() {
     let checks = [Some(MINUTE), None, Some(5 * MINUTE)];
@@ -434,10 +432,8 @@ async fn a_silent_device_with_only_subscribed_points_is_noticed() {
         } else {
             // The renewals are due a minute before the lifetime ends.
             assert!(near(first, 240 + 3), "{check_every:?}: {gone:?}");
-            assert!(near(last, 240 + 16 * 3), "{check_every:?}: {gone:?}");
-            let apart = gone.windows(2).map(|two| two[1] - two[0]);
-            let one = case.one;
-            assert!(apart.clone().all(|gap| gap.abs_diff(one) <= TICK));
+            let each = MINUTE * 4 + 16 * case.one + Duration::from_secs(1);
+            assert!(last < each, "{check_every:?}: {gone:?}");
         }
         drop(leases);
         settle().await;

@@ -115,10 +115,6 @@ pub(super) enum Rank {
     /// ([`renewals`](super::renewals)).
     Urgent,
     /// Another renewal that is due.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the client's hook for renewals uses it next")
-    )]
     Renewal,
     /// Another of the application's own.
     Own,
