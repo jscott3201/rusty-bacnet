@@ -103,6 +103,10 @@ pub(crate) fn sending() -> Option<(Tries, Attempts)> {
 pub(crate) struct Tries {
     /// How often a request it answers may have to be sent again.
     needed: Arc<AtomicU8>,
+    /// For requests that count only with a proof of the device (#3234): how
+    /// often those answered since the last one had to be. Another device may
+    /// have answered them.
+    unproven: Option<Arc<AtomicU8>>,
     /// How often the request that is out was.
     resent: Arc<AtomicU8>,
 }
@@ -110,7 +114,28 @@ pub(crate) struct Tries {
 impl Tries {
     /// As many attempts as the device's requests need.
     pub(crate) fn needed(&self) -> NonZeroU8 {
-        NonZeroU8::MIN.saturating_add(self.needed.load(Ordering::Relaxed))
+        let unproven = self.unproven.as_deref().unwrap_or(&self.needed);
+        let known = [&*self.needed, unproven].map(|known| known.load(Ordering::Relaxed));
+        NonZeroU8::MIN.saturating_add(known[0].max(known[1]))
+    }
+
+    /// The same, for requests that count only with a proof of the device:
+    /// what their answers teach waits for one ([`proved`](Self::proved)).
+    pub(crate) fn proving(&self) -> Self {
+        Self {
+            unproven: Some(Arc::default()),
+            ..self.clone()
+        }
+    }
+
+    /// The device answered with its proof, which `held` or didn't: what the
+    /// answers since the last one taught counts from here, or never does.
+    pub(crate) fn proved(&self, held: bool) {
+        let unproven = self.unproven.as_ref();
+        let resent = unproven.map_or(0, |unproven| unproven.swap(0, Ordering::Relaxed));
+        if held {
+            self.needed.fetch_max(resent, Ordering::Relaxed);
+        }
     }
 
     /// Whether the request that is out, or the last one that was, was sent
@@ -155,9 +180,16 @@ impl Tries {
         let answered = |error: &Error| !unreachable(error) && !failed_locally(error);
         if sent.as_ref().err().is_none_or(answered) {
             let resent = self.resent.load(Ordering::Relaxed);
-            self.needed.fetch_max(resent, Ordering::Relaxed);
+            let known = self.unproven.as_ref().unwrap_or(&self.needed);
+            known.fetch_max(resent, Ordering::Relaxed);
         }
         sent
+    }
+
+    /// A test's request that is out was sent again so often.
+    #[cfg(test)]
+    pub(crate) fn sent_again_for_test(&self, resent: u8) {
+        self.resent.store(resent, Ordering::Relaxed);
     }
 
     /// What the requests of one poll of the same device teach, for
@@ -165,14 +197,18 @@ impl Tries {
     pub(crate) fn of_a_poll(&self) -> Self {
         Self {
             needed: Arc::default(),
+            unproven: self.unproven.as_ref().map(|_| Arc::default()),
             resent: Arc::clone(&self.resent),
         }
     }
 
     /// A poll taught `poll`: the most any of its requests needed, which is
     /// what the device needs if it was `answered` throughout, and at least
-    /// that otherwise.
+    /// that otherwise. What waits for a proof still, waits on.
     pub(crate) fn learn(&self, poll: &Self, answered: bool) {
+        if let (Some(waits), Some(more)) = (&self.unproven, &poll.unproven) {
+            waits.fetch_max(more.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
         let resent = poll.needed.load(Ordering::Relaxed);
         if answered {
             self.needed.store(resent, Ordering::Relaxed);

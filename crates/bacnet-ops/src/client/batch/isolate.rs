@@ -39,7 +39,8 @@
 //! carries it. What is read by ReadProperty counts, and what is found silent
 //! is a verdict, only once the proof held after it: the last probes go for
 //! that too. The values count only if the first proof asked for after them
-//! holds. That one unanswered, they are dropped and their rows not read
+//! holds, alone or in a ReadPropertyMultiple. That one unanswered, they are
+//! dropped and their rows not read
 //! ([`Found::unasked`]), and what a later probe finds is only whether the
 //! device is there. The first answer without the proof ends the read
 //! ([`Batched::unproven`]).
@@ -133,6 +134,22 @@ pub(crate) struct Probes<K> {
     pub(crate) tries: Tries,
 }
 
+impl<K> Probes<K> {
+    /// Those of a way that proves its device: as many times its proof, and
+    /// nothing else, whatever a caller has to ask for.
+    pub(crate) fn of_the_proof(count: usize, in_full: bool, tries: Tries) -> Self {
+        Self {
+            question: None,
+            targets: Vec::new(),
+            doubtful: Vec::new(),
+            count,
+            in_full,
+            unheard: Vec::new(),
+            tries,
+        }
+    }
+}
+
 impl<K: Copy + PartialEq> Probes<K> {
     /// Whether the question goes first after a request that asked for
     /// `asked`.
@@ -177,6 +194,8 @@ impl<K: Copy + PartialEq> Probes<K> {
 pub(crate) struct Probed<K> {
     /// The targets left unanswered, in order.
     pub(crate) missed: Vec<K>,
+    /// How many proofs were, on a way that asks for those only.
+    pub(crate) lost: usize,
     pub(crate) end: ProbeEnd<K>,
 }
 
@@ -185,6 +204,9 @@ pub(crate) struct Probed<K> {
 pub(crate) enum ProbeEnd<K> {
     /// The device answered the target of this key, with this.
     Answered(K, Result<Bytes, PropertyError>),
+    /// A device answered for the way's proof, which held or didn't: if not,
+    /// it isn't told to be the one the way leads to.
+    Proved(Proved),
     /// No probe was answered: the device is silent. The last one's error,
     /// if there was a target.
     Silent(Option<Error>),
@@ -239,7 +261,7 @@ pub(crate) struct Way<'a, T: TransportPort + 'static> {
     /// As it was found first: what a poll asks for together goes by that
     /// one, until a request goes unanswered.
     path: Station,
-    tries: &'a Tries,
+    tries: Tries,
     /// What proves that the device is the one the rows are read of.
     proof: Option<Proof>,
 }
@@ -262,17 +284,18 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
             limits,
             device,
             path: path_to(client, device).await?,
-            tries,
+            tries: tries.clone(),
             proof: None,
         })
     }
 
     /// The same way, to the device of `proof` only: no row is read without
-    /// it, and every probe asks for it, by the key of the one it takes the
-    /// place of ([`Proof::probes`]).
+    /// it, every probe asks for it ([`ProbeEnd::Proved`]), and what other
+    /// answers teach of the attempts waits for it.
     pub(crate) fn proving(self, proof: Proof) -> Self {
         Self {
             proof: Some(proof),
+            tries: self.tries.proving(),
             ..self
         }
     }
@@ -284,12 +307,6 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
             path,
             proof: self.proof,
         }
-    }
-
-    /// Whether the device answered a probe with its proof; it did where
-    /// there is none to give.
-    fn judge(&self, answer: &Result<Bytes, PropertyError>) -> Proved {
-        self.by(&self.path).judge(answer)
     }
 
     /// The path to the device as it was found first.
@@ -304,7 +321,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
 
     /// The limits, and what learns from a request sent with `attempts`.
     fn sending(&self, attempts: Attempts) -> Sending<'_> {
-        (self.limits, Some((self.tries, attempts)))
+        (self.limits, Some((&self.tries, attempts)))
     }
 
     /// One ReadProperty, sent with `attempts`. Its value has no proof.
@@ -325,9 +342,25 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         }
     }
 
+    /// The way's `proof`, asked for alone with `attempts`: whether it held.
+    ///
+    /// # Errors
+    ///
+    /// The device's silence, or the client's own failure.
+    async fn prove(&self, proof: Proof, attempts: Attempts) -> Result<Proved, Error> {
+        // As for any ask.
+        let request = || async {
+            let path = path_to(self.client, self.device).await?;
+            proof.read(self.client, &path).await
+        };
+        let sending = self.sending(attempts);
+        proof.came(sending, send(sending, self.device, None, request).await)
+    }
+
     /// Whether the device is there, after a request that asked for `asked`
     /// went unanswered: as many of `probes` as it says, one after another,
-    /// until one is answered.
+    /// until one is answered. On a way that proves its device each is the
+    /// proof.
     pub(crate) async fn probe<K: Copy + PartialEq>(
         &self,
         probes: &Probes<K>,
@@ -342,17 +375,40 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         self.probe_each(probes, targets).await
     }
 
-    /// Ask for `targets`, those of `probes`, until one is answered.
+    /// Ask for `targets`, those of `probes`, or as often for the way's proof
+    /// if it has one, until one is answered.
     async fn probe_each<K: Copy>(&self, probes: &Probes<K>, targets: Vec<Ask<K>>) -> Probed<K> {
         let mut missed = Vec::new();
         let mut last = None;
+        if let Some(proof) = self.proof {
+            for lost in 0..probes.count {
+                let attempts = match probes.in_full && lost + 1 == probes.count {
+                    true => Attempts::InOne,
+                    false => self.needed(),
+                };
+                let end = match self.prove(proof, attempts).await {
+                    Ok(proved) => ProbeEnd::Proved(proved),
+                    Err(error) if unreachable(&error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                    Err(error) => ProbeEnd::Failed(error),
+                };
+                return Probed { missed, lost, end };
+            }
+            return Probed {
+                missed,
+                lost: probes.count,
+                end: ProbeEnd::Silent(last),
+            };
+        }
+        let lost = 0;
         for (n, target) in targets.iter().enumerate() {
             let attempts = match probes.in_full && n + 1 == targets.len().min(probes.count) {
                 true => Attempts::InOne,
                 false => self.needed(),
             };
-            let ask = self.proof.map_or(*target, |proof| proof.ask(target.key));
-            let end = match self.ask(&ask, attempts).await {
+            let end = match self.ask(target, attempts).await {
                 Reply::Answer(value) => ProbeEnd::Answered(target.key, value),
                 Reply::Failed(error) => ProbeEnd::Failed(error),
                 Reply::Nothing(error) => {
@@ -361,10 +417,10 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
                     continue;
                 }
             };
-            return Probed { missed, end };
+            return Probed { missed, lost, end };
         }
         let end = ProbeEnd::Silent(last);
-        Probed { missed, end }
+        Probed { missed, lost, end }
     }
 
     /// One ReadPropertyMultiple for `batch`, sent with `attempts`. If the
@@ -507,30 +563,31 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     let batch = &left[..failed.0];
     let given_up = Instant::now();
     let asked = |key: &K| batch.iter().any(|row| row.key == *key);
-    // The request may have been the proof that open rows waited for.
-    let mut dropped = match batch {
-        [] => read.drop_open(),
-        _ => Vec::new(),
+    // The request may have been the proof that open rows waited for, or had
+    // it as every ReadPropertyMultiple does.
+    let mut dropped = match batch.is_empty() || failed.1 {
+        true => read.drop_open(),
+        false => Vec::new(),
     };
     let probed = way.probe(probes, asked).await;
-    if !probed.missed.is_empty() {
+    if probed.lost > 0 {
         dropped.extend(read.drop_open());
-        if way.proof.is_some() && !before.read.is_empty() {
+        if !before.read.is_empty() {
             // Nor does the part of a row read before count: it is read anew.
             before = Before::default();
         }
     }
+    // The device is there, by the answer to this target or by its proof.
     let there = match &probed.end {
-        ProbeEnd::Answered(key, answer) => match way.judge(answer) {
-            Ok(()) => {
-                read.holds();
-                Some(*key)
-            }
-            Err(unproven) => {
-                read.fails(unproven);
-                None
-            }
-        },
+        ProbeEnd::Answered(key, _) => Some(Some(*key)),
+        ProbeEnd::Proved(Ok(())) => {
+            read.holds();
+            Some(None)
+        }
+        ProbeEnd::Proved(Err(unproven)) => {
+            read.fails(*unproven);
+            None
+        }
         ProbeEnd::Silent(_) | ProbeEnd::Failed(_) => None,
     };
     let mut found = Found {
@@ -561,11 +618,12 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
         if rest.unproven() || open {
             // First what the device answered just now, and last what it
             // didn't since.
-            let rank = |key: &K, silent: &[K]| match *key == there {
+            let rank = |key: &K, silent: &[K]| match Some(*key) == there {
                 true => 0,
                 false => 1 + usize::from(asked(key) || silent.contains(key)),
             };
-            let probes = (probes, probes.is_question(&there));
+            let was_question = there.is_some_and(|key| probes.is_question(&key));
+            let probes = (probes, was_question);
             let there = rest.prove(&mut read, silent, probes, rank).await;
             all &= there || !open;
         }
@@ -677,13 +735,11 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
             let targets = probes.in_order(question_first, |key| rank(key, silent));
             let probed = self.way.probe_each(probes, targets).await;
             let there = match &probed.end {
-                ProbeEnd::Answered(_, answer) => match self.way.judge(answer) {
-                    Ok(()) => true,
-                    Err(unproven) => {
-                        read.fails(unproven);
-                        false
-                    }
-                },
+                ProbeEnd::Answered(..) | ProbeEnd::Proved(Ok(())) => true,
+                ProbeEnd::Proved(Err(unproven)) => {
+                    read.fails(*unproven);
+                    false
+                }
                 ProbeEnd::Silent(_) => {
                     read.stopped = stopped;
                     false
@@ -691,7 +747,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 ProbeEnd::Failed(_) => false,
             };
             // The first of them was to prove the open rows.
-            let lost = !probed.missed.is_empty();
+            let lost = probed.lost > 0;
             self.found.probed.push(probed);
             if there {
                 if lost {
@@ -787,8 +843,10 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                     self.found.unasked.extend(read.drop_open());
                     return Alone::Unsettled;
                 }
+                // Nor did it answer the proof with that.
                 Err(error) if unreachable(&error) => {
                     self.unanswered += 1;
+                    self.found.unasked.extend(read.drop_open());
                     whole = true;
                 }
                 Err(error) if failed_locally(&error) => return Alone::Failed(error),

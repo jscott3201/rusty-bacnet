@@ -89,7 +89,8 @@ fn probed(device: &mut super::Device<TestTransport>, count: usize, units: bool) 
         let missed = vec![point.map_or(IDENTITY_ROW, |point| point.key)];
         device.line.short = units && probes.in_full;
         let end = ProbeEnd::Silent(None);
-        device.probes_done(Probed { missed, end });
+        let lost = 0;
+        device.probes_done(Probed { missed, lost, end });
         (way[0], question, probes.in_full && !units)
     });
     asked.collect()

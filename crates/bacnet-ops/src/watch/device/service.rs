@@ -221,14 +221,16 @@ impl<T: TransportPort + 'static> Device<T> {
             process,
             at,
             answered,
+            unproven,
             probed,
         } = served;
         if answered {
             self.search.answered(1);
             return self.service.answered();
         }
-        // The client failed it: no word of the device's.
-        let Some(probed) = probed else {
+        // Another device answered, or the client failed it: no word of the
+        // device's.
+        let Some(probed) = probed.filter(|_| unproven.is_none()) else {
             return;
         };
         self.line.doubt();

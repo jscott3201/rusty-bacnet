@@ -463,9 +463,9 @@ fn a_proof_and_a_row_that_reads_the_same_share_an_element() {
     let all = [&[own.clone(), gateway.clone()][..], &rest].concat();
     let wild = Ok(vec![(ID, id(8))]);
     let expected = vec![wild.clone(), named.clone(), output.clone()];
-    assert_eq!(read(all), (id(7), expected.clone()));
+    assert_eq!(read(all), (Ok(()), expected.clone()));
     let without = [&[gateway][..], &rest].concat();
-    assert_eq!(read(without), (NO_VALUE, expected));
+    assert_eq!(read(without), (Err(Unproven::Unclear), expected));
     let alone = [&[own][..], &rest].concat();
-    assert_eq!(read(alone), (id(7), vec![Err(Missing), named, output]));
+    assert_eq!(read(alone), (Ok(()), vec![Err(Missing), named, output]));
 }

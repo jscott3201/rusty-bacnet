@@ -107,6 +107,7 @@ use super::presence::{Presence, in_full};
 use super::splits::Together;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
+use crate::client::batch::proof::Proved;
 use crate::client::batch::{Asked, BatchRow};
 use crate::client::tries::{Attempts, Before};
 use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -534,7 +535,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The test of `tested` came back.
-    pub(super) fn tested(&mut self, tested: Tested, came: Result<(), Error>) {
+    pub(super) fn tested(&mut self, tested: Tested, came: Result<Proved, Error>) {
         let refused = match &came {
             // Still too large, or lost: it stands until the next.
             Err(error) if unreachable(error) => {
@@ -546,7 +547,9 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             Err(error) if failed_locally(error) => return,
             Err(error) => rpm_failure(error) == RpmFailure::TooLarge,
-            Ok(()) => false,
+            // No word of this device's.
+            Ok(Err(_)) => return,
+            Ok(Ok(())) => false,
         };
         self.answered();
         match tested {

@@ -89,6 +89,7 @@ use super::jobs::group::Grouped;
 use super::jobs::{self, Answer, CancelEnd, Polled, Started};
 use super::shared::{Arrival, DeviceSlot, Running, Shared};
 use crate::client::batch::isolate::Probed;
+use crate::client::batch::proof::Proved;
 use crate::client::unreachable;
 use crate::device::DeviceAddress;
 use job::Job;
@@ -216,7 +217,7 @@ enum Done {
     /// Whether the device answers ReadPropertyMultiple ([`service`]).
     Served(asks::Served),
     /// What came of a request sent to test what the device's silence taught.
-    Tested(alone::Tested, Result<(), Error>),
+    Tested(alone::Tested, Result<Proved, Error>),
 }
 
 struct Device<T: TransportPort + 'static> {

@@ -8,16 +8,15 @@ use bacnet_services::rpm::ReadPropertyMultipleRequest;
 use bacnet_types::enums::{AbortReason, RejectReason};
 
 use super::super::Room;
-use super::super::isolate::{Isolated, Way};
+use super::super::isolate::{Ask, Isolated, Probes, Way};
 use super::tests::Went::{Ask as Asks, Proof as Alone, Proven};
 use super::tests::{
-    Link, PROBE, UNITS, VALUE, another, assert_own, input, keys, output, proof, read, row, rows,
-    went,
+    Link, UNITS, VALUE, another, assert_own, input, keys, output, proof, read, row, rows, went,
 };
 use super::*;
 use crate::client::read_many_tests::{Script, Service, scripted};
 use crate::client::tests::{lab_at, lab_on, stop};
-use crate::client::tries::Attempts;
+use crate::client::tries::{Attempts, Tries};
 
 /// Whether the request asks for something of the output.
 fn asks_output(service: Service, data: &[u8]) -> bool {
@@ -162,7 +161,7 @@ async fn every_probe_asks_for_the_proof() {
     };
     let probes = Probes {
         targets: vec![target(0, input()), target(1, output())],
-        ..proof().probes(PROBE, 3, false, tries.clone())
+        ..Probes::of_the_proof(3, false, tries.clone())
     };
     way.probe(&probes, |_| false).await;
     assert_eq!(went(&client), [Alone; 3]);
@@ -269,10 +268,22 @@ async fn a_proof_lost_among_rows_alone_drops_the_values_before_it() {
     };
     let mut rows = rows(3);
     rows[0].wanted.push((UNITS, None));
-    let (Isolated { read, found }, sent) = read(link, &rows, true).await;
+    let (Isolated { read: some, found }, sent) = read(link, &rows, true).await;
     let alone = [Proven(2), Asks, Asks, Proven(1), Alone, Proven(1)];
     assert_eq!(sent, [&[Proven(4), Alone], &alone[..]].concat());
-    assert_eq!((keys(&read), found.unwrap().unasked), (vec![2], vec![0, 1]));
+    assert_eq!((keys(&some), found.unwrap().unasked), (vec![2], vec![0, 1]));
+
+    // So they are if that request goes unanswered, with the proof it has.
+    let silent: Link = |inner| {
+        scripted(inner, |service, n, _| match (service, n) {
+            (Service::Rpm, _) => Script::Silent,
+            _ => Script::Forward,
+        })
+    };
+    let (Isolated { read: some, found }, sent) = read(silent, &rows, true).await;
+    let alone = [Proven(2), Asks, Asks, Proven(1), Asks, Asks, Alone];
+    assert_eq!(sent, [&[Proven(4), Alone], &alone[..]].concat());
+    assert_eq!((keys(&some), found.unwrap().unasked), (vec![1, 2], vec![0]));
 }
 
 /// Rows read a row at a time, which nothing asks further after a silence:

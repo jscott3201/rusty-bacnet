@@ -818,6 +818,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let (key, value) = match probed.end {
             isolate::ProbeEnd::Answered(key, value) => (key, value),
+            isolate::ProbeEnd::Proved(_) => return Some(true),
             isolate::ProbeEnd::Silent(_) => return Some(false),
             isolate::ProbeEnd::Failed(_) => return None,
         };
@@ -852,7 +853,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let error = match &probed.end {
             isolate::ProbeEnd::Silent(error) => error.as_ref(),
             isolate::ProbeEnd::Failed(error) => Some(error),
-            isolate::ProbeEnd::Answered(..) => None,
+            isolate::ProbeEnd::Answered(..) | isolate::ProbeEnd::Proved(_) => None,
         };
         let error = error.map_or(SILENT.to_string(), ToString::to_string);
         match self.take_probes(probed) {

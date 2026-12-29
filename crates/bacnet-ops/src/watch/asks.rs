@@ -25,6 +25,7 @@ use super::jobs::{First, IDENTITY_ROW};
 use super::shared::Shared;
 use super::support::NameAnswer;
 use crate::client::batch::isolate::{self, Ask, Found, ProbeEnd, Probed, Probes, Reply, Way};
+use crate::client::batch::proof::{Proved, Told, Unproven};
 use crate::client::batch::{BatchRow, Cut};
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -50,9 +51,13 @@ pub(super) struct Served {
     pub(super) process: u32,
     /// When the request was over.
     pub(super) at: Instant,
-    /// The device answered, with a value or an error.
+    /// The device answered, with a value or an error, and with the way's
+    /// proof if it has one.
     pub(super) answered: bool,
-    /// What the probes found, if nothing came back.
+    /// A device answered, but not with that.
+    pub(super) unproven: Option<Unproven>,
+    /// What the probes found, if nothing came back, or not the proof after
+    /// an error.
     pub(super) probed: Option<Probed<u32>>,
 }
 
@@ -81,6 +86,7 @@ pub(super) async fn there<T: TransportPort + 'static>(
             Ok(way) => way.probe(probes, |key| asked.contains(key)).await,
             Err(error) => Probed {
                 missed: Vec::new(),
+                lost: 0,
                 end: ProbeEnd::Failed(error),
             },
         }
@@ -124,6 +130,7 @@ pub(super) async fn service<T: TransportPort + 'static>(
         process: ask.key,
         at: Instant::now(),
         answered: false,
+        unproven: None,
         probed: None,
     };
     let row = BatchRow {
@@ -152,7 +159,11 @@ pub(super) async fn service<T: TransportPort + 'static>(
                     client.refuse_rpm(&address);
                 }
             }
-            Ok(_) => served.answered = true,
+            Ok(Told::Rows(_)) => served.answered = true,
+            Ok(Told::Unproven(unproven)) => served.unproven = Some(unproven),
+            Ok(Told::ProofLost(_)) => {
+                served.probed = Some(way.probe(&probes, |_| false).await);
+            }
         }
     };
     with_origin(Origin::WatchPoll, asked).await;
@@ -215,21 +226,27 @@ pub(super) async fn alone<T: TransportPort + 'static>(
 
 /// Send the device at `address` one ReadPropertyMultiple for `rows` with
 /// `attempts`: the test of a limit its silence taught. The values are
-/// dropped.
+/// dropped. Whether the device answered with the way's proof: if not, the
+/// answer says nothing of the limit.
 ///
 /// # Errors
 ///
-/// The request's failure, the device's silence included.
+/// The request's failure, the device's silence included, be it only to the
+/// proof after that.
 pub(super) async fn large<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
     (rows, attempts): (Vec<BatchRow<u32>>, Attempts),
     tries: Tries,
-) -> Result<(), Error> {
+) -> Result<Proved, Error> {
     let client = &inner.client;
     let ask = async {
         let way = Way::to(client.low_level(), client.limits(), &address, &tries).await?;
-        way.batch(&rows, attempts).await.map(drop)
+        match way.batch(&rows, attempts).await? {
+            Told::Rows(_) => Ok(Ok(())),
+            Told::Unproven(unproven) => Ok(Err(unproven)),
+            Told::ProofLost(error) => Err(error),
+        }
     };
     with_origin(Origin::WatchPoll, ask).await
 }

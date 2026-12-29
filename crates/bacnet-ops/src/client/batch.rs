@@ -651,8 +651,7 @@ async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     };
     let ack = send(sending, to.device, origin, request).await?;
     let results = ack.list_of_read_access_results;
-    let (proof, rows) = matching::matched(to.proof, batch, results);
-    Ok((to.judge(&proof), rows))
+    Ok(matching::matched(to.proof, batch, results))
 }
 
 /// What a ReadPropertyMultiple for `batch` asks for: `proof` first, which no

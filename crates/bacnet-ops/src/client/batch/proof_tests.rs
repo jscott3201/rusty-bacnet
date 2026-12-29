@@ -15,12 +15,13 @@ use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::{AbortReason, ErrorClass, RejectReason};
 use bacnet_types::request_settings::RequestSettings;
 
-use super::super::isolate::{self, Isolated, Way};
+use super::super::isolate::{self, Isolated, Probes, Way};
 use super::super::{Cut, MAX_BATCH_PROPERTIES, Missing, Room, batches, specifications};
 use super::*;
 use crate::client::Client;
 use crate::client::read_many_tests::{Script, Service, scripted, scripted_request};
 use crate::client::tests::{LAB, lab_at, lab_on, lab_with, stop};
+use crate::client::tries::Tries;
 use crate::format::RawRow;
 use crate::limits::RequestLimits;
 
@@ -30,10 +31,7 @@ pub(super) const UNITS: PropertyIdentifier = PropertyIdentifier::UNITS;
 const NAME: PropertyIdentifier = PropertyIdentifier::OBJECT_NAME;
 
 /// Every value of the other device's.
-const FOREIGN: f32 = 99.0;
-
-/// The key of the probes, which is no row's.
-pub(super) const PROBE: usize = usize::MAX;
+pub(super) const FOREIGN: f32 = 99.0;
 
 pub(super) type Link = fn(LoopbackTransport) -> TestTransport;
 
@@ -79,7 +77,7 @@ pub(super) fn rows(count: usize) -> Vec<BatchRow<usize>> {
     (0..count).map(|k| row(k, object(k), &[VALUE])).collect()
 }
 
-fn real(value: f32) -> Vec<u8> {
+pub(super) fn real(value: f32) -> Vec<u8> {
     [&[0x44][..], &value.to_be_bytes()].concat()
 }
 
@@ -197,7 +195,7 @@ pub(super) async fn read(
     let (tries, at) = (Tries::default(), lab_at());
     let way = Way::to(client.low_level(), client.limits(), &at, &tries).await;
     let way = way.unwrap().proving(proof());
-    let probes = proof().probes(PROBE, 2, false, tries.clone());
+    let probes = Probes::of_the_proof(2, false, tries.clone());
     let read = isolate::read(&way, Room::default(), rows, rpm, &probes).await;
     let went = went(&client);
     drop(way);
@@ -652,7 +650,7 @@ async fn an_unproven_read_teaches_no_fewer_attempts() {
     let (tries, at) = (Tries::default(), lab_at());
     let way = Way::to(client.low_level(), client.limits(), &at, &tries).await;
     let way = way.unwrap().proving(proof());
-    let probes = proof().probes(PROBE, 2, false, tries.clone());
+    let probes = Probes::of_the_proof(2, false, tries.clone());
     // The first is heard when sent again, the second is unclear, the third
     // is answered at once.
     for (unproven, needed) in [(None, 2), (Some(Unproven::Unclear), 2), (None, 1)] {

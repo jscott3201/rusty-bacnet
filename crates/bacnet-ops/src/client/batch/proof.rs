@@ -12,10 +12,10 @@
 //! - A ReadProperty can't carry it. Rows read so are *open* until the proof
 //!   holds in an answer after them, and one held in the same read before
 //!   the first of them. That may be the proof of a ReadPropertyMultiple; if
-//!   none comes the proof is asked alone, before and after. The first one
-//!   asked for alone after them decides: left unanswered, with the attempts
-//!   any request of the read has, it drops them, and a later one that holds
-//!   brings none back.
+//!   none comes the proof is asked alone, before and after. **The first one
+//!   asked for after them decides**, alone or in a ReadPropertyMultiple:
+//!   left unanswered, with the attempts any request of the read has, it
+//!   drops them, and a later one that holds brings none back.
 //! - A batch that the device fails as a whole may have failed for the
 //!   proof's sake, by a device without that Device object. So the proof is
 //!   asked alone before anything else is made of the failure: only once it
@@ -25,11 +25,17 @@
 //! why ([`Unproven`]). The rows after [`Batched::rows`] were not read, or
 //! read without a proof and dropped. If another device answered, no row is
 //! given at all, and nothing the read learnt of the device's service or
-//! sizes: it was learnt of a device that isn't there any more. The proof
+//! sizes: it was learnt of a device that isn't there any more. How often a
+//! request has to be sent is learnt with a proof only
+//! ([`Tries::proving`](crate::client::tries::Tries::proving)). The proof
 //! asked alone and left unanswered is a silent device
 //! ([`Batched::stopped`]); a read that goes on past that
 //! ([`isolate`](super::isolate)) has the proof for its probe, which tells
 //! that the device is there and which it is.
+//!
+//! Another device may answer for whatever Device object is asked for under
+//! its own identifier. That matches no request, but says as much as a value
+//! that names another one: it isn't the device ([`Unproven::Refuted`]).
 //!
 //! **A row that reads the same.** A row may read what the proof reads. It
 //! isn't asked for twice, as two equal references need two elements
@@ -38,19 +44,18 @@
 //! By ReadProperty, a device exchanged and exchanged back between the two
 //! proofs isn't seen.
 
-use bacnet_client::client::BACnetClient;
 use bacnet_client::client::outcome::Origin;
+use bacnet_client::client::{BACnetClient, Station};
 use bacnet_encoding::primitives::encode_app_object_id;
+use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
-use bacnet_types::enums::{ErrorCode, ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{ConfirmedServiceChoice, ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::{Bytes, BytesMut};
 
-use super::isolate::{Ask, Goes, Probes, Question};
 use super::{Asked, BatchRow, Batched, Read, Sending, To, Unanswered, contact, rpm_batch, send};
-use crate::client::tries::Tries;
 use crate::client::{failed_locally, unreachable};
 use crate::format::{PropertyError, decode_all};
 
@@ -68,7 +73,7 @@ pub(crate) struct Proof {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unproven {
     /// Another device is there: it has no such Device object, or answered
-    /// with another identifier.
+    /// with another identifier, be it as the object the value is of.
     Refuted,
     /// The answer says neither: another error, no identifier, or nothing
     /// for the proof.
@@ -76,7 +81,7 @@ pub(crate) enum Unproven {
 }
 
 /// Whether a proof held.
-pub(super) type Proved = Result<(), Unproven>;
+pub(crate) type Proved = Result<(), Unproven>;
 
 /// What the device answered to a batch.
 #[derive(Debug)]
@@ -121,38 +126,25 @@ impl Proof {
         }
     }
 
-    /// The proof as an ask by itself, named `key`.
-    pub(crate) fn ask<K>(self, key: K) -> Ask<K> {
-        Ask {
-            key,
-            object: self.device,
-            property: READS,
-        }
-    }
-
-    /// The proof as the only probe of a device whose requests have to be
-    /// sent as often as `tries` say, `count` times at most and named `key`;
-    /// the last with every attempt the client's settings allow if `in_full`.
-    pub(crate) fn probes<K>(self, key: K, count: usize, in_full: bool, tries: Tries) -> Probes<K> {
-        Probes {
-            question: Some(Question {
-                ask: self.ask(key),
-                goes: Goes::First,
-            }),
-            targets: Vec::new(),
-            doubtful: Vec::new(),
-            count,
-            in_full,
-            unheard: Vec::new(),
-            tries,
-        }
-    }
-
     /// The value of a proof that held.
     pub(super) fn value(self) -> Bytes {
         let mut value = BytesMut::new();
         encode_app_object_id(&mut value, &self.device);
         value.freeze()
+    }
+
+    /// Whether the proof holds in `answer`, which names `device` as the
+    /// object it is of. One that names another Device object is another
+    /// device's word if it gives that one's identifier, and never the proof.
+    pub(super) fn judge_of(
+        self,
+        device: ObjectIdentifier,
+        answer: &Result<Bytes, PropertyError>,
+    ) -> Proved {
+        match self.judge(answer) {
+            Ok(()) if device != self.device => Err(Unproven::Unclear),
+            proved => proved,
+        }
     }
 
     /// Whether the proof holds in `answer`, the device's to what it reads.
@@ -171,13 +163,67 @@ impl Proof {
     }
 }
 
-impl To<'_> {
-    /// Whether `answer`, the device's to the proof these requests carry,
-    /// holds it; it does if they carry none.
-    pub(super) fn judge(&self, answer: &Result<Bytes, PropertyError>) -> Proved {
-        self.proof.map_or(Ok(()), |proof| proof.judge(answer))
+impl Proof {
+    /// One ReadProperty of it by `path`. The answer is as the device gave it:
+    /// the client's own [`read_property`](BACnetClient::read_property)
+    /// refuses one that names another object, which is what another device
+    /// may answer.
+    ///
+    /// # Errors
+    ///
+    /// The request's failure.
+    pub(super) async fn read<T: TransportPort + 'static>(
+        self,
+        client: &BACnetClient<T>,
+        path: &Station,
+    ) -> Result<ReadPropertyACK, Error> {
+        let (property_identifier, property_array_index) = READS;
+        let mut request = BytesMut::new();
+        ReadPropertyRequest {
+            object_identifier: self.device,
+            property_identifier,
+            property_array_index,
+        }
+        .encode(&mut request);
+        let service = ConfirmedServiceChoice::READ_PROPERTY;
+        let answer = client.confirmed_request(path, service, &request).await?;
+        ReadPropertyACK::decode(&answer)
     }
 
+    /// Whether it held in what came of that, sent as `sending` says: what
+    /// the answers before it taught counts with it.
+    ///
+    /// # Errors
+    ///
+    /// The device's silence, or the client's own failure.
+    pub(super) fn came(
+        self,
+        sending: Sending<'_>,
+        read: Result<ReadPropertyACK, Error>,
+    ) -> Result<Proved, Error> {
+        let proved = match read {
+            Ok(ack) if (ack.property_identifier, ack.property_array_index) == READS => {
+                let value = Ok(Bytes::from(ack.property_value));
+                self.judge_of(ack.object_identifier, &value)
+            }
+            Ok(_) => Err(Unproven::Unclear),
+            Err(error) if unreachable(&error) || failed_locally(&error) => return Err(error),
+            Err(error) => self.judge(&Err(PropertyError::from(error))),
+        };
+        teaches(sending, proved);
+        Ok(proved)
+    }
+}
+
+/// What the answers to requests sent as `sending` says taught of the device
+/// counts, or doesn't, by the proof it gave: `proved`.
+fn teaches((_, tries): Sending<'_>, proved: Proved) {
+    if let Some((tries, _)) = tries {
+        tries.proved(proved.is_ok());
+    }
+}
+
+impl To<'_> {
     /// The value a row's reference to `asked` of `object` has from the proof
     /// these requests carry, if that reads the same.
     pub(super) fn proof_value(&self, object: ObjectIdentifier, asked: Asked) -> Option<Bytes> {
@@ -201,17 +247,11 @@ pub(super) async fn prove<T: TransportPort + 'static>(
     let Some(proof) = to.proof else {
         return Ok(Ok(()));
     };
-    let (object, (property, index)) = proof.reference();
     let request = || {
         contact::goes_by(to.device, to.path);
-        client.read_property(to.path, object, property, index)
+        proof.read(client, to.path)
     };
-    let answer = match send(sending, to.device, origin, request).await {
-        Ok(ack) => Ok(Bytes::from(ack.property_value)),
-        Err(error) if unreachable(&error) || failed_locally(&error) => return Err(error),
-        Err(error) => Err(PropertyError::from(error)),
-    };
-    Ok(proof.judge(&answer))
+    proof.came(sending, send(sending, to.device, origin, request).await)
 }
 
 /// One ReadPropertyMultiple for `batch`, with the proof of `to` if it has
@@ -231,8 +271,13 @@ pub(super) async fn batch<K: Copy, T: TransportPort + 'static>(
     origin: Option<Origin>,
 ) -> Result<Told<K>, Error> {
     let failure = match rpm_batch(client, sending, to, batch, origin).await {
-        Ok((Ok(()), rows)) => return Ok(Told::Rows(rows)),
-        Ok((Err(unproven), _)) => return Ok(Told::Unproven(unproven)),
+        Ok((proved, rows)) => {
+            teaches(sending, proved);
+            return Ok(match proved {
+                Ok(()) => Told::Rows(rows),
+                Err(unproven) => Told::Unproven(unproven),
+            });
+        }
         Err(error) => error,
     };
     if to.proof.is_none() || unreachable(&failure) || failed_locally(&failure) {
@@ -375,3 +420,11 @@ mod tests;
 #[cfg(test)]
 #[path = "proof_silence_tests.rs"]
 mod silence_tests;
+
+#[cfg(test)]
+#[path = "proof_verdict_tests.rs"]
+mod verdict_tests;
+
+#[cfg(test)]
+#[path = "proof_random_tests.rs"]
+mod random_tests;

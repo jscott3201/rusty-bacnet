@@ -43,7 +43,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
-use super::proof::Proof;
+use super::proof::{Proof, Proved, Unproven};
 use super::{BatchRow, Missing, Read};
 use crate::client::read::element_value;
 use crate::format::PropertyError;
@@ -139,8 +139,11 @@ impl Group {
     }
 }
 
-/// What `proof` and each row of `batch` read of `results`, the results of
-/// the answer to them. For the proof, what the answer holds for it. For a
+/// Whether `proof` holds in `results`, the results of the answer to it and
+/// to `batch`, and what each row of that read of them. The proof holds where
+/// there is none to give. It doesn't by an element that names another Device
+/// object, as another device may answer under its own identifier: that says
+/// so, if it gives that one's identifier and no row asked for it. For a
 /// row, an entry for each of its references ([`BatchRow::wanted`]), in
 /// order, one the answer holds nothing for being
 /// [`PropertyError::NoValue`]; or [`Missing`] when the answer holds nothing
@@ -149,7 +152,7 @@ pub(super) fn matched<K: Copy>(
     proof: Option<Proof>,
     batch: &[BatchRow<K>],
     results: Vec<ReadAccessResult>,
-) -> (Held, Read<K>) {
+) -> (Proved, Read<K>) {
     let mut references = Vec::new();
     // By object and property; the wildcard Device's by property alone.
     let mut named: HashMap<(ObjectIdentifier, PropertyIdentifier), Group> = HashMap::new();
@@ -226,9 +229,18 @@ pub(super) fn matched<K: Copy>(
         group.pair(&mut references, &mut elements, alone);
     }
     let mut references = references.into_iter();
-    let proof = proof
-        .and_then(|_| references.next()?.takes)
-        .unwrap_or(Err(PropertyError::NoValue));
+    let proved = proof.map_or(Ok(()), |proof| {
+        if let Some(held) = references.next().and_then(|own| own.takes) {
+            return proof.judge(&held);
+        }
+        // Another device may answer it under its own identifier.
+        let (_, (property, index)) = proof.reference();
+        let mut left = elements.iter().filter(|element| {
+            is_device(element.object) && (element.property, element.index) == (property, index)
+        });
+        left.find_map(|element| Some(proof.judge_of(element.object, element.holds.as_ref()?)))
+            .unwrap_or(Err(Unproven::Unclear))
+    });
     let rows = batch
         .iter()
         .map(|row| {
@@ -245,7 +257,7 @@ pub(super) fn matched<K: Copy>(
             (row.key, if answered { Ok(rows) } else { Err(Missing) })
         })
         .collect();
-    (proof, rows)
+    (proved, rows)
 }
 
 /// Whether `value`, which a device sent without an array index, can be

@@ -218,7 +218,11 @@ async fn a_start_that_may_take_a_slot_goes_after_the_cancels() {
 /// Probes that ended so, none lost before.
 fn probed(end: ProbeEnd<u32>) -> Probed<u32> {
     let missed = Vec::new();
-    Probed { missed, end }
+    Probed {
+        lost: 0,
+        missed,
+        end,
+    }
 }
 
 /// The device's silence was found: its first wait, of 10 s, begins.
