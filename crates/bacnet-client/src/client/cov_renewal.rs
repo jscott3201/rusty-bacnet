@@ -11,6 +11,11 @@ use tokio::time::{Instant as TokioInstant, sleep_until};
 mod task;
 mod turns;
 
+#[cfg(test)]
+mod schedule_tests;
+#[cfg(test)]
+mod turns_tests;
+
 use self::task::{Events, Renewals, Times};
 pub use self::turns::{DueRenewal, RenewalTurn, RenewalTurns, RenewalWait};
 

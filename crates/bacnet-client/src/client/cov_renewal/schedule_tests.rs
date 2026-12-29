@@ -2,14 +2,13 @@
 //! notifications say of the time that is left moves the next renewal, but
 //! never one that came before the last renewal was answered.
 
-use super::cov_renewal_tests::{
+use super::super::cov_renewal_tests::{
     analog_object, receive_local_subscribe_cov, send_local_simple_ack,
     send_unconfirmed_cov_notification,
 };
 use super::*;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::{ReceivedNpdu, TransportPort};
-use tokio::time::Instant as TokioInstant;
 
 const CLIENT: [u8; 1] = [0x31];
 const PEER: [u8; 1] = [0x32];

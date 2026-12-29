@@ -1065,11 +1065,7 @@ mod cov_notification_tests;
 #[cfg(test)]
 mod cov_renewal_routed_tests;
 #[cfg(test)]
-mod cov_renewal_schedule_tests;
-#[cfg(test)]
 mod cov_renewal_tests;
-#[cfg(test)]
-mod cov_renewal_turns_tests;
 #[cfg(test)]
 mod cov_tests;
 #[cfg(test)]

@@ -2,11 +2,9 @@
 //! renewals wait for theirs and hold it until their answer, the first request
 //! goes without one, and one that comes too late sends nothing.
 
-use super::cov_renewal_schedule_tests::{Bench, LIFETIME, options};
+use super::schedule_tests::{Bench, LIFETIME, options};
 use super::*;
-use bacnet_types::sync::MutexExt;
 use std::num::NonZeroU8;
-use std::sync::Mutex as StdMutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// One renewal at a time, and in so many turns if it isn't answered.
