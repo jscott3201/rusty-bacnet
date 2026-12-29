@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::super::gate::{DeviceGate, Queued};
 use super::super::path::{Path, Rank, Wait};
-use super::super::rates::Rate;
+use super::super::rates::{Could, Rate};
 use super::choice::patience;
 use super::{
     AT_ONCE, After, CLAIMS, Choice, Chosen, Entry, GRACE, Hold, Key, Lane, Left, Stage, State, of,
@@ -703,11 +703,17 @@ impl State {
         let unit = key.rank.is_units();
         let lanes = self.lanes.values();
         let ahead = entry.went_ahead;
-        let could = ahead || unit && lanes.clone().any(|lane| self.others_could(lane, now));
+        let could = |lanes: &mut dyn Iterator<Item = &Lane>| {
+            let could = |lane| self.others_could(lane, now);
+            let all = lanes.filter(|_| unit).map(could);
+            all.fold(Could::default(), |all, there| Could {
+                renewal: all.renewal || there.renewal,
+                other: all.other || there.other || ahead,
+            })
+        };
         let waits = unit && lanes.clone().any(|lane| self.others_wait(lane));
         let lane = self.lanes.get(&network);
-        let there = lane.is_some_and(|lane| self.others_could(lane, now));
-        let could_there = ahead || unit && there;
+        let (could, could_there) = (could(&mut lanes.clone()), could(&mut lane.into_iter()));
         let waits_there = lane.is_some_and(|lane| self.others_wait(lane));
         self.all.takes(now, key.rank, could, waits);
         let lane = self.lane(network);

@@ -5,10 +5,22 @@
 //! **Three of four places are theirs** while others wait too, from the moment
 //! that one is due ([`in_a_row`]); the fourth goes to one of the others, so
 //! polls always go on. The others are all that are no unit's and could go
-//! now. A unit goes before both, and what it owes is paid by either. Each
-//! rate and each path counts for itself. The global rate chooses the network
-//! by that, and one with a rate or a path of its own who goes there. Behind a
-//! router a renewal that was left unanswered ends their row.
+//! now. Each rate and each path counts for itself. The global rate chooses
+//! the network by that, and one with a rate or a path of its own who goes
+//! there. Behind a router a renewal that was left unanswered ends their row.
+//!
+//! **Beside units** a renewal goes where another request would, and its place
+//! counts for nobody: it pays nothing of what units owe, and it isn't the one
+//! that goes after eight places of units in a row. What was next is next
+//! after it. So units and the other requests share what renewals leave, half
+//! each: where renewals paid for the others, 1,000 subscriptions left polls
+//! 1.25 of ten places a second beside units one after another, and units 5.
+//! A place of theirs that no other request can use is a unit's, if one waits.
+//!
+//! Between two requests of a unit that has begun only one goes, a renewal or
+//! another. That is so after eight, and after each one while an urgent
+//! renewal could go ([`is_full`](super::queue::renewals::is_full)). A unit
+//! behind a router has its network to itself all the same.
 //!
 //! **In front is** one that is urgent, half of its margin after it was due
 //! ([`Rank::Urgent`]), and of these the one whose subscription ends first; of
@@ -57,11 +69,12 @@ impl Renewals {
         self.0 < in_a_row(rank)
     }
 
-    /// A request of `rank` went.
-    pub(super) fn went(&mut self, rank: Rank) {
+    /// A request of `rank` went. One of a unit's takes the place after their
+    /// row if no `other` could.
+    pub(super) fn went(&mut self, rank: Rank, other: bool) {
         if rank.is_renewal() {
             self.0 = self.0.saturating_add(1);
-        } else if !rank.is_units() {
+        } else if !rank.is_units() || !other && !self.go_on(rank) {
             self.0 = 0;
         }
     }

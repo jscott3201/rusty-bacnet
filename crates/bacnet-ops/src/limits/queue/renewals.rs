@@ -1,6 +1,7 @@
 //! The renewals that wait ([`renewals`](super::super::renewals), #3241): which
-//! of them could go, when they are urgent, and what they cost their devices'
-//! other requests. All of it runs under the queue's lock.
+//! of them could go, when they are urgent, what they cost their devices' other
+//! requests, and when one goes beside units. All of it runs under the queue's
+//! lock.
 
 use std::sync::Arc;
 
@@ -8,7 +9,9 @@ use tokio::time::Instant;
 
 use super::super::gate::DeviceGate;
 use super::super::path::Rank;
-use super::{Ask, Entry, GaveWay, Hold, Key, Lane, State};
+use super::super::rates::Rate;
+use super::choice::Others;
+use super::{Ask, Entry, GaveWay, Hold, Key, Lane, ROW, State};
 
 /// How many urgent renewals may cost a request of their device a place, from
 /// when it came until it goes: then none goes before it any more. One that
@@ -196,4 +199,21 @@ impl State {
             }
         }
     }
+}
+
+/// Whether one of these `others`, which could go, holds a unit back at `rate`:
+/// not if they are renewals that had all their places in a row there.
+pub(super) fn hold_back(rate: &Rate, mut others: impl Iterator<Item = Others>) -> bool {
+    let go_on = |renewal: Key| rate.renewals.go_on(renewal.rank);
+    others.any(|there| there.other.is_some() || there.renewal.is_some_and(go_on))
+}
+
+/// Whether one of these `others` goes at `rate` though a unit has begun, as
+/// units had as many places in a row there as they get: one while an urgent
+/// renewal could go, or a long unit would leave the renewals a place in nine
+/// for as long as it takes. Only one goes between two places of units.
+pub(super) fn is_full(rate: &Rate, others: impl Iterator<Item = Others> + Clone) -> bool {
+    let urgent = |there: Others| there.renewal.is_some_and(|key| key.rank == Rank::Urgent);
+    let row = if others.clone().any(urgent) { 1 } else { ROW };
+    rate.row >= row && !rate.between && hold_back(rate, others)
 }

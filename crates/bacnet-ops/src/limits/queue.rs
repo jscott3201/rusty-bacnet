@@ -16,11 +16,13 @@
 //! only when nothing is owed, or while none of them can. Then what the two
 //! units took isn't added up, so that no debt grows with the time that units
 //! follow one another ([`Rate`]). One that has begun goes on first, but after
-//! [`ROW`] places of units in a row another goes between. Nothing is owed any
-//! more once a place comes and no other waits for it, and no place stays
-//! empty for a debt. Both rates count for themselves. A unit that a younger
-//! one went before has its turn at places that are owed too, or it could
-//! wait without an end (#3290). [`State::choose`] has the order.
+//! [`ROW`] places of units in a row another goes between, and after each one
+//! while an urgent renewal could go. A renewal pays nothing of what is owed,
+//! and its place isn't that other's. Nothing is owed any more once a place
+//! comes and no other waits for it, and no place stays empty for a debt. Both
+//! rates count for themselves. A unit that a younger one went before has its
+//! turn at places that are owed too, or it could wait without an end (#3290).
+//! [`State::choose`] has the order.
 //!
 //! **Renewals** of subscriptions have three of four of the others' places
 //! while more wait ([`renewals`](super::renewals), #3241).
@@ -81,7 +83,8 @@ pub(super) const GRACE: Duration = Duration::from_millis(50);
 /// late for it.
 const AT_ONCE: usize = 64;
 
-/// After so many places of units in a row one that is no unit's goes.
+/// After so many places of units in a row one that is no unit's goes, but for
+/// [an urgent renewal](renewals::is_full).
 const ROW: u32 = 8;
 
 /// How long after its turn came a unit claims its device's gate, if that is

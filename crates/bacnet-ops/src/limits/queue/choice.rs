@@ -9,8 +9,10 @@ use tokio::time::Instant;
 
 use super::super::gate::DeviceGate;
 use super::super::path::{Path, Rank};
+use super::super::rates::Could;
 use super::super::renewals::Renewals;
-use super::{Entry, Hold, Key, Lane, ROW, State, of};
+use super::renewals::{hold_back, is_full};
+use super::{Entry, Hold, Key, Lane, State, of};
 
 /// Who takes the next place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +41,7 @@ pub(super) struct ForUnit {
 pub(super) struct Others {
     /// The first that is no renewal: by its number the network is in line
     /// for a place that is not a renewal's.
-    other: Option<Key>,
+    pub(super) other: Option<Key>,
     /// The renewal in front: for one that is.
     pub(super) renewal: Option<Key>,
     /// Who goes at either, where the network's own rate or path has turns of
@@ -48,6 +50,16 @@ pub(super) struct Others {
 }
 
 impl Others {
+    /// Only the one with `key`.
+    fn only(key: Key) -> Self {
+        let renewal = Some(key).filter(|key| key.rank.is_renewal());
+        Self {
+            other: Some(key).filter(|_| renewal.is_none()),
+            renewal,
+            own: None,
+        }
+    }
+
     /// `None` if there is nobody.
     fn some(self) -> Option<Self> {
         let any = self.other.or(self.renewal).or(self.own);
@@ -84,18 +96,24 @@ fn oldest(keys: impl IntoIterator<Item = Option<Key>>) -> Option<Key> {
 }
 
 impl Lane {
-    /// Whether what is owed on this network holds a new unit back for one of
-    /// `kind`, which could go on its `path`.
-    fn holds_unit(&self, path: &Path, kind: Rank) -> bool {
-        path.before_a_unit(kind) || self.rate.owed > 0
+    /// Whether what is owed at the rate of this network holds a new unit back
+    /// for `other`, which goes there else.
+    fn owes(&self, other: Key) -> bool {
+        self.rate.owed > 0 && hold_back(&self.rate, [Others::only(other)].into_iter())
+    }
+
+    /// Whether what is owed on this network holds a new unit back for `other`,
+    /// which could go on its `path`.
+    fn holds_unit(&self, path: &Path, other: Key) -> bool {
+        path.before_a_unit(other.rank.kind()) || self.owes(other)
     }
 
     /// Whether `other`, the first there that is no unit's, goes before a new
     /// unit there.
     pub(super) fn holds_unit_for(&self, other: Key) -> bool {
         match self.path.as_deref().filter(|_| other.rank != Rank::Free) {
-            Some(path) => self.holds_unit(path, other.rank.kind()),
-            None => self.rate.owed > 0,
+            Some(path) => self.holds_unit(path, other),
+            None => self.owes(other),
         }
     }
 
@@ -243,11 +261,11 @@ impl State {
             let others = others.some();
             let other = others.map(|others| others.first());
             if let Some(later) = oldest([there(Rank::Later), lane.head(Rank::Keeping)]) {
-                let between = other.filter(|_| lane.rate.row >= ROW);
+                let between = other.filter(|_| is_full(&lane.rate, others.into_iter()));
                 return (Some(for_unit(later, between.unwrap_or(later))), others);
             }
             let first = path.is_none().then(|| self.first_able(lane)).flatten();
-            let instead = other.filter(|_| lane.rate.owed > 0);
+            let instead = other.filter(|other| lane.owes(*other));
             let unit = first.map(|first| for_unit(first, instead.unwrap_or(first)));
             return (unit, others);
         };
@@ -268,7 +286,7 @@ impl State {
         let renewal = self.renewal(lane);
         let best = lane.on_path(path, renewal, watch);
         let unit = self.first_able(lane).map(|first| {
-            let instead = best.filter(|best| lane.holds_unit(path, best.rank.kind()));
+            let instead = best.filter(|best| lane.holds_unit(path, *best));
             for_unit(first, instead.unwrap_or(first))
         });
         (unit, all(renewal, lane.on_path(path, None, watch), best))
@@ -294,14 +312,15 @@ impl State {
         let ranks = [Rank::Watch, Rank::DoubtDue, Rank::SilentDue].into_iter();
         let rank = path.of_a_watch(ranks.filter(|rank| next(*rank).is_some()))?;
         let key = lane.on_path(path, self.renewal(lane), next(rank))?;
-        let unit = || self.first_able(lane).is_some() && !lane.holds_unit(path, key.rank.kind());
+        let unit = || self.first_able(lane).is_some() && !lane.holds_unit(path, key);
         (key.rank.waits() && lane.head(Rank::Later).is_none() && !unit()).then_some(key)
     }
 
     /// Who takes the next place, and when that comes; `None` if nobody that
     /// waits could take one. Of the networks whose place comes first:
     ///
-    /// 1. after [`ROW`] places of units in a row, one that is no unit's;
+    /// 1. after so many places of units in a row ([`is_full`]), one
+    ///    that is no unit's;
     /// 2. a later request of a unit that has begun;
     /// 3. the first of a new unit, if nothing is owed or no other could go;
     /// 4. the others: three renewals of subscriptions in a row while one that
@@ -341,23 +360,28 @@ impl State {
         let others = found.iter().filter_map(|f| Some((f.network, f.others?)));
         // Those that go between units: of the ones passed over if nobody else
         // can.
-        let other = self.of_all(others.clone().map(|(_, others)| others));
-        let between = || {
-            let there = passed_over
-                .iter()
-                .filter(|there| self.may_go_between(there));
-            other.or_else(|| self.of_all(there.map(|(_, others)| *others)))
+        let there = others.clone().map(|(_, others)| others);
+        let other = self.of_all(there.clone());
+        let (between, full) = match other {
+            Some(_) => (other, is_full(&self.all, there)),
+            None => {
+                let there = passed_over
+                    .iter()
+                    .filter(|there| self.may_go_between(there));
+                let there = there.map(|(_, others)| *others);
+                (self.of_all(there.clone()), is_full(&self.all, there))
+            }
         };
-        let full = self.all.row >= ROW;
-        let who = if let Some(between) = full.then(between).flatten() {
-            Some(between)
+        let who = if full && between.is_some() {
+            between
         } else {
             let units = found.iter().filter_map(|f| f.unit.map(|u| (f.network, u)));
             let later = units.clone().filter(|(_, unit)| unit.begun);
             let later = later.min_by_key(|(_, unit)| unit.number);
             let mut firsts: Vec<_> = units.filter(|(_, unit)| !unit.begun).collect();
             firsts.sort_unstable_by_key(|(_, unit)| unit.number);
-            let owed = self.all.owed > 0 && other.is_some();
+            let mut there = others.clone().map(|(_, others)| others);
+            let owed = self.all.owed > 0 && hold_back(&self.all, &mut there);
             let goes = |(network, unit): &(Option<u16>, ForUnit)| {
                 let settled = || self.lanes.get(network).is_some_and(Lane::is_settled);
                 let mut rivals = others.clone().chain(passed_over.iter().copied());
@@ -464,14 +488,18 @@ impl State {
         others.first().rank == Rank::Free || path.is_none_or(|path| !path.unit_next)
     }
 
-    /// Whether one of `lane` that is no unit's could go `now`, with its place
-    /// there and its gate.
-    pub(super) fn others_could(&self, lane: &Lane, now: Instant) -> bool {
+    /// Who of `lane` that is no unit's could go `now`, with its place there
+    /// and its gate.
+    pub(super) fn others_could(&self, lane: &Lane, now: Instant) -> Could {
+        if lane.rate.due().is_some_and(|due| due > now) {
+            return Could::default();
+        }
         let free = lane.path.as_deref().is_none_or(Path::is_free);
         let mut ranks = Rank::OTHERS.into_iter();
-        lane.rate.due().is_none_or(|due| due <= now)
-            && (ranks.any(|rank| (free || rank == Rank::Free) && lane.head(rank).is_some())
-                || free && self.renewal(lane).is_some())
+        Could {
+            renewal: free && self.renewal(lane).is_some(),
+            other: ranks.any(|rank| (free || rank == Rank::Free) && lane.head(rank).is_some()),
+        }
     }
 }
 

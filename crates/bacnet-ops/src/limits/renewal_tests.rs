@@ -304,6 +304,90 @@ async fn a_request_waits_for_one_renewal_of_its_device_or_three_urgent_ones() {
     }
 }
 
+/// While an urgent renewal could go, one of the others goes after each place
+/// of a unit, by the global rate or the network's own; three of four of these
+/// are renewals. With none that is urgent units have eight in a row before
+/// another request, and a renewal in its place doesn't count for it: only one
+/// goes between two of a unit, so after the unit's next one it is that
+/// request's turn as before. Behind a router nothing goes between the
+/// requests of a unit there.
+#[tokio::test(start_paused = true)]
+async fn beside_an_urgent_one_units_have_every_second_place() {
+    for (network, limits) in [0, 5].into_iter().flat_map(|n| tens(n).map(|all| (n, all))) {
+        for is_urgent in [false, true] {
+            let log = Log::new();
+            let device = at(network, 1);
+            let requests = row(&limits, &log, &device, 20, ms(20));
+            let unit = limits.together(&device, 9 * SECOND, requests);
+            let others = async {
+                tokio::time::sleep(ms(50)).await;
+                for device in 10..14 {
+                    poll(&limits, &log, at(network, device), "poll".into()).await;
+                }
+                for device in 20..29 {
+                    let renewal = match is_urgent {
+                        false => due_now(&limits, 60 * SECOND),
+                        true => urgent_now(&limits, 30 * SECOND),
+                    };
+                    waits(&limits, &log, at(network, device), "renewal", renewal).await;
+                }
+            };
+            let (unit, ()) = tokio::join!(unit, others);
+            unit.unwrap();
+            let names = log.names();
+            let went: String = names.iter().map(|name| &name[..1]).collect();
+            // The first went as nobody else was there.
+            let expected = match (network, is_urgent) {
+                (0, false) => ["u", "uuuuuuuur", "ururup", "uuuuuuuu"].concat(),
+                (0, true) => ["u", "urururup", "urururup", "urururuuuuup", "uuu"].concat(),
+                _ => "u".repeat(20),
+            };
+            assert_eq!(went, expected, "{network} {is_urgent}");
+            let places = log.elapsed().as_millis() as usize / 100;
+            assert_eq!(places, expected.len() - 1, "none stayed empty");
+            tokio::time::sleep(3 * SECOND).await;
+            nothing_left(&limits);
+        }
+    }
+}
+
+/// The place of a renewal counts for nobody. Units that follow each other and
+/// polls have what renewals leave, half each, by the global rate or by the
+/// network's own: as a renewal paid for the polls these had a third of what
+/// units did. Where no poll waits, the place after three renewals is a
+/// unit's, or it would wait for each that is due.
+#[tokio::test(start_paused = true)]
+async fn units_and_polls_have_half_each_of_what_renewals_leave() {
+    for (polls, expected) in [(60, "rrrpu"), (0, "rrru")] {
+        for limits in tens(0) {
+            let log = Log::new();
+            poll(&limits, &log, at(0, 1), "before".into()).await;
+            for device in 0..60 {
+                if device < polls {
+                    poll(&limits, &log, at(0, 100 + device), "poll".into()).await;
+                }
+                let margin = 600 * SECOND;
+                renewal(&limits, &log, at(0, 200 + device), "renewal", margin).await;
+            }
+            for device in 300..310 {
+                let (limits, log) = (Arc::clone(&limits), log.clone());
+                tokio::spawn(async move {
+                    let device = at(0, device);
+                    let requests = row(&limits, &log, &device, 1, ms(20));
+                    limits.together(&device, 9 * SECOND, requests).await
+                });
+                tokio::task::yield_now().await;
+            }
+            tokio::time::sleep(ms(4_050)).await;
+            let went: String = log.names().iter().map(|name| &name[..1]).collect();
+            // A unit that owes nothing goes first.
+            let expected = format!("bu{}", expected.repeat(10));
+            assert_eq!(went, expected[..went.len()], "{polls}");
+            assert_eq!(went.len(), 41, "none stayed empty");
+        }
+    }
+}
+
 /// Behind a router renewals have three of four turns of all that is no
 /// unit's, and take none from a watch's requests for an application's own:
 /// these two go in turn between them, as they do without renewals. A renewal
@@ -350,7 +434,7 @@ async fn reads_and_polls_go_in_turn_between_renewals_on_a_path() {
 async fn one_renewal_goes_where_a_network_is_kept_for_a_unit() {
     let limits = Arc::new(RequestLimits::new(10));
     let log = Log::new();
-    // It owes the others six places as it ends.
+    // It owes the others five places as it ends.
     let device = at(0, 1);
     let long = row(&limits, &log, &device, 6, ms(20));
     let long = limits.together(&device, 9 * SECOND, long);
@@ -375,8 +459,10 @@ async fn one_renewal_goes_where_a_network_is_kept_for_a_unit() {
     let (long, ()) = tokio::join!(long, there);
     long.unwrap();
     tokio::time::sleep(5 * SECOND).await;
-    let kept = "renewal poll poll poll poll unit renewal unit";
-    let expected = format!("{kept} renewal renewal poll renewal renewal poll");
+    // The renewals pay nothing of that. After the first unit one goes in the
+    // others' turn on the path, and one more as it is kept for the next.
+    let first = "renewal poll poll poll poll poll unit";
+    let expected = format!("{first} renewal renewal poll unit renewal renewal renewal");
     assert_eq!(log.names()[6..20].join(" "), expected);
     nothing_left(&limits);
 }

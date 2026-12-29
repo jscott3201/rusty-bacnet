@@ -355,7 +355,8 @@ impl Path {
             self.owed = Duration::ZERO;
             self.unit_next = false;
         }
-        self.renewals.went(rank);
+        // A unit's time there is paid by renewals too: none waits for more.
+        self.renewals.went(rank, true);
         self.out = Some(Out {
             turn,
             rank,
