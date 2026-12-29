@@ -656,10 +656,10 @@ impl State {
         let lane = self.lanes.get(&network);
         let there = lane.is_some_and(|lane| self.others_could(lane, now));
         let could_there = ahead || unit && there;
-        self.all.takes(now, unit, could, waits);
+        self.all.takes(now, key.rank, could, waits);
         let lane = self.lane(network);
         let waits_there = lane.any_waits(&Rank::OTHERS);
-        lane.rate.takes(now, unit, could_there, waits_there);
+        lane.rate.takes(now, key.rank, could_there, waits_there);
         if let (Some(path), Some(gate)) = (lane.path.as_deref_mut(), &entry.gate) {
             path.takes(id, key.rank, gate, now);
         }
@@ -700,7 +700,7 @@ impl State {
         let path = lane.path.as_deref_mut();
         let long = path.is_some_and(|path| path.ended(turn, Instant::now(), others, watch));
         if long {
-            lane.rate.owed = 0;
+            lane.rate.forgive();
         }
     }
 }

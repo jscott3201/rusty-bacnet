@@ -13,7 +13,9 @@
 //!
 //! **Units have half of the places while others wait.** A place that a unit
 //! takes while another could have gone is owed to those, and a new unit goes
-//! only when nothing is owed. One that has begun goes on first, but after
+//! only when nothing is owed, or while none of them can. Then what the two
+//! units took isn't added up, so that no debt grows with the time that units
+//! follow one another ([`Rate`]). One that has begun goes on first, but after
 //! [`ROW`] places of units in a row another goes between. Nothing is owed any
 //! more once a place comes and no other waits for it, and no place stays
 //! empty for a debt. Both rates count for themselves. A unit that a younger

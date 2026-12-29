@@ -543,6 +543,9 @@ mod queue_random_tests;
 mod share_tests;
 
 #[cfg(test)]
+mod debt_tests;
+
+#[cfg(test)]
 mod overtaken_tests;
 
 #[cfg(test)]

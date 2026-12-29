@@ -271,6 +271,8 @@ struct Count {
 /// the choice or after it, so nothing is said of that.
 fn judge_order(asked: &[Asked], what: &str) -> usize {
     let (mut owed, mut row) = (Count::default(), Count::default());
+    // What is owed of the places since the last unit began.
+    let mut since = Count::default();
     let mut judged = 0;
     // When anything came or ended.
     let instants = asked
@@ -332,7 +334,7 @@ fn judge_order(asked: &[Asked], what: &str) -> usize {
         };
         let own = Some(one).filter(|one| one.kind == Kind::Own);
         if idle || tie && !surely().chain(own).any(before) {
-            (owed.least, row.least) = (0, 0);
+            (owed.least, since.least, row.least) = (0, 0, 0);
         }
         let what = || format!("{what}: {one:?}, owed {owed:?}, in a row {row:?}");
         let later = waiting().any(|other| other.kind == Kind::Later);
@@ -382,17 +384,27 @@ fn judge_order(asked: &[Asked], what: &str) -> usize {
         let could_most = u32::from(tie || others().any(|other| other.of != one.of));
         let could_least = u32::from(!tie && surely().any(|other| other.of != one.of));
         if one.kind == Kind::Own {
-            owed.least = owed.least.saturating_sub(1);
-            owed.most = owed.most.saturating_sub(1);
+            for count in [&mut owed, &mut since] {
+                count.least = count.least.saturating_sub(1);
+                count.most = count.most.saturating_sub(1);
+            }
             row = Count::default();
         } else {
             // With no other in the queue nothing is owed any more. One that
             // waits for a device that is out, or that a unit may have
             // claimed, isn't there.
             let none_waits = !waiting().any(|other| other.kind == Kind::Own);
-            for count in [&mut owed, &mut row] {
+            if one.kind == Kind::First {
+                since = Count::default();
+            }
+            for count in [&mut since, &mut row] {
                 count.least += could_least;
                 count.most += could_most;
+            }
+            // The larger one is owed, not both.
+            owed.least = owed.least.max(since.least);
+            owed.most = owed.most.max(since.most);
+            for count in [&mut owed, &mut since, &mut row] {
                 if surely().next().is_none() {
                     count.least = 0;
                 }

@@ -16,7 +16,7 @@ use crate::watch::test_cases::by_case;
 
 /// What a task asks for again and again, from when.
 #[derive(Clone, Copy, PartialEq)]
-enum Asks {
+pub(super) enum Asks {
     /// Units of so many requests.
     Units(u64),
     Own,
@@ -29,7 +29,7 @@ enum Asks {
 /// How long the requests of a task waited: units for their first one. For
 /// polls the time from one to the next.
 #[derive(Default)]
-struct Waits {
+pub(super) struct Waits {
     went: Vec<Duration>,
     /// What waits still, or the last poll.
     since: Option<Instant>,
@@ -43,11 +43,11 @@ impl Waits {
     }
 }
 
-type Task = Arc<Mutex<Waits>>;
+pub(super) type Task = Arc<Mutex<Waits>>;
 
 /// Of `tasks` the longest wait, also of what waits still, and the fewest
 /// that went of one.
-fn of(tasks: &[Task]) -> (Duration, usize) {
+pub(super) fn of(tasks: &[Task]) -> (Duration, usize) {
     let all = tasks.iter().map(|task| {
         let waits = task.locked();
         let still = waits.since.map(|since| since.elapsed());
@@ -58,15 +58,15 @@ fn of(tasks: &[Task]) -> (Duration, usize) {
 }
 
 /// Tasks beside each other at one set of limits, until this is dropped.
-struct Lab {
-    limits: Arc<RequestLimits>,
+pub(super) struct Lab {
+    pub(super) limits: Arc<RequestLimits>,
     tasks: JoinSet<()>,
     /// Whether sizes, answers and pauses are random, up to what is given.
     random: bool,
 }
 
 impl Lab {
-    fn new(limits: RequestLimits, random: bool) -> Self {
+    pub(super) fn new(limits: RequestLimits, random: bool) -> Self {
         let limits = Arc::new(limits);
         Self {
             limits,
@@ -75,9 +75,32 @@ impl Lab {
         }
     }
 
+    /// So many local units of `requests` each that come now, to a device
+    /// each, until the last one is over.
+    pub(super) async fn all_at_once(&self, units: u32, requests: u64, answer: u64) {
+        let mut all = JoinSet::new();
+        for device in 1..=units {
+            let limits = Arc::clone(&self.limits);
+            all.spawn(async move {
+                let device = at(0, device);
+                let unit = async {
+                    for _ in 0..requests {
+                        let _turn = limits.turn(&device).await?;
+                        tokio::time::sleep(ms(answer)).await;
+                    }
+                    Ok::<_, TogetherError>(())
+                };
+                limits.together(&device, 3_600 * SECOND, unit).await
+            });
+        }
+        while let Some(unit) = all.join_next().await {
+            unit.unwrap().unwrap();
+        }
+    }
+
     /// `count` more tasks, which ask `devices` of `network`, answered after
     /// `answer` milliseconds each.
-    fn add(
+    pub(super) fn add(
         &mut self,
         count: u32,
         asks: Asks,
@@ -299,47 +322,47 @@ async fn a_unit_goes_on_beside_a_polled_path(answer: u64) {
 
 by_case!(a_unit_goes_on_beside_a_polled_path in POLLED: slow_answers, quick_answers);
 
+/// Whom 200 local units of nine that come at once keep from the path behind
+/// router 5: so many, and how often they want it. Before what units owe was
+/// limited the unit waited 244 s beside 30 polls, and 409 s beside the
+/// others.
+const BESIDE_THE_BURST: [(Asks, u32); 3] = [
+    (Asks::Polls(EVERY), 30),
+    // They want more of the path than there is.
+    (Asks::Polls(EVERY), 34),
+    (Asks::Own, 2),
+];
+
 /// 200 local units of nine that all come at once, beside a unit behind a
-/// router whose path is polled. Those that came before it go before it, as
-/// always, which takes 200 s with some polls between. Then the polls have
-/// what is owed to them, which is over 45 s later, and the unit goes on. No
-/// younger one went before it, so it has no turn before that.
-#[tokio::test(start_paused = true)]
-async fn a_unit_waits_for_all_that_came_before_it() {
-    let limits = RequestLimits::new(10);
-    let mut lab = Lab::new(limits, false);
+/// router whose path others want. Those that came before it go before it, as
+/// always, which takes 200 s with some of the others' requests between. Then
+/// it goes on after a few more of these: only what the last of the local
+/// units took is owed to them. No younger unit went before it, so it had no
+/// turn earlier.
+async fn a_unit_waits_for_all_that_came_before_it((asks, count): (Asks, u32)) {
+    let mut lab = Lab::new(RequestLimits::new(10), false);
     let ours = lab.add(1, Asks::Units(3), (5, 900..901), 50);
-    let polls = lab.add(30, Asks::Polls(EVERY), (5, 100..130), 150);
+    let others = lab.add(count, asks, (5, 100..100 + count), 150);
     tokio::time::sleep(30 * SECOND).await;
     let from = Instant::now();
-    let mut burst = JoinSet::new();
-    for device in 1..=200 {
-        let limits = Arc::clone(&lab.limits);
-        burst.spawn(async move {
-            let device = at(0, device);
-            let unit = async {
-                for _ in 0..9 {
-                    let _turn = limits.turn(&device).await?;
-                    tokio::time::sleep(ms(50)).await;
-                }
-                Ok::<_, TogetherError>(())
-            };
-            limits.together(&device, 3_600 * SECOND, unit).await
-        });
-    }
-    while let Some(unit) = burst.join_next().await {
-        unit.unwrap().unwrap();
-    }
+    lab.all_at_once(200, 9, 50).await;
     let took = from.elapsed();
     assert!(took <= 201 * SECOND, "{took:?}");
     let (_, times) = of(&ours);
     tokio::time::sleep(60 * SECOND).await;
     let (longest, now) = of(&ours);
-    assert!(longest <= took + 46 * SECOND, "{longest:?}, all {took:?}");
+    assert!(longest <= took + 2 * SECOND, "{longest:?}, all {took:?}");
     assert!(now > times + 10, "it goes on after them");
-    let (oldest, _) = of(&polls);
-    assert!(oldest <= 35 * SECOND, "{oldest:?}");
+    let (oldest, _) = of(&others);
+    assert!(oldest <= 40 * SECOND, "{oldest:?}");
 }
+
+by_case!(
+    a_unit_waits_for_all_that_came_before_it in BESIDE_THE_BURST:
+    thirty_polls_beside_the_burst,
+    more_polls_than_the_path_has_time_for,
+    two_readers_beside_the_burst,
+);
 
 /// Slow requests of the unit's there, beside quick ones that wait for the
 /// same path: it owes the path's time to these, and so waits the longer the

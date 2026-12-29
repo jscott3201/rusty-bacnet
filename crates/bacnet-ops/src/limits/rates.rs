@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::METER_WINDOW;
+use super::path::Rank;
 
 /// The spacing of `per_second` requests a second; zero for 0 (no cap).
 pub(super) fn spacing(per_second: u32) -> Duration {
@@ -98,10 +99,17 @@ pub(super) struct Rate {
     /// When the last request went. Kept without a spacing too: one that
     /// comes into force counts from it.
     last: Option<Instant>,
-    /// The places that units took while others could have had them, less
-    /// those that others took since.
+    /// The places that units owe to the others: those they took while another
+    /// could have gone, less those that others took since. The places of a
+    /// unit aren't added to what was owed as it began; the larger of the two
+    /// is owed. A new unit begins though places are owed where no other can
+    /// go at that moment, as behind a router whose path is busy. Added up,
+    /// ten minutes of local units made the next unit behind that router wait
+    /// for ten more.
     pub(super) owed: u32,
-    /// How many of those units took in a row.
+    /// The same, of the places taken since the last unit began.
+    since: u32,
+    /// How many places units took in a row while another could have gone.
     pub(super) row: u32,
 }
 
@@ -122,22 +130,32 @@ impl Rate {
 
     /// Nothing is owed any more.
     pub(super) fn settle(&mut self) {
-        self.owed = 0;
+        self.forgive();
         self.row = 0;
     }
 
-    /// A request takes its place `now`: one of a unit's or not (`unit`),
-    /// while another that is no unit's `could` have gone, or at least
-    /// `waits` for something.
-    pub(super) fn takes(&mut self, now: Instant, unit: bool, could: bool, waits: bool) {
+    /// Nothing is owed any more, but the row of units goes on.
+    pub(super) fn forgive(&mut self) {
+        self.owed = 0;
+        self.since = 0;
+    }
+
+    /// A request of `rank` takes its place `now`, while another that is no
+    /// unit's `could` have gone, or at least `waits` for something.
+    pub(super) fn takes(&mut self, now: Instant, rank: Rank, could: bool, waits: bool) {
         self.last = Some(now);
+        if rank == Rank::First {
+            self.since = 0;
+        }
         if self.interval.is_zero() {
             self.settle();
-        } else if !unit {
+        } else if !rank.is_units() {
             self.owed = self.owed.saturating_sub(1);
+            self.since = self.since.saturating_sub(1);
             self.row = 0;
         } else if could {
-            self.owed = self.owed.saturating_add(1);
+            self.since = self.since.saturating_add(1);
+            self.owed = self.owed.max(self.since);
             self.row = self.row.saturating_add(1);
         } else if !waits {
             self.settle();
