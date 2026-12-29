@@ -389,9 +389,11 @@ fn first_own(asked: &[Asked], device: u32, now: Instant) -> Option<&Asked> {
     let there = asked.iter().filter(|one| one.device == device);
     let mut there = there.filter(|one| {
         let gone = one.went.or(one.ended);
-        one.asked < now && gone.is_none_or(|gone| gone >= now)
+        one.asked <= now && gone.is_none_or(|gone| gone >= now)
     });
-    let first = there.clone().filter(|one| one.kind == Kind::Own);
+    // One that comes in this instant may be too late for it.
+    let own = |one: &&Asked| one.kind == Kind::Own && one.asked < now;
+    let first = there.clone().filter(own);
     let unit = there.any(|one| one.kind == Kind::First);
     first.min_by_key(|one| one.asked).filter(|_| !unit)
 }
@@ -410,7 +412,8 @@ fn adds_lost(asked: &[Asked], last: Instant, one: &Asked, tie: bool, lost: &mut 
         let Some(first) = first_own(asked, renewal.device, at) else {
             continue;
         };
-        let nobody_took_it = ended <= now && place < ended;
+        // Not one that `one` may have taken in the instant that this ended.
+        let nobody_took_it = ended < now && place < ended;
         let later = ended > now && !tie && one.kind == Kind::Own && first.asked < one.asked;
         if nobody_took_it || later {
             let to = lost.entry((first.of, first.asked)).or_default();

@@ -24,6 +24,8 @@ pub(super) struct Choice {
     /// The unit whose network was kept for it, and that a renewal goes before
     /// there.
     pub(super) before: Option<u64>,
+    /// Units owe the place, and somebody may have it who is none's.
+    pub(super) owed: bool,
 }
 
 /// For a unit that is next on its network, who goes: itself, or one that is
@@ -156,14 +158,15 @@ impl State {
     }
 
     /// Whether the gate of the unit whose first request `entry` is can be had
-    /// at once: nobody is out on it.
+    /// at once: nobody is out on it, and none of its renewals is next there.
     pub(super) fn can_be_had(&self, entry: &Entry) -> bool {
         let Some(gate) = &entry.gate else { return true };
         let waits = || {
             let waits = gate.waits().and_then(|id| self.entries.get(&id));
             waits.is_some_and(|waits| !waits.gave.to_unit)
         };
-        !gate.claimed() && (self.is_free(gate) || waits())
+        let can = !gate.claimed() && (self.is_free(gate) || waits());
+        can && !self.is_renewals_turn(entry.network, gate)
     }
 
     /// The first new unit on `lane` that has its gate or could have it.
@@ -253,10 +256,12 @@ impl State {
             let other = oldest([there(Rank::Own), there(Rank::Watch), free]);
             let renewal = path.is_none().then(|| self.renewal(lane)).flatten();
             let own = in_turn(&lane.rate.renewals, renewal, other);
+            let own = own.filter(|_| !lane.rate.interval.is_zero());
+            let stands = self.stands_for(own);
             let others = Others {
-                other,
+                other: oldest([other, stands]),
                 renewal,
-                own: own.filter(|_| !lane.rate.interval.is_zero()),
+                own,
             };
             let others = others.some();
             let other = others.map(|others| others.first());
@@ -270,10 +275,12 @@ impl State {
             return (unit, others);
         };
         let all = |renewal: Option<Key>, other: Option<Key>, best: Option<Key>| {
+            let own = oldest([best, free]);
+            let stands = self.stands_for(own);
             let others = Others {
-                other: oldest([other, free]),
+                other: oldest([other, free, stands]),
                 renewal,
-                own: oldest([best, free]),
+                own,
             };
             others.some()
         };
@@ -372,6 +379,8 @@ impl State {
                 (self.of_all(there.clone()), is_full(&self.all, there))
             }
         };
+        let mut there = others.clone().map(|(_, others)| others);
+        let owed = self.all.owed > 0 && hold_back(&self.all, &mut there);
         let who = if full && between.is_some() {
             between
         } else {
@@ -380,8 +389,6 @@ impl State {
             let later = later.min_by_key(|(_, unit)| unit.number);
             let mut firsts: Vec<_> = units.filter(|(_, unit)| !unit.begun).collect();
             firsts.sort_unstable_by_key(|(_, unit)| unit.number);
-            let mut there = others.clone().map(|(_, others)| others);
-            let owed = self.all.owed > 0 && hold_back(&self.all, &mut there);
             let goes = |(network, unit): &(Option<u16>, ForUnit)| {
                 let settled = || self.lanes.get(network).is_some_and(Lane::is_settled);
                 let mut rivals = others.clone().chain(passed_over.iter().copied());
@@ -406,6 +413,7 @@ impl State {
             rank: key.rank,
             at: soonest,
             before: before(key),
+            owed,
         })
     }
 

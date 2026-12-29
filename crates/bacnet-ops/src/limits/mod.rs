@@ -547,6 +547,9 @@ mod queue_random_tests;
 mod renewal_tests;
 
 #[cfg(test)]
+mod renewal_gate_tests;
+
+#[cfg(test)]
 mod share_tests;
 
 #[cfg(test)]

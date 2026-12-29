@@ -188,6 +188,9 @@ struct Entry {
     overtaken: bool,
     /// Its unit took the gate from one that could have gone in its place.
     went_ahead: bool,
+    /// Whose device's gate it took, as a renewal: it goes in the place of
+    /// that, which wouldn't be there without it.
+    instead_of: Option<Key>,
     /// Its unit, for which its network is kept, let a renewal go first there.
     let_go: bool,
     /// When its turn came and its device's gate was busy.
@@ -220,6 +223,7 @@ impl Entry {
             nested: false,
             overtaken: false,
             went_ahead: false,
+            instead_of: None,
             let_go: false,
             came: None,
             begun: None,
@@ -317,6 +321,8 @@ pub(super) struct State {
     urgent: BTreeSet<(Instant, u64)>,
     /// The renewals that are out.
     renewals_out: Vec<renewals::Out>,
+    /// The renewal that took its device's gate as its place came, last.
+    took_gate: Option<u64>,
     /// The last number given out, to a request or as an id.
     last: u64,
     chosen: Option<Chosen>,
@@ -433,6 +439,7 @@ impl Queue {
                 entries: HashMap::new(),
                 urgent: BTreeSet::new(),
                 renewals_out: Vec::new(),
+                took_gate: None,
                 last: 0,
                 chosen: None,
                 asked: Vec::new(),

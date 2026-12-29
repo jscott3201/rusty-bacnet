@@ -108,12 +108,6 @@ impl State {
             return;
         };
         entry.stage = Stage::Absent(asked);
-        if entry.key.rank.is_renewal() {
-            // It holds nothing as it waits.
-            let hold = std::mem::replace(&mut entry.hold, Hold::InLine);
-            after.lets_go(hold);
-            entry.gate.iter().for_each(|gate| gate.waits_no_more(id));
-        }
         // Also one that no place waits for any more: its task may be there,
         // and have been late only as others were quicker.
         after.wake(&mut entry.waker);
@@ -215,6 +209,7 @@ impl State {
                 self.asks_others(now, poller, after);
             }
         };
+        self.has_gate(self.chosen.map(|chosen| chosen.id), after);
         let in_doubt = self
             .lanes
             .values()
@@ -417,7 +412,7 @@ impl State {
             Some(choice) => match self.entries.get(&choice.id) {
                 Some(entry) if entry.key.rank == Rank::First => entry.key.number,
                 Some(entry) if entry.key.rank.is_units() => return false,
-                Some(entry) if self.all.owed > 0 => {
+                Some(entry) if choice.owed => {
                     instead = Some(entry.key);
                     u64::MAX
                 }
@@ -469,15 +464,25 @@ impl State {
                 changed = true;
                 continue;
             }
+            let (network, gate) = (entry.network, entry.gate.clone());
+            let units = gate.filter(|gate| gate.claimed());
+            if units.is_some_and(|gate| self.renewal_waits_at(network, &gate)) {
+                // It is told as the other unit ends.
+                self.entries.entry(id).and_modify(|entry| entry.came = None);
+                continue;
+            }
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
             let claims = *entry.came.get_or_insert(now) + CLAIMS;
             if claims <= now {
                 self.claims(id, after);
                 changed = true;
                 continue;
             }
-            if let Some(gate) = entry.gate.clone() {
-                self.keeper.wants(gate);
-            }
+            // Free, it is a renewal's next: asked for, it would come at once.
+            let gate = entry.gate.clone().filter(|gate| !self.is_free(gate));
+            gate.into_iter().for_each(|gate| self.keeper.wants(gate));
             self.again_at(claims);
         }
         changed
@@ -502,7 +507,10 @@ impl State {
         };
         if permit.is_none() {
         } else if renewal {
-            // Until it goes, a unit takes that, or a place goes on without it.
+            // Until it goes, a unit takes that, or it isn't the one that is
+            // chosen any more.
+            self.has_gate(None, after);
+            self.took_gate = Some(id);
             gate.waits_as(id);
             self.holds(id, Hold::Single(permit), after);
         } else {
@@ -550,12 +558,17 @@ impl State {
             return;
         };
         let claimed = matches!(hold, Hold::Claimed(_));
+        let gate = entry.gate.clone().filter(|_| claimed);
+        let network = entry.network;
         after.lets_go(std::mem::replace(&mut entry.hold, hold));
         after.wake(&mut entry.watcher);
         if claimed && entry.stage == Stage::AtGate {
             entry.stage = Stage::Waits;
-            let (network, key) = (entry.network, entry.key);
+            let key = entry.key;
             self.lane(network).waiting.insert(key);
+        }
+        if let Some(gate) = gate {
+            gate.set_renewal_next(self.renewal_waits_at(network, &gate));
         }
     }
 
@@ -582,10 +595,9 @@ impl State {
         waits: u64,
         after: &mut After,
     ) -> Option<OwnedSemaphorePermit> {
-        let there = self
-            .entries
-            .get(&waits)
-            .map(|entry| (entry.network, entry.key));
+        let waiting = self.entries.get(&waits);
+        let gave = waiting.is_some_and(|entry| entry.gave.to_unit);
+        let there = waiting.map(|entry| (entry.network, entry.key));
         let lane = |(network, key)| self.lanes.get(&network).zip(Some(key));
         let could = there
             .and_then(lane)
@@ -595,6 +607,8 @@ impl State {
             taker.went_ahead = could;
             if taker.key.rank.is_renewal() {
                 left = Left::Aside;
+                taker.instead_of = there.filter(|_| could).map(|(_, key)| key);
+                taker.gave.to_unit = gave;
             }
         }
         self.gives_gate(waits, left, after)
@@ -694,6 +708,7 @@ impl State {
         self.lane(network).home(key).remove(&key);
         if let Some(gate) = entry.gate.as_ref().filter(|_| key.rank.is_renewal()) {
             let gate = Arc::clone(gate);
+            gate.set_renewal_next(false);
             self.renewals_out.push(super::renewals::Out { key, gate });
         }
         if entry.due {

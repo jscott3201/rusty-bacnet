@@ -11,7 +11,7 @@ use super::super::gate::DeviceGate;
 use super::super::path::Rank;
 use super::super::rates::Rate;
 use super::choice::Others;
-use super::{Ask, Entry, GaveWay, Hold, Key, Lane, ROW, State};
+use super::{After, Ask, Entry, GaveWay, Hold, Key, Lane, ROW, State};
 
 /// How many urgent renewals may cost a request of their device a place, from
 /// when it came until it goes: then none goes before it any more. One that
@@ -80,10 +80,49 @@ impl State {
         renewals.find(|key| self.renewal_can(key)).copied()
     }
 
+    /// Whom the `renewal` stands for that goes next on its network, if it took
+    /// the gate from one: that one's place there is still why it goes.
+    pub(super) fn stands_for(&self, renewal: Option<Key>) -> Option<Key> {
+        self.entries.get(&renewal?.id)?.instead_of
+    }
+
     /// Whether any but a unit's waits on `lane`. A renewal that can't go
     /// doesn't count.
     pub(super) fn others_wait(&self, lane: &Lane) -> bool {
         lane.any_waits(&Rank::OTHERS) || self.renewal(lane).is_some()
+    }
+
+    /// The renewals in line on `network` for `gate`.
+    fn renewals_at(
+        &self,
+        network: Option<u16>,
+        gate: &Arc<DeviceGate>,
+    ) -> impl Iterator<Item = &Key> {
+        let lane = self.lanes.get(&network);
+        let renewals = lane.into_iter().flat_map(|lane| &lane.renewals);
+        renewals.filter(|key| {
+            let entry = self.entries.get(&key.id);
+            let of_it = entry.and_then(|entry| entry.gate.as_ref());
+            of_it.is_some_and(|of_it| Arc::ptr_eq(of_it, gate))
+        })
+    }
+
+    /// Whether a renewal is in line on `network` for `gate`. A unit doesn't
+    /// claim that then while another has it: one after another could keep the
+    /// renewals of their device from it without an end.
+    pub(super) fn renewal_waits_at(&self, network: Option<u16>, gate: &Arc<DeviceGate>) -> bool {
+        self.renewals_at(network, gate).next().is_some()
+    }
+
+    /// Whether one of those goes before a unit that comes to `gate`, as the
+    /// one before it had that while they waited: a unit goes before all of
+    /// them, and one of them before the next unit, as for another request that
+    /// [gave way to one](GaveWay::to_unit).
+    pub(super) fn is_renewals_turn(&self, network: Option<u16>, gate: &Arc<DeviceGate>) -> bool {
+        gate.is_renewal_next()
+            && self
+                .renewals_at(network, gate)
+                .any(|key| self.renewal_can(key))
     }
 
     fn renewal_can(&self, key: &Key) -> bool {
@@ -175,6 +214,20 @@ impl State {
             path.puts_back(turn);
         }
         choice.is_some_and(|choice| choice.id == key.id && choice.at <= now)
+    }
+
+    /// Of the renewals only the one that is `chosen` has its device's gate, if
+    /// it took that: another that was before it lets that go, as it holds
+    /// nothing while it waits.
+    pub(super) fn has_gate(&mut self, chosen: Option<u64>, after: &mut After) {
+        let Some(id) = self.took_gate.take_if(|id| Some(*id) != chosen) else {
+            return;
+        };
+        if let Some(entry) = self.entries.get_mut(&id) {
+            after.lets_go(std::mem::replace(&mut entry.hold, Hold::InLine));
+            (entry.instead_of, entry.gave.to_unit) = (None, false);
+            entry.gate.iter().for_each(|gate| gate.waits_no_more(id));
+        }
     }
 
     /// Those that have waited for half of their margins are urgent `now`.

@@ -43,6 +43,9 @@ pub(super) struct DeviceGate {
     /// The request that holds the permit and waits in the queue, by its
     /// number there; 0 for none.
     waits: AtomicU64,
+    /// A unit had the gate while a renewal waited for it, and none of those
+    /// went since: one does before the next unit.
+    renewal_next: AtomicBool,
     /// The device left the last request of the application's own unanswered,
     /// and has answered none since.
     silent: AtomicBool,
@@ -58,6 +61,7 @@ impl DeviceGate {
             gave_way: Mutex::default(),
             line: Mutex::default(),
             waits: AtomicU64::new(0),
+            renewal_next: AtomicBool::new(false),
             silent: AtomicBool::new(false),
         }
     }
@@ -134,6 +138,15 @@ impl DeviceGate {
         if self.waits() == Some(id) {
             self.waits.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Whether one of its renewals, if any waits, goes before the next unit.
+    pub(super) fn is_renewal_next(&self) -> bool {
+        self.renewal_next.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_renewal_next(&self, next: bool) {
+        self.renewal_next.store(next, Ordering::Relaxed);
     }
 
     pub(super) fn is_silent(&self) -> bool {

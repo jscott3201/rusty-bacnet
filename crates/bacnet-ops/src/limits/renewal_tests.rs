@@ -32,7 +32,7 @@ fn urgent_now(limits: &RequestLimits, left: Duration) -> Renewal {
 }
 
 /// One that is due now, `margin` before its subscription ends.
-fn due_now(limits: &RequestLimits, margin: Duration) -> Renewal {
+pub(super) fn due_now(limits: &RequestLimits, margin: Duration) -> Renewal {
     let now = Instant::now();
     Renewal {
         number: limits.number(),
@@ -65,7 +65,7 @@ async fn waits(
 }
 
 /// The same for one that is due now, `margin` before its subscription ends.
-async fn renewal(
+pub(super) async fn renewal(
     limits: &Arc<RequestLimits>,
     log: &Log,
     device: DeviceAddress,
@@ -579,7 +579,7 @@ async fn one_that_nobody_polls_holds_up_nobody_for_long() {
 }
 
 /// One poll of `future`.
-async fn futures_poll_once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Option<F::Output> {
+pub(super) async fn futures_poll_once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Option<F::Output> {
     std::future::poll_fn(|cx| {
         let polled = future.as_mut().poll(cx);
         std::task::Poll::Ready(match polled {
