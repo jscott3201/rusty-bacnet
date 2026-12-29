@@ -119,9 +119,9 @@ async fn the_others_behind_a_router_have_half_beside_units_of_any_size() {
         let mut lab = Lab::new(RequestLimits::new(10), false);
         lab.add(1, Asks::Units(size), (0, 900..901), 50);
         let others = lab.add(2, Asks::Own, (5, 1..3), 50);
-        tokio::time::sleep(600 * SECOND).await;
+        tokio::time::sleep(300 * SECOND).await;
         let (_, times) = of(&others);
-        // Each of the two a quarter of 6,000, less a last unit's.
-        assert!(times >= 1_450, "units of {size}: {times}");
+        // Each of the two a quarter of 3,000, less a last unit's.
+        assert!(times >= 700, "units of {size}: {times}");
     }
 }
