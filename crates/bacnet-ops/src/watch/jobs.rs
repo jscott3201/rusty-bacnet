@@ -139,7 +139,7 @@ pub(super) struct Asking {
 }
 
 /// The two asks of a point alone, after a request for several points and
-/// this one went unanswered ([`groups`](super::device::groups), #3254).
+/// this one went unanswered (`groups` in [`device`](super::device), #3254).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Round {
     /// Its first read. Left unanswered it says only whether the device is

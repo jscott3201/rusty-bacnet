@@ -5,7 +5,7 @@
 //! error of one property or object is that row's alone, and the question
 //! which device answers rides with them as in a poll. Each point then has a
 //! [`Started`] as from a start of its own. What a failed request leaves is
-//! the scheduler's to go on with ([`groups`](super::super::device::groups)):
+//! the scheduler's to go on with (`groups` in [`device`](super::super::device)):
 //!
 //! | The request | What is done here | What is left |
 //! |---|---|---|
