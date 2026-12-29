@@ -64,6 +64,8 @@ mod pics_source;
 mod router_application;
 #[path = "router_application_node.rs"]
 mod router_application_node;
+#[path = "router_application_node_paths.rs"]
+mod router_application_node_paths;
 #[path = "router_application_node_roles.rs"]
 mod router_application_node_roles;
 #[path = "router_discovery.rs"]

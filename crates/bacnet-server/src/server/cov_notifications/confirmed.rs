@@ -4,7 +4,7 @@
 use super::super::cov_notify_context::CovFanoutHandles;
 use super::*;
 use crate::cov::timed_store::{ClaimGuard, LodgedClaim};
-use crate::server::event_recipient_route::BroadcastStation;
+use crate::server::event_recipient_route::{BroadcastStation, answered_by_its_router};
 use crate::server::notification_transactions::NotificationReserveError;
 use bacnet_device_core::cov::{BeginRefusal, Delivery, PreparedCovCompletion};
 use bacnet_device_core::cov::{CovObservation, CovSubscriptionKey};
@@ -350,8 +350,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let hold_off = apdu_timeout * (u32::from(apdu_retries) + 1);
         // Every attempt to a routed subscriber goes through the router its
         // subscription came through, and only an answer from it counts
-        // (#2831).
-        if route.subscriber_network.is_some() {
+        // (#2831); on a router's application port the router's table picks
+        // the way instead (#3191).
+        if route.subscriber_network.is_some() && answered_by_its_router(&network) {
             operation.route_through(Some(&route.subscriber_mac));
         }
         ctx.notification_transactions.spawn(async move {

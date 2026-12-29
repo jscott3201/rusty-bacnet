@@ -31,7 +31,7 @@ use crate::router_application_node::{
 };
 
 /// The node's device instance.
-const NODE: u32 = 100;
+pub(crate) const NODE: u32 = 100;
 /// The device on network 2, where there is one.
 const REMOTE: u32 = 4321;
 /// The router's MAC on each network, and the one station's there.

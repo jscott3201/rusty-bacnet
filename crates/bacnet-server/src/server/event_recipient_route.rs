@@ -138,16 +138,31 @@ pub(super) struct ConfirmedRecipientRoute {
     pub(super) one_station: bool,
 }
 
+/// Whether the answer to a request sent through a router has to arrive from
+/// that router (#2831). Not on a router's application port, as for the
+/// client there: the port sends by the router's own table, whichever router
+/// a binding or a subscription was heard through, so the answer comes back
+/// from the table's (#3191).
+pub(super) fn answered_by_its_router<T: TransportPort + 'static>(
+    network: &NetworkLayer<T>,
+) -> bool {
+    network.transport().attached_networks().is_empty()
+}
+
 impl ConfirmedRecipientRoute {
     /// Record, on `operation`, the router every attempt on this route goes
     /// through, so only an answer arriving from it completes the request
     /// (#2831). A route to a station on this link, or one with no router
-    /// known, records nothing.
-    pub(super) fn record_next_hop(
+    /// known, records nothing, nor does any route on a router's application
+    /// port ([`answered_by_its_router`]).
+    pub(super) fn record_next_hop<T: TransportPort + 'static>(
         &self,
+        network: &NetworkLayer<T>,
         operation: &super::notification_transactions::NotificationOperation,
     ) {
-        if let Some((_, _, Some(router))) = &self.remote {
+        if let Some((_, _, Some(router))) = &self.remote
+            && answered_by_its_router(network)
+        {
             operation.route_through(Some(router));
         }
     }
