@@ -28,8 +28,10 @@ use super::RouterResponse;
 /// The most requests whose plans are kept; a new one past it pushes out
 /// the oldest. Twice the confirmed requests a server handles at once by
 /// default, since a node's server and its client answer from this one store
-/// (#3191): what the client is sent leaves the plans of the requests still
-/// open at the server alone.
+/// (#3191). That is room for the usual case and no guarantee: a segmented
+/// answer holds its request's plan until its last segment, and a request
+/// dropped at a full seat keeps one nobody uses. An answer whose plan was
+/// pushed out still goes, by the route in the router's table.
 pub(super) const CAPACITY: usize = 128;
 
 /// How long a plan is kept: far longer than a stack takes to answer.
