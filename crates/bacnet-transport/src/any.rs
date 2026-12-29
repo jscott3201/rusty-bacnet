@@ -773,49 +773,36 @@ mod tests {
         assert_eq!(any.local_receive_apdu_capacity(), 1476);
     }
 
-    /// Both methods of a router's attached links are forwarded through the
-    /// mixed transport (#3191): each variant answers as the transport it
-    /// wraps does.
+    /// The networks and data links the wrapped transport is attached to are
+    /// forwarded (#3291). Only a loopback told to by the test has any; the
+    /// other variants answer as the transport they wrap does.
     #[test]
     fn attached_links_are_forwarded_through_the_wrapper() {
-        let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 47808, Ipv4Addr::BROADCAST);
-        let (networks, links) = (
-            bip.attached_networks().to_vec(),
-            bip.attached_data_links().to_vec(),
-        );
-        let any: AnyTransport = bip.into();
-        assert_eq!(any.attached_networks(), networks);
-        assert_eq!(any.attached_data_links(), links);
-
-        let (serial, _) = LoopbackSerial::pair();
-        let mstp = MstpTransport::new(serial, MstpConfig::default());
-        let (networks, links) = (
-            mstp.attached_networks().to_vec(),
-            mstp.attached_data_links().to_vec(),
-        );
-        let any: AnyTransport = mstp.into();
-        assert_eq!(any.attached_networks(), networks);
-        assert_eq!(any.attached_data_links(), links);
-
-        let (loopback, _) = LoopbackTransport::pair(vec![1], vec![2]);
-        let (networks, links) = (
-            loopback.attached_networks().to_vec(),
-            loopback.attached_data_links().to_vec(),
-        );
+        let (mut loopback, _) = LoopbackTransport::pair(vec![1], vec![2]);
+        loopback.attached = (vec![1, 2], vec![DataLink::Bip, DataLink::Mstp]);
         let any: AnyTransport = loopback.into();
-        assert_eq!(any.attached_networks(), networks);
-        assert_eq!(any.attached_data_links(), links);
+        assert_eq!(any.attached_networks(), [1, 2]);
+        assert_eq!(any.attached_data_links(), [DataLink::Bip, DataLink::Mstp]);
 
+        let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 47808, Ipv4Addr::BROADCAST);
+        assert_no_attached_links(bip);
+        let (serial, _) = LoopbackSerial::pair();
+        assert_no_attached_links(MstpTransport::new(serial, MstpConfig::default()));
         #[cfg(feature = "ipv6")]
-        {
-            let bip6 = crate::bip6::Bip6Transport::new(std::net::Ipv6Addr::LOCALHOST, 47808, None);
-            let (networks, links) = (
-                bip6.attached_networks().to_vec(),
-                bip6.attached_data_links().to_vec(),
-            );
-            let any: AnyTransport = bip6.into();
-            assert_eq!(any.attached_networks(), networks);
-            assert_eq!(any.attached_data_links(), links);
-        }
+        assert_no_attached_links(crate::bip6::Bip6Transport::new(
+            std::net::Ipv6Addr::LOCALHOST,
+            47808,
+            None,
+        ));
+    }
+
+    /// `transport` reports no attached network or data link, and neither
+    /// does the mixed transport around it.
+    fn assert_no_attached_links(transport: impl TransportPort + Into<AnyTransport>) {
+        assert!(transport.attached_networks().is_empty());
+        assert!(transport.attached_data_links().is_empty());
+        let any: AnyTransport = transport.into();
+        assert!(any.attached_networks().is_empty());
+        assert!(any.attached_data_links().is_empty());
     }
 }

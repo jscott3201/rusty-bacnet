@@ -56,6 +56,10 @@ pub struct LoopbackTransport {
     broadcast_mac: Option<MacAddr>,
     /// Set by a stop, after which every send fails (#2617).
     stopped: AtomicBool,
+    /// The attached networks and data links a test has the link report, as
+    /// a router's application port does, to see a wrapper forward them.
+    #[cfg(test)]
+    pub(crate) attached: (Vec<u16>, Vec<DataLink>),
 }
 
 impl LoopbackTransport {
@@ -95,6 +99,8 @@ impl LoopbackTransport {
             carries_data_attributes: false,
             broadcast_mac: None,
             stopped: AtomicBool::new(false),
+            #[cfg(test)]
+            attached: Default::default(),
         }
     }
 
@@ -296,6 +302,16 @@ impl TransportPort for LoopbackTransport {
 
     fn local_mac(&self) -> &[u8] {
         &self.local_mac
+    }
+
+    #[cfg(test)]
+    fn attached_networks(&self) -> &[u16] {
+        &self.attached.0
+    }
+
+    #[cfg(test)]
+    fn attached_data_links(&self) -> &[DataLink] {
+        &self.attached.1
     }
 
     fn is_broadcast_mac(&self, mac: &[u8]) -> bool {
