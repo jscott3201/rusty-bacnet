@@ -92,6 +92,9 @@ pub(super) struct Started {
     pub(super) size: usize,
     /// It answered one of the point's alone, be it with a failure.
     pub(super) serves: bool,
+    /// What went unanswered, if anything did, asked for all it reads in one
+    /// ReadPropertyMultiple.
+    pub(super) whole: bool,
 }
 
 impl Started {
@@ -113,6 +116,7 @@ impl Started {
             naming: None,
             size: 0,
             serves: false,
+            whole: false,
         }
     }
 }
@@ -136,6 +140,8 @@ pub(super) struct Asking {
     /// Its place in the search of a group that went unanswered with it, if
     /// it was in one.
     pub(super) round: Option<Round>,
+    /// For the second: the first asked for all it reads in one request.
+    pub(super) whole: bool,
 }
 
 /// The two asks of a point alone, after a request for several points and
@@ -275,7 +281,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let wanted = First::of(&inner.options, point, shared.increment, asking.mute);
     let mut found = None;
     // A request for all of it at once is what went unanswered, if one did.
-    let mut whole = true;
+    let mut whole = asking.whole;
     let (mut size, mut serves) = (0, false);
     let first = match asking.round {
         // Its first round was that request.
@@ -385,6 +391,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
         naming,
         size,
         serves,
+        whole,
     }
 }
 

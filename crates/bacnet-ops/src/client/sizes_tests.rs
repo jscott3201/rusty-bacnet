@@ -12,7 +12,7 @@ use super::{Learnt, REMEMBERED_FOR, Sizes, Tester};
 fn misses(sizes: &mut Sizes, batches: &[usize]) -> Vec<Option<usize>> {
     let missed = batches
         .iter()
-        .map(|size| sizes.missed(*size, Instant::now()));
+        .map(|size| sizes.missed(*size, Instant::now(), Instant::now()));
     missed.collect()
 }
 

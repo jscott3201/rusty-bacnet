@@ -15401,17 +15401,26 @@ spread over all four requests of 52 points hold some up for 90 s. The rate of
 the client's requests, and polls that fall due meanwhile, add to that.
 
 **A device that drops every ReadPropertyMultiple** without a word, though it
-answers ReadProperty, is found out with three requests. As long as a device has
-answered none, the search begins with the point whose value the probe has just
-read: its whole first read, and if that goes unanswered, the one property the
-probe read, by ReadPropertyMultiple. If the device leaves that unanswered too
-and is still there, the client reads it by ReadProperty from then on, and tries
-one larger request after an hour. With the default settings, 20, 50 or 200
-points of such a device have their first values after 42 s, and with a timeout
-of 3 s and no retries after 12 s. If the probe read no point but asked which
-instance the device is, up to three points are asked by ReadProperty before
-their turn to find one that answers, and each that doesn't costs 12 s. A device
-that refuses the service with an answer is read so at once.
+answers ReadProperty, is found out with three requests, or four if the first
+two were for several points each. As long as a device has answered none, the
+search begins with the point whose value the probe has just read: its whole
+first read, and if that goes unanswered, the one property the probe read, by
+ReadPropertyMultiple. A point that watches one property and reads no other is
+asked for that one twice. If the device leaves all of them unanswered and is
+still there, the client reads it by ReadProperty only from then on, also a
+point's name or a single property, and tries one larger request after an hour.
+With the default settings, 20, 50 or 200 points of such a device have their
+first values after 42 s, and with a timeout of 3 s and no retries after 12 s.
+If the probe read no point but asked which instance the device is, up to three
+points are asked by ReadProperty before their turn to find one that answers,
+and each that doesn't costs 12 s. A device that refuses the service with an
+answer is read so at once.
+
+This is looked for only as long as the device has answered no
+ReadPropertyMultiple. If a device that did is replaced at its address by one
+that drops them, points added after that have the slow rounds: 20 of them have
+their values after about four minutes with the default settings. Those read
+before are polled as before after about 40 s.
 
 Points that start by themselves are asked for one at a time from the first:
 eight silent ones in front of all the others hold those up for about two

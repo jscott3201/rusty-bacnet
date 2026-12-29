@@ -1,0 +1,173 @@
+//! What requests lost by a healthy device teach of its size: nothing, up to
+//! one lost group and one lost ask.
+
+use std::sync::atomic::Ordering;
+
+use super::support::*;
+use super::*;
+use crate::device::test_bus::failure::Failure;
+use bacnet_types::enums::AbortReason;
+
+/// The device answers what it is asked for the first four points, and loses
+/// the first group with AI 5 and later one ask for each point of `alone` in
+/// its search, by whichever service. The points read one property, or two.
+async fn after_a_lost_group(
+    requests: Requests,
+    property: bool,
+    alone: &'static [u32],
+) -> Option<usize> {
+    let what = format!("{requests:?}, one property {property}, then {alone:?}");
+    let options = WatchOptions {
+        reads: match property {
+            true => support::alone(false),
+            false => two(SELDOM).reads,
+        },
+        ..two(SELDOM)
+    };
+    let mut watched = Watched::among((0, 80), options, (requests, 0), |_| {}).await;
+    let add = |watched: &mut Watched, of| match property {
+        true => watched.add_properties(of),
+        false => watched.add(of),
+    };
+    add(&mut watched, 1..=4);
+    settle().await;
+    let (mut group, mut left) = (Vec::new(), alone.to_vec());
+    watched.case.lab.silent(|quirk| {
+        quirk.by = Some(Box::new(move |ask: &Noted| {
+            let has = |n| ask.objects.iter().any(|(object, _)| *object == ai(n));
+            if ask.objects.len() > 1 {
+                // It, and its repeats.
+                if group.is_empty() && has(5) {
+                    group = ask.objects.clone();
+                }
+                return group == ask.objects;
+            }
+            let of = left.iter().position(|n| !group.is_empty() && has(*n));
+            of.map(|at| left.remove(at)).is_some()
+        }));
+    });
+    let from = Instant::now();
+    add(&mut watched, 5..=20);
+    all_live(&watched, 20, &what).await;
+    let asks = watched.asks(from).into_iter();
+    let lost = asks.filter(|ask| ask.lost && ask.inputs.len() == 1);
+    assert_eq!(lost.count(), alone.len(), "{what}");
+    tokio::time::sleep(2 * SELDOM).await;
+    let limit = limit(&watched);
+    watched.stop().await;
+    limit
+}
+
+/// The size the client goes by doesn't change for a lost group and a lost ask
+/// after it: neither if that was a ReadProperty, as it is for a point of one
+/// property, nor if it was the last of its round, which is settled before
+/// the group is. Two lost ReadProperty requests say no more than one.
+#[tokio::test(start_paused = true)]
+async fn a_lost_group_and_a_lost_ask_leave_the_size() {
+    for requests in REQUESTS {
+        for property in [false, true] {
+            let one: [&[u32]; 4] = [&[5], &[12], &[19], &[20]];
+            let two: &[&[u32]] = if property {
+                &[&[5, 12], &[19, 20]]
+            } else {
+                &[]
+            };
+            for alone in one.iter().chain(two) {
+                let limit = after_a_lost_group(requests, property, alone).await;
+                assert_eq!(limit, None, "{requests:?}, {property}, {alone:?}");
+            }
+        }
+    }
+}
+
+/// A healthy device is taken for one that drops the service after three lost
+/// requests in a row if it has one group, and after four if it has more:
+/// also if the points are read by ReadProperty alone.
+#[tokio::test(start_paused = true)]
+async fn a_wrong_guess_takes_three_lost_requests_or_four() {
+    for requests in REQUESTS {
+        for property in [false, true] {
+            let cases: [(u32, &'static [usize], bool); 4] = [
+                (12, &[1, 2], false),
+                (12, &[1, 2, 3], true),
+                (50, &[1, 2, 3], false),
+                (50, &[1, 2, 3, 4], true),
+            ];
+            for (count, which, wrong) in cases {
+                let what = format!("{requests:?}, one property {property}, {count}, {which:?}");
+                let options = |reads| WatchOptions {
+                    reads,
+                    ..two(SELDOM)
+                };
+                let watched = match property {
+                    true => {
+                        let options = options(alone(false));
+                        Watched::properties(count, options, requests, loses(which)).await
+                    }
+                    false => Watched::new(count, two(SELDOM), requests, loses(which)).await,
+                };
+                all_live(&watched, count, &what).await;
+                // Two lost groups may make the requests smaller all the same.
+                assert_eq!(limit(&watched) == Some(1), wrong, "{what}");
+                assert!(count > 16 || wrong || limit(&watched).is_none(), "{what}");
+                watched.stop().await;
+            }
+        }
+    }
+}
+
+/// A poll goes, and is answered by ReadPropertyMultiple, while the last step
+/// waits for its turn: the device takes the service, and that isn't asked.
+#[tokio::test(start_paused = true)]
+async fn a_poll_answered_meanwhile_is_the_last_step() {
+    let requests = REQUESTS[1];
+    let options = WatchOptions {
+        reads: alone(false),
+        ..polling()
+    };
+    let set = loses(&[1, 2, 4]);
+    let mut watched = Watched::among((0, 20), options, (requests, 0), set).await;
+    watched.add_properties(1..=1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Objects of ten properties each: three a group.
+    watched.add(2..=4);
+    all_live(&watched, 4, "polled").await;
+    tokio::time::sleep(EVERY / 2).await;
+    let asks = watched.asks(watched.from);
+    // The only one for one property is that poll.
+    let one = |ask: &&Ask| ask.service == RPM && ask.properties == 1;
+    let one: Vec<_> = asks.iter().filter(one).collect();
+    assert!(
+        matches!(one[..], [poll] if poll.question && !poll.lost),
+        "{asks:?}"
+    );
+    assert_eq!(limit(&watched), None);
+    watched.stop().await;
+}
+
+/// The client's own link fails between two properties of a row that is read
+/// one at a time, its answer being too large: half a row is none, and the
+/// point's first values are whole.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_fails_in_a_row_leaves_no_half_of_it() {
+    let late = Duration::from_millis(100);
+    for halves in 0..8 {
+        let set = |case: &Case| {
+            let failure = Failure::Abort(AbortReason::SEGMENTATION_NOT_SUPPORTED);
+            *case.lab.quirks.rpm_above.lock().unwrap() = Some((0, failure));
+            case.lab.quirks.late.lock().unwrap().all = late;
+        };
+        let watched = Watched::new(3, two(SELDOM), REQUESTS[1], set).await;
+        let unsent = &watched.case.lab.quirks.unsent_reads;
+        tokio::time::sleep(late / 2 + halves * late).await;
+        unsent.store(true, Ordering::Relaxed);
+        tokio::time::sleep(5 * late).await;
+        for lease in &watched.leases {
+            let snapshot = lease.snapshot();
+            let half = snapshot.rows.iter().any(|(_, value)| value.is_ok())
+                && snapshot.rows.iter().any(|(_, value)| value.is_err());
+            assert!(!half, "after {halves}: {}", said(lease));
+        }
+        watched.stop().await;
+    }
+}

@@ -75,6 +75,7 @@ use tokio::time::Instant;
 use super::super::jobs::group::{Asking, Grouped, Lost, Member};
 use super::super::jobs::{Outcome, Round, group};
 use super::super::support::{CovSupport, NameAnswer};
+use super::slots::Slots;
 use super::{Device, Done, Job, Mode, Op};
 use crate::client::batch::{MAX_BATCH, Room, joined};
 use crate::limits::charged;
@@ -96,6 +97,8 @@ pub(super) struct Search {
 /// A group that went unanswered, the points of it still to be settled.
 #[derive(Debug)]
 struct Group {
+    /// When it was given up.
+    at: Instant,
     /// How many properties it asked for, for as long as each of its points
     /// that was asked since answered alone, and no request as large was
     /// answered.
@@ -103,9 +106,18 @@ struct Group {
     /// The question which instance the device is rode in it.
     rode: bool,
     first: BTreeSet<u32>,
-    /// Each with the most properties the device answered at once since the
-    /// point's first ask alone was lost.
-    second: BTreeMap<u32, usize>,
+    second: BTreeMap<u32, Once>,
+}
+
+/// The first ask of a point alone, which went unanswered.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Once {
+    /// When it was given up.
+    pub(super) at: Instant,
+    /// It asked for all the point reads in one ReadPropertyMultiple.
+    pub(super) whole: bool,
+    /// The most properties the device answered at once since.
+    pub(super) answered: usize,
 }
 
 impl Search {
@@ -135,17 +147,17 @@ impl Search {
     pub(super) fn answered(&mut self, size: usize) {
         for group in &mut self.groups {
             group.size = group.size.filter(|lost| *lost > size);
-            for most in group.second.values_mut() {
-                *most = size.max(*most);
+            for once in group.second.values_mut() {
+                once.answered = size.max(once.answered);
             }
         }
     }
 
-    /// The most properties the device answered at once since the first ask of
-    /// the point of `process` alone was lost.
-    pub(super) fn answered_since(&self, process: u32) -> usize {
-        let mut since = self.groups.iter().filter_map(|g| g.second.get(&process));
-        since.next().copied().unwrap_or(0)
+    /// The first ask of the point of `process` alone, if it waits for its
+    /// second.
+    pub(super) fn asked(&self, process: u32) -> Option<Once> {
+        let mut asked = self.groups.iter().filter_map(|g| g.second.get(&process));
+        asked.next().copied()
     }
 
     /// Whether no group is searched.
@@ -176,7 +188,8 @@ impl Search {
 impl<T: TransportPort + 'static> Device<T> {
     /// The start of `process` as one of several in a request within `room`:
     /// the one place that says which points can share one. `None` if it can't.
-    fn member(&self, process: u32, room: Room) -> Option<Member> {
+    /// `slots` are the device's subscriptions, if they are capped.
+    fn member(&self, process: u32, room: Room, slots: Option<&Slots>) -> Option<Member> {
         let options = &self.inner.options;
         let row = self.rows.get(&process)?;
         let shared = &row.shared;
@@ -188,7 +201,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Outcome::PollOnly
         } else if known == CovSupport::Refused {
             Outcome::Refused
-        } else if !self.may_subscribe(process) {
+        } else if slots.is_some_and(|slots| !slots.has_for(process)) {
             Outcome::Capped
         } else {
             return None;
@@ -204,7 +217,10 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.search.round(process).is_some() || self.inner.client.refused_rpm(&self.address) {
             return Vec::new();
         }
-        let Some(first) = self.member(process, room) else {
+        // Once for all of them, however many wait.
+        let slots = self.slots();
+        let slots = slots.as_ref();
+        let Some(first) = self.member(process, room, slots) else {
             return Vec::new();
         };
         let starts = self.ops.iter().filter_map(|op| match op {
@@ -213,7 +229,7 @@ impl<T: TransportPort + 'static> Device<T> {
         });
         // One that waits behind the search goes behind it.
         let starts = starts.take_while(|process| self.search.round(*process).is_none());
-        let others = starts.filter_map(|process| self.member(process, room));
+        let others = starts.filter_map(|process| self.member(process, room, slots));
         let mut members: Vec<Member> = std::iter::once(first)
             .chain(others.take(MAX_BATCH))
             .collect();
@@ -326,6 +342,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let all = left.len() == lost.asked.len();
         let mut group = Group {
+            at: lost.at,
             size: all.then_some(lost.size),
             rode: lost.rode,
             first: left.into_iter().collect(),
@@ -338,7 +355,12 @@ impl<T: TransportPort + 'static> Device<T> {
             // its first round.
             group.size = None;
             let first = std::mem::take(&mut group.first).into_iter();
-            group.second = first.map(|process| (process, 0)).collect();
+            let once = Once {
+                at: lost.at,
+                whole: true,
+                answered: 0,
+            };
+            group.second = first.map(|process| (process, once)).collect();
         }
         if !(group.first.is_empty() && group.second.is_empty()) {
             self.search.groups.push(group);
@@ -374,15 +396,16 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// The point of `process` went unanswered in the first round of its
     /// group's search, the device being there: the second is next.
-    pub(super) fn asked_once(&mut self, process: u32) {
+    /// What was lost was asked for as `once` says.
+    pub(super) fn asked_once(&mut self, process: u32, once: Once) {
         let groups = &mut self.search.groups;
         let Some(group) = groups.iter_mut().find(|g| g.first.contains(&process)) else {
             return;
         };
-        group.second.insert(process, 0);
+        group.second.insert(process, once);
         self.start_again(&[process], false);
         self.first_asked(process);
-        self.first_lost(process);
+        self.first_lost(process, once.whole);
         self.line.start_lost(self.one_ask(), true);
     }
 
@@ -423,20 +446,20 @@ impl<T: TransportPort + 'static> Device<T> {
         let without = self.search.groups.iter().any(|group| !group.rode);
         let unnamed = self.line.name_doubtful().is_some() && !without;
         let done = |group: &Group| group.first.is_empty() && group.second.is_empty();
-        let missed: Vec<usize> = self
+        let missed: Vec<(usize, Instant)> = self
             .search
             .groups
             .iter()
             .filter(|g| done(g))
             .filter(|g| !(g.rode && unnamed))
-            .filter_map(|g| g.size)
+            .filter_map(|g| Some((g.size?, g.at)))
             .collect();
         self.search.groups.retain(|group| !done(group));
-        for size in missed {
+        for (size, at) in missed {
             // The device is known since to take less: a request that large is
             // no news.
             if size <= self.inner.client.batch_room(&self.address).batch {
-                self.batch_missed(size);
+                self.batch_missed(size, at);
             }
         }
     }

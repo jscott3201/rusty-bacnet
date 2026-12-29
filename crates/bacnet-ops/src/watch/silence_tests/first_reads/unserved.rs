@@ -1,6 +1,7 @@
 //! First reads of a device that leaves every ReadPropertyMultiple
 //! unanswered and answers ReadProperty, and of those that only lose some.
 
+use super::support::*;
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
@@ -16,22 +17,6 @@ fn many(poll_every: Duration) -> WatchOptions {
         max_points: 1_000,
         ..two(poll_every)
     }
-}
-
-/// How large a request the client takes the device to answer.
-fn limit(watched: &Watched) -> Option<usize> {
-    watched.case.lab.client.rpm_limit(&watched.case.lab.at)
-}
-
-/// All `points` become live, and none is called silent before.
-async fn all_live(watched: &Watched, points: u32, what: &str) -> Duration {
-    wait(HOUR, what, || {
-        let silent = |lease: &Lease| lease.snapshot().why == Some(Why::Unanswered);
-        assert!(!watched.leases.iter().any(silent), "{what}");
-        watched.live(1..=points)
-    })
-    .await;
-    watched.from.elapsed()
 }
 
 /// The device drops every ReadPropertyMultiple, however small. The point the
@@ -62,26 +47,6 @@ async fn a_device_that_drops_the_service_is_found_by_the_point_the_probe_read() 
             assert_eq!((*two, *one), (2, 1), "{what}: {last:?}");
             watched.stop().await;
         }
-    }
-}
-
-/// The device loses those of its ReadPropertyMultiple requests, counted from
-/// 1 with repeats aside, and nothing else.
-fn loses(which: &'static [usize]) -> impl FnOnce(&Case) {
-    move |case: &Case| {
-        let mut seen: Vec<Vec<(ObjectIdentifier, usize)>> = Vec::new();
-        let by = move |ask: &Noted| {
-            if ask.service != RPM {
-                return false;
-            }
-
-            let of = ask.objects.clone();
-            if seen.last() != Some(&of) {
-                seen.push(of);
-            }
-            which.contains(&seen.len())
-        };
-        case.lab.silent(|quirk| quirk.by = Some(Box::new(by)));
     }
 }
 
@@ -214,56 +179,6 @@ async fn a_device_that_takes_one_property_is_searched_by_the_rounds() {
     }
 }
 
-/// Each point watches one property and reads no other, which takes a
-/// ReadProperty if it is asked for alone. So the last step follows the first
-/// of those at once, and the device costs its lost groups and that one ask.
-#[tokio::test(start_paused = true)]
-async fn points_of_one_property_need_one_ask_to_tell() {
-    for requests in REQUESTS {
-        for (count, groups) in [(12, 1), (200, 2)] {
-            let what = format!("{requests:?}, {count} points");
-            let options = WatchOptions {
-                reads: Reads {
-                    first: Vec::new(),
-                    name: false,
-                    ..Reads::value()
-                },
-                ..many(SELDOM)
-            };
-            let case = Case::start(count, options, requests).await;
-            case.lab.note_reads();
-            case.lab.silent(|quirk| quirk.above = Some(0));
-            let from = Instant::now();
-            let points = (1..=count).map(|input| Point {
-                watched: crate::watch::Watched::Property {
-                    property: PropertyIdentifier::PRESENT_VALUE,
-                    index: None,
-                },
-                ..case.lab.object(ai(input))
-            });
-            let leases = case.lab.hub.watch_all(
-                points
-                    .map(|point| (point, PointOptions::default()))
-                    .collect(),
-            );
-            let watched = Watched {
-                case,
-                from,
-                leases: leases.unwrap(),
-            };
-            all_live(&watched, count, &what).await;
-            let mut lost = watched.asks(from);
-            lost.retain(|ask| ask.lost);
-            lost.dedup_by_key(|ask| ask.inputs.clone());
-            let lost: Vec<usize> = lost.iter().map(|ask| ask.inputs.len()).collect();
-            assert_eq!(lost.len(), groups + 1, "{what}: {lost:?}");
-            assert_eq!(lost.last(), Some(&1), "{what}: {lost:?}");
-            assert_eq!(limit(&watched), Some(1), "{what}");
-            watched.stop().await;
-        }
-    }
-}
-
 /// The device goes away once the first ask of the point it answered went
 /// unanswered: the last step has a probe after it, which is lost too. So the
 /// device is silent, and not taken for one that drops the service; back, and
@@ -325,4 +240,96 @@ async fn a_request_failed_as_a_whole_shows_the_service() {
         assert!(asks.starts_with(&rounds), "{what}: {asks:?}");
         watched.stop().await;
     }
+}
+
+/// Each point watches one property, and reads no other or its object's name
+/// with it. Alone, the first kind is read by ReadProperty from the first, so
+/// the one property is asked for twice then, as two lost requests in a row
+/// are too few to tell; and once the service is out of use, not even one
+/// property goes by it. The values stay as young as the polls make them.
+#[tokio::test(start_paused = true)]
+async fn points_of_one_property_are_read_by_their_own() {
+    for (requests, seconds) in UNSERVED {
+        for name in [false, true] {
+            for (count, groups) in [(12, 1), (20, 2), (50, 2), (200, 2)] {
+                let what = format!("{requests:?}, {count} points, name {name}");
+                let options = WatchOptions {
+                    reads: alone(name),
+                    ..many(EVERY)
+                };
+                let drops = |case: &Case| case.lab.silent(|quirk| quirk.above = Some(0));
+                let watched = Watched::properties(count, options, requests, drops).await;
+                let took = all_live(&watched, count, &what).await;
+                let one = watched.case.one;
+                let expected = Duration::from_secs(seconds) - (2 - groups) * one;
+                assert!(took.abs_diff(expected) <= TICK, "{what}: {took:?}");
+                assert_eq!(limit(&watched), Some(1), "{what}");
+                let live = Instant::now();
+                while live.elapsed() < 10 * EVERY {
+                    tokio::time::sleep(TICK).await;
+                    let read = watched.leases.iter().map(|l| l.snapshot().updated.unwrap());
+                    let age = read.map(|read| read.elapsed()).max().unwrap();
+                    assert!(age <= EVERY + 2 * TICK, "{what}: {age:?}");
+                }
+                let asks = watched.asks(live);
+                assert!(asks.iter().all(|ask| ask.service == RP), "{what}");
+                watched.stop().await;
+            }
+        }
+    }
+}
+
+/// It is asked one larger request after each hour, which it drops too, and
+/// nothing else by ReadPropertyMultiple; the points stay live.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_drops_the_service_is_asked_once_an_hour() {
+    for requests in REQUESTS {
+        let what = format!("{requests:?}");
+        let drops = |case: &Case| case.lab.silent(|quirk| quirk.above = Some(0));
+        let watched = Watched::new(20, two(SELDOM), requests, drops).await;
+        all_live(&watched, 20, &what).await;
+        let live = Instant::now();
+        while live.elapsed() < 3 * HOUR + HOUR / 2 {
+            tokio::time::sleep(SELDOM / 4).await;
+            assert!(watched.live(1..=20), "{what}");
+        }
+        let mut tests = watched.asks(live);
+        tests.retain(|ask| ask.service == RPM);
+        // The repeats of each.
+        tests.dedup_by(|later, first| later.at - first.at < HOUR / 2);
+        let sizes: Vec<_> = tests.iter().map(|ask| ask.inputs.len()).collect();
+        assert_eq!(sizes, [16; 3], "{what}: {tests:?}");
+        assert!(tests.is_sorted_by(|a, b| b.at - a.at >= HOUR), "{what}");
+        watched.stop().await;
+    }
+}
+
+/// A device that answered one before isn't suspected: replaced at its address
+/// by one that drops them, the points read before are back with the polls,
+/// and each added later is asked for alone, and twice.
+#[tokio::test(start_paused = true)]
+async fn a_replacement_that_drops_the_service_has_the_slow_rounds() {
+    let watched = Watched::among((20, 40), two(EVERY), (DEFAULTS, 0), |_| {}).await;
+    settle().await;
+    let drops = |watched: &Watched| watched.case.lab.silent(|quirk| quirk.above = Some(0));
+    drops(&watched);
+    let from = Instant::now();
+    let read = |watched: &Watched, of: RangeInclusive<u32>| {
+        let point = |input| watched.point(input).snapshot();
+        let mut points = of.map(point);
+        points.all(|point| point.updated.is_some_and(|at| at > from + TICK))
+    };
+    wait(HOUR, "the polled", || read(&watched, 1..=20)).await;
+    assert!(from.elapsed().abs_diff(Duration::from_secs(40)) <= 2 * TICK);
+    watched.stop().await;
+
+    let mut watched = Watched::among((20, 40), two(EVERY), (DEFAULTS, 0), |_| {}).await;
+    settle().await;
+    drops(&watched);
+    let from = Instant::now();
+    watched.add(21..=40);
+    wait(HOUR, "the added", || watched.live(21..=40)).await;
+    let took = from.elapsed();
+    assert!((230..=260).contains(&took.as_secs()), "{took:?}");
+    watched.stop().await;
 }

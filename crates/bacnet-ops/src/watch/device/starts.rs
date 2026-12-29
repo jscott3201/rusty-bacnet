@@ -14,6 +14,7 @@ use super::super::jobs::{self, Asking, Outcome, Round, Skipped, Started};
 use super::super::notes::REFUSED_BEFORE;
 use super::super::shared::FirstSample;
 use super::super::support::fills_table;
+use super::groups::Once;
 use super::presence::Silence;
 use super::{Device, Done, Job, Mode, Row};
 use crate::client::{failed_locally, unreachable};
@@ -47,7 +48,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let slot = self.may_subscribe(process);
         let name = self.line.may_name();
         let probes = self.probes(self.inner.options.silent_after);
-        let round = self.search.round(process);
+        let (round, once) = (self.search.round(process), self.search.asked(process));
         let row = self.rows.get_mut(&process)?;
         // In the first round nothing is told of the point yet.
         let answers = row.alone.answers() && round != Some(Round::First);
@@ -59,6 +60,7 @@ impl<T: TransportPort + 'static> Device<T> {
             probes,
             mute: row.alone.mute(),
             round,
+            whole: once.is_none_or(|once| once.whole),
         };
         row.starts(known);
         let shared = Arc::clone(&row.shared);
@@ -81,6 +83,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let found = started.found.as_ref();
         let mute = found.is_some_and(|found| !found.mute.is_empty());
+        let at = found.map_or_else(Instant::now, |found| found.asked.1);
         let silence = self.first_unanswered(process, &mut started);
         if self.started_elsewhere(process, &started) {
             return;
@@ -99,7 +102,12 @@ impl<T: TransportPort + 'static> Device<T> {
         let answered = started.first.as_ref();
         let answered = answered.is_some_and(|first| !first.as_ref().is_err_and(unread));
         if silence == Some(Silence::Once) {
-            return self.asked_once(process);
+            let once = Once {
+                at,
+                whole: started.whole,
+                answered: 0,
+            };
+            return self.asked_once(process, once);
         }
         if answered && self.search.round(process).is_some() {
             self.read_in_search(process, size);

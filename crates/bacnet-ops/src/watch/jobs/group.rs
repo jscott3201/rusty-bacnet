@@ -195,12 +195,12 @@ impl Came {
 
     /// `read` came of reading the rows a row at a time, those from `from`.
     fn row_by_row(mut read: Batched<u32>, from: usize) -> Self {
+        // Half a reading is none, whatever ended it.
+        if read.partial {
+            read.rows.pop();
+        }
         let left = match (read.unanswered(), read.stopped.take()) {
             (Some(rows), Some(error)) => {
-                // Half a reading is none.
-                if read.partial {
-                    read.rows.pop();
-                }
                 Left::Unanswered(from + rows.start..from + rows.end, error)
             }
             _ => Left::Singly,
