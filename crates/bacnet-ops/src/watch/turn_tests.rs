@@ -232,13 +232,16 @@ async fn an_ask_leaves_the_next_poll_its_time() {
         site.device(2, |device| device.silent = true);
         site.device(1, |device| device.loses.objects.push(ai(1)));
         tokio::time::sleep(60 * EVERY).await;
-        let from = Instant::now();
+        let (from, last) = (Instant::now(), 6 * EVERY);
+        let before = site.sent(from - last).into_iter();
+        let mut before = before.filter(|sent| sent.to == 1 && sent.lost);
+        // The last ask before that, or one longer ago.
+        let mut asked = before.next_back().map_or(from - last, |sent| sent.at);
         stay(&leases[1..], &[Phase::Live], 720 * EVERY, "beside it").await;
         let sent = site.sent(from);
         let own: Vec<_> = sent.iter().filter(|sent| sent.to == 1).collect();
-        let asked = own.iter().filter(|sent| sent.lost).count();
-        assert!(asked >= 60, "{requests:?}: {asked}");
-        let mut asked = from;
+        let count = own.iter().filter(|sent| sent.lost).count();
+        assert!(count >= 60, "{requests:?}: {count}");
         for three in own.windows(3).filter(|three| three[1].lost) {
             let [last, ask, next] = three else {
                 unreachable!("they are three")
