@@ -367,6 +367,52 @@ async fn renewals_due_together_keep_the_rate() {
     site.stop().await;
 }
 
+/// A unit's requests, if there are units, and how many of forty places the
+/// renewals have then at the most.
+type Share = (Option<usize>, usize);
+
+const SHARES: [Share; 3] = [(None, 30), (Some(2_000), 15), (Some(3), 24)];
+
+/// More renewals are due than the rate carries, while 20 others wait at all
+/// times: they have three quarters of the rate, three eighths beside a unit
+/// that goes on, and three fifths beside short ones that follow each other.
+/// Those are the limits that the documentation of [`RequestLimits`] names.
+async fn renewals_have_their_share((unit, places): Share) {
+    let options = options(secs(60));
+    let site = site(near(0)..near(150), options, RequestLimits::new(0)).await;
+    // At a rate of 10 they need 8.3 places a second.
+    let (leases, _) = subscribed(&site, near(0)..near(125), 16).await;
+    let limits = site.client.limits();
+    limits.set_overlay(Some(&Overlay {
+        global: RATE as u32,
+        network: 0,
+        rates: Vec::new(),
+    }));
+    let mut application = Application::new(&site);
+    application.reads(near(125)..near(145));
+    if let Some(size) = unit {
+        application.units(near(149), size);
+    }
+    sleep(secs(120)).await;
+    let from = Instant::now();
+    sleep(secs(80)).await;
+    let sent = site.sent(from);
+    let renewals = count(&sent, SUBSCRIBE_COV, |_| true);
+    assert!(sent.len() >= 80 * RATE - 1, "{unit:?}: {}", sent.len());
+    let expected = sent.len() * places / 40;
+    assert!(
+        renewals.abs_diff(expected) <= 80 * RATE / 100,
+        "{unit:?}: {renewals} of {}",
+        sent.len()
+    );
+    limits.set_overlay(None);
+    application.stop().await;
+    drop(leases);
+    site.stop().await;
+}
+
+by_case!(renewals_have_their_share in SHARES: beside_others, beside_one_unit, beside_short_units);
+
 const MARGINS: [u64; 2] = [60, 30];
 
 /// 1,000 subscriptions start together, and 200 units of nine come at once
