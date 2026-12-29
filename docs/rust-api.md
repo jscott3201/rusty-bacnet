@@ -16281,9 +16281,11 @@ For managed subscriptions of your own, give
 - **Beside units** the next request of one that has begun still goes first. What
   the renewals leave is shared as ever: a renewal's place counts neither for the
   units nor for the others, and what was next before it is next after it.
-- **At its device** a renewal holds nothing while it waits. A poll or a read
-  waits there for one renewal at the most, or for three once they are urgent. A
-  unit waits for none, but one goes between two units.
+- **At its device** a renewal holds nothing while it waits. Once its own place
+  has come, a poll or a read waits there for one renewal at the most, or for
+  three once they are urgent. Before that, renewals that cost it no place may go
+  first: they have three of four. A unit waits for none, but one goes between
+  two units.
 - **Behind a router** renewals take three of four turns of those that no unit
   takes. One that isn't answered goes again in a later turn.
 - **Too late.** A renewal whose turn doesn't come before its subscription ends
@@ -16298,15 +16300,33 @@ with a margin of one need 4.2. The most that renewals can have is
 - three fifths beside short units that follow each other without a pause.
 
 Stay well below those. What renewals take is missing for the units and the
-polls, half each while units follow one another. A network behind a router,
-beside units on the local network without a pause, has about one place a second
-of a rate of ten for its own requests, renewals not counted. It has less where
-its renewals need more than that: 0.6 where they need two.
+polls, half each while units follow one another. A network behind a router has
+few places beside units on the local network that follow each other without a
+pause. With a rate of ten and answers after 150 ms, it had one a second for its
+own requests, renewals not counted, and 0.6 where its renewals needed two.
 
 **The start** takes two requests a point, the first read and the subscription,
 at the rate like any other. 1,000 points at ten a second take about four and a
-half minutes with the first renewals between them, and polls wait longer
-meanwhile.
+half minutes with the first renewals between them. Polls wait longer meanwhile,
+as each device that starts has a request waiting at all times. The wait of a
+poll for its place is about
+
+`(devices being started + polls that wait) / (places a second that renewals and units leave)`.
+
+If you need your polls on time then, start the devices in steps: watch the points
+of a few, and those of the next once these are subscribed. These are the longest
+waits in a model of 63 devices with 16 subscriptions each, at ten requests a
+second, with 20 other local devices polled every 5 s. They are no promise.
+
+| Devices started at a time | No units: a poll waits, all started after | Units of nine requests without a pause: a poll waits, all started after |
+|---|---|---|
+| all 63 | 14 s, 3 min | 29 s, 6 min |
+| 16 | 7 s, 4 min | 13 s, 10 min |
+| 8 | 4 s, 5 min | 11 s, 15 min |
+| 4 | 3 s, 5 min | 12 s, 26 min |
+
+Fewer than eight at a time gain nothing beside units. After the start a poll
+beside such units still waited for 9 to 11 s at the most.
 
 ### Inventory
 

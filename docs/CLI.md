@@ -1067,7 +1067,8 @@ skipping one due while the last still runs, and within the shared
 that doubles up to a minute. The watch list, the browser and the
 renewals together have at most one request outstanding per device. Renewals go
 once per lifetime and count in `--max-rate` like the rest; while others wait
-they have three of four places (#3241). The list's title shows the
+they have three of four places (#3241). While the rows of many devices start,
+polls wait longer for their turn at that rate. The list's title shows the
 request rate over the last 10 s. Notifications the TUI couldn't
 keep up with count in the `drop` counter. With a profile, `:csv on` logs every
 value to `watch-<time>.csv` in the profile's workspace and `:csv off` stops.
