@@ -648,7 +648,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 values: Some(Ok(rows.clone())),
                 read_at,
             };
-            shared.read(&self.inner.registry.seq, rows, false, Some(read_at.0));
+            let seq = &self.inner.registry.seq;
+            shared.read(seq, rows, false, Some(read_at.0), read_at);
             if let Outcome::Asked(Err(error)) = &started.outcome {
                 why = Some(refusal(&shared, error));
             }

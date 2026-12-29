@@ -20,9 +20,6 @@ mod whose;
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::SystemTime;
-
-use tokio::time::Instant;
 
 use bacnet_client::client::ManagedCovSubscription;
 use bacnet_client::client::outcome::Origin;
@@ -41,7 +38,7 @@ use super::support::{CovSupport, NameAnswer, fills_table, refuses_service};
 use super::{Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes};
 use crate::client::batch::proof::Unproven;
-use crate::client::batch::{Asked, BatchRow, Cut, Missing, Riders};
+use crate::client::batch::{Asked, BatchRow, Cut, Missing, Riders, When, when};
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
@@ -70,7 +67,7 @@ pub(super) struct Started {
     /// The first read, unless no route is known.
     pub(super) first: Option<Result<Vec<RawRow>, Error>>,
     /// When the first read ended, for its sample.
-    pub(super) read_at: Option<(Instant, SystemTime)>,
+    pub(super) read_at: Option<When>,
     /// The object's COV_Increment as the first read had it, if it was read
     /// for the checks ([`take_increment`]).
     pub(super) increment: Option<f64>,
@@ -336,7 +333,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
         Ok(rows) => wanted.complete(rows),
         Err(_) => None,
     };
-    let read_at = Some((Instant::now(), SystemTime::now()));
+    let read_at = Some(when());
     // One of the probes may have asked which device this is: its answer is
     // the start's own, and the question doesn't go again.
     let probed = found.as_ref().and_then(asks::named_by);
@@ -655,6 +652,8 @@ pub(super) struct Polled {
     /// A device answered, and didn't prove to be the one the points name
     /// (#3234), which ended the poll: `unread` has every row not read.
     pub(super) unproven: Option<Unproven>,
+    /// When the last value came, if the poll went on for the proof.
+    pub(super) came: Option<When>,
 }
 
 /// The key of a poll's row, or a probe, that reads the Device object by the
@@ -748,6 +747,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
     let mut together = Vec::new();
     let size = read.as_ref().map_or(0, |read| read.read.answered);
     let unproven = read.as_ref().ok().and_then(|read| read.read.unproven);
+    let came = read.as_ref().ok().and_then(|read| read.read.came);
     let (mut read_rows, stopped, found) = match read {
         Ok(Isolated { mut read, found }) => {
             client.batch_answered(address, read.answered);
@@ -821,6 +821,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
             false => client.instance_at(address).await,
         },
         unproven,
+        came,
     }
 }
 

@@ -65,7 +65,7 @@ use super::{Device, Done, Job, Mode, Row};
 use crate::client::REMEMBERED_FOR;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
 use crate::client::batch::proof::Unproven;
-use crate::client::batch::{BatchRow, Missing};
+use crate::client::batch::{BatchRow, Missing, When, when};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
 
@@ -207,6 +207,7 @@ impl<T: TransportPort + 'static> Device<T> {
             checked.then_some(checking.asked)
         };
         let now = Instant::now();
+        let came = polled.came.unwrap_or_else(when);
         let unproven = polled.unproven;
         if let Some(why @ Unproven::Refuted) = unproven {
             return self.judged(why);
@@ -290,7 +291,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             }
             match rows {
-                Ok(rows) => row.shared.read(seq, rows, true, None),
+                Ok(rows) => row.shared.read(seq, rows, true, None, came),
                 Err(Missing) => failed(row, MISSING.to_string(), PropertyError::NoValue),
             }
         }
@@ -331,7 +332,7 @@ impl<T: TransportPort + 'static> Device<T> {
             self.object_silent(process, UNANSWERED);
         }
         for (process, read, asked) in answers {
-            self.checked_read(process, read, asked);
+            self.checked_read(process, read, asked, came);
         }
         if let Some(why) = unproven {
             return self.judged(why);
@@ -346,8 +347,14 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// A check read of `process`, `asked` with a poll, came back with `read`,
     /// `None` when it went unanswered; or, the point cut off, its first read
-    /// since.
-    pub(super) fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Asked) {
+    /// since. Its value `came` then.
+    pub(super) fn checked_read(
+        &mut self,
+        process: u32,
+        read: Option<Vec<RawRow>>,
+        asked: Asked,
+        came: When,
+    ) {
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
@@ -365,9 +372,9 @@ impl<T: TransportPort + 'static> Device<T> {
         {
             row.alone.cut = false;
             row.suspected = None;
-            return row.shared.back(seq, rows, asked.at);
+            return row.shared.back(seq, rows, asked.at, came);
         }
-        let verdict = row.shared.check(seq, read, asked.at);
+        let verdict = row.shared.check(seq, read, asked.at, came);
         let now = Instant::now();
         row.suspected = (verdict == Verdict::Suspect).then_some(now);
         if verdict != Verdict::Silent {

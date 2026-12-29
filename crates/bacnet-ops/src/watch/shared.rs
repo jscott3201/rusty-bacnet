@@ -27,6 +27,7 @@ use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
 pub(super) use super::slot::{Alias, DeviceSlot};
 use super::{Moved, Point, PointOptions, Watched, Why, dispatch};
+use crate::client::batch::{When, when};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
@@ -229,8 +230,13 @@ impl Shared {
 
     /// Hand a sample to the leases that asked for samples, if any.
     pub(super) fn sample(&self, values: Result<Vec<RawRow>, String>, via: Via) {
+        self.sample_of(values, via, when());
+    }
+
+    /// The same, of values that `came` then.
+    fn sample_of(&self, values: Result<Vec<RawRow>, String>, via: Via, (at, time): When) {
         if self.samples.receiver_count() > 0 {
-            let _ = self.samples.send(Sample::new(values, via));
+            let _ = self.samples.send(Sample::at(values, via, at, time));
         }
     }
 
@@ -462,12 +468,16 @@ impl Shared {
     /// start's read is newer than all of them. What it keeps of the watched
     /// property is what check reads are judged against from then
     /// ([`check::Reference`], #3137).
+    ///
+    /// The values `came` then, which is earlier than now if a proof of their
+    /// device had to follow (#3234).
     pub(super) fn read(
         &self,
         seq: &AtomicU64,
         rows: Vec<RawRow>,
         poll: bool,
         first_at: Option<Instant>,
+        came: When,
     ) {
         let mut guard = self.lock();
         if guard.ended() {
@@ -487,8 +497,7 @@ impl Shared {
             }
             None => state.answered(&rows),
         }
-        state.snapshot.updated = Some(Instant::now());
-        state.wall = Some(SystemTime::now());
+        state.updated(came);
         state.lives(poll);
         state.snapshot.via = Some(if poll { Via::Poll } else { Via::First });
         state.failure = None;
@@ -499,7 +508,7 @@ impl Shared {
         self.changed(state, seq, Duration::ZERO);
         release(guard);
         if poll {
-            self.sample(Ok(rows), Via::Poll);
+            self.sample_of(Ok(rows), Via::Poll, came);
         }
     }
 }
@@ -513,7 +522,7 @@ pub(super) struct FirstSample<'a> {
     pub(super) values: Option<Result<Vec<RawRow>, String>>,
     /// When the read ended: the sample keeps that time, so a notification
     /// that came in meanwhile still sorts after it.
-    pub(super) read_at: (Instant, SystemTime),
+    pub(super) read_at: When,
 }
 
 impl Drop for FirstSample<'_> {

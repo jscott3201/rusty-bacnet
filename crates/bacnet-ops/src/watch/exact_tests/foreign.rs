@@ -206,7 +206,7 @@ async fn a_device_that_turns_silent_in_a_try_cuts_its_points_off() {
             let goes = !gone;
             gone |= is_subscribe(asks);
             let refused = Failure::Abort(AbortReason::TSM_TIMEOUT);
-            world.turn.fails = Some(refused).filter(|_| at_once && !goes);
+            world.turn.fails = (at_once && !goes).then_some(refused);
             goes || at_once
         });
         seen.after(60).await;

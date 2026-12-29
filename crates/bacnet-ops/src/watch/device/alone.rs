@@ -108,7 +108,7 @@ use super::splits::Together;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
 use crate::client::batch::proof::Proved;
-use crate::client::batch::{Asked, BatchRow};
+use crate::client::batch::{Asked, BatchRow, when};
 use crate::client::tries::{Attempts, Before};
 use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::format::{PropertyError, RawRow};
@@ -672,13 +672,14 @@ impl<T: TransportPort + 'static> Device<T> {
                     row.alone.standing = Standing::Together;
                     row.alone.answered = Some(now);
                     let seq = &self.inner.registry.seq;
-                    row.shared.read(seq, vec![(watched, value)], true, None);
+                    row.shared
+                        .read(seq, vec![(watched, value)], true, None, when());
                 }
             }
             Purpose::Object if matches!(row.mode, Mode::Cov(..)) => {
                 self.point_answered(process, now);
                 let read = Some(vec![(watched, value)]);
-                self.checked_read(process, read, polls::Asked { due: at, at });
+                self.checked_read(process, read, polls::Asked { due: at, at }, when());
             }
             Purpose::Object | Purpose::Name => {
                 row.alone.needed = Some(self.line.tries.needed());
@@ -760,7 +761,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if matches!(row.mode, Mode::Cov(..)) {
             let note = format!("the device answers, but not for this point: {UNANSWERED}");
             row.shared.still_cut_off(&self.inner.registry.seq, note);
-            self.checked_read(process, None, polls::Asked { due: at, at });
+            self.checked_read(process, None, polls::Asked { due: at, at }, when());
         } else {
             let error = Err(UNANSWERED.to_string());
             row.shared.sample(error, Via::Poll);

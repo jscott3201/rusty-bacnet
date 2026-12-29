@@ -20,6 +20,7 @@ use super::stream_tests::{latest, until};
 use super::takeover_tests::present;
 use super::test_lab::{ELSEWHERE, LAB, ai, lab_at, object, routed_at, settle};
 use super::*;
+use crate::client::batch::when;
 use crate::device::test_bus::failure::Failure;
 use crate::device::test_bus::{self as bus, Bus, N, at, past_provisional, requests, server, stop};
 use crate::device::{ClientEvent, DeviceAddress, QUIET};
@@ -421,7 +422,7 @@ fn a_waiting_point_keeps_only_the_values_of_its_own_device() {
     type Step = fn(&Shared, &AtomicU64);
     let read: Step = |point, seq| {
         let row = (PropertyIdentifier::PRESENT_VALUE, Ok(vec![0x44].into()));
-        point.read(seq, vec![row], true, None);
+        point.read(seq, vec![row], true, None, when());
     };
     let named: Step = |point, _| assert_eq!(point.named(LAB, true), None);
     let moves: Step = |point, seq| {

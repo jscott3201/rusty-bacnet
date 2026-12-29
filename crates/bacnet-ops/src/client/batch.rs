@@ -25,6 +25,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{BACnetClient, Station};
@@ -35,6 +36,7 @@ use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
+use tokio::time::Instant;
 
 use super::contact::{self, in_turns};
 use super::tries::{Attempts, Tries};
@@ -131,6 +133,14 @@ impl<K> BatchRow<K> {
     }
 }
 
+/// When an answer came, by the wall clock too.
+pub(crate) type When = (Instant, SystemTime);
+
+/// Now.
+pub(crate) fn when() -> When {
+    (Instant::now(), SystemTime::now())
+}
+
 /// A row the device's ReadPropertyMultiple answer left out: it holds
 /// nothing for any of the properties the row reads, or nothing that can be
 /// told to be theirs ([`matching`]).
@@ -191,6 +201,10 @@ pub(crate) struct Batched<K> {
     /// The rows of each ReadPropertyMultiple answered, by their places in
     /// the read: those asked for together.
     pub(crate) together: Vec<Range<usize>>,
+    /// When the last value came of a read that carries a proof, which may go
+    /// for longer: by ReadProperty the proof follows. `None` for any other,
+    /// which is over with its last answer.
+    pub(crate) came: Option<When>,
     /// The request that went unanswered, when that ended the read.
     unanswered: Option<Unanswered>,
     /// The rows of `rows` that no proof came with or after yet, of a read
@@ -231,6 +245,7 @@ impl<K> Batched<K> {
             unproven: None,
             answered: 0,
             together: Vec::new(),
+            came: None,
             unanswered: None,
             open: None,
             by_rpm: false,
@@ -367,6 +382,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
             }
             match told {
                 Ok(Told::Rows(rows)) => {
+                    read.came = proves.then(when);
                     read.by_rpm = true;
                     if let Some(riders) = read.riders_refused.as_mut().filter(|_| again) {
                         riders.blamed = true;
@@ -458,7 +474,8 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                 }
                 held = true;
             }
-            let (rows, end) = one_by_one(client, sending, to, (row, count), stop).await;
+            let came = &mut read.came;
+            let (rows, end) = one_by_one(client, sending, to, (row, count), stop, came).await;
             let some = !rows.is_empty();
             if some {
                 read.by_rp = true;
@@ -601,13 +618,14 @@ enum End {
 
 /// The first `count` properties of `row` by ReadProperty each: those read
 /// before the device stopped answering or `stop` was set, and which of the
-/// two ended it.
+/// two ended it. `came` is when the last did ([`Batched::came`]).
 async fn one_by_one<K, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     sending: Sending<'_>,
     to: To<'_>,
     (row, count): (&BatchRow<K>, usize),
     stop: &AtomicBool,
+    came: &mut Option<When>,
 ) -> (Vec<RawRow>, Option<End>) {
     let mut rows = Vec::with_capacity(count);
     for &(property, index) in row.wanted.iter().take(count) {
@@ -615,6 +633,8 @@ async fn one_by_one<K, T: TransportPort + 'static>(
             return (rows, Some(End::Cancelled));
         }
         if let Some(value) = to.proof_value(row.object, (property, index)) {
+            // It came with the proof before.
+            *came = Some(when());
             rows.push((property, Ok(value)));
             continue;
         }
@@ -631,6 +651,9 @@ async fn one_by_one<K, T: TransportPort + 'static>(
             Err(error) => Err(PropertyError::from(error)),
         };
         rows.push((property, value));
+        if to.proof.is_some() {
+            *came = Some(when());
+        }
     }
     (rows, None)
 }

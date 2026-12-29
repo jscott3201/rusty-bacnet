@@ -42,10 +42,6 @@ pub struct Sample {
 }
 
 impl Sample {
-    pub(super) fn new(values: Result<Vec<RawRow>, String>, via: Via) -> Self {
-        Self::at(values, via, Instant::now(), SystemTime::now())
-    }
-
     /// A sample of values that arrived at `at` (`time` by the wall clock).
     pub(super) fn at(
         values: Result<Vec<RawRow>, String>,

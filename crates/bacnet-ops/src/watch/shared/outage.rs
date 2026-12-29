@@ -6,11 +6,12 @@
 //! needs a new subscription.
 
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use tokio::time::Instant;
 
 use super::{EntryState, Shared, release};
+use crate::client::batch::When;
 use crate::format::RawRow;
 use crate::watch::Why;
 use crate::watch::hub::{MISSING, Phase, Source};
@@ -45,6 +46,14 @@ impl EntryState {
         if polled && was != Phase::Live {
             let why = self.snapshot.why.as_ref();
             *self.own_note() = why.and_then(|why| why.note(&self.at));
+        }
+    }
+
+    /// The point has values that `came` then, or newer ones already.
+    pub(super) fn updated(&mut self, (at, time): When) {
+        if self.snapshot.updated.is_none_or(|updated| updated <= at) {
+            self.snapshot.updated = Some(at);
+            self.wall = Some(time);
         }
     }
 
@@ -93,11 +102,18 @@ impl Shared {
     }
 
     /// The device answered a read of the point cut off, asked at `asked`,
-    /// with `rows`, none if its answer left the point out: it is live, and
+    /// with `rows`, which `came` then, none if its answer left the point out:
+    /// it is live, and
     /// the next check read is judged by this value, as by a first read's. A
     /// change its subscription didn't report meanwhile says nothing against
     /// that. Counted as a check read.
-    pub(in crate::watch) fn back(&self, seq: &AtomicU64, rows: Vec<RawRow>, asked: Instant) {
+    pub(in crate::watch) fn back(
+        &self,
+        seq: &AtomicU64,
+        rows: Vec<RawRow>,
+        asked: Instant,
+        came: When,
+    ) {
         let watched = self.point.property().0;
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -117,8 +133,7 @@ impl Shared {
             false => state.snapshot.check_failures += 1,
         }
         if !rows.is_empty() {
-            state.snapshot.updated = Some(Instant::now());
-            state.wall = Some(SystemTime::now());
+            state.updated(came);
             state.snapshot.via = Some(Via::Check);
             state.failure = None;
         }
@@ -129,7 +144,7 @@ impl Shared {
         } else {
             Ok(rows)
         };
-        self.sample(read, Via::Check);
+        self.sample_of(read, Via::Check, came);
     }
 }
 

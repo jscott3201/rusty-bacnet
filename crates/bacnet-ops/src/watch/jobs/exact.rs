@@ -15,7 +15,6 @@
 //! | the subscription | the first read's; a refusal counts only with one asked after it |
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::host::with_origin;
@@ -23,7 +22,6 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
-use tokio::time::Instant;
 
 use super::super::asks;
 use super::super::hub::Inner;
@@ -33,7 +31,7 @@ use super::super::support::NameAnswer;
 use super::{Asking, First, Outcome, Restart, Round, Started, Subscribed, kept, subscribe_point};
 use crate::client::batch::isolate::{self, Found, Isolated, ProbeEnd, Probes, Way};
 use crate::client::batch::proof::Unproven;
-use crate::client::batch::{Asked, BatchRow, Batched, Cut};
+use crate::client::batch::{Asked, BatchRow, Batched, Cut, When};
 use crate::client::tries::{Attempts, Tries};
 use crate::client::unreachable;
 use crate::device::DeviceAddress;
@@ -49,6 +47,8 @@ struct Read {
     size: usize,
     /// A request for all of it at once is what went unanswered, if one did.
     whole: bool,
+    /// When its last value came.
+    came: Option<When>,
 }
 
 /// Start `shared`'s point at `place`, as [`start`](super::start) does one of
@@ -80,7 +80,8 @@ pub(super) async fn start<T: TransportPort + 'static>(
         let object = shared.point.object;
         texts(inner, (&way, place), &wanted, object, &mut read).await;
     }
-    let read_at = Some((Instant::now(), SystemTime::now()));
+    // Before the proof that followed it, and the state texts.
+    let read_at = read.came;
     if read.unproven == Some(Unproven::Refuted) || read.first.is_err() {
         return Started {
             first: Some(read.first),
@@ -190,6 +191,7 @@ async fn first<T: TransportPort + 'static>(
                 unproven: None,
                 size: 0,
                 whole: false,
+                came: None,
             };
         }
     };
@@ -216,6 +218,7 @@ async fn first<T: TransportPort + 'static>(
         unproven: read.unproven,
         size: read.answered,
         whole,
+        came: read.came,
     }
 }
 

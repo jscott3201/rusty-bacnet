@@ -771,6 +771,13 @@ impl Bench {
         })
     }
 
+    /// The inputs each answer from `from` on had a value of, and when it came.
+    pub(super) fn answers(&self, from: Instant) -> Vec<(Vec<u32>, Instant)> {
+        let sent = self.sent(from).into_iter();
+        let values = sent.filter_map(|went| Some((went.asks.inputs(), went.answered?)));
+        values.filter(|(inputs, _)| !inputs.is_empty()).collect()
+    }
+
     /// What those asked for.
     pub(super) fn asked(&self, from: Instant) -> Vec<Asks> {
         self.sent(from).into_iter().map(|went| went.asks).collect()

@@ -36,6 +36,18 @@ impl Asks {
         }
     }
 
+    /// The Analog Inputs it asks for a value of.
+    pub(super) fn inputs(&self) -> Vec<u32> {
+        let objects = match self {
+            Self::Value(object, _) => vec![*object],
+            Self::Batch(_, objects) => objects.iter().map(|(object, _)| *object).collect(),
+            _ => Vec::new(),
+        };
+        let inputs = objects.iter();
+        let inputs = inputs.filter(|object| object.object_type() == ObjectType::ANALOG_INPUT);
+        inputs.map(ObjectIdentifier::instance_number).collect()
+    }
+
     /// Whether it asks for the proof and nothing else.
     pub(in crate::watch::exact_tests) fn proves(&self) -> bool {
         match self {

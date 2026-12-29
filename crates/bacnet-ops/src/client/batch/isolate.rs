@@ -55,7 +55,8 @@ use tokio::time::Instant;
 
 use super::proof::{self, Proof, Proved, Told, Unproven};
 use super::{
-    Asked, BatchRow, Batched, Cut, Missing, Room, Sending, To, read_within, riding, send, size,
+    Asked, BatchRow, Batched, Cut, Missing, Room, Sending, To, When, read_within, riding, send,
+    size, when,
 };
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{NEVER_STOPPED, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -737,6 +738,11 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
         }
     }
 
+    /// When a value came, now, for a read with a proof ([`Batched::came`]).
+    fn came(&self) -> Option<When> {
+        self.way.proof.is_some().then(when)
+    }
+
     /// Whether anything was found silent since that last answer.
     fn unproven(&self) -> bool {
         self.proven != (self.found.silent.len(), self.found.mute.len())
@@ -857,6 +863,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 Ok(Told::Rows(mut rows)) => {
                     self.answered(true);
                     read.holds();
+                    read.came = self.came();
                     self.served = self.served.max(row.wanted.len());
                     let values = rows.pop().map_or(Err(Missing), |(_, values)| values);
                     return Alone::Read(values, true);
@@ -911,6 +918,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
             let to = self.way.by(&self.way.path);
             if let Some(value) = to.proof_value(row.object, property) {
                 values[at] = Some((property.0, Ok(value)));
+                read.came = self.came();
                 continue;
             }
             let ask = Ask {
@@ -929,6 +937,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 match self.way.ask(&ask, self.way.needed()).await {
                     Reply::Answer(value) => {
                         self.answered(false);
+                        read.came = self.came();
                         break value;
                     }
                     Reply::Failed(error) => return Alone::Failed(error),

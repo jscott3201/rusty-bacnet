@@ -17,6 +17,7 @@ use super::super::support::fills_table;
 use super::groups::Once;
 use super::presence::Silence;
 use super::{Device, Done, Job, Mode, Row};
+use crate::client::batch::when;
 use crate::client::{failed_locally, unreachable};
 use crate::format::PropertyError;
 use crate::limits::charged;
@@ -167,10 +168,13 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return;
         }
-        let read_at = started
-            .read_at
-            .unwrap_or_else(|| (Instant::now(), std::time::SystemTime::now()));
+        let read_at = started.read_at.unwrap_or_else(when);
         let first_at = read_at.0;
+        // As of any read, but for one that proof and texts followed.
+        let came = match self.exact {
+            Some(_) => read_at,
+            None => when(),
+        };
         if read_first {
             row.alone.answered = Some(first_at);
         }
@@ -189,7 +193,7 @@ impl<T: TransportPort + 'static> Device<T> {
         match first {
             Ok(rows) => {
                 *shared.lock().own_note() = tries;
-                shared.read(seq, rows, false, Some(first_at));
+                shared.read(seq, rows, false, Some(first_at), came);
             }
             // Said below, with the others the poll finds so.
             Err(_) if silence == Some(Silence::Object) => lost = true,
