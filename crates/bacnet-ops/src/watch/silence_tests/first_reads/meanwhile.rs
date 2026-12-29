@@ -136,21 +136,9 @@ async fn a_device_that_moves_during_the_search_is_followed() {
             );
             snapshot.moved.is_some_and(|moved| moved.to == at(3)) && is_live(lease)
         };
-        for _ in 0..8 {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            println!(
-                "{what} {:?}",
-                leases
-                    .iter()
-                    .map(|l| {
-                        let s = l.snapshot();
-                        (s.state, s.why, s.moved.map(|m| m.to))
-                    })
-                    .take(2)
-                    .collect::<Vec<_>>()
-            );
-        }
         wait(HOUR, &what, || leases.iter().all(there)).await;
+        // Some polls later too.
+        tokio::time::sleep(Duration::from_secs(240)).await;
         assert_eq!(client.rpm_limit(&at(3)), None, "{what}");
         drop(leases);
         assert!(hub.shutdown(Duration::from_secs(60)).await);
