@@ -297,18 +297,15 @@ fn access_rights_read_rules_as_empty_arrays() {
 /// and with another datatype, which it refuses, keeping the value (#3190).
 fn assert_global_identifier_is_unsigned32(object: &mut dyn BACnetObject) {
     let gi = PropertyIdentifier::GLOBAL_IDENTIFIER;
-    let largest = PropertyValue::Unsigned(u32::MAX.into());
-    object
-        .write_property(gi, None, PropertyValue::Unsigned(42), None)
-        .unwrap();
-    assert_eq!(
-        object.read_property(gi, None).unwrap(),
-        PropertyValue::Unsigned(42)
-    );
-    object
-        .write_property(gi, None, largest.clone(), None)
-        .unwrap();
-    assert_eq!(object.read_property(gi, None).unwrap(), largest);
+    // The kept value comes last and isn't the largest, so that a refusal
+    // which stores the largest one all the same shows.
+    let kept = PropertyValue::Unsigned(42);
+    for value in [PropertyValue::Unsigned(u32::MAX.into()), kept.clone()] {
+        object
+            .write_property(gi, None, value.clone(), None)
+            .unwrap();
+        assert_eq!(object.read_property(gi, None).unwrap(), value);
+    }
     for (value, expected) in [
         (
             PropertyValue::Unsigned(u64::from(u32::MAX) + 1),
@@ -326,7 +323,7 @@ fn assert_global_identifier_is_unsigned32(object: &mut dyn BACnetObject) {
                 if class == ErrorClass::PROPERTY && code == expected),
             "{value:?}: expected PROPERTY / {expected:?}, got {result:?}"
         );
-        assert_eq!(object.read_property(gi, None).unwrap(), largest);
+        assert_eq!(object.read_property(gi, None).unwrap(), kept);
     }
 }
 

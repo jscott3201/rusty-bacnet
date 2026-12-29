@@ -417,15 +417,27 @@ fn rp_wp_access_rights_and_zone_global_identifier_on_the_wire() {
     ];
     for object in objects {
         let (mut db, oid) = db_with(object);
-        let mut write = |value| {
+        let gi = P::GLOBAL_IDENTIFIER;
+        let largest = [0x24, 0xFF, 0xFF, 0xFF, 0xFF];
+        for (value, served) in [(0xFFFF_FFFF, &largest[..]), (42, &[0x21, 42])] {
             let value = PropertyValue::Unsigned(value);
-            write(&mut db, oid, P::GLOBAL_IDENTIFIER, None, value, None)
-        };
-        write(0xFFFF_FFFF).unwrap();
-        assert_property_error(write(1 << 32), ErrorCode::VALUE_OUT_OF_RANGE);
+            write(&mut db, oid, gi, None, value, None).unwrap();
+            assert_eq!(read_wire(&db, oid, gi, None).unwrap(), served, "{oid:?}");
+        }
+        assert_property_error(
+            write(
+                &mut db,
+                oid,
+                gi,
+                None,
+                PropertyValue::Unsigned(1 << 32),
+                None,
+            ),
+            ErrorCode::VALUE_OUT_OF_RANGE,
+        );
         assert_eq!(
-            read_wire(&db, oid, P::GLOBAL_IDENTIFIER, None).unwrap(),
-            [0x24, 0xFF, 0xFF, 0xFF, 0xFF],
+            read_wire(&db, oid, gi, None).unwrap(),
+            [0x21, 42],
             "{oid:?}"
         );
     }
