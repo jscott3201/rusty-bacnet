@@ -19,6 +19,10 @@
 //! or the question, so nothing has shown yet how often a slow device's requests
 //! have to be sent.
 //!
+//! **After a first read** the question goes too if the only probe was for a
+//! point the device never answered for ([`Device::first_probes`]): that may be
+//! a silent one like the point before it, and the device be there.
+//!
 //! What follows an unanswered request is part of the job that sent it when
 //! that is a poll, a start or a point asked alone, so the answer is known as
 //! the job ends. After a cancel, or a question of which device answers, the
@@ -721,8 +725,25 @@ impl<T: TransportPort + 'static> Device<T> {
             doubtful: asks(doubtful),
             count,
             in_full: false,
+            unheard: Vec::new(),
             tries: self.line.tries.clone(),
         }
+    }
+
+    /// [`probes`](Self::probes) for a first read, as many as make a device
+    /// silent. The question goes too after one for a point never heard.
+    pub(super) fn first_probes(&self) -> Probes<u32> {
+        let mut probes = self.probes(self.inner.options.silent_after);
+        let unheard = |ask: &Ask<u32>| {
+            let row = self.rows.get(&ask.key);
+            row.is_some_and(|row| row.alone.answered.is_none())
+        };
+        let targets = probes.targets.iter().chain(&probes.doubtful);
+        probes.unheard = targets
+            .filter(|ask| unheard(ask))
+            .map(|ask| ask.key)
+            .collect();
+        probes
     }
 
     /// The silent device's next probe: the question which instance it is
@@ -758,6 +779,7 @@ impl<T: TransportPort + 'static> Device<T> {
             doubtful: Vec::new(),
             count: 1,
             in_full,
+            unheard: Vec::new(),
             tries: self.line.tries.clone(),
         }
     }

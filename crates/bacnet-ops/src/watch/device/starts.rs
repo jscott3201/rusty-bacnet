@@ -47,7 +47,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let known = self.known();
         let slot = self.may_subscribe(process);
         let name = self.line.may_name();
-        let probes = self.probes(self.inner.options.silent_after);
+        let probes = self.first_probes();
         let (round, once) = (self.search.round(process), self.search.asked(process));
         let row = self.rows.get_mut(&process)?;
         // In the first round nothing is told of the point yet.

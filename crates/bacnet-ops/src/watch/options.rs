@@ -191,6 +191,10 @@ pub struct WatchOptions {
     /// isn't while others are polled. After a first request for several points
     /// to a device that never answered, the last probe has all the attempts the
     /// client's settings allow too.
+    /// After any first read, one probe for a point the device never answered
+    /// for isn't enough: it is asked which instance it is too, as that point
+    /// may be all that is silent. So a device that is gone and never answered
+    /// is reported one timeout later.
     ///
     /// Behind a router all that is silent there shares a quarter of the
     /// network's time, so the next probe of a device can come far later than

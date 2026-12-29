@@ -20,9 +20,10 @@ use super::{
 /// A device that answers nothing any more, or never did, is found so after
 /// one budget and one timeout for each probe, counted from when the request
 /// goes, and all of its points are unreachable together. One that never
-/// answered has a whole budget for the last probe, as it may be slow. Then one probe
-/// goes after each wait, twice as long as the last up to a minute, and each
-/// one unanswered gives every point a sample that says so.
+/// answered has a whole budget for the last probe, as it may be slow, and the
+/// question after it if that was for the only point asked. Then one probe goes
+/// after each wait, twice as long as the last up to a minute, and each one
+/// unanswered gives every point a sample that says so.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_takes_every_point_at_once() {
     for requests in REQUESTS {
@@ -45,7 +46,9 @@ async fn a_silent_device_takes_every_point_at_once() {
             }
             let request = if answered { case.budget } else { case.first() };
             let last = if answered { case.one } else { case.budget };
-            let within = request + case.one * u32::from(silent_after - 1) + last;
+            // The question alone, which none of the probes was.
+            let question = u8::from(!answered && silent_after == 1);
+            let within = request + case.one * u32::from(silent_after - 1 + question) + last;
             wait(within + EVERY, "silent", || together(&leases)).await;
             let took = from.elapsed();
             assert!(took <= within + 2 * TICK, "{requests:?} {took:?}");
@@ -59,9 +62,10 @@ async fn a_silent_device_takes_every_point_at_once() {
             }
             let reads = case.reads();
             let probes = reads.iter().filter(|read| read.service == RP);
-            assert_eq!(probes.clone().count(), usize::from(silent_after));
-            for (probe, left) in probes.zip((0..silent_after).rev()) {
-                let full = left == 0 && !answered;
+            let count = silent_after + question;
+            assert_eq!(probes.clone().count(), usize::from(count));
+            for (probe, left) in probes.zip((0..count).rev()) {
+                let full = left == question && !answered;
                 let retries = if full { requests.1 } else { 0 };
                 assert_eq!(probe.retries, retries, "{requests:?}");
                 assert_eq!(probe.origin, Origin::WatchPoll);

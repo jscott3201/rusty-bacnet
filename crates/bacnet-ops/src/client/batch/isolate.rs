@@ -114,6 +114,10 @@ pub(crate) struct Probes<K> {
     /// The last of `count` has every attempt the client's settings allow, and
     /// not as many as the device needs.
     pub(crate) in_full: bool,
+    /// The targets the device never answered for, in a first read: if the only
+    /// probe goes to one of them, the question goes after it, as the target may
+    /// be all that is silent.
+    pub(crate) unheard: Vec<K>,
     /// How often the device's requests have to be sent, for whatever the
     /// caller asks it beside the probes.
     pub(crate) tries: Tries,
@@ -290,7 +294,12 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         probes: &Probes<K>,
         asked: impl Fn(&K) -> bool,
     ) -> Probed<K> {
-        let targets = probes.in_order(probes.question_first(&asked), asked);
+        let mut targets = probes.in_order(probes.question_first(&asked), asked);
+        if let (Some(question), [only]) = (probes.question, &targets[..])
+            && probes.unheard.contains(&only.key)
+        {
+            targets.push(question.ask);
+        }
         self.probe_each(probes, targets).await
     }
 
@@ -299,7 +308,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         let mut missed = Vec::new();
         let mut last = None;
         for (n, target) in targets.iter().enumerate() {
-            let attempts = match probes.in_full && n + 1 == targets.len() {
+            let attempts = match probes.in_full && n + 1 == targets.len().min(probes.count) {
                 true => Attempts::InOne,
                 false => self.needed(),
             };

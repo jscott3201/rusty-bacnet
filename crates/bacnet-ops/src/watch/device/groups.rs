@@ -255,7 +255,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if members.is_empty() {
             return None;
         }
-        let mut probes = self.probes(self.inner.options.silent_after);
+        let mut probes = self.first_probes();
         // Nothing shows yet how many attempts a slow one needs.
         probes.in_full = !self.line.known;
         let client = &self.inner.client;

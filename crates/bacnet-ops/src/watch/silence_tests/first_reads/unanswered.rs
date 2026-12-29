@@ -186,19 +186,63 @@ async fn an_answer_as_large_between_two_losses_leaves_the_size() {
     }
 }
 
+/// A point of the first group is silent, and so is the last one watched, which
+/// the probe goes to: the question tells that the device is there. No healthy
+/// point is unreachable, and the first has its value after the group, that
+/// probe and the question: 48 s at the defaults, and 54 s behind a router. The
+/// others of its group have theirs once it was asked for alone twice.
+#[tokio::test(start_paused = true)]
+async fn a_silent_last_point_makes_no_silent_device() {
+    for requests in REQUESTS {
+        for points in [12, 50] {
+            let what = format!("{requests:?}, {points} points");
+            let silent = [1, points];
+            let set = |case: &Case| {
+                case.lab
+                    .silent(|quirk| quirk.objects = silent.map(ai).to_vec());
+            };
+            // Rows of ten properties, so that others wait behind the group.
+            let options = WatchOptions {
+                poll_every: SELDOM,
+                ..polling()
+            };
+            let watched = Watched::new(points, options, requests, set).await;
+            let healthy = || watched.leases[1..points as usize - 1].iter();
+            let reached = || assert!(!healthy().any(is_unreachable), "{what}");
+            let first = wait(HOUR, &what, || {
+                reached();
+                healthy().any(is_live)
+            });
+            let first = first.await;
+            let probed = watched.case.first() + watched.case.budget;
+            assert!(first <= probed + TICK, "{what}: {first:?}");
+            let all = wait(HOUR, &what, || {
+                reached();
+                watched.live(2..=points - 1)
+            });
+            all.await;
+            let all = watched.from.elapsed();
+            let most = probed + 2 * watched.case.one + 2 * TICK;
+            assert!(all <= most, "{what}: {all:?}");
+            watched.stop().await;
+        }
+    }
+}
+
 /// A silent device: all its points are unreachable at once, those of the
-/// group that found it and those that wait, after that and one probe, which
-/// has every attempt too, as nothing shows how slow it is. No other request goes until it is back, and then they are read in groups
-/// again.
+/// group that found it and those that wait, after that, one probe, which has
+/// every attempt too, as nothing shows how slow it is, and the question. At the
+/// defaults that is 24 s, 24 s and 6 s. No other request goes until it is back,
+/// and then they are read in groups again.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_has_no_group_searched() {
     for requests in REQUESTS {
         let what = format!("{requests:?}");
         let gone = |case: &Case| case.lab.silent(|quirk| quirk.reads = true);
         let watched = Watched::new(50, two(EVERY), requests, gone).await;
-        let (first, budget) = (watched.case.first(), watched.case.budget);
+        let within = watched.case.first() + watched.case.budget + watched.case.one;
         let took = wait(HOUR, &what, || super::super::together(&watched.leases)).await;
-        assert!(took <= first + budget + TICK, "{what}: {took:?}");
+        assert!(took.abs_diff(within) <= TICK, "{what}: {took:?}");
         for lease in &watched.leases {
             let why = lease.snapshot().why;
             assert!(matches!(why, Some(Why::NoAnswer(_))), "{what}: {why:?}");

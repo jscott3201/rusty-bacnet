@@ -408,6 +408,7 @@ async fn an_answer_shows_the_way_its_own_request_went() {
         doubtful: Vec::new(),
         count: 0,
         in_full: false,
+        unheard: Vec::new(),
         tries: tries.clone(),
     };
     let asked = async {

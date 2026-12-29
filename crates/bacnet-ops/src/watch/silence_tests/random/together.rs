@@ -111,6 +111,9 @@ struct Judge<'a> {
     poll: BTreeSet<u32>,
     /// It is silent for the hub, and only probed.
     gone: bool,
+    /// The probe after a lost poll found it silent, which goes to a point
+    /// that may be silent if the poll had the question.
+    polled: bool,
     /// How often its requests have to go.
     needed: u32,
 }
@@ -168,6 +171,12 @@ impl Judge<'_> {
         });
     }
 
+    /// Whether the last request asked for a point read before.
+    fn after_poll(&self) -> bool {
+        let read = |last: &Request| last.inputs.iter().any(|input| self.read.contains(input));
+        self.last.as_ref().is_some_and(read)
+    }
+
     /// Whether `request` is the probe after the last, lost as well, or the
     /// one before a second ask, which then doesn't go, nor anything else at
     /// once, up to `next`: the device is silent for the hub.
@@ -194,6 +203,12 @@ impl Judge<'_> {
                 .is_some_and(|last| last.inputs.is_empty());
         let answered = next.is_some_and(|next| next.service == RP && !next.lost);
         let third = ignored && goes_on && answered;
+        // The point never answered, and may be what is silent: the question
+        // goes too, but after a poll.
+        let never = |input: &u32| !self.answer.contains(input) && !self.read.contains(input);
+        let never = !request.inputs.is_empty() && request.inputs.iter().all(never);
+        let asks = next.is_some_and(|next| next.service == RP && next.inputs.is_empty());
+        let third = third || never && !self.after_poll() && goes_on && asks;
         let after = self.last.as_ref().is_some_and(after);
         request.service == RP && request.lost && after && !third
     }
@@ -201,7 +216,10 @@ impl Judge<'_> {
     fn next(&mut self, request: Request, next: Option<&Request>) {
         self.counts_vain(&request);
         match self.finds_silence(&request, next) {
-            true => self.forgets(),
+            true => {
+                self.polled |= self.after_poll();
+                self.forgets();
+            }
             false if self.refused => self.stays_unserved(&request),
             false if request.inputs.is_empty() => {}
             false if self.asks_service(&request) => {}
@@ -660,6 +678,8 @@ async fn run((seed, _): Run) {
     // When each point was first called silent.
     let mut called: Vec<BTreeMap<u32, Duration>> =
         devices.iter().map(|_| BTreeMap::new()).collect();
+    // And each that isn't, for a device that answers nothing.
+    let mut gone: Vec<BTreeMap<u32, Duration>> = called.clone();
     let mut calm = Duration::ZERO;
     while calm < 3 * MINUTE {
         let now = from.elapsed();
@@ -696,7 +716,12 @@ async fn run((seed, _): Run) {
                         assert!(is_silent, "{what}: {input} answers: {snapshot:?}");
                         called[at].entry(*input).or_insert(now);
                     }
-                    (Phase::Unreachable, _) => settled &= is_silent,
+                    (Phase::Unreachable, why) => {
+                        if !is_silent && matches!(why, Some(Why::NoAnswer(_))) {
+                            gone[at].entry(*input).or_insert(now);
+                        }
+                        settled &= is_silent;
+                    }
                     (Phase::Starting, _) => settled = false,
                     (Phase::Live, _) => {
                         assert!(!is_silent, "{what}: {input} is silent: {snapshot:?}");
@@ -718,6 +743,22 @@ async fn run((seed, _): Run) {
             devices.by[&device.n].loses.reads_noted.clone().unwrap()
         };
         let requests = asked(&noted, from, one, device.late);
+        // TODO-REMOVE
+        if std::env::var("JUDGE").is_ok() {
+            for r in &requests {
+                println!(
+                    "REQ {} {:>8.2} {:>8.2} {} {} {:?} x{}{}",
+                    device.n,
+                    r.at.as_secs_f64(),
+                    r.end.as_secs_f64(),
+                    if r.service == RP { "RP " } else { "RPM" },
+                    if r.question { "?" } else { " " },
+                    r.inputs,
+                    r.frames,
+                    if r.lost { " lost" } else { "" }
+                );
+            }
+        }
         let mut judge = Judge {
             drawn: device,
             what: &what,
@@ -740,6 +781,7 @@ async fn run((seed, _): Run) {
             vain: BTreeMap::new(),
             poll: BTreeSet::new(),
             gone: false,
+            polled: false,
             unserved: None,
             // A shy point's first is lost beside.
             needed: match device.is_slow(one) {
@@ -758,6 +800,13 @@ async fn run((seed, _): Run) {
                 .filter(|request| request.at < *when);
             assert!(before.count() > 1, "{what}: {input} wasn't asked twice");
         }
+        // It answers the question, so no first read finds it silent.
+        let ignored = matches!(device.question, Question::Ignored);
+        assert!(
+            ignored || device.is_slow(one) || judge.polled || gone[at].is_empty(),
+            "{what}: healthy, but silent: {:?}",
+            gone[at]
+        );
         let limit = site.client.rpm_limit(&station(device.n));
         let unserved = judge.unserved.is_some();
         size_is_said((device, &what), &requests, (limit, unserved));

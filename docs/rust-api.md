@@ -15326,9 +15326,10 @@ it was last asked; the next asks for one of its points, and so on by turns.
   at the next one.
   With the client's default timeout and retries (6 s, three), a device that is
   gone is reported 30 s after the request; behind a router it can take longer
-  (see "Behind a router"). One that never answered is reported after 48 s if
-  several of its points are only polled (see "Slower devices"). A link that loses answers wants a larger `n`; each
-  probe takes one timeout more.
+  (see "Behind a router"). One that never answered is reported after 54 s, or
+  60 s behind a router, if several of its points are only polled (see "Slower
+  devices"). A link that loses answers wants a larger `n`; each probe takes one
+  timeout more.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
@@ -15441,6 +15442,13 @@ Of a device that never answered nothing is known yet, and its first request for
 several points may be lost for one silent point. So the last probe after that
 has every attempt the client's settings allow. With the default settings a
 device that takes 9 s for each answer has its first values after 42 s then.
+
+A probe may go to a point that is silent too, like the last one watched. If that
+is the only probe after a first read and the device never answered for the
+point, the question which instance it is goes as well, once, and the device
+counts as silent only if that is unanswered too. A device that is gone and never
+answered is so reported after 54 s: 24 s for the first request, 24 s for the
+probe and 6 s for the question. Behind a router it is 60 s.
 
 Every fourth of those in a row left unanswered goes with more, so one that got
 slow during its silence is found too. For a silent device that is every attempt

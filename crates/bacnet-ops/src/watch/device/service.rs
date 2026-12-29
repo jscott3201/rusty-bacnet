@@ -204,7 +204,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return None;
         }
         let ask = self.watched_ask(row);
-        let probes = self.probes(self.inner.options.silent_after);
+        let probes = self.first_probes();
         let attempts = self.line.start_goes(false, None);
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);

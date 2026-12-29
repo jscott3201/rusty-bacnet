@@ -123,20 +123,29 @@ async fn eight_silent_points_in_front_cost_a_timeout_each() {
 /// The same eight, two in each of the four groups: the three others are lost
 /// too, a timeout each, and then each silent point costs one. At the client's
 /// defaults that is 24 s, 3 × 6 s and 8 × 6 s, 90 s in all, for four groups
-/// and no other number.
+/// and no other number, where the last point answers the probe. If it is one of
+/// the eight, that is lost with every attempt, 24 s, and only the question is
+/// answered: the first two are asked by ReadProperty before their turn then,
+/// 2 × 6 s, in vain.
 #[tokio::test(start_paused = true)]
 async fn eight_silent_points_in_four_groups_cost_three_timeouts_more() {
     let silent = [1, 2, 17, 18, 33, 34, 49, 50];
-    for requests in REQUESTS {
-        let what = format!("{requests:?}");
-        // 52 points, as the fourth group has to have healthy ones.
-        let watched = Watched::with_silent(52, two(SELDOM), (requests, 10), &silent).await;
+    for (requests, points) in REQUESTS.into_iter().flat_map(|r| [(r, 52), (r, 50)]) {
+        let what = format!("{requests:?}, {points} points");
+        let watched = Watched::with_silent(points, two(SELDOM), (requests, 10), &silent).await;
         let (first, one) = (watched.case.first(), watched.case.one);
-        let all = watched.values(1..=52, &silent).await;
-        assert!(all <= first + (3 + 8) * one + 2 * FEW, "{what}: {all:?}");
+        let all = watched.values(1..=points, &silent).await;
+        let probed = match points {
+            50 => watched.case.budget + 2 * one,
+            _ => Duration::ZERO,
+        };
+        let most = first + probed + (3 + 8) * one + 2 * FEW;
+        assert!(all <= most, "{what}: {all:?}");
         if requests == DEFAULTS {
             let seconds = Duration::from_secs;
-            assert!((seconds(66)..=seconds(96)).contains(&all), "{all:?}");
+            let of = |all| seconds(66)..=seconds(all);
+            let most = if points == 50 { 126 } else { 96 };
+            assert!(of(most).contains(&all), "{all:?}");
         }
         let groups = watched.asks(watched.from).into_iter();
         let mut groups: Vec<_> = groups
