@@ -290,12 +290,11 @@ impl Request<'_> {
             command_runs,
             ..
         } = effects;
-        // A write the object saves first saves here, without the guard.
-        let staged = durable_writes::stage(
-            db,
-            durable_writes::DurableTarget::write_property(&self.req.service_request),
-        )
-        .await;
+        // A write the object saves first saves here, without the guard. One
+        // the server refuses on this link isn't saved at all (#3291).
+        let mut targets = durable_writes::DurableTarget::write_property(&self.req.service_request);
+        targets.retain(|target| !target.refused_on(&services.network));
+        let staged = durable_writes::stage(db, targets).await;
         let database = db;
         let (result, exact_changes, plans, schedule_cov) = {
             let mut db = db.write().await;
@@ -398,7 +397,7 @@ impl Request<'_> {
         // under the write lock (#2032). Attempts the objects save first are
         // staged here too, without the guard, once decided (#1321).
         let mut ahead = wpm_ahead::DecidedAhead::default();
-        let targets = ahead.targets(self, db).await;
+        let targets = ahead.targets(self, db, &services.network).await;
         // The attempts that would change a BACnet/SC port are decided too,
         // each on its own, on a server that holds one (#2852); the audit
         // makes or refuses each under the guard.
@@ -663,8 +662,8 @@ impl Request<'_> {
             let (result, written) = match handlers::handle_list_element_observed(
                 &mut db,
                 &self.req.service_request,
-                refused,
                 remove,
+                refused,
                 |db, request, current| audit.before_list(db, request, current),
             ) {
                 Ok(oid) => (Ok(()), Some(oid)),
