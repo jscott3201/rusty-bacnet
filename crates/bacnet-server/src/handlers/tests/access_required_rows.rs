@@ -1,14 +1,17 @@
 //! The Table 12-40 and Table 12-30 required rows over ReadProperty and
 //! WriteProperty (#1073): the credential's derived status and disable
 //! reasons, its validity window against the database clock, its two
-//! constructed arrays, and the door's pulse times and command priority.
+//! constructed arrays, and the door's pulse times and command priority. Also
+//! the Global_Identifier of Access Rights and Access Zone (#3190).
 
 use bacnet_types::error::RemoteError;
 use std::sync::Arc;
 
 use super::*;
 use PropertyIdentifier as P;
-use bacnet_objects::access_control::{AccessCredentialObject, AccessDoorObject};
+use bacnet_objects::access_control::{
+    AccessCredentialObject, AccessDoorObject, AccessRightsObject, AccessZoneObject,
+};
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_types::constructed::{
     BACnetAssignedAccessRights, BACnetAuthenticationFactor, BACnetCredentialAuthenticationFactor,
@@ -402,6 +405,30 @@ fn rp_wp_access_credential_arrays_and_global_identifier_on_the_wire() {
         ),
         ErrorCode::VALUE_OUT_OF_RANGE,
     );
+}
+
+/// The W row of Tables 12-39 and 12-37 takes four octets of Unsigned and no
+/// more (#3190).
+#[test]
+fn rp_wp_access_rights_and_zone_global_identifier_on_the_wire() {
+    let objects: [Box<dyn BACnetObject>; 2] = [
+        Box::new(AccessRightsObject::new(1, "AR-1").unwrap()),
+        Box::new(AccessZoneObject::new(1, "ZONE-1").unwrap()),
+    ];
+    for object in objects {
+        let (mut db, oid) = db_with(object);
+        let mut write = |value| {
+            let value = PropertyValue::Unsigned(value);
+            write(&mut db, oid, P::GLOBAL_IDENTIFIER, None, value, None)
+        };
+        write(0xFFFF_FFFF).unwrap();
+        assert_property_error(write(1 << 32), ErrorCode::VALUE_OUT_OF_RANGE);
+        assert_eq!(
+            read_wire(&db, oid, P::GLOBAL_IDENTIFIER, None).unwrap(),
+            [0x24, 0xFF, 0xFF, 0xFF, 0xFF],
+            "{oid:?}"
+        );
+    }
 }
 
 #[test]

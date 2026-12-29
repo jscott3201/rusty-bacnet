@@ -293,23 +293,46 @@ fn access_rights_read_rules_as_empty_arrays() {
     }
 }
 
-#[test]
-fn access_rights_write_global_identifier() {
-    let mut rights = AccessRightsObject::new(1, "AR-1").unwrap();
-    rights
-        .write_property(
-            PropertyIdentifier::GLOBAL_IDENTIFIER,
-            None,
-            PropertyValue::Unsigned(42),
-            None,
-        )
+/// Write `object`'s Global_Identifier at the top of its range, then past it
+/// and with another datatype, which it refuses, keeping the value (#3190).
+fn assert_global_identifier_is_unsigned32(object: &mut dyn BACnetObject) {
+    let gi = PropertyIdentifier::GLOBAL_IDENTIFIER;
+    let largest = PropertyValue::Unsigned(u32::MAX.into());
+    object
+        .write_property(gi, None, PropertyValue::Unsigned(42), None)
         .unwrap();
     assert_eq!(
-        rights
-            .read_property(PropertyIdentifier::GLOBAL_IDENTIFIER, None)
-            .unwrap(),
+        object.read_property(gi, None).unwrap(),
         PropertyValue::Unsigned(42)
     );
+    object
+        .write_property(gi, None, largest.clone(), None)
+        .unwrap();
+    assert_eq!(object.read_property(gi, None).unwrap(), largest);
+    for (value, expected) in [
+        (
+            PropertyValue::Unsigned(u64::from(u32::MAX) + 1),
+            ErrorCode::VALUE_OUT_OF_RANGE,
+        ),
+        (
+            PropertyValue::Unsigned(u64::MAX),
+            ErrorCode::VALUE_OUT_OF_RANGE,
+        ),
+        (PropertyValue::Signed(1), ErrorCode::INVALID_DATA_TYPE),
+    ] {
+        let result = object.write_property(gi, None, value.clone(), None);
+        assert!(
+            matches!(result, Err(Error::Remote(RemoteError::Error { class, code }))
+                if class == ErrorClass::PROPERTY && code == expected),
+            "{value:?}: expected PROPERTY / {expected:?}, got {result:?}"
+        );
+        assert_eq!(object.read_property(gi, None).unwrap(), largest);
+    }
+}
+
+#[test]
+fn access_rights_global_identifier_is_unsigned32() {
+    assert_global_identifier_is_unsigned32(&mut AccessRightsObject::new(1, "AR-1").unwrap());
 }
 
 // --- AccessUserObject ---
@@ -435,20 +458,8 @@ fn access_zone_read_occupancy_count() {
 }
 
 #[test]
-fn access_zone_write_global_identifier() {
-    let mut zone = AccessZoneObject::new(1, "ZONE-1").unwrap();
-    zone.write_property(
-        PropertyIdentifier::GLOBAL_IDENTIFIER,
-        None,
-        PropertyValue::Unsigned(99),
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        zone.read_property(PropertyIdentifier::GLOBAL_IDENTIFIER, None)
-            .unwrap(),
-        PropertyValue::Unsigned(99)
-    );
+fn access_zone_global_identifier_is_unsigned32() {
+    assert_global_identifier_is_unsigned32(&mut AccessZoneObject::new(1, "ZONE-1").unwrap());
 }
 
 // --- CredentialDataInputObject ---
