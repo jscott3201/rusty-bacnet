@@ -342,6 +342,45 @@ async fn reads_and_polls_go_in_turn_between_renewals_on_a_path() {
     assert_eq!(log.names().join(" "), expected);
 }
 
+/// A network behind a router is kept free for the unit that waits there, but
+/// for one renewal for each unit, where no other network has a renewal: units
+/// that follow each other there kept it out as long as others elsewhere had
+/// each place that wasn't a unit's.
+#[tokio::test(start_paused = true)]
+async fn one_renewal_goes_where_a_network_is_kept_for_a_unit() {
+    let limits = Arc::new(RequestLimits::new(10));
+    let log = Log::new();
+    // It owes the others six places as it ends.
+    let device = at(0, 1);
+    let long = row(&limits, &log, &device, 6, ms(20));
+    let long = limits.together(&device, 9 * SECOND, long);
+    let there = async {
+        tokio::time::sleep(ms(50)).await;
+        for device in 10..40 {
+            poll(&limits, &log, at(0, device), "poll".into()).await;
+        }
+        for device in 1..3 {
+            let (limits, log) = (Arc::clone(&limits), log.clone());
+            tokio::spawn(async move {
+                let device = at(5, device);
+                let requests = row(&limits, &log, &device, 1, ms(20));
+                limits.together(&device, 9 * SECOND, requests).await
+            });
+            tokio::task::yield_now().await;
+        }
+        for device in 20..26 {
+            renewal(&limits, &log, at(5, device), "renewal", 60 * SECOND).await;
+        }
+    };
+    let (long, ()) = tokio::join!(long, there);
+    long.unwrap();
+    tokio::time::sleep(5 * SECOND).await;
+    let kept = "renewal poll poll poll poll unit renewal unit";
+    let expected = format!("{kept} renewal renewal poll renewal renewal poll");
+    assert_eq!(log.names()[6..20].join(" "), expected);
+    nothing_left(&limits);
+}
+
 /// A unit goes before a renewal of its device that waits, also as that is
 /// urgent: the unit waits for the one request that is out, and nothing comes
 /// between its own.

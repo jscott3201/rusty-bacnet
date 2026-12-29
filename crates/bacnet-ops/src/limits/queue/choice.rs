@@ -19,6 +19,9 @@ pub(super) struct Choice {
     pub(super) rank: Rank,
     /// When the place comes; now at the earliest.
     pub(super) at: Instant,
+    /// The unit whose network was kept for it, and that a renewal goes before
+    /// there.
+    pub(super) before: Option<u64>,
 }
 
 /// For a unit that is next on its network, who goes: itself, or one that is
@@ -64,6 +67,8 @@ struct Found {
     at: Instant,
     unit: Option<ForUnit>,
     others: Option<Others>,
+    /// The unit that it is kept for, if a renewal may go there all the same.
+    lets: Option<u64>,
 }
 
 /// Of a `renewal` and an `other` that could go, the one whose turn it is
@@ -326,6 +331,7 @@ impl State {
                     at,
                     unit,
                     others,
+                    lets: None,
                 });
             }
         }
@@ -367,10 +373,15 @@ impl State {
             true => key,
             false => self.in_place_of(key).unwrap_or(key),
         };
+        let before = |key: Key| {
+            let of_it = |found: &&Found| found.others.is_some_and(|others| others.first() == key);
+            found.iter().find(of_it)?.lets
+        };
         who.map(instead).map(|key| Choice {
             id: key.id,
             rank: key.rank,
             at: soonest,
+            before: before(key),
         })
     }
 
@@ -392,6 +403,10 @@ impl State {
     /// Take the others out of what was `found` on the networks that a unit
     /// keeps free, where one elsewhere goes no later: those of them that
     /// could have gone at the place that comes `soonest`.
+    ///
+    /// Not the renewal that is next there, once for each unit, if the place
+    /// is a renewal's and none elsewhere could go: units there that follow
+    /// each other without a pause would keep it out until it is too late.
     fn keep_networks(&self, found: &mut [Found], soonest: Instant) -> Vec<(Option<u16>, Others)> {
         let able = |found: &Found| {
             let unit = found.unit.filter(|unit| unit.who.rank == Rank::First);
@@ -410,12 +425,30 @@ impl State {
             })
             .collect();
         let elsewhere = found.iter().zip(&kept);
-        let elsewhere = elsewhere.filter(|(found, kept)| !**kept && found.others.is_some());
-        let elsewhere = elsewhere.map(|(found, _)| found.at).min();
+        let elsewhere = elsewhere.filter(|(_, kept)| !**kept);
+        let elsewhere = elsewhere.filter_map(|(found, _)| Some((found.at, found.others?)));
+        let renewals = elsewhere.clone().any(|(_, there)| there.renewal.is_some());
+        let elsewhere = elsewhere.min_by_key(|(at, _)| *at);
+        let (elsewhere, other) = (
+            elsewhere.map(|(at, _)| at),
+            elsewhere.map(|(_, o)| o.first()),
+        );
+        let lets = |found: &Found| {
+            let (_, unit) = able(found).filter(|_| !renewals)?;
+            let next = found.others?.first();
+            let goes = next.rank.is_renewal()
+                && in_turn(&self.all.renewals, Some(next), other) == Some(next);
+            let first = self.entries.get(&unit).is_some_and(|unit| !unit.let_go);
+            (goes && first).then_some(unit)
+        };
         let mut passed_over = Vec::new();
         for (found, _) in found.iter_mut().zip(kept).filter(|(_, kept)| *kept) {
-            let settled = || self.lanes.get(&found.network).is_some_and(Lane::is_settled);
-            if settled() || elsewhere.is_some_and(|at| at <= found.at) {
+            let settled = self.lanes.get(&found.network).is_some_and(Lane::is_settled);
+            found.lets = lets(found).filter(|_| !settled);
+            if found.lets.is_some() {
+                let there = found.others.iter_mut();
+                there.for_each(|others| others.other = None);
+            } else if settled || elsewhere.is_some_and(|at| at <= found.at) {
                 let others = found.others.take().filter(|_| found.at <= soonest);
                 passed_over.extend(others.map(|others| (found.network, others)));
             }

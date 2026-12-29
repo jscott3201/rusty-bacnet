@@ -183,6 +183,7 @@ impl State {
                     id,
                     at: choice.at,
                     since: None,
+                    before: choice.before,
                 });
             }
             let Some(entry) = self.entries.get_mut(&id) else {
@@ -205,6 +206,7 @@ impl State {
                     id,
                     at: since,
                     since: Some(since),
+                    before: choice.before,
                 });
             }
             self.is_absent(id, None, after);
@@ -717,7 +719,10 @@ impl State {
             self.overtakes(key);
         }
         self.meter.went(now, entry.agent);
-        self.chosen = None;
+        let chosen = self.chosen.take();
+        if let Some(unit) = chosen.and_then(|chosen| self.entries.get_mut(&chosen.before?)) {
+            unit.let_go = true;
+        }
         // The next place comes later: they look when.
         after
             .wakers

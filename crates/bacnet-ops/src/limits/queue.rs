@@ -185,6 +185,8 @@ struct Entry {
     overtaken: bool,
     /// Its unit took the gate from one that could have gone in its place.
     went_ahead: bool,
+    /// Its unit, for which its network is kept, let a renewal go first there.
+    let_go: bool,
     /// When its turn came and its device's gate was busy.
     came: Option<Instant>,
     /// Since when its unit has had the gate and a place there.
@@ -215,6 +217,7 @@ impl Entry {
             nested: false,
             overtaken: false,
             went_ahead: false,
+            let_go: false,
             came: None,
             begun: None,
             waker: None,
@@ -296,6 +299,8 @@ struct Chosen {
     at: Instant,
     /// Since when the place waits for it.
     since: Option<Instant>,
+    /// The unit that it [goes before](Choice::before).
+    before: Option<u64>,
 }
 
 /// All that wait, and what they wait for.
