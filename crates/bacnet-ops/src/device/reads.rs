@@ -322,8 +322,8 @@ impl<T: TransportPort + 'static> Device<T> {
     ) -> Result<GetEventInformationAck, OpsError> {
         let client = self.client.low_level();
         sent!(self, |at| {
-            let (path, _turn) = self.turn_at(at).await?;
-            client.get_event_information(&path, after).await
+            let (path, turn) = self.turn_at(at).await?;
+            turn.send(client.get_event_information(&path, after)).await
         })
     }
 
@@ -332,8 +332,8 @@ impl<T: TransportPort + 'static> Device<T> {
     pub async fn alarm_summary(&self) -> Result<GetAlarmSummaryAck, OpsError> {
         let client = self.client.low_level();
         sent!(self, |at| {
-            let (path, _turn) = self.turn_at(at).await?;
-            client.get_alarm_summary(&path).await
+            let (path, turn) = self.turn_at(at).await?;
+            turn.send(client.get_alarm_summary(&path)).await
         })
     }
 
@@ -344,8 +344,9 @@ impl<T: TransportPort + 'static> Device<T> {
     ) -> Result<GetEnrollmentSummaryAck, OpsError> {
         let client = self.client.low_level();
         sent!(self, |at| {
-            let (path, _turn) = self.turn_at(at).await?;
-            client.get_enrollment_summary(&path, request).await
+            let (path, turn) = self.turn_at(at).await?;
+            turn.send(client.get_enrollment_summary(&path, request))
+                .await
         })
     }
 

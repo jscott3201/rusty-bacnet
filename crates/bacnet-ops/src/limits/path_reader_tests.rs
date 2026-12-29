@@ -130,7 +130,9 @@ impl Lab {
         tokio::spawn(async move {
             tokio::time::sleep(begins).await;
             let mut wait = 10 * SECOND;
-            for ask in 1.. {
+            let mut ask = 0;
+            loop {
+                ask += 1;
                 let turn = limits.hub_turn(&there(device), SILENT).await.unwrap();
                 let whole = ask % 4 == 0 && !turn.unit_waits();
                 let attempts = if whole { hub.attempts } else { 1 };
@@ -203,8 +205,10 @@ fn units(
     let waits = Waits::default();
     let (limits, went) = (Arc::clone(limits), Arc::clone(&waits));
     tokio::spawn(async move {
-        for unit in 0_u32.. {
+        let mut unit = 0;
+        loop {
             let device = at(network, first + unit % 7);
+            unit += 1;
             let mut asked = Some(Instant::now());
             let all = async {
                 for (time, answered) in &requests {

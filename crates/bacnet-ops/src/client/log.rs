@@ -71,8 +71,8 @@ pub(crate) struct PagedLog<'a, T: TransportPort + 'static> {
     client: &'a BACnetClient<T>,
     limits: &'a RequestLimits,
     path: Station,
-    /// Taken while a request waits for it again, and gone with a wait that
-    /// failed.
+    /// Taken while a request waits for it again or is out in it, and gone
+    /// with a wait that failed.
     turn: Mutex<Option<Turn>>,
     /// Set until the first request, which the turn was taken for.
     first: AtomicBool,
@@ -95,18 +95,18 @@ impl<'a, T: TransportPort + 'static> PagedLog<'a, T> {
         }
     }
 
-    /// Have the turn for one more request.
-    async fn charge(&self) -> Result<(), Error> {
-        if self.first.swap(false, Ordering::Relaxed) {
-            return Ok(());
-        }
+    /// Send `request` in the turn, waited for again unless it is the first.
+    async fn send<R>(&self, request: impl Future<Output = Result<R, Error>>) -> Result<R, Error> {
         let turn = self.turn.locked().take();
         // Gone only with an earlier request's wait, whose failure ended the
         // page: nothing goes without it.
-        let turn = turn.ok_or(TogetherError::TimeOver)?;
-        let turn = self.limits.again(turn).await?;
+        let mut turn = turn.ok_or(TogetherError::TimeOver)?;
+        if !self.first.swap(false, Ordering::Relaxed) {
+            turn = self.limits.again(turn).await?;
+        }
+        let answer = turn.send(request).await;
         *self.turn.locked() = Some(turn);
-        Ok(())
+        answer
     }
 }
 
@@ -117,11 +117,8 @@ impl<T: TransportPort + 'static> LogRequester for PagedLog<'_, T> {
         log: ObjectIdentifier,
         property: PropertyIdentifier,
     ) -> Result<u64, Error> {
-        self.charge().await?;
-        let ack = self
-            .client
-            .read_property(&self.path, log, property, None)
-            .await?;
+        let read = self.client.read_property(&self.path, log, property, None);
+        let ack = self.send(read).await?;
         unsigned_value(&ack.property_value)
     }
 
@@ -130,9 +127,8 @@ impl<T: TransportPort + 'static> LogRequester for PagedLog<'_, T> {
         _mac: &[u8],
         request: &ReadRangeRequest,
     ) -> Result<ReadRangeReply, Error> {
-        self.charge().await?;
-        self.client
-            .read_range_with(&self.path, request, ReadRangeValidation::Lenient)
+        let lenient = ReadRangeValidation::Lenient;
+        self.send(self.client.read_range_with(&self.path, request, lenient))
             .await
     }
 }

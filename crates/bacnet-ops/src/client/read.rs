@@ -392,9 +392,9 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             };
             return self.in_turns(request).await.map(|ack| ack.property_value);
         }
-        let _turn = self.take_turn().await?;
-        self.client
-            .read_property(&path, object, property, index)
+        let turn = self.take_turn().await?;
+        let read = self.client.read_property(&path, object, property, index);
+        turn.send(read)
             .await
             .map(|ack| ack.property_value)
             .map_err(Halt::Device)
@@ -436,12 +436,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// once its turn has come, as the TUI's name reads do.
     pub async fn rpm_in(
         &self,
-        _turn: &Turn,
+        turn: &Turn,
         specs: Vec<ReadAccessSpecification>,
     ) -> Result<ReadPropertyMultipleACK, Halt> {
         let path = self.path().await?;
-        self.client
-            .read_property_multiple(&path, specs)
+        turn.send(self.client.read_property_multiple(&path, specs))
             .await
             .map_err(Halt::Device)
     }
@@ -474,12 +473,9 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             };
             return self.in_turns(request).await.map(rpm_rows);
         }
-        let _turn = self.take_turn().await?;
-        let ack = self
-            .client
-            .read_property_multiple(&path, vec![spec])
-            .await
-            .map_err(Halt::Device)?;
+        let turn = self.take_turn().await?;
+        let read = self.client.read_property_multiple(&path, vec![spec]);
+        let ack = turn.send(read).await.map_err(Halt::Device)?;
         Ok(rpm_rows(ack))
     }
 

@@ -298,7 +298,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // before the device is looked up, as the encoding itself refuses it.
         check_property_value(order.property.property, &order.value.raw, 3)
             .map_err(|refused| OpsError::Client(refused.within("WriteProperty").into()))?;
-        let (to, path, _turn) = self.change_turn().await?;
+        let (to, path, turn) = self.change_turn().await?;
         let PropertyRef {
             object,
             property,
@@ -306,18 +306,15 @@ impl<T: TransportPort + 'static> Device<T> {
         } = order.property;
         // Encoded once by the client: the priority is a checked one, so the
         // encoding refuses nothing here. A timeout is never sent again.
-        let sent = self
-            .client
-            .low_level()
-            .write_property(
-                &path,
-                object,
-                property,
-                index,
-                order.value.raw.clone(),
-                order.priority.map(Priority::get),
-            )
-            .await;
+        let write = self.client.low_level().write_property(
+            &path,
+            object,
+            property,
+            index,
+            order.value.raw.clone(),
+            order.priority.map(Priority::get),
+        );
+        let sent = turn.send(write).await;
         self.change_sent(&to.at, sent).await?;
         Ok(to.at)
     }

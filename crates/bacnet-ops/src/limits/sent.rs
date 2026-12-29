@@ -46,6 +46,14 @@ impl Drop for Out<'_> {
     }
 }
 
+#[cfg(test)]
+impl super::RequestLimits {
+    /// Whether `device` left the last own request unanswered.
+    pub(crate) fn left_silent(&self, device: &crate::DeviceAddress) -> bool {
+        self.device_gate(device).is_silent()
+    }
+}
+
 impl Turn {
     /// Send `request` in this turn, and let the limits know what became of
     /// it: whether the device answered, left it unanswered, or this was
