@@ -3,6 +3,10 @@
 //! about ten on one is due at any time. Each has its turn, the one that waits
 //! longest first ([`Turn`](super::super::slot::Turn)).
 
+use bacnet_types::enums::ObjectType;
+use bacnet_types::primitives::ObjectIdentifier;
+
+use super::super::test_lab::oid;
 use super::beside::{
     HOUR, LONGEST, ORDINARY, SILENT, TIMEOUT, gaps, gateway, is_for_another, longest, probes, site,
 };
@@ -101,7 +105,11 @@ async fn one_that_answers_again_is_found_in_its_turn() {
 
 /// A notification for the point of `lease` names its device, `of`.
 pub(super) fn notifies(bench: &Bench, lease: &Lease, of: u32) {
-    let (process, object) = (lease.shared.process, lease.point().object);
+    sends(bench, (lease.shared.process, lease.point().object), of);
+}
+
+/// Device `of` sends a notification of `object` for `process`.
+fn sends(bench: &Bench, (process, object): (u32, ObjectIdentifier), of: u32) {
     bench.world(|world| {
         world.unit(N).sender = of;
         world.note(0, process, object);
@@ -113,7 +121,9 @@ pub(super) fn notifies(bench: &Bench, lease: &Lease, of: u32) {
 /// How a device says that it is back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Says {
-    /// By an I-Am, which ends the wait before its next probe too.
+    /// By the notice of a restart or an I-Am, which end the wait before its
+    /// next probe too.
+    Restarts,
     Announces,
     Notifies,
 }
@@ -124,7 +134,11 @@ enum Says {
 async fn one_that_says_it_is_back_is_asked_first() {
     let (bench, mut seen, others) = row(19).await;
     let mut back = BTreeSet::new();
-    for (one, says) in [(3, Says::Announces), (11, Says::Notifies)] {
+    for (one, says) in [
+        (7, Says::Restarts),
+        (3, Says::Announces),
+        (11, Says::Notifies),
+    ] {
         let of = SILENT + one;
         // Its probe just went, and is lost.
         let asked = bench.count(Instant::now(), |_| true);
@@ -139,6 +153,10 @@ async fn one_that_says_it_is_back_is_asked_first() {
         let lease = &others[one as usize];
         let from = Instant::now();
         let most = match says {
+            Says::Restarts => {
+                sends(&bench, (0, oid(ObjectType::DEVICE, of)), of);
+                TURN
+            }
             Says::Announces => {
                 bench.announce(of);
                 TURN
@@ -175,8 +193,19 @@ async fn those_that_say_they_are_back_starve_nobody() {
     let count = |one| probes(&sent, one).len();
     let counts: Vec<usize> = (SILENT..SILENT + 16).map(count).collect();
     let (say, quiet) = counts.split_at(SAY as usize);
-    assert!(quiet.iter().all(|count| *count >= 9), "{counts:?}");
-    assert!(say.iter().all(|count| *count >= 60), "{counts:?}");
+    // One is always out, but for the time the two long ones of each take more.
+    // Those that say so have a turn in each round of them all, and the quiet
+    // ones one in a wait of a minute, the ten that the others are ahead, and a
+    // round.
+    let time = Duration::from_secs(2 * HOUR) - (LONG_TURN - TURN) * 2 * 16;
+    let times = |apart: Duration| (time.as_millis() / apart.as_millis()) as usize;
+    let round = TURN * 16;
+    assert!(say.iter().all(|count| *count >= times(round)), "{counts:?}");
+    let apart = Duration::from_secs(60 + 600) + round;
+    assert!(
+        quiet.iter().all(|count| *count >= times(apart)),
+        "{counts:?}"
+    );
     assert!(seen.all_live());
     drop((seen, others));
     bench.stop().await;

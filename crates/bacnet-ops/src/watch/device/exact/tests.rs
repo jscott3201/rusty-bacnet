@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_transport::test_transport::TestTransport;
+use tokio::time::Instant;
 
 use super::super::bare::{add, bare, lab};
 use super::super::{Device, Job, Mode, Op};
 use super::Exact;
 use crate::client::contact::Contact;
 use crate::watch::shared::DeviceSlot;
+use crate::watch::slot::Notes;
 use crate::watch::test_lab::{Lab, lab_at};
 
 /// The first wait after a silent device's last probe.
@@ -171,5 +173,45 @@ async fn one_that_is_back_goes_first_for_ten_minutes() {
         drop((one, back, third));
         lab.hub.inner.registry.table().exact.clear();
     }
+    lab.stop().await;
+}
+
+/// A silent instance is back by its own word only: a new I-Am, the notice of a
+/// restart or a notification that names it, each for one probe. Once it answers
+/// that is over.
+#[tokio::test(start_paused = true)]
+async fn only_its_own_word_says_that_a_device_is_back() {
+    let lab = lab(None).await;
+    let mut device = silent(&lab, 1);
+    let is_back = |device: &mut Device<TestTransport>| {
+        device.exact_due(Instant::now(), false);
+        std::mem::take(&mut device.exact.as_mut().unwrap().back)
+    };
+    for (announced, restart, back) in [
+        (vec![(2, true)], None, false),
+        // The client learned the network of a row it had.
+        (vec![(1, false)], None, false),
+        (vec![], Some(2), false),
+        (vec![(1, true), (2, true)], None, true),
+        (vec![], Some(1), true),
+    ] {
+        tokio::time::sleep(WAIT).await;
+        let what = format!("{announced:?} {restart:?}");
+        device.heard_exact(Notes {
+            announced,
+            restart,
+            ..Notes::default()
+        });
+        assert_eq!(is_back(&mut device), back, "{what}");
+    }
+    device.slot.named();
+    tokio::time::sleep(WAIT).await;
+    assert!(is_back(&mut device));
+    tokio::time::sleep(WAIT).await;
+    assert!(!is_back(&mut device), "that was before its last probe");
+    device.exact.as_mut().unwrap().back = true;
+    device.answered();
+    assert!(!is_back(&mut device));
+    drop(device);
     lab.stop().await;
 }
