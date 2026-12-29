@@ -140,8 +140,15 @@ async fn a_reason_given_since_stands_after_the_proof() {
 /// An unconfirmed point whose next poll fails for another cause has the reason
 /// it had before, beside that failure: the device proved to be the point's and
 /// left the point out of its answer, or the client couldn't send the poll.
+///
+/// One whose start had no proof had none. It is unconfirmed for as long as the
+/// client can't send, and starts again with the proof.
 #[tokio::test(start_paused = true)]
 async fn a_poll_that_fails_leaves_no_point_unconfirmed() {
+    let unsent = |world: &mut World, _: &Asks| {
+        world.turn.unsent = true;
+        false
+    };
     for omitted in [true, false] {
         let bench = Bench::start(vec![Unit::new(N)], Some(N), polls()).await;
         let mut seen = Seen::of(&bench, 2);
@@ -157,10 +164,7 @@ async fn a_poll_that_fails_leaves_no_point_unconfirmed() {
             if omitted {
                 bench.world(|world| world.unit(N).omitted = [1, 2].into());
             } else {
-                bench.meets(|world: &mut World, _| {
-                    world.turn.unsent = true;
-                    false
-                });
+                bench.meets(unsent);
             }
             seen.after(12).await;
             let failed = (Phase::Failed, Some(Why::PollOnly));
@@ -171,6 +175,33 @@ async fn a_poll_that_fails_leaves_no_point_unconfirmed() {
             let live = (Phase::Live, Some(Why::PollOnly));
             assert_eq!(seen.told(), [live.clone(), live], "{omitted}");
         }
+        drop(seen);
+        bench.stop().await;
+    }
+    for omitted in [true, false] {
+        let unit = Unit::new(N).with(|unit| (unit.unclear, unit.omitted) = (true, [1].into()));
+        let bench = Bench::start(vec![unit], Some(N), options()).await;
+        let mut seen = Seen::of(&bench, 1);
+        seen.after(12).await;
+        assert_eq!(
+            seen.told(),
+            [(Phase::Unreachable, Some(Why::Unconfirmed))],
+            "{omitted}"
+        );
+        if !omitted {
+            bench.world(|world| world.unit(N).omitted.clear());
+            bench.meets(unsent);
+            seen.after(12).await;
+            for _ in 0..600 {
+                assert_eq!(seen.told(), [(Phase::Failed, Some(Why::Unconfirmed))]);
+                seen.after(1).await;
+            }
+            bench.meets(|_, _| true);
+        }
+        bench.world(|world| world.unit(N).unclear = false);
+        seen.after(12).await;
+        assert_eq!(seen.told(), [(Phase::Live, None)], "{omitted}");
+        assert_eq!(seen.snapshots()[0].source, Some(Source::Cov));
         drop(seen);
         bench.stop().await;
     }

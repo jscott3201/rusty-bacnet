@@ -80,6 +80,10 @@ pub enum State {
     ///   carrying the point's own COV increment; not asked again.
     /// - [`Why::Silent`]: a check read found the subscription silent;
     ///   subscribed again after a backoff.
+    /// - [`Why::Unconfirmed`]: its device hasn't said yet that it is the one
+    ///   the point names with its address, and the client couldn't send the
+    ///   last poll; [`Unreachable`](Self::Unreachable) otherwise. The next
+    ///   polls ask again.
     Polled {
         /// Why it isn't subscribed.
         why: Why,

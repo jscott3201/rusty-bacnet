@@ -2,7 +2,7 @@
 //! answered and didn't say whether it is that one (#3234): the point is
 //! unreachable as [`Why::Unconfirmed`], with the last value that was proven
 //! and with its subscription, until a proof holds or a poll fails for another
-//! cause. Then it has the reason it had before.
+//! cause. Then it has the reason it had before, if it had one.
 //!
 //! And one whose device proved to be that one, though a notification named
 //! another sender, and that is subscribed again.
@@ -60,11 +60,15 @@ impl Shared {
 
     /// A poll gave no value of the point, for `failure`. That is what is wrong
     /// from here, and not that its device didn't say which it is: it proved to
-    /// be the point's and left the point out, or the client failed.
+    /// be the point's and left the point out, or the client failed. But a
+    /// point whose start had no proof has no reason from before, and is
+    /// unconfirmed still: with none it would count as not started.
     pub(in crate::watch) fn fails(&self, failure: PropertyError) {
         let mut entry = self.lock();
         entry.failure = Some(failure);
-        entry.proves();
+        if matches!(entry.unproven, Some(Some(_))) {
+            entry.proves();
+        }
     }
 
     /// The note that the point at `at` has if it is polled because a
