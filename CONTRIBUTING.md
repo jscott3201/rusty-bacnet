@@ -57,7 +57,10 @@ finds compile errors in about a third of the time of a test build, and
 lists every check CI runs, with the commands.
 
 Local builds carry line numbers for backtraces but no variables for a
-debugger. For a build to step through, set `CARGO_PROFILE_DEV_DEBUG=full`.
+debugger, and are lightly optimized (`opt-level = 1`), because most of a test
+run is simulation on a paused clock. Debug assertions and overflow checks stay
+on. For a build to step through, set `CARGO_PROFILE_DEV_DEBUG=full` and
+`CARGO_PROFILE_DEV_OPT_LEVEL=0`.
 
 The Python bindings (`crates/rusty-bacnet`) build with maturin in a virtual
 environment. On Windows, activate it with `.venv\Scripts\activate`; the

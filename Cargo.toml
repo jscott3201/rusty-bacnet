@@ -263,8 +263,17 @@ missing_safety_doc = "deny"
 # in 9 GB and 7.4 minutes instead of 25 GB and 10.7 (four cores, December
 # 2026). CI sets it to 0. For a build to step through, set
 # CARGO_PROFILE_DEV_DEBUG=full (`test` inherits it).
+#
+# Light optimization, for the tests' sake: most of a test run is tests that
+# play minutes or hours of device behaviour on a paused clock, which is plain
+# CPU work. bacnet-ops' 1,274 tests took 836 to 1,327 s of summed test time
+# without optimization and 164 s with level 1, on the same loaded machine; a
+# rebuild after one changed file took about 9 s either way (16 cores,
+# December 2026). Debug assertions and overflow checks stay on. For a build
+# to step through, set CARGO_PROFILE_DEV_OPT_LEVEL=0 as well.
 [profile.dev]
 debug = "line-tables-only"
+opt-level = 1
 
 [profile.dev.package."*"]
 debug = false
