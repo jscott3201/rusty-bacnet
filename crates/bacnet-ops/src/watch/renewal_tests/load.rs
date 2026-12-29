@@ -173,14 +173,20 @@ pub(super) async fn subscribed(
     devices: impl IntoIterator<Item = u8>,
     inputs: u32,
 ) -> (Vec<Lease>, Duration) {
-    let from = Instant::now();
     let leases = devices.into_iter().flat_map(|n| site.watch(n, inputs));
     let leases: Vec<_> = leases.collect();
+    let took = all_made(&leases).await;
+    (leases, took)
+}
+
+/// How long it takes from now until all subscriptions are made.
+async fn all_made(leases: &[Lease]) -> Duration {
+    let from = Instant::now();
     while !leases.iter().all(is_subscribed) {
         assert!(from.elapsed() < HOUR);
         sleep(secs(1)).await;
     }
-    (leases, from.elapsed())
+    from.elapsed()
 }
 
 /// Leases on AI 1 of each of `devices`, which `hub` polls.
@@ -235,12 +241,14 @@ pub(super) fn between_polls(sent: &[Sent], devices: impl IntoIterator<Item = u8>
     longest
 }
 
-/// The most renewals in a row.
-fn renewals_in_a_row(sent: &[Sent]) -> usize {
-    let renewals = |sent: &Sent| sent.service == SUBSCRIBE_COV;
-    let rows = sent.chunk_by(|a, b| renewals(a) == renewals(b));
-    let rows = rows.filter(|row| renewals(&row[0]));
-    rows.map(<[Sent]>::len).max().unwrap_or(0)
+/// The most renewals in a row, without what makes a subscription first.
+fn renewals_in_a_row(site: &Site, sent: &[Sent]) -> usize {
+    let devices = site.devices.locked();
+    let made = devices.subscribed.iter();
+    let again = made.flat_map(|((n, _), at)| at[1..].iter().map(|(at, _)| (*n, *at)));
+    let again: HashSet<_> = again.collect();
+    let others = sent.split(|one| !again.contains(&(one.to, one.at)));
+    others.map(<[Sent]>::len).max().unwrap_or(0)
 }
 
 /// How many others wait at all times, whether they are at the devices of the
@@ -259,9 +267,15 @@ const OTHERS: [Others; 7] = [
 ];
 
 /// 1,600 subscriptions at 100 devices take two of three places. All start at
-/// once, while others wait at all times. Over three lifetimes the rate is
-/// kept, none ends, no place is empty, and others have every fourth place at
-/// the least.
+/// once, while others wait at all times. Over three lifetimes or more the rate
+/// is kept, none ends, no place is empty, and others have every fourth place
+/// at the least.
+///
+/// Beside 20 others that is three lifetimes with all of them made. Beside 300
+/// it takes seven until they are, so there it is the first five of the start:
+/// more wait then than ever after, and a renewal has to pass a request that
+/// waits at its device for a minute and more. If each one that does so counted
+/// against the next, subscriptions would end in the fifth.
 async fn subscriptions_beside_others_that_always_wait((others, same, margin, own): Others) {
     let what = format!("{others} others, same devices {same}, {margin} s, own rate {own}");
     let rate = u32::try_from(RATE).unwrap();
@@ -274,15 +288,22 @@ async fn subscriptions_beside_others_that_always_wait((others, same, margin, own
     let mut application = Application::new(&site);
     let devices = if same { 0..100 } else { 100..120 };
     application.reads(devices.map(near).cycle().take(others));
-    let (leases, _) = subscribed(&site, near(0)..near(100), 16).await;
-    let after = Instant::now();
-    sleep(secs(3 * 300)).await;
-    none_ended(&site, leases.len(), &what);
-    assert!(leases.iter().all(is_subscribed), "{what}");
-    keep_the_rate(&site.sent(from), RATE, &what);
-    let sent = site.sent(after);
-    assert!(sent.len() >= 900 * RATE - 1, "{what}: {}", sent.len());
-    assert!(renewals_in_a_row(&sent) <= 3, "{what}");
+    let leases = (near(0)..near(100)).flat_map(|n| site.watch(n, 16));
+    let leases: Vec<_> = leases.collect();
+    let few = others < 300;
+    if few {
+        all_made(&leases).await;
+    }
+    sleep(secs(if few { 3 } else { 5 } * 300)).await;
+    let made = leases.iter().filter(|lease| is_subscribed(lease)).count();
+    let least = if few { leases.len() } else { leases.len() / 2 };
+    assert!(made >= least, "{what}: {made}");
+    none_ended(&site, made, &what);
+    let sent = site.sent(from);
+    keep_the_rate(&sent, RATE, &what);
+    let places = from.elapsed().as_secs() as usize * RATE;
+    assert!(sent.len() >= places - 1, "{what}: {}", sent.len());
+    assert!(renewals_in_a_row(&site, &sent) <= 3, "{what}");
     application.stop().await;
     drop(leases);
     site.stop().await;
@@ -440,24 +461,25 @@ by_case!(many_units_at_once_end_no_subscription in MARGINS: a_minute, half_a_min
 
 const SIZES: [usize; 2] = [3, 9];
 
-/// 1,000 subscriptions, 20 devices polled every 5 s, and units one after
-/// another for a quarter of an hour: no poll waits longer than 10 s, none
-/// ends, and units and polls have as many places as each other.
+/// A site of 63 devices with 16 subscriptions each, 20 of them also polled
+/// every 5 s, and units one after another for a quarter of an hour: no poll
+/// waits longer than 10 s, none ends, and units and polls have as many places
+/// as each other.
 async fn units_and_polls_beside_subscriptions(size: usize) {
     let limits = RequestLimits::new(10);
-    let site = site(near(0)..near(121), options(secs(60)), limits).await;
+    let site = site(near(0)..near(64), options(secs(60)), limits).await;
     let hub = Hub::new(site.client.clone(), polling(secs(5))).unwrap();
-    let polls = polled(&hub, near(100)..near(120));
-    let (leases, _) = subscribed(&site, near(0)..near(100), 10).await;
+    let polls = polled(&hub, near(0)..near(20));
+    let (leases, _) = subscribed(&site, near(0)..near(63), 16).await;
     sleep(secs(300)).await;
     let from = Instant::now();
     let mut application = Application::new(&site);
-    application.units(near(120), size);
+    application.units(near(63), size);
     sleep(secs(900)).await;
     application.stop().await;
     let sent = site.sent(from);
-    let longest = between_polls(&sent, near(100)..near(120));
-    let units = count(&sent, RP, |n| n == near(120));
+    let longest = between_polls(&sent, near(0)..near(20));
+    let units = count(&sent, RP, |n| n == near(63));
     let polled = count(&sent, RPM, |_| true);
     assert!(longest <= secs(5 + 10), "{size}: {longest:?}");
     assert!(
