@@ -529,7 +529,7 @@ impl<T: TransportPort + 'static> Device<T> {
         else {
             return;
         };
-        let limits = self.batch_missed(size, found.asked.1);
+        let limits = self.batch_missed((size, found.served), found.asked.1);
         let asked = found.asked.0.iter().filter(|key| **key != IDENTITY_ROW);
         // One given up meanwhile: they aren't the same any more.
         let Some(points) = self.those(asked.copied()) else {
@@ -576,11 +576,11 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The device left a request for `size` properties unanswered, given up
-    /// `at` then, though it answered each of its rows alone. Whether that
-    /// makes a new limit for the address.
-    pub(super) fn batch_missed(&self, size: usize, at: Instant) -> bool {
+    /// `at` then, though it answered each of its rows alone, at most `since`
+    /// properties at once. Whether that makes a new limit for the address.
+    pub(super) fn batch_missed(&self, (size, since): (usize, usize), at: Instant) -> bool {
         let client = &self.inner.client;
-        client.batch_missed(&self.address, (size, at), &self.splits.tester)
+        client.batch_missed(&self.address, (size, since), at, &self.splits.tester)
     }
 
     /// Whether the device never answers the point of `process` in one request

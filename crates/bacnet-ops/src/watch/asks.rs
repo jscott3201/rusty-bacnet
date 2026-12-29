@@ -106,6 +106,7 @@ pub(super) async fn once<T: TransportPort + 'static>(
         mute: Vec::new(),
         unasked: vec![process],
         missed: None,
+        served: 0,
     }
 }
 

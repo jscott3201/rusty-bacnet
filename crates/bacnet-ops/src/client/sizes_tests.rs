@@ -2,6 +2,7 @@
 //! takes (#3188).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::time::Instant;
 
@@ -12,7 +13,7 @@ use super::{Learnt, REMEMBERED_FOR, Sizes, Tester};
 fn misses(sizes: &mut Sizes, batches: &[usize]) -> Vec<Option<usize>> {
     let missed = batches
         .iter()
-        .map(|size| sizes.missed(*size, Instant::now(), Instant::now()));
+        .map(|size| sizes.missed((*size, 0), Instant::now(), Instant::now()));
     missed.collect()
 }
 
@@ -61,6 +62,50 @@ async fn a_size_never_answered_needs_one_miss() {
     sizes.answered(16);
     assert_eq!(misses(&mut sizes, &[16, 16]), [None, Some(8)]);
     assert_eq!(misses(&mut sizes, &[8]), [Some(4)], "and never 8");
+}
+
+/// Losses told late count in the order they were lost, with what the device
+/// answered between them: a last ask of a few properties, told first, neither
+/// has a size count as never answered, nor hides that two in a row were lost.
+#[tokio::test(start_paused = true)]
+async fn losses_told_late_count_in_their_order() {
+    let from = Instant::now();
+    let told = |sizes: &mut Sizes, size, second| {
+        let at = from + Duration::from_secs(second);
+        sizes.missed((size, 0), at, from + Duration::from_secs(9))
+    };
+    let mut sizes = Sizes::default();
+    misses(&mut sizes, &[32, 32]);
+    sizes.answered(16);
+    assert_eq!(told(&mut sizes, 2, 2), None);
+    assert_eq!(told(&mut sizes, 16, 1), None, "it answered 16 before");
+    assert_eq!(limit(&sizes), Some(16));
+    assert_eq!(told(&mut sizes, 16, 3), Some(8), "the next as large");
+
+    let mut sizes = Sizes::default();
+    sizes.answered(2);
+    let found = [(2, 3), (16, 1), (16, 2)].map(|(size, at)| told(&mut sizes, size, at));
+    assert_eq!(found, [None, None, Some(8)], "and not 1: it answered 2");
+    // The last still is the first of its size.
+    assert_eq!(told(&mut sizes, 2, 4), Some(1));
+
+    // One lost later, but above the limit the two make, is no news.
+    let mut sizes = Sizes::default();
+    let found = [(20, 3), (30, 1), (30, 2)].map(|(size, at)| told(&mut sizes, size, at));
+    assert_eq!(found, [None, None, Some(15)]);
+}
+
+/// What the device answered between a loss and its being told is known of the
+/// limit that makes: a size answered so takes two losses, not one.
+#[tokio::test(start_paused = true)]
+async fn what_was_answered_since_a_loss_counts_under_its_limit() {
+    for (since, next) in [(10, None), (0, Some(5))] {
+        let mut sizes = Sizes::default();
+        let now = Instant::now();
+        assert_eq!(sizes.missed((30, since), now, now), None);
+        assert_eq!(sizes.missed((30, since), now, now), Some(15));
+        assert_eq!(sizes.missed((10, 0), now, now), next);
+    }
 }
 
 /// What the table's changes leave: another device's instance ends it all,

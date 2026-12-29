@@ -103,6 +103,8 @@ struct Group {
     /// that was asked since answered alone, and no request as large was
     /// answered.
     size: Option<usize>,
+    /// The most properties the device answered at once since.
+    answered: usize,
     /// The question which instance the device is rode in it.
     rode: bool,
     first: BTreeSet<u32>,
@@ -147,6 +149,7 @@ impl Search {
     pub(super) fn answered(&mut self, size: usize) {
         for group in &mut self.groups {
             group.size = group.size.filter(|lost| *lost > size);
+            group.answered = size.max(group.answered);
             for once in group.second.values_mut() {
                 once.answered = size.max(once.answered);
             }
@@ -346,6 +349,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut group = Group {
             at: lost.at,
             size: all.then_some(lost.size),
+            answered: 0,
             rode: lost.rode,
             first: left.into_iter().collect(),
             second: BTreeMap::new(),
@@ -367,6 +371,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if !(group.first.is_empty() && group.second.is_empty()) {
             self.search.groups.push(group);
         }
+        self.inner.client.batch_lost(&self.address);
         self.search_begins();
         self.line.start_lost(self.one_ask(), true);
     }
@@ -451,20 +456,20 @@ impl<T: TransportPort + 'static> Device<T> {
         let without = self.search.groups.iter().any(|group| !group.rode);
         let unnamed = self.line.name_doubtful().is_some() && !without;
         let done = |group: &Group| group.first.is_empty() && group.second.is_empty();
-        let missed: Vec<(usize, Instant)> = self
+        let missed: Vec<_> = self
             .search
             .groups
             .iter()
             .filter(|g| done(g))
             .filter(|g| !(g.rode && unnamed))
-            .filter_map(|g| Some((g.size?, g.at)))
+            .filter_map(|g| Some(((g.size?, g.answered), g.at)))
             .collect();
         self.search.groups.retain(|group| !done(group));
-        for (size, at) in missed {
+        for ((size, since), at) in missed {
             // The device is known since to take less: a request that large is
             // no news.
             if size <= self.inner.client.batch_room(&self.address).batch {
-                self.batch_missed(size, at);
+                self.batch_missed((size, since), at);
             }
         }
     }

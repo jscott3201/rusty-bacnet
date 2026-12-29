@@ -83,6 +83,74 @@ by_case!(
     the_labs, three_seconds, defaults, three_seconds_routed, defaults_routed,
 );
 
+/// The device drops requests above 16 properties, and loses the first
+/// ReadPropertyMultiple for AI `last` alone, which is the last ask of a search,
+/// and each for several points from AI 17 on if `group`.
+fn drops_large(case: &Case, last: u32, group: bool) {
+    let mut left = true;
+    let by = move |ask: &Noted| {
+        let has = |n| ask.objects.iter().any(|(object, _)| *object == ai(n));
+        match ask.objects[..] {
+            _ if ask.service != RPM => false,
+            [_] => has(last) && std::mem::take(&mut left),
+            // The polls ask for the others with them.
+            _ => group && left && has(17) && !has(1),
+        }
+    };
+    case.lab.silent(|quirk| {
+        quirk.above = Some(NAME + 8 * ROW);
+        quirk.by = Some(Box::new(by));
+    });
+}
+
+/// The last ask of a search is told as lost before the groups are, but the
+/// limit is what the order of the losses says: half of 32 after two lost
+/// groups of that many properties, though the ask for AI 31 was lost too.
+#[tokio::test(start_paused = true)]
+async fn a_lost_last_ask_hides_no_limit() {
+    for requests in REQUESTS {
+        let what = format!("{requests:?}");
+        let set = |case: &Case| drops_large(case, 31, false);
+        let watched = Watched::among((32, 32), two(SELDOM), (requests, 0), set).await;
+        all_live(&watched, 32, &what).await;
+        let asks = watched.asks(watched.from);
+        let last = |ask: &&Ask| ask.lost && ask.service == RPM && ask.inputs == [31];
+        assert_eq!(asks.iter().filter(last).count(), 1, "{what}");
+        assert_eq!(limit(&watched), Some(16), "{what}");
+        watched.stop().await;
+    }
+}
+
+/// A limit of 16 stands, and the device answered 16 under it. Then a group of
+/// 16 is lost, once, and the last ask of its search: the limit stays, as the
+/// group is the first of its size to be lost since.
+#[tokio::test(start_paused = true)]
+async fn a_lost_last_ask_halves_no_limit() {
+    for requests in REQUESTS {
+        let what = format!("{requests:?}");
+        let set = |case: &Case| drops_large(case, 0, false);
+        let mut watched = Watched::among((16, 24), two(SELDOM), (requests, 0), set).await;
+        all_live(&watched, 16, &what).await;
+        // The polls find the limit.
+        tokio::time::sleep(6 * SELDOM).await;
+        assert_eq!(limit(&watched), Some(16), "{what}");
+        drops_large(&watched.case, 24, true);
+        let from = Instant::now();
+        watched.add(17..=24);
+        all_live(&watched, 24, &what).await;
+        let asks = watched.asks(from);
+        let lost = |points| {
+            let of = |ask: &&Ask| ask.lost && ask.service == RPM && ask.inputs.len() == points;
+            asks.iter().filter(of).count()
+        };
+        // The group with each attempt.
+        let tries = usize::from(requests.1) + 1;
+        assert_eq!((lost(8), lost(1)), (tries, 1), "{what}: {asks:?}");
+        assert_eq!(limit(&watched), Some(16), "{what}");
+        watched.stop().await;
+    }
+}
+
 /// The device refuses each ReadPropertyMultiple for the size of its answer,
 /// and loses a ReadProperty in each of two groups, which are read so: that
 /// says nothing of the size it takes.

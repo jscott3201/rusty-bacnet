@@ -522,7 +522,7 @@ impl<T: TransportPort + 'static> Device<T> {
         {
             self.service.in_vain(process);
             // Of a second ask, the first was what went unanswered.
-            self.batch_missed(size, once.map_or(found.asked.1, |once| once.at));
+            self.batch_missed((size, 0), once.map_or(found.asked.1, |once| once.at));
         }
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);

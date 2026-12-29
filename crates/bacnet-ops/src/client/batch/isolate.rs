@@ -199,6 +199,9 @@ pub(crate) struct Found<K> {
     /// How many properties the unanswered request asked for, its riders'
     /// aside, when each of its rows answered alone.
     pub(crate) missed: Option<usize>,
+    /// The most properties of one of those that it then answered in one
+    /// ReadPropertyMultiple.
+    pub(crate) served: usize,
 }
 
 /// What a read by [`read`] came to.
@@ -458,6 +461,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
         mute: Vec::new(),
         unasked: Vec::new(),
         missed: None,
+        served: 0,
     };
     if let Some(there) = there {
         let silent = read.stopped.take();
@@ -472,6 +476,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
         };
         let all = rest.rows(&mut read, left, before, failed.0).await;
         read.answered = read.answered.max(rest.served);
+        let served = rest.served;
         if rest.unproven() {
             // First what the device answered just now, and last what it
             // didn't since.
@@ -482,6 +487,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
             let probes = (probes, probes.is_question(&there));
             rest.prove(&mut read, silent, probes, rank).await;
         }
+        found.served = served;
         if all && failed.1 {
             found.missed = Some(size(batch));
         }

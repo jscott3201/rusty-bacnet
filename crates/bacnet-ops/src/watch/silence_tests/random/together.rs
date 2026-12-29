@@ -33,8 +33,10 @@ use super::*;
 use crate::limits::RequestLimits;
 
 mod drawn;
+mod limit;
 
 use drawn::{Drawn, Large, Question, Request, asked};
+use limit::{size_is_right, size_is_said};
 
 /// The seeds of the runs in CI.
 const SEEDS: Range<u64> = 0..120;
@@ -505,54 +507,6 @@ impl Judge<'_> {
     }
 }
 
-/// The client asks the device for less at a time: two lost requests in
-/// `requests` say so, or that it answers none, `unserved`.
-fn size_is_said(
-    (drawn, what): (&Drawn, &str),
-    requests: &[Request],
-    (limit, unserved): (Option<usize>, bool),
-) {
-    let refuses = matches!(
-        drawn.large,
-        Large::Aborted(_) | Large::Failed(_) | Large::Refused(_)
-    );
-    if limit.is_none() || refuses || unserved {
-        return;
-    }
-    // Neither a silent point may be why, nor the question, but for a poll or
-    // where one without it was lost too.
-    let ignored = matches!(drawn.question, Question::Ignored);
-    let several = |ask: &&Request| ask.service == RPM && ask.lost && ask.inputs.len() > 1;
-    let without = requests.iter().filter(several).any(|ask| !ask.question);
-    let mut read: BTreeSet<u32> = BTreeSet::new();
-    // The properties of each that tells: lost, or answered.
-    let mut tell: Vec<(usize, bool)> = Vec::new();
-    let mut asked: Option<&Vec<u32>> = None;
-    for ask in requests {
-        if ask.service == RP {
-            read.extend(ask.inputs.iter().filter(|_| !ask.lost));
-            continue;
-        }
-        let polls = ask.inputs.iter().all(|input| read.contains(input));
-        let silent = ask.inputs.iter().any(|input| drawn.silent.contains(input));
-        let excused = silent || (ask.question && ignored && !polls && !without);
-        // A row asked for again without the question is no word of the size.
-        let again = asked.replace(&ask.inputs) == Some(&ask.inputs);
-        if !(ask.lost && excused || !ask.lost && again) {
-            tell.push((ask.properties, ask.lost));
-        }
-        if !ask.lost {
-            read.extend(&ask.inputs);
-        }
-    }
-    let said = tell.iter().enumerate().any(|(at, (size, lost))| {
-        // The next as large.
-        let next = tell[at + 1..].iter().find(|(next, _)| next >= size);
-        *lost && next.is_some_and(|(_, lost)| *lost)
-    });
-    assert!(said, "{what}: at most {limit:?} at a time");
-}
-
 /// What a look at a device's leases saw.
 struct Look {
     at: Duration,
@@ -807,6 +761,9 @@ async fn run((seed, _): Run) {
         let limit = site.client.rpm_limit(&station(device.n));
         let unserved = judge.unserved.is_some();
         size_is_said((device, &what), &requests, (limit, unserved));
+        if !(unserved || device.is_slow(one)) {
+            size_is_right((device, &what), &requests, limit);
+        }
         if !device.is_slow(one) {
             asks_fit((device, &what), &requests, every);
         }

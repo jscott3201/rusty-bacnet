@@ -577,8 +577,9 @@ pub(super) struct Polled {
     /// The rows not read for that, one read only in part included; empty
     /// when every row was, or `found` names it.
     pub(super) unread: Vec<u32>,
-    /// What was found of a request the device left unanswered (#3188).
-    pub(super) found: Option<Found<u32>>,
+    /// What was found of a request the device left unanswered (#3188). In a
+    /// box, as few polls have one.
+    pub(super) found: Option<Box<Found<u32>>>,
     /// The rows of each ReadPropertyMultiple the device answered.
     pub(super) together: Vec<Vec<u32>>,
     /// The most properties it answered at once.
@@ -743,7 +744,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
             .collect(),
         stopped,
         unread,
-        found,
+        found: found.map(Box::new),
         together,
         size,
         answered,
