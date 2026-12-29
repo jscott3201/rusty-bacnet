@@ -22,6 +22,9 @@
 //! one went before has its turn at places that are owed too, or it could
 //! wait without an end (#3290). [`State::choose`] has the order.
 //!
+//! **Renewals** of subscriptions have three of four of the others' places
+//! while more wait ([`renewals`](super::renewals), #3241).
+//!
 //! **A unit's device.** As the unit's place comes, it takes the gate if nobody
 //! is out on it: it is free, or held by a request that waits here, which then
 //! goes back to the gate, ahead of the others there and with its number. That
@@ -46,6 +49,7 @@
 
 mod choice;
 mod keeper;
+pub(super) mod renewals;
 mod turns;
 
 use std::collections::{BTreeSet, HashMap};
@@ -61,9 +65,11 @@ use tokio::time::{Instant, Sleep};
 
 use self::choice::Choice;
 use self::keeper::Keeper;
+use self::renewals::{InLine, Lost};
 use super::gate::{Acquire, DeviceGate, Holds};
 use super::path::{Note, Path, Rank};
 use super::rates::{Layer, Meter, Networks, Rate, Spacings};
+use super::renewals::Renewal;
 use super::{TogetherError, hub};
 
 /// How long a place that has come waits for the one that it was given to. On
@@ -83,11 +89,14 @@ const ROW: u32 = 8;
 const CLAIMS: Duration = Duration::from_secs(1);
 
 /// Where a request is in line: by its rank, and among equals by its number,
-/// the order they came in. Two may have the same number, but not the same
-/// `id`.
+/// the order they came in, but for urgent renewals. Two may have the same
+/// number, but not the same `id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     rank: Rank,
+    /// The end of its subscription, for an [urgent](Rank::Urgent) renewal:
+    /// the one that ends first goes first.
+    ends: Option<Instant>,
     number: u64,
     id: u64,
 }
@@ -110,7 +119,7 @@ enum Hold {
     Nothing,
     /// The gate; `None` only for a semaphore somebody closed.
     Single(Option<OwnedSemaphorePermit>),
-    /// Its unit will take the gate as its place comes.
+    /// Its unit, or it as a renewal, will take the gate as its place comes.
     InLine,
     /// Its unit has claimed the gate, and waits for it in the semaphore's
     /// queue.
@@ -140,8 +149,19 @@ enum Stage {
 enum Left {
     /// It is to wait for its device's gate, again or as it is due.
     Back,
+    /// The same, as a renewal took that.
+    Aside,
     /// Another unit has the gate that it can't wait for.
     Refused,
+}
+
+/// Whom a request that waits for its place let go first at its device's gate.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct GaveWay {
+    /// A unit: it does so no more before that claims the gate.
+    pub(super) to_unit: bool,
+    /// What the device's renewals cost it.
+    pub(super) lost: Lost,
 }
 
 /// A request that waits.
@@ -154,8 +174,9 @@ struct Entry {
     agent: bool,
     /// How often a place went on without it.
     times: u32,
-    /// It gave way to a unit before, and does so no more before its claim.
-    gave_way: bool,
+    gave: GaveWay,
+    /// What it is to renew, as a renewal.
+    renewal: Option<Renewal>,
     /// Its wait for others like it is over.
     due: bool,
     /// Its unit is refused rather than to wait for another's.
@@ -178,6 +199,7 @@ impl Entry {
         Self {
             key: Key {
                 rank: asks.rank,
+                ends: None,
                 number: asks.number,
                 id,
             },
@@ -187,7 +209,8 @@ impl Entry {
             stage: Stage::Waits,
             agent: asks.agent,
             times: 0,
-            gave_way: false,
+            gave: GaveWay::default(),
+            renewal: None,
             due: false,
             nested: false,
             overtaken: false,
@@ -210,6 +233,10 @@ struct Lane {
     waiting: BTreeSet<Key>,
     /// Those that a place went on without.
     absent: BTreeSet<Key>,
+    /// The renewals that are in the queue. Unlike those of `waiting` they may
+    /// be unable to go, as their devices are busy, and count only if they are
+    /// not ([`State::renewal`]).
+    renewals: BTreeSet<Key>,
     /// Those that wait for others like them, without a gate.
     asks: BTreeSet<Key>,
     /// Those that give way as their devices are silent.
@@ -224,6 +251,7 @@ struct Lane {
 fn of(keys: &BTreeSet<Key>, rank: Rank) -> impl Iterator<Item = &Key> {
     let key = |number| Key {
         rank,
+        ends: None,
         number,
         id: number,
     };
@@ -245,9 +273,10 @@ impl Lane {
 
     /// Where one with `key` waits.
     fn home(&mut self, key: Key) -> &mut BTreeSet<Key> {
-        match key.rank.waits() {
-            true => &mut self.asks,
-            false => &mut self.waiting,
+        match key.rank {
+            rank if rank.waits() => &mut self.asks,
+            rank if rank.is_renewal() => &mut self.renewals,
+            _ => &mut self.waiting,
         }
     }
 
@@ -276,6 +305,10 @@ pub(super) struct State {
     /// Kept once made.
     lanes: HashMap<Option<u16>, Lane>,
     entries: HashMap<u64, Entry>,
+    /// When which renewal is urgent, of those that aren't yet.
+    urgent: BTreeSet<(Instant, u64)>,
+    /// The renewals that are out.
+    renewals_out: Vec<renewals::Out>,
     /// The last number given out, to a request or as an id.
     last: u64,
     chosen: Option<Chosen>,
@@ -332,6 +365,8 @@ pub(super) enum Came {
     Goes(Goes),
     /// It is to wait for its device's gate, again or as it is due.
     Back(Option<Due>),
+    /// The same, as a renewal took that.
+    Aside(Option<Due>),
 }
 
 /// A request that goes, with all that it gives back as it ends.
@@ -349,6 +384,9 @@ impl Goes {
     /// What `entry` has as it goes.
     fn of(queue: &Arc<Queue>, entry: Entry, after: &mut After) -> Self {
         let holds = match (entry.hold, &entry.gate) {
+            (Hold::Single(permit), _) if entry.key.rank.is_renewal() => {
+                Some(Holds::renewals(entry.key.id, permit, queue))
+            }
             (Hold::Single(permit), _) => Some(Holds::new(permit, queue)),
             (Hold::Claimed(permit), Some(gate)) => Some(Holds::units(gate, permit, queue)),
             (hold, _) => {
@@ -385,6 +423,8 @@ impl Queue {
                 all: Rate::spaced(global),
                 lanes: HashMap::new(),
                 entries: HashMap::new(),
+                urgent: BTreeSet::new(),
+                renewals_out: Vec::new(),
                 last: 0,
                 chosen: None,
                 asked: Vec::new(),
@@ -683,14 +723,14 @@ impl Queue {
     }
 
     /// A request that is no unit's, with its gate's `permit`: that comes back
-    /// if another goes first at the gate. One that `gave_way` to a unit as it
-    /// waited here does so again only to one that claims the gate.
+    /// if another goes first at the gate. One that `gave` way as it waited here
+    /// doesn't do so again to any that comes for the gate.
     pub(super) fn enters_single(
         self: &Arc<Self>,
         asks: Ask,
         gate: &Arc<DeviceGate>,
         permit: Option<OwnedSemaphorePermit>,
-        gave_way: bool,
+        gave: GaveWay,
     ) -> Result<Waiting, Option<OwnedSemaphorePermit>> {
         let mut state = self.state.locked();
         // A unit that comes from here on takes the permit from the queue.
@@ -700,7 +740,7 @@ impl Queue {
         }
         let id = state.number();
         let mut entry = Entry::new(asks, id, Some(gate), Hold::Single(permit));
-        entry.gave_way = gave_way;
+        entry.gave = gave;
         gate.waits_as(id);
         Ok(self.enters(state, entry))
     }
@@ -734,6 +774,36 @@ impl Queue {
             queue: Arc::clone(self),
             id,
         })
+    }
+
+    /// A `renewal`, which has nothing of its `gate` as it waits.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the client's hook for renewals uses it next")
+    )]
+    pub(super) fn enters_renewal(
+        self: &Arc<Self>,
+        asks: Ask,
+        gate: &Arc<DeviceGate>,
+        renewal: Renewal,
+    ) -> Waiting {
+        let mut state = self.state.locked();
+        let mut entry = Entry::new(asks, state.number(), Some(gate), Hold::InLine);
+        entry.renewal = Some(renewal);
+        self.enters(state, entry)
+    }
+
+    /// The renewal with `id` is out no more, and has its device's gate still.
+    pub(super) fn renewal_ends(&self, id: u64) {
+        self.state.locked().renewal_ends(id, Instant::now());
+    }
+
+    /// The one that `asks` for its place once it has `gate` waits in line for
+    /// that, and `gave` way before.
+    pub(super) fn stands(&self, gate: &DeviceGate, asks: Ask, gave: GaveWay) -> u64 {
+        let id = self.state.locked().number();
+        gate.stands(InLine { id, asks, gave });
+        id
     }
 
     /// The one with `id` leaves the queue, if it is there still.
@@ -786,6 +856,7 @@ impl Queue {
                 });
                 break Place::Ends(match left {
                     Left::Back => Ok(Came::Back(due)),
+                    Left::Aside => Ok(Came::Aside(due)),
                     Left::Refused => Err(TogetherError::GateHeld),
                 });
             }
@@ -843,10 +914,18 @@ impl Queue {
     pub(super) fn is_idle(&self) -> bool {
         let state = self.state.locked();
         let free = |lane: &Lane| {
-            let sets = [&lane.waiting, &lane.absent, &lane.asks, &lane.held];
+            let sets = [
+                &lane.waiting,
+                &lane.renewals,
+                &lane.absent,
+                &lane.asks,
+                &lane.held,
+            ];
             sets.iter().all(|set| set.is_empty()) && lane.path.as_deref().is_none_or(Path::is_free)
         };
-        state.entries.is_empty() && state.lookers.is_empty() && state.lanes.values().all(free)
+        let none = state.entries.is_empty() && state.lookers.is_empty();
+        let none = none && state.urgent.is_empty() && state.renewals_out.is_empty();
+        none && state.lanes.values().all(free)
     }
 
     /// As if a unit's request to `network` had just ended.

@@ -7,18 +7,57 @@
 //! could wait for each other. A request of a unit's to another device keeps
 //! to that too: the unit holds its gate between its requests, and no turn.
 
+use std::future::poll_fn;
+use std::pin::pin;
 use std::sync::Arc;
 
 use tokio::time::Instant;
 
 use super::gate::DeviceGate;
 use super::path::Rank;
-use super::queue::{Ask, Came, Goes, PathTurn};
+use super::queue::{Ask, Came, GaveWay, Goes, PathTurn, Queue};
 use super::{RequestLimits, TogetherError, Turn};
 
 /// Never over.
 pub(super) fn never() -> Option<Instant> {
     None
+}
+
+/// While a request waits at a gate. As that is dropped the semaphore may have
+/// handed it the permit already, and a renewal in the queue waits for no more
+/// than the gate to be free: so the queue looks who may go.
+pub(super) struct AtGate<'a>(Option<&'a Queue>);
+
+impl AtGate<'_> {
+    /// The request has the gate.
+    fn is_over(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AtGate<'_> {
+    fn drop(&mut self) {
+        self.0.iter().for_each(|queue| queue.look());
+    }
+}
+
+/// A request in line at a gate, until this is dropped.
+struct Stands<'a> {
+    gate: &'a DeviceGate,
+    id: u64,
+}
+
+impl Stands<'_> {
+    /// It has the gate: what it gave there.
+    fn ends(self) -> Option<GaveWay> {
+        self.gate.stands_no_more(self.id).map(|one| one.gave)
+    }
+}
+
+impl Drop for Stands<'_> {
+    fn drop(&mut self) {
+        self.gate.stands_no_more(self.id);
+    }
 }
 
 impl RequestLimits {
@@ -45,12 +84,12 @@ impl RequestLimits {
         match self.queue.enters_as(asks, gate).comes(until).await? {
             Came::Goes(goes) => Ok(goes.path),
             // Only one with a gate of its own leaves the queue for that.
-            Came::Back(_) => Err(TogetherError::GateHeld),
+            Came::Back(_) | Came::Aside(_) => Err(TogetherError::GateHeld),
         }
     }
 
     /// The turn of a request of no unit's own that `goes`, at `gate`.
-    fn turn_of(gate: &Arc<DeviceGate>, goes: Goes) -> Turn {
+    pub(super) fn turn_of(gate: &Arc<DeviceGate>, goes: Goes) -> Turn {
         Turn {
             _holds: goes.holds,
             path: goes.path,
@@ -59,9 +98,42 @@ impl RequestLimits {
         }
     }
 
+    /// A request waits at a device's gate from here on, until it says that
+    /// this is over.
+    pub(super) fn at_a_gate(&self) -> AtGate<'_> {
+        AtGate(Some(&self.queue))
+    }
+
+    /// The output of `wait`, a wait for `gate`'s permit, for the request that
+    /// `asks` for its place with that; what it `gave` there grows meanwhile.
+    async fn in_line<F: Future>(
+        &self,
+        gate: &DeviceGate,
+        asks: Ask,
+        gave: &mut GaveWay,
+        wait: F,
+    ) -> F::Output {
+        let waits = self.at_a_gate();
+        let mut wait = pin!(wait);
+        // One that gets the permit at once was never in line.
+        let mut stands = None;
+        let output = poll_fn(|cx| {
+            let polled = wait.as_mut().poll(cx);
+            if polled.is_pending() && stands.is_none() {
+                let id = self.queue.stands(gate, asks, *gave);
+                stands = Some(Stands { gate, id });
+            }
+            polled
+        });
+        let output = output.await;
+        *gave = stands.and_then(|stands| stands.ends()).unwrap_or(*gave);
+        waits.is_over();
+        output
+    }
+
     /// `gate` and a place for one request that is no unit's own and `asks`
-    /// for it so. As a unit takes the gate it gives that up, and queues again
-    /// behind the unit; it keeps its number.
+    /// for it so. As a unit or a renewal takes the gate it gives that up, and
+    /// queues again behind it; it keeps its number.
     ///
     /// Inside a unit for another device (`inside`) it doesn't wait for a
     /// unit at the gate, nor for a place at or past `until`: it fails.
@@ -73,26 +145,37 @@ impl RequestLimits {
         until: impl Fn() -> Option<Instant>,
     ) -> Result<Turn, TogetherError> {
         let refused = TogetherError::GateHeld;
+        let mut gave = GaveWay::default();
         let mut permit = match inside {
-            true => Box::pin(gate.unclaimed(gate.pass())).await.ok_or(refused)?,
-            false => gate.pass().await,
+            true => {
+                let wait = Box::pin(gate.unclaimed(gate.pass()));
+                self.in_line(gate, asks, &mut gave, wait)
+                    .await
+                    .ok_or(refused)?
+            }
+            false => self.in_line(gate, asks, &mut gave, gate.pass()).await,
         };
-        let mut gave_way = false;
         loop {
-            let held = match self.queue.enters_single(asks, gate, permit, gave_way) {
+            let held = match self.queue.enters_single(asks, gate, permit, gave) {
                 Ok(waiting) => match waiting.comes(&until).await? {
                     Came::Goes(goes) => return Ok(Self::turn_of(gate, goes)),
                     Came::Back(_) => {
-                        gave_way = true;
+                        gave.to_unit = true;
                         None
                     }
+                    Came::Aside(_) => None,
                 },
                 Err(held) => held,
             };
             let again = gate.pass_again(held, asks.number);
             permit = match inside {
-                true => Box::pin(gate.unclaimed(again)).await.ok_or(refused)?,
-                false => again.await,
+                true => {
+                    let wait = Box::pin(gate.unclaimed(again));
+                    self.in_line(gate, asks, &mut gave, wait)
+                        .await
+                        .ok_or(refused)?
+                }
+                false => self.in_line(gate, asks, &mut gave, again).await,
             };
         }
     }
@@ -123,7 +206,7 @@ impl RequestLimits {
         match waiting.comes(never).await? {
             Came::Goes(goes) => Ok(Self::turn_of(gate, goes)),
             // Until it goes the wait of the others is on for it.
-            Came::Back(_due) => {
+            Came::Back(_due) | Came::Aside(_due) => {
                 let rank = asks.rank.due();
                 self.single(Ask { rank, ..asks }, gate, false, never).await
             }

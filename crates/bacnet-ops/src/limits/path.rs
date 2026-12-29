@@ -90,6 +90,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::gate::DeviceGate;
+use super::renewals::Renewals;
 
 /// A request out for so long holds up the others as an unanswered one does:
 /// a unit goes next. Where a caller doesn't say what became of it
@@ -110,6 +111,15 @@ pub(super) enum Rank {
     Keeping,
     /// The first request of a unit.
     First,
+    /// A renewal of a subscription that has waited for half of its margin
+    /// ([`renewals`](super::renewals)).
+    Urgent,
+    /// Another renewal that is due.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the client's hook for renewals uses it next")
+    )]
+    Renewal,
     /// Another of the application's own.
     Own,
     /// A watch hub's, to a device that answered its last one.
@@ -129,8 +139,8 @@ pub(super) enum Rank {
 }
 
 impl Rank {
-    /// Those that take a place as no unit's, but for the ones that go in
-    /// doubt before they are due.
+    /// Those that take a place as no unit's, but for renewals, and for the
+    /// ones that go in doubt before they are due.
     pub(super) const OTHERS: [Self; 5] = [
         Self::Own,
         Self::Watch,
@@ -142,6 +152,10 @@ impl Rank {
     /// Whether it takes its place as a unit's.
     pub(super) fn is_units(self) -> bool {
         self <= Self::First
+    }
+
+    pub(super) fn is_renewal(self) -> bool {
+        matches!(self, Self::Urgent | Self::Renewal)
     }
 
     /// The kind it goes in turn as on a path; units go as [`First`](Self::First).
@@ -216,7 +230,7 @@ pub(super) enum Note {
 }
 
 /// The request that has the path.
-struct Out {
+pub(super) struct Out {
     /// The number of the turn it has.
     turn: u64,
     rank: Rank,
@@ -234,6 +248,8 @@ pub(super) struct Path {
     /// The kinds that go in turn, the next one first.
     turns: [Rank; 3],
     among: Among,
+    /// The renewals that went in a row there.
+    pub(super) renewals: Renewals,
     /// The time that units had it while others waited, less what those had
     /// since.
     owed: Duration,
@@ -263,6 +279,7 @@ impl Default for Path {
             out: None,
             turns: [Rank::First, Rank::Own, Rank::Watch],
             among: Among::default(),
+            renewals: Renewals::default(),
             owed: Duration::ZERO,
             unit_next: false,
             quiet_until: None,
@@ -321,6 +338,7 @@ impl Path {
             self.owed = Duration::ZERO;
             self.unit_next = false;
         }
+        self.renewals.went(rank);
         self.out = Some(Out {
             turn,
             rank,
@@ -329,6 +347,16 @@ impl Path {
             gone: now,
             note: Note::Unsaid,
         });
+    }
+
+    /// The one that has the path, if that is `turn`: it has it no more until
+    /// it is [put back](Self::puts_back).
+    pub(super) fn without(&mut self, turn: u64) -> Option<Out> {
+        self.out.take_if(|out| out.turn == turn)
+    }
+
+    pub(super) fn puts_back(&mut self, out: Out) {
+        self.out = Some(out);
     }
 
     /// What the caller of `turn` says of its request; what it said before.
@@ -382,6 +410,9 @@ impl Path {
             return;
         }
         let unanswered = matches!(out.note, Note::Unanswered(_));
+        if unanswered && out.rank.is_renewal() {
+            self.renewals.ends();
+        }
         let doubtful = out.rank.is_doubtful();
         self.among.doubtful_went = doubtful;
         if doubtful {

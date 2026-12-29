@@ -21,6 +21,7 @@ use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::unconstrained;
 
 use super::queue::Queue;
+use super::queue::renewals::InLine;
 
 /// A device's gate. What it counts changes under the queue's lock, but for
 /// what only ever makes the gate free sooner.
@@ -34,9 +35,11 @@ pub(super) struct DeviceGate {
     units: AtomicUsize,
     /// Wakes those that wait here and mustn't wait for a unit, as one comes.
     pub(super) unit_came: Notify,
-    /// The numbers of the requests that gave the permit up again, for a unit
-    /// or for another of these: none that came later goes before them.
+    /// The numbers of the requests that gave the permit up again, for a unit,
+    /// a renewal or another of these: none that came later goes before them.
     gave_way: Mutex<Vec<u64>>,
+    /// The requests that wait for the permit here, in the order they came.
+    line: Mutex<Vec<InLine>>,
     /// The request that holds the permit and waits in the queue, by its
     /// number there; 0 for none.
     waits: AtomicU64,
@@ -53,6 +56,7 @@ impl DeviceGate {
             units: AtomicUsize::new(0),
             unit_came: Notify::new(),
             gave_way: Mutex::default(),
+            line: Mutex::default(),
             waits: AtomicU64::new(0),
             silent: AtomicBool::new(false),
         }
@@ -76,6 +80,34 @@ impl DeviceGate {
     /// Whether one of those came before the request with this `number`.
     pub(super) fn owes_one_before(&self, number: u64) -> bool {
         self.gave_way.locked().iter().any(|other| *other < number)
+    }
+
+    /// `one` waits for the permit in line.
+    pub(super) fn stands(&self, one: InLine) {
+        self.line.locked().push(one);
+    }
+
+    /// The one with `id` does so no more: what it was.
+    pub(super) fn stands_no_more(&self, id: u64) -> Option<InLine> {
+        let mut line = self.line.locked();
+        let at = line.iter().position(|one| one.id == id)?;
+        Some(line.remove(at))
+    }
+
+    /// The one in line that gets the permit next.
+    pub(super) fn first_in_line(&self) -> Option<InLine> {
+        let line = self.line.locked();
+        let mut line = line.iter();
+        line.find(|one| !self.owes_one_before(one.asks.number))
+            .copied()
+    }
+
+    /// The one in line with `id` lost a place to the renewal with that
+    /// `number`.
+    pub(super) fn loses(&self, id: u64, number: u64) {
+        let mut line = self.line.locked();
+        let one = line.iter_mut().find(|one| one.id == id);
+        one.into_iter().for_each(|one| one.gave.lost.loses(number));
     }
 
     /// Whether nobody holds the gate or goes before others at it.
@@ -221,6 +253,8 @@ pub(super) enum Queued {
 pub(super) struct Holds {
     /// For a unit, which is counted there until this is dropped.
     unit_at: Option<Arc<DeviceGate>>,
+    /// For a renewal: what the queue knows it by.
+    renewal: Option<u64>,
     /// `None` only for a semaphore somebody closed, which nothing here does.
     permit: Option<OwnedSemaphorePermit>,
     queue: Arc<Queue>,
@@ -231,9 +265,21 @@ impl Holds {
     pub(super) fn new(permit: Option<OwnedSemaphorePermit>, queue: &Arc<Queue>) -> Self {
         Self {
             unit_at: None,
+            renewal: None,
             permit,
             queue: Arc::clone(queue),
         }
+    }
+
+    /// That of the renewal with `id`.
+    pub(super) fn renewals(
+        id: u64,
+        permit: Option<OwnedSemaphorePermit>,
+        queue: &Arc<Queue>,
+    ) -> Self {
+        let mut holds = Self::new(permit, queue);
+        holds.renewal = Some(id);
+        holds
     }
 
     /// That of a unit, counted at `gate` already.
@@ -254,6 +300,10 @@ impl Drop for Holds {
         // unit counted.
         if let Some(gate) = self.unit_at.take() {
             gate.unit_leaves();
+        }
+        // While nobody has the permit who may read what it lost.
+        if let Some(renewal) = self.renewal.take() {
+            self.queue.renewal_ends(renewal);
         }
         drop(self.permit.take());
         self.queue.look();

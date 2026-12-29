@@ -36,6 +36,7 @@ mod path;
 mod queue;
 mod rates;
 pub mod records;
+mod renewals;
 mod sent;
 mod together;
 mod unit;
@@ -448,11 +449,14 @@ impl RequestLimits {
     /// leaves [`turn`](Self::turn) to say that others hold a device so.
     pub async fn wait_device_free(&self, device: &DeviceAddress) {
         let gate = self.device_gate(device);
+        let waits = self.at_a_gate();
         match unit::current() {
             None => drop(gate.pass().await),
             Some(unit) if unit.of(&self.gates, device, &gate).is_some() => return,
             Some(unit) => drop(Box::pin(unit.within(gate.unclaimed(gate.pass()))).await),
         }
+        // It had the gate, if only for a moment.
+        drop(waits);
         self.wait_free().await;
     }
 
@@ -538,6 +542,9 @@ mod patience_tests;
 
 #[cfg(test)]
 mod queue_random_tests;
+
+#[cfg(test)]
+mod renewal_tests;
 
 #[cfg(test)]
 mod share_tests;

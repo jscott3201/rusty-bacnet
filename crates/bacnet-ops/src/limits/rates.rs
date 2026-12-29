@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::METER_WINDOW;
 use super::path::Rank;
+use super::renewals::Renewals;
 
 /// The spacing of `per_second` requests a second; zero for 0 (no cap).
 pub(super) fn spacing(per_second: u32) -> Duration {
@@ -111,6 +112,8 @@ pub(super) struct Rate {
     since: u32,
     /// How many places units took in a row while another could have gone.
     pub(super) row: u32,
+    /// The renewals that went in a row.
+    pub(super) renewals: Renewals,
 }
 
 impl Rate {
@@ -144,6 +147,7 @@ impl Rate {
     /// unit's `could` have gone, or at least `waits` for something.
     pub(super) fn takes(&mut self, now: Instant, rank: Rank, could: bool, waits: bool) {
         self.last = Some(now);
+        self.renewals.went(rank);
         if rank == Rank::First {
             self.since = 0;
         }

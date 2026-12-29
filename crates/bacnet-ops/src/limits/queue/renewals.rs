@@ -1,0 +1,199 @@
+//! The renewals that wait ([`renewals`](super::super::renewals), #3241): which
+//! of them could go, when they are urgent, and what they cost their devices'
+//! other requests. All of it runs under the queue's lock.
+
+use std::sync::Arc;
+
+use tokio::time::Instant;
+
+use super::super::gate::DeviceGate;
+use super::super::path::Rank;
+use super::{Ask, Entry, GaveWay, Hold, Key, Lane, State};
+
+/// How many urgent renewals may cost a request of their device a place, from
+/// when it came until it goes: then none goes before it any more. One that
+/// isn't urgent goes before none that lost any.
+const URGENT_COST: u32 = 3;
+
+/// What a request of a device lost to that one's renewals: the places that it
+/// would have been chosen for while one of them had the gate. A renewal that
+/// is quicker than the queue costs it nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in super::super) struct Lost {
+    counted: u32,
+    /// The number of the renewal that it lost the last one to.
+    to: Option<u64>,
+}
+
+impl Lost {
+    /// So much that no renewal goes before it.
+    const ALL: Self = Self {
+        counted: u32::MAX,
+        to: None,
+    };
+
+    /// Whether one more place that it loses to the renewal with that `number`
+    /// counts: the first, so this counts renewals. To count places it would
+    /// say yes each time.
+    fn counts(&self, number: u64) -> bool {
+        self.to != Some(number)
+    }
+
+    /// It lost a place that counts.
+    pub(in super::super) fn loses(&mut self, number: u64) {
+        self.counted = self.counted.saturating_add(1);
+        self.to = Some(number);
+    }
+
+    /// Whether a renewal that waits as `rank` still goes before it.
+    fn gives_way_to(&self, rank: Rank) -> bool {
+        let most = match rank {
+            Rank::Urgent => URGENT_COST,
+            _ => 1,
+        };
+        self.counted < most
+    }
+}
+
+/// A request in line at a device's gate.
+#[derive(Debug, Clone, Copy)]
+pub(in super::super) struct InLine {
+    pub(in super::super) id: u64,
+    pub(in super::super) asks: Ask,
+    pub(in super::super) gave: GaveWay,
+}
+
+/// A renewal that is out.
+pub(super) struct Out {
+    pub(super) key: Key,
+    pub(super) gate: Arc<DeviceGate>,
+}
+
+impl State {
+    /// The renewal in front on `lane`, of those that could go as far as their
+    /// devices go; whether the path there is free isn't asked.
+    pub(super) fn renewal(&self, lane: &Lane) -> Option<Key> {
+        let mut renewals = lane.renewals.iter();
+        renewals.find(|key| self.renewal_can(key)).copied()
+    }
+
+    /// Whether any but a unit's waits on `lane`. A renewal that can't go
+    /// doesn't count.
+    pub(super) fn others_wait(&self, lane: &Lane) -> bool {
+        lane.any_waits(&Rank::OTHERS) || self.renewal(lane).is_some()
+    }
+
+    fn renewal_can(&self, key: &Key) -> bool {
+        let Some(entry) = self.entries.get(&key.id) else {
+            return false;
+        };
+        match (&entry.hold, &entry.gate) {
+            (Hold::InLine, Some(gate)) => self.renewal_can_have(gate, key.rank),
+            _ => true,
+        }
+    }
+
+    /// Whether a renewal that waits as `rank` can have `gate` at once: that
+    /// is free, or a request holds it that waits for its place and [gives
+    /// way](Lost::gives_way_to).
+    fn renewal_can_have(&self, gate: &Arc<DeviceGate>, rank: Rank) -> bool {
+        let waits = || {
+            let waits = gate.waits().and_then(|id| self.entries.get(&id));
+            waits.is_some_and(|waits| {
+                !waits.key.rank.is_renewal() && waits.gave.lost.gives_way_to(rank)
+            })
+        };
+        !gate.claimed() && (self.is_free(gate) || waits())
+    }
+
+    /// A place goes to the one that is chosen `now`: what the renewals that
+    /// are out cost those that wait at their devices' gates.
+    pub(super) fn place_goes(&mut self, now: Instant) {
+        for at in 0..self.renewals_out.len() {
+            let counts = |lost: Lost, renewal: Key| lost.counts(renewal.number);
+            self.costs(at, now, counts);
+        }
+    }
+
+    /// The renewal with `id` is out no more `now`. If nobody took the place
+    /// that is there, the one that waits at the gate would have.
+    pub(super) fn renewal_ends(&mut self, id: u64, now: Instant) {
+        let mut out = self.renewals_out.iter();
+        let Some(at) = out.position(|out| out.key.id == id) else {
+            return;
+        };
+        let counts = |lost: Lost, renewal: Key| lost.to != Some(renewal.number);
+        self.costs(at, now, counts);
+        self.renewals_out.swap_remove(at);
+    }
+
+    /// If the one that is first in line at the gate of the renewal `at` this
+    /// place of those that are out would take the place that comes `now`, had
+    /// it the gate, it loses that; asked only if that `counts`.
+    fn costs(&mut self, at: usize, now: Instant, counts: impl Fn(Lost, Key) -> bool) {
+        let out = &self.renewals_out[at];
+        let (gate, renewal) = (Arc::clone(&out.gate), out.key);
+        let first = gate.first_in_line();
+        if let Some(first) = first.filter(|first| counts(first.gave.lost, renewal))
+            && self.would_go(&first, &gate, renewal.id, now)
+        {
+            gate.loses(first.id, renewal.number);
+        }
+    }
+
+    /// Whether `one`, which waits at `gate`, would be chosen `now` if it had
+    /// that, and the renewal with the id `out` had neither that nor the path.
+    /// The choice is made again with it in the queue. The device's other
+    /// renewals are left out of that: else the next of them would go before
+    /// it once more, and it would lose nothing.
+    fn would_go(&mut self, one: &InLine, gate: &Arc<DeviceGate>, out: u64, now: Instant) -> bool {
+        let network = one.asks.network;
+        let mut entry = Entry::new(one.asks, one.id, Some(gate), Hold::Single(None));
+        entry.gave = GaveWay {
+            lost: Lost::ALL,
+            ..one.gave
+        };
+        let key = entry.key;
+        let lane = self.lane(network);
+        if lane.gives_way && key.rank == Rank::Own && gate.is_silent() {
+            return false;
+        }
+        lane.waiting.insert(key);
+        let path = lane.path.as_deref_mut();
+        let turn = path.and_then(|path| path.without(out));
+        self.entries.insert(key.id, entry);
+        gate.waits_as(key.id);
+        let choice = self.choose(now);
+        gate.waits_no_more(key.id);
+        self.entries.remove(&key.id);
+        let lane = self.lane(network);
+        lane.waiting.remove(&key);
+        if let (Some(path), Some(turn)) = (lane.path.as_deref_mut(), turn) {
+            path.puts_back(turn);
+        }
+        choice.is_some_and(|choice| choice.id == key.id && choice.at <= now)
+    }
+
+    /// Those that have waited for half of their margins are urgent `now`.
+    pub(super) fn renewals_are_urgent(&mut self, now: Instant) {
+        while let Some(&(urgent, id)) = self.urgent.first() {
+            if urgent > now {
+                return self.again_at(urgent);
+            }
+            self.urgent.pop_first();
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
+            let (network, before) = (entry.network, entry.key);
+            entry.key.rank = Rank::Urgent;
+            entry.key.ends = entry.renewal.map(|renewal| renewal.ends);
+            let key = entry.key;
+            let lane = self.lane(network);
+            for keys in [&mut lane.renewals, &mut lane.absent] {
+                if keys.remove(&before) {
+                    keys.insert(key);
+                }
+            }
+        }
+    }
+}
