@@ -38,7 +38,7 @@
 //! [`asks::service`]: super::asks::service
 //! [`Client::service_missed`]: crate::Client
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use bacnet_transport::port::TransportPort;
@@ -66,15 +66,22 @@ pub(super) struct Service {
     tried: u8,
     /// The last of them, for as long as it waits for that.
     before_turn: Option<u32>,
-    /// A ReadPropertyMultiple for the point of the last step alone went
-    /// unanswered before.
-    twice: bool,
+    /// The points for which one alone went unanswered.
+    vain: BTreeSet<u32>,
 }
 
 impl Service {
     /// The device answered a ReadPropertyMultiple.
     pub(super) fn answered(&mut self) {
         self.takes = true;
+    }
+
+    /// A ReadPropertyMultiple for the point of `process` alone went
+    /// unanswered, the device being there.
+    pub(super) fn in_vain(&mut self, process: u32) {
+        if !self.takes {
+            self.vain.insert(process);
+        }
     }
 
     /// The device answered a probe: the point of `process`, or the question.
@@ -142,13 +149,12 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// The first read of `process` alone went unanswered in a search, the
     /// device being there, and it waits for its second.
-    /// `whole` if it was a ReadPropertyMultiple.
-    pub(super) fn first_lost(&mut self, process: u32, whole: bool) {
+    pub(super) fn first_lost(&mut self, process: u32) {
         if self.service.takes {
             return;
         }
         if self.service.first == Some(process) {
-            return self.ask_service(process, whole);
+            return self.ask_service(process);
         }
         if self.service.first.is_some() {
             return;
@@ -157,7 +163,7 @@ impl<T: TransportPort + 'static> Device<T> {
             && self.rows.get(&heard).is_some_and(|row| !row.removing)
         {
             // Started already, by ReadProperty.
-            return self.ask_service(heard, false);
+            return self.ask_service(heard);
         }
         if self.service.tried >= TRIES {
             return;
@@ -179,15 +185,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// one ReadPropertyMultiple, or by ReadProperty if 0.
     pub(super) fn read_in_search(&mut self, process: u32, size: usize) {
         if size == 0 && !self.service.takes {
-            let once = self.search.asked(process);
-            self.ask_service(process, once.is_some_and(|once| once.whole));
+            self.ask_service(process);
         }
     }
 
     /// The next request is for one property of the point of `process`, by
-    /// ReadPropertyMultiple: `twice` if one for it alone was lost already.
-    fn ask_service(&mut self, process: u32, twice: bool) {
-        self.service.twice = twice;
+    /// ReadPropertyMultiple.
+    fn ask_service(&mut self, process: u32) {
         self.ops.retain(|op| !matches!(op, Op::Service(_)));
         self.ops.push_front(Op::Service(process));
     }
@@ -234,13 +238,13 @@ impl<T: TransportPort + 'static> Device<T> {
             Some(false) => return self.went_silent(asks::UNSERVED),
             None => return,
         }
-        if !self.service.twice {
+        if self.service.vain.insert(process) {
             // The point's first read was no ReadPropertyMultiple: a group and
             // this one are too few to tell. The next goes although a poll may
             // be due before it is over, as that would be lost with every
             // attempt; one that is due goes first, so it is late by one ask
             // at most.
-            return self.ask_service(process, true);
+            return self.ask_service(process);
         }
         self.line.start_lost(self.one_ask(), true);
         let client = &self.inner.client;

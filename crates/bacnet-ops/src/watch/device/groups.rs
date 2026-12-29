@@ -407,7 +407,10 @@ impl<T: TransportPort + 'static> Device<T> {
         group.second.insert(process, once);
         self.start_again(&[process], false);
         self.first_asked(process);
-        self.first_lost(process, once.whole);
+        if once.whole {
+            self.service.in_vain(process);
+        }
+        self.first_lost(process);
         self.line.start_lost(self.one_ask(), true);
     }
 

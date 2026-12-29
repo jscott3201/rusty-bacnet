@@ -281,7 +281,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let wanted = First::of(&inner.options, point, shared.increment, asking.mute);
     let mut found = None;
     // A request for all of it at once is what went unanswered, if one did.
-    let mut whole = asking.whole;
+    let mut whole = true;
     let (mut size, mut serves) = (0, false);
     let first = match asking.round {
         // Its first round was that request.
@@ -311,7 +311,9 @@ pub(super) async fn start<T: TransportPort + 'static>(
         Err(error) if unreachable(&error) => {
             let (point, failed) = ((&*shared, address), (error, whole));
             match asks::rescue(&inner, point, &wanted, failed, &asking.probes).await {
-                Ok(rescued) => {
+                Ok(mut rescued) => {
+                    // A first ask by ReadProperty says nothing of the size.
+                    rescued.found.missed.take_if(|_| !asking.whole);
                     found = Some(rescued.found);
                     rescued.first
                 }

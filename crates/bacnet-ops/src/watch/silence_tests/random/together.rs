@@ -12,7 +12,8 @@
 //! | The points of a lost request aren't asked for together again: each goes alone next. |
 //! | What waits as a request is lost goes before its points do, and what waits as those were each asked once goes before the second ask of any. |
 //! | After two requests lost in a row, none but their points is asked for until each was, once. |
-//! | A device that answered no ReadPropertyMultiple yet is asked first, in a search, for the point that answered the probe, and, that lost, for one property of it. If that is lost too, none goes for an hour. |
+//! | A device that answered no ReadPropertyMultiple yet is asked first, in a search, for the point that answered the probe, and, that lost, for one property of it. If two such requests for it alone are lost, none goes for an hour. |
+//! | The size the client goes by is only smaller if two requests lost say so, the later as large, for points that all answer and with none so large answered between them; or if that device answers none. |
 //! | Where the probe was the question, a point may have its second ask at once, three times. |
 //! | From the first lost one on, a request goes as often as the device needs: once. |
 //! | A poll waits for one ask at most, and no ask that may be lost goes when it can't be over before the next poll is due. |
@@ -21,12 +22,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::request_settings::RequestSettings;
 
-use super::super::super::Why;
 use super::super::super::hub::Reads;
 use super::super::super::test_lab::{RP, RPM};
-use super::super::super::test_site::{NEAR, Site};
+use super::super::super::test_site::{NEAR, Site, point, station};
+use super::super::super::{Watched, Why};
 use super::*;
 use crate::limits::RequestLimits;
 
@@ -93,8 +95,17 @@ struct Judge<'a> {
     /// The one with its second ask before its turn, as that probe was the
     /// question, and how many had one.
     early: (Option<u32>, usize),
+    /// How many ReadPropertyMultiple requests for a point alone it lost, as
+    /// long as it answered none.
+    vain: BTreeMap<u32, usize>,
     /// When it left that one property unanswered.
     unserved: Option<Duration>,
+    /// The points of the last poll, if it was lost: each is asked for alone.
+    poll: BTreeSet<u32>,
+    /// It is silent for the hub, and only probed.
+    gone: bool,
+    /// How often its requests have to go.
+    needed: u32,
 }
 
 impl Judge<'_> {
@@ -113,6 +124,7 @@ impl Judge<'_> {
         self.asked.clear();
         self.lost.clear();
         self.together = true;
+        self.gone = true;
         self.in_a_row = 0;
         (self.owed, self.probing, self.early) = (None, None, (None, 0));
     }
@@ -153,9 +165,11 @@ impl Judge<'_> {
     /// one before a second ask, which then doesn't go, nor anything else at
     /// once, up to `next`: the device is silent for the hub.
     fn finds_silence(&self, request: &Request, next: Option<&Request>) -> bool {
+        let waiting = self.waiting(request.at);
         let searched = |input: &u32| {
             let mut lost = self.lost.iter();
             lost.any(|lost| lost.first.contains(input) || lost.second.contains(input))
+                || waiting.contains(input)
         };
         let goes_on =
             next.is_none_or(|next| next.at.abs_diff(request.end) < Duration::from_millis(1));
@@ -163,14 +177,22 @@ impl Judge<'_> {
         if request.service == RP && request.lost && before {
             return true;
         }
-        let after = |last: &Request| {
-            let at_once = request.at.abs_diff(last.end) < Duration::from_millis(1);
-            last.lost && at_once
-        };
-        request.service == RP && request.lost && self.last.as_ref().is_some_and(after)
+        let after = |last: &Request| last.is_probed_by(request);
+        // The question it ignores was before those two, and a third goes.
+        let ignored = matches!(self.drawn.question, Question::Ignored);
+        let ignored = ignored
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|last| last.inputs.is_empty());
+        let answered = next.is_some_and(|next| next.service == RP && !next.lost);
+        let third = ignored && goes_on && answered;
+        let after = self.last.as_ref().is_some_and(after);
+        request.service == RP && request.lost && after && !third
     }
 
     fn next(&mut self, request: Request, next: Option<&Request>) {
+        self.counts_vain(&request);
         match self.finds_silence(&request, next) {
             true => self.forgets(),
             false if self.refused => self.stays_unserved(&request),
@@ -187,7 +209,21 @@ impl Judge<'_> {
             }
         }
         self.takes |= request.service == RPM && !request.lost;
+        self.gone &= request.lost;
         self.last = Some(request);
+    }
+
+    /// Count `request`, if it is a ReadPropertyMultiple for one point alone,
+    /// lost on a device that answered none.
+    fn counts_vain(&mut self, request: &Request) {
+        if let (RPM, true, false, [input]) = (
+            request.service,
+            request.lost,
+            self.takes,
+            &request.inputs[..],
+        ) {
+            *self.vain.entry(*input).or_default() += 1;
+        }
     }
 
     /// Whether `request` is the one for one property by ReadPropertyMultiple:
@@ -198,12 +234,18 @@ impl Judge<'_> {
         let [input] = request.inputs[..] else {
             return false;
         };
-        if self.takes || request.service != RPM || request.properties > 1 {
+        // No poll, nor a row of one asked by itself.
+        let row = self.poll.contains(&input) && self.drawn.single.contains(&input);
+        let polls = request.question || row;
+        if self.takes || request.service != RPM || request.properties > 1 || polls {
             return false;
         }
         assert!(self.answer.contains(&input), "{what}: {request:?}");
         self.owed = None;
-        if request.lost {
+        if request.lost && self.vain.get(&input).is_none_or(|lost| *lost < 2) {
+            // Too few to tell: once more.
+            self.owed = Some(input);
+        } else if request.lost {
             self.unserved = Some(request.end);
             self.refused = true;
             self.lost.clear();
@@ -281,9 +323,15 @@ impl Judge<'_> {
             let polled = inputs.iter().all(polled);
             assert!(polled, "{what}: with points read before: {request:?}");
             self.misses += usize::from(request.lost && inputs.len() > 1);
+            let refuses = matches!(self.drawn.large, Large::Refused(_));
+            self.refused |= refuses && self.drawn.fails(request);
+            if request.lost {
+                self.poll.extend(inputs);
+            }
             return;
         }
         if request.service == RPM {
+            self.poll.clear();
             let owed = self.owed.take();
             let owed = owed.filter(|owed| self.drawn.there(*owed, request.at));
             assert_eq!(owed, None, "{what}: before one property: {request:?}");
@@ -295,7 +343,11 @@ impl Judge<'_> {
         // By ReadProperty, two may be for one property each.
         let answer = inputs.iter().all(|input| self.answer.contains(input));
         if !self.lost.is_empty() && request.lost && request.service == RPM && !answer {
-            assert_eq!(request.frames, 1, "{what}: {request:?}, a search is on");
+            let most = self.needed;
+            assert!(
+                request.frames <= most,
+                "{what}: {request:?}, a search is on"
+            );
         }
         if request.service == RPM {
             // What a start asks again, its answer a failure.
@@ -372,21 +424,31 @@ impl Judge<'_> {
             (_, _, Some(_)) => {}
             // The second try of a point that started by itself, or a probe.
             (RP, None, None) => {
-                if self.asked.contains(&inputs[0]) {
-                    match request.lost {
-                        true => self.silent.insert(inputs[0]),
-                        false => self.read.insert(inputs[0]),
-                    };
+                let last = self.last.as_ref();
+                let probe = self.gone || last.is_some_and(|last| last.is_probed_by(request));
+                if !probe && !request.lost && self.drawn.single.contains(&inputs[0]) {
+                    // All it reads.
+                    self.read.insert(inputs[0]);
+                } else if self.asked.contains(&inputs[0]) {
+                    if request.lost {
+                        self.silent.insert(inputs[0]);
+                    } else if self.read.insert(inputs[0]) {
+                        self.misses += 1;
+                    }
                 }
                 return;
             }
             (RP, Some(n), None) => {
-                // No probe, as nothing was lost: its first ask, singly.
-                if self.last.as_ref().is_some_and(|last| !last.lost) {
+                // No probe, as nothing was lost: its first ask, singly. After
+                // the question alone it may be either.
+                let last = self.last.as_ref();
+                if last.is_some_and(|last| !last.lost || last.inputs.is_empty()) {
                     self.asked_first(inputs[0], request);
                     if request.lost {
                         self.lost[n].second.insert(inputs[0]);
                         self.probing = Some(inputs[0]);
+                    } else if self.drawn.single.contains(&inputs[0]) {
+                        self.read.insert(inputs[0]);
                     }
                     self.settled();
                 }
@@ -433,6 +495,54 @@ impl Judge<'_> {
     }
 }
 
+/// The client asks the device for less at a time: two lost requests in
+/// `requests` say so, or that it answers none, `unserved`.
+fn size_is_said(
+    (drawn, what): (&Drawn, &str),
+    requests: &[Request],
+    (limit, unserved): (Option<usize>, bool),
+) {
+    let refuses = matches!(
+        drawn.large,
+        Large::Aborted(_) | Large::Failed(_) | Large::Refused(_)
+    );
+    if limit.is_none() || refuses || unserved {
+        return;
+    }
+    // Neither a silent point may be why, nor the question, but for a poll or
+    // where one without it was lost too.
+    let ignored = matches!(drawn.question, Question::Ignored);
+    let several = |ask: &&Request| ask.service == RPM && ask.lost && ask.inputs.len() > 1;
+    let without = requests.iter().filter(several).any(|ask| !ask.question);
+    let mut read: BTreeSet<u32> = BTreeSet::new();
+    // The properties of each that tells: lost, or answered.
+    let mut tell: Vec<(usize, bool)> = Vec::new();
+    let mut asked: Option<&Vec<u32>> = None;
+    for ask in requests {
+        if ask.service == RP {
+            read.extend(ask.inputs.iter().filter(|_| !ask.lost));
+            continue;
+        }
+        let polls = ask.inputs.iter().all(|input| read.contains(input));
+        let silent = ask.inputs.iter().any(|input| drawn.silent.contains(input));
+        let excused = silent || (ask.question && ignored && !polls && !without);
+        // A row asked for again without the question is no word of the size.
+        let again = asked.replace(&ask.inputs) == Some(&ask.inputs);
+        if !(ask.lost && excused || !ask.lost && again) {
+            tell.push((ask.properties, ask.lost));
+        }
+        if !ask.lost {
+            read.extend(&ask.inputs);
+        }
+    }
+    let said = tell.iter().enumerate().any(|(at, (size, lost))| {
+        // The next as large.
+        let next = tell[at + 1..].iter().find(|(next, _)| next >= size);
+        *lost && next.is_some_and(|(_, lost)| *lost)
+    });
+    assert!(said, "{what}: at most {limit:?} at a time");
+}
+
 /// What a look at a device's leases saw.
 struct Look {
     at: Duration,
@@ -447,8 +557,9 @@ fn none_late(
     (requests, looks): (&[Request], &[Look]),
     (one, every): (Duration, Duration),
 ) {
-    // Those it drops cost the polls some too, until the size is learnt.
-    if matches!(drawn.large, Large::Dropped(_)) {
+    // Those it drops cost the polls some too, until the size is learnt, and
+    // one poll of a slow device may take longer than the interval.
+    if matches!(drawn.large, Large::Dropped(_)) || drawn.is_slow(one) {
         return;
     }
     // The timeouts each cost the values beside the one ask. A point that
@@ -510,7 +621,10 @@ fn asks_fit((drawn, what): (&Drawn, &str), requests: &[Request], every: Duration
         }
         if probe || ask.inputs.is_empty() {
             // One lost: the device is silent, and polled anew once it is back.
-            polled = polled.filter(|_| !(probe && ask.lost));
+            if probe && ask.lost {
+                polled = None;
+                read.clear();
+            }
             continue;
         }
         if ask.lost && ask.service == RPM && ask.properties == 1 {
@@ -569,7 +683,7 @@ async fn run((seed, _): Run) {
     let site = Site::start_with(numbers, options, requests, RequestLimits::new(0)).await;
     let devices: Vec<Drawn> = numbers
         .iter()
-        .map(|n| Drawn::draw(&mut rng, *n, one))
+        .map(|n| Drawn::draw(&mut rng, *n, (one, retries)))
         .collect();
     let what = format!("seed {seed}: {timeout} s, {retries} retries, every {every:?}");
     println!("{what}, {devices:?}");
@@ -586,7 +700,7 @@ async fn run((seed, _): Run) {
     while calm < 3 * MINUTE {
         let now = from.elapsed();
         // A device whose polls take minutes has one ask between two.
-        assert!(now < 180 * MINUTE, "{what}: not over");
+        assert!(now < 720 * MINUTE, "{what}: not over");
         let mut settled = true;
         for (at, device) in devices.iter().enumerate() {
             let what = format!("{what}: device {}", device.n);
@@ -594,7 +708,14 @@ async fn run((seed, _): Run) {
                 settled &= *added <= now;
                 let there = leases[at].contains_key(input);
                 if !there && *added <= now && dropped.is_none_or(|dropped| dropped > now) {
-                    leases[at].insert(*input, site.lease(device.n, *input));
+                    let mut point = point(device.n, *input);
+                    if device.single.contains(input) {
+                        point.watched = Watched::Property {
+                            property: PropertyIdentifier::PRESENT_VALUE,
+                            index: None,
+                        };
+                    }
+                    leases[at].insert(*input, site.hub.watch(point).unwrap());
                 } else if there && dropped.is_some_and(|dropped| dropped <= now) {
                     leases[at].remove(input);
                 }
@@ -652,7 +773,15 @@ async fn run((seed, _): Run) {
             owed: None,
             probing: None,
             early: (None, 0),
+            vain: BTreeMap::new(),
+            poll: BTreeSet::new(),
+            gone: false,
             unserved: None,
+            // A shy point's first is lost beside.
+            needed: match device.is_slow(one) {
+                true => 2 + u32::from(!device.shy.is_empty()),
+                false => 1,
+            },
         };
         for (n, request) in requests.iter().enumerate() {
             judge.next(request.clone(), requests.get(n + 1));
@@ -665,7 +794,12 @@ async fn run((seed, _): Run) {
                 .filter(|request| request.at < *when);
             assert!(before.count() > 1, "{what}: {input} wasn't asked twice");
         }
-        asks_fit((device, &what), &requests, every);
+        let limit = site.client.rpm_limit(&station(device.n));
+        let unserved = judge.unserved.is_some();
+        size_is_said((device, &what), &requests, (limit, unserved));
+        if !device.is_slow(one) {
+            asks_fit((device, &what), &requests, every);
+        }
         none_late((device, &what), (&requests, &looks[at]), (one, every));
     }
     drop(leases);

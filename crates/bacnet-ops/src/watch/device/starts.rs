@@ -78,6 +78,10 @@ impl<T: TransportPort + 'static> Device<T> {
         self.asked_along(started.naming, true);
         let size = started.size;
         self.search.answered(size);
+        if size > 0 {
+            // What was lost before wasn't for its size, if no larger.
+            self.inner.client.batch_answered(&self.address, size);
+        }
         if started.serves {
             self.service.answered();
         }

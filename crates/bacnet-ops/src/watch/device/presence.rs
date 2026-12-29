@@ -520,6 +520,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(size) = found.missed
             && once.is_none_or(|once| size > once.answered)
         {
+            self.service.in_vain(process);
             // Of a second ask, the first was what went unanswered.
             self.batch_missed(size, once.map_or(found.asked.1, |once| once.at));
         }

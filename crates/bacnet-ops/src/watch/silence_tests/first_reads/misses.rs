@@ -80,6 +80,26 @@ async fn a_lost_group_and_a_lost_ask_leave_the_size() {
     }
 }
 
+/// Two points added one by one lose their first read, and one between them has
+/// it answered: a request as large, so neither was lost for its size.
+#[tokio::test(start_paused = true)]
+async fn an_answered_start_between_two_lost_ones_leaves_the_size() {
+    for requests in REQUESTS {
+        for (between, limited) in [(true, false), (false, true)] {
+            let what = format!("{requests:?}, one answered between {between}");
+            let which: &'static [usize] = if between { &[2, 4] } else { &[2, 3] };
+            let set = loses(which);
+            let mut watched = Watched::among((0, 20), two(SELDOM), (requests, 0), set).await;
+            for n in 1..=4 {
+                watched.add(n..=n);
+                all_live(&watched, n, &what).await;
+            }
+            assert_eq!(limit(&watched).is_some(), limited, "{what}");
+            watched.stop().await;
+        }
+    }
+}
+
 /// A healthy device is taken for one that drops the service after three lost
 /// requests in a row if it has one group, and after four if it has more:
 /// also if the points are read by ReadProperty alone.
