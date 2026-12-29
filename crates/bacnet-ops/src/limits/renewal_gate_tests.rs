@@ -175,6 +175,31 @@ async fn one_that_isnt_next_any_more_has_no_gate() {
     nothing_left(&limits);
 }
 
+/// A request lets one unit go before it, and no other. It is not asked to do
+/// so again as a renewal takes the gate from it in between.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_gave_way_to_a_unit_does_so_once() {
+    let limits = Arc::new(RequestLimits::new(10));
+    let log = Log::new();
+    let device = at(0, 1);
+    let unit = async |name: &str| {
+        let one = ask(&limits, &log, &device, name, ms(20));
+        limits.together(&device, 60 * SECOND, one).await.unwrap();
+    };
+    poll(&limits, &log, at(0, 9), "before".into()).await;
+    poll(&limits, &log, at(0, 2), "other".into()).await;
+    poll(&limits, &log, device.clone(), "poll".into()).await;
+    let later = async {
+        tokio::time::sleep(ms(250)).await;
+        renewal(&limits, &log, device.clone(), "renewal", 60 * SECOND).await;
+        unit("two").await;
+    };
+    tokio::join!(unit("one"), later);
+    let expected = "before one other renewal poll two";
+    assert_eq!(log.names().join(" "), expected);
+    nothing_left(&limits);
+}
+
 /// Behind a router one goes at a place that another request of its device has
 /// there: it takes that one's gate, and the place is still theirs and no
 /// unit's.
