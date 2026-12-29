@@ -8,10 +8,12 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::OnceLock;
 
+use super::hub::{HubAsk, Whom};
 use super::path::random_tests::Rng;
 use super::tests::at;
 use super::unit_tests::{SECOND, ms};
 use super::*;
+use crate::watch::test_cases::by_case;
 
 /// How long the tasks of a seed run.
 const RUN: Duration = Duration::from_secs(120);
@@ -44,6 +46,8 @@ enum Kind {
     First,
     Later,
     Own,
+    /// A hub's, to a device that answered.
+    Watch,
 }
 
 #[derive(Debug, Clone)]
@@ -100,13 +104,21 @@ async fn request(
         }
     }
     let device = at(asked.network, asked.device);
+    let kind = asked.kind;
     let index = {
         let mut books = books.locked();
         books.push(asked);
         books.len() - 1
     };
     let ends = Ends(books, index);
-    let turn = limits.turn(&device).await?;
+    let hub = HubAsk {
+        to: Whom::Answering,
+        number: None,
+    };
+    let turn = match kind {
+        Kind::Watch => limits.hub_turn(&device, hub).await?,
+        _ => limits.turn(&device).await?,
+    };
     books.locked()[index].went = Some(Instant::now());
     tokio::time::sleep(answer).await;
     drop(ends);
@@ -124,15 +136,16 @@ struct Plan {
     devices: u64,
 }
 
-/// A task: units, or requests of no unit's, until it is stopped. Some are
-/// given up while they wait or are out.
+/// A task: units, or requests of one kind that are no unit's, until it is
+/// stopped. Some are given up while they wait or are out.
 async fn task(
     limits: Arc<RequestLimits>,
     books: Books,
-    (of, network, units): (u32, u16, bool),
+    (of, network, kind): (u32, u16, Kind),
     plan: Plan,
     mut rng: Rng,
 ) {
+    let units = kind == Kind::First;
     loop {
         tokio::time::sleep(ms(rng.below(plan.pause))).await;
         let device = rng.below(plan.devices) as u32;
@@ -154,7 +167,7 @@ async fn task(
             .collect();
         let all = async {
             if !units {
-                return request(&limits, &books, asked(Kind::Own), answers[0]).await;
+                return request(&limits, &books, asked(kind), answers[0]).await;
             }
             let there = at(network, device);
             let unit = async {
@@ -176,23 +189,24 @@ async fn task(
     }
 }
 
-/// All requests of `tasks`, each on a network and with units or without.
+/// All requests of `tasks`, each on a network and of a kind, in so long.
 async fn run(
     limits: RequestLimits,
-    tasks: &[(u16, bool)],
+    tasks: &[(u16, Kind)],
     plan: Plan,
     rng: &mut Rng,
+    time: Duration,
 ) -> Vec<Asked> {
     let limits = Arc::new(limits);
     let books = Books::default();
     let mut running = Vec::new();
-    for (of, (network, units)) in tasks.iter().enumerate() {
+    for (of, (network, kind)) in tasks.iter().enumerate() {
         let state = (Arc::clone(&limits), Arc::clone(&books));
         let seed = Rng(rng.below(u64::MAX) | 1);
-        let task = task(state.0, state.1, (of as u32, *network, *units), plan, seed);
+        let task = task(state.0, state.1, (of as u32, *network, *kind), plan, seed);
         running.push(tokio::spawn(task));
     }
-    tokio::time::sleep(RUN).await;
+    tokio::time::sleep(time).await;
     let asked = books.locked().clone();
     // So that what is dropped now isn't in them.
     let asked = asked.iter().map(|one| Asked {
@@ -263,6 +277,10 @@ fn judge_order(asked: &[Asked], what: &str) -> usize {
         .iter()
         .flat_map(|one| [Some(one.asked), one.ended, one.keeps_until()]);
     let instants: HashSet<Instant> = instants.flatten().collect();
+    let ended = asked
+        .iter()
+        .filter_map(|one| Some((one.device, one.ended?)));
+    let ended: HashSet<(u32, Instant)> = ended.collect();
     // Of each task what it asked, one after the other; of each device who
     // had it last.
     let mut tasks: BTreeMap<u32, VecDeque<&Asked>> = BTreeMap::new();
@@ -299,7 +317,10 @@ fn judge_order(asked: &[Asked], what: &str) -> usize {
         // One at the device of the unit that goes may have been in the queue
         // until that took it over, or not.
         let took = |other: &&Asked| one.kind == Kind::First && other.device == one.device;
-        let surely = || others().filter(|other| !unit_at(other.device) && !took(other));
+        // The next one at a device is in the queue a moment after the one
+        // before it was given up, maybe as the place had gone.
+        let in_line = |device| !unit_at(device) && !ended.contains(&(device, now));
+        let surely = || others().filter(|other| in_line(other.device) && !took(other));
         // If nobody was in the queue as the place came, nothing is owed since
         // the next one did, maybe in this instant.
         let idle = last.is_some_and(|last| now > last + ms(100));
@@ -344,7 +365,7 @@ fn judge_order(asked: &[Asked], what: &str) -> usize {
                     let older = firsts().find(|other| other.asked < one.asked);
                     assert!(older.is_none(), "{}: {older:?} came before", what());
                 }
-                Kind::Own => {
+                Kind::Own | Kind::Watch => {
                     assert!(!later || row.most >= ROW, "{}: a later one waits", what());
                     let unit = firsts().next();
                     assert!(
@@ -407,12 +428,15 @@ async fn each_place_goes_to_the_one_the_rules_say() {
             false => RequestLimits::new(10),
             true => RequestLimits::new(0).with_network_rates(10, []),
         };
-        let tasks = [(true, 1 + rng.below(8)), (false, 1 + rng.below(20))];
+        let tasks = [
+            (Kind::First, 1 + rng.below(8)),
+            (Kind::Own, 1 + rng.below(20)),
+        ];
         let tasks = tasks
-            .map(|(units, count)| vec![(0, units); count as usize])
+            .map(|(kind, count)| vec![(0, kind); count as usize])
             .concat();
         let plan = plan(&mut rng);
-        let asked = run(limits, &tasks, plan, &mut rng).await;
+        let asked = run(limits, &tasks, plan, &mut rng, RUN).await;
         let what = format!("seed {seed}");
         judge_places(
             &asked,
@@ -430,53 +454,78 @@ async fn each_place_goes_to_the_one_the_rules_say() {
     );
 }
 
-/// The seeds of the one load known to keep a unit waiting without an end.
-const STARVE: [u64; 3] = [78, 85, 144];
-
-/// Whether this is that load (#3290): four local routines of long units with
-/// slow answers, whose later requests fill the rate, and three own readers
-/// or more behind the router that the unit is behind. The few places left go
-/// to requests of no unit's.
-fn is_known_to_starve(count: impl Fn(u16, bool) -> usize, plan: Plan, network: u16) -> bool {
-    let long = plan.size == 12 && plan.answers == 900;
-    network == 5 && long && count(0, true) == 4 && count(network, false) >= 3
+/// One load on the local network, behind a router and behind one to a slow
+/// network, and with `more` polls of a hub everywhere, and mostly a rate of
+/// the local network's own: no place stays empty, and neither a rate nor a
+/// path has more than it can. The longest that anybody waited on each.
+async fn on_any_network(seed: u64, more: bool, time: Duration) -> BTreeMap<u16, Duration> {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
+    let mut tasks = Vec::new();
+    for network in [0, 5, 6] {
+        for kind in [Kind::First, Kind::Own] {
+            tasks.extend(vec![(network, kind); rng.below(5) as usize]);
+        }
+    }
+    let plan = plan(&mut rng);
+    let mut local = 0;
+    if more {
+        for (network, most) in [(0, 20), (5, 20), (6, 5)] {
+            tasks.extend(vec![(network, Kind::Watch); rng.below(most) as usize]);
+        }
+        local = [0, 4, 5][rng.below(3) as usize];
+    }
+    let limits = RequestLimits::new(10).with_network_rates(0, [(0, local), (6, 2)]);
+    let end = Instant::now() + time;
+    let asked = run(limits, &tasks, plan, &mut rng, time).await;
+    let of = |network| match network {
+        0 if local > 0 => SECOND / local,
+        6 => ms(500),
+        _ => Duration::ZERO,
+    };
+    judge_places(&asked, ms(100), of, &format!("seed {seed}, {more}"));
+    let mut longest = BTreeMap::new();
+    for one in &asked {
+        let waited = one.went.or(one.ended).unwrap_or(end) - one.asked;
+        let there = longest.entry(one.network).or_default();
+        *there = waited.max(*there);
+    }
+    longest
 }
 
-/// On the local network, behind a router and behind one to a slow network:
-/// no place stays empty, neither a rate nor a path has more than it can, and
-/// nobody waits for more than a minute but in that one load.
+/// Nobody waited for more than a minute. Behind router 6, at 2 a second for
+/// up to 13 tasks, a unit of slow requests can wait for longer until the
+/// others there had the path for as long as it did, and not without an end:
+/// for 83 s in the longest of 1,000 seeds.
+fn is_quick(longest: &BTreeMap<u16, Duration>) -> bool {
+    let most = |network| if network == 6 { 90 } else { 60 } * SECOND;
+    let mut all = longest.iter();
+    all.all(|(network, longest)| *longest <= most(*network))
+}
+
+/// No place stays empty on any network, and nobody waits for long.
 #[tokio::test(start_paused = true)]
 async fn no_place_stays_empty_on_any_network() {
-    let starve = STARVE
-        .into_iter()
-        .filter(|seed| !seeds(SEEDS).contains(seed));
-    for seed in seeds(SEEDS).chain(starve) {
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
-        let limits = RequestLimits::new(10).with_network_rates(0, [(6, 2)]);
-        let mut tasks = Vec::new();
-        for network in [0, 5, 6] {
-            for units in [true, false] {
-                tasks.extend(vec![(network, units); rng.below(5) as usize]);
-            }
+    for seed in seeds(SEEDS) {
+        for more in [false, true] {
+            let longest = on_any_network(seed, more, RUN).await;
+            assert!(is_quick(&longest), "seed {seed}, {more}: {longest:?}");
         }
-        let plan = plan(&mut rng);
-        let end = Instant::now() + RUN;
-        let asked = run(limits, &tasks, plan, &mut rng).await;
-        let of = |network| ms(if network == 6 { 500 } else { 0 });
-        judge_places(&asked, ms(100), of, &format!("seed {seed}"));
-        let count = |network, units| {
-            let same = |task: &&(u16, bool)| **task == (network, units);
-            tasks.iter().filter(same).count()
-        };
-        let mut starved = false;
-        for one in &asked {
-            let waited = one.went.or(one.ended).unwrap_or(end) - one.asked;
-            let known = one.kind == Kind::First && is_known_to_starve(count, plan, one.network);
-            let long = waited > 60 * SECOND;
-            starved |= long;
-            assert!(!long || known, "seed {seed}: {waited:?}, {one:?}");
-        }
-        // Once none of these does, the exception has to go.
-        assert_eq!(starved, STARVE.contains(&seed), "seed {seed}");
     }
 }
+
+/// Loads that kept a unit behind a router waiting for as long as they ran
+/// (#3290): three found first, which wait for long after 120 s already, and
+/// two found by others; and three that need longer runs to show it.
+const STARVED: [(&[u64], Duration); 2] = [
+    (&[78, 85, 144, 675, 770], RUN),
+    (&[474, 770, 804], Duration::from_secs(2_400)),
+];
+
+async fn nobody_waits_without_an_end((seeds, time): (&[u64], Duration)) {
+    for seed in seeds {
+        let longest = on_any_network(*seed, false, time).await;
+        assert!(is_quick(&longest), "seed {seed}: {longest:?}");
+    }
+}
+
+by_case!(nobody_waits_without_an_end in STARVED: in_two_minutes, in_forty_minutes);

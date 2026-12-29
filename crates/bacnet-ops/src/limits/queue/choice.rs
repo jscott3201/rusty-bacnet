@@ -23,7 +23,7 @@ pub(super) struct Choice {
 /// For a unit that is next on its network, who goes: itself, or one that is
 /// no unit's, in its place.
 #[derive(Clone, Copy)]
-struct ForUnit {
+pub(super) struct ForUnit {
     begun: bool,
     /// The unit's number, by which it is in line.
     number: u64,
@@ -49,6 +49,15 @@ impl Lane {
     /// `kind`, which could go on its `path`.
     fn holds_unit(&self, path: &Path, kind: Rank) -> bool {
         path.before_a_unit(kind) || self.rate.owed > 0
+    }
+
+    /// Whether `other`, the first there that is no unit's, goes before a new
+    /// unit there.
+    pub(super) fn holds_unit_for(&self, other: Key) -> bool {
+        match self.path.as_deref().filter(|_| other.rank != Rank::Free) {
+            Some(path) => self.holds_unit(path, other.rank.kind()),
+            None => self.rate.owed > 0,
+        }
     }
 
     /// Whether its own requests hold no unit back at the global rate: they
@@ -113,6 +122,24 @@ impl State {
         })
     }
 
+    /// The network of `other`, which would go at a place that units owe, if a
+    /// new unit there goes in its place or would with its device: one that a
+    /// younger one went before, and that nothing holds back there.
+    pub(super) fn gives_place(&self, other: Key) -> Option<&Lane> {
+        let network = self.entries.get(&other.id)?.network;
+        let lane = self.lanes.get(&network)?;
+        let begun = lane.head(Rank::Later).or(lane.head(Rank::Keeping));
+        let gives = other.rank != Rank::Free && lane.is_kept() && begun.is_none();
+        (gives && !lane.holds_unit_for(other)).then_some(lane)
+    }
+
+    /// The unit that goes in the place of `other`.
+    fn in_place_of(&self, other: Key) -> Option<Key> {
+        let unit = self.first_able(self.gives_place(other)?)?;
+        let overtaken = self.entries.get(&unit.id)?.overtaken;
+        overtaken.then_some(unit)
+    }
+
     /// One in doubt that isn't due, but may go as nobody else waits on
     /// `lane`, and its device's gate is free. Who comes while the place waits
     /// for it goes after it: those who read a device by turns come each time
@@ -149,7 +176,7 @@ impl State {
     }
 
     /// Who goes next on `lane` for its units, and of the others.
-    fn on_lane(&self, lane: &Lane, now: Instant) -> (Option<ForUnit>, Option<Key>) {
+    pub(super) fn on_lane(&self, lane: &Lane, now: Instant) -> (Option<ForUnit>, Option<Key>) {
         let for_unit = |unit: Key, who: Key| ForUnit {
             begun: unit.rank != Rank::First,
             number: unit.number,
@@ -217,6 +244,12 @@ impl State {
     /// 3. the first of a new unit, if nothing is owed or no other could go;
     /// 4. the others, in the order they came.
     ///
+    /// So units that have begun, one after another, could keep a new one out
+    /// without an end while others there have each place that is owed (#3290).
+    /// One that a younger one went before takes turns with those on its
+    /// network at such places: it goes instead of one there, unless the
+    /// network's own rate or path is the others' next.
+    ///
     /// The unit that is next keeps its network free, and so does each that a
     /// younger one went before: others there go only if nobody elsewhere
     /// can. And who holds a unit back on its network goes in its place.
@@ -267,7 +300,11 @@ impl State {
             let first = || firsts.into_iter().find(goes);
             later.or_else(first).map(|(_, unit)| unit.who).or(other)
         };
-        who.map(|key| Choice {
+        let instead = |key: Key| match key.rank.is_units() {
+            true => key,
+            false => self.in_place_of(key).unwrap_or(key),
+        };
+        who.map(instead).map(|key| Choice {
             id: key.id,
             rank: key.rank,
             at: soonest,

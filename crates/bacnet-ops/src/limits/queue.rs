@@ -16,8 +16,9 @@
 //! only when nothing is owed. One that has begun goes on first, but after
 //! [`ROW`] places of units in a row another goes between. Nothing is owed any
 //! more once a place comes and no other waits for it, and no place stays
-//! empty for a debt. Both rates count for themselves. [`State::choose`] has
-//! the order.
+//! empty for a debt. Both rates count for themselves. A unit that a younger
+//! one went before has its turn at places that are owed too, or it could
+//! wait without an end (#3290). [`State::choose`] has the order.
 //!
 //! **A unit's device.** As the unit's place comes, it takes the gate if nobody
 //! is out on it: it is free, or held by a request that waits here, which then

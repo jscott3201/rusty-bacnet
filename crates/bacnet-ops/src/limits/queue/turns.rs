@@ -373,8 +373,9 @@ impl State {
     }
 
     /// A place is there. The units whose turn it was before that of `choice`,
-    /// but whose devices are busy, claim them once that is [`CLAIMS`] ago.
-    /// Whether any did, or was refused as another unit has its device.
+    /// at their network's rate and on its path too, but whose devices are
+    /// busy, claim them once that is [`CLAIMS`] ago. Whether any did, or was
+    /// refused as another unit has its device.
     fn turns_come(&mut self, choice: Option<Choice>, now: Instant, after: &mut After) -> bool {
         let first = |lane: &Lane| lane.head(Rank::First).is_some();
         if !self.lanes.values().any(first) {
@@ -384,25 +385,54 @@ impl State {
             self.again_at(due);
             return false;
         }
+        // At a place that is owed, one that was overtaken, in place of this.
+        let mut instead = None;
         let before = match choice {
             None => u64::MAX,
             Some(choice) if choice.at > now => return false,
             Some(choice) => match self.entries.get(&choice.id) {
                 Some(entry) if entry.key.rank == Rank::First => entry.key.number,
-                Some(entry) if !entry.key.rank.is_units() && self.all.owed == 0 => u64::MAX,
-                _ => return false,
+                Some(entry) if entry.key.rank.is_units() => return false,
+                Some(entry) if self.all.owed > 0 => {
+                    instead = Some(entry.key);
+                    u64::MAX
+                }
+                Some(_) => u64::MAX,
+                None => return false,
             },
         };
-        let free = |lane: &&Lane| lane.path.as_deref().is_none_or(Path::is_free);
-        let firsts = self.lanes.values().filter(free).flat_map(|lane| {
+        let is_free = |lane: &Lane| lane.path.as_deref().is_none_or(Path::is_free);
+        let lanes: Vec<&Lane> = match instead {
+            Some(other) => self.gives_place(other).into_iter().collect(),
+            None => self.lanes.values().collect(),
+        };
+        let (mut busy, mut comes) = (Vec::new(), None);
+        for lane in lanes.into_iter().filter(|lane| is_free(lane)) {
             let firsts = of(&lane.waiting, Rank::First);
-            firsts.take_while(|key| key.number < before)
-        });
-        let busy = firsts.filter(|key| {
-            let entry = self.entries.get(&key.id);
-            entry.is_some_and(|e| matches!(e.hold, Hold::InLine) && !self.can_be_had(e))
-        });
-        let busy: Vec<u64> = busy.map(|key| key.id).collect();
+            let firsts = firsts.take_while(|key| key.number < before);
+            let there = firsts.filter(|key| {
+                let entry = self.entries.get(&key.id);
+                entry.is_some_and(|e| {
+                    let waits = matches!(e.hold, Hold::InLine) && !self.can_be_had(e);
+                    waits && (instead.is_none() || e.overtaken)
+                })
+            });
+            let mut there = there.map(|key| key.id).peekable();
+            if there.peek().is_none() {
+                continue;
+            }
+            if let Some(due) = lane.rate.due().filter(|due| *due > now) {
+                comes = [comes, Some(due)].into_iter().flatten().min();
+                continue;
+            }
+            let (_, other) = self.on_lane(lane, now);
+            if other.is_none_or(|other| !lane.holds_unit_for(other)) {
+                busy.extend(there);
+            }
+        }
+        if let Some(comes) = comes {
+            self.again_at(comes);
+        }
         let mut changed = false;
         for id in busy {
             let Some(entry) = self.entries.get_mut(&id) else {

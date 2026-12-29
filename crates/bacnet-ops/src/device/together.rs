@@ -61,7 +61,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// those, and the next unit begins once nothing is owed. After eight
     /// places of units in a row one other request goes between. So polls go
     /// on however many units follow one another. Behind a router the same
-    /// holds for the time that a unit has the path to its network.
+    /// holds for the time that a unit has the path to its network. None of
+    /// this is for one device: two callers that keep units to the same one
+    /// going, each longer than a second, let no other request to it between.
     ///
     /// # How long the first request can wait
     ///
@@ -78,12 +80,20 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// Units of 30 requests waited for up to 57 s. And units that want more
     /// than their half pile up, as units of nine every 10 s behind each of
-    /// five routers do. In one heavy load a unit behind a router may not go
-    /// at all as long as that lasts (#3290): four callers or more that send
-    /// long units to local devices with slow answers one after another, and
-    /// three or more that read devices behind that router without a pause.
-    /// With one or two such senders of units, or one such reader, the longest
-    /// wait was 17 s.
+    /// five routers do.
+    ///
+    /// Behind a router, or on a network with a rate of its own, a unit that a
+    /// younger one went before takes turns with the other requests there. So
+    /// it goes on beside callers that send one unit after another to local
+    /// devices, and others that read behind the same router without a pause
+    /// (#3290): it waited 2 to 12 s at ten requests a second. It can wait for
+    /// longer
+    ///
+    /// - if its answers take much longer than the others' there, which then
+    ///   have the path for as long as it had: nine requests answered in
+    ///   900 ms, beside reads answered in 150 ms, waited 53 s;
+    /// - if many came before it, as units begin in the order they were asked
+    ///   for: behind 200 local units of nine it waited 245 s.
     ///
     /// For a limit on the whole wait put a timeout of your own around the
     /// call, one that leaves room for it. Dropped while it waits, the unit
