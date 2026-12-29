@@ -762,7 +762,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut gone = Vec::new();
         for (process, row) in &mut self.rows {
             if live(row) && row.shared.identity() == Some(watched) {
-                let why = Why::Replaced { watched, found };
+                let why = Why::Replaced {
+                    watched,
+                    found: Some(found),
+                };
                 give_up(row, (why, note.clone()), seq, watched, &mut self.lingering);
                 gone.push(*process);
             }

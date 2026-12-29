@@ -354,7 +354,14 @@ async fn a_point_without_a_name_takes_the_one_the_client_learns() {
         } else {
             let watched = LAB;
             let why = lease.snapshot().why;
-            assert_eq!(why, Some(Why::Replaced { watched, found }), "{what}");
+            assert_eq!(
+                why,
+                Some(Why::Replaced {
+                    watched,
+                    found: Some(found)
+                }),
+                "{what}"
+            );
         }
         drop(lease);
         lab.stop().await;
@@ -382,7 +389,10 @@ async fn a_name_given_alone_brings_the_first_wait_back_where_no_poll_asks() {
         *lab.quirks.named.lock().unwrap() = Some(LAB + 1);
         tokio::time::sleep(EVERY * 17).await;
         let (watched, found) = (LAB, LAB + 1);
-        let replaced = Some(Why::Replaced { watched, found });
+        let replaced = Some(Why::Replaced {
+            watched,
+            found: Some(found),
+        });
         assert_eq!(lease.snapshot().why, replaced, "{what}");
         // The point's own comes back, as short of resources as before.
         *lab.quirks.named.lock().unwrap() = None;

@@ -262,8 +262,10 @@ pub enum Why {
     Replaced {
         /// The instance an earlier answer named for the point.
         watched: u32,
-        /// The instance the device there answers for now.
-        found: u32,
+        /// The instance the device there names itself by now; `None` for
+        /// one that is known not to be `watched` but doesn't say which it
+        /// is (#3234).
+        found: Option<u32>,
     },
     /// The device's COV notifications name device `sender` as their
     /// sender, and a read at its address couldn't tell that name from

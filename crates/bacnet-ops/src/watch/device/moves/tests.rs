@@ -128,7 +128,13 @@ async fn only_a_point_still_watched_makes_its_address_a_failing_one() {
         row.shared.set_state(&seq, None, Phase::Unreachable, None);
         assert!(device.failing(), "{process}");
         let (watched, found) = (LAB, LAB + 1);
-        for why in [Why::Unconfirmed, Why::Replaced { watched, found }] {
+        for why in [
+            Why::Unconfirmed,
+            Why::Replaced {
+                watched,
+                found: Some(found),
+            },
+        ] {
             let row = device.rows.get_mut(&process).unwrap();
             let why = (why, "given up".to_string());
             give_up(row, why, &seq, LAB, &mut device.lingering);

@@ -366,11 +366,19 @@ impl PyWatchReason {
             }
             Why::Replaced { watched, found } => Self {
                 watched: Some(*watched),
-                found: Some(*found),
+                found: *found,
                 ..reason(
                     "replaced",
                     None,
-                    format!("device {found} answers at {address} now, not device {watched}"),
+                    match found {
+                        Some(found) => {
+                            format!("device {found} answers at {address} now, not device {watched}")
+                        }
+                        None => format!(
+                            "another device answers at {address} now, not device {watched}; it \
+                             doesn't say which it is"
+                        ),
+                    },
                 )
             },
             Why::Unconfirmed => reason(
@@ -442,8 +450,8 @@ impl PyWatchReason {
         self.watched
     }
 
-    /// For `"replaced"`: the instance the device at the address answers
-    /// for now; else None.
+    /// For `"replaced"`: the instance the device at the address names
+    /// itself by now, or None if it doesn't say which it is; else None.
     #[getter]
     fn found(&self) -> Option<u32> {
         self.found

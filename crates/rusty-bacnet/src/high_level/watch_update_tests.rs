@@ -59,7 +59,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
     let error = "BACnet reject: unrecognized-service".to_owned();
     let mstp = DeviceAddress::local(&[9]).unwrap();
     let bip = DeviceAddress::local(&[192, 168, 1, 20, 0xBA, 0xC0]).unwrap();
-    let cases: [(Why, AddressStyle, Fields); 11] = [
+    let cases: [(Why, AddressStyle, Fields); 12] = [
         (
             Why::Refused(error.clone()),
             AddressStyle::Bip,
@@ -180,7 +180,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
         (
             Why::Replaced {
                 watched: 1234,
-                found: 1235,
+                found: Some(1235),
             },
             AddressStyle::Bip,
             (
@@ -191,6 +191,25 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
                 Some(1235),
                 None,
                 format!("device 1235 answers at {at} now, not device 1234"),
+            ),
+        ),
+        (
+            Why::Replaced {
+                watched: 1234,
+                found: None,
+            },
+            AddressStyle::Bip,
+            (
+                "replaced",
+                None,
+                None,
+                Some(1234),
+                None,
+                None,
+                format!(
+                    "another device answers at {at} now, not device 1234; it doesn't say which \
+                     it is"
+                ),
             ),
         ),
         (

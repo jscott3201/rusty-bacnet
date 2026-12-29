@@ -55,7 +55,7 @@ fn gone_for(update: &Update) -> Option<&Why> {
 
 const REPLACED: Why = Why::Replaced {
     watched: N,
-    found: N + 1,
+    found: Some(N + 1),
 };
 
 /// A pinned watch of device `N`'s AI 1 at station 2, subscribed, on a new

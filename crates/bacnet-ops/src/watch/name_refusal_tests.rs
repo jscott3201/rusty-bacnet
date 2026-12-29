@@ -617,7 +617,13 @@ async fn a_device_that_says_it_is_another_later_gives_the_point_up() {
     tokio::time::sleep(EVERY + LATE).await;
     let snapshot = lease.snapshot();
     let (watched, found) = (LAB, LAB + 1);
-    assert_eq!(snapshot.why, Some(Why::Replaced { watched, found }));
+    assert_eq!(
+        snapshot.why,
+        Some(Why::Replaced {
+            watched,
+            found: Some(found)
+        })
+    );
     assert_eq!(snapshot.state, Phase::Unreachable);
     assert!(present(&lease).is_none());
     assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0);

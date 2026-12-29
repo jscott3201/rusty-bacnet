@@ -232,7 +232,7 @@ async fn a_point_given_up_doesnt_end_the_watches_of_the_new_device() {
     let replaced = State::Unreachable {
         why: Why::Replaced {
             watched: N,
-            found: TAKER,
+            found: Some(TAKER),
         },
     };
     until(&mut lab.watch, |u| u.state == replaced).await;

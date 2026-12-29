@@ -4030,7 +4030,8 @@ class WatchReason:
     @property
     def found(self) -> Optional[int]:
         """For ``"replaced"``: the instance the device at the address
-        answers for now; else None."""
+        names itself by now, or None if it doesn't say which it is; else
+        None."""
         ...
 
     @property

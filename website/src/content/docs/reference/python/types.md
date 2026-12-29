@@ -1015,7 +1015,7 @@ Properties:
 - `error: Optional[str]`: The device's error, or the client's, as text, for `"refused"`, `"no-answer"`, `"full"` and `"lapsed"`; else None.
 - `to: Optional[str]`: For `"moved"`: where the device answers now, as text `BACnetClient.device` reads back; else None.
 - `watched: Optional[int]`: For `"replaced"`: the instance an earlier answer named for the point; else None.
-- `found: Optional[int]`: For `"replaced"`: the instance the device at the address answers for now; else None.
+- `found: Optional[int]`: For `"replaced"`: the instance the device at the address names itself by now, or None if it doesn't say which it is; else None.
 - `sender: Optional[int]`: For `"foreign-sender"`: the instance the notifications name; else None.
 
 ## WatchMove

@@ -15185,7 +15185,8 @@ while let Some(u) = watch.next().await {
     match &u.state {
         State::Gone { why: Why::Moved { to } } => println!("moved to {to}"),
         State::Gone { why: Why::Replaced { watched, found } } => {
-            println!("device {found} answers at {} now, not {watched}", u.at)
+            let found = found.map_or("another device".into(), |n| format!("device {n}"));
+            println!("{found} answers at {} now, not {watched}", u.at)
         }
         state => println!("{} {text} {:?} via {:?}", u.point, state, u.via),
     }
@@ -15221,7 +15222,8 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Missing` for a remote address no router was ever known for,
   `Moved { to }` (a pinned point's device answers there now),
   `Replaced { watched, found }`
-  (another device answers at the point's address now; a following point is
+  (another device answers at the point's address now: `found` is the instance
+  it names itself by, `None` if it doesn't say; a following point is
   `Unreachable` for it while the hub looks for its device), `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's

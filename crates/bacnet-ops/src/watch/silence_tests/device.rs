@@ -359,7 +359,7 @@ async fn a_way_that_started_no_point_was_one() {
     let refused = Why::Unconfirmed;
     let another = Why::Replaced {
         watched: 2002,
-        found: 2003,
+        found: Some(2003),
     };
     for (missing, named, why) in [
         (MissingDevice::Poll, None, &refused),
