@@ -468,6 +468,11 @@ fn forwards(
                 answer(handle, vec![0x60, invoke, reason]);
                 return false;
             }
+            let above = quirks.rpm_above.lock().unwrap();
+            if let Some((_, failure)) = above.filter(|(most, _)| apdu.len() - 4 > *most) {
+                answer(handle, failure.apdu(invoke, service));
+                return false;
+            }
             if take(&quirks.abort_rpm) {
                 let reason = AbortReason::SEGMENTATION_NOT_SUPPORTED.to_raw();
                 answer(handle, vec![0x71, invoke, reason]);

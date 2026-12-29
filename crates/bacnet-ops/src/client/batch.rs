@@ -223,6 +223,14 @@ impl<K> Batched<K> {
         }
     }
 
+    /// The rows of the request that went unanswered, by their places in the
+    /// read, when that ended it, and whether it was a ReadPropertyMultiple.
+    pub(crate) fn unanswered(&self) -> Option<(Range<usize>, bool)> {
+        let unanswered = self.unanswered.as_ref()?;
+        let rows = unanswered.from..unanswered.from + unanswered.rows;
+        Some((rows, unanswered.rpm))
+    }
+
     /// How the rows were read; `None` when none was.
     pub(crate) fn via(&self) -> Option<ReadVia> {
         match (self.by_rpm, self.by_rp) {
@@ -471,6 +479,16 @@ fn batches<K>(rows: &[BatchRow<K>], room: Room) -> impl Iterator<Item = &[BatchR
 /// `batch` starts with.
 fn riding<K>(batch: &[BatchRow<K>]) -> usize {
     batch.iter().take_while(|row| row.one_by_one == 0).count()
+}
+
+/// How many of `rows`, from the first, go in one request within `room`: none
+/// if the first of them is read property by property.
+pub(crate) fn joined<K>(rows: &[BatchRow<K>], room: Room) -> usize {
+    let whole = |batch: &&[BatchRow<K>]| batch.iter().all(|row| row.is_whole(room.row));
+    batches(rows, room)
+        .next()
+        .filter(whole)
+        .map_or(0, <[_]>::len)
 }
 
 /// The largest batch `rows` make within `room`, and its size in properties:

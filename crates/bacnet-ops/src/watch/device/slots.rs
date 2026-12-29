@@ -54,6 +54,23 @@ use super::super::jobs::CancelEnd;
 use super::super::shared::Running;
 use super::{Device, Done, Holder, Mode, Op, Row};
 
+/// The device's subscriptions as they stand: who may take one.
+pub(super) struct Slots {
+    max: usize,
+    /// The points ranked in.
+    ranked: BTreeSet<u32>,
+    /// Those whose subscriptions the device may hold.
+    held: BTreeSet<u32>,
+}
+
+impl Slots {
+    /// Whether the point of `process` may take one now.
+    pub(super) fn has_for(&self, process: u32) -> bool {
+        let others = self.held.len() - usize::from(self.held.contains(&process));
+        self.ranked.contains(&process) && others < self.max
+    }
+}
+
 /// A subscription of the device's that no subscribed point renews.
 #[derive(Debug, Clone, Copy)]
 struct Linger {
@@ -226,12 +243,18 @@ impl<T: TransportPort + 'static> Device<T> {
     /// subscriptions now: ranked in, with a slot free of every other
     /// subscription the device may hold.
     pub(super) fn may_subscribe(&self, process: u32) -> bool {
-        let Some((max, ranked)) = self.ranked() else {
-            return true;
-        };
-        let mut held = self.held();
-        held.remove(&process);
-        ranked.contains(&process) && held.len() < max
+        self.slots().is_none_or(|slots| slots.has_for(process))
+    }
+
+    /// The device's subscriptions as they stand, for the points of several
+    /// starts; `None` without a cap.
+    pub(super) fn slots(&self) -> Option<Slots> {
+        let (max, ranked) = self.ranked()?;
+        Some(Slots {
+            max,
+            ranked: ranked.into_iter().collect(),
+            held: self.held(),
+        })
     }
 
     /// Put the first cancel queued ahead of a start queued before it for a
@@ -258,6 +281,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Drop the cancels queued: their subscriptions lapse with their
     /// lifetimes, counting until then.
     pub(super) fn drop_cancels(&mut self) {
+        // Nor is there a point left to ask for.
+        self.ops.retain(|op| !matches!(op, Op::Service(_)));
         let ops = std::mem::take(&mut self.ops);
         for op in ops {
             let Op::Cancel { shared, holder, .. } = op else {

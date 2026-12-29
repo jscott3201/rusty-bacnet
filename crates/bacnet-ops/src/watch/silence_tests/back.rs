@@ -273,6 +273,8 @@ async fn a_point_of_a_slow_device_is_found_where_its_polls_leave_no_room() {
         unanswered(&leases[1]) && others.into_iter().all(is_live)
     })
     .await;
+    // The poll that waited for its last ask, and for the probe after it.
+    tokio::time::sleep(EVERY + late).await;
     case.lab.silent(|silent| silent.objects.clear());
     // Four asks, each after a wait of a minute at most and a poll.
     let within = 4 * (MINUTE + EVERY + late + 2 * case.one) + 2 * late;

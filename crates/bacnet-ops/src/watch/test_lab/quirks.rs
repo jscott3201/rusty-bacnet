@@ -9,6 +9,7 @@ use bacnet_types::enums::ErrorCode;
 use bytes::Bytes;
 
 use super::{altered, held, silent};
+use crate::device::test_bus::failure::Failure;
 
 /// How the client's link misbehaves.
 #[derive(Default)]
@@ -31,6 +32,8 @@ pub(in crate::watch) struct Quirks {
     /// Every RPM fails with an OBJECT-class error, as a device failing a
     /// whole request for one bad object.
     pub(in crate::watch) fail_rpm: AtomicBool,
+    /// Every RPM with more than so many octets of service data fails so.
+    pub(in crate::watch) rpm_above: Mutex<Option<(usize, Failure)>>,
     /// The next RPMs abort as too large to send.
     pub(in crate::watch) abort_rpm: AtomicU8,
     /// What the device leaves unanswered while it answers the rest (#3188).

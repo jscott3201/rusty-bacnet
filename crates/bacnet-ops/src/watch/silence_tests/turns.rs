@@ -30,10 +30,13 @@ async fn what_the_polls_leave_out_waits_its_turn_and_no_longer() {
         silent.objects = vec![ai(40)];
         silent.property = Some((ai(39), flags));
         silent.wildcard = true;
-        silent.together = vec![(dropped.clone(), 2)];
     });
-    let start = Instant::now();
     let leases = case.watch(40);
+    // Not before their first reads, which would make the requests smaller.
+    tokio::time::sleep(every / 2).await;
+    case.lab
+        .silent(|silent| silent.together = vec![(dropped.clone(), 2)]);
+    let start = Instant::now();
     // How often each request for several of the points it doesn't answer
     // together was lost, by what it asked for.
     let batches = |from| {

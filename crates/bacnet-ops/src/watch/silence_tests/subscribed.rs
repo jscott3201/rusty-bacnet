@@ -448,12 +448,13 @@ async fn a_silent_device_with_only_subscribed_points_is_noticed() {
 /// A device that ignores the question which instance it is, not known for
 /// that yet, counts as silent as a polled object of it dies: the only one
 /// polled, or the one that the probe after the question went to as well.
-/// The first probe after the wait asks for another point, so all of them,
-/// unreachable with it, are live again after that one wait.
+/// The next probe that goes to a point asks for another, so all of them,
+/// unreachable with it, are live again: after one wait, or after a second
+/// where the last probe went to a point, as the next is the question then.
 #[tokio::test(start_paused = true)]
-async fn an_object_that_dies_costs_the_others_one_wait_at_most() {
+async fn an_object_that_dies_costs_the_others_a_wait_or_two() {
     for requests in REQUESTS {
-        for (subscribed, silent_after, dies) in [(3, 1, 4), (0, 2, 1)] {
+        for (subscribed, silent_after, dies, second) in [(3, 1, 4, false), (0, 2, 1, true)] {
             let options = WatchOptions {
                 silent_after,
                 subscribe: subscribed > 0,
@@ -478,7 +479,12 @@ async fn an_object_that_dies_costs_the_others_one_wait_at_most() {
                     .max(case.budget + case.waits(Duration::ZERO)),
                 false => EVERY,
             };
-            let within = waits + case.budget + 5 * case.one + 2 * TICK;
+            let second = if second {
+                case.waits(2 * EVERY)
+            } else {
+                Duration::ZERO
+            };
+            let within = waits + second + case.budget + 5 * case.one + 2 * TICK;
             wait(within, "the others", || {
                 others.iter().all(|lease| is_live(lease))
             })

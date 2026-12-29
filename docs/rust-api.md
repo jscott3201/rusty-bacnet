@@ -15326,8 +15326,10 @@ it was last asked; the next asks for one of its points, and so on by turns.
   at the next one.
   With the client's default timeout and retries (6 s, three), a device that is
   gone is reported 30 s after the request; behind a router it can take longer
-  (see "Behind a router"). A link that loses answers wants a larger `n`; each
-  probe takes one timeout more.
+  (see "Behind a router"). One that never answered is reported after 54 s, or
+  60 s behind a router, if several of its points are only polled (see "Slower
+  devices"). A link that loses answers wants a larger `n`; each probe takes one
+  timeout more.
 - **A probe answered.** The points of that request are read one at a time. One
   that answers neither ReadPropertyMultiple nor ReadProperty is `Unreachable`
   for `Why::Unanswered`, and only that one. It is asked for alone, by one
@@ -15363,13 +15365,68 @@ that never answers doesn't hold up the others for long. The points it didn't
 come to keep their state and go first in the next poll. `Device::read_many`
 doesn't do any of this.
 
-Nor does one hold up the first values of the points behind it for long. Its
-first read goes with the client's retries, and those of the points waiting
-behind it only as often as the device's requests need, until one is answered;
-each is then asked for once more alone. The next start follows at once if one like it
-would end before the next poll, and after that poll if not. With the default
-settings, eight such points in front of all the others hold those up for about
-two minutes, whatever the poll interval.
+**First reads share requests (#3254).** Points that are only polled
+(`with_subscribe(false)`, a device that refused COV, or a point beyond
+`with_max_subscriptions`) have their first reads sent together, as many in a
+ReadPropertyMultiple as in a poll. 50 points with two properties each take 4
+requests and not 50. A point that is to be subscribed, or whose state texts
+are read, starts by itself. Each point says what it would say after a read of
+its own: an object the device doesn't have, or a property it doesn't know, is
+an error of that point and of no other. A request that the device refuses as a
+whole is sent once more without the question which instance the device is, if it
+asked that, and then its points are read one at a time. A device that says it
+doesn't know the service gets no second request for several points.
+
+A first read left unanswered doesn't hold up the others for long either. If a
+probe finds the device there, the points of that request are asked for one at a
+time:
+
+- **Once each, by ReadPropertyMultiple.** Those that answer have their value.
+- **Once more, by ReadProperty,** for those that didn't. Only a point silent
+  both times is `Unreachable` for `Why::Unanswered`, so one lost answer never
+  makes it so.
+
+Each of these rounds goes behind what waits as it is due, so the other requests
+go first, and watches added later hold up neither round. After two requests in
+a row left unanswered, their points are asked for once each before anything
+else, as the size may be at fault: if all of them answer, the client asks that
+device for less at a time, as after a poll. The first request that goes
+unanswered was sent with the client's retries, and those after it only as often
+as the device's requests need. A poll that is due goes before the next of these
+asks, and one that may go unanswered waits for the poll if it can't end before
+it, so none makes a poll late by more than one ask.
+
+With the default settings and two properties a point, eight silent points among
+the first 16 of 50 hold up the healthy ones of that request for 72 s (24 s for
+the request, and 6 s for each of the eight) and the others for 24 s. Eight
+spread over all four requests of 52 points hold some up for 90 s. The rate of
+the client's requests, and polls that fall due meanwhile, add to that.
+
+**A device that drops every ReadPropertyMultiple** without a word, though it
+answers ReadProperty, is found out with three requests, or four if the first
+two were for several points each. As long as a device has answered none, the
+search begins with the point whose value the probe has just read: its whole
+first read, and if that goes unanswered, the one property the probe read, by
+ReadPropertyMultiple. A point that watches one property and reads no other is
+asked for that one twice. If the device leaves all of them unanswered and is
+still there, the client reads it by ReadProperty only from then on, also a
+point's name or a single property, and tries one larger request after an hour.
+With the default settings, 20, 50 or 200 points of such a device have their
+first values after 42 s, and with a timeout of 3 s and no retries after 12 s.
+If the probe read no point but asked which instance the device is, up to three
+points are asked by ReadProperty before their turn to find one that answers,
+and each that doesn't costs 12 s. A device that refuses the service with an
+answer is read so at once.
+
+This is looked for only as long as the device has answered no
+ReadPropertyMultiple. If a device that did is replaced at its address by one
+that drops them, points added after that have the slow rounds: 20 of them have
+their values after about four minutes with the default settings. Those read
+before are polled as before after about 40 s.
+
+Points that start by themselves are asked for one at a time from the first:
+eight silent ones in front of all the others hold those up for about two
+minutes.
 
 **Slower devices.** These times hold for a device that answers within one APDU
 timeout; for one, no other point waits longer than the poll interval and one
@@ -15380,6 +15437,18 @@ that is more. One that takes a timeout and a half has two: it is reported one
 timeout later when it is gone, and found again as any other. A poll answered in
 time sets that back to one. A quick answer to anything else doesn't, as a
 gateway may name itself at once and need longer for its points.
+
+Of a device that never answered nothing is known yet, and its first request for
+several points may be lost for one silent point. So the last probe after that
+has every attempt the client's settings allow. With the default settings a
+device that takes 9 s for each answer has its first values after 42 s then.
+
+A probe may go to a point that is silent too, like the last one watched. If that
+is the only probe after a first read and the device never answered for the
+point, the question which instance it is goes as well, once, and the device
+counts as silent only if that is unanswered too. A device that is gone and never
+answered is so reported after 54 s: 24 s for the first request, 24 s for the
+probe and 6 s for the question. Behind a router it is 60 s.
 
 Every fourth of those in a row left unanswered goes with more, so one that got
 slow during its silence is found too. For a silent device that is every attempt

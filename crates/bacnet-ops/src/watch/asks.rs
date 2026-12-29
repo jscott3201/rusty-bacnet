@@ -17,15 +17,17 @@ use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
+use tokio::time::Instant;
 
 use super::hub::Inner;
 use super::hub::first::state_texts;
 use super::jobs::{First, IDENTITY_ROW};
 use super::shared::Shared;
 use super::support::NameAnswer;
-use crate::client::batch::BatchRow;
 use crate::client::batch::isolate::{self, Ask, Found, ProbeEnd, Probed, Probes, Reply, Way};
+use crate::client::batch::{BatchRow, Cut};
 use crate::client::tries::{Attempts, Tries};
+use crate::client::{RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::device::DeviceAddress;
 use crate::device::confirm::{named, unnamed};
 use crate::format::RawRow;
@@ -40,16 +42,43 @@ pub(super) struct Alone {
     pub(super) probed: Option<Probed<u32>>,
 }
 
+/// What came of the one property asked for by ReadPropertyMultiple, to tell
+/// whether the device answers that at all.
+#[derive(Debug)]
+pub(super) struct Served {
+    /// The point it is of.
+    pub(super) process: u32,
+    /// When the request was over.
+    pub(super) at: Instant,
+    /// The device answered, with a value or an error.
+    pub(super) answered: bool,
+    /// What the probes found, if nothing came back.
+    pub(super) probed: Option<Probed<u32>>,
+}
+
+/// Why a device is silent whose last request was that one.
+pub(super) const UNSERVED: &str = "the device isn't answering";
+
 /// Whether the device at `address` is there, as `probes` tell.
 pub(super) async fn probe<T: TransportPort + 'static>(
     inner: Arc<Inner<T>>,
     address: DeviceAddress,
     probes: Probes<u32>,
 ) -> Probed<u32> {
+    there(&inner, &address, &[], &probes).await
+}
+
+/// The same after a request for the points of `asked` went unanswered.
+pub(super) async fn there<T: TransportPort + 'static>(
+    inner: &Inner<T>,
+    address: &DeviceAddress,
+    asked: &[u32],
+    probes: &Probes<u32>,
+) -> Probed<u32> {
     let client = &inner.client;
     let probe = async {
-        match Way::to(client.low_level(), client.limits(), &address, &probes.tries).await {
-            Ok(way) => way.probe(&probes, |_| false).await,
+        match Way::to(client.low_level(), client.limits(), address, &probes.tries).await {
+            Ok(way) => way.probe(probes, |key| asked.contains(key)).await,
             Err(error) => Probed {
                 missed: Vec::new(),
                 end: ProbeEnd::Failed(error),
@@ -57,6 +86,77 @@ pub(super) async fn probe<T: TransportPort + 'static>(
         }
     };
     with_origin(Origin::WatchPoll, probe).await
+}
+
+/// What is found of the point of `process`, whose first read alone just went
+/// unanswered, when it is asked again later: only whether the device is
+/// there.
+pub(super) async fn once<T: TransportPort + 'static>(
+    inner: &Inner<T>,
+    address: &DeviceAddress,
+    process: u32,
+    probes: &Probes<u32>,
+) -> Found<u32> {
+    let given_up = Instant::now();
+    Found {
+        probed: vec![there(inner, address, &[process], probes).await],
+        asked: (vec![process], given_up),
+        rode: false,
+        silent: Vec::new(),
+        mute: Vec::new(),
+        unasked: vec![process],
+        missed: None,
+        served: 0,
+    }
+}
+
+/// Send `ask` to the device at `address` by ReadPropertyMultiple, with
+/// `attempts`. Left unanswered it is followed by `probes`, from the point
+/// that answered last, be it the same: that shows the service to be why.
+pub(super) async fn service<T: TransportPort + 'static>(
+    inner: Arc<Inner<T>>,
+    address: DeviceAddress,
+    (ask, attempts): (Ask<u32>, Attempts),
+    probes: Probes<u32>,
+) -> Served {
+    let client = &inner.client;
+    let mut served = Served {
+        process: ask.key,
+        at: Instant::now(),
+        answered: false,
+        probed: None,
+    };
+    let row = BatchRow {
+        key: ask.key,
+        object: ask.object,
+        wanted: vec![ask.property],
+        one_by_one: 1,
+        origin: None,
+        cut: Cut::No,
+    };
+    let asked = async {
+        let way = Way::to(client.low_level(), client.limits(), &address, &probes.tries).await;
+        let Ok(way) = way else {
+            return;
+        };
+        let read = way.batch(&[row], attempts).await;
+        served.at = Instant::now();
+        match read {
+            Err(error) if unreachable(&error) => {
+                served.probed = Some(way.probe(&probes, |_| false).await);
+            }
+            Err(error) if failed_locally(&error) => {}
+            Err(error) => {
+                served.answered = true;
+                if rpm_failure(&error) == RpmFailure::Refused {
+                    client.refuse_rpm(&address);
+                }
+            }
+            Ok(_) => served.answered = true,
+        }
+    };
+    with_origin(Origin::WatchPoll, asked).await;
+    served
 }
 
 /// What an ask of a point alone follows: so what it says of the device that

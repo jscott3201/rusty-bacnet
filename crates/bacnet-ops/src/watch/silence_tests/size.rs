@@ -17,11 +17,11 @@ const HOUR: Duration = Duration::from_secs(3600);
 
 /// The service data octets a point's row of two properties takes in a
 /// poll: its object, the list's brackets, and a tag and an octet for each.
-const ROW: usize = 5 + 2 + 2 * 2;
+pub(super) const ROW: usize = 5 + 2 + 2 * 2;
 
 /// The octets of the row that asks which device it is, which rides with a
 /// poll's first request.
-const NAME: usize = 5 + 2 + 2;
+pub(super) const NAME: usize = 5 + 2 + 2;
 
 /// The device drops every request above a size, one that takes one halving
 /// and ones that take several: all points stay live and are read in each
@@ -188,7 +188,8 @@ async fn an_unanswered_identity_row_is_left_out() {
             case.lab.strange().await;
             let leases = case.watch(3);
             let all: Vec<&Lease> = leases.iter().collect();
-            tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
+            // The first reads are lost with it, and it is asked alone twice.
+            tokio::time::sleep(EVERY * 2 + 2 * case.budget + 2 * case.one).await;
             let from = Instant::now();
             let oldest = live(&all, HOUR / 6).await;
             assert!(oldest <= EVERY + TICK, "{requests:?} {oldest:?}");

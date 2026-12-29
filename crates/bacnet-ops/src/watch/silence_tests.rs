@@ -4,6 +4,7 @@
 //! together ([`split`]). On paused time, with each of [`REQUESTS`].
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use bacnet_client::client::outcome::{Origin, Outcome, RequestRecord, Service};
@@ -16,12 +17,13 @@ use tokio::time::Instant;
 use super::Why;
 use super::hub::{Lease, Phase, Reads, WatchOptions};
 use super::origin_tests::Records;
-use super::test_lab::{Lab, Lost, Place, RP, RPM, ai};
+use super::test_lab::{Lab, Lost, Place, RP, RPM, ai, bv};
 
 mod alone;
 mod anywhere;
 mod back;
 mod device;
+mod first_reads;
 mod gateway;
 mod groups;
 mod held_back;
@@ -82,6 +84,18 @@ fn polling() -> WatchOptions {
     }
 }
 
+/// Points polled only, each of which has to start by itself, as it reads
+/// state texts ([`Case::watch_texts`]).
+fn texts() -> WatchOptions {
+    WatchOptions {
+        reads: Reads {
+            state_texts: true,
+            ..Reads::points()
+        },
+        ..polling()
+    }
+}
+
 /// Points polled only, for two properties each, so 16 of them fill a
 /// request.
 fn values() -> WatchOptions {
@@ -92,10 +106,17 @@ fn values() -> WatchOptions {
 }
 
 impl Case {
-    async fn start(
+    async fn start(inputs: u32, options: WatchOptions, requests: Requests) -> Self {
+        Self::start_paced(inputs, options, requests, 0).await
+    }
+
+    /// [`start`](Self::start), the client sending at most `per_second`
+    /// requests a second; 0 is no limit.
+    async fn start_paced(
         inputs: u32,
         options: WatchOptions,
         (timeout, retries, place): Requests,
+        per_second: u32,
     ) -> Self {
         let one = Duration::from_secs(timeout);
         let requests = RequestSettings::new()
@@ -104,7 +125,7 @@ impl Case {
         let (sink, records) = outcome::channel(50_000);
         let client = ClientOptions::default().with_request_records(std::sync::Arc::new(sink));
         Self {
-            lab: Lab::start_holding((inputs, place), options, client, requests).await,
+            lab: Lab::start_paced((inputs, place), options, client, (requests, per_second)).await,
             records,
             one,
             budget: one * (u32::from(retries) + 1),
@@ -150,6 +171,13 @@ impl Case {
     /// Leases on AI 1 to `inputs`, in order.
     fn watch(&self, inputs: u32) -> Vec<Lease> {
         let points = (1..=inputs).map(|n| (self.lab.object(ai(n)), super::PointOptions::default()));
+        self.lab.hub.watch_all(points.collect()).unwrap()
+    }
+
+    /// Leases on the Binary Values `of` the device, in order, which have
+    /// state texts.
+    fn watch_texts(&self, of: RangeInclusive<u32>) -> Vec<Lease> {
+        let points = of.map(|n| (self.lab.object(bv(n)), super::PointOptions::default()));
         self.lab.hub.watch_all(points.collect()).unwrap()
     }
 

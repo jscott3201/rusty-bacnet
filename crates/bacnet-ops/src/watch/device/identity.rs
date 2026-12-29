@@ -843,7 +843,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return false;
         }
         // Not the point's, but the device may hold it until it lapses.
-        if super::may_hold(&started.outcome) {
+        if super::starts::may_hold(&started.outcome) {
             self.lingering.lapses(process);
         }
         if row.removing || row.shared.is_stopped() {

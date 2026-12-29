@@ -43,8 +43,8 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::{
-    Asked, BatchRow, Batched, Missing, Read, Room, Sending, read_within, riding, rpm_batch, send,
-    size,
+    Asked, BatchRow, Batched, Cut, Missing, Read, Room, Sending, read_within, riding, rpm_batch,
+    send, size,
 };
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{NEVER_STOPPED, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -107,13 +107,17 @@ pub(crate) struct Probes<K> {
     /// others, as one may be why.
     pub(crate) targets: Vec<Ask<K>>,
     /// What it left unanswered when last asked, which comes after all of
-    /// those.
+    /// those, again what the unanswered request asked for last.
     pub(crate) doubtful: Vec<Ask<K>>,
     /// How many unanswered in a row make the device silent.
     pub(crate) count: usize,
-    /// Each has every attempt the client's settings allow, and not as many
-    /// as the device needs.
+    /// The last of `count` has every attempt the client's settings allow, and
+    /// not as many as the device needs.
     pub(crate) in_full: bool,
+    /// The targets the device never answered for, in a first read: if the only
+    /// probe goes to one of them, the question goes after it, as the target may
+    /// be all that is silent.
+    pub(crate) unheard: Vec<K>,
     /// How often the device's requests have to be sent, for whatever the
     /// caller asks it beside the probes.
     pub(crate) tries: Tries,
@@ -137,11 +141,16 @@ impl<K: Copy + PartialEq> Probes<K> {
     }
 
     /// The probes in order, from the question if `question_first`: those
-    /// targets first that `rank` puts first, but the doubtful after all.
+    /// targets first that `rank` puts first, but the doubtful after all, in
+    /// that order too.
     fn in_order<R: Ord>(&self, question_first: bool, rank: impl Fn(&K) -> R) -> Vec<Ask<K>> {
-        let mut targets: Vec<_> = self.targets.iter().collect();
-        targets.sort_by_key(|target| rank(&target.key));
-        let mut targets = targets.into_iter().chain(&self.doubtful).copied().cycle();
+        let ranked = |targets: &[Ask<K>]| {
+            let mut targets = targets.to_vec();
+            targets.sort_by_key(|target| rank(&target.key));
+            targets
+        };
+        let targets = [ranked(&self.targets), ranked(&self.doubtful)].concat();
+        let mut targets = targets.into_iter().cycle();
         let question = self.question.map(|question| question.ask);
         let turns = (0..self.count).map(|turn| (turn % 2 == 0) == question_first);
         turns
@@ -194,6 +203,9 @@ pub(crate) struct Found<K> {
     /// How many properties the unanswered request asked for, its riders'
     /// aside, when each of its rows answered alone.
     pub(crate) missed: Option<usize>,
+    /// The most properties of one of those that it then answered in one
+    /// ReadPropertyMultiple.
+    pub(crate) served: usize,
 }
 
 /// What a read by [`read`] came to.
@@ -241,6 +253,11 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         })
     }
 
+    /// The path to the device as it was found first.
+    pub(crate) fn path(&self) -> &Station {
+        &self.path
+    }
+
     /// As many attempts as the device's requests need.
     pub(crate) fn needed(&self) -> Attempts {
         Attempts::Most(self.tries.needed())
@@ -277,7 +294,12 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         probes: &Probes<K>,
         asked: impl Fn(&K) -> bool,
     ) -> Probed<K> {
-        let targets = probes.in_order(probes.question_first(&asked), asked);
+        let mut targets = probes.in_order(probes.question_first(&asked), asked);
+        if let (Some(question), [only]) = (probes.question, &targets[..])
+            && probes.unheard.contains(&only.key)
+        {
+            targets.push(question.ask);
+        }
         self.probe_each(probes, targets).await
     }
 
@@ -285,8 +307,8 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
     async fn probe_each<K: Copy>(&self, probes: &Probes<K>, targets: Vec<Ask<K>>) -> Probed<K> {
         let mut missed = Vec::new();
         let mut last = None;
-        for target in &targets {
-            let attempts = match probes.in_full {
+        for (n, target) in targets.iter().enumerate() {
+            let attempts = match probes.in_full && n + 1 == targets.len().min(probes.count) {
                 true => Attempts::InOne,
                 false => self.needed(),
             };
@@ -320,6 +342,29 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         let at = (self.device, &path);
         let sending = self.sending(attempts);
         rpm_batch(self.client, sending, at, batch, None).await
+    }
+
+    /// Read `rows` a row at a time, as a batch is whose answer is too large
+    /// ([`super::read`]), up to the first request left unanswered
+    /// ([`Batched::unanswered`]). Each request is sent with `attempts`.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::read`].
+    pub(crate) async fn each<K: Copy>(
+        &self,
+        rows: &[BatchRow<K>],
+        room: Room,
+        attempts: Attempts,
+    ) -> Result<Batched<K>, Error> {
+        let mut rows = rows.to_vec();
+        for row in rows.iter_mut().filter(|row| row.one_by_one > 0) {
+            row.cut = Cut::Before;
+        }
+        let path = path_to(self.client, self.device).await?;
+        let at = (self.device, &path);
+        let sending = self.sending(attempts);
+        read_within(self.client, sending, at, room, &rows, true, &NEVER_STOPPED).await
     }
 }
 
@@ -425,6 +470,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
         mute: Vec::new(),
         unasked: Vec::new(),
         missed: None,
+        served: 0,
     };
     if let Some(there) = there {
         let silent = read.stopped.take();
@@ -435,8 +481,11 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
             unanswered: 0,
             found: &mut found,
             proven: (0, 0),
+            served: 0,
         };
         let all = rest.rows(&mut read, left, before, failed.0).await;
+        read.answered = read.answered.max(rest.served);
+        let served = rest.served;
         if rest.unproven() {
             // First what the device answered just now, and last what it
             // didn't since.
@@ -447,6 +496,7 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
             let probes = (probes, probes.is_question(&there));
             rest.prove(&mut read, silent, probes, rank).await;
         }
+        found.served = served;
         if all && failed.1 {
             found.missed = Some(size(batch));
         }
@@ -496,6 +546,9 @@ struct Rest<'a, K, T: TransportPort + 'static> {
     /// How many of the silent rows and properties found the device has
     /// answered something after.
     proven: (usize, usize),
+    /// The most properties of a row that it answered in one
+    /// ReadPropertyMultiple.
+    served: usize,
 }
 
 impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
@@ -609,6 +662,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
             {
                 Ok(mut read) => {
                     self.answered();
+                    self.served = self.served.max(row.wanted.len());
                     let read = read.pop().map_or(Err(Missing), |(_, read)| read);
                     return Alone::Read(read, true);
                 }

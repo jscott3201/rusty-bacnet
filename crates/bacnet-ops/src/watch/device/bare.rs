@@ -45,6 +45,8 @@ pub(super) fn bare(lab: &Lab) -> Device<TestTransport> {
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
         splits: Default::default(),
+        search: Default::default(),
+        service: Default::default(),
     }
 }
 

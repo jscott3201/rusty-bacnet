@@ -8,7 +8,7 @@ use bacnet_types::error::Error;
 use tokio::time::Instant;
 
 use super::super::bare::{add, bare, entry, lab};
-use super::super::{Device, Holder, Mode};
+use super::super::{Device, Holder, Mode, Op};
 use super::{Job, MAKES_ROOM};
 use crate::client::REMEMBERED_FOR;
 use crate::client::contact::Kind;
@@ -78,14 +78,32 @@ async fn a_cancel_goes_beside_the_probes_only_while_there_are_any() {
     lab.stop().await;
 }
 
+/// With the last point of a silent device gone, its cancels and what was to
+/// tell whether it answers the service for that point go too: nothing is left
+/// to launch.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_left_of_a_silent_device_without_points() {
+    let lab = lab(None).await;
+    let mut device = routed(&lab, 0);
+    device.went_silent("no answer");
+    device.ops.push_back(Op::Service(1));
+    device.drop_cancels();
+    assert!(device.ops.is_empty());
+    drop(device);
+    lab.stop().await;
+}
+
 /// The hourly test of a size the device's silence taught is due again at
 /// once if it was put off, and not an hour later.
 #[tokio::test(start_paused = true)]
 async fn a_size_test_put_off_is_due_again() {
     let lab = lab(None).await;
     let mut device = routed(&lab, 8);
-    device.batch_missed(16);
-    assert!(device.batch_missed(16), "no limit was made");
+    device.batch_missed((16, 0), Instant::now());
+    assert!(
+        device.batch_missed((16, 0), Instant::now()),
+        "no limit was made"
+    );
     let due = |device: &Device<_>| device.size_due().is_some_and(|due| due <= Instant::now());
     assert!(!due(&device));
     tokio::time::sleep(REMEMBERED_FOR).await;
@@ -107,8 +125,8 @@ async fn a_size_test_cut_short_is_due_again_after_a_wait() {
     let lab = lab(None).await;
     for short in [false, true] {
         let mut device = routed(&lab, 8);
-        device.batch_missed(16);
-        device.batch_missed(16);
+        device.batch_missed((16, 0), Instant::now());
+        device.batch_missed((16, 0), Instant::now());
         tokio::time::sleep(REMEMBERED_FOR).await;
         let now = Instant::now();
         let test = device.size_job(now, now).unwrap();
@@ -145,8 +163,8 @@ async fn an_early_ask_gives_way_to_a_poll_and_one_of_a_gap_goes_in_the_end() {
 
     for made_room in [false, true] {
         let mut device = routed(&lab, 8);
-        device.batch_missed(16);
-        device.batch_missed(16);
+        device.batch_missed((16, 0), Instant::now());
+        device.batch_missed((16, 0), Instant::now());
         tokio::time::sleep(REMEMBERED_FOR).await;
         // A poll has just gone.
         let (now, every) = (Instant::now(), device.inner.options.poll_every);

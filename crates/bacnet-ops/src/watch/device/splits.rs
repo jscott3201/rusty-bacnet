@@ -529,7 +529,7 @@ impl<T: TransportPort + 'static> Device<T> {
         else {
             return;
         };
-        let limits = self.batch_missed(size);
+        let limits = self.batch_missed((size, found.served), found.asked.1);
         let asked = found.asked.0.iter().filter(|key| **key != IDENTITY_ROW);
         // One given up meanwhile: they aren't the same any more.
         let Some(points) = self.those(asked.copied()) else {
@@ -570,12 +570,24 @@ impl<T: TransportPort + 'static> Device<T> {
         Some(Together::new(polled, checks))
     }
 
-    /// The device left a request for `size` properties unanswered, though
-    /// it answered each of its rows alone. Whether that makes a new limit for
-    /// the address.
-    pub(super) fn batch_missed(&self, size: usize) -> bool {
+    /// What this scheduler is known by to the client's memory of sizes.
+    pub(super) fn tester(&self) -> &Tester {
+        &self.splits.tester
+    }
+
+    /// The device left a request for `size` properties unanswered, given up
+    /// `at` then, though it answered each of its rows alone, at most `since`
+    /// properties at once. Whether that makes a new limit for the address.
+    pub(super) fn batch_missed(&self, (size, since): (usize, usize), at: Instant) -> bool {
         let client = &self.inner.client;
-        client.batch_missed(&self.address, size, &self.splits.tester)
+        client.batch_missed(&self.address, (size, since), at, &self.splits.tester)
+    }
+
+    /// Whether the device never answers the point of `process` in one request
+    /// with some others.
+    pub(super) fn halves(&self, process: u32) -> bool {
+        let mut halved = self.splits.halved.iter();
+        halved.any(|split| split.points.has(process))
     }
 
     /// Whether the point of `process` is read with others.

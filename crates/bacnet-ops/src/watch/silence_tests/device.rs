@@ -19,9 +19,11 @@ use super::{
 
 /// A device that answers nothing any more, or never did, is found so after
 /// one budget and one timeout for each probe, counted from when the request
-/// goes, and all of its points are unreachable together. Then one probe
-/// goes after each wait, twice as long as the last up to a minute, and each
-/// one unanswered gives every point a sample that says so.
+/// goes, and all of its points are unreachable together. One that never
+/// answered has a whole budget for the last probe, as it may be slow, and the
+/// question after it if that was for the only point asked. Then one probe goes
+/// after each wait, twice as long as the last up to a minute, and each one
+/// unanswered gives every point a sample that says so.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_takes_every_point_at_once() {
     for requests in REQUESTS {
@@ -43,7 +45,10 @@ async fn a_silent_device_takes_every_point_at_once() {
                 from = case.polls(from)[0];
             }
             let request = if answered { case.budget } else { case.first() };
-            let within = request + case.one * u32::from(silent_after);
+            let last = if answered { case.one } else { case.budget };
+            // The question alone, which none of the probes was.
+            let question = u8::from(!answered && silent_after == 1);
+            let within = request + case.one * u32::from(silent_after - 1 + question) + last;
             wait(within + EVERY, "silent", || together(&leases)).await;
             let took = from.elapsed();
             assert!(took <= within + 2 * TICK, "{requests:?} {took:?}");
@@ -57,9 +62,13 @@ async fn a_silent_device_takes_every_point_at_once() {
             }
             let reads = case.reads();
             let probes = reads.iter().filter(|read| read.service == RP);
-            assert_eq!(probes.clone().count(), usize::from(silent_after));
-            for probe in probes {
-                assert_eq!((probe.retries, probe.origin), (0, Origin::WatchPoll));
+            let count = silent_after + question;
+            assert_eq!(probes.clone().count(), usize::from(count));
+            for (probe, left) in probes.zip((0..count).rev()) {
+                let full = left == question && !answered;
+                let retries = if full { requests.1 } else { 0 };
+                assert_eq!(probe.retries, retries, "{requests:?}");
+                assert_eq!(probe.origin, Origin::WatchPoll);
                 assert!(probe.timed_out);
             }
 
@@ -81,9 +90,14 @@ async fn a_silent_device_takes_every_point_at_once() {
                 .iter()
                 .filter(|read| read.origin == Origin::WatchPoll);
             // Waits of 10, 20, 40 s and then a minute, but behind a router
-            // three times what a fourth, with every attempt, took.
+            // three times what a fourth, with every attempt, took; so did that
+            // which found out that one never answered.
             let probes = probes.count();
-            let fewest = if case.is_routed() { 9 } else { 10 };
+            let fewest = match (case.is_routed(), answered) {
+                (false, _) => 10,
+                (true, true) => 9,
+                (true, false) => 8,
+            };
             assert!((fewest..=12).contains(&probes), "{requests:?}: {probes}");
             assert!(together(&leases));
             // The last probe may be out still.
@@ -317,8 +331,8 @@ async fn a_device_that_is_back_is_polled_at_once() {
         let case = Case::start(3, options, requests).await;
         let leases = case.watch(3);
         wait(EVERY, "started", || leases.iter().all(is_live)).await;
-        // One poll and one probe lost, and the next question answered: the
-        // probe after the wait, or one that the device's own I-Am cues.
+        // One poll and one probe lost, and the next one, after the wait,
+        // answered.
         let losses = usize::from(requests.1) + 2;
         case.lab.silent(|silent| silent.next = losses);
         let from = Instant::now();
@@ -327,7 +341,7 @@ async fn a_device_that_is_back_is_polled_at_once() {
         wait(within, "the last loss", lost).await;
         let from = Instant::now();
         let read = |lease: &Lease| lease.snapshot().updated >= Some(from);
-        let within = case.one + short + 2 * TICK;
+        let within = case.one + case.waits(short) + 2 * TICK;
         wait(within, "read again", || leases.iter().all(read)).await;
         assert!(leases.iter().all(is_live));
         drop(leases);

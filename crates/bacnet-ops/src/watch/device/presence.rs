@@ -13,6 +13,16 @@
 //! | Answering | on any answer, an Error, a Reject or an Abort included; a router's refusal is none | everything |
 //! | Silent | on the last of those probes | one probe after each wait of [`WatchOptions::poll_backoff`], every fourth in a row with all the attempts the client's settings allow; no poll, no start and no point asked alone; a cancel only as the module above says; a question that an announcement at the address cues still goes, as that is a sign of life |
 //!
+//! One of them goes with every attempt the client's settings allow: the last
+//! after a request for several points ([`groups`](super::groups)) of a device
+//! that never answered. That request had them all in vain, for a silent point
+//! or the question, so nothing has shown yet how often a slow device's requests
+//! have to be sent.
+//!
+//! **After a first read** the question goes too if the only probe was for a
+//! point the device never answered for ([`Device::first_probes`]): that may be
+//! a silent one like the point before it, and the device be there.
+//!
 //! What follows an unanswered request is part of the job that sent it when
 //! that is a poll, a start or a point asked alone, so the answer is known as
 //! the job ends. After a cancel, or a question of which device answers, the
@@ -42,13 +52,14 @@
 //! is.
 //!
 //! **The probes between go to the points**, each for its watched property:
-//! the latest answered first, then those the device never answered for, and
+//! the latest answered first, then those the device never answered for, the
+//! last watched first, as silent ones are often watched one after another, and
 //! those the unanswered request asked for last, as one may be why. A point
-//! left unanswered when it was last asked comes after all others, the
-//! longest ago first, so that no one of them hides a device that is there
-//! ([`Device::probes`]). A point known to be a silent object is asked only
-//! while the device is silent and every other was asked: when it is all that
-//! still answers, nothing else would find that out.
+//! left unanswered when it was last asked comes after all others, in the same
+//! way, the longest ago first, so that no one of them hides a device that is
+//! there ([`Device::probes`]). A point known to be a silent object is asked
+//! only while the device is silent and every other was asked: when it is all
+//! that still answers, nothing else would find that out.
 //!
 //! **A silent device** is probed on in the same turns
 //! ([`Device::silent_probe`]). The probes that go with every attempt the
@@ -100,7 +111,7 @@ use tokio::time::Instant;
 use super::super::Why;
 use super::super::asks;
 use super::super::hub::{Phase, Source};
-use super::super::jobs::{self, Answer, CancelEnd, IDENTITY_ROW, Outcome, Restart, Started};
+use super::super::jobs::{self, Answer, CancelEnd, IDENTITY_ROW, Outcome, Restart, Round, Started};
 use super::super::options::Backoff;
 use super::super::sample::Via;
 use super::super::support::NameAnswer;
@@ -136,6 +147,9 @@ pub(super) enum Silence {
     Device,
     /// The device is there, but doesn't answer for the point.
     Object,
+    /// The device is there, and the point has a second ask: its group is
+    /// searched ([`groups`](super::groups)).
+    Once,
     /// The client failed a probe itself: it can't be told.
     Unknown,
 }
@@ -179,6 +193,8 @@ struct Target {
 #[derive(Debug, Default)]
 pub(super) struct Line {
     presence: Presence,
+    /// It answered a request of the scheduler's, however long ago.
+    pub(super) known: bool,
     /// The probes that settle the doubt are to go before anything else.
     owed: bool,
     /// The wait after the last probe a silent device left unanswered, and
@@ -370,6 +386,8 @@ fn answered_by(done: &Done) -> bool {
                     _ => false,
                 }
         }
+        Done::Grouped(grouped) => grouped.answered,
+        Done::Served(served) => served.answered,
         Done::Cancelled(.., ended) => *ended == CancelEnd::Answered,
         Done::Left(_, answer) => said(answer),
         Done::Checked(checked) => match checked {
@@ -402,6 +420,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The device answered a request.
     pub(super) fn answered(&mut self) {
         let was = std::mem::replace(&mut self.line.presence, Presence::Answering);
+        self.line.known = true;
         self.line.owed = false;
         self.line.name_last = false;
         if was == Presence::Silent {
@@ -462,6 +481,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let turns = !self.line.is_silent();
         let now = Instant::now();
         self.line.silence(backoff, now);
+        self.search.forget();
+        self.service.forget();
+        self.ops.retain(|op| !matches!(op, Op::Service(_)));
         let left = self.line.until.map_or(Duration::ZERO, |until| until - now);
         tracing::info!(
             "device at {} isn't answering; next try in {} s",
@@ -498,8 +520,13 @@ impl<T: TransportPort + 'static> Device<T> {
         let found = started.found.take()?;
         self.line.doubt();
         self.missed(&found.asked.0, found.asked.1);
-        if let Some(size) = found.missed {
-            self.batch_missed(size);
+        let once = self.search.asked(process);
+        if let Some(size) = found.missed
+            && once.is_none_or(|once| size > once.answered)
+        {
+            self.service.in_vain(process);
+            // Of a second ask, the first was what went unanswered.
+            self.batch_missed((size, 0), once.map_or(found.asked.1, |once| once.at));
         }
         if let Some(row) = self.rows.get_mut(&process) {
             let mute = found.mute.iter().map(|(_, mute)| *mute);
@@ -507,7 +534,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         match self.take_all(found.probed) {
             None => Some(Silence::Unknown),
-            Some(true) => found.silent.contains(&process).then_some(Silence::Object),
+            Some(true) if found.silent.contains(&process) => Some(Silence::Object),
+            Some(true) => {
+                let first = self.search.round(process) == Some(Round::First);
+                (first && found.unasked.contains(&process)).then_some(Silence::Once)
+            }
             Some(false) => {
                 let first = started.first.as_ref();
                 let error = first.and_then(|first| first.as_ref().err());
@@ -568,6 +599,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 return;
             }
             Silence::Object => self.object_silent(process, FIRST),
+            // Taken before ([`Device::started`]).
+            Silence::Once => return,
             Silence::Unknown => {
                 row.alone.unproven();
                 self.locate_all();
@@ -677,11 +710,14 @@ impl<T: TransportPort + 'static> Device<T> {
             .targets()
             .into_iter()
             .partition(|target| target.doubtful.is_some());
-        targets.sort_by_key(|target| target.rank);
+        // Those that never answer are often watched one after another, so of
+        // the points never heard the last is the likelier to answer.
+        let last = |target: &Target| target.rank.1.0.is_none().then_some(Reverse(target.ask.key));
+        targets.sort_by_key(|target| (target.rank, last(target)));
         doubtful.sort_by_key(|target| target.doubtful);
         // Enough for one that no batch asked for with the others.
         targets.truncate(count + MAX_BATCH);
-        doubtful.truncate(count);
+        doubtful.truncate(count + MAX_BATCH);
         let asks = |targets: Vec<Target>| targets.into_iter().map(|target| target.ask).collect();
         Probes {
             question: Some(self.question()),
@@ -689,8 +725,25 @@ impl<T: TransportPort + 'static> Device<T> {
             doubtful: asks(doubtful),
             count,
             in_full: false,
+            unheard: Vec::new(),
             tries: self.line.tries.clone(),
         }
+    }
+
+    /// [`probes`](Self::probes) for a first read, as many as make a device
+    /// silent. The question goes too after one for a point never heard.
+    pub(super) fn first_probes(&self) -> Probes<u32> {
+        let mut probes = self.probes(self.inner.options.silent_after);
+        let unheard = |ask: &Ask<u32>| {
+            let row = self.rows.get(&ask.key);
+            row.is_some_and(|row| row.alone.answered.is_none())
+        };
+        let targets = probes.targets.iter().chain(&probes.doubtful);
+        probes.unheard = targets
+            .filter(|ask| unheard(ask))
+            .map(|ask| ask.key)
+            .collect();
+        probes
     }
 
     /// The silent device's next probe: the question which instance it is
@@ -726,6 +779,7 @@ impl<T: TransportPort + 'static> Device<T> {
             doubtful: Vec::new(),
             count: 1,
             in_full,
+            unheard: Vec::new(),
             tries: self.line.tries.clone(),
         }
     }
@@ -768,6 +822,11 @@ impl<T: TransportPort + 'static> Device<T> {
             isolate::ProbeEnd::Failed(_) => return None,
         };
         self.answered();
+        self.service
+            .heard(Some(key).filter(|key| *key != IDENTITY_ROW));
+        if !self.search.is_over() {
+            self.search_begins();
+        }
         if key == IDENTITY_ROW {
             self.name_answered(value);
         } else {

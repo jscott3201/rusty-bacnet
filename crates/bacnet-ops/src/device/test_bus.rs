@@ -580,8 +580,17 @@ pub(crate) async fn server_of(
     instance: u32,
     object: Box<dyn BACnetObject>,
 ) -> BACnetServer<TestTransport> {
+    server_with(port, instance, vec![object]).await
+}
+
+/// A device `instance` with `objects`, on `port`.
+pub(crate) async fn server_with(
+    port: TestTransport,
+    instance: u32,
+    objects: Vec<Box<dyn BACnetObject>>,
+) -> BACnetServer<TestTransport> {
     let identity = DeviceIdentity::new(instance, 42).unwrap();
-    let database = build_database_with_extra(&identity, vec![object]).unwrap();
+    let database = build_database_with_extra(&identity, objects).unwrap();
     BACnetServer::generic_builder()
         .device(identity)
         .database(database)

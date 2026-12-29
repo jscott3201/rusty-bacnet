@@ -19,7 +19,9 @@
 //!   miss made it: only that knows which request went unanswered, and
 //!   another may be answered though this one never is. A batch always left
 //!   unanswered beside others of its size makes none: the hub that polls
-//!   its rows splits them.
+//!   its rows splits them. A device that leaves a request for one property
+//!   unanswered, which it answers by ReadProperty, has the limit 0 at once:
+//!   no ReadPropertyMultiple at all ([`Client::service_missed`]).
 //!
 //! The memory of an address goes when another device announces itself there,
 //! and what the device refused also when the discovery table loses its row,
@@ -50,12 +52,23 @@ pub(crate) struct Sizes {
     refused: Option<usize>,
     /// What its silence taught.
     silent: Option<Learnt>,
-    /// The last batch that went unanswered though its rows answered alone,
-    /// none of its size or larger answered since.
-    missed: Option<usize>,
-    /// The largest batch answered since `silent` was last lowered, below
-    /// `missed`: what the device took before says nothing of what it takes
-    /// now.
+    /// The batches that went unanswered though their rows answered alone, none
+    /// as large as the last answered since, in the order they were lost: each
+    /// smaller than the one before, as two in a row make a limit else.
+    missed: Vec<Miss>,
+    /// The largest batch answered since `silent` was last lowered, below the
+    /// last of `missed`: what the device took before says nothing of what it
+    /// takes now.
+    answered: usize,
+}
+
+/// A batch that went unanswered though its rows answered alone.
+#[derive(Debug)]
+struct Miss {
+    size: usize,
+    /// When it was given up.
+    at: Instant,
+    /// What [`Sizes::answered`] was then.
     answered: usize,
 }
 
@@ -88,24 +101,47 @@ impl Sizes {
     /// The device at the address answered a batch of `size`.
     fn answered(&mut self, size: usize) {
         self.answered = self.answered.max(size);
-        if self.missed.is_some_and(|missed| size >= missed) {
-            self.missed = None;
-        }
+        self.missed.retain(|miss| miss.size > size);
     }
 
-    /// A batch of `size` went unanswered at `now` though each of its rows
-    /// answered alone. The new limit, if that makes one.
-    fn missed(&mut self, size: usize, now: Instant) -> Option<usize> {
-        let finding = self.silent.is_some() && size > self.answered;
-        let again = self.missed.is_some_and(|missed| size >= missed);
-        if !finding && !again {
-            self.missed = Some(size);
-            self.answered = self.answered.min(size.saturating_sub(1));
-            return None;
+    /// A batch of `size` was lost `at` then though each of its rows answered
+    /// alone, at most `since` properties at once. The new limit, if that makes
+    /// one. It is told `now`, and one lost later may have been told before:
+    /// they count in the order they were lost.
+    fn missed(
+        &mut self,
+        (size, since): (usize, usize),
+        at: Instant,
+        now: Instant,
+    ) -> Option<usize> {
+        let place = self.missed.partition_point(|miss| miss.at <= at);
+        // Of one told late, the answers up to the next may be from before or
+        // since: they count for both.
+        let after = match self.missed.get_mut(place) {
+            Some(next) => &mut next.answered,
+            None => &mut self.answered,
+        };
+        let answered = std::mem::replace(after, (*after).min(size.saturating_sub(1)));
+        self.missed.insert(place, Miss { size, at, answered });
+        let finding = self.silent.is_some();
+        let (mut made, mut from) = (None, 0);
+        for (n, miss) in self.missed.iter().enumerate() {
+            if made.is_some_and(|limit| miss.size > limit) {
+                // No news under that limit.
+                from = n + 1;
+                continue;
+            }
+            // The second of two in a row, if it was as large as the first.
+            let again = n > from && miss.size >= self.missed[n - 1].size;
+            if again || (finding || made.is_some()) && miss.size > miss.answered {
+                (made, from) = (Some(miss.size / 2), n + 1);
+            }
         }
-        self.missed = None;
-        self.answered = 0;
-        let limit = size / 2;
+        let limit = made?;
+        self.missed.drain(..from);
+        if self.missed.is_empty() {
+            self.answered = since;
+        }
         self.silent = Some(Learnt {
             limit,
             until: now + REMEMBERED_FOR,
@@ -122,7 +158,7 @@ impl Sizes {
             (Some(_), None) => self.instance = named,
             (None, _) => self.refused = None,
         }
-        self.refused.is_some() || self.silent.is_some() || self.missed.is_some()
+        self.refused.is_some() || self.silent.is_some() || !self.missed.is_empty()
     }
 }
 
@@ -142,8 +178,10 @@ impl<T: TransportPort + 'static> Client<T> {
     /// smaller batches, which cost more requests but are never refused for
     /// their size again. A device that left a watch's larger polls
     /// unanswered, though it answered each of their points alone, has one
-    /// for an hour (#3188). A timeout of point records themselves leaves
-    /// both as they were.
+    /// for an hour (#3188); it is 1 if the device left a request for one
+    /// property unanswered that it answers by ReadProperty (#3254), though a
+    /// watch then reads it by ReadProperty only. A timeout of point records
+    /// themselves leaves both as they were.
     ///
     /// Both go when a device there announces another instance. The first
     /// goes too when the discovery table loses its row at that address, and
@@ -217,17 +255,26 @@ impl<T: TransportPort + 'static> Client<T> {
         }
     }
 
+    /// The device at `device` left a batch unanswered that may come to count
+    /// ([`batch_missed`](Self::batch_missed)): what it answers from here is
+    /// kept.
+    pub(crate) fn batch_lost(&self, device: &DeviceAddress) {
+        self.at_sizes(device, |_| ());
+    }
+
     /// The device at `device` left the batch of `size` properties that
-    /// `tester` sent unanswered though each of its rows answered alone.
-    /// Whether that makes a new limit.
+    /// `tester` sent, given up `at` then, unanswered though each of its rows
+    /// answered alone, at most `since` properties at once. Whether that makes
+    /// a new limit.
     pub(crate) fn batch_missed(
         &self,
         device: &DeviceAddress,
-        size: usize,
+        (size, since): (usize, usize),
+        at: Instant,
         tester: &Tester,
     ) -> bool {
         let limit = self.at_sizes(device, |sizes| {
-            let limit = sizes.missed(size, Instant::now())?;
+            let limit = sizes.missed((size, since), at, Instant::now())?;
             if let Some(learnt) = &mut sizes.silent {
                 learnt.of = Arc::downgrade(tester);
             }
@@ -240,6 +287,25 @@ impl<T: TransportPort + 'static> Client<T> {
             );
         }
         limit.is_some()
+    }
+
+    /// The device at `device` left a ReadPropertyMultiple for one property
+    /// unanswered that it answers by ReadProperty, as `tester` found: it is
+    /// read by ReadProperty only, until a larger request tests that.
+    pub(crate) fn service_missed(&self, device: &DeviceAddress, tester: &Tester) {
+        self.at_sizes(device, |sizes| {
+            sizes.missed.clear();
+            sizes.answered = 0;
+            sizes.silent = Some(Learnt {
+                limit: 0,
+                until: Instant::now() + REMEMBERED_FOR,
+                of: Arc::downgrade(tester),
+            });
+        });
+        tracing::info!(
+            "device at {device}: ReadPropertyMultiple goes unanswered, even for one property that \
+             ReadProperty reads; reading by ReadProperty"
+        );
     }
 
     /// When `tester` tests the limit that `device`'s silence taught, if any

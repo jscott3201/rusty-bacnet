@@ -13,7 +13,9 @@
 //! subscription's renewals, sent by its own task once per lifetime, take
 //! the same gate, though no rate slot. No lock is held across an await.
 
+pub(super) mod group;
 mod subscription;
+mod whose;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -34,18 +36,19 @@ use super::hub::first::first_read;
 use super::options::{Fallback, Reads, WatchOptions};
 use super::shared::{Shared, by_increment, take_increment};
 use super::support::{CovSupport, NameAnswer, fills_table, refuses_service};
-use super::{Binding, Point, Watched, asks};
+use super::{Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes, Way};
 use crate::client::batch::{Asked, BatchRow, Cut, Missing, Riders};
 use crate::client::tries::Attempts;
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence, unnamed};
-use crate::device::{DeviceAddress, Settled, path_to};
+use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow};
 use crate::reading::owned_octets;
 use subscription::subscribe;
 pub(super) use subscription::{CancelEnd, Renewing, cancel, renewals};
+use whose::{There, Whose};
 
 /// How a point's start went.
 pub(super) struct Started {
@@ -84,6 +87,14 @@ pub(super) struct Started {
     /// What came of asking the device which instance it is, if that was
     /// asked.
     pub(super) naming: Option<NameAnswer>,
+    /// For how many properties at once the ReadPropertyMultiple was that the
+    /// device answered; 0 if none was, or others share it.
+    pub(super) size: usize,
+    /// It answered one of the point's alone, be it with a failure.
+    pub(super) serves: bool,
+    /// What went unanswered, if anything did, asked for all it reads in one
+    /// ReadPropertyMultiple.
+    pub(super) whole: bool,
 }
 
 impl Started {
@@ -103,6 +114,9 @@ impl Started {
             skipped: None,
             found: None,
             naming: None,
+            size: 0,
+            serves: false,
+            whole: false,
         }
     }
 }
@@ -123,6 +137,22 @@ pub(super) struct Asking {
     pub(super) probes: Probes<u32>,
     /// The properties of the point known never to answer: not read.
     pub(super) mute: Vec<Asked>,
+    /// Its place in the search of a group that went unanswered with it, if
+    /// it was in one.
+    pub(super) round: Option<Round>,
+    /// For the second: the first asked for all it reads in one request.
+    pub(super) whole: bool,
+}
+
+/// The two asks of a point alone, after a request for several points and
+/// this one went unanswered (`groups` in [`device`](super::device), #3254).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Round {
+    /// Its first read. Left unanswered it says only whether the device is
+    /// there ([`Found::unasked`]), and the point waits for the second.
+    First,
+    /// Property by property, the first read being lost.
+    Second,
 }
 
 /// Why nothing of a point's start was taken (#2795): a following one's, but
@@ -204,7 +234,8 @@ pub(super) fn poll_row(
 /// or the point may not take one of the device's capped subscriptions
 /// ([`Asking::slot`]). A first read left unanswered is followed by the
 /// probes, and, the device there, by the point asked alone
-/// ([`asks::rescue`], #3188).
+/// ([`asks::rescue`], #3188), which in the search of a group is a start of
+/// its own ([`Asking::round`]).
 /// When neither the discovery table nor an earlier read knows the instance
 /// at the address, it is read once by the wildcard instance after the
 /// first read is answered, and remembered for the address (#2603). A
@@ -224,64 +255,72 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let sends = &shared.sends();
     let address = &address;
     let client = &inner.client;
-    if let Binding::Follows { instance, network } = point.device {
-        let key = client.key(network, instance);
-        let skipped = match client.settle_place(key, address).await {
-            Settled::Ambiguous => Some(Skipped::Ambiguous),
-            Settled::Unsent => Some(Skipped::Unsent),
-            Settled::TableFull => Some(Skipped::TableFull),
-            Settled::Here | Settled::Open => None,
+    if let Some(skipped) = whose::settle(client, point, address).await {
+        return Started {
+            instance: point.device.instance(),
+            skipped: Some(skipped),
+            ..Started::nothing(None, false, client.cov_known(address, sends))
         };
-        if skipped.is_some() {
-            return Started {
-                instance: Some(instance),
-                skipped,
-                ..Started::nothing(None, false, client.cov_known(address, sends))
-            };
-        }
     }
-    let said = client.said(address);
-    let before = match said {
-        Some(said) => Some(said),
-        None => client.instance_at(address).await,
-    };
+    let tries = &asking.probes.tries;
+    let there = There::now(client, address, tries, (asking.name, asking.unsaid)).await;
+    let (before, vouched) = (there.before, there.said.is_some());
     // The point's device from here, so a notification overtaking this
     // start is checked against what the device last said of itself.
-    shared.learn(before, said.is_some());
+    shared.learn(before, vouched);
     let known = client.cov_known(address, sends);
     let target = path_to(client.low_level(), address).await;
     // No route: nothing is sent, and the point waits for one.
     let Ok(target) = target else {
-        return Started::nothing(before, said.is_some(), known);
+        return Started::nothing(before, vouched, known);
     };
     // Before anything is sent: the device may notify as soon as it takes
     // the subscription, before this job is back with the scheduler, and
     // the receiver only takes notifications from where the device is.
     shared.lock().target = Some(target);
     let wanted = First::of(&inner.options, point, shared.increment, asking.mute);
-    let tries = &asking.probes.tries;
     let mut found = None;
-    let mut whole = false;
-    let read = async {
-        let read = read(&inner, point.object, &wanted, address, before).await;
-        read.map_err(|(error, all)| {
-            whole = all;
-            error
-        })
+    // A request for all of it at once is what went unanswered, if one did.
+    let mut whole = true;
+    let (mut size, mut serves) = (0, false);
+    let first = match asking.round {
+        // Its first round was that request.
+        Some(Round::Second) => Err(Error::Timeout(client.low_level().apdu_timeout())),
+        _ => {
+            let read = async {
+                let read = read(&inner, point.object, &wanted, address, before).await;
+                let read = read.map(|(rows, at_once)| {
+                    (size, serves) = (at_once, at_once > 0);
+                    rows
+                });
+                read.map_err(|(error, all)| {
+                    whole = all;
+                    serves = all && !unreachable(&error) && !failed_locally(&error);
+                    error
+                })
+            };
+            tries.send(asking.attempts, read).await
+        }
     };
-    let mut first = match tries.send(asking.attempts, read).await {
-        Ok(rows) => Ok(rows),
+    let mut first = match first {
+        Err(error) if unreachable(&error) && asking.round == Some(Round::First) => {
+            let once = asks::once(&inner, address, shared.process, &asking.probes);
+            found = Some(once.await);
+            Err(error)
+        }
         Err(error) if unreachable(&error) => {
             let (point, failed) = ((&*shared, address), (error, whole));
             match asks::rescue(&inner, point, &wanted, failed, &asking.probes).await {
-                Ok(rescued) => {
+                Ok(mut rescued) => {
+                    // A first ask by ReadProperty says nothing of the size.
+                    rescued.found.missed.take_if(|_| !asking.whole);
                     found = Some(rescued.found);
                     rescued.first
                 }
                 Err(error) => Err(error),
             }
         }
-        Err(error) => Err(error),
+        read => read,
     };
     let increment = match &mut first {
         Ok(rows) => wanted.complete(rows),
@@ -291,69 +330,12 @@ pub(super) async fn start<T: TransportPort + 'static>(
     // One of the probes may have asked which device this is: its answer is
     // the start's own, and the question doesn't go again.
     let probed = found.as_ref().and_then(asks::named_by);
-    let told = probed.and_then(NameAnswer::instance);
-    let said = told.or(said);
-    let before = said.or(before);
-    // The point's device, from what answered at its address, unless an
-    // answer named it already or the device refused that read before. A
-    // following point's device is its own instance (#2795): the table's row
-    // names nothing of the device there, so it is asked, once an address,
-    // unless it named itself to the client already.
-    let marked = client.wildcard_refused(address);
-    let unknown = shared.confirmed().is_none() && !marked;
-    let follows = point.device.instance();
-    let ask = before.is_none() || (follows.is_some() && said.is_none());
-    let unread = first.as_ref().is_err_and(unreachable);
-    // An error is an answer too, and a following point's subscription would
-    // go next.
-    let unsent = first.as_ref().is_err_and(failed_locally);
-    let answered = first.is_ok() || (follows.is_some() && !unread && !unsent);
-    let unsaid = asking.unsaid || marked || probed.is_some();
-    let mut nameless = follows.is_some() && said.is_none() && unsaid;
-    let mut naming = None;
-    let (before, vouched) = match before {
-        // It didn't name itself, now or before, and is asked again later.
-        _ if ask && unknown && answered && (probed.is_some() || !asking.name) => (None, true),
-        _ if ask && unknown && answered => {
-            let question = client.ask_instance(address);
-            let asked = match address.is_local() {
-                true => question.await,
-                // The values just read wait for it, and behind a router a
-                // request may take many turns.
-                false => {
-                    let once = Attempts::Most(tries.needed());
-                    tries.within(once, question).await
-                }
-            };
-            let asked = NameAnswer::from(&asked);
-            nameless = match asked {
-                NameAnswer::Named(_) => false,
-                NameAnswer::Refused | NameAnswer::Unsaid => true,
-                // No answer: the last one stands.
-                NameAnswer::Silent | NameAnswer::Unasked => nameless,
-            };
-            naming = Some(asked);
-            (asked.instance(), true)
-        }
-        known => (known, said.is_some()),
-    };
-    // Nothing of the start is the point's, and nothing more is asked of the
-    // device, when the device there named another instance than a following
-    // point's, or than an answer named for a pinned one. For that one only
-    // what this start was told counts: a name the client remembers may be of
-    // a device that was there for a moment, and the point goes on until the
-    // hub has asked. Nor, for a following point, when the device's last answer
-    // to that was no name ([`naming`](super::device::naming)): a read of the
-    // instance's own Device object names nothing, and no address the device
-    // left was asked. The first read's values are dropped.
-    let confirmed = || shared.confirmed().filter(|_| told.is_some());
-    let skipped = match follows.or_else(confirmed) {
-        Some(own) if vouched && before.is_some_and(|found| found != own) => {
-            Some(Skipped::Elsewhere)
-        }
-        Some(_) if nameless && !unread => Some(Skipped::Unconfirmed),
-        _ => None,
-    };
+    let Whose {
+        before,
+        vouched,
+        skipped,
+        asked: naming,
+    } = there.whose(&shared, first.as_ref(), probed).await;
     if skipped.is_some() {
         return Started {
             skipped,
@@ -409,6 +391,9 @@ pub(super) async fn start<T: TransportPort + 'static>(
         skipped: None,
         found,
         naming,
+        size,
+        serves,
+        whole,
     }
 }
 
@@ -469,6 +454,12 @@ impl First {
         self.wanted.iter().map(|(p, _)| *p).collect()
     }
 
+    /// How many properties it asks for, with Object_Name.
+    fn size(&self) -> usize {
+        let name = (PropertyIdentifier::OBJECT_NAME, None);
+        self.wanted.len() + usize::from(self.name && !self.wanted.contains(&name))
+    }
+
     /// The read as a row of its own, for the point of `process` on `object`.
     pub(super) fn row(&self, process: u32, object: ObjectIdentifier) -> BatchRow<u32> {
         let mut wanted = self.wanted.clone();
@@ -506,7 +497,9 @@ impl First {
 /// The first read of `object`, as `first` has it: one ReadProperty when
 /// that is all it is, a property the device can't give being an error row;
 /// and otherwise through [`first_read`] with the hub's [`Reads`]. One larger
-/// than the device is known to take goes property by property.
+/// than the device is known to take goes property by property. With the rows
+/// it says for how many properties at once the ReadPropertyMultiple was that
+/// the device answered, 0 if none was.
 ///
 /// # Errors
 ///
@@ -518,7 +511,7 @@ async fn read<T: TransportPort + 'static>(
     first: &First,
     address: &DeviceAddress,
     instance: Option<u32>,
-) -> Result<Vec<RawRow>, (Error, bool)> {
+) -> Result<(Vec<RawRow>, usize), (Error, bool)> {
     let client = &inner.client;
     let reads = &inner.options.reads;
     let mut reader = client.reader(address, instance);
@@ -531,11 +524,11 @@ async fn read<T: TransportPort + 'static>(
             .map_err(device_error)
         {
             // The client's own buffer, of this value alone: kept as it is.
-            Ok(data) => Ok(vec![(property, Ok(Bytes::from(data)))]),
+            Ok(data) => Ok((vec![(property, Ok(Bytes::from(data)))], 0)),
             // A request never sent fails the first read as it does for a
             // whole object's (`Reader::properties`, #2610), not as a row.
             Err(error) if unreachable(&error) || failed_locally(&error) => Err((error, false)),
-            Err(error) => Ok(vec![(property, Err(PropertyError::from(error)))]),
+            Err(error) => Ok((vec![(property, Err(PropertyError::from(error)))], 0)),
         };
     }
     let fits = first.wanted.len() <= client.batch_room(address).row;
@@ -554,7 +547,8 @@ async fn read<T: TransportPort + 'static>(
     }
     // The hub keeps these rows past the read: an RPM answer's values are
     // copied out of it, a ReadProperty value keeps its own buffer.
-    read.map(kept)
+    let size = if reader.rpm { first.size() } else { 0 };
+    read.map(|rows| (kept(rows), size))
         .map_err(|halt| (device_error(halt), reader.rpm))
 }
 
@@ -583,10 +577,13 @@ pub(super) struct Polled {
     /// The rows not read for that, one read only in part included; empty
     /// when every row was, or `found` names it.
     pub(super) unread: Vec<u32>,
-    /// What was found of a request the device left unanswered (#3188).
-    pub(super) found: Option<Found<u32>>,
+    /// What was found of a request the device left unanswered (#3188). In a
+    /// box, as few polls have one.
+    pub(super) found: Option<Box<Found<u32>>>,
     /// The rows of each ReadPropertyMultiple the device answered.
     pub(super) together: Vec<Vec<u32>>,
+    /// The most properties it answered at once.
+    pub(super) size: usize,
     /// The instance the device named in the same ReadPropertyMultiple, its
     /// Device object read by the wildcard instance: the poll's answer is
     /// that device's. `None` without RPM, or when it gave none.
@@ -684,6 +681,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
     let riders_refused = read.as_mut().ok();
     let riders_refused = riders_refused.and_then(|read| read.read.riders_refused.take());
     let mut together = Vec::new();
+    let size = read.as_ref().map_or(0, |read| read.read.answered);
     let (mut read_rows, stopped, found) = match read {
         Ok(Isolated { mut read, found }) => {
             client.batch_answered(&address, read.answered);
@@ -746,8 +744,9 @@ pub(super) async fn poll<T: TransportPort + 'static>(
             .collect(),
         stopped,
         unread,
-        found,
+        found: found.map(Box::new),
         together,
+        size,
         answered,
         unnamed,
         table: client.instance_at(&address).await,

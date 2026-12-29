@@ -42,7 +42,7 @@ use crate::client::Client;
 use crate::limits::RequestLimits;
 use link::{Answers, link};
 pub(super) use quirks::Quirks;
-pub(super) use silent::{Lost, Silent};
+pub(super) use silent::{Lost, Noted, Silent};
 pub(super) use turns::Turns;
 pub(super) use unnamed::Unnamed;
 
@@ -70,7 +70,7 @@ pub(super) enum Place {
 }
 
 impl Place {
-    fn address(self) -> crate::DeviceAddress {
+    pub(super) fn address(self) -> crate::DeviceAddress {
         match self {
             Self::Local => crate::DeviceAddress::local(&[2]).unwrap(),
             _ => crate::DeviceAddress::new(NETWORK, &[2]).unwrap(),
@@ -118,6 +118,10 @@ pub(super) fn ai(instance: u32) -> ObjectIdentifier {
     oid(ObjectType::ANALOG_INPUT, instance)
 }
 
+pub(super) fn bv(instance: u32) -> ObjectIdentifier {
+    oid(ObjectType::BINARY_VALUE, instance)
+}
+
 /// A notification class, which takes no COV subscription.
 pub(super) fn nc(instance: u32) -> ObjectIdentifier {
     oid(ObjectType::NOTIFICATION_CLASS, instance)
@@ -162,12 +166,23 @@ impl Lab {
     }
 
     /// [`start_asking`](Self::start_asking), the device holding `inputs`
-    /// Analog Inputs, from AI 1, at `place`.
+    /// Analog Inputs, from AI 1, and as many Binary Values, at `place`.
     pub(super) async fn start_holding(
-        (inputs, place): (u32, Place),
+        holds: (u32, Place),
         options: WatchOptions,
         client: ClientOptions,
         requests: RequestSettings,
+    ) -> Self {
+        Self::start_paced(holds, options, client, (requests, 0)).await
+    }
+
+    /// [`start_holding`](Self::start_holding), the client sending at most
+    /// `per_second` requests a second; 0 is no limit.
+    pub(super) async fn start_paced(
+        (inputs, place): (u32, Place),
+        options: WatchOptions,
+        client: ClientOptions,
+        (requests, per_second): (RequestSettings, u32),
     ) -> Self {
         let identity = DeviceIdentity::new(LAB, 42).unwrap();
         let mut objects: Vec<Box<dyn BACnetObject>> = Vec::new();
@@ -181,7 +196,10 @@ impl Lab {
             point.set_present_value(10.0);
             objects.push(Box::new(point));
         }
-        objects.push(Box::new(BinaryValueObject::new(1, "BV 1").unwrap()));
+        for instance in 1..=inputs.max(1) {
+            let name = format!("BV {instance}");
+            objects.push(Box::new(BinaryValueObject::new(instance, name).unwrap()));
+        }
         for instance in 0..=3 {
             objects.push(Box::new(
                 NotificationClass::new(instance, format!("NC {instance}")).unwrap(),
@@ -223,7 +241,7 @@ impl Lab {
             let set = low.configure_routed_path_max_npdu(&[2], NETWORK, octets);
             set.unwrap();
         }
-        let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(0)));
+        let client = Client::new(Arc::new(low), Arc::new(RequestLimits::new(per_second)));
         let hub = Hub::new(client.clone(), options).unwrap();
         Self {
             hub,
@@ -335,6 +353,19 @@ impl Lab {
         let silent = self.quirks.silent.lock().unwrap();
         let lost = silent.lost.iter().filter(|lost| lost.at >= from);
         lost.cloned().collect()
+    }
+
+    /// Note every read from here, for [`reads`](Self::reads).
+    pub(super) fn note_reads(&self) {
+        self.silent(|silent| silent.reads_noted = Some(Vec::new()));
+    }
+
+    /// The reads sent at or after `from`, answered or not, since
+    /// [`note_reads`](Self::note_reads).
+    pub(super) fn reads(&self, from: Instant) -> Vec<Noted> {
+        let silent = self.quirks.silent.lock().unwrap();
+        let noted = silent.reads_noted.iter().flatten();
+        noted.filter(|read| read.at >= from).cloned().collect()
     }
 
     /// The device's subscription table.

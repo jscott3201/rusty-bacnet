@@ -170,11 +170,12 @@ async fn a_silent_object_starts_again_once_it_answers() {
     }
 }
 
-/// 20 of 60 points are silent. No more starts go unanswered between two
-/// polls than are over before the next, one at least. Once all are known,
-/// and each has had its early second try, no healthy point waits longer than
-/// its interval and one timeout, each poll is as large as one of the healthy
-/// points alone, and one silent point is asked after it, each in turn.
+/// 20 of 60 points are silent, one in each request for three of them, and the
+/// last. No more starts go unanswered between two polls than are over before
+/// the next, one at least. Once all are known, and each has had its early
+/// second try, no healthy point waits longer than its interval and one
+/// timeout, each poll is as large as one of the healthy points alone, and one
+/// silent point is asked after it, each in turn.
 async fn many_silent_objects_are_asked_one_after_each_poll(requests: Requests) {
     let case = Case::start(60, polling(), requests).await;
     let silent: BTreeSet<u32> = (1..=60).filter(|n| n % 3 == 0).collect();
@@ -192,13 +193,18 @@ async fn many_silent_objects_are_asked_one_after_each_poll(requests: Requests) {
             })
     })
     .await;
-    // Each start is one in full, as two healthy points were just read,
-    // and holds up the next until the poll after it at most.
-    let each = holds(case.budget + case.one, EVERY);
-    assert!(found <= 20 * each + TICK, "{requests:?} {found:?}");
+    // The first three reads in full, and so the probe after them, which goes
+    // to the last point; and then each start once: those of 19 more requests,
+    // and twice each silent point alone. Each holds up the next until the poll
+    // after it at most, and those found silent are asked again between the
+    // last twenty.
+    let each = holds(case.one, EVERY);
+    let probed = case.first() + case.budget;
+    let most = probed + 39 * each + 20 * each.max(2 * case.one) + EVERY;
+    assert!(found <= most + TICK, "{requests:?} {found:?}");
     let polls = leases[0].snapshot().polls;
-    let fit = EVERY.as_nanos() / (case.budget + case.one).as_nanos();
-    let fewest = 20 / u64::try_from(fit).unwrap().max(1) - 1;
+    let fit = EVERY.as_nanos() / case.one.as_nanos();
+    let fewest = 40 / u64::try_from(fit).unwrap().max(1) - 1;
     assert!(polls >= fewest, "polls between lost starts: {polls}");
 
     // Of 20 found close together, each interval has room for a few.
@@ -215,7 +221,7 @@ async fn many_silent_objects_are_asked_one_after_each_poll(requests: Requests) {
     // One between two polls, and two frames of it at 6 s for a fourth.
     let (asks, frames) = asks_between(&case, &polls);
     assert!(asks <= polls.len(), "{asks}");
-    let fourths = silent.len() * (asks / silent.len()).div_ceil(4);
+    let fourths = silent.len() * asks.div_ceil(silent.len()).div_ceil(4);
     let repeats = if requests.0 == 6 { fourths } else { 0 };
     assert!(frames <= asks + repeats, "{asks} {frames}");
     assert!(lost.iter().all(|l| l.service == RP && l.objects.len() == 1));

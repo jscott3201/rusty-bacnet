@@ -56,6 +56,7 @@ mod alone;
 #[cfg(test)]
 mod bare;
 mod follow;
+mod groups;
 mod identity;
 mod job;
 mod missing;
@@ -64,8 +65,10 @@ mod naming;
 mod polls;
 mod presence;
 mod schedule;
+mod service;
 mod slots;
 mod splits;
+mod starts;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -82,17 +85,13 @@ use tokio::time::Instant;
 use super::Why;
 use super::asks;
 use super::hub::{Inner, Phase, Source};
-use super::jobs::{self, Answer, Asking, CancelEnd, Outcome, Polled, Skipped, Started};
-use super::notes::REFUSED_BEFORE;
-use super::shared::{Arrival, DeviceSlot, FirstSample, Running, Shared};
-use super::support::fills_table;
+use super::jobs::group::Grouped;
+use super::jobs::{self, Answer, CancelEnd, Polled, Started};
+use super::shared::{Arrival, DeviceSlot, Running, Shared};
 use crate::client::batch::isolate::Probed;
-use crate::client::{failed_locally, unreachable};
+use crate::client::unreachable;
 use crate::device::DeviceAddress;
-use crate::format::PropertyError;
-use crate::limits::charged;
 use job::Job;
-use presence::Silence;
 
 /// How often the scheduler looks at renewals and what is due.
 const TICK: Duration = Duration::from_millis(250);
@@ -152,6 +151,9 @@ struct Row {
 
 enum Op {
     Start(u32),
+    /// Ask for one property of a point by ReadPropertyMultiple, to tell
+    /// whether the device answers that at all ([`service`]).
+    Service(u32),
     /// Ask where the device of an instance went.
     Locate(u32),
     /// Ask which device answers at an address the device of an instance
@@ -171,9 +173,13 @@ enum Op {
 }
 
 impl Op {
-    /// Whether it goes only while the device answers: a start or a cancel.
+    /// Whether it goes only while the device answers: a start, an ask of a
+    /// search or a cancel.
     fn waits(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::Cancel { .. })
+        matches!(
+            self,
+            Self::Start(_) | Self::Service(_) | Self::Cancel { .. }
+        )
     }
 }
 
@@ -188,6 +194,8 @@ enum Holder {
 
 enum Done {
     Started(u32, Box<Started>),
+    /// The start of several points in one request ([`groups`]).
+    Grouped(Box<Grouped>),
     /// The cancel of a process's subscription ended, as it did.
     Cancelled(u32, Holder, CancelEnd),
     Polled(Polled),
@@ -205,6 +213,8 @@ enum Done {
     Probes(Probed<u32>),
     /// What came of points asked alone, and why they were.
     Alone(alone::Purpose, asks::Alone),
+    /// Whether the device answers ReadPropertyMultiple ([`service`]).
+    Served(asks::Served),
     /// What came of a request sent to test what the device's silence taught.
     Tested(alone::Tested, Result<(), Error>),
 }
@@ -235,6 +245,10 @@ struct Device<T: TransportPort + 'static> {
     lingering: slots::Lingering,
     /// The points it never answers in one request ([`splits`]).
     splits: splits::Splits,
+    /// The first reads of several points it left unanswered ([`groups`]).
+    search: groups::Search,
+    /// Whether it takes ReadPropertyMultiple ([`service`]).
+    service: service::Service,
 }
 
 /// Run `device`'s points until it has none left.
@@ -259,6 +273,8 @@ pub(super) async fn run<T: TransportPort + 'static>(
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
         splits: splits::Splits::default(),
+        search: groups::Search::default(),
+        service: service::Service::default(),
     };
     let mut job: Option<Job> = None;
     // Told of silent devices behind the same router that answer again.
@@ -470,25 +486,28 @@ impl<T: TransportPort + 'static> Device<T> {
     /// then a queued op, then a poll of its polled points and the check
     /// reads due, and last a point asked alone ([`alone`]); once a start or
     /// a cancel went unanswered, the others may have to wait for the next
-    /// poll ([`Device::starts_wait`]). On a silent device the ops go but
+    /// poll ([`Device::starts_wait`]), and so they do while a group is
+    /// searched ([`Device::search_waits`]). On a silent device the ops go but
     /// starts and cancels, then its probe once the wait is over, or, the one
     /// before that unanswered, a cancel; with no points left the cancels end
     /// without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
         self.cancels_first();
+        self.search_left();
         // With none waiting, a later start holds up no other.
-        if !self.ops.iter().any(|op| matches!(op, Op::Start(_))) {
+        let starts = |op: &Op| matches!(op, Op::Start(_) | Op::Service(_));
+        if !self.ops.iter().any(starts) {
             self.line.starts_whole();
         }
         if self.line.is_silent() && self.rows.is_empty() {
             self.drop_cancels();
         }
         if self.line.is_silent() {
-            if let Some(op) = self.take_op(|op| !op.waits()) {
+            if let Some(op) = self.take_op(|_, op| !op.waits()) {
                 return self.run(op);
             }
             if self.cancel_goes()
-                && let Some(op) = self.take_op(|op| matches!(op, Op::Cancel { .. }))
+                && let Some(op) = self.take_op(|_, op| matches!(op, Op::Cancel { .. }))
             {
                 return self.run(op);
             }
@@ -497,14 +516,18 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(job) = self.probe_job() {
             return Some(job);
         }
+        let mut polled = false;
         loop {
-            let held = self.starts_wait();
-            if let Some(op) = self.take_op(|op| !held || !op.waits()) {
+            let held = self.starts_wait() || (!polled && self.search_waits());
+            if let Some(op) =
+                self.take_op(|device, op| (!held || !op.waits()) && device.has_turn(op))
+            {
                 return self.run(op);
             }
             if let Some(job) = self.poll_job() {
                 return Some(job);
             }
+            polled = true;
             // Nothing to poll at this instant: what waited for it goes.
             if !held || self.starts_wait() {
                 return self.gap_job().or_else(|| self.early_job());
@@ -513,8 +536,8 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Take the first op queued that `goes`.
-    fn take_op(&mut self, goes: impl Fn(&Op) -> bool) -> Option<Op> {
-        let at = self.ops.iter().position(goes)?;
+    fn take_op(&mut self, goes: impl Fn(&Self, &Op) -> bool) -> Option<Op> {
+        let at = self.ops.iter().position(|op| goes(self, op))?;
         self.ops.remove(at)
     }
 
@@ -522,49 +545,15 @@ impl<T: TransportPort + 'static> Device<T> {
     /// it.
     fn run(&mut self, op: Op) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
-        let account = Arc::clone(&inner.account);
         match op {
-            Op::Start(process) => {
-                self.supersede(process);
-                // The device an answer named for the address's other points
-                // is this one's too, unless an answer named one for it.
-                let known = self.known();
-                let slot = self.may_subscribe(process);
-                let name = self.line.may_name();
-                let probes = self.probes(self.inner.options.silent_after);
-                let row = self.rows.get_mut(&process)?;
-                row.alone.restart();
-                let asking = Asking {
-                    attempts: self
-                        .line
-                        .start_goes(row.alone.answers(), row.alone.needed.take()),
-                    slot,
-                    name,
-                    unsaid: self.line.unsaid(),
-                    probes,
-                    mute: row.alone.mute(),
-                };
-                if known.is_some() {
-                    row.shared.learn(known, true);
-                }
-                row.mode = Mode::Starting;
-                // Nothing reported before stands; what its subscription
-                // reports, even before the start ends, does.
-                row.shared.lock().reference.restart();
-                let shared = Arc::clone(&row.shared);
-                let address = self.address.clone();
-                Some(self.job(async move {
-                    let start = jobs::start(inner, shared, address, asking);
-                    let started = charged(account, start).await;
-                    Done::Started(process, Box::new(started))
-                }))
-            }
+            Op::Start(process) => self.group_job(process).or_else(|| self.start_job(process)),
             Op::Locate(instance) => {
                 let address = self.address.clone();
                 Some(self.job(async move {
                     Done::Located(instance, jobs::locate(inner, address, instance).await)
                 }))
             }
+            Op::Service(process) => self.service_job(process).or_else(|| self.launch()),
             Op::Check(check) => Some(self.check_job(check)),
             Op::Arrived(instance, to) => self.arrival_job(instance, to).or_else(|| self.launch()),
             Op::Left(instance) => self.left_job(instance).or_else(|| self.launch()),
@@ -592,6 +581,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let went = went.unwrap_or_else(Instant::now);
         match done {
             Done::Started(process, started) => self.started(process, *started, went.elapsed()),
+            Done::Grouped(grouped) => self.grouped(*grouped),
             Done::Cancelled(process, holder, ended) => {
                 self.lingering
                     .cancelled(process, ended == CancelEnd::Answered);
@@ -619,6 +609,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Checked(checked) => self.checked(checked),
             Done::Probes(probed) => self.probes_done(probed),
             Done::Alone(purpose, asked) => self.asked_alone(purpose, went, asked),
+            Done::Served(served) => self.served(served),
             Done::Tested(tested, came) => self.tested(tested, came),
         }
     }
@@ -641,187 +632,6 @@ impl<T: TransportPort + 'static> Device<T> {
             .collect();
         for instance in instances {
             self.locate(instance);
-        }
-    }
-
-    fn started(&mut self, process: u32, mut started: Started, took: Duration) {
-        self.asked_along(started.naming, true);
-        let silence = self.first_unanswered(process, &mut started);
-        if self.started_elsewhere(process, &started) {
-            return;
-        }
-        if let Some(
-            skipped @ (Skipped::Unconfirmed
-            | Skipped::Ambiguous
-            | Skipped::Unsent
-            | Skipped::TableFull),
-        ) = started.skipped
-        {
-            self.unconfirmed(process, skipped);
-            return;
-        }
-        let retry_cov = self.inner.options.retry_cov;
-        let seq = &self.inner.registry.seq;
-        let Some(row) = self.rows.get_mut(&process) else {
-            return;
-        };
-        let shared = Arc::clone(&row.shared);
-        let leaving = row.removing || shared.is_stopped();
-        // An unanswered subscription may have reached the device.
-        let unheld = !matches!(started.outcome, Outcome::Asked(Ok(_)));
-        if unheld && (started.asked_again || may_hold(&started.outcome)) {
-            self.lingering.lapses(process);
-        }
-        {
-            let mut entry = shared.lock();
-            entry.snapshot.cov = started.cov;
-            entry.reference.measured(started.increment);
-        }
-        let Some(first) = started.first else {
-            self.no_route(process);
-            return;
-        };
-        let read_first = first.is_ok();
-        let unread = |error: &Error| unreachable(error) || failed_locally(error);
-        if !first.as_ref().is_err_and(unread) {
-            self.line.starts_whole();
-        }
-        let read_at = started
-            .read_at
-            .unwrap_or_else(|| (Instant::now(), std::time::SystemTime::now()));
-        let first_at = read_at.0;
-        if read_first {
-            row.alone.answered = Some(first_at);
-        }
-        // Handed on as this returns, whichever way.
-        let _first_sample = FirstSample {
-            shared: &shared,
-            values: Some(
-                first
-                    .as_ref()
-                    .map(Clone::clone)
-                    .map_err(ToString::to_string),
-            ),
-            read_at,
-        };
-        let mut lost = false;
-        match first {
-            Ok(rows) => {
-                *shared.lock().own_note() = None;
-                shared.read(seq, rows, false, Some(first_at));
-            }
-            // Said below, with the others the poll finds so.
-            Err(_) if silence == Some(Silence::Object) => lost = true,
-            Err(error) => {
-                let note = error.to_string();
-                let (source, state) = if unreachable(&error) {
-                    lost = true;
-                    shared.lock().snapshot.why = Some(Why::NoAnswer(note.clone()));
-                    (Some(Source::Poll), Phase::Unreachable)
-                } else {
-                    shared.lock().failure = Some(PropertyError::from(error));
-                    (None, Phase::Failed)
-                };
-                shared.set_state(seq, source, state, Some(note));
-            }
-        }
-        // A subscription with no answer, one the client itself failed to
-        // ask (its link reconnecting, say: no word of the device's), or one
-        // refused for a full table, is asked for again; any other refusal
-        // isn't.
-        let unanswered = matches!(
-            &started.outcome,
-            Outcome::Asked(Err(e)) if unreachable(e) || failed_locally(e)
-        );
-        let full = matches!(&started.outcome, Outcome::Asked(Err(e)) if fills_table(e));
-        let capped = matches!(started.outcome, Outcome::Capped);
-        let transient = match &started.outcome {
-            Outcome::Asked(Err(_)) => unanswered || full,
-            Outcome::Refused | Outcome::PollOnly | Outcome::Capped => false,
-            Outcome::Asked(Ok(_)) | Outcome::NotAsked => true,
-        };
-        let refused = match shared.increment {
-            Some(_) => Why::IncrementRefused,
-            None => Why::Refused,
-        };
-        // `None` when nothing was asked: the first read had no answer.
-        let refusal = match started.outcome {
-            Outcome::Asked(Ok(managed)) if leaving => {
-                let row = self.rows.remove(&process).expect("looked up above");
-                let events = managed.events();
-                self.cancel(row, Some((Box::new(managed), events)));
-                return;
-            }
-            Outcome::Asked(Ok(managed)) => {
-                let events = managed.events();
-                row.mode = Mode::Cov(Box::new(managed), events);
-                row.resubscribe = None;
-                row.capped = false;
-                self.lingering.subscribed(process);
-                row.checked = Some(Instant::now());
-                {
-                    let mut entry = shared.lock();
-                    entry.snapshot.why = None;
-                    // Subscribed: a first read's error no longer stands.
-                    entry.failure = None;
-                }
-                shared.set_state(seq, Some(Source::Cov), Phase::Live, None);
-                self.subscribed();
-                if read_first {
-                    self.answered_at(started.instance);
-                }
-                return;
-            }
-            Outcome::Asked(Err(error)) if full => Some(Why::Full(error.to_string())),
-            Outcome::Asked(Err(error)) if unanswered => Some(Why::NoAnswer(error.to_string())),
-            // `Refused` only for the device's own no.
-            Outcome::Asked(Err(error)) => Some(refused(error.to_string())),
-            Outcome::Refused => Some(refused(REFUSED_BEFORE.to_string())),
-            Outcome::PollOnly => Some(Why::PollOnly),
-            Outcome::Capped => Some(Why::Capped),
-            Outcome::NotAsked => None,
-        };
-        row.capped = capped;
-        lost |= unanswered;
-        if leaving {
-            let row = self.rows.remove(&process).expect("looked up above");
-            self.cancel(row, None);
-            return;
-        }
-        row.mode = Mode::Polled;
-        if read_first {
-            // The first read stands in for a poll.
-            let every = self.inner.options.poll_every;
-            self.schedule.read_first(Instant::now(), every);
-        }
-        // Transient failures retry; a refusal stops retries without
-        // forgetting a subscription an earlier attempt may have made.
-        row.resubscribe = transient.then(|| {
-            let previous = row.resubscribe.map_or(Duration::ZERO, |(_, w)| w);
-            let wait = retry_cov.next(previous);
-            (Instant::now() + wait, wait)
-        });
-        if let Some(why) = refusal {
-            let state = if unanswered {
-                Phase::Unreachable
-            } else {
-                shared.lock().snapshot.state
-            };
-            let note = why.note(&self.address);
-            shared.lock().snapshot.why = Some(why);
-            shared.set_state(seq, Some(Source::Poll), state, note);
-        }
-        if let Some(silence) = silence {
-            self.start_unanswered(process, silence, took);
-        } else if lost {
-            // The first read was answered, and its subscription not.
-            self.line.doubt();
-            self.line.start_lost(took, false);
-            if let Some(instance) = shared.identity() {
-                self.locate(instance);
-            }
-        } else if read_first {
-            self.answered_at(started.instance);
         }
     }
 
@@ -891,15 +701,5 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             row.shared.set_state(seq, Some(Source::Poll), state, note);
         }
-    }
-}
-
-/// Whether the device may hold a subscription `outcome` asked for: it took
-/// it, or the request ended with no word of the device's.
-fn may_hold(outcome: &Outcome) -> bool {
-    match outcome {
-        Outcome::Asked(Ok(_)) => true,
-        Outcome::Asked(Err(e)) => unreachable(e) || failed_locally(e),
-        _ => false,
     }
 }

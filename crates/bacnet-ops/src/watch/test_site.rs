@@ -1,5 +1,6 @@
-//! The hub's test site: many devices behind one router (#3188), each played
-//! by the client's link itself, so hours of a site cost little.
+//! The hub's test site: many devices behind one router (#3188), and some on
+//! the client's own network, each played by the client's link itself, so
+//! hours of a site cost little.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,7 @@ use super::test_lab::{RP, RPM, SUBSCRIBE_COV, Silent, Unnamed, ai, oid};
 use super::{Binding, Point, PointOptions, Watched};
 use crate::DeviceAddress;
 use crate::client::Client;
+use crate::device::test_bus::failure::Failure;
 use crate::limits::RequestLimits;
 
 /// The network the devices are on.
@@ -48,9 +50,20 @@ pub(super) fn router(via: usize) -> MacAddr {
     MacAddr::from_slice(&ROUTERS[via])
 }
 
+/// The devices from this number on are on the client's own network.
+pub(super) const NEAR: u8 = 100;
+
+/// The MAC there of device `n`.
+fn near(n: u8) -> [u8; 6] {
+    [10, 0, 0, n, 0xBA, 0xC0]
+}
+
 /// Where device `n` answers, from 1.
 pub(super) fn station(n: u8) -> DeviceAddress {
-    DeviceAddress::new(NETWORK, &[n]).unwrap()
+    match n < NEAR {
+        true => DeviceAddress::new(NETWORK, &[n]).unwrap(),
+        false => DeviceAddress::local(&near(n)).unwrap(),
+    }
 }
 
 /// AI `input` of device `n`.
@@ -64,7 +77,7 @@ pub(super) fn point(n: u8, input: u32) -> Point {
 
 /// How one device answers: at once, by default, for every Analog Input it is
 /// asked for.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Device {
     /// It answers nothing.
     pub(super) silent: bool,
@@ -72,6 +85,11 @@ pub(super) struct Device {
     pub(super) loses: Silent,
     /// How it fails the question which instance it is.
     pub(super) unnamed: Unnamed,
+    /// The Analog Inputs it doesn't have.
+    pub(super) missing: Vec<u32>,
+    /// It fails so each ReadPropertyMultiple with more than so many octets of
+    /// service data.
+    pub(super) above: Option<(usize, Failure)>,
     /// It answers this late.
     pub(super) late: Duration,
     /// It refuses every subscription, but no cancel.
@@ -119,8 +137,21 @@ impl Site {
         requests: RequestSettings,
         limits: RequestLimits,
     ) -> Self {
+        let devices: Vec<u8> = (1..=devices).collect();
+        Self::start_with(&devices, options, requests, limits).await
+    }
+
+    /// The devices of these numbers, each where [`station`] says, all in the
+    /// client's table.
+    pub(super) async fn start_with(
+        devices: &[u8],
+        options: WatchOptions,
+        requests: RequestSettings,
+        limits: RequestLimits,
+    ) -> Self {
         let state = Arc::new(Mutex::new(Devices::default()));
-        state.locked().by = (1..=devices).map(|n| (n, Device::default())).collect();
+        let made = devices.iter().map(|n| (*n, Device::default()));
+        state.locked().by = made.collect();
         let (inbox, inbound) = mpsc::channel(256);
         let played = Arc::clone(&state);
         let replies = inbox.clone();
@@ -144,7 +175,11 @@ impl Site {
         };
         let low = BACnetClient::start_with_options(config, transport, ClientOptions::default());
         let low = low.await.unwrap();
-        for n in 1..=devices {
+        for &n in devices {
+            if n >= NEAR {
+                low.add_device(2000 + u32::from(n), &near(n)).await.unwrap();
+                continue;
+            }
             let device = RoutedDeviceConfig {
                 instance: 2000 + u32::from(n),
                 router_mac: ROUTERS[0].to_vec(),
@@ -236,16 +271,25 @@ impl Devices {
     /// The answer to `frame`, and how late it goes.
     fn answer(&mut self, frame: &SentFrame) -> Option<(Duration, ReceivedNpdu)> {
         let npdu = frame.decode_npdu();
-        let to = npdu.destination.filter(|to| to.network == NETWORK)?;
-        let &[n] = to.mac_address.as_slice() else {
-            return None;
+        let n = match npdu.destination {
+            Some(to) => match to.mac_address.as_slice() {
+                &[n] if to.network == NETWORK => n,
+                _ => return None,
+            },
+            None => *self
+                .by
+                .keys()
+                .find(|n| **n >= NEAR && near(**n) == frame.mac[..])?,
         };
         // An unsegmented confirmed request.
         let &[kind, _, invoke, service, ref data @ ..] = &npdu.payload[..] else {
             return None;
         };
         let device = self.by.get_mut(&n).filter(|_| kind >> 4 == 0)?;
-        let via = ROUTERS.iter().position(|router| *router == frame.mac[..])?;
+        let via = match n < NEAR {
+            true => ROUTERS.iter().position(|router| *router == frame.mac[..])?,
+            false => device.via,
+        };
         let lost =
             self.cut || device.silent || device.via != via || device.loses.takes(service, data);
         self.sent.push(Sent {
@@ -261,14 +305,18 @@ impl Devices {
         if lost {
             return None;
         }
-        if let Some(failure) = device.unnamed.fails(service, data) {
+        let above = device
+            .above
+            .filter(|(most, _)| service == RPM && data.len() > *most);
+        let failure = device.unnamed.fails(service, data);
+        if let Some(failure) = failure.or(above.map(|(_, failure)| failure)) {
             let apdu = failure.apdu(invoke, service).into();
             return Some((device.late, from_station(n, via, apdu)));
         }
         let mut apdu = BytesMut::from(&[0x30, invoke, service][..]);
         match service {
-            RP => read(&mut apdu, n, data)?,
-            RPM => read_multiple(&mut apdu, n, data)?,
+            RP => read(&mut apdu, (n, &device.missing), data)?,
+            RPM => read_multiple(&mut apdu, (n, &device.missing), data)?,
             SUBSCRIBE_COV => {
                 let asked = SubscribeCOVRequest::decode(data).ok()?;
                 let refused = device.refuses_cov && !asked.is_cancellation();
@@ -298,8 +346,16 @@ impl Devices {
     }
 }
 
-/// One datagram from its router that carries `apdu` from device `n`.
+/// One datagram from its router that carries `apdu` from device `n`, or from
+/// itself if it is on the client's network.
 fn from_station(n: u8, via: usize, apdu: Bytes) -> ReceivedNpdu {
+    if n >= NEAR {
+        let npdu = Npdu {
+            payload: apdu,
+            ..Npdu::default()
+        };
+        return from(MacAddr::from_slice(&near(n)), &npdu);
+    }
     let npdu = Npdu {
         source: Some(NpduAddress {
             network: NETWORK,
@@ -323,19 +379,28 @@ fn no_way(via: usize) -> ReceivedNpdu {
 }
 
 fn from_router(via: usize, npdu: &Npdu) -> ReceivedNpdu {
-    let mut buf = BytesMut::new();
-    encode_npdu(&mut buf, npdu).unwrap();
-    ReceivedNpdu::unverified(buf.freeze(), router(via), false, Vec::new(), None)
+    from(router(via), npdu)
 }
 
-/// Device `n`'s value of `property` of `object`, and the object as it names
-/// it, or its refusal.
+fn from(mac: MacAddr, npdu: &Npdu) -> ReceivedNpdu {
+    let mut buf = BytesMut::new();
+    encode_npdu(&mut buf, npdu).unwrap();
+    ReceivedNpdu::unverified(buf.freeze(), mac, false, Vec::new(), None)
+}
+
+/// The value of `property` of `object` in device `n`, which has no Analog
+/// Input of `missing`, and the object as it names it, or its refusal.
 fn value(
-    n: u8,
+    (n, missing): (u8, &[u32]),
     object: ObjectIdentifier,
     property: PropertyIdentifier,
 ) -> (ObjectIdentifier, Result<BytesMut, (ErrorClass, ErrorCode)>) {
     let mut value = BytesMut::new();
+    let is_input = object.object_type() == ObjectType::ANALOG_INPUT;
+    if is_input && missing.contains(&object.instance_number()) {
+        let refusal = (ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT);
+        return (object, Err(refusal));
+    }
     let own = oid(ObjectType::DEVICE, 2000 + u32::from(n));
     let named = match object.object_type() == ObjectType::DEVICE {
         true if object.instance_number() == ObjectIdentifier::WILDCARD_INSTANCE => own,
@@ -369,7 +434,7 @@ fn refuse(apdu: &mut BytesMut, class: ErrorClass, code: ErrorCode) {
     primitives::encode_app_enumerated(apdu, code.to_raw().into());
 }
 
-fn read(apdu: &mut BytesMut, n: u8, data: &[u8]) -> Option<()> {
+fn read(apdu: &mut BytesMut, n: (u8, &[u32]), data: &[u8]) -> Option<()> {
     let asked = ReadPropertyRequest::decode(data).ok()?;
     match value(n, asked.object_identifier, asked.property_identifier) {
         (object_identifier, Ok(value)) => ReadPropertyACK {
@@ -387,7 +452,7 @@ fn read(apdu: &mut BytesMut, n: u8, data: &[u8]) -> Option<()> {
     }
 }
 
-fn read_multiple(apdu: &mut BytesMut, n: u8, data: &[u8]) -> Option<()> {
+fn read_multiple(apdu: &mut BytesMut, n: (u8, &[u32]), data: &[u8]) -> Option<()> {
     let asked = ReadPropertyMultipleRequest::decode(data).ok()?;
     let specs = asked.list_of_read_access_specs.into_iter();
     let results = specs.map(|spec| {

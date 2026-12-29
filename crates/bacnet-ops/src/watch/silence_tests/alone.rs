@@ -241,14 +241,17 @@ async fn a_question_that_rode_with_a_lost_poll_is_a_probe_if_it_was_answered() {
         settle().await;
         case.lab.stop().await;
 
-        // A device the client knows isn't asked by a start, but by a poll.
+        // The first reads of a device never asked it are lost with it, and
+        // the points then asked alone.
         let case = Case::start(3, polling(), requests).await;
         let from = Instant::now();
         case.lab.silent(|silent| silent.wildcard = true);
         let leases = case.watch(3);
-        wait(EVERY, "started", || all_live(&leases)).await;
+        wait(case.first() + TICK, "started", || all_live(&leases)).await;
         live(&leases.iter().collect::<Vec<_>>(), 2 * MINUTE).await;
-        assert!(!case.lab.lost(from).is_empty(), "a poll was lost");
+        let lost = case.lab.lost(from).into_iter();
+        let polls = lost.filter(|lost| lost.at > from + case.first());
+        assert!(polls.count() > 0, "a poll was lost");
         drop(leases);
         case.lab.stop().await;
     }
