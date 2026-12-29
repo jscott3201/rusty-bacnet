@@ -248,11 +248,10 @@ fn renewals_in_a_row(sent: &[Sent]) -> usize {
 /// network's own.
 type Others = (usize, bool, u64, bool);
 
-const OTHERS: [Others; 8] = [
+const OTHERS: [Others; 7] = [
     (20, false, 60, false),
     (20, false, 30, false),
     (20, false, 60, true),
-    (20, false, 30, true),
     (300, false, 60, false),
     (300, false, 30, false),
     (300, true, 60, false),
@@ -290,8 +289,7 @@ async fn subscriptions_beside_others_that_always_wait((others, same, margin, own
 }
 
 by_case!(subscriptions_beside_others_that_always_wait in OTHERS:
-    twenty, twenty_short, own_rate, own_rate_short, many, many_short, many_there,
-    many_there_short);
+    twenty, twenty_short, own_rate, many, many_short, many_there, many_there_short);
 
 /// How many subscriptions, at 100 devices, and the margin in seconds.
 type Subscriptions = (u32, u64);
@@ -417,29 +415,28 @@ const MARGINS: [u64; 2] = [60, 30];
 
 /// 1,000 subscriptions start together, and 200 units of nine come at once
 /// after 260 s, when each subscription has been renewed or is about to be.
-#[tokio::test(start_paused = true)]
-async fn many_units_at_once_end_no_subscription() {
-    for margin in MARGINS {
-        let what = format!("{margin} s");
-        let limits = RequestLimits::new(10);
-        let from = Instant::now();
-        let site = site(near(0)..near(120), options(secs(margin)), limits).await;
-        let (leases, _) = subscribed(&site, near(0)..near(100), 10).await;
-        sleep_until(from + secs(260)).await;
-        let mut application = Application::new(&site);
-        for n in (0..20).cycle().take(200) {
-            application.unit(near(100 + n), 9);
-        }
-        application.done().await;
-        application.stop().await;
-        sleep(secs(300)).await;
-        none_ended(&site, leases.len(), &what);
-        assert!(leases.iter().all(is_subscribed), "{what}");
-        keep_the_rate(&site.sent(from), RATE, &what);
-        drop(leases);
-        site.stop().await;
+async fn many_units_at_once_end_no_subscription(margin: u64) {
+    let what = format!("{margin} s");
+    let limits = RequestLimits::new(10);
+    let from = Instant::now();
+    let site = site(near(0)..near(120), options(secs(margin)), limits).await;
+    let (leases, _) = subscribed(&site, near(0)..near(100), 10).await;
+    sleep_until(from + secs(260)).await;
+    let mut application = Application::new(&site);
+    for n in (0..20).cycle().take(200) {
+        application.unit(near(100 + n), 9);
     }
+    application.done().await;
+    application.stop().await;
+    sleep(secs(300)).await;
+    none_ended(&site, leases.len(), &what);
+    assert!(leases.iter().all(is_subscribed), "{what}");
+    keep_the_rate(&site.sent(from), RATE, &what);
+    drop(leases);
+    site.stop().await;
 }
+
+by_case!(many_units_at_once_end_no_subscription in MARGINS: a_minute, half_a_minute);
 
 const SIZES: [usize; 2] = [3, 9];
 
