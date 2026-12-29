@@ -42,7 +42,7 @@ pub struct AccessZoneObject {
     oid: ObjectIdentifier,
     name: String,
     description: String,
-    global_identifier: u64,
+    global_identifier: u32,
     /// Occupancy_Count and Reliability as served: the zone's own, or a
     /// client's simulation while Out_Of_Service is TRUE.
     state: ZoneState,
@@ -248,7 +248,7 @@ impl BACnetObject for AccessZoneObject {
                 Ok(PropertyValue::Enumerated(self.state.reliability.to_raw()))
             }
             p if p == PropertyIdentifier::GLOBAL_IDENTIFIER => {
-                Ok(PropertyValue::Unsigned(self.global_identifier))
+                Ok(PropertyValue::Unsigned(self.global_identifier.into()))
             }
             p if p == PropertyIdentifier::OCCUPANCY_COUNT => {
                 Ok(PropertyValue::Unsigned(self.state.occupancy_count))
@@ -318,12 +318,11 @@ impl BACnetObject for AccessZoneObject {
         }
         match property {
             p if p == PropertyIdentifier::GLOBAL_IDENTIFIER => {
-                if let PropertyValue::Unsigned(v) = value {
-                    self.global_identifier = v;
-                    Ok(())
-                } else {
-                    Err(common::invalid_data_type_error())
-                }
+                let PropertyValue::Unsigned(raw) = value else {
+                    return Err(common::invalid_data_type_error());
+                };
+                self.global_identifier = common::u64_to_u32(raw)?;
+                Ok(())
             }
             _ => Err(common::unhandled_write_error(
                 self.property_metadata().as_ref(),
