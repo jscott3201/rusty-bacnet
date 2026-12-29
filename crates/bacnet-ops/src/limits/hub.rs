@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::pace::never;
-use super::path::{Note, Rank};
+use super::path::Rank;
 use super::queue::{Ask, PathTurn};
 use super::{RequestLimits, TogetherError, Turn, account, paid};
 use crate::device::DeviceAddress;
@@ -154,13 +154,5 @@ impl Turn {
     /// a hub's, has: always `false` on the local network.
     pub(crate) fn unit_waits(&self) -> bool {
         self.path.as_ref().is_some_and(PathTurn::unit_waits)
-    }
-
-    /// The device left the hub's request, which went, unanswered: behind a
-    /// router the next one to a device in doubt waits.
-    pub(crate) fn unanswered(&self) {
-        if let Some(path) = &self.path {
-            path.note(Note::Unanswered(Instant::now()));
-        }
     }
 }

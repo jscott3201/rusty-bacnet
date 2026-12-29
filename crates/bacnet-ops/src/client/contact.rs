@@ -458,10 +458,10 @@ where
     let sending = tries::sending();
     let job = Job::current().filter(|_| !device.is_local());
     let Some(job) = job else {
-        let _turn = limits.turn(device).await?;
+        let turn = limits.turn(device).await?;
         return match sending {
-            Some((tries, attempts)) => tries.count(attempts, request()).await,
-            None => request().await,
+            Some((tries, attempts)) => turn.send(tries.count(attempts, request())).await,
+            None => turn.send(request()).await,
         };
     };
     let contact = job.contact(device);
@@ -516,10 +516,9 @@ where
         };
         sent = attempts.most(contact.budget).saturating_add(sent).get();
         let last = turns.is_none() || sent >= budget;
-        let came = tries.count(attempts, request()).await;
+        let came = turn.send(tries.count(attempts, request())).await;
         match &came {
             Err(error) if unreachable(error) => {
-                turn.unanswered();
                 contact.missed(job.kind);
                 if !quiet && (last || !unheard) {
                     contact.doubt();
