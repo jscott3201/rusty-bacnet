@@ -1,4 +1,5 @@
-"""A client, and a server, on a router's own application entity (#2071).
+"""A client alone on a router's own application port (#2071). A node there,
+a client and a Device, is in test_node_router.py (#3191).
 
 Every network is a B/IP port on 127.0.0.1 with its own UDP port, so each
 device reaches its network as a foreign device of the router's BBMD port,
@@ -31,36 +32,30 @@ async def cleanup(method):
 class RouterApplicationSurfaceTests(unittest.TestCase):
     def test_keywords_are_checked_before_any_io(self):
         ports = [bbmd_port(1)]
-        self.assertIsNone(rb.BACnetRouter(ports).application)
-        client_router = rb.BACnetRouter(ports, application="client")
-        split = rb.BACnetRouter(ports, application="client_and_server")
-        self.assertEqual(client_router.application, "client")
-        self.assertEqual(split.application, "client_and_server")
-        with self.assertRaisesRegex(ValueError, "application must be"):
-            rb.BACnetRouter(ports, application="server")
+        self.assertIs(rb.BACnetRouter(ports).application, False)
+        self.assertIs(rb.BACnetRouter(ports, application=False).application, False)
+        router = rb.BACnetRouter(ports, application=True)
+        self.assertIs(router.application, True)
+        # The names of the two-port form are gone, None included.
+        for gone in ("client", "client_and_server", None):
+            with self.subTest(application=gone):
+                with self.assertRaises(TypeError):
+                    rb.BACnetRouter(ports, application=gone)
         with self.assertRaises(TypeError):
-            rb.BACnetRouter(ports, "client")  # keyword only
+            rb.BACnetRouter(ports, True)  # keyword only
         with self.assertRaisesRegex(ValueError, "needs router="):
             rb.BACnetClient(transport="router")
         # A router has a port, so its application has a network to be on.
         with self.assertRaisesRegex(ValueError, "between 1 and 255 ports"):
-            rb.BACnetRouter([], application="client")
+            rb.BACnetRouter([], application=True)
         with self.assertRaisesRegex(ValueError, "only to transport='router'"):
-            rb.BACnetClient(router=client_router)
-        with self.assertRaisesRegex(ValueError, "only to transport='router'"):
-            rb.BACnetServer(1, router=split)
-        with self.assertRaisesRegex(ValueError, "this router has no application"):
+            rb.BACnetClient(router=router)
+        with self.assertRaisesRegex(
+                ValueError, r"a client on the router needs BACnetRouter\(..., application=True\)"):
             rb.BACnetClient(transport="router", router=rb.BACnetRouter(ports))
-        with self.assertRaisesRegex(ValueError, "this router has 'client'"):
-            rb.BACnetServer(1, transport="router", router=client_router)
-        # A split entity forgets a request 60 seconds after its last activity.
-        with self.assertRaisesRegex(ValueError, "apdu_timeout_ms must be under 60000"):
-            rb.BACnetClient(transport="router", router=split, apdu_timeout_ms=60000)
-        with self.assertRaisesRegex(ValueError, "apdu_segment_timeout_ms must be under 60000"):
-            rb.BACnetServer(1, transport="router", router=split, apdu_segment_timeout_ms=60000)
-        rb.BACnetClient(transport="router", router=client_router, apdu_timeout_ms=60000)
-        rb.BACnetClient(transport="router", router=split, apdu_timeout_ms=59999)
-        rb.BACnetServer(1, transport="router", router=split)
+        # A timeout of 60 seconds or more is as good as another.
+        rb.BACnetClient(transport="router", router=router, apdu_timeout_ms=60000)
+        rb.BACnetClient(transport="router", router=router, apdu_timeout_ms=600000)
 
 
 class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
@@ -90,7 +85,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         return device.entry.source_network
 
     async def test_the_client_reads_a_device_on_each_attached_network(self):
-        router = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application="client")
+        router = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application=True)
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         ports = await router.ports()
@@ -111,7 +106,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_who_is_to_one_attached_network_finds_its_devices(self):
         # A Who-Is naming one of the router's networks reaches that
         # network's devices only.
-        router = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application="client")
+        router = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application=True)
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         ports = await router.ports()
@@ -131,7 +126,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         # not, and the router passes them no further, so the device on
         # network 7, behind a second router on network 5, isn't asked.
         near = rb.BACnetRouter([bbmd_port(1), bbmd_port(5, isolated=True),
-                                bbmd_port(6, isolated=True)], application="client")
+                                bbmd_port(6, isolated=True)], application=True)
         await near.start()
         self.addAsyncCleanup(cleanup, near.close)
         near_ports = await near.ports()
@@ -206,7 +201,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(heard(), reached)
 
     async def test_the_client_reads_a_device_behind_a_second_router(self):
-        near = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application="client")
+        near = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application=True)
         await near.start()
         self.addAsyncCleanup(cleanup, near.close)
         near_ports = await near.ports()
@@ -237,42 +232,16 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(routes[7].is_direct)
         self.assertEqual(routes[7].next_hop, far_ports[0].mac)
 
-    async def test_a_server_and_a_client_share_the_entity(self):
-        router = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)],
-                                 application="client_and_server")
-        await router.start()
-        self.addAsyncCleanup(cleanup, router.close)
-        ports = await router.ports()
-        hosted = rb.BACnetServer(BASE + 100, transport="router", router=router)
-        hosted.add_analog_input(0, "Hosted sensor", 62, 42.25)
-        await hosted.start()
-        self.addAsyncCleanup(cleanup, hosted.stop)
-        await self.device(BASE + 5, ports[1].address, 25.5)
-        client = await self.router_client(router)
-        remote = rb.BACnetClient(interface="127.0.0.1", port=0,
-                                 foreign_device=rb.ForeignDevice(ports[0].address, ttl=60))
-        await remote.__aenter__()
-        self.addAsyncCleanup(cleanup, remote.stop)
-        await accepted_registration(remote)
-        self.assertEqual(await self.find(client, BASE + 5), 5)
-        # Both at once: the remote client reads the router's server at the
-        # router's address on network 1, while the router's client reads
-        # the device on network 5.
-        hosted_value, remote_value = await asyncio.wait_for(asyncio.gather(
-            remote.read_property(ports[0].address, AI0, PV),
-            client.read_property_from_device(BASE + 5, AI0, PV),
-        ), 10)
-        self.assertAlmostEqual(hosted_value.value, 42.25)
-        self.assertAlmostEqual(remote_value.value, 25.5)
-        # The hosted server answers Who-Is too, at the router's address.
-        [found] = await eventually(lambda: remote.discover(
-            wait=1.0, low=BASE + 100, high=BASE + 100), seconds=10)
-        self.assertEqual(found.entry.mac_address, ports[0].mac)
-        self.assertIsNone(found.entry.source_network)
-        self.assertEqual((found.network, found.address), (0, ports[0].address))
+    async def test_a_server_runs_on_a_router_only_in_a_node(self):
+        router = rb.BACnetRouter([bbmd_port(1)], application=True)
+        with self.assertRaisesRegex(TypeError, "unexpected keyword"):
+            rb.BACnetServer(1, router=router)
+        with self.assertRaisesRegex(
+                RuntimeError, "unknown transport: 'router'. Use 'bip', 'ipv6', 'sc' or 'mstp'"):
+            await rb.BACnetServer(1, transport="router").start()
 
-    async def test_one_stack_per_role_per_router_start(self):
-        router = rb.BACnetRouter([bbmd_port(1)], application="client")
+    async def test_one_client_per_router_start(self):
+        router = rb.BACnetRouter([bbmd_port(1)], application=True)
         client = rb.BACnetClient(transport="router", router=router)
         with self.assertRaisesRegex(RuntimeError, "router not started"):
             await client.__aenter__()
@@ -280,7 +249,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(cleanup, router.close)
         await client.__aenter__()
         second = rb.BACnetClient(transport="router", router=router)
-        with self.assertRaisesRegex(RuntimeError, "already taken"):
+        with self.assertRaisesRegex(RuntimeError, "already taken.*restart the router"):
             await second.__aenter__()
         await client.stop()
         # The port ended with the client; the next router start makes another.
@@ -291,32 +260,12 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         await client.__aenter__()
         await client.stop()
 
-    async def test_a_refused_registration_leaves_the_port_for_the_next(self):
-        router = rb.BACnetRouter([bbmd_port(1)], application="client_and_server")
-        await router.start()
-        self.addAsyncCleanup(cleanup, router.close)
-        broken = rb.BACnetServer(BASE + 200, transport="router", router=router)
-        broken.add_analog_input(0, "Same name", 62, 1.0)
-        # Every builder refuses a name in use at the call (#2711, #2748), so
-        # no start is refused over one; the refused server is never started
-        # and the router's port stays free.
-        with self.assertRaisesRegex(ValueError, "duplicate object name"):
-            broken.add_file(1, "Same name")
-        hosted = rb.BACnetServer(BASE + 201, transport="router", router=router)
-        hosted.add_analog_input(0, "Hosted sensor", 62, 3.0)
-        await hosted.start()
-        self.addAsyncCleanup(cleanup, hosted.stop)
-        # The port went to the server that started, and only once.
-        late = rb.BACnetServer(BASE + 202, transport="router", router=router)
-        with self.assertRaisesRegex(RuntimeError, "already taken"):
-            await late.start()
-
     async def test_a_routing_table_query_is_refused_by_the_link_not_its_argument(self):
         # The router's application carries APDUs only; network messages are
         # the router's own. Its link refuses a routing-table query whatever
         # the router named, so the call raises BacnetError, not ValueError
         # (#1833).
-        router = rb.BACnetRouter([bbmd_port(1)], application="client")
+        router = rb.BACnetRouter([bbmd_port(1)], application=True)
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         [port] = await router.ports()
@@ -326,7 +275,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIsInstance(caught.exception, ValueError)
 
     async def test_closing_the_router_fails_the_client_cleanly(self):
-        router = rb.BACnetRouter([bbmd_port(1)], application="client")
+        router = rb.BACnetRouter([bbmd_port(1)], application=True)
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         [port] = await router.ports()
@@ -349,7 +298,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(client.stop(), 10)
 
     async def test_a_dropped_router_leaves_the_client_failing_cleanly(self):
-        router = rb.BACnetRouter([bbmd_port(1)], application="client")
+        router = rb.BACnetRouter([bbmd_port(1)], application=True)
         await router.start()
         client = await self.router_client(router)
         del router

@@ -1,5 +1,5 @@
 //! Actual multiport activity belongs to the admitted native session.
-use super::application::{Application, Slots};
+use super::application::Slot;
 use super::config::{PortConfig, RouterSettings};
 use super::counters::Snapshot;
 use super::lifecycle::Session;
@@ -10,12 +10,13 @@ use bacnet_types::error::Error;
 
 pub(super) struct NativeSession {
     configs: Vec<PortConfig>,
-    application: Application,
+    /// Whether each start parks an application port.
+    application: bool,
     /// The router's own options, applied at each start (#2725).
     settings: RouterSettings,
     pub router: Option<BACnetRouter>,
-    /// The application ports this start made, until their stacks take them.
-    pub slots: Slots,
+    /// The application port this start made, until a stack takes it.
+    pub slot: Slot,
 }
 
 impl NativeSession {
@@ -23,23 +24,19 @@ impl NativeSession {
     pub(super) fn from_started(router: BACnetRouter) -> Self {
         Self {
             configs: Vec::new(),
-            application: Application::None,
+            application: false,
             settings: RouterSettings::default(),
             router: Some(router),
-            slots: Slots::default(),
+            slot: Slot::default(),
         }
     }
-    pub fn new(
-        configs: Vec<PortConfig>,
-        application: Application,
-        settings: RouterSettings,
-    ) -> Self {
+    pub fn new(configs: Vec<PortConfig>, application: bool, settings: RouterSettings) -> Self {
         Self {
             configs,
             application,
             settings,
             router: None,
-            slots: Slots::default(),
+            slot: Slot::default(),
         }
     }
     pub fn ports(&self) -> Vec<PyRouterPortInfo> {
@@ -95,15 +92,15 @@ impl Session for NativeSession {
             .collect();
         let started = BACnetRouter::start(ports, self.settings.router_options()).await?;
         // The network-control receiver stays internal: none was asked for.
-        let (router, slots) = Slots::split(self.application, started);
+        let (router, slot) = Slot::park(self.application, started);
         self.router = Some(router);
-        self.slots = slots;
+        self.slot = slot;
         Ok(())
     }
     async fn stop(&mut self) -> Result<(), RouterStopError> {
         let stopped = self.router.as_mut().unwrap().stop().await;
-        // Ports no stack took end with this start.
-        self.slots = Slots::default();
+        // A port no stack took ends with this start.
+        self.slot = Slot::default();
         stopped
     }
 }

@@ -80,7 +80,6 @@ impl BACnetServer {
         sc_control_rate_limit=None,
         on_reinitialize=None,
         after_reinitialize=None,
-        router=None,
         protocol_revision=22,
         sc_key_exchange=None,
         sc_peer_chain_limit=None,
@@ -169,7 +168,6 @@ impl BACnetServer {
         sc_control_rate_limit: Option<(u32, u32)>,
         on_reinitialize: Option<&Bound<'_, PyAny>>,
         after_reinitialize: Option<&Bound<'_, PyAny>>,
-        router: Option<PyRef<'_, crate::router::PyBACnetRouter>>,
         protocol_revision: i128,
         sc_key_exchange: Option<&str>,
         sc_peer_chain_limit: Option<usize>,
@@ -187,13 +185,6 @@ impl BACnetServer {
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
         // The claimed Protocol_Revision, one of the ladder (#2846).
         let protocol_revision = crate::protocol_revision::parse(protocol_revision)?;
-        let router = crate::router::application::stack_router(
-            transport,
-            router,
-            crate::router::application::Role::Server,
-            apdu_segment_timeout_ms,
-            "apdu_segment_timeout_ms",
-        )?;
         let sc_npdu_admission_policy =
             crate::sc_npdu::policy(transport, sc_npdu_per_origin_limit, sc_control_rate_limit)?;
         let segmentation_supported = super::constructor_budgets::segmentation(
@@ -351,7 +342,6 @@ impl BACnetServer {
             pending_objects: Arc::new(std::sync::Mutex::new(Vec::new())),
             pending_forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
-            router,
             reserved: Vec::new(),
         })
     }

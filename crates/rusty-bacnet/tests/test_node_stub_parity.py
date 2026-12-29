@@ -32,7 +32,11 @@ LINKS = {
     "mstp": ["serial_port", "mac", "baud", "max_master", "max_info_frames",
              "extended_frames", "echo", "echo_grace_ms", "transmit_latency_pad_ms",
              "usage_timeout_ms", "reply_timeout_ms"],
+    "router": [],
 }
+# The positional arguments a constructor takes before device_instance: the
+# router a node runs on is an object, not a setting of a link.
+LEADING = {"router": ["router"]}
 # The class whose keyword each link keyword reads as, and its prefix there.
 LINK_CLASSES = {"sc": (ScEndpoint, "sc_"), "mstp": (MstpEndpoint, "mstp_")}
 # BACnetClient's alone, and BACnetServer's alone.
@@ -52,7 +56,7 @@ SERVER_NOT_SHARED = {
     "transport", "ipv6_interface", "serial_port", "registered_network_port",
     "device_storage_path", "share_port_by_address", "share_wildcard_port",
     "segmentation_supported", "apdu_segment_timeout_ms", "bbmd", "foreign_device",
-    "multicast", "router", "protocol_revision", "reconnect",
+    "multicast", "protocol_revision", "reconnect",
 }
 
 
@@ -69,15 +73,18 @@ class NodeStubParityTests(unittest.TestCase):
             with self.subTest(constructor=name):
                 constructor = getattr(BACnetNode, name)
                 runtime = list(inspect.signature(constructor).parameters)
-                self.assertEqual(runtime[:2 + len(link)], ["device_instance", *link, "silent"])
+                leading = [*LEADING.get(name, []), "device_instance"]
+                self.assertEqual(runtime[:len(leading) + len(link) + 1],
+                                 [*leading, *link, "silent"])
                 method = stub_method(classes["BACnetNode"], name)
                 self.assertTrue(any(isinstance(decorator, ast.Name) and decorator.id == "classmethod"
                                     for decorator in method.decorator_list))
                 self.assertEqual(runtime_arg_kinds(constructor), stub_arg_kinds(method))
-                # Every keyword but device_instance is keyword-only.
+                # Every keyword past device_instance is keyword-only.
                 kinds = dict(runtime_arg_kinds(constructor))
-                self.assertEqual(kinds.pop("device_instance"),
-                                 inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                for argument in leading:
+                    self.assertEqual(kinds.pop(argument),
+                                     inspect.Parameter.POSITIONAL_OR_KEYWORD)
                 self.assertEqual(set(kinds.values()), {inspect.Parameter.KEYWORD_ONLY})
 
     def test_the_constructors_share_every_group_but_the_link(self):
@@ -86,6 +93,7 @@ class NodeStubParityTests(unittest.TestCase):
         bip = groups["bip"]
         self.assertEqual(groups["ipv6"], bip)
         self.assertEqual(groups["mstp"], bip)
+        self.assertEqual(groups["router"], bip)
         self.assertEqual(groups["sc"], [name for name in bip if name != "device_uuid"])
         self.assertEqual(bip[:len(DEVICE)], DEVICE)
         self.assertEqual(bip[-len(CLIENT):], CLIENT)

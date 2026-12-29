@@ -120,8 +120,8 @@ pub(crate) fn link_hint(reason: String) -> String {
 /// the send itself would fail with the router's refusal.
 fn no_one_network(shown: &str) -> PyErr {
     PyValueError::new_err(format!(
-        "a client on transport='router' is on each of the router's networks, so the local \
-         address {shown} names no one station: name the station with its network \
+        "a client on a router is on each of the router's networks, so the local address \
+         {shown} names no one station: name the station with its network \
          ('5:0x0A000001BAC0'), or the device by its network and instance ('5:1234')"
     ))
 }

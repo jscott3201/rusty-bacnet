@@ -290,7 +290,7 @@ fn real_python_context_preserves_sentinel_while_failed_cleanup_blocks_restart() 
                             mode: bacnet_transport::bip::BipMode::Normal,
                             isolated: false,
                         }],
-                        application: super::application::Application::None,
+                        application: false,
                         settings: super::config::RouterSettings::default(),
                         lifecycle,
                         event_loop: std::sync::Mutex::new(None),

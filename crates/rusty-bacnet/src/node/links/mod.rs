@@ -1,6 +1,7 @@
 //! `BACnetNode`'s constructors, one per link (#2617, design note §8.1):
-//! `BACnetNode.bip(...)`, `.ipv6(...)`, `.sc(...)` and `.mstp(...)`. Each
-//! takes its link's keywords, unprefixed, and the keyword groups every link
+//! `BACnetNode.bip(...)`, `.ipv6(...)`, `.sc(...)`, `.mstp(...)` and
+//! `.router(...)`, on a `BACnetRouter`'s own application port. Each takes
+//! its link's keywords, unprefixed, and the keyword groups every link
 //! shares (§8.2): the Device's, `BACnetServer`'s server keywords and
 //! `BACnetClient`'s high-level ones. One macro writes the shared groups
 //! into each constructor ([`constructors`]), so they keep one list of names
@@ -10,6 +11,7 @@ use std::net::Ipv4Addr;
 
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::link::{Bip6Link, BipLink, MstpLink, Prebuilt};
+use bacnet_network::router::RouterApplicationPort;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bip6::{Bip6Transport, Bip6Vmac};
 use bacnet_transport::port::TransportPort;
@@ -29,6 +31,7 @@ mod ipv6;
 pub(crate) mod mstp;
 #[cfg(test)]
 mod mstp_tests;
+mod router;
 pub(crate) mod sc;
 #[cfg(test)]
 pub(crate) mod test_serial;
@@ -45,16 +48,18 @@ pub(crate) enum NodeLink {
     Ipv6(ipv6::Ipv6Node),
     Sc(Box<sc::ScNode>),
     Mstp(Box<mstp::MstpLinkSettings>),
+    Router(Box<router::RouterNode>),
 }
 
 /// A link opened for one start, before the start puts any object in the
-/// node's database: a BACnet/SC hub dialed, an MS/TP serial port open. The
-/// IP links bind when the node starts.
+/// node's database: a BACnet/SC hub dialed, an MS/TP serial port open, a
+/// router's application port taken. The IP links bind when the node starts.
 pub(crate) enum OpenedLink {
     Bip(BipLink),
     Ipv6(Bip6Link),
     Sc(Box<Prebuilt<ScTransport<TlsWebSocket>>>),
     Mstp(MstpLink<mstp::LinkSerial>),
+    Router(Box<Prebuilt<RouterApplicationPort>>),
 }
 
 impl NodeLink {
@@ -66,6 +71,7 @@ impl NodeLink {
             Self::Ipv6(_) => "ipv6",
             Self::Sc(_) => "sc",
             Self::Mstp(_) => "mstp",
+            Self::Router(_) => "router",
         }
     }
 
@@ -76,6 +82,7 @@ impl NodeLink {
             Self::Ipv6(link) => format!("[{}]:{}", link.interface, link.port),
             Self::Sc(link) => format!("vmac={}", vmac_text(&link.settings.vmac())),
             Self::Mstp(link) => format!("station={}", link.station()),
+            Self::Router(link) => link.describe(),
         }
     }
 
@@ -84,7 +91,7 @@ impl NodeLink {
     pub(crate) fn bip_broadcast(&self) -> Option<Ipv4Addr> {
         match self {
             Self::Bip(link) => Some(link.broadcast),
-            Self::Ipv6(_) | Self::Sc(_) | Self::Mstp(_) => None,
+            Self::Ipv6(_) | Self::Sc(_) | Self::Mstp(_) | Self::Router(_) => None,
         }
     }
 
@@ -93,7 +100,7 @@ impl NodeLink {
     pub(crate) fn sc_vmac(&self) -> Option<[u8; 6]> {
         match self {
             Self::Sc(link) => Some(link.settings.vmac()),
-            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) => None,
+            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) | Self::Router(_) => None,
         }
     }
 
@@ -102,7 +109,7 @@ impl NodeLink {
     pub(super) fn device_uuid(&self) -> Option<[u8; 16]> {
         match self {
             Self::Sc(link) => Some(link.settings.device_uuid()),
-            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) => None,
+            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) | Self::Router(_) => None,
         }
     }
 
@@ -111,7 +118,7 @@ impl NodeLink {
     pub(super) fn device_keywords(&self) -> &[(&'static str, bool)] {
         match self {
             Self::Sc(link) => &link.certificate_files,
-            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) => &[],
+            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) | Self::Router(_) => &[],
         }
     }
 
@@ -121,7 +128,7 @@ impl NodeLink {
     pub(super) fn sc_port_keywords(&self) -> Option<&crate::sc_port::ScPortKeywords> {
         match self {
             Self::Sc(link) => Some(&link.port),
-            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) => None,
+            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) | Self::Router(_) => None,
         }
     }
 
@@ -134,7 +141,9 @@ impl NodeLink {
                 link.check_max_apdu(max_apdu)?;
                 Ok(max_apdu)
             }
-            Self::Bip(_) | Self::Ipv6(_) | Self::Sc(_) => Ok(given.unwrap_or(MAX_APDU)),
+            Self::Bip(_) | Self::Ipv6(_) | Self::Sc(_) | Self::Router(_) => {
+                Ok(given.unwrap_or(MAX_APDU))
+            }
         }
     }
 
@@ -144,7 +153,7 @@ impl NodeLink {
     pub(crate) fn probe(&self) -> PyResult<()> {
         match self {
             Self::Bip(link) => link.probe(),
-            Self::Ipv6(_) | Self::Sc(_) | Self::Mstp(_) => Ok(()),
+            Self::Ipv6(_) | Self::Sc(_) | Self::Mstp(_) | Self::Router(_) => Ok(()),
         }
     }
 
@@ -158,23 +167,35 @@ impl NodeLink {
                 .local_receive_apdu_capacity(),
             Self::Sc(_) => sc::CAPACITY,
             Self::Mstp(link) => link.capacity(),
+            // Each port of a `BACnetRouter` here is a B/IP one, which
+            // carries a full APDU.
+            Self::Router(_) => MAX_APDU,
         }
     }
 
     /// Refuse the Network Port keywords, each with whether it was given, on
-    /// a link whose node has no Network Port object: MS/TP. They would be
-    /// taken and then do nothing (#2886).
+    /// a link whose node builds no Network Port object: MS/TP, and a
+    /// router, whose ports are several, each on a network of its own. They
+    /// would be taken and then do nothing (#2886).
     pub(super) fn check_port_keywords(&self, given: &[(&str, bool)]) -> PyResult<()> {
-        match (self, given.iter().find(|(_, given)| *given)) {
-            (Self::Mstp(_), Some((name, _))) => Err(PyValueError::new_err(format!(
+        let Some((name, _)) = given.iter().find(|(_, given)| *given) else {
+            return Ok(());
+        };
+        match self {
+            Self::Mstp(_) => Err(PyValueError::new_err(format!(
                 "{name} describes a Network Port, and a node on MS/TP has none"
             ))),
-            _ => Ok(()),
+            Self::Router(_) => Err(PyValueError::new_err(format!(
+                "{name} describes a node's one Network Port, and a node on a router has one per \
+                 router port: add each to node.server before the start, with \
+                 add_bip_network_port(..., network_number=...)"
+            ))),
+            Self::Bip(_) | Self::Ipv6(_) | Self::Sc(_) => Ok(()),
         }
     }
 
     /// `identity` with the Network Port that stands for this link; as it
-    /// is on MS/TP, which has none.
+    /// is on MS/TP and on a router, which have none.
     pub(super) fn with_port(
         &self,
         identity: DeviceIdentity,
@@ -197,7 +218,7 @@ impl NodeLink {
                     link.profile.clone(),
                 );
             }
-            Self::Mstp(_) => Ok(identity),
+            Self::Mstp(_) | Self::Router(_) => Ok(identity),
         };
         identity.map_err(|error| PyValueError::new_err(error.to_string()))
     }
@@ -214,7 +235,7 @@ impl NodeLink {
                     || link.interface == link.broadcast)
             }
             Self::Ipv6(link) => !(link.interface.is_unspecified() || link.interface.is_multicast()),
-            Self::Sc(_) | Self::Mstp(_) => {
+            Self::Sc(_) | Self::Mstp(_) | Self::Router(_) => {
                 return Err(PyValueError::new_err(
                     "registered_network_port needs a B/IP or B/IPv6 link: a node registers no \
                      Network Port on another",
@@ -239,12 +260,14 @@ impl NodeLink {
                 .map_err(|error| PyValueError::new_err(error.to_string())),
             Self::Sc(link) => Ok(AuditLink::Sc(link.settings.vmac())),
             Self::Mstp(link) => Ok(AuditLink::Mstp(link.station())),
+            Self::Router(_) => Ok(AuditLink::Router),
         }
     }
 
     /// Open the link for one start of the Device `instance`, or of a silent
     /// node: the one step of a start that can wait, for a BACnet/SC hub's
-    /// answer. Nothing of the node's is in it, so a start that fails or is
+    /// answer or for a router that is starting or closing. Nothing of the
+    /// node's is in it, so a start that fails or is
     /// cancelled here still has every object. A BACnet/SC link is checked
     /// against the `server` it will carry, and runs the certificates that
     /// server's storage holds, before it dials (#2852).
@@ -263,12 +286,14 @@ impl NodeLink {
                 ))
             }
             Self::Mstp(link) => OpenedLink::Mstp(link.open()?),
+            Self::Router(link) => OpenedLink::Router(Box::new(link.open().await?)),
         })
     }
 
     /// The running node's address: `"ip:port"` on B/IP, the VMAC as
     /// `"bip6:0x..."` on B/IPv6, which the node's client sends from, the
-    /// VMAC the link connected with on BACnet/SC, and the station on MS/TP.
+    /// VMAC the link connected with on BACnet/SC, the station on MS/TP, and
+    /// on a router its address on its first port.
     pub(crate) async fn local_address(
         &self,
         running: &Running,
@@ -297,6 +322,16 @@ impl NodeLink {
                 Some(vmac_text(&vmac))
             }
             Self::Mstp(_) => mac.first().map(ToString::to_string),
+            // The application port's MAC is the longest of the router's,
+            // the first among equals, and a `BACnetRouter` here has B/IP
+            // ports alone: so it is the first port's, written as that
+            // link writes one.
+            Self::Router(_) => {
+                let [a, b, c, d, high, low] = <[u8; 6]>::try_from(mac.as_slice()).ok()?;
+                let address = Ipv4Addr::new(a, b, c, d);
+                let port = u16::from_be_bytes([high, low]);
+                Some(std::net::SocketAddrV4::new(address, port).to_string())
+            }
         }
     }
 }
@@ -348,6 +383,16 @@ impl OpenedLink {
                     config,
                     served,
                     |builder, source| source.select(builder, |_| None, |mac| mac.first().copied()),
+                )
+                .await
+            }
+            Self::Router(link) => {
+                open(
+                    bacnet_endpoint::Node::builder(*link),
+                    config,
+                    served,
+                    // Its bindings are all routed ones.
+                    |builder, source| source.select(builder, |_| None, |_| None),
                 )
                 .await
             }
