@@ -8,7 +8,7 @@ use bacnet_types::error::Error;
 use tokio::time::Instant;
 
 use super::super::bare::{add, bare, entry, lab};
-use super::super::{Device, Holder, Mode};
+use super::super::{Device, Holder, Mode, Op};
 use super::{Job, MAKES_ROOM};
 use crate::client::REMEMBERED_FOR;
 use crate::client::contact::Kind;
@@ -75,6 +75,21 @@ async fn a_cancel_goes_beside_the_probes_only_while_there_are_any() {
         );
         drop(device);
     }
+    lab.stop().await;
+}
+
+/// With the last point of a silent device gone, its cancels and what was to
+/// tell whether it answers the service for that point go too: nothing is left
+/// to launch.
+#[tokio::test(start_paused = true)]
+async fn nothing_is_left_of_a_silent_device_without_points() {
+    let lab = lab(None).await;
+    let mut device = routed(&lab, 0);
+    device.went_silent("no answer");
+    device.ops.push_back(Op::Service(1));
+    device.drop_cancels();
+    assert!(device.ops.is_empty());
+    drop(device);
     lab.stop().await;
 }
 

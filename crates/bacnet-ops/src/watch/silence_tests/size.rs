@@ -214,7 +214,7 @@ async fn the_question_left_out_is_asked_an_hour_later() {
     case.lab.strange().await;
     let leases = case.watch(3);
     let all: Vec<&Lease> = leases.iter().collect();
-    tokio::time::sleep(EVERY * 2 + 2 * case.budget + 2 * case.one).await;
+    tokio::time::sleep(EVERY * 2 + case.budget + 2 * case.one).await;
     let from = Instant::now();
     live(&all, HOUR - Duration::from_secs(60)).await;
     assert_eq!(case.lab.lost(from), [], "left out");

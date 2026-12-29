@@ -94,14 +94,13 @@ async fn held_back(
 async fn no_ask_held_back_counts_as_a_silence() {
     let case = Case::start(4, polling(), REQUESTS[2]).await;
     case.lab.strange().await;
-    case.lab.silent(|silent| silent.wildcard = true);
+    case.lab.silent(|silent| {
+        silent.objects = vec![ai(2)];
+        silent.wildcard = true;
+    });
+    case.lab.quirks.late.lock().unwrap().all = case.one * 3 / 2;
     let (leases, scheduler, tasks) = watch(&case, 3);
     let mut scheduler = pin!(scheduler);
-    // Its polls show that it needs two before the object is silent.
-    go(scheduler.as_mut(), MINUTE, || {}).await;
-    case.lab.quirks.late.lock().unwrap().all = case.one * 3 / 2;
-    go(scheduler.as_mut(), MINUTE, || {}).await;
-    case.lab.silent(|silent| silent.objects = vec![ai(2)]);
     go(scheduler.as_mut(), 5 * MINUTE, || {}).await;
     let healthy = [&leases[0], &leases[2]];
     assert!(healthy.into_iter().all(is_live) && unanswered(&leases[1]));
