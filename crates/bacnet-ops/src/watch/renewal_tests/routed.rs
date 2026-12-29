@@ -11,7 +11,8 @@ use super::load::{
 use super::secs;
 use crate::limits::RequestLimits;
 use crate::watch::hub::Hub;
-use crate::watch::test_lab::RP;
+use crate::watch::test_cases::by_case;
+use crate::watch::test_lab::{RP, SUBSCRIBE_COV};
 use crate::watch::test_site::{NEAR, Sent, Site};
 
 /// How late the devices behind the router answer.
@@ -67,6 +68,36 @@ async fn subscriptions_behind_a_router_beside_local_units() {
     drop(hub);
     site.stop().await;
 }
+
+/// How many points of each of 30 devices behind a router are subscribed, and
+/// how many places its other requests have in a hundred seconds.
+const PLACES: [(u32, usize); 3] = [(0, 100), (8, 90), (16, 62)];
+
+/// Beside units on the local network that follow each other without a pause, a
+/// network behind a router has about one place a second for requests that
+/// always wait there. It has less where its renewals need more, here two a
+/// second in the last case. The documentation of the limits names both.
+async fn places_of_a_network_beside_local_units((inputs, places): (u32, usize)) {
+    let devices = (1..=32).chain([near(0)]);
+    let site = site(devices, options(secs(60)), RequestLimits::new(10)).await;
+    slow(&site, 1..=32);
+    let mut application = Application::new(&site);
+    application.reads([31, 32]);
+    application.units(near(0), 9);
+    let (leases, _) = subscribed(&site, 1..=30, inputs).await;
+    sleep(secs(300)).await;
+    let after = Instant::now();
+    sleep(secs(300)).await;
+    let sent = site.sent(after).into_iter();
+    let own = sent.filter(|one| one.to < NEAR && one.service != SUBSCRIBE_COV);
+    let own = own.count();
+    assert!(own.abs_diff(3 * places) <= 15, "{inputs}: {own} in 300 s");
+    application.stop().await;
+    drop(leases);
+    site.stop().await;
+}
+
+by_case!(places_of_a_network_beside_local_units in PLACES: no_renewals, one_a_second, two_a_second);
 
 /// How long units of device 13 behind the router waited at most, and the most
 /// requests that went there between two of them, while two of an application's

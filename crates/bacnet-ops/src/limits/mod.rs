@@ -100,9 +100,10 @@ pub const METER_WINDOW_SECS: u64 = 10;
 /// longer than the margin, and three fifths beside short units that follow
 /// each other. A host should stay well below that: what renewals take is
 /// missing for units and polls, half each while units follow one another. A
-/// network behind a router, beside units on the local one without a pause, has
-/// about one place a second of a rate of ten for its own requests, renewals not
-/// counted, and less where the renewals there need more than that.
+/// network behind a router has few places beside units on the local one that
+/// follow each other without a pause: with a rate of ten and answers after
+/// 150 ms it had one a second for its own requests, renewals not counted, and
+/// 0.6 where the renewals there needed two.
 ///
 /// Everything that shares these limits shares the turns: the
 /// [`Device`](crate::Device) handles and the watch hubs of one
