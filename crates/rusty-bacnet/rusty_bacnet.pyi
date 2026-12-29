@@ -4008,7 +4008,8 @@ class WatchReason:
         move; one of an address and an ``instance`` is unreachable for it
         until that device is back); ``"foreign-sender"`` (its notifications name device
         ``sender``, which can't be told from another device there, so it
-        is polled); ``"unconfirmed"`` (a following watch's device doesn't
+        is polled, and by a watch of an address and an ``instance``
+        subscribed again after a backoff); ``"unconfirmed"`` (a following watch's device doesn't
         name itself at its address when asked, so nothing it answers is
         taken; it is asked again later, no more than about an hour after
         its last answer, and the point starts once it does, at its new

@@ -654,7 +654,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 }));
             }
             Answer::Silent | Answer::Failed | Answer::Together(_) | Answer::Announced(_) => {}
-            Answer::Is(_) | Answer::Has(_) | Answer::Unclear => self.poll_instead(device, sender),
+            Answer::Is(_) | Answer::Has(_) | Answer::Unclear => {
+                self.poll_instead(device, sender, None);
+            }
         }
     }
 
@@ -662,8 +664,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// device `sender`, which can't be told from another device at the
     /// address. Their subscriptions are cancelled; nothing is remembered of
     /// the device's COV service, so a later start subscribes and probes
-    /// again.
-    pub(super) fn poll_instead(&mut self, device: u32, sender: u32) {
+    /// again. They start at `again`, if they are to, after that wait.
+    pub(super) fn poll_instead(
+        &mut self,
+        device: u32,
+        sender: u32,
+        again: Option<(Instant, Duration)>,
+    ) {
         let at = &self.address;
         tracing::info!(
             "device {device} at {at} names device {sender} in its notifications, which \
@@ -680,7 +687,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let Mode::Cov(managed, events) = std::mem::replace(&mut row.mode, Mode::Polled) else {
                 continue;
             };
-            row.resubscribe = None;
+            row.resubscribe = again;
             let state = {
                 let mut entry = row.shared.lock();
                 entry.snapshot.why = Some(why.clone());

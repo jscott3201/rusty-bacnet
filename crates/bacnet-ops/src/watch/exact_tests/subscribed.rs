@@ -8,12 +8,12 @@ use super::*;
 /// One lifetime less the margin, in seconds: a renewal goes so often.
 const RENEWS: u64 = 300 - 60;
 
-fn is_subscribe(asks: &Asks) -> bool {
+pub(super) fn is_subscribe(asks: &Asks) -> bool {
     matches!(asks, Asks::Subscribe(_))
 }
 
 /// Every point is live and subscribed, by the snapshot.
-fn subscribed(seen: &Seen) -> bool {
+pub(super) fn subscribed(seen: &Seen) -> bool {
     let snapshots = seen.snapshots();
     seen.all_live()
         && snapshots
@@ -21,7 +21,7 @@ fn subscribed(seen: &Seen) -> bool {
             .all(|said| said.source == Some(Source::Cov))
 }
 
-async fn live(units: Vec<Unit>, inputs: u32, options: WatchOptions) -> (Bench, Seen) {
+pub(super) async fn live(units: Vec<Unit>, inputs: u32, options: WatchOptions) -> (Bench, Seen) {
     let bench = Bench::start(units, Some(N), options).await;
     let mut seen = Seen::of(&bench, inputs);
     seen.after(5).await;

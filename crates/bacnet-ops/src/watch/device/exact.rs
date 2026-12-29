@@ -27,8 +27,9 @@
 //! - a refused renewal: the point's subscription is over then. It is as well
 //!   if the proof goes unanswered, as one whose renewal does;
 //! - a notification that names another sender: the points are polled then
-//!   ([`Why::ForeignSender`]). The first has the proof go at once and the
-//!   next at the pace of [`Pace`], as the polls and starts bring one too;
+//!   ([`Why::ForeignSender`]), and subscribed again after a wait. The first
+//!   has the proof go at once and the next at the pace of [`Pace`], as the
+//!   polls and starts bring one too;
 //! - an accepted renewal, which another device may accept as well
 //!   ([`Renewals`]).
 //!
@@ -85,6 +86,9 @@ pub(super) struct Exact {
     /// The sender a notification named in place of the device, and the last
     /// job as the first of them came.
     foreign: Option<(u32, u64)>,
+    /// The wait its points are polled for, as the device named another sender,
+    /// and when it ends or ended.
+    misnamed: Option<(Instant, Duration)>,
     /// The points whose renewals were refused, each with the last job then.
     refused: BTreeMap<u32, u64>,
     renewals: Renewals,
@@ -180,6 +184,7 @@ impl Exact {
             wanted: None,
             again: None,
             foreign: None,
+            misnamed: None,
             refused: BTreeMap::new(),
             renewals: Renewals::default(),
             looked: Instant::now(),
@@ -316,8 +321,34 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         }
         if let Some((sender, _)) = foreign {
-            self.poll_instead(instance, sender);
+            let again = self.misnamed();
+            self.poll_instead(instance, sender, again);
         }
+    }
+
+    /// The device proved to be the points', after a notification from there
+    /// named another sender: when they subscribe again, and the wait until
+    /// then.
+    ///
+    /// That needn't be the device's own habit. Another one may have sent it
+    /// and be gone, as the proof waits for its turn or was lost. So the
+    /// points are polled for [`WatchOptions::retry_cov`], and longer each time
+    /// nothing named the instance since they subscribed again: a device that
+    /// does name another sender costs one subscription and one cancel for each
+    /// such wait and point. The points share the wait, whenever each subscribed.
+    ///
+    /// [`WatchOptions::retry_cov`]: super::super::hub::WatchOptions::retry_cov
+    fn misnamed(&mut self) -> Option<(Instant, Duration)> {
+        let retry_cov = self.inner.options.retry_cov;
+        let (now, named) = (Instant::now(), self.slot.last_named());
+        let exact = self.exact.as_mut()?;
+        let known = exact.misnamed;
+        let last = known.filter(|(until, _)| named.is_none_or(|named| named < *until));
+        exact.misnamed = known.filter(|(until, _)| *until > now).or_else(|| {
+            let wait = retry_cov.next(last.map_or(Duration::ZERO, |(_, wait)| wait));
+            Some((now + wait, wait))
+        });
+        exact.misnamed
     }
 
     /// Another device answers at the address: every point is given up for

@@ -687,7 +687,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `"full"` | `.error` | The device's subscription table was full; asked again after a backoff |
 | `"lapsed"` | `.error` (or None) | A renewal failed; asked again after a backoff |
 | `"missing"` | | No router to the device's remote network is known, nor ever was as the point was watched; a device that was reached before keeps its points' reasons |
-| `"foreign-sender"` | `.sender` | Its notifications name device `sender`, which can't be told from another device at the address; polled |
+| `"foreign-sender"` | `.sender` | Its notifications name device `sender`, which can't be told from another device at the address; polled, and by a watch given an `instance` subscribed again after a backoff |
 | `"moved"` | `.to` | The device answers at `to` now: a watch of one address gives the point up |
 | `"replaced"` | `.watched`, `.found` (or None) | Device `found` answers at the address now, not `watched` (None for one that doesn't say which it is): a watch of one address gives the point up; a following watch is `"unreachable"` while it looks for its device, and one given an `instance` until that device is back |
 | `"unconfirmed"` | | A following watch's device doesn't name itself at its address when asked, so nothing it answers is taken. It is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another; watch a device that never does by its address. Or the device at the address of a watch given an `instance` didn't say whether it is that one: it is asked again with the next poll |

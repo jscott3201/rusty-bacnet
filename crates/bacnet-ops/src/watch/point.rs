@@ -356,7 +356,10 @@ pub enum Why {
     /// say), so they aren't taken (#2603): the point is polled instead, its
     /// subscription cancelled. Nothing is remembered of the device's COV
     /// service: the point is subscribed and the name read again when it
-    /// starts again, as is another watch of the device.
+    /// starts again, as is another watch of the device. A point that names
+    /// its device's instance with the address ([`Binding::Exactly`]) starts
+    /// again by itself, after the wait a lapsed subscription has: another
+    /// device may have sent that one and be gone.
     ForeignSender {
         /// The instance the notifications name.
         sender: u32,

@@ -15918,9 +15918,11 @@ instance is taken for it. What the device answers decides for its points:
 | doesn't answer | the instance is silent, as in "When a device stops answering"; each probe is the proof |
 
 They are never `Gone` or `Why::Moved`: the hub looks for the device nowhere
-else. A notification is a value only if it names the instance as its sender. One
-that names another sender from a device that proves to be the instance has the
-point polled (`Why::ForeignSender`). A refused subscription or renewal counts
+else. A notification is a value only if it names the instance as its sender.
+After one that names another sender, from a device that proves to be the
+instance, the subscribed points are polled (`Why::ForeignSender`) and
+subscribed again after 5 minutes, as another device may have sent it and be
+gone. A refused subscription or renewal counts
 once the proof holds. An accepted renewal doesn't say which device accepted it,
 but a device sends a notification after it. If one APDU timeout later neither a
 notification that names the instance nor a proof that held has come, one proof
