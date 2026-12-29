@@ -19,7 +19,7 @@ update the sample.
 | json | CLI arguments parsed by the CLI (--help) | 3 |
 | json | not checked (class G) | 1 |
 | powershell | not checked (class F) | 6 |
-| python | checked against the installed rusty_bacnet API | 7 |
+| python | checked against the installed rusty_bacnet API | 8 |
 | python | run against a loopback server | 2 |
 | python | run or compiled by another CI test | 5 |
 | python | run: builds configuration objects only | 3 |
@@ -36,7 +36,7 @@ update the sample.
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 135 |
+| all | | 136 |
 
 ## Blocks
 
@@ -96,10 +96,11 @@ update the sample.
 | integrate/pics.mdx:32 | toml | `<Code code={picsManifest} lang="toml" title="Cargo.toml" />` | run or compiled by another CI test |  |
 | integrate/pics.mdx:34 | rust | `<Code code={picsSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:42 | sh | `bacnet whois-router` | CLI arguments parsed by the CLI (--help) |  |
-| integrate/router.mdx:98 | toml | `<Code code={routerManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
-| integrate/router.mdx:100 | rust | `<Code code={routerSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
-| integrate/router.mdx:109 | python | `<Code code={routerPython} lang="python" title="bip_router...` | run or compiled by another CI test |  |
-| integrate/router.mdx:116 | text | `Router started: networks 1 and 5` | run or compiled by another CI test |  |
+| integrate/router.mdx:96 | toml | `<Code code={routerManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
+| integrate/router.mdx:98 | rust | `<Code code={routerSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
+| integrate/router.mdx:107 | python | `<Code code={routerPython} lang="python" title="bip_router...` | run or compiled by another CI test |  |
+| integrate/router.mdx:114 | text | `Router started: networks 1 and 5` | run or compiled by another CI test |  |
+| integrate/router.mdx:128 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | integrate/security.mdx:121 | toml | `<Code code={policyManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
 | integrate/security.mdx:123 | rust | `<Code code={policySource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/security.mdx:129 | sh | `BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.ex...` | run or compiled by another CI test |  |

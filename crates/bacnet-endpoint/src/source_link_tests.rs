@@ -470,3 +470,6 @@ fn sc_tls() -> (
 
 #[path = "source_routed_tests.rs"]
 mod routed;
+
+#[path = "source_router_port_tests.rs"]
+mod router_port;

@@ -167,7 +167,7 @@ async fn a_supplied_database_s_ports_are_checked_at_start() {
 /// Start a server with `identity` on the application port of a router whose
 /// ports are a B/IP link and a BACnet/SC link, and stop both.
 async fn start_on_router(identity: DeviceIdentity) -> Result<(), Error> {
-    use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+    use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
     use bacnet_transport::port::TransportPort;
     // Each link stays open while its sender is held.
     let (links, _inbound): (Vec<TestTransport>, Vec<_>) = [(1, DataLink::Bip), (2, DataLink::Sc)]
@@ -190,14 +190,14 @@ async fn start_on_router(identity: DeviceIdentity) -> Result<(), Error> {
     let started = BACnetRouter::start(ports, RouterOptions::new())
         .await
         .unwrap();
-    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
-    assert_eq!(server.data_link(), None);
+    let (mut router, port, _) = started.into_application_port();
+    assert_eq!(port.data_link(), None);
     let db = build_database_with_extra(&identity, Vec::new()).unwrap();
     let config = ServerConfig {
         device: identity,
         ..Default::default()
     };
-    let result = match BACnetServer::start(config, db, server).await {
+    let result = match BACnetServer::start(config, db, port).await {
         Ok(mut server) => server.stop().await,
         Err(error) => Err(error.into()),
     };

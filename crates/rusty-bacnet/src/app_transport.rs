@@ -1,5 +1,6 @@
-//! The transport under a Python `BACnetClient` or `BACnetServer`: one of its
-//! own links, or a share of a `BACnetRouter`'s application entity (#2071).
+//! The transport under a Python `BACnetClient`, `BACnetServer` or
+//! `BACnetNode`: a link of its own, or a `BACnetRouter`'s application port
+//! (#2071, #3191).
 //!
 //! `AnyTransport` lives below `bacnet-network`, so it can't hold a
 //! `RouterApplicationPort`. This enum holds either and passes each
@@ -17,11 +18,11 @@ use bacnet_types::error::Error;
 use tokio::sync::{mpsc, watch};
 
 /// A Python stack's transport: a link it owns, or a router's application
-/// entity, whose router owns the links.
+/// port, whose router owns the links.
 pub(crate) enum AppTransport {
     /// A B/IP, B/IPv6, BACnet/SC or MS/TP link of the stack's own.
     Link(AnyTransport),
-    /// A share of a running router's application entity.
+    /// A running router's application port.
     Router(RouterApplicationPort),
     /// The shared test link, for a test to fail a stop where a real link
     /// would (#2637).
@@ -44,6 +45,12 @@ impl AppTransport {
 impl From<AnyTransport> for AppTransport {
     fn from(transport: AnyTransport) -> Self {
         Self::Link(transport)
+    }
+}
+
+impl From<RouterApplicationPort> for AppTransport {
+    fn from(port: RouterApplicationPort) -> Self {
+        Self::Router(port)
     }
 }
 
@@ -86,7 +93,8 @@ macro_rules! each {
 }
 
 impl TransportPort for AppTransport {
-    /// A router share has no data link of its own, so it answers `None`.
+    /// A router's application port has no data link of its own, so it
+    /// answers `None`.
     fn data_link(&self) -> Option<DataLink> {
         self.link()?.data_link()
     }

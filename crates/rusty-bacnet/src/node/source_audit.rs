@@ -33,6 +33,9 @@ pub(crate) enum AuditLink {
     Mstp(u8),
     /// B/IPv6, with this node's VMAC (#2617).
     Bip6([u8; 3]),
+    /// A router's application port, on each of the router's networks, where
+    /// a link address alone names no station (#3191).
+    Router,
 }
 
 impl AuditLink {
@@ -70,6 +73,7 @@ impl AuditLink {
             Self::Bip6(_) => bacnet_transport::bip6::parse_vmac_text(address)
                 .ok()
                 .map(|vmac| Binding::Mac(MacAddr::from_slice(&vmac.octets()))),
+            Self::Router => None,
         }
     }
 
@@ -81,7 +85,7 @@ impl AuditLink {
             Self::Sc(own) => mac.len() == 6 && mac != own && mac != [0xFF; 6] && mac != [0; 6],
             Self::Mstp(own) => mac.len() == 1 && mac != [own] && mac != [0xFF],
             Self::Bip6(own) => mac.len() == 3 && mac != own,
-            Self::Bip(_) => false,
+            Self::Bip(_) | Self::Router => false,
         }
     }
 
@@ -137,6 +141,10 @@ impl AuditLink {
             Self::Bip6(_) => {
                 "a VMAC, 'bip6:<device instance>' or 'bip6:0x<6 hex digits>', or a routed \
                  'network:0xMAC[:one-station]'"
+            }
+            Self::Router => {
+                "a routed 'network:0xMAC[:one-station]', since a link address alone names no \
+                 station on a router"
             }
         }
     }
@@ -294,6 +302,14 @@ impl SourceAuditKeywords {
             .ok_or_else(|| PyValueError::new_err("source_audit_reporter needs audit_recipient"))?;
         let recipient = crate::types::audit_recipient_from_py(recipient, "audit_recipient")?;
         match (link, &recipient) {
+            // An address is a station on the node's own network, and a node
+            // on a router has no one network.
+            (AuditLink::Router, BACnetRecipient::Address(_)) => {
+                return Err(PyValueError::new_err(
+                    "audit_recipient must be a Device on a router: bind it by its network and \
+                     address there in audit_device_bindings",
+                ));
+            }
             // An address on this network, or on one the session's number
             // may yet name, as the Rust session resolves it on any link
             // (#2357): another node's unicast MAC there, by the link's rule.
@@ -316,7 +332,7 @@ impl SourceAuditKeywords {
                 Some(broadcast),
                 "audit_recipient",
             )?,
-            (AuditLink::Sc(_) | AuditLink::Mstp(_) | AuditLink::Bip6(_), _) => {
+            (AuditLink::Sc(_) | AuditLink::Mstp(_) | AuditLink::Bip6(_) | AuditLink::Router, _) => {
                 crate::server::validate_audit_recipient(
                     &recipient,
                     device_instance,

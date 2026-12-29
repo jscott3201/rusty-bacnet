@@ -756,7 +756,7 @@ class InFlightTests(Lab):
 
 class RoutedTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.router = BACnetRouter([bbmd_port(1), bbmd_port(5)], application="client")
+        self.router = BACnetRouter([bbmd_port(1), bbmd_port(5)], application=True)
         await self.router.start()
         self.addAsyncCleanup(cleanup, self.router.close)
         self.ports = await self.router.ports()

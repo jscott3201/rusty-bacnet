@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::server::test_transport::TestTransport;
-use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
 use bacnet_objects::DeviceIdentity;
 use bacnet_objects::device_identity::{NetworkPortEntry, build_database_with_extra};
 use bacnet_transport::port::TransportPort;
@@ -42,10 +42,10 @@ async fn start_on_router(
     let started = BACnetRouter::start(ports, RouterOptions::new())
         .await
         .unwrap();
-    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
+    let (mut router, port, _) = started.into_application_port();
     // The port has no link of its own, and names each of the router's.
-    assert_eq!(server.data_link(), None);
-    assert_eq!(server.attached_data_links(), [DataLink::Bip, second]);
+    assert_eq!(port.data_link(), None);
+    assert_eq!(port.attached_data_links(), [DataLink::Bip, second]);
 
     let mut identity = DeviceIdentity::new(2852, 0)
         .unwrap()
@@ -62,7 +62,7 @@ async fn start_on_router(
         device: identity,
         ..Default::default()
     };
-    let result = match BACnetServer::start(config, db, server).await {
+    let result = match BACnetServer::start(config, db, port).await {
         Ok(mut server) => server.stop().await,
         Err(error) => Err(error.into()),
     };

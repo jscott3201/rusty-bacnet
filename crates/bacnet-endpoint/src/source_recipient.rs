@@ -72,6 +72,8 @@ impl SourceLink {
 pub(crate) struct SourceRoutes {
     devices: HashMap<ObjectIdentifier, SourceRoute>,
     link: SourceLink,
+    /// The link is a router's application port ([`Self::on_a_routers_port`]).
+    routers_port: bool,
     local_network: LocalNetworkNumber,
     routers: Arc<SourceRouters>,
 }
@@ -103,6 +105,7 @@ impl SourceRoutes {
         let mut routes = Self {
             devices: HashMap::new(),
             link,
+            routers_port: false,
             local_network: LocalNetworkNumber::default(),
             routers: Arc::default(),
         };
@@ -113,6 +116,14 @@ impl SourceRoutes {
             routes.bind(*device, SourceRoute::Direct(mac.clone()))?;
         }
         Ok(routes)
+    }
+    /// The routes of a node whose link is a router's application port, or
+    /// isn't (`routers_port`). The port is on each of the router's networks
+    /// and refuses a unicast with no DNET, so an Address with network 0 and
+    /// a MAC has no route there (#3191).
+    pub(crate) fn on_a_routers_port(mut self, routers_port: bool) -> Self {
+        self.routers_port = routers_port;
+        self
     }
     /// Add routed bindings, each a Device behind a router by its network
     /// number and its MAC there (#2371), and whether that address is marked
@@ -201,7 +212,8 @@ impl SourceRoutes {
     /// the number as it is then, so a number learned after startup applies
     /// from the next record. A Device bound behind a router on another
     /// network goes there through it (#2371); an address on another network
-    /// has no route.
+    /// has no route, and on a router's application port neither has a local
+    /// one ([`Self::on_a_routers_port`]).
     pub(crate) fn resolve(&self, recipient: &BACnetRecipient) -> Option<SourceRoute> {
         let here = |network: u16| network == 0 || Some(network) == self.local_network.get();
         let mac = match recipient {
@@ -210,7 +222,9 @@ impl SourceRoutes {
                 SourceRoute::Routed { network, mac, .. } if here(*network) => mac,
                 routed => return Some(routed.clone()),
             },
-            BACnetRecipient::Address(address) if here(address.network_number) => {
+            BACnetRecipient::Address(address)
+                if here(address.network_number) && !self.routers_port =>
+            {
                 &address.mac_address
             }
             _ => return None,
@@ -237,6 +251,9 @@ impl SourceRoutes {
     /// Refuse a provisioned Address recipient with no route, unless the
     /// node's number may yet name its network (#1461).
     pub(crate) fn validate_initial(&self, recipient: &BACnetRecipient) -> Result<(), Error> {
+        if self.routers_port {
+            check_on_a_routers_port(recipient)?;
+        }
         if matches!(recipient, BACnetRecipient::Address(_))
             && self.resolve(recipient).is_none()
             && !self.awaits_local_number(recipient)
@@ -245,6 +262,20 @@ impl SourceRoutes {
         } else {
             Ok(())
         }
+    }
+}
+/// Refuse a provisioned recipient that is an Address with no network number,
+/// on a router's application port ([`SourceRoutes::on_a_routers_port`]).
+pub(crate) fn check_on_a_routers_port(recipient: &BACnetRecipient) -> Result<(), Error> {
+    match recipient {
+        BACnetRecipient::Address(address) if address.network_number == 0 => {
+            Err(Error::invalid_config(
+                "the Device's Audit recipient: a link address names no station on a router's \
+                 application port; name the recipient's Device, and bind it by its network with \
+                 source_audit_routed_device_binding()",
+            ))
+        }
+        _ => Ok(()),
     }
 }
 fn denied() -> Error {

@@ -218,6 +218,44 @@ async fn no_burst_of_any_kind_or_size_ends_the_node() {
     }
 }
 
+/// Event notifications from many devices overflow the server's seat, which
+/// drops and counts the rest. The client hears copies of some of those, and
+/// answers none in the server's place: nothing goes out for them, so that
+/// their senders retry (#3191).
+#[tokio::test(start_paused = true)]
+async fn an_event_notification_the_servers_full_seat_drops_is_not_answered() {
+    const SIZE: usize = 100;
+    let lab = burst_lab(SMALL).await;
+    let client = lab.node.client().unwrap();
+    let event = ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION;
+    let parameters = super::roles::event_notification();
+    let notify = |i: usize| {
+        let request = confirmed(i as u8, event, &parameters);
+        wire::frame(&station(i), npdu_of(&request, true), false)
+    };
+    burst(&lab, (0..SIZE).map(notify));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let (heard, seat) = (
+        lab.node.client_seat_counters(),
+        lab.node.server_seat_counters(),
+    );
+    assert!(seat.full_drops > 0, "{seat:?}");
+    assert_eq!(seat.apdus + seat.full_drops, SIZE as u64);
+    assert!(heard.apdus > seat.apdus, "{heard:?} beside {seat:?}");
+    let answers = apdus(&lab.node_sent);
+    let stations: std::collections::HashSet<_> = answers.iter().map(|(to, _)| to).collect();
+    assert_eq!(stations.len(), answers.len(), "each at most once");
+    let admission = lab.node.server().unwrap().request_admission_counters();
+    assert_eq!(
+        answers.len() as u64 + admission.confirmed_fallback_dropped_total,
+        seat.apdus,
+        "the server answers what its seat took, and nobody the rest"
+    );
+    drop(client);
+    stop(lab).await;
+}
+
 /// The node hands ingress its coordinator: a flood of answers no lease
 /// holds, ahead of the answer to the client's read, overflows the node's
 /// small answer queue and is dropped there, while the answer the client's

@@ -113,13 +113,7 @@ impl BACnetClient {
             watch_poll_interval_ms,
             watch_subscribe,
         )?;
-        let router = crate::router::application::stack_router(
-            transport,
-            router,
-            crate::router::application::Role::Client,
-            apdu_timeout_ms,
-            "apdu_timeout_ms",
-        )?;
+        let router = crate::router::application::client_router(transport, router)?;
         let sc_npdu_admission_policy =
             crate::sc_npdu::policy(transport, sc_npdu_per_origin_limit, sc_control_rate_limit)?;
         if reconnect.is_some() && transport != "sc" {

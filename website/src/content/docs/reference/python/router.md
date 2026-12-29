@@ -19,15 +19,17 @@ This binding has no other transport types and no wire-control
 authorizer. The first asynchronous method binds the object to the
 running asyncio loop; another loop raises RuntimeError.
 
-Keyword-only `application` shares the router's own application entity
-(#2071): None (the default) only forwards; `"client"` gives the whole
-entity to one `BACnetClient`; `"client_and_server"` splits it
-between a `BACnetClient` and a `BACnetServer`. Build each with
-`transport="router", router=router`; each takes its share when it
-starts, once per router start. Closing the router ends both shares:
-their requests then fail with BacnetStateError, and a restarted
-router makes new shares for newly started stacks. The network-control
-receiver stays internal.
+Keyword-only `application=True` gives the router's own application
+entity out as one port (#2071, #3191); without it the router only
+forwards. Run a client and a Device on the port with
+`BACnetNode.router(router, instance)`, or a client alone with
+`BACnetClient(transport="router", router=router)`. Each start of the
+router makes one port, for one node or one client, which takes it when
+it starts. The port is spent from then on, also when that start fails
+after it opened the link or the node closes: restart the router, with
+`close()` and `start()`, for another. Closing the router ends the
+port: requests on it then fail with BacnetStateError. The
+network-control receiver stays internal.
 
 Successful awaited close/context exit joins router and transport cleanup.
 Cancellation removes only a waiter: await close to observe the barrier.
@@ -38,7 +40,7 @@ cleanup on the shared runtime; it is not an awaited cleanup guarantee.
 
 Properties:
 
-- `application: Optional[Literal["client", "client_and_server"]]`: How the router shares its application entity.
+- `application: bool`: Whether the router gives its application entity out as a port.
 - `remote_table_updates: bool`: Whether the router takes routing-table updates from another network.
 - `next_hop_rejects: bool`: Whether only a route's next router may change it with a reject.
 - `control_policy: Literal["permissive", "hardened"]`: The wire-control policy.
@@ -49,15 +51,12 @@ Properties:
 BACnetRouter(
     ports: Sequence[BipRouterPort],
     *,
-    application: Optional[Literal["client", "client_and_server"]] = None,
+    application: bool = False,
     remote_table_updates: bool = False,
     next_hop_rejects: bool = False,
     control_policy: Literal["permissive", "hardened"] = "permissive",
 )
 ```
-
-An `application` other than None, `"client"` or
-`"client_and_server"` raises ValueError.
 
 The router's own options (#2725), Rust's `RouterOptions`, apply at
 each start. `remote_table_updates=True` takes an

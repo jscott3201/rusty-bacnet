@@ -18,6 +18,7 @@ const COV_NOTIFICATION_MULTIPLE: &[u8] = &[0x00, 0x05, 0x25, 0x1f];
 /// sits after the sequence number and window size.
 const SEGMENTED_COV_NOTIFICATION_MULTIPLE: &[u8] = &[0x0c, 0x05, 0x26, 0x00, 0x01, 0x1f, 0xaa];
 const EVENT_NOTIFICATION: &[u8] = &[0x00, 0x05, 0x23, 0x02];
+const AUDIT_NOTIFICATION: &[u8] = &[0x00, 0x05, 0x27, 0x20];
 /// A first segment of a WriteProperty: segments of a request are the
 /// server's to reassemble, or to abort.
 const SEGMENTED_WRITE: &[u8] = &[0x0c, 0x05, 0x24, 0x00, 0x01, 0x0f, 0xaa];
@@ -94,8 +95,13 @@ async fn every_request_is_the_servers_but_the_clients_cov_notifications() {
     assert_quiet(&mut node);
 
     // A Confirmed-Request, segmented or not: the server's alone, with its
-    // reply sender.
-    for apdu in [READ_PROPERTY, SEGMENTED_WRITE] {
+    // reply sender. A ConfirmedAuditNotification is one, unlike an event's:
+    // only the server has a use for it.
+    assert_eq!(
+        u32::from(AUDIT_NOTIFICATION[3]),
+        u32::from(ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION.to_raw())
+    );
+    for apdu in [READ_PROPERTY, SEGMENTED_WRITE, AUDIT_NOTIFICATION] {
         let _reply = inject_expecting_reply(&node.link, apdu).await;
         let served = receive(&mut node.server.0.apdus).await;
         assert_eq!(served.apdu.as_ref(), apdu);
@@ -130,7 +136,7 @@ async fn every_request_is_the_servers_but_the_clients_cov_notifications() {
         node.endpoint.server_seat_counters(),
     );
     assert_eq!((client.apdus, client.full_drops), (5, 0));
-    assert_eq!((server.apdus, server.full_drops), (4, 0));
+    assert_eq!((server.apdus, server.full_drops), (5, 0));
 }
 
 #[tokio::test]
@@ -156,10 +162,14 @@ async fn an_answer_goes_to_the_role_whose_lease_holds_it() {
     inject(&node.link, &[0x20, client.invoke_id(), 0x0c]).await;
     receive(&mut node.client.0.apdus).await;
     assert_quiet(&mut node);
-    // Every answer form, to the server's own request.
+    // Every answer form, to the server's own request: a Complex-ACK, whole
+    // or a segment of one, and a Segment-ACK with the server bit among them.
     let id = server.invoke_id();
     for apdu in [
         &[0x20, id, 0x01][..],
+        &[0x30, id, 0x0c, 0x00],
+        &[0x3c, id, 0x00, 0x01, 0x0c, 0x00],
+        &[0x41, id, 0x00, 0x01],
         &[0x50, id, 0x01, 0x91, 0x00, 0x91, 0x00],
         &[0x60, id, 0x00],
         &[0x71, id, 0x00],

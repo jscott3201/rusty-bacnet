@@ -363,6 +363,7 @@ SAMPLES: dict[str, object] = {
     'integrate/router.mdx::<Code code={routerSource} lang="rust" title="src/main.rs" />': ROUTER_A,
     'integrate/router.mdx::<Code code={routerPython} lang="python" title="bip_router.py" />': ROUTER_PY_A,
     "integrate/router.mdx::Router started: networks 1 and 5": ROUTER_PY_A,
+    "integrate/router.mdx::import asyncio": ApiCheck(),
     'integrate/security.mdx::<Code code={policyManifest} lang="toml" title="Cargo.toml" />': POLICY_A,
     'integrate/security.mdx::<Code code={policySource} lang="rust" title="src/main.rs" />': POLICY_A,
     "integrate/security.mdx::BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.example.com": POLICY_A,

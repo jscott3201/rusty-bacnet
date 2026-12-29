@@ -251,6 +251,33 @@ impl NodeSettings {
             .map(drop)
     }
 
+    /// The source Audit's bindings and provisioned recipient on a router's
+    /// application port, which is on each of the router's networks, where a
+    /// link address alone names no station (#2601): records to one would
+    /// each be refused by the port.
+    fn check_on_a_routers_port(&mut self) -> Result<(), Error> {
+        if !self.bindings.is_empty() {
+            return Err(refused(
+                "source_audit_device_binding(): a link address names no station on a router's \
+                 application port; bind the Device by its network with \
+                 source_audit_routed_device_binding()",
+            ));
+        }
+        if self.source_audit_reporter.is_none() {
+            return Ok(());
+        }
+        let recipient = self.database.as_mut().and_then(|db| {
+            let device = db.local_device().identifier()?;
+            let authority = db.get_mut(&device)?.device_authority()?;
+            authority.provisioned_audit_recipient().cloned()
+        });
+        match recipient {
+            Some(recipient) => crate::source_audit::recipient::check_on_a_routers_port(&recipient),
+            // The start refuses a Reporter with no recipient, on any link.
+            None => Ok(()),
+        }
+    }
+
     /// The MACs of the identity's BACnet/SC ports, once they agree with a
     /// BACnet/SC link's VMAC (#2852): what the link is told, and checks
     /// again. No other kind of link reads them.
@@ -427,7 +454,12 @@ impl Prepared {
             bip,
             sc_ports: _,
         } = self;
-        let settings = *settings;
+        let mut settings = *settings;
+        if !transport.attached_networks().is_empty()
+            && let Err(error) = settings.check_on_a_routers_port()
+        {
+            return Err(start_refused(error, settings.database));
+        }
         let config = NodeConfig {
             queue_capacity: settings.queue_capacity,
             requests: settings.requests,

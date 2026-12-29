@@ -337,3 +337,91 @@ fn an_undone_start_says_when_the_node_did_not_stop() {
         assert_eq!(cause.as_deref(), Some("ValueError: no client"));
     });
 }
+
+/// A start on a router that fails once it has taken the router's
+/// application port, here by a build the Rust node refuses, gives the
+/// objects back and leaves the port spent: the next start says to restart
+/// the router, and still has the objects. After the router's restart the
+/// same node starts and serves them (#3191).
+#[test]
+fn a_failed_start_spends_the_routers_port_until_the_router_restarts() {
+    let globals = node_with_ai1(2705);
+    Python::attach(|py| {
+        let module = PyModule::new(py, "router").unwrap();
+        crate::router::register(&module).unwrap();
+        let globals = globals.bind(py);
+        for class in ["BACnetRouter", "BipRouterPort"] {
+            let value = module.getattr(class).unwrap();
+            globals.set_item(class, value).unwrap();
+        }
+        let ai1 = bacnet_types::primitives::ObjectIdentifier::new(
+            bacnet_types::enums::ObjectType::ANALOG_INPUT,
+            1,
+        )
+        .unwrap();
+        let ai1 = crate::types::PyObjectIdentifier::from_rust(ai1);
+        globals.set_item("AI1", ai1).unwrap();
+        let property = py.get_type::<crate::types::PyPropertyIdentifier>();
+        globals.set_item("PropertyIdentifier", property).unwrap();
+    });
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+port = BipRouterPort(1, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+router = BACnetRouter([port], application=True)
+node = BACnetNode.router(router, instance)
+node.server.add_analog_input(1, "AI 1", present_value=3.0)
+loop = asyncio.new_event_loop()
+async def router_start():
+    await router.start()
+loop.run_until_complete(router_start())
+"#
+        ),
+    );
+    let prepare = Python::attach(|py| {
+        let node = globals.bind(py).get_item("node").unwrap().unwrap();
+        let node = node.cast::<PyBACnetNode>().unwrap();
+        let mut prepare = node.get().start_future(py, false).unwrap();
+        prepare.config.requests.queue_capacity = 0;
+        prepare
+    });
+    let Err(refused) = block_on(prepare.run()) else {
+        panic!("the build took a zero queue capacity");
+    };
+    assert!(refused.to_string().contains("queue capacity"), "{refused}");
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+assert ai1_held()
+async def run():
+    try:
+        await node.start()
+    except RuntimeError as error:
+        assert "already taken" in str(error), repr(error)
+        assert "restart the router" in str(error), repr(error)
+    else:
+        raise AssertionError("the port was not spent")
+    assert ai1_held()
+    await router.close()
+    await router.start()
+    await node.start()
+    assert (await node.status())["transport"] == "router"
+    address = await node.local_address()
+    assert address == (await router.ports())[0].address, address
+    peer = BACnetNode.bip(silent=True, interface="127.0.0.1", port=0,
+                          broadcast_address="127.0.0.1")
+    async with peer:
+        value = await peer.client.read_property(address, AI1, PropertyIdentifier.from_raw(85))
+        assert value.value == 3.0, value
+    await node.close()
+    # The run took the objects, so a next one needs them added again.
+    assert not ai1_held()
+    await router.close()
+loop.run_until_complete(run())
+loop.close()
+"#
+        ),
+    );
+}
