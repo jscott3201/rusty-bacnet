@@ -129,7 +129,7 @@ impl<T: TransportPort + 'static> Node<T> {
                     &self.source_audit_link_bindings,
                     SourceLink::Other { local, groups },
                 )?
-                .on_a_routers_port(ingress.on_a_routers_port())
+                .on_a_routers_port(ingress.attached_networks())
                 .bind_routed(&self.source_audit_routed_bindings)
             }
         }

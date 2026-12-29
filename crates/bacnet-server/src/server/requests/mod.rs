@@ -88,6 +88,8 @@ mod reporting_durable_tests;
 #[cfg(test)]
 mod reporting_durable_types_tests;
 #[cfg(test)]
+mod router_port_recipients_tests;
+#[cfg(test)]
 mod state_count_durable_tests;
 
 #[cfg(test)]

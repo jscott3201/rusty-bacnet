@@ -754,10 +754,10 @@ impl<T: TransportPort + 'static> crate::host::NodeIngress for EndpointIngress<T>
         Some((local, transport.group_destinations()))
     }
 
-    fn on_a_routers_port(&self) -> bool {
+    fn attached_networks(&self) -> &[u16] {
         self.network
             .as_ref()
-            .is_some_and(|network| !network.transport().attached_networks().is_empty())
+            .map_or(&[], |network| network.transport().attached_networks())
     }
 
     fn bip_port(&self) -> Option<bacnet_transport::port::BipPort> {

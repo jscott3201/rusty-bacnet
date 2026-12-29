@@ -167,6 +167,18 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
         write: WriteTarget<'_>,
         value: &PropertyValue,
     ) -> Option<Result<(), Error>> {
+        // A Notification Class recipient that is a link address names no
+        // station on a router's application port: refuse the write that
+        // would store it instead of every send to it (#3291).
+        if let Err(error) = crate::server::event_recipient_route::check_notification_recipients(
+            self.network,
+            write.oid,
+            write.property,
+            write.array_index,
+            value,
+        ) {
+            return Some(Err(error));
+        }
         // A change to a BACnet/SC port is made here, or refused (#2852).
         if let Some(sc_port) = self.pending.sc_port()
             && let Some(result) = sc_port.commit(db, write, value)

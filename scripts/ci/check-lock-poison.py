@@ -50,6 +50,7 @@ import io
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -154,8 +155,12 @@ def _attr_end(text, start):
     return len(text)
 
 
+# An item's first words. It is matched against blanked code, where the ABI
+# string of `extern "C"` is spaces, so `extern` takes no word after it: a word
+# there could also be read as the next qualifier, and a line of qualifiers then
+# takes time that doubles with each one.
 ITEM = re.compile(
-    r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:async|const|unsafe|extern(?:\s+\w+)?)\s+)*"
+    r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:async|const|unsafe|extern)\s+)*"
     r"(?:fn|impl|mod|struct|enum|union|trait|const|static|use|type|macro_rules!)\b"
 )
 
@@ -576,6 +581,16 @@ BAD_SAMPLES = [
 ]
 
 
+ITEMS = [
+    "fn f() {}",
+    "pub(crate) async fn f() {}",
+    'pub unsafe extern "C" fn f() {}',
+    'extern "system" fn f() {}',
+    "const unsafe extern fn f() {}",
+    "pub(in crate::a) static A: u8 = 0;",
+]
+
+
 def self_test():
     failures = 0
     good, closed = findings(Path("good.rs"), GOOD)
@@ -592,6 +607,20 @@ def self_test():
         if not findings(Path("bad.rs"), sample)[0]:
             print(f"self-test: not flagged: {sample!r}")
             failures += 1
+    for item in ITEMS:
+        if not ITEM.match(blank_comments_and_strings(item)):
+            print(f"self-test: not read as an item: {item!r}")
+            failures += 1
+    # A line of qualifiers that ends in no item is read in a time that grows
+    # with its length, not one that doubles with each qualifier (then these
+    # 24 pairs take seconds, and 40 would take days).
+    began = time.perf_counter()
+    if ITEM.match("extern" + " async extern" * 24 + " x"):
+        print("self-test: a line of qualifiers was read as an item")
+        failures += 1
+    if time.perf_counter() - began > 1.0:
+        print("self-test: a line of qualifiers took over a second to read")
+        failures += 1
     # A pathspec that finds nothing must fail, not print OK.
     global tracked_sources
     tracked = tracked_sources

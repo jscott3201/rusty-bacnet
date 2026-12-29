@@ -76,6 +76,13 @@ Broadcast, multicast, unspecified, routed Address, IPv6, SC and
 MS/TP Address choices are outside this runtime subset. The generic BACnetRecipient
 codec continues to represent the wider protocol grammar.
 
+An endpoint node on a router's application port is the one runtime that takes a
+routed Address (#3291). The port is on each of the router's networks and learns no
+number of its own, so an Address with the number of one of those networks goes to
+that station there, whatever the length of its MAC. A link address, with network
+zero, names no one station on the port and is refused, when the node is built as
+when it is written.
+
 In the standalone target, direct database object writes, trusted `write_local`,
 and authorized network WP/WPM share the same mutation owner. The endpoint source
 exposes `Node::write_audit_recipient(Some(value))` for trusted local

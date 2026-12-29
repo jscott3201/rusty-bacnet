@@ -2,6 +2,7 @@
 //! the database holds.
 
 use super::*;
+use crate::server::event_recipient_route::check_notification_recipients;
 use bacnet_objects::host::{AuditReporterState, AuditStatusUpdates};
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest};
 
@@ -37,6 +38,16 @@ impl Request<'_> {
                 &mut ack_buf,
                 &mut target,
                 self.command_origin,
+                // As a write of the value would be refused (#3291).
+                &|oid, property, array_index, value| {
+                    check_notification_recipients(
+                        &services.network,
+                        oid,
+                        property,
+                        array_index,
+                        value,
+                    )
+                },
             );
             // Initial application values are decoded inside the handler, possibly
             // after earlier values were applied. Rollback is already complete;

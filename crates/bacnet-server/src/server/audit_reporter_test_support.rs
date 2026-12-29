@@ -61,6 +61,9 @@ pub(super) struct AuditCapture {
     requests: Arc<AtomicU8>,
     pub(super) incoming:
         Arc<StdMutex<Option<mpsc::Receiver<bacnet_transport::port::ReceivedNpdu>>>>,
+    /// The router's application port the link stands on, if any: the link
+    /// then reports the router's networks, and still captures what is sent.
+    pub(super) router_port: Arc<StdMutex<Option<bacnet_network::router::RouterApplicationPort>>>,
 }
 
 impl AuditCapture {
@@ -175,6 +178,9 @@ impl AuditCapture {
         }
         if let Some(endpoint) = self.normal_bip {
             builder = builder.normal_bip(endpoint);
+        }
+        if let Some(port) = self.router_port.lock().unwrap().take() {
+            builder = builder.inner(port);
         }
         builder.state(capture).build()
     }

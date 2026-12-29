@@ -144,7 +144,8 @@ impl From<LocalWrite<'static>> for LocalInput {
 
 /// What a write saves before the object takes it: the targets of a durable
 /// property write, none for any other.
-fn durable_targets(
+fn durable_targets<T: TransportPort + 'static>(
+    network: &NetworkLayer<T>,
     oid: ObjectIdentifier,
     write: LocalWrite<'_>,
     value: &PropertyValue,
@@ -154,7 +155,10 @@ fn durable_targets(
             property,
             array_index,
             ..
-        } => super::durable_writes::DurableTarget::local(oid, property, array_index, value),
+        } => super::durable_writes::DurableTarget::local(oid, property, array_index, value)
+            .into_iter()
+            .filter(|target| !target.refused_on(network))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -670,9 +674,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         value: PropertyValue,
     ) -> Result<(), Error> {
         let runtime = local_runtime()?;
-        self.active_network()?;
+        let network = self.active_network()?;
         let (oid, write) = (*oid, write.into());
-        let durable = durable_targets(oid, write.write(), &value);
+        let durable = durable_targets(network, oid, write.write(), &value);
         let runner = super::command_runs::CommandRunner::for_server(self);
         let tasks = Arc::clone(&self.request_tasks);
         let take = async move {
@@ -855,7 +859,9 @@ impl<'a, T: TransportPort + 'static> LocalWriter<'a, T> {
         value: PropertyValue,
         run: Option<&CommandRun>,
     ) -> Result<Option<Committed>, Error> {
-        let (db, staged) = self.take(durable_targets(*oid, write, &value)).await;
+        let (db, staged) = self
+            .take(durable_targets(self.network, *oid, write, &value))
+            .await;
         self.commit_held(db, staged, oid, write, value, run)
     }
 

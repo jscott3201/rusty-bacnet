@@ -228,6 +228,7 @@ fn values_that_name_a_state_are_judged_against_the_requested_count() {
             &mut BytesMut::new(),
             &mut target,
             Some(&crate::command_source::test_origin()),
+            &|_, _, _, _| Ok(()),
         )
         .unwrap_or_else(|refusal| panic!("{object_type:?}: {refusal:?}"));
         let oid = target.unwrap();

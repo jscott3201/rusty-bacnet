@@ -104,6 +104,34 @@ impl TransportPort for AnyTransport {
         }
     }
 
+    fn attached_networks(&self) -> &[u16] {
+        match self {
+            Self::Bip(t) => t.attached_networks(),
+            Self::Mstp(t) => t.attached_networks(),
+            #[cfg(feature = "ipv6")]
+            Self::Bip6(t) => t.attached_networks(),
+            #[cfg(all(feature = "ethernet", target_os = "linux"))]
+            Self::Ethernet(t) => t.attached_networks(),
+            #[cfg(feature = "sc-tls")]
+            Self::Sc(t) => t.attached_networks(),
+            Self::Loopback(t) => t.attached_networks(),
+        }
+    }
+
+    fn attached_data_links(&self) -> &[DataLink] {
+        match self {
+            Self::Bip(t) => t.attached_data_links(),
+            Self::Mstp(t) => t.attached_data_links(),
+            #[cfg(feature = "ipv6")]
+            Self::Bip6(t) => t.attached_data_links(),
+            #[cfg(all(feature = "ethernet", target_os = "linux"))]
+            Self::Ethernet(t) => t.attached_data_links(),
+            #[cfg(feature = "sc-tls")]
+            Self::Sc(t) => t.attached_data_links(),
+            Self::Loopback(t) => t.attached_data_links(),
+        }
+    }
+
     fn supports_local_nonrouter_number_controls(&self) -> bool {
         match self {
             Self::Bip(t) => t.supports_local_nonrouter_number_controls(),
@@ -743,5 +771,38 @@ mod tests {
         let any: AnyTransport = bip6.into();
         assert_eq!(any.egress_apdu_limit(), 1476);
         assert_eq!(any.local_receive_apdu_capacity(), 1476);
+    }
+
+    /// The networks and data links the wrapped transport is attached to are
+    /// forwarded (#3291). Only a loopback told to by the test has any; the
+    /// other variants answer as the transport they wrap does.
+    #[test]
+    fn attached_links_are_forwarded_through_the_wrapper() {
+        let (mut loopback, _) = LoopbackTransport::pair(vec![1], vec![2]);
+        loopback.attached = (vec![1, 2], vec![DataLink::Bip, DataLink::Mstp]);
+        let any: AnyTransport = loopback.into();
+        assert_eq!(any.attached_networks(), [1, 2]);
+        assert_eq!(any.attached_data_links(), [DataLink::Bip, DataLink::Mstp]);
+
+        let bip = BipTransport::new(Ipv4Addr::LOCALHOST, 47808, Ipv4Addr::BROADCAST);
+        assert_no_attached_links(bip);
+        let (serial, _) = LoopbackSerial::pair();
+        assert_no_attached_links(MstpTransport::new(serial, MstpConfig::default()));
+        #[cfg(feature = "ipv6")]
+        assert_no_attached_links(crate::bip6::Bip6Transport::new(
+            std::net::Ipv6Addr::LOCALHOST,
+            47808,
+            None,
+        ));
+    }
+
+    /// `transport` reports no attached network or data link, and neither
+    /// does the mixed transport around it.
+    fn assert_no_attached_links(transport: impl TransportPort + Into<AnyTransport>) {
+        assert!(transport.attached_networks().is_empty());
+        assert!(transport.attached_data_links().is_empty());
+        let any: AnyTransport = transport.into();
+        assert!(any.attached_networks().is_empty());
+        assert!(any.attached_data_links().is_empty());
     }
 }
