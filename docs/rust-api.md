@@ -15948,12 +15948,15 @@ What this costs, and what it doesn't catch:
   each silent instance and not every fourth time: a poll of the others is up to
   24 s late for it at the default 6 s and three retries.
 - On the local link the probes of several silent instances at one address go one
-  at a time, the one that has waited longest first, and before it that of a
-  device that announced itself or sent a notification. From about ten on that is
+  at a time, the one that has waited longest first. From about ten on that is
   longer than the wait of a minute: at the defaults, twelve were each probed
   every 77 s and nineteen every two minutes, and one that answers again is found
   by its next probe. Once an hour that round has their probes with all attempts
-  and takes longer, about 5 and 8 minutes.
+  and takes longer, about 5 and 8 minutes. A device that announced itself or
+  sent a notification counts as having waited ten minutes longer, so as a rule
+  it is next. It isn't always, so that no other goes without its turn: with 13
+  or 18 that announced themselves without end, a quiet one waited about 810 s at
+  the longest.
 - An instance that falls silent holds the others at its address on the local
   link up for longer, once: the last request that goes to it has all of the
   client's attempts, 24 s at the defaults, and that is so for a poll and for
