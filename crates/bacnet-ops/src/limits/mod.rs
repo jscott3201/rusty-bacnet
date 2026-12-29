@@ -90,6 +90,18 @@ pub const METER_WINDOW_SECS: u64 = 10;
 /// until its answer. The std mutexes are held only for a few steps, never
 /// across an await.
 ///
+/// The renewals of a watch's subscriptions go ahead of the others that wait,
+/// since a subscription that isn't renewed in time ends ([`renewals`](Self::renewals),
+/// #3241). They need `subscriptions / (lifetime - margin)` places a second, and
+/// can have three quarters of the rate beside requests that always wait, three
+/// eighths beside one unit ([`together`](Self::together)) that goes on for
+/// longer than the margin, and three fifths beside short units that follow
+/// each other. A host should stay well below that: what renewals take is
+/// missing for units and polls, half each while units follow one another. A
+/// network behind a router, beside units on the local one without a pause, has
+/// about one place a second of a rate of ten for its own requests, renewals not
+/// counted, and less where the renewals there need more than that.
+///
 /// Everything that shares these limits shares the turns: the
 /// [`Device`](crate::Device) handles and the watch hubs of one
 /// [`Client`](crate::Client). Those of two clients don't. A request made on

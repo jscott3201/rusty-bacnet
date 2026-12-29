@@ -1064,11 +1064,10 @@ time when the answer would be too large), a point every
 `--poll-interval` seconds (default 10) counted from the start of a poll,
 skipping one due while the last still runs, and within the shared
 `--max-rate`; a device that stops answering is polled again after a wait
-that doubles up to a minute. The watch list keeps
-at most one of its own requests outstanding per device. The browser keeps
-its own one-per-device limit, so a device you browse while watching can
-have one of each, and the renewals are sent by the client outside both
-limits and `--max-rate`, once per lifetime. The list's title shows the
+that doubles up to a minute. The watch list, the browser and the
+renewals together have at most one request outstanding per device. Renewals go
+once per lifetime and count in `--max-rate` like the rest; while others wait
+they have three of four places (#3241). The list's title shows the
 request rate over the last 10 s. Notifications the TUI couldn't
 keep up with count in the `drop` counter. With a profile, `:csv on` logs every
 value to `watch-<time>.csv` in the profile's workspace and `:csv off` stops.

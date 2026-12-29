@@ -151,7 +151,14 @@ pub struct WatchOptions {
     /// How long before a lifetime ends the renewal is due. It covers the wait
     /// for its turn under the client's request limits and the renewal's own
     /// request with retries
-    /// (see [`renewal_margin`](super::hub::renewal_margin)).
+    /// (see [`renewal_margin`](super::hub::renewal_margin)). The first renewal
+    /// of each subscription is due sooner, at a time of its own.
+    ///
+    /// A renewal whose turn doesn't come in time isn't sent, and its point is
+    /// polled until it is subscribed again
+    /// ([`retry_cov`](Self::retry_cov)). So a rate carries only so many
+    /// subscriptions: [`RequestLimits`](crate::limits::RequestLimits) says how
+    /// many.
     pub renewal_margin: Duration,
     /// The time from the start of one poll of a device to the start of the
     /// next, all its polled points read together; at least

@@ -11,7 +11,7 @@
 //! limits, so the hub, the browser and the writes never have more than one
 //! confirmed request outstanding to a device between them. The managed
 //! subscription's renewals, sent by its own task once per lifetime, take
-//! turns under the same limits, ahead of the others there
+//! turns under the same limits, ahead of most others there
 //! ([`RequestLimits::renewals`](crate::limits::RequestLimits::renewals)). No
 //! lock is held across an await.
 
