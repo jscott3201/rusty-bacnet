@@ -26,15 +26,18 @@ use tokio::time::{Duration, Instant};
 use super::RouterResponse;
 
 /// The most requests whose plans are kept; a new one past it pushes out
-/// the oldest.
-pub(super) const CAPACITY: usize = 64;
+/// the oldest. Twice the confirmed requests a server handles at once by
+/// default, since a node's server and its client answer from this one store
+/// (#3191): what the client is sent leaves the plans of the requests still
+/// open at the server alone.
+pub(super) const CAPACITY: usize = 128;
 
 /// How long a plan is kept: far longer than a stack takes to answer.
 pub(super) const LIFETIME: Duration = Duration::from_secs(30);
 
 // `RouterApplicationPort`'s docs and docs/rust-api.md name both numbers:
 // change them together.
-const _: () = assert!(CAPACITY == 64 && LIFETIME.as_secs() == 30);
+const _: () = assert!(CAPACITY == 128 && LIFETIME.as_secs() == 30);
 
 /// One request's saved plan.
 struct Saved {

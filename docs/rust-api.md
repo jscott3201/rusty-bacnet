@@ -5210,7 +5210,7 @@ let ack = client
   acknowledgement of a confirmed COV notification, go back through the reply
   plan the router saved with each request, as a server's replies do: from the
   endpoint that was asked, along the path the request came by. The port keeps
-  the plans of up to 64 requests for up to 30 seconds; an answer after that is
+  the plans of up to 128 requests for up to 30 seconds; an answer after that is
   originated like any other send.
 - The port is on each of the router's networks
   (`TransportPort::attached_networks`). A local broadcast, with no DNET, goes

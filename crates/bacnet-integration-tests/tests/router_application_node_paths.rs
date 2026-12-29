@@ -16,10 +16,12 @@ use bacnet_network::router_table::PortId;
 use bacnet_npdu::Mac;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::notification_class::NotificationClass;
-use bacnet_server::server::{BACnetServer, ServerBuilder};
-use bacnet_services::cov::SubscribeCOVRequest;
+use bacnet_server::server::{BACnetServer, RequestAdmissionPolicy, ServerBuilder};
+use bacnet_services::common::BACnetPropertyValue;
+use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
+use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::who_is::IAmRequest;
-use bacnet_test_support::wait_until;
+use bacnet_test_support::{bounded, wait_until};
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendLog, SentFrame, TestTransport};
 use bacnet_types::MacAddr;
@@ -318,5 +320,81 @@ async fn an_acknowledgement_through_the_tables_router_completes_a_cov_report() {
     site.answered_through_r1().await;
     site.acknowledged_through_r2(ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION)
         .await;
+    site.stop().await;
+}
+
+/// Sixty-four reads wait in the server, as many confirmed requests as it
+/// handles at once by default, when a confirmed COV notification comes for
+/// the client. Both answer by the port's one store of reply plans, and the
+/// notification pushes none of the reads' out: each is answered through R1,
+/// where it came from, and none by the table, through R2.
+#[tokio::test(start_paused = true)]
+async fn a_notification_to_the_client_leaves_the_servers_reply_plans() {
+    const READS: u8 = 64;
+    let policy = RequestAdmissionPolicy::default();
+    assert_eq!(policy.max_confirmed_in_flight, usize::from(READS));
+    // The recovery reserve comes on top, so that all of them are handled.
+    let server = BACnetServer::generic_builder().request_admission_policy(RequestAdmissionPolicy {
+        max_confirmed_in_flight: usize::from(READS) + policy.confirmed_recovery_reserve,
+        ..policy
+    });
+    let site = site(server, |_| {}).await;
+    let client = site.node.client().unwrap();
+    let mut reports = client.cov_notifications();
+
+    let mut read = BytesMut::new();
+    ReadPropertyRequest {
+        object_identifier: sensor(),
+        property_identifier: PropertyIdentifier::OBJECT_NAME,
+        property_array_index: None,
+    }
+    .encode(&mut read);
+    let read = read.freeze();
+    let database = site.node.server().unwrap().database().clone();
+    let held = database.write().await;
+    for station in 1..=READS {
+        let read = request(station, ConfirmedServiceChoice::READ_PROPERTY, read.clone());
+        site.link.relay(R1, station, &read).await;
+        // Handled, as far as the database.
+        sleep(Duration::from_millis(1)).await;
+    }
+    let mut report = BytesMut::new();
+    CovNotificationRequest {
+        subscriber_process_identifier: 1,
+        initiating_device_identifier: device(DEVICE),
+        monitored_object_identifier: sensor(),
+        time_remaining: 60,
+        list_of_values: vec![BACnetPropertyValue {
+            property_identifier: PropertyIdentifier::PRESENT_VALUE,
+            property_array_index: None,
+            // Real 1.5.
+            value: vec![0x44, 0x3F, 0xC0, 0, 0],
+            priority: None,
+        }],
+    }
+    .encode(&mut report)
+    .unwrap();
+    let service = ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION;
+    let report = request(200, service, report.freeze());
+    site.link.relay(R1, AT, &report).await;
+    bounded(reports.recv()).await.unwrap();
+    site.answered_through_r1().await;
+
+    drop(held);
+    let mut answers = Vec::new();
+    wait_until("the reads are answered", async || {
+        answers.extend(site.link.drain());
+        answers.len() >= usize::from(READS)
+    })
+    .await;
+    answers.sort_by_key(|answer| answer.to);
+    for (station, answer) in (1..=READS).zip(&answers) {
+        assert_eq!(answer.to, station);
+        assert!(
+            matches!(&answer.apdu, Apdu::ComplexAck(ack) if ack.invoke_id == station),
+            "{answer:?}"
+        );
+        assert_eq!(answer.through.as_slice(), R1, "station {station}");
+    }
     site.stop().await;
 }

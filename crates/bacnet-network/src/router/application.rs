@@ -96,7 +96,7 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 /// The stack's answers to confirmed requests it receives, such as the
 /// acknowledgement of a confirmed COV notification, go back through the
 /// reply plan the router saved with each request, for up to 30 seconds and
-/// 64 requests at a time, as a server's replies do. A send the router
+/// 128 requests at a time, as a server's replies do. A send the router
 /// refuses there fails with the transport error the plan reports.
 ///
 /// A refusal from [`BACnetRouter::originate`] fails the send:
