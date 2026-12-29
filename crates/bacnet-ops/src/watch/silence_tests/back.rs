@@ -143,7 +143,8 @@ async fn a_slow_device_is_back_after_a_silence() {
             let within = Duration::from_secs(40) + 4 * case.one;
             wait(within, "back", || all_live(&leases)).await;
             drop(leases);
-            settle().await;
+            // A cancel takes as long as any of its answers.
+            assert!(case.lab.hub.shutdown(MINUTE).await);
             case.lab.stop().await;
         }
     }

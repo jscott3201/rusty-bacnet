@@ -257,7 +257,7 @@ async fn a_device_the_client_forgot_stays_unreachable(requests: Requests) {
             })
             .await;
             let reasons = || leases.iter().map(|lease| lease.snapshot().why);
-            wait(Duration::from_secs(60), "over", || {
+            wait(Duration::from_secs(320), "over", || {
                 let mut all = reasons();
                 all.all(|why| match why {
                     Some(Why::Lapsed(_)) => subscribe,

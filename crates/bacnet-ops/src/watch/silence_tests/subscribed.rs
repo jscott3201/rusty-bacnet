@@ -144,6 +144,9 @@ async fn subscribed_points_go_and_come_back_with_the_others() {
             assert!(leases.iter().all(is_live));
             assert!(leases.iter().all(|lease| lease.snapshot().silences == 0));
             let asked = case.lab.sent(SUBSCRIBE_COV, from) as u64;
+            // The last may be answered just now.
+            settle().await;
+            tokio::time::sleep(TICK).await;
             assert_eq!(asked, renewed(&leases) - before, "renewals alone");
             drop(leases);
             settle().await;
@@ -305,7 +308,8 @@ async fn a_renewal_that_fails_in_the_silence_ends_its_subscription() {
 
         let from = Instant::now();
         case.lab.quirks.muted.store(false, Ordering::Relaxed);
-        wait(BACK, "back", || leases.iter().all(is_live)).await;
+        // A probe may be out, and lost already.
+        wait(case.one + BACK, "back", || leases.iter().all(is_live)).await;
         let subscribed = || {
             let source = |lease: &Lease| lease.snapshot().source == Some(Source::Cov);
             leases[..3].iter().all(source)
@@ -400,18 +404,24 @@ async fn one_check_unanswered_changes_nothing() {
 /// unreachable together. Without checks before the renewals nothing notices
 /// it till then: the first renewal is lost, and its point is unreachable. The
 /// others wait for what the probes find, and are unreachable together, with
-/// their subscriptions kept (#3241).
+/// their subscriptions kept (#3241). That is so with all renewals due at once,
+/// and with each at a time of its own, when the first is soon.
 #[tokio::test(start_paused = true)]
 async fn a_silent_device_with_only_subscribed_points_is_noticed() {
     let checks = [Some(MINUTE), None, Some(5 * MINUTE)];
     let placed = [REQUESTS[1], REQUESTS[3]].into_iter();
-    for (requests, check_every) in placed.flat_map(|r| checks.map(|c| (r, c))) {
+    let together = placed.flat_map(|r| checks.map(|c| (r, c, true)));
+    let spread = [REQUESTS[1], REQUESTS[3]].map(|requests| (requests, None, false));
+    for (requests, check_every, at_once) in together.chain(spread) {
         let options = WatchOptions {
             silent_after: 2,
             ..first(16, check_every)
         };
         assert_eq!(options.lifetime.secs(), 300);
         let case = Case::start(16, options, requests).await;
+        if at_once {
+            case.lab.client.limits().renew_together();
+        }
         let from = Instant::now();
         let leases = watched(&case, 16, 16).await;
         case.lab.quirks.muted.store(true, Ordering::Relaxed);
@@ -428,9 +438,14 @@ async fn a_silent_device_with_only_subscribed_points_is_noticed() {
         // The start and the looks take a second at most.
         let near = |at: Duration, secs: u64| at.as_secs().abs_diff(secs) <= 1;
         let (first, second, last) = (gone[0], gone[1], gone[15]);
-        // The check read, or the renewals a minute before the lifetime ends.
+        // The check read, or the renewals a minute before the lifetime ends,
+        // or the 13th's, which is the first.
         let checked = check_every == Some(MINUTE);
-        let lost = if checked { 60 } else { 240 };
+        let lost = match (at_once, checked) {
+            (false, _) => 8,
+            (true, true) => 60,
+            (true, false) => 240,
+        };
         // Its timeout, a read of the point whose renewal was lost, and an ask
         // for each timeout.
         let read = if checked { 0 } else { 3 };

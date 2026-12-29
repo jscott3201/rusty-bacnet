@@ -49,6 +49,7 @@ async fn no_poll_or_renewal_goes_between_the_requests_of_a_unit() {
         ..polled_every_second()
     };
     let lab = Lab::start(options).await;
+    lab.client.limits().renew_together();
     let polled = lab.hub.watch(object(nc(1))).unwrap();
     let subscribed = lab.hub.watch(object(ai(1))).unwrap();
     settle().await;

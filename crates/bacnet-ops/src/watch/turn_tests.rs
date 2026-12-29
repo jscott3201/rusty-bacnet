@@ -71,6 +71,8 @@ async fn a_wait_for_the_path_is_no_silence() {
         for subscribe in [false, true] {
             let what = format!("{requests:?}, subscribing {subscribe}");
             let site = site(subscribe, EVERY, requests).await;
+            // None within this test.
+            site.client.limits().renew_together();
             let turn = hold(&site).await;
             let from = Instant::now();
             let mut leases = site.watch(1, 10);

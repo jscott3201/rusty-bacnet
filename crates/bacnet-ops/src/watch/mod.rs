@@ -309,6 +309,8 @@ mod race_tests;
 #[cfg(test)]
 mod ranges_tests;
 #[cfg(test)]
+mod renewal_tests;
+#[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
 mod schedule_tests;

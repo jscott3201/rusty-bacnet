@@ -15,9 +15,9 @@ const fn secs(secs: u64) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// The polls find the device silent before a renewal is due, a minute before
-/// its lifetime of 300 s ends. None is sent until the device answers a probe,
-/// 15 s later at the soonest, and then what is due goes at once.
+/// The polls find the device silent before the first renewal of its third
+/// subscription is due, at 205 s. That isn't sent until the device answers a
+/// probe, 20 s later at the soonest, and then goes at once.
 #[tokio::test(start_paused = true)]
 async fn they_wait_until_it_answers() {
     for requests in REQUESTS {
@@ -36,19 +36,18 @@ async fn they_wait_until_it_answers() {
         };
         let all = || (of(Source::Cov), of(Source::Poll)) == (3, 2);
         wait(secs(30), "subscribed", all).await;
-        sleep_until(from + secs(165)).await;
+        sleep_until(from + secs(152)).await;
         case.lab.quirks.muted.store(true, Ordering::Relaxed);
         let muted = Instant::now();
         let unreachable = || leases.iter().all(is_unreachable);
-        wait(secs(72), "silent", unreachable).await;
-        sleep_until(from + secs(258)).await;
+        wait(secs(50), "silent", unreachable).await;
+        sleep_until(from + secs(225)).await;
         assert_eq!(case.lab.sent(SUBSCRIBE_COV, muted), 0, "{requests:?}");
         case.lab.quirks.muted.store(false, Ordering::Relaxed);
         wait(secs(20), "back", all).await;
-        sleep(secs(2)).await;
-        assert!(from.elapsed() < secs(240 + 45), "in the margin still");
-        let sent = case.lab.sent(SUBSCRIBE_COV, muted);
-        assert!(sent > 0, "{requests:?}");
+        sleep(secs(1)).await;
+        assert!(from.elapsed() < secs(205 + 45), "less than it waits for");
+        assert_eq!(case.lab.sent(SUBSCRIBE_COV, muted), 1, "{requests:?}");
         sleep(secs(300)).await;
         assert!(all(), "none has ended: {requests:?}");
         drop(leases);
