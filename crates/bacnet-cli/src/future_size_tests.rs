@@ -69,16 +69,13 @@ const SC_CERT_RUN_BOUND: usize = 376 + 32;
 const SC_CERT_RUN_BOUND: usize = 416 + 32;
 
 /// The `sc-cert` step's own future (`sc_cert::send`, #2852), which
-/// `sc_cert::run` boxes, was 4,352 bytes for a B/IP client and 9,096 for a
-/// BACnet/SC client, measured with the CLI's features as CI builds them
-/// (sc-tls, pcap, serial, mcp); it holds the port read and the stage's
-/// requests.
+/// `sc_cert::run` boxes, was 2,128 bytes for a B/IP and for a BACnet/SC
+/// client, measured on Linux aarch64 with the CLI's features as CI builds
+/// them (sc-tls, pcap, serial, mcp). It was 4,384 and 8,760 bytes until the
+/// port's read and each request were boxed (#3270). The bound has room for
+/// Windows, where it wasn't measured, and still catches one that isn't.
 #[cfg(feature = "tui")]
-const SC_CERT_STEP_BIP_BOUND: usize = 4_352 + 32;
-
-/// [`SC_CERT_STEP_BIP_BOUND`] for a BACnet/SC client.
-#[cfg(all(feature = "tui", feature = "sc-tls"))]
-const SC_CERT_STEP_SC_BOUND: usize = 9_096 + 32;
+const SC_CERT_STEP_BOUND: usize = 2_128 + 256;
 
 /// The size of the future `f` returns, without calling it.
 #[cfg(not(windows))]
@@ -158,7 +155,7 @@ fn the_sc_cert_step_s_futures_stay_within_their_bounds() {
     check(
         "sc_cert::send::<BipTransport>",
         returns5(sc_cert::send::<BipTransport>),
-        SC_CERT_STEP_BIP_BOUND,
+        SC_CERT_STEP_BOUND,
     );
     #[cfg(feature = "sc-tls")]
     {
@@ -171,7 +168,7 @@ fn the_sc_cert_step_s_futures_stay_within_their_bounds() {
         check(
             "sc_cert::send::<ScTransport>",
             returns5(sc_cert::send::<Sc>),
-            SC_CERT_STEP_SC_BOUND,
+            SC_CERT_STEP_BOUND,
         );
     }
     assert!(over.is_empty(), "{}", over.join("; "));

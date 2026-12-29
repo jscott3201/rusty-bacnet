@@ -12,7 +12,7 @@
 //!   element in turn (Clause 12.11.16).
 
 use std::future::Future;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -273,10 +273,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// Wait for this request's turn at the device, unless the job was
     /// stopped. Hold it for the one request: a job that holds it and takes
     /// another, for this device or for one on the same network behind a
-    /// router, waits for ever (see [`RequestLimits::turn`]).
+    /// router, waits for ever (see [`RequestLimits::turn`]). Send it with
+    /// [`rpm_in`](Self::rpm_in) or [`Turn::send`].
     /// A scheduling hook for the TUI's own request loops; the read methods
     /// take their turns themselves. A device with no path, a routed one the
-    /// discovery table has no row for, fails first, taking no turn, slot or
+    /// discovery table has no row for, fails first, taking no turn, place or
     /// charge.
     pub async fn turn(&self) -> Result<Turn, Halt> {
         self.path().await?;
@@ -306,7 +307,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     }
 
     /// Wait until a request could go at once, without taking the device's
-    /// gate or a slot, unless the job was stopped (see
+    /// gate or a place, unless the job was stopped (see
     /// [`RequestLimits::wait_free`]). Another worker can take the gate
     /// before [`Self::turn`]; the TUI's name reads, the hook's one caller,
     /// check again then which names are still wanted.
@@ -392,9 +393,9 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             };
             return self.in_turns(request).await.map(|ack| ack.property_value);
         }
-        let _turn = self.take_turn().await?;
-        self.client
-            .read_property(&path, object, property, index)
+        let turn = self.take_turn().await?;
+        let read = self.client.read_property(&path, object, property, index);
+        turn.send(pin!(read))
             .await
             .map(|ack| ack.property_value)
             .map_err(Halt::Device)
@@ -436,12 +437,11 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
     /// once its turn has come, as the TUI's name reads do.
     pub async fn rpm_in(
         &self,
-        _turn: &Turn,
+        turn: &Turn,
         specs: Vec<ReadAccessSpecification>,
     ) -> Result<ReadPropertyMultipleACK, Halt> {
         let path = self.path().await?;
-        self.client
-            .read_property_multiple(&path, specs)
+        turn.send(pin!(self.client.read_property_multiple(&path, specs)))
             .await
             .map_err(Halt::Device)
     }
@@ -474,12 +474,9 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             };
             return self.in_turns(request).await.map(rpm_rows);
         }
-        let _turn = self.take_turn().await?;
-        let ack = self
-            .client
-            .read_property_multiple(&path, vec![spec])
-            .await
-            .map_err(Halt::Device)?;
+        let turn = self.take_turn().await?;
+        let read = self.client.read_property_multiple(&path, vec![spec]);
+        let ack = turn.send(pin!(read)).await.map_err(Halt::Device)?;
         Ok(rpm_rows(ack))
     }
 

@@ -28,18 +28,12 @@ async fn others(limits: &Arc<RequestLimits>, log: &Log, device: &DeviceAddress) 
     poll(limits, log, device.clone(), "poll".into()).await;
 }
 
-/// Nothing holds `device` or waits for it, and nothing stays booked.
+/// Nothing holds `device`, and nothing waits for it or for a place.
 fn nothing_left(limits: &RequestLimits, device: &DeviceAddress) {
     let gate = limits.device_gate(device);
     assert!(!gate.claimed());
     assert_eq!(gate.permit().available_permits(), 1);
-    assert!(
-        limits
-            .path(device.network())
-            .is_none_or(|path| path.is_idle())
-    );
-    let later = Instant::now() + 60 * SECOND;
-    assert_eq!(limits.state.locked().schedule.begun(later).count(), 0);
+    assert!(limits.queue.is_idle());
 }
 
 /// A unit nobody polls between two of its requests frees its device when
@@ -113,7 +107,8 @@ async fn a_unit_unpolled_at_the_gate_frees_it_in_time() {
 }
 
 /// One nobody polls while it waits for its place, under its network's rate
-/// or the global one, frees the gate in time as well, and doesn't go later.
+/// or the global one: it has no gate before that comes, at 1 s, keeps it from
+/// there on for its longest time, and doesn't go later.
 #[tokio::test(start_paused = true)]
 async fn a_unit_unpolled_at_its_place_frees_the_gate_in_time() {
     for limits in [
@@ -129,8 +124,11 @@ async fn a_unit_unpolled_at_its_place_frees_the_gate_in_time() {
         let ask = ask(&limits, &log, &device, "unit", ms(10));
         let mut unit = Box::pin(limits.together(&device, 2 * SECOND, ask));
         polled_for(ms(500), &mut unit).await;
+        let gate = limits.device_gate(&device);
+        assert!(!gate.claimed() && gate.permit().available_permits() == 1);
+        tokio::time::sleep(SECOND).await;
         let renewal = limits.gate(&device).acquire_owned().await.unwrap();
-        assert_eq!(log.elapsed(), 2 * SECOND);
+        assert_eq!(log.elapsed(), 3 * SECOND);
         drop(renewal);
         assert_eq!(unit.await, Err(TogetherError::TimeOver));
         assert_eq!(log.names(), ["before"]);
@@ -192,9 +190,9 @@ async fn a_request_elsewhere_and_unpolled_keeps_only_that_gate() {
     nothing_left(&limits, &other);
 }
 
-/// A unit dropped in the instant its turn at the gate comes, before or
-/// after the task that waits there has seen it, leaves nothing counted,
-/// queued or held.
+/// A unit that has claimed its device's gate, a second after its turn came,
+/// and is dropped in the instant it gets that, before or after the task that
+/// waits there has seen it, leaves nothing counted, queued or held.
 #[tokio::test(start_paused = true)]
 async fn a_unit_dropped_as_it_gets_the_gate_leaves_nothing_behind() {
     for seen in [false, true] {
@@ -203,8 +201,10 @@ async fn a_unit_dropped_as_it_gets_the_gate_leaves_nothing_behind() {
         let device = at(0, 1);
         let out = limits.turn(&device).await.unwrap();
         let mut unit = Box::pin(limits.together(&device, SECOND, three(&limits, &log, &device)));
-        polled_for(ms(10), &mut unit).await;
         let gate = limits.device_gate(&device);
+        polled_for(ms(990), &mut unit).await;
+        assert!(!gate.claimed());
+        polled_for(ms(20), &mut unit).await;
         assert!(gate.claimed());
         drop(out);
         assert_eq!(gate.permit().available_permits(), 0, "it is the unit's");
@@ -213,7 +213,8 @@ async fn a_unit_dropped_as_it_gets_the_gate_leaves_nothing_behind() {
         }
         drop(unit);
         nothing_left(&limits, &device);
-        tokio::task::yield_now().await;
+        // As long as its place waited for it.
+        tokio::time::sleep(ms(50)).await;
         let tasks = tokio::runtime::Handle::current().metrics();
         assert_eq!(tasks.num_alive_tasks(), 0, "its tasks end with it");
         ask(&limits, &log, &device, "poll", ms(10)).await.unwrap();
@@ -375,11 +376,11 @@ fn a_unit_outside_a_runtime_panics() {
     nothing_left(&limits, &device);
 }
 
-/// A unit whose device answers elsewhere, its first request dropped at the
-/// old gate, waits at the new one and is woken as it gets that, also when
-/// the old claim's task, on another thread, still polls once after that.
+/// A unit that has claimed its device, which then answers elsewhere: the
+/// claim at the old gate ends with the request that made it, and the unit
+/// claims the new one and is woken as it gets that.
 #[tokio::test(start_paused = true)]
-async fn a_claim_that_replaced_another_is_woken() {
+async fn a_unit_whose_device_moved_is_woken_at_its_new_gate() {
     let limits = Arc::new(RequestLimits::new(0));
     let log = Log::new();
     let (old, new) = (at(0, 1), at(0, 2));
@@ -389,28 +390,25 @@ async fn a_claim_that_replaced_another_is_woken() {
         limits.turn(&old).await.unwrap(),
         limits.turn(&new).await.unwrap(),
     ];
+    let claimed = |device| limits.device_gate(device).claimed();
     let unit = limits.together_at(move || follows.locked().clone(), 9 * SECOND, async {
-        let first = ask(&limits, &log, &old, "old", ms(10));
-        assert!(tokio::time::timeout(ms(10), first).await.is_err());
+        let mut first = Box::pin(ask(&limits, &log, &old, "old", ms(10)));
+        polled_for(ms(1_100), &mut first).await;
+        assert!(claimed(&old));
+        drop(first);
+        assert!(!claimed(&old));
         *place.locked() = new.clone();
-        let old_task = async {
-            tokio::time::sleep(ms(10)).await;
-            let mut cx = Context::from_waker(Waker::noop());
-            let unit = unit::current().unwrap();
-            assert!(
-                unit.poll_gate(1, true, &mut cx).is_ready(),
-                "its claim is gone"
-            );
-        };
-        let (asked, ()) = tokio::join!(ask(&limits, &log, &new, "new", ms(10)), old_task);
-        asked.unwrap();
+        ask(&limits, &log, &new, "new", ms(10)).await.unwrap();
     });
-    let ends = async {
-        tokio::time::sleep(ms(50)).await;
+    // On a task of its own: its end polls nobody.
+    let gate = limits.device_gate(&new);
+    tokio::spawn(async move {
+        tokio::time::sleep(ms(2_500)).await;
+        assert!(gate.claimed());
         drop(out);
-    };
-    tokio::join!(unit, ends);
-    assert_eq!(log.all(), [("new".to_string(), 50)]);
+    });
+    unit.await;
+    assert_eq!(log.all(), [("new".to_string(), 2_500)]);
     nothing_left(&limits, &old);
     nothing_left(&limits, &new);
 }

@@ -1,5 +1,6 @@
 //! A [`Device`]'s calls on a BACnet/SC port's certificates (#2852): see
-//! [`crate::sc_port`] for the steps and what each one sends.
+//! [`crate::sc_port`] for the steps and what each one sends. The requests
+//! are boxed: they are rare, and would make each step's future larger.
 
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_transport::port::TransportPort;
@@ -144,9 +145,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 return Err(other(to.at));
             }
             let empty = encoded(&PropertyValue::Unsigned(0))?;
-            let sent = client
-                .write_property(&path, file, P::FILE_SIZE, None, empty, None)
-                .await;
+            let write = client.write_property(&path, file, P::FILE_SIZE, None, empty, None);
+            let sent = turn.send(Box::pin(write)).await;
             match self.change_sent(&to.at, sent).await {
                 Ok(()) => (to, path, turn),
                 Err(refused) if answered(&refused) => return Err(refused),
@@ -163,7 +163,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let AtomicWriteFileRequest { access, .. } = request;
         // Not sent: the place is contested by now (#3268), say.
         let turn = self.next_turn(&to, turn).await.map_err(emptied)?;
-        let sent = client.atomic_write_file(&path, file, access).await;
+        let write = client.atomic_write_file(&path, file, access);
+        let sent = turn.send(Box::pin(write)).await;
         drop(turn);
         match self.change_sent(&to.at, sent).await {
             Ok(_) => {}
@@ -198,19 +199,16 @@ impl<T: TransportPort + 'static> Device<T> {
         let command = encoded(&PropertyValue::Enumerated(command))?;
         let (to, path, turn) = self.change_turn().await?;
         let client = self.client.low_level();
-        let sent = client
-            .write_property(&path, port, P::COMMAND, None, command, None)
-            .await;
+        let write = client.write_property(&path, port, P::COMMAND, None, command, None);
+        let sent = turn.send(Box::pin(write)).await;
         drop(turn);
         let at = to.at;
         self.change_sent(&at, sent).await?;
         let read = async {
-            let (path, _turn) = self.turn_at(&at).await?;
+            let (path, turn) = self.turn_at(&at).await?;
             let client = self.client.low_level();
-            let ack = client
-                .read_property(&path, port, P::COMMAND_VALIDATION_RESULT, None)
-                .await?;
-            Ok(ack.property_value)
+            let read = client.read_property(&path, port, P::COMMAND_VALIDATION_RESULT, None);
+            Ok(turn.send(Box::pin(read)).await?.property_value)
         };
         match read.await {
             Ok(octets) => Ok(Validation {
@@ -244,7 +242,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let state = ReinitializedState::ACTIVATE_CHANGES;
         let password = password.map(str::to_owned);
         let client = self.client.low_level();
-        let sent = client.reinitialize_device(&path, state, password).await;
+        let sent = client.reinitialize_device(&path, state, password);
+        let sent = turn.send(Box::pin(sent)).await;
         drop(turn);
         self.change_sent(&to.at, sent).await?;
         Ok(to.at)

@@ -3,41 +3,58 @@
 //!
 //! The gate is a semaphore of one permit, first come first served, because
 //! a managed COV renewal takes it inside the low-level client, which knows
-//! nothing of units. A unit goes ahead all the same: a request that gets
-//! the permit while a unit waits queues again behind it and passes the
-//! permit on. A renewal ahead of the unit goes first; one after it waits.
+//! nothing of units. A request that waits in the [`queue`](super::queue)
+//! holds the permit there. A unit goes ahead all the same: as its place
+//! comes it takes the permit over from such a request, or claims the gate if
+//! that is out. A request that gets the permit while a unit has a claim
+//! queues again behind it and passes the permit on. A renewal ahead of the
+//! unit goes first; one after it waits.
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker, ready};
+use std::task::{Context, Poll, Waker};
 
 use bacnet_types::sync::MutexExt;
-use tokio::sync::futures::Notified;
 use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::unconstrained;
 
-use super::TogetherError;
+use super::queue::Queue;
 
-/// A device's gate.
+/// A device's gate. What it counts changes under the queue's lock, but for
+/// what only ever makes the gate free sooner.
 pub(super) struct DeviceGate {
+    /// The device's network.
+    pub(super) network: u16,
     permit: Arc<Semaphore>,
-    /// The units that hold the permit or wait for it. One is counted from
-    /// the poll that puts it in the semaphore's queue, so whoever holds the
+    /// The units that hold the permit or have claimed it. One is counted
+    /// only with the permit or in the semaphore's queue, so whoever gets the
     /// permit and sees a unit counted finds it queued already.
-    units: Mutex<usize>,
-    /// Wakes the request that holds the permit and waits for its place, as
-    /// a unit comes to wait.
-    arrived: Notify,
+    units: AtomicUsize,
+    /// Wakes those that wait here and mustn't wait for a unit, as one comes.
+    pub(super) unit_came: Notify,
+    /// The numbers of the requests that gave the permit up again, for a unit
+    /// or for another of these: none that came later goes before them.
+    gave_way: Mutex<Vec<u64>>,
+    /// The request that holds the permit and waits in the queue, by its
+    /// number there; 0 for none.
+    waits: AtomicU64,
+    /// The device left the last request of the application's own unanswered,
+    /// and has answered none since.
+    silent: AtomicBool,
 }
 
 impl DeviceGate {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(network: u16) -> Self {
         Self {
+            network,
             permit: Arc::new(Semaphore::new(1)),
-            units: Mutex::new(0),
-            arrived: Notify::new(),
+            units: AtomicUsize::new(0),
+            unit_came: Notify::new(),
+            gave_way: Mutex::default(),
+            waits: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
         }
     }
 
@@ -46,15 +63,64 @@ impl DeviceGate {
         Arc::clone(&self.permit)
     }
 
-    /// Whether a unit holds the gate or waits for it.
+    /// Whether a unit holds the gate or has claimed it.
     pub(super) fn claimed(&self) -> bool {
-        *self.units.locked() > 0
+        self.units.load(Ordering::Acquire) > 0
     }
 
-    /// The next unit to come; enable it before asking
-    /// [`claimed`](Self::claimed), and none is missed.
-    pub(super) fn arrival(&self) -> Notified<'_> {
-        self.arrived.notified()
+    /// Whether a request that gave the permit up waits for the gate again.
+    pub(super) fn owes(&self) -> bool {
+        !self.gave_way.locked().is_empty()
+    }
+
+    /// Whether one of those came before the request with this `number`.
+    pub(super) fn owes_one_before(&self, number: u64) -> bool {
+        self.gave_way.locked().iter().any(|other| *other < number)
+    }
+
+    /// Whether nobody holds the gate or goes before others at it.
+    pub(super) fn is_free(&self) -> bool {
+        !self.claimed() && !self.owes() && self.permit.available_permits() > 0
+    }
+
+    /// The permit, if it is to be had at once.
+    pub(super) fn take_now(&self) -> Option<OwnedSemaphorePermit> {
+        self.permit().try_acquire_owned().ok()
+    }
+
+    /// The request in the queue that holds the permit.
+    pub(super) fn waits(&self) -> Option<u64> {
+        Some(self.waits.load(Ordering::Relaxed)).filter(|id| *id != 0)
+    }
+
+    pub(super) fn waits_as(&self, id: u64) {
+        self.waits.store(id, Ordering::Relaxed);
+    }
+
+    /// The one with `id` has the permit no more, or waits no more, if it did.
+    pub(super) fn waits_no_more(&self, id: u64) {
+        if self.waits() == Some(id) {
+            self.waits.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn is_silent(&self) -> bool {
+        self.silent.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::Relaxed);
+    }
+
+    /// One unit more has the gate, or is queued for it. The caller wakes
+    /// those that wait for [`unit_came`](Self::unit_came), without a lock.
+    pub(super) fn unit_comes(&self) {
+        self.units.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// One less, before it lets its permit go.
+    pub(super) fn unit_leaves(&self) {
+        self.units.fetch_sub(1, Ordering::AcqRel);
     }
 
     /// The gate, for one request, in turn. `None` only for a semaphore
@@ -63,18 +129,27 @@ impl DeviceGate {
         self.permit().acquire_owned().await.ok()
     }
 
-    /// Give `permit` back for the unit that waits and queue behind it: in
-    /// the queue first, so the requests that do so keep their order.
-    pub(super) async fn requeue(
+    /// [`pass`](Self::pass) for a request that was handed the gate before:
+    /// it gives `held` back for one that goes first, if it still has it. From
+    /// then on none with a higher number than its own goes before it: it is
+    /// in the semaphore's queue again before anybody else gets the permit,
+    /// and those that do give that back too.
+    pub(super) async fn pass_again(
         &self,
-        permit: OwnedSemaphorePermit,
+        mut held: Option<OwnedSemaphorePermit>,
+        number: u64,
     ) -> Option<OwnedSemaphorePermit> {
         // Unconstrained: a first poll that a spent task budget turned away
         // would leave this out of the queue.
         let mut again = pin!(unconstrained(self.permit().acquire_owned()));
-        let mut held = Some(permit);
+        // Dropped before that, so nobody lets one go first that has left.
+        let mut counted = None;
         poll_fn(|cx| {
             let polled = again.as_mut().poll(cx);
+            if polled.is_pending() && counted.is_none() {
+                self.gave_way.locked().push(number);
+                counted = Some(GaveWay(self, number));
+            }
             held = None;
             polled
         })
@@ -82,83 +157,106 @@ impl DeviceGate {
         .ok()
     }
 
-    /// Claim the gate for a unit, ahead of every request that waits: held at
-    /// once, or waited for ([`Claim::poll_held`]). A unit whose family holds
-    /// a gate already, or waits for one, doesn't wait for another unit: two
-    /// families can then never wait for each other.
-    pub(super) fn claim(self: &Arc<Self>, member: Member) -> Result<Claim, TogetherError> {
+    /// The output of `wait`, a wait for the gate, or `None` as soon as a unit
+    /// holds or claims that. A unit may take the permit past those in the
+    /// semaphore's queue, and a request inside another unit mustn't wait for
+    /// that: the two could wait for each other.
+    pub(super) async fn unclaimed<F: Future>(&self, wait: F) -> Option<F::Output> {
+        let mut wait = pin!(wait);
+        loop {
+            // Made before the check, it misses no unit after it.
+            let mut came = pin!(self.unit_came.notified());
+            if self.claimed() {
+                return None;
+            }
+            let waited = poll_fn(|cx| match wait.as_mut().poll(cx) {
+                Poll::Ready(waited) => Poll::Ready(Some(waited)),
+                Poll::Pending => came.as_mut().poll(cx).map(|()| None),
+            });
+            if let Some(waited) = waited.await {
+                return Some(waited);
+            }
+        }
+    }
+
+    /// A place in the semaphore's queue as of now, whoever polls it from
+    /// here on; or the permit.
+    pub(super) fn queued(&self) -> Queued {
         let mut acquire: Acquire = Box::pin(unconstrained(self.permit().acquire_owned()));
-        let mut units = self.units.locked();
-        if member.holds_more && *units > 0 {
-            return Err(TogetherError::GateHeld);
-        }
-        *units += 1;
-        // In the queue by this poll, whoever polls it from here on.
         let mut nobody = Context::from_waker(Waker::noop());
-        let permit = match acquire.as_mut().poll(&mut nobody) {
-            Poll::Ready(permit) => Permit::Held(permit.ok()),
-            Poll::Pending => Permit::Waiting(acquire),
-        };
-        drop(units);
-        self.arrived.notify_waiters();
-        Ok(Claim {
-            _counted: Counted(Arc::clone(self)),
-            permit,
-            _member: member,
-            gate: Arc::clone(self),
-        })
-    }
-}
-
-/// A wait for a gate's permit.
-type Acquire = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
-
-/// A unit's hold on a gate, or its wait for one; dropped, it leaves the
-/// queue or frees the gate at once. The fields go in this order: a request
-/// that gets the permit then no longer finds the unit counted.
-pub(super) struct Claim {
-    _counted: Counted,
-    permit: Permit,
-    _member: Member,
-    gate: Arc<DeviceGate>,
-}
-
-/// A [`Claim`]'s permit.
-enum Permit {
-    /// Queued for it. The semaphore hands it over even when nobody polls
-    /// this, so somebody has to.
-    Waiting(Acquire),
-    /// `None` only for a semaphore somebody closed, which nothing here does.
-    Held(#[expect(dead_code, reason = "held until dropped")] Option<OwnedSemaphorePermit>),
-}
-
-impl Claim {
-    /// Whether it is on `gate`, held or waited for.
-    pub(super) fn is_of(&self, gate: &Arc<DeviceGate>) -> bool {
-        Arc::ptr_eq(&self.gate, gate)
-    }
-
-    /// Whether the gate is held.
-    pub(super) fn is_held(&self) -> bool {
-        matches!(self.permit, Permit::Held(_))
-    }
-
-    /// Ready once the gate is held.
-    pub(super) fn poll_held(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        if let Permit::Waiting(acquire) = &mut self.permit {
-            let permit = ready!(acquire.as_mut().poll(cx));
-            self.permit = Permit::Held(permit.ok());
+        match acquire.as_mut().poll(&mut nobody) {
+            Poll::Ready(permit) => Queued::Held(permit.ok()),
+            Poll::Pending => Queued::Waits(acquire),
         }
-        Poll::Ready(())
     }
 }
 
-/// One unit counted at its gate until this is dropped.
-struct Counted(Arc<DeviceGate>);
+/// One that gave way, by its number, until this is dropped.
+struct GaveWay<'a>(&'a DeviceGate, u64);
 
-impl Drop for Counted {
+impl Drop for GaveWay<'_> {
     fn drop(&mut self) {
-        *self.0.units.locked() -= 1;
+        let mut gave_way = self.0.gave_way.locked();
+        let own = gave_way.iter().position(|number| *number == self.1);
+        if let Some(own) = own {
+            gave_way.swap_remove(own);
+        }
+    }
+}
+
+/// A wait for a gate's permit. The semaphore hands it over even when nobody
+/// polls this, so somebody has to.
+pub(super) type Acquire =
+    Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
+
+/// What [`DeviceGate::queued`] gives.
+pub(super) enum Queued {
+    /// `None` only for a semaphore somebody closed, which nothing here does.
+    Held(Option<OwnedSemaphorePermit>),
+    Waits(Acquire),
+}
+
+/// The permit of a gate that a request or a unit holds; as it lets that go,
+/// the queue looks who may go now.
+pub(super) struct Holds {
+    /// For a unit, which is counted there until this is dropped.
+    unit_at: Option<Arc<DeviceGate>>,
+    /// `None` only for a semaphore somebody closed, which nothing here does.
+    permit: Option<OwnedSemaphorePermit>,
+    queue: Arc<Queue>,
+}
+
+impl Holds {
+    /// That of a request of no unit.
+    pub(super) fn new(permit: Option<OwnedSemaphorePermit>, queue: &Arc<Queue>) -> Self {
+        Self {
+            unit_at: None,
+            permit,
+            queue: Arc::clone(queue),
+        }
+    }
+
+    /// That of a unit, counted at `gate` already.
+    pub(super) fn units(
+        gate: &Arc<DeviceGate>,
+        permit: Option<OwnedSemaphorePermit>,
+        queue: &Arc<Queue>,
+    ) -> Self {
+        let mut holds = Self::new(permit, queue);
+        holds.unit_at = Some(Arc::clone(gate));
+        holds
+    }
+}
+
+impl Drop for Holds {
+    fn drop(&mut self) {
+        // In this order: a request that gets the permit no longer finds the
+        // unit counted.
+        if let Some(gate) = self.unit_at.take() {
+            gate.unit_leaves();
+        }
+        drop(self.permit.take());
+        self.queue.look();
     }
 }
 
@@ -167,8 +265,7 @@ impl Drop for Counted {
 pub(super) struct Family {
     /// The gates they hold or wait for.
     gates: AtomicUsize,
-    /// Wakes the requests that wait in them, as one of them gets its gate
-    /// and as the time of one ends.
+    /// Wakes the requests that wait in them, as the time of one ends.
     pub(super) changed: Notify,
 }
 
@@ -177,7 +274,9 @@ pub(super) struct Family {
 pub(super) struct Member {
     family: Arc<Family>,
     /// Whether the family held or waited for another when this one began.
-    holds_more: bool,
+    /// Such a unit doesn't wait for another unit's gate, so two families can
+    /// never wait for each other.
+    pub(super) holds_more: bool,
 }
 
 impl Member {

@@ -183,8 +183,10 @@ async fn rows_of_units_let_the_others_go_between() {
 }
 
 /// Units, a scan and a watch's polls, each without a pause: each kind has
-/// its turns, one each a round, however many routines there are, and whether
-/// or not their units leave gaps in which another begins.
+/// its turns, however many routines there are, and whether or not their units
+/// leave gaps in which another begins. The time that units have the path is
+/// owed to the other two: they have as much of it together, and each of them
+/// as much as the other.
 #[tokio::test(start_paused = true)]
 async fn all_three_kinds_without_a_pause_have_their_turns() {
     for (routines, pause) in [(1, 0), (2, 0), (3, 0), (1, 10), (3, 10)] {
@@ -210,12 +212,15 @@ async fn all_three_kinds_without_a_pause_have_their_turns() {
         let count = |name| log.when(name).len();
         let (units, own, watch) = (count("unit"), count("own"), count("watch"));
         assert!(own.abs_diff(watch) <= 1, "{case}: {own} {watch}");
+        // A unit has three requests, and each request takes 50 ms.
+        let (by_units, by_others) = (3 * 50 * units, 50 * (own + watch));
         if pause == 0 {
-            // Each round takes 250 ms.
-            assert_eq!((units, own), (240, 240), "{case}");
+            assert_eq!((units, own, watch), (200, 300, 300), "{case}");
+            assert_eq!((by_units, by_others), (30_000, 30_000), "{case}");
         }
         // In a unit's pauses the others go too, never the other way round.
-        assert!(units > 100 && own >= units, "{case}: {units} {own}");
+        assert!(units > 100, "{case}: {units}");
+        assert!(by_units <= by_others, "{case}: {by_units} {by_others}");
         for name in ["own", "watch"] {
             let gaps: Vec<_> = log.when(name).windows(2).map(|w| w[1] - w[0]).collect();
             // At most what the units that have begun still send, a new one
@@ -226,10 +231,9 @@ async fn all_three_kinds_without_a_pause_have_their_turns() {
     }
 }
 
-/// A request that has the turn and waits for its place, and that nobody
-/// polls any more, loses the turn once its place has come: also where a unit
-/// moved that back. The others go on, and its place is spent once, or goes
-/// back once it is polled again.
+/// A request that is next and that nobody polls any more is passed over a
+/// moment after its place has come: also where a unit went before it. The
+/// others go on with that place, and it has another once it is polled again.
 #[tokio::test(start_paused = true)]
 async fn a_turn_nobody_polls_is_lost_as_its_place_comes() {
     for (moved, again) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -250,14 +254,13 @@ async fn a_turn_nobody_polls_is_lost_as_its_place_comes() {
         watched(&limits, &log, 3, "watch").await;
         poll(&limits, &log, there(4), "own".into()).await;
         tokio::time::sleep(5_500 * ms(1)).await;
-        // Its own place stays empty.
         let went: &[_] = match moved {
-            false => &[("first", 0), ("own", 2_000), ("watch", 3_000)],
+            false => &[("first", 0), ("own", 1_050), ("watch", 2_050)],
             true => &[
                 ("first", 0),
                 ("unit", 1_000),
-                ("own", 3_000),
-                ("watch", 4_000),
+                ("own", 2_050),
+                ("watch", 3_050),
             ],
         };
         assert_eq!(log.all(), log_of(went), "{moved}");
@@ -302,9 +305,11 @@ async fn a_request_keeps_its_place_in_line_at_its_networks_rate() {
     }
 }
 
-/// With a rate for the network and a global one the turn is lost only as the
-/// place comes that the request waits for: one that is polled loses it at
-/// neither.
+/// With a rate for the network and a global one a request that is polled
+/// loses its turn at neither. After three places, half a second apart, the
+/// first has the next global one at 2 s. The network has one a second, so
+/// the others go at 3 and 4 s (#3237), though the global rate has a place at
+/// 2.5 s.
 #[tokio::test(start_paused = true)]
 async fn a_request_that_is_polled_keeps_the_turn_through_both_rates() {
     let limits = RequestLimits::new(2).with_network_rates(0, [(ROUTED, 1)]);
@@ -319,7 +324,7 @@ async fn a_request_that_is_polled_keeps_the_turn_through_both_rates() {
         poll(&limits, &log, there(device), format!("{device}")).await;
     }
     tokio::time::sleep(5 * SECOND).await;
-    let expected = [("out", 0), ("2", 2_000), ("3", 2_500), ("4", 3_500)];
+    let expected = [("out", 0), ("2", 2_000), ("3", 3_000), ("4", 4_000)];
     assert_eq!(log.all(), log_of(&expected));
     nothing_left(&limits);
 }
@@ -347,7 +352,8 @@ async fn a_unit_asks_another_device_on_its_network() {
 /// that allows it: nothing goes to that network between the two, a unit's
 /// neither, and the second waits for no token of the caller's. At the global
 /// rate the second goes ahead of what waits there, and the path is free
-/// after it.
+/// after it. A request to the same device waits for its gate meanwhile, and
+/// keeps its place in line for that.
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_keeps_its_path_lets_nobody_between() {
     // The caller's own rate, where it has one: two tokens a second apart.
@@ -375,7 +381,7 @@ async fn a_turn_that_keeps_its_path_lets_nobody_between() {
         tokio::time::sleep(4 * SECOND).await;
         let names = log.names().into_iter();
         let there: Vec<_> = names.filter(|name| name != "local").collect();
-        let expected = ["read", "write", "unit", "watch", "own", "own device"];
+        let expected = ["read", "write", "unit", "watch", "own device", "own"];
         assert_eq!(there, expected);
         assert_eq!(account.requests(), 2);
         assert_eq!(limits.recent(), 26);

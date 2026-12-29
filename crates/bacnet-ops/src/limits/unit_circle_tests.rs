@@ -58,7 +58,8 @@ async fn families_of_units_never_wait_for_each_other() {
 }
 
 /// A request to another device takes its ordinary turn there, behind the
-/// polls' places, and is refused as soon as a unit waits at that device.
+/// polls' places, and is refused as soon as a unit takes that device, which
+/// it does as its own place comes.
 #[tokio::test(start_paused = true)]
 async fn a_request_to_another_device_goes_in_its_ordinary_turn() {
     let limits = Arc::new(RequestLimits::new(10));
@@ -91,7 +92,7 @@ async fn a_request_to_another_device_goes_in_its_ordinary_turn() {
         limits.together(&other, 60 * SECOND, unit).await.unwrap();
     };
     tokio::join!(first, second);
-    assert_eq!(log.when("refused"), [150], "as the unit came");
+    assert_eq!(log.when("refused"), [190], "as the unit went");
     assert_eq!(log.when("unit"), [190], "in the next place");
 }
 
@@ -399,6 +400,5 @@ async fn on_real_threads_nothing_goes_between_and_nothing_stays_held() {
         assert!(!gate.claimed());
         assert_eq!(gate.permit().available_permits(), 1);
     }
-    let later = Instant::now() + SECOND;
-    assert_eq!(limits.state.locked().schedule.begun(later).count(), 0);
+    assert!(limits.queue.is_idle());
 }

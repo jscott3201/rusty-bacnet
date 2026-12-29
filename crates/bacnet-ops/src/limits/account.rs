@@ -124,6 +124,11 @@ pub(super) fn current() -> Option<Arc<Account>> {
     CALL.try_with(|call| Arc::clone(&call.account)).ok()
 }
 
+/// Whether `account`, the running call's, is an agent's.
+pub(super) fn is_agent(account: Option<&Account>) -> bool {
+    account.is_some_and(Account::is_agent)
+}
+
 /// The call running on this task waited `waited` for the limits: counted
 /// on its account, and kept for the record of the request it waited for.
 pub(super) fn waited(account: &Account, waited: Duration) {
@@ -147,7 +152,7 @@ pub(super) fn for_record() -> Option<(Arc<Account>, Duration)> {
 /// is booked as it starts waiting, so callers are served in turn. A
 /// request through [`RequestLimits`](super::RequestLimits) holds its token
 /// until it goes: withdrawn before, waiting for the bucket, its device's
-/// gate or a slot, it gives the token back (#2202).
+/// gate or a place, it gives the token back (#2202).
 #[derive(Debug)]
 pub struct TokenBucket {
     per_second: f64,

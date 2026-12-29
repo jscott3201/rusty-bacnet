@@ -65,6 +65,7 @@
 
 use std::future::Future;
 use std::num::NonZeroU8;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -433,7 +434,7 @@ pub(crate) fn kept_router(device: &DeviceAddress) -> Option<MacAddr> {
 
 /// Whether `error` refused a request as too long for the link, for the path
 /// or for the device: that didn't get there, and nothing answered.
-fn too_long(error: &Error) -> bool {
+pub(crate) fn too_long(error: &Error) -> bool {
     matches!(
         error,
         Error::SendTooLong { .. } | Error::RoutedPathTooLong { .. } | Error::Segmentation(_)
@@ -458,10 +459,10 @@ where
     let sending = tries::sending();
     let job = Job::current().filter(|_| !device.is_local());
     let Some(job) = job else {
-        let _turn = limits.turn(device).await?;
+        let turn = limits.turn(device).await?;
         return match sending {
-            Some((tries, attempts)) => tries.count(attempts, request()).await,
-            None => request().await,
+            Some((tries, attempts)) => turn.send(pin!(tries.count(attempts, request()))).await,
+            None => turn.send(pin!(request())).await,
         };
     };
     let contact = job.contact(device);
@@ -516,10 +517,9 @@ where
         };
         sent = attempts.most(contact.budget).saturating_add(sent).get();
         let last = turns.is_none() || sent >= budget;
-        let came = tries.count(attempts, request()).await;
+        let came = turn.send(pin!(tries.count(attempts, request()))).await;
         match &came {
             Err(error) if unreachable(error) => {
-                turn.unanswered();
                 contact.missed(job.kind);
                 if !quiet && (last || !unheard) {
                     contact.doubt();

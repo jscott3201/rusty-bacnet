@@ -5,7 +5,7 @@
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::super::*;
-use super::tests::{ROUTED, log_of, nothing_left, there};
+use super::tests::{ROUTED, log_of, nothing_left, sends, there};
 
 /// A hub's request to a device that answered its last one.
 pub(super) const LIVE: HubAsk = HubAsk {
@@ -124,14 +124,11 @@ async fn one_in_doubt_uses_a_free_path_and_a_silent_one_doesnt() {
 async fn the_wait_is_three_times_as_long_as_the_last_took() {
     let limits = Arc::new(RequestLimits::new(0));
     let log = Log::new();
-    let lost = |asks, answer, unanswered| {
+    let lost = |asks, answer, unanswered: bool| {
         let limits = Arc::clone(&limits);
         async move {
             let turn = limits.hub_turn(&there(1), asks).await.unwrap();
-            tokio::time::sleep(answer).await;
-            if unanswered {
-                turn.unanswered();
-            }
+            sends(&turn, answer, !unanswered).await;
         }
     };
     let next = async || {

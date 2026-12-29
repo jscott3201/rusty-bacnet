@@ -15,8 +15,8 @@
 //! for a front end that holds one and no [`Client`](crate::Client), and
 //! [`who_has`] and [`who_has_replies`] a search's Who-Has: each checks its
 //! [`Scope`] as [`Client::discover`](crate::Client::discover) and
-//! [`Client::find`](crate::Client::find) do, but takes no rate slot and
-//! charges no account.
+//! [`Client::find`](crate::Client::find) do, but takes no place at the rates
+//! and charges no account.
 //!
 //! [`routed_paths`] and [`routed_path_to`] read the routed path limits
 //! (#2667) from a low-level client, as
@@ -47,13 +47,14 @@ use crate::limits::{RequestLimits, Turn};
 /// sends itself: what [`Reader::turn`] takes, with no stop flag to halt it.
 /// Hold it for the one request: a job that holds it and takes another, for
 /// this device or for one on the same network behind a router, waits for
-/// ever (see [`RequestLimits::turn`]).
+/// ever (see [`RequestLimits::turn`]). Send the request with [`Turn::send`],
+/// so that the limits know whether it was answered.
 ///
 /// # Errors
 ///
 /// A routed address `client`'s discovery table has no row for has no path
-/// ([`Error::UnknownDevice`]): it fails at once, taking no turn, slot or
-/// charge. A turn the limits refuse, inside
+/// ([`Error::UnknownDevice`]): it fails at once, taking no turn, place
+/// or charge. A turn the limits refuse, inside
 /// [`Device::together`](crate::Device::together) alone, is
 /// [`Error::Together`].
 pub async fn turn<T: TransportPort + 'static>(

@@ -4,7 +4,7 @@
 use super::super::unit_tests::{SECOND, ms};
 use super::super::*;
 use super::doubt_tests::{DOUBT, LIVE, SILENT};
-use super::tests::{nothing_left, there};
+use super::tests::{nothing_left, sends, there};
 
 /// The longest that a request is out.
 const LONGEST: Duration = Duration::from_secs(3);
@@ -13,10 +13,10 @@ const LONGEST: Duration = Duration::from_secs(3);
 const RUN: Duration = Duration::from_secs(300);
 
 /// A seeded generator (xorshift).
-struct Rng(u64);
+pub(in crate::limits) struct Rng(pub(in crate::limits) u64);
 
 impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
+    pub(in crate::limits) fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -101,9 +101,9 @@ async fn requests(
                 Silent => limits.hub_turn(&device, SILENT).await.unwrap(),
             };
             note(|asked, now| asked.went = Some(now));
-            tokio::time::sleep(answer).await;
-            if unanswered && !matches!(kind, Unit | Own) {
-                turn.unanswered();
+            match unanswered && !matches!(kind, Unit | Own) {
+                true => sends(&turn, answer, false).await,
+                false => tokio::time::sleep(answer).await,
             }
             note(|asked, now| asked.ended = Some(now));
             drop(turn);

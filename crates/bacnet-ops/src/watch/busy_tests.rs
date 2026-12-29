@@ -514,11 +514,21 @@ async fn a_flaky_device_doesnt_hold_silent_ones_back() {
 /// that ignores the question which instance it is; and a device watched only
 /// then has its value soon. No unit waits for more than one attempt of what
 /// goes before it.
-async fn what_answers_again_is_found_between_units(requests: Requests) {
+///
+/// How long it takes depends on `shift`, the moment at which they answer
+/// again. The asks for the two silent ones come when they are due, each about
+/// every 66 to 70 s at the defaults. But the first poll of a device that
+/// ignores the question has that in it, and goes unanswered up to four times,
+/// 24 s apart (#3272). The object's next ask waits behind those too. At the
+/// moments other than 0 only that case runs, with two routines.
+async fn what_answers_again_is_found_between_units((requests, shift): (Requests, u32)) {
     let one = Duration::from_secs(requests.0);
     for routines in [1, 2] {
         for ignores in [false, true] {
-            let what = format!("{requests:?}, {routines} routines, ignores {ignores}");
+            if shift > 0 && !(ignores && routines == 2) {
+                continue;
+            }
+            let what = format!("{requests:?} at {shift}, {routines} routines, ignores {ignores}");
             let site = site(5, requests).await;
             let gone = site.lease(2, 1);
             let object = site.watch(3, 2);
@@ -529,7 +539,7 @@ async fn what_answers_again_is_found_between_units(requests: Requests) {
             });
             site.device(3, |device| device.loses.objects.push(ai(1)));
             let app = App::units(&site, &[1, 4][..routines]);
-            tokio::time::sleep(1_800 * SECOND).await;
+            tokio::time::sleep((1_800 + shift) * SECOND).await;
             assert_eq!(state(&gone), Phase::Unreachable, "{what}");
             assert_eq!(state(&object[0]), Phase::Unreachable, "{what}");
             site.device(2, |device| device.silent = false);
@@ -544,14 +554,19 @@ async fn what_answers_again_is_found_between_units(requests: Requests) {
                     tokio::time::sleep(STEP).await;
                 }
             };
-            // Asked once a minute, one after the other; of a device that
-            // ignores the question, every second time, and in vain twice where
-            // one with every attempt goes between.
-            let device = if ignores { 240 } else { 90 };
+            // Beside a device that ignores the question these are no design
+            // but measured: the longest of all shifts from 0 to 660 s, and
+            // one interval of 5 s (`PHASES`). #3292 brings them back to 90
+            // and 180 s.
+            let (object_in, device_in) = match (ignores, requests == REQUESTS[0]) {
+                (false, _) => (90, 90),
+                (true, true) => (137, 233),
+                (true, false) => (74, 206),
+            };
             tokio::join!(
                 within(&new, 30),
-                within(&object[0], 90),
-                within(&gone, device)
+                within(&object[0], object_in),
+                within(&gone, device_in)
             );
             let most = one * u32::try_from(routines).unwrap() + SECOND;
             let longest = app.waited().await;
@@ -562,4 +577,31 @@ async fn what_answers_again_is_found_between_units(requests: Requests) {
     }
 }
 
-by_case!(what_answers_again_is_found_between_units in REQUESTS: defaults, three_seconds);
+/// The moments of [`what_answers_again_is_found_between_units`]: none, and
+/// those at which it took longest with a device that ignores the question
+/// and two routines, for the object and for the device. Measured on
+/// 2026-12-29 (#3270), before the limits had one queue and with it:
+///
+/// | | object | device |
+/// | --- | --- | --- |
+/// | defaults, before | 131.5 s at 280 | 227.5 s at 184 |
+/// | defaults, now | 131.25 s at 520 | 227.25 s at 160 |
+/// | 3 s, before and now | 68.25 s at 101 | 200.5 s at 278 |
+const PHASES: [(Requests, u32); 6] = [
+    (REQUESTS[0], 0),
+    (REQUESTS[0], 520),
+    (REQUESTS[0], 160),
+    (REQUESTS[1], 0),
+    (REQUESTS[1], 101),
+    (REQUESTS[1], 278),
+];
+
+by_case!(
+    what_answers_again_is_found_between_units in PHASES:
+    defaults,
+    defaults_worst_for_the_object,
+    defaults_worst_for_the_device,
+    three_seconds,
+    three_seconds_worst_for_the_object,
+    three_seconds_worst_for_the_device,
+);
