@@ -6,6 +6,7 @@
 //!
 //! [`shared`]: super::shared
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bacnet_types::sync::MutexExt;
@@ -103,6 +104,34 @@ pub(super) struct DeviceSlot {
     /// What is known of the device for the requests the hub sends there.
     pub(super) contact: Arc<Contact>,
     pub(super) wake: Notify,
+    /// A silent instance's probe is out, or waits for the device's gate
+    /// ([`Probing`]). Set under the table's lock.
+    probing: AtomicBool,
+}
+
+/// The turn of a silent instance's probe among those at its address, until
+/// this is dropped.
+pub(super) struct Probing(Arc<DeviceSlot>);
+
+impl Probing {
+    /// For the scheduler of `slot`, unless one of `there` has it. The caller
+    /// has the table's lock, so no two take it at a time.
+    pub(super) fn among<'a>(
+        mut there: impl Iterator<Item = &'a Arc<DeviceSlot>>,
+        slot: &Arc<DeviceSlot>,
+    ) -> Option<Self> {
+        if there.any(|slot| slot.probing.load(Ordering::Acquire)) {
+            return None;
+        }
+        slot.probing.store(true, Ordering::Release);
+        Some(Self(Arc::clone(slot)))
+    }
+}
+
+impl Drop for Probing {
+    fn drop(&mut self) {
+        self.0.probing.store(false, Ordering::Release);
+    }
 }
 
 impl DeviceSlot {
@@ -119,6 +148,7 @@ impl DeviceSlot {
                 alias: None,
             }),
             wake: Notify::new(),
+            probing: AtomicBool::new(false),
         }
     }
 

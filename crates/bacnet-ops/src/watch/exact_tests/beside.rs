@@ -271,3 +271,40 @@ async fn alone_at_its_address_every_fourth_probe_is_longer() {
         bench.stop().await;
     }
 }
+
+/// An announcement at the address brings the probes of all silent instances
+/// there forward. They go one at a time, and the polls of the one that answers
+/// between them, on the local link too.
+#[tokio::test(start_paused = true)]
+async fn an_announcement_brings_no_row_of_probes() {
+    for routed in [false, true] {
+        let bench = gateway(site(routed)).await;
+        let mut seen = Seen::of(&bench, 3);
+        let others = (SILENT..SILENT + 4).map(|one| bench.watch_of(Some(one), 1));
+        let others: Vec<_> = others.collect();
+        seen.after(15).await;
+        bench.meets(|_, asks| !is_for_another(asks));
+        seen.after(600).await;
+        for _ in 0..5 {
+            // Past the pace of what announcements bring.
+            seen.after(311).await;
+            let from = Instant::now();
+            bench.announce(N);
+            seen.after(45).await;
+            let sent = bench.sent(from);
+            let asked = (SILENT..SILENT + 4).map(|one| probes(&sent, one).len());
+            let asked: Vec<usize> = asked.collect();
+            // One whose probe is out just then has none for it, and behind a
+            // router each waits for longer.
+            let probed = asked.iter().filter(|probes| **probes > 0).count();
+            assert!(probed >= if routed { 1 } else { 3 }, "{routed}: {asked:?}");
+            let gaps = gaps(&sent);
+            assert!(
+                gaps.iter().all(|gap| *gap <= ORDINARY),
+                "routed {routed}: {gaps:?}"
+            );
+        }
+        drop((seen, others));
+        bench.stop().await;
+    }
+}

@@ -56,7 +56,7 @@ use super::super::Why;
 use super::super::jobs::{IDENTITY_ROW, Outcome, Started};
 use super::super::place::Place;
 use super::super::shared::FirstSample;
-use super::super::slot::Notes;
+use super::super::slot::{Notes, Probing};
 use super::super::support::NameAnswer;
 use super::alone::Purpose;
 use super::identity::given_up_for;
@@ -287,6 +287,22 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.exact.is_some() && !self.is_alone_there() {
             self.line.by_the_hour(Instant::now());
         }
+    }
+
+    /// The turn of a silent device's next probe. `None` for an instance while
+    /// another's there is out: then it goes at a later tick.
+    ///
+    /// The device's gate is first come, first served. An I-Am at the address
+    /// brings the probes of all its silent instances forward, and a request
+    /// for one that answers would wait for each of them there. So one is out
+    /// at a time. Behind a router the path has that order
+    /// ([`contact`](crate::client::contact)).
+    pub(super) fn probe_turn(&self) -> Option<Option<Probing>> {
+        if self.exact.is_none() || !self.address.is_local() {
+            return Some(None);
+        }
+        let table = self.inner.registry.table();
+        Probing::among(table.exact_at(&self.address), &self.slot).map(Some)
     }
 
     /// Whether the hub has no other scheduler at the address.

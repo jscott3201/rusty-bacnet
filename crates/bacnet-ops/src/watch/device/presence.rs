@@ -682,10 +682,16 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn probe_job(&mut self) -> Option<Job> {
         let now = Instant::now();
         let silent = self.line.is_silent();
+        let mut turn = None;
         let probes = if silent {
             if self.line.waits(now) || !self.watches() {
                 return None;
             }
+            let Some(its) = self.probe_turn() else {
+                self.line.probe_put_off();
+                return None;
+            };
+            turn = its;
             let probes = self.silent_probe();
             self.line.whole = probes.in_full;
             probes
@@ -697,8 +703,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
         let place = self.place();
-        let probe =
-            async move { Done::Probes(charged(account, asks::probe(inner, place, probes)).await) };
+        let probe = async move {
+            let _turn = turn;
+            Done::Probes(charged(account, asks::probe(inner, place, probes)).await)
+        };
         // Another device answers for one that is replaced.
         Some(match silent && !self.is_replaced() {
             true => self.quiet_job(probe),
