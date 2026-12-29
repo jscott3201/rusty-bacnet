@@ -25,10 +25,10 @@ const RUN: Duration = Duration::from_secs(120);
 /// ```
 const SEEDS: Range<u64> = 0..12;
 
-/// [`SEEDS`], or those of `QUEUE_SEEDS`.
-fn seeds() -> Range<u64> {
+/// The seeds that `QUEUE_SEEDS` gives, or `few`.
+pub(super) fn seeds(few: Range<u64>) -> Range<u64> {
     let Ok(range) = std::env::var("QUEUE_SEEDS") else {
-        return SEEDS;
+        return few;
     };
     let (from, to) = range.split_once("..").expect("a range, as 0..300");
     let seed = |text: &str| text.parse().expect("a seed");
@@ -400,7 +400,7 @@ fn plan(rng: &mut Rng) -> Plan {
 #[tokio::test(start_paused = true)]
 async fn each_place_goes_to_the_one_the_rules_say() {
     let mut judged = 0;
-    for seed in seeds() {
+    for seed in seeds(SEEDS) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
         let of_network = rng.below(2) == 0;
         let limits = match of_network {
@@ -423,7 +423,7 @@ async fn each_place_goes_to_the_one_the_rules_say() {
         judged += judge_order(&asked, &what);
     }
     // The judge had enough to say.
-    let seeds = seeds();
+    let seeds = seeds(SEEDS);
     assert!(
         judged > 500 * (seeds.end - seeds.start) as usize,
         "{judged}"
@@ -447,8 +447,10 @@ fn is_known_to_starve(count: impl Fn(u16, bool) -> usize, plan: Plan, network: u
 /// nobody waits for more than a minute but in that one load.
 #[tokio::test(start_paused = true)]
 async fn no_place_stays_empty_on_any_network() {
-    let starve = STARVE.into_iter().filter(|seed| !seeds().contains(seed));
-    for seed in seeds().chain(starve) {
+    let starve = STARVE
+        .into_iter()
+        .filter(|seed| !seeds(SEEDS).contains(seed));
+    for seed in seeds(SEEDS).chain(starve) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
         let limits = RequestLimits::new(10).with_network_rates(0, [(6, 2)]);
         let mut tasks = Vec::new();

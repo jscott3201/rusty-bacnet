@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 use super::tests::at;
 use super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::*;
+use crate::watch::test_cases::by_case;
 
 /// When each polled device answered.
 #[derive(Clone, Default)]
@@ -134,8 +135,7 @@ async fn beside_polls(units: &Units, of_network: bool) -> (Duration, Duration) {
 
 /// The first table of the issue, 100 units of nine in a row, and many at
 /// once, to other devices than the polled ones and to those too.
-#[tokio::test(start_paused = true)]
-async fn polled_values_stay_young_beside_many_units() {
+async fn polled_values_stay_young_beside_many_units((at_once, of_network): (bool, bool)) {
     let cases = [
         Units { count: 10, ..UNITS },
         Units { count: 30, ..UNITS },
@@ -183,18 +183,28 @@ async fn polled_values_stay_young_beside_many_units() {
             ..UNITS
         },
     ];
-    for of_network in [false, true] {
-        for (i, units) in cases.iter().enumerate() {
-            let (oldest, took) = beside_polls(units, of_network).await;
-            let case = format!("case {i}, {of_network}: {oldest:?}, units {took:?}");
-            assert!(oldest <= 10 * SECOND, "{case}");
-            // The polls need 8 of the 10 places a second, the units have the
-            // other two and up to half.
-            let places = units.count * units.requests;
-            assert!(took <= places * ms(225) + 2 * SECOND, "{case}");
-        }
+    let cases = cases.iter().enumerate();
+    for (i, units) in cases.filter(|(_, units)| units.at_once == at_once) {
+        let (oldest, took) = beside_polls(units, of_network).await;
+        let case = format!("case {i}, {of_network}: {oldest:?}, units {took:?}");
+        assert!(oldest <= 10 * SECOND, "{case}");
+        // The polls need 8 of the 10 places a second, the units have the
+        // other two and up to half.
+        let places = units.count * units.requests;
+        assert!(took <= places * ms(225) + 2 * SECOND, "{case}");
     }
 }
+
+/// If the units come at once, and if the rate is a network's.
+const MANY_UNITS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+
+by_case!(
+    polled_values_stay_young_beside_many_units in MANY_UNITS:
+    in_a_row,
+    at_once,
+    in_a_row_at_a_networks_rate,
+    at_once_at_a_networks_rate,
+);
 
 /// Of `names`, how many of each came in a row.
 fn rows(names: &[String]) -> Vec<(&str, usize)> {

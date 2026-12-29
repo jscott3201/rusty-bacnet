@@ -4,8 +4,11 @@
 //! answer get, and whether each of them goes on. The clock is paused; where
 //! the devices' polls begin is drawn from a seed.
 
+use std::ops::Range;
+
 use bacnet_types::error::Error;
 
+use super::super::queue_random_tests::seeds;
 use super::super::share_tests::{Answers, row};
 use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ms};
@@ -243,6 +246,9 @@ fn own(limits: &Arc<RequestLimits>, device: DeviceAddress, answer: Duration) -> 
     waits
 }
 
+/// The lab's seeds by default. The bounds hold for three (`QUEUE_SEEDS=0..3`).
+const FEW: Range<u64> = 0..1;
+
 /// How long the lab runs before anything is measured.
 const SETTLES: Duration = Duration::from_secs(300);
 
@@ -258,7 +264,7 @@ const READERS: [(Hub, Reads, u32); 4] = [
 /// waits for that or not. So the values stay young for an hour, and it goes
 /// on.
 async fn a_reader_of_a_silent_device_leaves_values_young((hub, reads, oldest): (Hub, Reads, u32)) {
-    for seed in 0..3 {
+    for seed in seeds(FEW) {
         let lab = Lab::new(hub, 0, seed).await;
         let own = lab.reads(reads);
         tokio::time::sleep(SETTLES).await;
@@ -286,7 +292,7 @@ const BESIDE_UNITS: [(Hub, u32, u32); 2] = [(DEFAULTS, 56, 37), (THREE_SECONDS, 
 /// the worst of the model of the rules (46 and 29 s, 31 and 7 s) and one
 /// interval and timeout more.
 async fn a_reader_units_and_a_busy_rate_all_go_on((hub, oldest, unit): (Hub, u32, u32)) {
-    for seed in 0..3 {
+    for seed in seeds(FEW) {
         let lab = Lab::new(hub, 10, seed).await;
         let local = (1..=40).map(|device| at(0, device));
         let _local = Answers::of(&lab.limits, local, (hub.every, ms(150))).await;
@@ -322,7 +328,7 @@ const READS: [&[Reads]; 2] = [
 /// own of 900 ms, a unit of three every ten seconds doesn't wait longer and
 /// longer: after 20 minutes as long as in the first five.
 async fn units_dont_pile_up_beside_a_reader_of_a_silent_device(readers: &[Reads]) {
-    for seed in 0..3 {
+    for seed in seeds(FEW) {
         let lab = Lab::new(DEFAULTS, 0, seed).await;
         let _own: Vec<_> = readers.iter().map(|reads| lab.reads(*reads)).collect();
         tokio::time::sleep(SETTLES).await;
@@ -386,50 +392,60 @@ async fn units_of_nine_behind_a_router_dont_wait_long() {
 /// unanswered for three seconds. No value is older than ten seconds. With an
 /// application's own requests there too all three go on, and the polls have
 /// at least a fifth of the path's time.
-#[tokio::test(start_paused = true)]
-async fn values_behind_a_router_stay_young_beside_units() {
-    for requests in [
-        vec![(ms(150), true); 3],
-        vec![(ms(150), true); 9],
-        vec![(3 * SECOND, false)],
-    ] {
-        for with_own in [false, true] {
-            let limits = Arc::new(RequestLimits::new(0));
-            let mut lab = Lab {
-                limits,
-                hub: THREE_SECONDS,
-                rng: Rng(7),
-                answers: Arc::default(),
-            };
-            for device in 0..15 {
-                lab.answers.locked().push(Vec::new());
-                lab.polls(device);
-            }
-            tokio::time::sleep(30 * SECOND).await;
-            let from = Instant::now();
-            let units = units(&lab.limits, (5, 900), requests.clone());
-            let own = with_own.then(|| own(&lab.limits, there(500), ms(150)));
-            tokio::time::sleep(600 * SECOND).await;
-            let polls: usize = lab
-                .answers
-                .locked()
-                .iter()
-                .map(|times| times.iter().filter(|time| **time >= from).count())
-                .sum();
-            let age = lab.oldest(from);
-            let case = format!(
-                "{} requests, {with_own}: {age:?}, {polls} polls",
-                requests.len()
-            );
-            let least = own.map_or(1, |own| least_a_minute(&own, from));
-            assert!(least_a_minute(&units, from) >= 1 && least >= 1, "{case}");
-            match with_own {
-                false => assert!(age <= 10 * SECOND, "{case}"),
-                true => assert!(polls as u32 * ms(150) >= 120 * SECOND, "{case}"),
-            }
+async fn values_behind_a_router_stay_young_beside_units(
+    (count, out, answered): (usize, Duration, bool),
+) {
+    let requests = vec![(out, answered); count];
+    for with_own in [false, true] {
+        let limits = Arc::new(RequestLimits::new(0));
+        let mut lab = Lab {
+            limits,
+            hub: THREE_SECONDS,
+            rng: Rng(7),
+            answers: Arc::default(),
+        };
+        for device in 0..15 {
+            lab.answers.locked().push(Vec::new());
+            lab.polls(device);
+        }
+        tokio::time::sleep(30 * SECOND).await;
+        let from = Instant::now();
+        let units = units(&lab.limits, (5, 900), requests.clone());
+        let own = with_own.then(|| own(&lab.limits, there(500), ms(150)));
+        tokio::time::sleep(600 * SECOND).await;
+        let polls: usize = lab
+            .answers
+            .locked()
+            .iter()
+            .map(|times| times.iter().filter(|time| **time >= from).count())
+            .sum();
+        let age = lab.oldest(from);
+        let case = format!(
+            "{} requests, {with_own}: {age:?}, {polls} polls",
+            requests.len()
+        );
+        let least = own.map_or(1, |own| least_a_minute(&own, from));
+        assert!(least_a_minute(&units, from) >= 1 && least >= 1, "{case}");
+        match with_own {
+            false => assert!(age <= 10 * SECOND, "{case}"),
+            true => assert!(polls as u32 * ms(150) >= 120 * SECOND, "{case}"),
         }
     }
 }
+
+/// How many requests a unit has, how long each is out, and if it is answered.
+const BESIDE_VALUES: [(usize, Duration, bool); 3] = [
+    (3, Duration::from_millis(150), true),
+    (9, Duration::from_millis(150), true),
+    (1, Duration::from_secs(3), false),
+];
+
+by_case!(
+    values_behind_a_router_stay_young_beside_units in BESIDE_VALUES:
+    of_three,
+    of_nine,
+    of_one_unanswered,
+);
 
 /// Units on the local network and units behind the router, and an
 /// application's own requests there, all without a pause at ten requests a

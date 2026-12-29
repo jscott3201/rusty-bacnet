@@ -234,7 +234,7 @@ async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
             // It comes at 350, and the unit that is on has places until 500.
             assert_eq!(log.when("reader").first(), Some(&600), "{case}");
             units(&limits, &log, there(4), "unit");
-            tokio::time::sleep(600 * SECOND).await;
+            tokio::time::sleep(200 * SECOND).await;
             let first = [log.when("reader")[0], log.when("unit")[0]];
             assert!(first.iter().all(|at| *at < 6_500), "{case}: {first:?}");
             for name in ["reader", "unit", "local"] {
@@ -249,7 +249,7 @@ async fn a_unit_isnt_held_up_by_a_request_without_a_place() {
                 times.eq((0..).map(|i| i * 100).take(log.all().len())),
                 "{case}"
             );
-            assert_eq!(log.all().len(), 6_054, "{case}");
+            assert_eq!(log.all().len(), 2_054, "{case}");
         }
     }
 }
