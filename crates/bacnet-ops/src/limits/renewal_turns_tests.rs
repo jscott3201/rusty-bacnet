@@ -23,6 +23,14 @@ pub(super) fn due_now(attempts: u8) -> DueRenewal {
     due
 }
 
+/// One that is due now with a margin of a minute, though its subscription ends
+/// in `seconds`.
+pub(super) fn ends_in(seconds: u32) -> DueRenewal {
+    let mut due = due_now(1);
+    due.ends = due.due + seconds * SECOND;
+    due
+}
+
 /// As a request ends that no answer came to.
 pub(super) fn unanswered() -> Error {
     Error::Timeout(3 * SECOND)
@@ -144,6 +152,36 @@ async fn it_keeps_its_place_in_line() {
     };
     tokio::join!(later, sooner);
     assert_eq!(log.names(), ["first", "again", "second"]);
+    nothing_left(&limits);
+}
+
+/// One whose subscription ends before its margin is over is urgent once half
+/// of what there is has passed, here after 15 s: then it goes ahead of the
+/// renewals that were due before it, which would take until second 27.
+#[tokio::test(start_paused = true)]
+async fn one_that_ends_sooner_than_its_margin_is_urgent_sooner() {
+    let limits = Arc::new(RequestLimits::new(1));
+    let log = Log::new();
+    let renewal = async |mac: u32, what: &'static str, due: DueRenewal| {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        tokio::spawn(async move {
+            let turn = limits.renewals(&at(0, mac)).turn(due).await;
+            log.put(what);
+            assert!(turn.ended(Ok(())).is_none());
+        });
+        tokio::task::yield_now().await;
+    };
+    for mac in 1..=20 {
+        renewal(mac, "before", due_now(1)).await;
+    }
+    renewal(21, "short", ends_in(30)).await;
+    for mac in 31..=40 {
+        poll(&limits, &log, at(0, mac), "poll".into()).await;
+    }
+    tokio::time::sleep(40 * SECOND).await;
+    let short = log.when("short");
+    assert!((15_000..=16_000).contains(&short[0]), "{short:?}");
+    assert_eq!(log.names().len(), 31);
     nothing_left(&limits);
 }
 

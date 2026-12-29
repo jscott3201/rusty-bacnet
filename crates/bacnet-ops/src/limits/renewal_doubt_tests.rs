@@ -8,7 +8,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
 use super::renewal_tests::nothing_left;
-use super::renewal_turns_tests::{due_now, unanswered};
+use super::renewal_turns_tests::{due_now, ends_in, unanswered};
 use super::tests::at;
 use super::unit_tests::{Log, SECOND, ask, ms};
 use super::*;
@@ -160,6 +160,21 @@ async fn they_wait_for_three_quarters_of_their_margins() {
     // That was answered.
     tokio::time::sleep(SECOND).await;
     assert_eq!(log.when("renewal"), [18_000, 18_020, 18_040]);
+    nothing_left(&limits);
+}
+
+/// One whose subscription ends before its margin is over has three quarters of
+/// what there is, so that it still goes in time.
+#[tokio::test(start_paused = true)]
+async fn one_that_ends_sooner_than_its_margin_waits_for_less() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    let device = at(0, 1);
+    let doubt = Doubt::default();
+    doubt.begins();
+    renewals(&limits, &log, (&device, &doubt), 1, ends_in(30)).await;
+    tokio::time::sleep(60 * SECOND).await;
+    assert_eq!(log.when("renewal"), [22_500]);
     nothing_left(&limits);
 }
 
