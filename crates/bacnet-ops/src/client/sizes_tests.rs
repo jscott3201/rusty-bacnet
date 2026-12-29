@@ -95,6 +95,16 @@ async fn losses_told_late_count_in_their_order() {
     assert_eq!(found, [None, None, Some(15)]);
 }
 
+/// An answer ends the misses of its size and below, and no larger one: that
+/// still is the first of two in a row.
+#[tokio::test(start_paused = true)]
+async fn an_answer_leaves_the_larger_misses() {
+    let mut sizes = Sizes::default();
+    assert_eq!(misses(&mut sizes, &[32, 2]), [None, None]);
+    sizes.answered(2);
+    assert_eq!(misses(&mut sizes, &[32]), [Some(16)]);
+}
+
 /// What the device answered between a loss and its being told is known of the
 /// limit that makes: a size answered so takes two losses, not one.
 #[tokio::test(start_paused = true)]

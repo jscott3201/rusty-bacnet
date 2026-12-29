@@ -101,9 +101,7 @@ impl Sizes {
     /// The device at the address answered a batch of `size`.
     fn answered(&mut self, size: usize) {
         self.answered = self.answered.max(size);
-        if self.missed.last().is_some_and(|last| size >= last.size) {
-            self.missed.clear();
-        }
+        self.missed.retain(|miss| miss.size > size);
     }
 
     /// A batch of `size` was lost `at` then though each of its rows answered
