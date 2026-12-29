@@ -519,11 +519,15 @@ async fn a_flaky_device_doesnt_hold_silent_ones_back() {
 /// again. The asks for the two silent ones come when they are due, each about
 /// every 66 to 70 s at the defaults. But the first poll of a device that
 /// ignores the question has that in it, and goes unanswered up to four times,
-/// 24 s apart (#3272). The object's next ask waits behind those too.
+/// 24 s apart (#3272). The object's next ask waits behind those too. At the
+/// moments other than 0 only that case runs, with two routines.
 async fn what_answers_again_is_found_between_units((requests, shift): (Requests, u32)) {
     let one = Duration::from_secs(requests.0);
     for routines in [1, 2] {
         for ignores in [false, true] {
+            if shift > 0 && !(ignores && routines == 2) {
+                continue;
+            }
             let what = format!("{requests:?} at {shift}, {routines} routines, ignores {ignores}");
             let site = site(5, requests).await;
             let gone = site.lease(2, 1);

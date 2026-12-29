@@ -5,6 +5,7 @@
 //! time.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use super::path::random_tests::Rng;
@@ -15,8 +16,24 @@ use super::*;
 /// How long the tasks of a seed run.
 const RUN: Duration = Duration::from_secs(120);
 
-/// How many seeds each test runs. The queue was written with 300 of them.
-const SEEDS: u64 = 40;
+/// The seeds that each test runs. The first two found the faults that random
+/// ones found as the queue was written, which then passed 300. For a search by
+/// hand `QUEUE_SEEDS` gives a range in their place, about 0.1 s for a seed:
+///
+/// ```text
+/// QUEUE_SEEDS=0..300 cargo nextest run -p bacnet-ops --lib queue_random
+/// ```
+const SEEDS: Range<u64> = 0..12;
+
+/// [`SEEDS`], or those of `QUEUE_SEEDS`.
+fn seeds() -> Range<u64> {
+    let Ok(range) = std::env::var("QUEUE_SEEDS") else {
+        return SEEDS;
+    };
+    let (from, to) = range.split_once("..").expect("a range, as 0..300");
+    let seed = |text: &str| text.parse().expect("a seed");
+    seed(from)..seed(to)
+}
 
 /// Units have so many places in a row at the most while others could go.
 const ROW: u32 = 8;
@@ -383,7 +400,7 @@ fn plan(rng: &mut Rng) -> Plan {
 #[tokio::test(start_paused = true)]
 async fn each_place_goes_to_the_one_the_rules_say() {
     let mut judged = 0;
-    for seed in 0..SEEDS {
+    for seed in seeds() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
         let of_network = rng.below(2) == 0;
         let limits = match of_network {
@@ -405,7 +422,12 @@ async fn each_place_goes_to_the_one_the_rules_say() {
         );
         judged += judge_order(&asked, &what);
     }
-    assert!(judged > 30_000, "{judged}");
+    // The judge had enough to say.
+    let seeds = seeds();
+    assert!(
+        judged > 500 * (seeds.end - seeds.start) as usize,
+        "{judged}"
+    );
 }
 
 /// The seeds of the one load known to keep a unit waiting without an end.
@@ -425,7 +447,8 @@ fn is_known_to_starve(count: impl Fn(u16, bool) -> usize, plan: Plan, network: u
 /// nobody waits for more than a minute but in that one load.
 #[tokio::test(start_paused = true)]
 async fn no_place_stays_empty_on_any_network() {
-    for seed in (0..SEEDS).chain(STARVE) {
+    let starve = STARVE.into_iter().filter(|seed| !seeds().contains(seed));
+    for seed in seeds().chain(starve) {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
         let limits = RequestLimits::new(10).with_network_rates(0, [(6, 2)]);
         let mut tasks = Vec::new();

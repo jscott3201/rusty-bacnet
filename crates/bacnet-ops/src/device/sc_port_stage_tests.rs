@@ -423,14 +423,18 @@ async fn a_claim_between_the_writes_of_a_stage_says_the_file_is_empty() {
         let bus = Bus::new();
         let (client, sent, servers, device) = placed(&bus).await;
         let (pem, files) = (certificate(1), files_at(at(3)));
-        // A second between two requests, which the certificate waits for.
-        client.limits().set_overlay(Some(&Overlay {
+        // The time between two requests, from the last that went on: both of
+        // the stage's writes wait for their places.
+        let rate = Overlay {
             global: 1,
             network: 0,
             rates: Vec::new(),
-        }));
+        };
+        client.limits().set_overlay(Some(&rate));
+        let between = Duration::from_secs(1) / rate.global;
         let (staged, ()) = tokio::join!(device.stage_sc_certificate(&files, SLOT, &pem), async {
-            settle().await;
+            // Half way between the two.
+            tokio::time::sleep(between * 3 / 2).await;
             assert_eq!((requests(&sent, WRITE, 3), requests(&sent, AWF, 3)), (1, 0));
             claim.comes(&bus);
         });
