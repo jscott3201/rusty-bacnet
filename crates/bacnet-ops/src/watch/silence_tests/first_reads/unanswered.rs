@@ -33,9 +33,10 @@ async fn a_size_the_device_drops_is_learnt_by_the_first_reads() {
             let mut groups: Vec<Vec<u32>> = groups.collect();
             groups.dedup();
             let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+            // The search begins with the last point, which the probe read.
             let expected: &[usize] = match takes {
-                8 => &[16, 16, 8, 8, 2],
-                _ => &[16, 16, 8, 8, 4, 4, 2, 2],
+                8 => &[16, 16, 8, 8],
+                _ => &[16, 16, 8, 8, 4, 4, 2],
             };
             assert_eq!(sizes, expected, "{what}");
 
@@ -126,35 +127,6 @@ async fn the_probe_goes_to_another_point_than_the_one_just_lost() {
         let asks = watched.asks(watched.from + first);
         let of: Vec<_> = asks.iter().map(|a| (a.service, &a.inputs[..])).collect();
         assert_eq!(of[..3], [(RP, &[3][..]), (RPM, &[1]), (RP, &[2])], "{what}");
-        watched.stop().await;
-    }
-}
-
-/// The device drops every ReadPropertyMultiple, however small, and answers
-/// ReadProperty. Each point of a lost group is asked alone the first way
-/// before any is asked the other way, a timeout each, so the first values
-/// come the later the more points there are: at the client's defaults after
-/// 168 s for 20 points, 360 s for 50 and 1,248 s for 200. That is what the
-/// plain order of the rounds costs such a device. No point is called silent
-/// for it.
-#[tokio::test(start_paused = true)]
-async fn a_device_that_drops_the_service_is_slow_to_start() {
-    for (points, seconds) in [(20, 168), (50, 360), (200, 1248)] {
-        let drops = |case: &Case| case.lab.silent(|quirk| quirk.above = Some(0));
-        let options = WatchOptions {
-            max_points: 1_000,
-            ..two(SELDOM)
-        };
-        let watched = Watched::new(points, options, DEFAULTS, drops).await;
-        wait(HOUR, "it drops the service", || {
-            let silent = |lease: &Lease| lease.snapshot().why == Some(Why::Unanswered);
-            assert!(!watched.leases.iter().any(silent), "{points} points");
-            watched.live(1..=points)
-        })
-        .await;
-        let took = watched.from.elapsed();
-        let expected = Duration::from_secs(seconds);
-        assert!(took.abs_diff(expected) <= TICK, "{points} points: {took:?}");
         watched.stop().await;
     }
 }

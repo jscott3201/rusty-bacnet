@@ -15387,11 +15387,21 @@ With the default settings and two properties a point, eight silent points among
 the first 16 of 50 hold up the healthy ones of that request for 72 s (24 s for
 the request, and 6 s for each of the eight) and the others for 24 s. Eight
 spread over all four requests of 52 points hold some up for 90 s. The rate of
-the client's requests, and polls that fall due meanwhile, add to that. A device
-that drops every ReadPropertyMultiple without a word, and answers ReadProperty,
-is slow to start: each of its points is asked for in vain first, so with these
-settings 20 points have their first values after 168 s, 50 after 360 s and 200
-after about 21 minutes. One that refuses the service with an answer isn't.
+the client's requests, and polls that fall due meanwhile, add to that.
+
+**A device that drops every ReadPropertyMultiple** without a word, though it
+answers ReadProperty, is found out with three requests. As long as a device has
+answered none, the search begins with the point whose value the probe has just
+read: its whole first read, and if that goes unanswered, the one property the
+probe read, by ReadPropertyMultiple. If the device leaves that unanswered too
+and is still there, the client reads it by ReadProperty from then on, and tries
+one larger request after an hour. With the default settings, 20, 50 or 200
+points of such a device have their first values after 42 s, and with a timeout
+of 3 s and no retries after 12 s. If the probe read no point but asked which
+instance the device is, up to three points are asked by ReadProperty before
+their turn to find one that answers, and each that doesn't costs 12 s. A device
+that refuses the service with an answer is read so at once.
+
 Points that start by themselves are asked for one at a time from the first:
 eight silent ones in front of all the others hold those up for about two
 minutes.

@@ -375,6 +375,7 @@ fn answered_by(done: &Done) -> bool {
                 }
         }
         Done::Grouped(grouped) => grouped.answered,
+        Done::Served(served) => served.answered,
         Done::Cancelled(.., ended) => *ended == CancelEnd::Answered,
         Done::Left(_, answer) => said(answer),
         Done::Checked(checked) => match checked {
@@ -468,6 +469,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let now = Instant::now();
         self.line.silence(backoff, now);
         self.search.forget();
+        self.service.forget();
+        self.ops.retain(|op| !matches!(op, Op::Service(_)));
         let left = self.line.until.map_or(Duration::ZERO, |until| until - now);
         tracing::info!(
             "device at {} isn't answering; next try in {} s",
@@ -784,6 +787,11 @@ impl<T: TransportPort + 'static> Device<T> {
             isolate::ProbeEnd::Failed(_) => return None,
         };
         self.answered();
+        self.service
+            .heard(Some(key).filter(|key| *key != IDENTITY_ROW));
+        if !self.search.is_over() {
+            self.search_begins();
+        }
         if key == IDENTITY_ROW {
             self.name_answered(value);
         } else {

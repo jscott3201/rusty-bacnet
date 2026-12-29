@@ -302,24 +302,27 @@ async fn watches_added_all_the_while_hold_up_no_round() {
 }
 
 /// Four silent points in front of one that is polled each ten seconds, and
-/// the third is dropped while its second ask is out. That was lost all the
+/// the second is dropped while its second ask is out. That was lost all the
 /// same, so the next ask still waits for the poll it would hold up.
 #[tokio::test(start_paused = true)]
 async fn an_ask_lost_for_a_dropped_point_counts_for_the_next() {
     let requests = REQUESTS[1];
     let mut watched = Watched::with_silent(5, two(EVERY), (requests, 0), &[1, 2, 3, 4]).await;
     let one = watched.case.one;
-    // The group, an ask for each of the four, and two of the second round.
-    tokio::time::sleep(7 * one + one / 2).await;
+    // The group, which the last point is read after; an ask for each of three;
+    // a poll, due 10 s after that read; the fourth, and the second round.
+    let read = one;
+    let last = read + EVERY + one;
+    tokio::time::sleep(last + one + one / 2).await;
     let asks = watched.asks(watched.from);
     let last = asks.last().unwrap();
-    assert_eq!((last.service, &last.inputs[..]), (RP, &[3][..]), "{asks:?}");
-    drop(watched.leases.remove(2));
+    assert_eq!((last.service, &last.inputs[..]), (RP, &[2][..]), "{asks:?}");
+    drop(watched.leases.remove(1));
     tokio::time::sleep(EVERY).await;
     let asks = watched.asks(watched.from).into_iter();
     let polls = asks.filter(|ask| ask.service == RPM && ask.inputs == [5]);
     let polls: Vec<Duration> = polls.map(|ask| ask.at - watched.from).collect();
-    assert_eq!(polls, [5 * one, 5 * one + EVERY]);
+    assert_eq!(polls, [0, 1, 2].map(|n| read + n * EVERY));
     watched.stop().await;
 }
 

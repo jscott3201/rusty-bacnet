@@ -19,7 +19,9 @@
 //!   miss made it: only that knows which request went unanswered, and
 //!   another may be answered though this one never is. A batch always left
 //!   unanswered beside others of its size makes none: the hub that polls
-//!   its rows splits them.
+//!   its rows splits them. A device that leaves a request for one property
+//!   unanswered, which it answers by ReadProperty, has the limit 1 at once
+//!   ([`Client::service_missed`]).
 //!
 //! The memory of an address goes when another device announces itself there,
 //! and what the device refused also when the discovery table loses its row,
@@ -142,8 +144,9 @@ impl<T: TransportPort + 'static> Client<T> {
     /// smaller batches, which cost more requests but are never refused for
     /// their size again. A device that left a watch's larger polls
     /// unanswered, though it answered each of their points alone, has one
-    /// for an hour (#3188). A timeout of point records themselves leaves
-    /// both as they were.
+    /// for an hour (#3188); it is 1 if the device left a request for one
+    /// property unanswered that it answers by ReadProperty (#3254). A
+    /// timeout of point records themselves leaves both as they were.
     ///
     /// Both go when a device there announces another instance. The first
     /// goes too when the discovery table loses its row at that address, and
@@ -240,6 +243,25 @@ impl<T: TransportPort + 'static> Client<T> {
             );
         }
         limit.is_some()
+    }
+
+    /// The device at `device` left a ReadPropertyMultiple for one property
+    /// unanswered that it answers by ReadProperty, as `tester` found: it is
+    /// asked for one at a time, until a larger request tests that.
+    pub(crate) fn service_missed(&self, device: &DeviceAddress, tester: &Tester) {
+        self.at_sizes(device, |sizes| {
+            sizes.missed = None;
+            sizes.answered = 0;
+            sizes.silent = Some(Learnt {
+                limit: 1,
+                until: Instant::now() + REMEMBERED_FOR,
+                of: Arc::downgrade(tester),
+            });
+        });
+        tracing::info!(
+            "device at {device}: ReadPropertyMultiple goes unanswered, even for one property that \
+             ReadProperty reads; asking for one at a time"
+        );
     }
 
     /// When `tester` tests the limit that `device`'s silence taught, if any

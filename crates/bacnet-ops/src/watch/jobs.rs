@@ -90,6 +90,8 @@ pub(super) struct Started {
     /// For how many properties at once the ReadPropertyMultiple was that the
     /// device answered; 0 if none was, or others share it.
     pub(super) size: usize,
+    /// It answered one of the point's alone, be it with a failure.
+    pub(super) serves: bool,
 }
 
 impl Started {
@@ -110,6 +112,7 @@ impl Started {
             found: None,
             naming: None,
             size: 0,
+            serves: false,
         }
     }
 }
@@ -273,7 +276,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let mut found = None;
     // A request for all of it at once is what went unanswered, if one did.
     let mut whole = true;
-    let mut size = 0;
+    let (mut size, mut serves) = (0, false);
     let first = match asking.round {
         // Its first round was that request.
         Some(Round::Second) => Err(Error::Timeout(client.low_level().apdu_timeout())),
@@ -281,11 +284,12 @@ pub(super) async fn start<T: TransportPort + 'static>(
             let read = async {
                 let read = read(&inner, point.object, &wanted, address, before).await;
                 let read = read.map(|(rows, at_once)| {
-                    size = at_once;
+                    (size, serves) = (at_once, at_once > 0);
                     rows
                 });
                 read.map_err(|(error, all)| {
                     whole = all;
+                    serves = all && !unreachable(&error) && !failed_locally(&error);
                     error
                 })
             };
@@ -380,6 +384,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
         found,
         naming,
         size,
+        serves,
     }
 }
 

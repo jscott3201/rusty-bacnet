@@ -44,6 +44,10 @@
 //! answered in its second ([`Search::answered`]): a request between them may
 //! have told already that the size wasn't why.
 //!
+//! **A device that answered no ReadPropertyMultiple yet** may drop them all:
+//! [`service`](super::service) says which point its search begins with, and
+//! what goes before its turn.
+//!
 //! From the first group left unanswered until no start waits, each request
 //! goes as often as the device's have to be, which is once for nearly every
 //! device. There is no limit on the search but that of any start, that after
@@ -113,6 +117,17 @@ impl Search {
             first.or_else(|| group.second.contains_key(&process).then_some(Round::Second))
         });
         rounds.next()
+    }
+
+    /// Have the point of `process` asked in the first round. Whether it is:
+    /// one of no group lost joins the last if two were in a row, and nothing
+    /// else goes before their points.
+    pub(super) fn begins_with(&mut self, process: u32) -> bool {
+        match (self.round(process), self.groups.last_mut()) {
+            (Some(round), _) => round == Round::First,
+            (None, Some(group)) if self.in_a_row > 1 => group.first.insert(process),
+            _ => false,
+        }
     }
 
     /// The device answered a request for `size` properties: what was lost
@@ -271,6 +286,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.search.answered(size);
         if answered {
             self.search.in_a_row = 0;
+            self.service.answered();
         }
         if let Some(named) = named {
             self.search.unnamed = !named;
@@ -327,6 +343,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if !(group.first.is_empty() && group.second.is_empty()) {
             self.search.groups.push(group);
         }
+        self.search_begins();
         self.line.start_lost(self.one_ask(), true);
     }
 
@@ -365,6 +382,7 @@ impl<T: TransportPort + 'static> Device<T> {
         group.second.insert(process, 0);
         self.start_again(&[process], false);
         self.first_asked(process);
+        self.first_lost(process);
         self.line.start_lost(self.one_ask(), true);
     }
 
@@ -455,7 +473,8 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn has_turn(&self, op: &Op) -> bool {
         match op {
             Op::Start(process) if self.search.in_a_row > 1 => {
-                self.search.round(*process) == Some(Round::First)
+                let first = self.search.round(*process) == Some(Round::First);
+                first || self.service.goes_first(*process)
             }
             _ => true,
         }

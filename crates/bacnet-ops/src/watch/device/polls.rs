@@ -197,6 +197,9 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn polled(&mut self, mut polled: Polled) {
         let checking = self.checking.take();
         self.search.answered(polled.size);
+        if polled.size > 0 {
+            self.service.answered();
+        }
         let checks = |process: &u32| {
             let checking = checking.as_ref()?;
             let checked = checking.processes.contains(process);

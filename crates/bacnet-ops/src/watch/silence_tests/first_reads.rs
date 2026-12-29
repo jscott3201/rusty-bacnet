@@ -24,6 +24,7 @@ use super::{
 
 mod search;
 mod unanswered;
+mod unserved;
 mod whose;
 
 /// The client's defaults: a timeout of 6 s, and three retries.

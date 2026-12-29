@@ -65,6 +65,7 @@ mod naming;
 mod polls;
 mod presence;
 mod schedule;
+mod service;
 mod slots;
 mod splits;
 mod starts;
@@ -150,6 +151,9 @@ struct Row {
 
 enum Op {
     Start(u32),
+    /// Ask for one property of a point by ReadPropertyMultiple, to tell
+    /// whether the device answers that at all ([`service`]).
+    Service(u32),
     /// Ask where the device of an instance went.
     Locate(u32),
     /// Ask which device answers at an address the device of an instance
@@ -169,9 +173,13 @@ enum Op {
 }
 
 impl Op {
-    /// Whether it goes only while the device answers: a start or a cancel.
+    /// Whether it goes only while the device answers: a start, an ask of a
+    /// search or a cancel.
     fn waits(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::Cancel { .. })
+        matches!(
+            self,
+            Self::Start(_) | Self::Service(_) | Self::Cancel { .. }
+        )
     }
 }
 
@@ -205,6 +213,8 @@ enum Done {
     Probes(Probed<u32>),
     /// What came of points asked alone, and why they were.
     Alone(alone::Purpose, asks::Alone),
+    /// Whether the device answers ReadPropertyMultiple ([`service`]).
+    Served(asks::Served),
     /// What came of a request sent to test what the device's silence taught.
     Tested(alone::Tested, Result<(), Error>),
 }
@@ -237,6 +247,8 @@ struct Device<T: TransportPort + 'static> {
     splits: splits::Splits,
     /// The first reads of several points it left unanswered ([`groups`]).
     search: groups::Search,
+    /// Whether it takes ReadPropertyMultiple ([`service`]).
+    service: service::Service,
 }
 
 /// Run `device`'s points until it has none left.
@@ -262,6 +274,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
         splits: splits::Splits::default(),
         search: groups::Search::default(),
+        service: service::Service::default(),
     };
     let mut job: Option<Job> = None;
     // Told of silent devices behind the same router that answer again.
@@ -482,7 +495,8 @@ impl<T: TransportPort + 'static> Device<T> {
         self.cancels_first();
         self.search_left();
         // With none waiting, a later start holds up no other.
-        if !self.ops.iter().any(|op| matches!(op, Op::Start(_))) {
+        let starts = |op: &Op| matches!(op, Op::Start(_) | Op::Service(_));
+        if !self.ops.iter().any(starts) {
             self.line.starts_whole();
         }
         if self.line.is_silent() && self.rows.is_empty() {
@@ -539,6 +553,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     Done::Located(instance, jobs::locate(inner, address, instance).await)
                 }))
             }
+            Op::Service(process) => self.service_job(process).or_else(|| self.launch()),
             Op::Check(check) => Some(self.check_job(check)),
             Op::Arrived(instance, to) => self.arrival_job(instance, to).or_else(|| self.launch()),
             Op::Left(instance) => self.left_job(instance).or_else(|| self.launch()),
@@ -594,6 +609,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Checked(checked) => self.checked(checked),
             Done::Probes(probed) => self.probes_done(probed),
             Done::Alone(purpose, asked) => self.asked_alone(purpose, went, asked),
+            Done::Served(served) => self.served(served),
             Done::Tested(tested, came) => self.tested(tested, came),
         }
     }

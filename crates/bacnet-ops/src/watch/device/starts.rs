@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::{Phase, Source};
-use super::super::jobs::{self, Asking, Outcome, Skipped, Started};
+use super::super::jobs::{self, Asking, Outcome, Round, Skipped, Started};
 use super::super::notes::REFUSED_BEFORE;
 use super::super::shared::FirstSample;
 use super::super::support::fills_table;
@@ -49,10 +49,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let probes = self.probes(self.inner.options.silent_after);
         let round = self.search.round(process);
         let row = self.rows.get_mut(&process)?;
+        // In the first round nothing is told of the point yet.
+        let answers = row.alone.answers() && round != Some(Round::First);
         let asking = Asking {
-            attempts: self
-                .line
-                .start_goes(row.alone.answers(), row.alone.needed.take()),
+            attempts: self.line.start_goes(answers, row.alone.needed.take()),
             slot,
             name,
             unsaid: self.line.unsaid(),
@@ -74,7 +74,11 @@ impl<T: TransportPort + 'static> Device<T> {
     /// from its first request.
     pub(super) fn started(&mut self, process: u32, mut started: Started, took: Duration) {
         self.asked_along(started.naming, true);
-        self.search.answered(started.size);
+        let size = started.size;
+        self.search.answered(size);
+        if started.serves {
+            self.service.answered();
+        }
         let found = started.found.as_ref();
         let mute = found.is_some_and(|found| !found.mute.is_empty());
         let silence = self.first_unanswered(process, &mut started);
@@ -96,6 +100,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let answered = answered.is_some_and(|first| !first.as_ref().is_err_and(unread));
         if silence == Some(Silence::Once) {
             return self.asked_once(process);
+        }
+        if answered && self.search.round(process).is_some() {
+            self.read_in_search(process, size);
         }
         self.searched(process, answered && !mute);
         let retry_cov = self.inner.options.retry_cov;

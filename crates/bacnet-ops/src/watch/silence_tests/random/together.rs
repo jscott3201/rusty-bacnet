@@ -12,6 +12,8 @@
 //! | The points of a lost request aren't asked for together again: each goes alone next. |
 //! | What waits as a request is lost goes before its points do, and what waits as those were each asked once goes before the second ask of any. |
 //! | After two requests lost in a row, none but their points is asked for until each was, once. |
+//! | A device that answered no ReadPropertyMultiple yet is asked first, in a search, for the point that answered the probe, and, that lost, for one property of it. If that is lost too, none goes for an hour. |
+//! | Where the probe was the question, a point may have its second ask at once, three times. |
 //! | From the first lost one on, a request goes as often as the device needs: once. |
 //! | A poll waits for one ask at most, and no ask that may be lost goes when it can't be over before the next poll is due. |
 //! | No ask goes for a point dropped before. |
@@ -19,256 +21,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use bacnet_types::enums::{AbortReason, RejectReason};
-use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::request_settings::RequestSettings;
 
 use super::super::super::Why;
 use super::super::super::hub::Reads;
-use super::super::super::test_lab::{Noted, RP, RPM};
+use super::super::super::test_lab::{RP, RPM};
 use super::super::super::test_site::{NEAR, Site};
-use super::super::size::{NAME, ROW};
 use super::*;
 use crate::limits::RequestLimits;
+
+mod drawn;
+
+use drawn::{Drawn, Large, Question, Request, asked};
 
 /// The seeds of the runs in CI.
 const SEEDS: Range<u64> = 0..120;
 
 /// No device's requests go out later than this for the hub's own work.
 const SLACK: Duration = TICK;
-
-/// How a device treats requests for more than it takes.
-#[derive(Debug, Clone, Copy)]
-enum Large {
-    Taken,
-    /// It drops one with more octets of service data than so many,
-    Dropped(usize),
-    /// or says that the answer is too large to send,
-    Aborted(usize),
-    /// or fails it as a whole, as if for one of its objects.
-    Failed(usize),
-    /// It refuses the service.
-    Refused(RejectReason),
-}
-
-/// What it makes of the question which instance it is.
-#[derive(Debug, Clone, Copy)]
-enum Question {
-    Answered,
-    /// It fails the request that asks it.
-    Failed(Failure),
-    /// It drops that request.
-    Ignored,
-}
-
-/// A device of a run, and the points watched there.
-#[derive(Debug)]
-struct Drawn {
-    n: u8,
-    /// When each point is watched after the run began, and dropped, if it is.
-    points: BTreeMap<u32, (Duration, Option<Duration>)>,
-    silent: BTreeSet<u32>,
-    missing: BTreeSet<u32>,
-    /// Those whose first ask alone it loses.
-    shy: BTreeSet<u32>,
-    /// How many percent of the requests for several points never read so far
-    /// it loses, each always.
-    loses: usize,
-    large: Large,
-    question: Question,
-    late: Duration,
-}
-
-impl Drawn {
-    fn draw(rng: &mut Rng, n: u8, one: Duration) -> Self {
-        let most = [6, 24, 60][rng.below(3)];
-        let count = 2 + rng.below(most);
-        let count = u32::try_from(count).unwrap();
-        let mut some = |most: usize, percent: usize| -> BTreeSet<u32> {
-            if !rng.chance(percent) {
-                return BTreeSet::new();
-            }
-            let front = rng.chance(40);
-            let of = 1 + rng.below(most.min(count as usize));
-            (0..of)
-                .map(|n| if front { n } else { rng.below(count as usize) })
-                .map(|n| 1 + u32::try_from(n).unwrap())
-                .collect()
-        };
-        let silent = some(8, 65);
-        let missing = &some(4, 25) - &silent;
-        let shy = &some(6, 40) - &silent;
-        // Most are watched at once, and the others one by one, or in bursts,
-        // each at a look at the leases.
-        let look = |at: Duration| TICK * u32::try_from(at.as_millis().div_ceil(250)).unwrap();
-        let mut at = Duration::ZERO;
-        let mut points = BTreeMap::new();
-        let first = 1 + rng.below(count as usize);
-        for input in 1..=count {
-            if input as usize > first && rng.chance(60) {
-                at += one * u32::try_from(rng.below(100)).unwrap() / 20;
-            }
-            let dropped = rng.chance(8).then(|| {
-                let after = one * u32::try_from(rng.below(400)).unwrap() / 20;
-                look(at + after) + TICK
-            });
-            points.insert(input, (look(at), dropped));
-        }
-        let large = match rng.below(20) {
-            0..=2 => Large::Dropped(NAME + ROW * (1 + rng.below(9))),
-            3 | 4 => Large::Aborted(NAME + ROW * (1 + rng.below(9))),
-            5 => Large::Failed(NAME + ROW),
-            6 => Large::Refused(RejectReason::UNRECOGNIZED_SERVICE),
-            7 => Large::Refused(RejectReason::OTHER),
-            _ => Large::Taken,
-        };
-        let question = match rng.below(10) {
-            0 => Question::Ignored,
-            1 => Question::Failed(Failure::UNKNOWN_OBJECT),
-            2 => Question::Failed(Failure::BUSY),
-            _ => Question::Answered,
-        };
-        Self {
-            n,
-            points,
-            silent,
-            missing,
-            shy,
-            loses: [0, 0, 30, 60][rng.below(4)],
-            question,
-            late: match rng.chance(25) && !matches!(large, Large::Refused(_)) {
-                true => one / 3,
-                false => Duration::ZERO,
-            },
-            large,
-        }
-    }
-
-    /// Whether `input` is watched `at` then: added before, and not dropped.
-    fn there(&self, input: u32, at: Duration) -> bool {
-        let (added, dropped) = self.points[&input];
-        added < at && dropped.is_none_or(|dropped| dropped > at)
-    }
-
-    /// Whether the device fails `request` as a whole.
-    fn fails(&self, request: &Request) -> bool {
-        let large = match self.large {
-            Large::Taken | Large::Dropped(_) => false,
-            Large::Aborted(above) | Large::Failed(above) => request.octets > above,
-            Large::Refused(_) => true,
-        };
-        let question = request.question && matches!(self.question, Question::Failed(_));
-        request.service == RPM && !request.lost && (large || question)
-    }
-
-    /// The device misbehaves so from here.
-    fn set(&self, site: &Site, seed: u64) {
-        let (silent, shy) = (self.silent.clone(), self.shy.clone());
-        let (mut asked, mut read) = (BTreeSet::<u32>::new(), BTreeSet::<u32>::new());
-        let (loses, n) = (self.loses, self.n);
-        site.device(self.n, |device| {
-            device.late = self.late;
-            device.missing = self.missing.iter().copied().collect();
-            device.loses.objects = silent.iter().map(|input| ai(*input)).collect();
-            device.loses.reads_noted = Some(Vec::new());
-            device.loses.wildcard = matches!(self.question, Question::Ignored);
-            if let Question::Failed(failure) = self.question {
-                device.unnamed.alone = Some(failure);
-                device.unnamed.polls = Some(failure);
-            }
-            match self.large {
-                Large::Taken => {}
-                Large::Dropped(above) => device.loses.above = Some(above),
-                Large::Aborted(above) => {
-                    let failure = Failure::Abort(AbortReason::SEGMENTATION_NOT_SUPPORTED);
-                    device.above = Some((above, failure));
-                }
-                Large::Failed(above) => device.above = Some((above, Failure::UNKNOWN_OBJECT)),
-                Large::Refused(reason) => device.above = Some((0, Failure::Reject(reason))),
-            }
-            device.loses.by = Some(Box::new(move |ask: &Noted| {
-                let inputs = inputs(ask);
-                let new = |input: &&u32| !read.contains(*input);
-                let is_new = inputs.iter().filter(new).count() > 0;
-                let loses = match inputs[..] {
-                    _ if ask.service == RP || !is_new => false,
-                    // Its first ask alone, with every attempt.
-                    [input] => shy.contains(&input),
-                    // The same request, the same end.
-                    _ => {
-                        let sum = inputs.iter().fold(u64::from(n), |sum, input| {
-                            sum.wrapping_mul(1_000_003).wrapping_add(u64::from(*input))
-                        });
-                        Rng::new(seed, sum).chance(loses)
-                    }
-                };
-                match loses || ask.lost {
-                    true => asked.extend(&inputs),
-                    // One read by ReadProperty may be a probe.
-                    false if ask.service == RPM => read.extend(&inputs),
-                    false => read.extend(inputs.iter().filter(|input| asked.contains(*input))),
-                }
-                loses
-            }));
-        });
-    }
-}
-
-/// The Analog Inputs `ask` names.
-fn inputs(ask: &Noted) -> Vec<u32> {
-    let objects = ask.objects.iter().map(|(object, _)| object);
-    let of = |object: &&ObjectIdentifier| **object == ai(object.instance_number());
-    objects.filter(of).map(|o| o.instance_number()).collect()
-}
-
-/// A request of the hub's as the judge has it, its repeats included.
-#[derive(Debug, Clone)]
-struct Request {
-    /// When it went after the run began, and was answered or given up.
-    at: Duration,
-    end: Duration,
-    service: u8,
-    octets: usize,
-    /// It asked which instance the device is.
-    question: bool,
-    inputs: Vec<u32>,
-    /// How often it went.
-    frames: u32,
-    lost: bool,
-}
-
-/// The requests of `noted` for any points, in order.
-fn asked(noted: &[Noted], from: Instant, one: Duration, late: Duration) -> Vec<Request> {
-    let mut requests: Vec<Request> = Vec::new();
-    let mut last: Option<&Noted> = None;
-    for ask in noted {
-        let at = ask.at - from;
-        let end = at + if ask.lost { one } else { late };
-        let repeats = last.is_some_and(|last| {
-            let same = (last.service, &last.objects) == (ask.service, &ask.objects);
-            same && last.lost && ask.at - last.at == one
-        });
-        last = Some(ask);
-        let inputs = inputs(ask);
-        match requests.last_mut().filter(|_| repeats) {
-            Some(first) => {
-                (first.end, first.lost) = (end, ask.lost);
-                first.frames += 1;
-            }
-            None => requests.push(Request {
-                at,
-                end,
-                service: ask.service,
-                octets: ask.octets,
-                question: ask.objects.len() > inputs.len(),
-                inputs,
-                frames: 1,
-                lost: ask.lost,
-            }),
-        }
-    }
-    requests
-}
 
 /// The points of a lost request, as the judge follows them.
 #[derive(Debug, Default)]
@@ -308,9 +78,23 @@ struct Judge<'a> {
     /// The last request for several points was answered, or none was lost
     /// since the device was silent.
     together: bool,
-    /// It refused the service: each ask for a point looks as a probe does
-    /// from here, so no order is judged.
+    /// It refused the service, or the hub found that it never answers it: each
+    /// ask for a point looks as a probe does from here, so no order is judged.
     refused: bool,
+    /// It answered a ReadPropertyMultiple.
+    takes: bool,
+    /// The point it last answered by ReadProperty; `None` if it was asked
+    /// which instance it is since.
+    heard: Option<u32>,
+    /// The point to ask for one property by ReadPropertyMultiple, next.
+    owed: Option<u32>,
+    /// The point whose first ask was lost last, the probe after it to come.
+    probing: Option<u32>,
+    /// The one with its second ask before its turn, as that probe was the
+    /// question, and how many had one.
+    early: (Option<u32>, usize),
+    /// When it left that one property unanswered.
+    unserved: Option<Duration>,
 }
 
 impl Judge<'_> {
@@ -330,6 +114,7 @@ impl Judge<'_> {
         self.lost.clear();
         self.together = true;
         self.in_a_row = 0;
+        (self.owed, self.probing, self.early) = (None, None, (None, 0));
     }
 
     /// The points dropped `at` then are out.
@@ -388,10 +173,73 @@ impl Judge<'_> {
     fn next(&mut self, request: Request, next: Option<&Request>) {
         match self.finds_silence(&request, next) {
             true => self.forgets(),
-            false if self.refused || request.inputs.is_empty() => {}
+            false if self.refused => self.stays_unserved(&request),
+            false if request.inputs.is_empty() => {}
+            false if self.asks_service(&request) => {}
             false => self.request(&request),
         }
+        if request.service == RP && !request.lost {
+            self.heard = request.inputs.first().copied();
+            if let Some(input) = self.probing.take() {
+                let there = |heard: &u32| self.drawn.there(*heard, request.end);
+                let early = !self.takes && !self.heard.is_some_and(|heard| there(&heard));
+                self.early.0 = early.then_some(input);
+            }
+        }
+        self.takes |= request.service == RPM && !request.lost;
         self.last = Some(request);
+    }
+
+    /// Whether `request` is the one for one property by ReadPropertyMultiple:
+    /// for a point that answers ReadProperty, on a device that answered none
+    /// of those yet. It goes where it is owed, next.
+    fn asks_service(&mut self, request: &Request) -> bool {
+        let what = self.what;
+        let [input] = request.inputs[..] else {
+            return false;
+        };
+        if self.takes || request.service != RPM || request.properties > 1 {
+            return false;
+        }
+        assert!(self.answer.contains(&input), "{what}: {request:?}");
+        self.owed = None;
+        if request.lost {
+            self.unserved = Some(request.end);
+            self.refused = true;
+            self.lost.clear();
+        }
+        true
+    }
+
+    /// It left one property unanswered: it is asked for no more in one
+    /// request, for an hour.
+    fn stays_unserved(&self, request: &Request) {
+        let (what, unserved) = (self.what, self.unserved);
+        let tested = |at: Duration| request.at + SLACK >= at + 60 * MINUTE;
+        let goes = request.service == RP || unserved.is_none_or(tested);
+        assert!(goes, "{what}: unserved since {unserved:?}: {request:?}");
+    }
+
+    /// On a device that answered no ReadPropertyMultiple yet, a search begins
+    /// with the point that answered the probe, and `request` is of one: a
+    /// point that isn't searched joins it.
+    fn begins(&mut self, request: &Request) {
+        let Some(heard) = self.heard.filter(|_| !self.takes) else {
+            return;
+        };
+        let what = self.what;
+        let searched = self.lost.iter().any(|lost| lost.first.contains(&heard));
+        let joins = self.in_a_row > 1 && self.waiting(request.at).contains(&heard);
+        if searched || joins {
+            assert_eq!(request.inputs, [heard], "{what}: {request:?}");
+        }
+        if joins && !searched {
+            let last = self.lost.last_mut().expect("two are searched");
+            last.first.insert(heard);
+        }
+        if request.inputs == [heard] && request.lost {
+            self.owed = Some(heard);
+        }
     }
 
     /// `input` started by itself, by `request`, and no other that could go
@@ -434,6 +282,15 @@ impl Judge<'_> {
             assert!(polled, "{what}: with points read before: {request:?}");
             self.misses += usize::from(request.lost && inputs.len() > 1);
             return;
+        }
+        if request.service == RPM {
+            let owed = self.owed.take();
+            let owed = owed.filter(|owed| self.drawn.there(*owed, request.at));
+            assert_eq!(owed, None, "{what}: before one property: {request:?}");
+            let searched = |lost: &Lost| inputs.iter().any(|input| lost.first.contains(input));
+            if self.in_a_row > 1 || self.lost.iter().any(searched) {
+                self.begins(request);
+            }
         }
         // By ReadProperty, two may be for one property each.
         let answer = inputs.iter().all(|input| self.answer.contains(input));
@@ -491,6 +348,7 @@ impl Judge<'_> {
                 self.asked_first(inputs[0], request);
                 if request.lost {
                     self.lost[n].second.insert(inputs[0]);
+                    self.probing = Some(inputs[0]);
                 }
             }
             (RPM, None, Some(_)) => panic!("{what}: the same way again: {request:?}"),
@@ -500,9 +358,13 @@ impl Judge<'_> {
                 let first: Vec<_> = first
                     .filter(|input| !self.singly.contains(*input))
                     .collect();
-                assert!(first.is_empty(), "{what}: before {first:?}: {request:?}");
                 let left = left(&self.lost[n]);
-                assert!(left.is_empty(), "{what}: before {left:?}: {request:?}");
+                let (early, times) = self.early;
+                if early != Some(inputs[0]) || times > 2 {
+                    assert!(first.is_empty(), "{what}: before {first:?}: {request:?}");
+                    assert!(left.is_empty(), "{what}: before {left:?}: {request:?}");
+                }
+                self.early = (None, times + 1);
                 self.lost[n].second.remove(&inputs[0]);
                 self.lost[n].answered = false;
                 self.silent.insert(inputs[0]);
@@ -524,6 +386,7 @@ impl Judge<'_> {
                     self.asked_first(inputs[0], request);
                     if request.lost {
                         self.lost[n].second.insert(inputs[0]);
+                        self.probing = Some(inputs[0]);
                     }
                     self.settled();
                 }
@@ -648,6 +511,11 @@ fn asks_fit((drawn, what): (&Drawn, &str), requests: &[Request], every: Duration
         if probe || ask.inputs.is_empty() {
             // One lost: the device is silent, and polled anew once it is back.
             polled = polled.filter(|_| !(probe && ask.lost));
+            continue;
+        }
+        if ask.lost && ask.service == RPM && ask.properties == 1 {
+            // It answers none of those: the search is over.
+            searched.clear();
             continue;
         }
         if polls {
@@ -779,6 +647,12 @@ async fn run((seed, _): Run) {
             misses: 0,
             together: true,
             refused: false,
+            takes: false,
+            heard: None,
+            owed: None,
+            probing: None,
+            early: (None, 0),
+            unserved: None,
         };
         for (n, request) in requests.iter().enumerate() {
             judge.next(request.clone(), requests.get(n + 1));

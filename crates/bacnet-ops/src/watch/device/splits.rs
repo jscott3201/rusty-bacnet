@@ -570,6 +570,11 @@ impl<T: TransportPort + 'static> Device<T> {
         Some(Together::new(polled, checks))
     }
 
+    /// What this scheduler is known by to the client's memory of sizes.
+    pub(super) fn tester(&self) -> &Tester {
+        &self.splits.tester
+    }
+
     /// The device left a request for `size` properties unanswered, though
     /// it answered each of its rows alone. Whether that makes a new limit for
     /// the address.
