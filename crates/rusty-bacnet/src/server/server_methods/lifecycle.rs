@@ -162,6 +162,13 @@ impl BACnetServer {
                         .ok_or_else(|| PyRuntimeError::new_err("MS/TP transport was not prepared"))?
                         .into(),
                 ),
+                // A server's transport until #3191.
+                "router" => {
+                    return Err(PyRuntimeError::new_err(
+                        "unknown transport: 'router'. Use BACnetNode.router for a device on a \
+                         BACnetRouter's application",
+                    ));
+                }
                 other => {
                     return Err(PyRuntimeError::new_err(format!(
                         "unknown transport: '{other}'. Use 'bip', 'ipv6', 'sc' or 'mstp'"

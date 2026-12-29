@@ -5302,6 +5302,10 @@ router.stop().await?;
   refused at build, and so is an Audit recipient provisioned as a link address
   (#3191). A write of such a recipient at run time is refused as one without a
   route.
+- The port is for one start, and a start that is refused spends it too: a
+  `NodeBuilder` that refuses its `build` or `start`, and a `Node` whose link
+  had started, hand back the database without the port. Restart the router
+  before the next one.
 - Stop the node first, then the router. A router that stops first closes the
   port: the node's sends then fail with `Error::State` and
   `Lifecycle::Closed`, and its `stop()` still ends cleanly. A node that stops

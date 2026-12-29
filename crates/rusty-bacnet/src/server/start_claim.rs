@@ -9,10 +9,11 @@
 //! and then the Rust server's own start, such as a port already in use or
 //! start-up validation. A [`StartClaim`] holds what was taken, and its drop
 //! puts it back unless the objects have gone into a running server, so the
-//! application can correct the fault and start again. A refusal from the Rust server's start hands its database
-//! back (#2752), and [`StartClaim::take_back`] takes the objects out of it.
-//! The drop runs when the future is dropped, a cancelled start's on a
-//! runtime thread some time after the cancel.
+//! application can correct the fault and start again. A refusal from the
+//! Rust server's start hands its database back (#2752), and
+//! [`StartClaim::take_back`] takes the objects out of it. The drop runs when
+//! the future is dropped, a cancelled start's on a runtime thread some time
+//! after the cancel.
 //!
 //! What a cancel can't give back: a start cancelled once the objects are in
 //! the Rust server's builder drops them with the builder's future, and the

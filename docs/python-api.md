@@ -5034,30 +5034,30 @@ Async BACnet server that hosts objects and responds to remote requests.
 
 `device_instance` takes 0 to 4194302. Instance 4194303 is reserved, since no
 object may have it (Clause 12.1.1), so the constructor raises `ValueError` for
-it or anything larger (#2171). Every `add_*` builder checks its object at
-the call (see [Builder checks](#builder-checks)): an identifier
-or name the Device or an earlier registration already has raises
-`ValueError`, and instance 4194303 raises `BacnetError`. A repeated
-identifier is refused, not replaced (#2748): register each object once.
-A refused start keeps the registrations, the Audit recipient, the
-forwarders' save counters and the forwarding configuration, so the
-application can correct the fault and start again. `start()` checks first
-what the pending objects and the constructor's settings already show: a
-`registered_network_port` that names no Network Port, one of the wrong
-family, or one whose address or UDP port differs from the transport's raises
-`ValueError`. After that, an SC hub that refuses the dial and a Device that
-cannot be prepared are refused with the registrations kept (#2748). A refusal inside the Rust server's own startup keeps them too: its
-builder hands the database back (#2752). That covers a transport that will
-not bind, such as a port another program holds (`BacnetTransportError`), and
-the startup checks of the settings, the Device and the registered port. Only a
+it or anything larger (#2171). Every `add_*` builder checks its object at the
+call (see [Builder checks](#builder-checks)): an identifier or name the Device
+or an earlier registration already has raises `ValueError`, and instance
+4194303 raises `BacnetError`. A repeated identifier is refused, not replaced
+(#2748): register each object once. A refused start keeps the registrations,
+the Audit recipient, the forwarders' save counters and the forwarding
+configuration, so the application can correct the fault and start again.
+`start()` checks first what the pending objects and the constructor's settings
+already show: a `registered_network_port` that names no Network Port, one of
+the wrong family, or one whose address or UDP port differs from the
+transport's raises `ValueError`. After that, an SC hub that refuses the dial
+and a Device that cannot be prepared are refused with the registrations kept
+(#2748). A refusal inside the Rust server's own startup keeps them too: its
+builder hands the database back (#2752). That covers a transport that will not
+bind, such as a port another program holds (`BacnetTransportError`), and the
+startup checks of the settings, the Device and the registered port. Only a
 cancel loses registrations: one that lands once they are in the Rust server's
 builder drops them with it. An SC dial waits before that hand-off; a B/IP,
 B/IPv6 or MS/TP start hands them over at once, so cancelling it once it runs
-drops them. A running server raises `RuntimeError` from `start()`. `add_*`, the `set_file_*`
-calls, Audit selection and a second `start()` raise `RuntimeError` while a
-start is in progress; what a cancelled start gives back returns when the
-cancelled future is dropped on a runtime thread, so a retry straight after a
-cancel can meet that error once. Retry after a moment.
+drops them. A running server raises `RuntimeError` from `start()`. `add_*`,
+the `set_file_*` calls, Audit selection and a second `start()` raise
+`RuntimeError` while a start is in progress; what a cancelled start gives back
+returns when the cancelled future is dropped on a runtime thread, so a retry
+straight after a cancel can meet that error once. Retry after a moment.
 
 ### Constructor
 
@@ -8893,8 +8893,9 @@ one link and one address. It is made by its link's constructor,
 `BACnetNode.mstp(...)` or, on a router's own application port,
 `BACnetNode.router(...)` ([A node on the router](#a-node-on-the-router));
 `BACnetNode(...)` itself raises `TypeError` naming them. Give
-`device_instance` for a node with a Device, or `silent=True` for a node with none, which answers no Who-Is and
-serves nothing; neither or both raises `ValueError`.
+`device_instance` for a node with a Device, or `silent=True` for a node with
+none, which answers no Who-Is and serves nothing; neither or both raises
+`ValueError`.
 
 ```python
 node = BACnetNode.bip(1001, interface="192.168.1.10")

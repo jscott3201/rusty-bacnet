@@ -84,7 +84,7 @@ full `BACnetClient` (2026-11-22).
 | `BipEndpointBuilder` | `bip.rs:60` | `build_session` (`:338`), `build_session_wrapped` (`:352`) |
 | `ScEndpointBuilder` | `sc.rs:67` | `build_loopback_session` (`:285`), `build_hub_session` (`:320`), `connect_hub_session` (`:371`, dials), its `_wrapped` form (`:389`) |
 | `MstpEndpointBuilder<S>` | `mstp.rs:87` | `build_session` (`:394`), `build_session_wrapped` (`:406`) |
-| Router application entity | `crates/bacnet-network/src/router/application.rs` | `into_application_port` (`:240`): one port; `into_application_ports` (`:249`): two, with invoke-ID tracking between them |
+| Router application entity | `crates/bacnet-network/src/router/application.rs` | `into_application_port` (`:240`): one port; its two-port form went with PR 7 (§7) |
 | Python endpoint classes | `crates/rusty-bacnet/src/endpoint/` (5,655 lines); stub `rusty_bacnet.pyi:11498`, `:11906`, `:12207` | 34 to 37 keywords each; `await endpoint.client()`, `await endpoint.server()` |
 
 The three builders differ where they should not: `client_timers` is on

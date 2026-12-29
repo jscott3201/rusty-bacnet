@@ -237,7 +237,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TypeError, "unexpected keyword"):
             rb.BACnetServer(1, router=router)
         with self.assertRaisesRegex(
-                RuntimeError, "unknown transport: 'router'. Use 'bip', 'ipv6', 'sc' or 'mstp'"):
+                RuntimeError, "unknown transport: 'router'. Use BACnetNode.router"):
             await rb.BACnetServer(1, transport="router").start()
 
     async def test_one_client_per_router_start(self):
