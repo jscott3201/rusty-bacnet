@@ -143,3 +143,110 @@ async fn audit_reporter_list_framed_destinations_decode_before_observation() {
         fixture.server.stop().await.unwrap();
     }
 }
+
+/// On a router's application port a Recipient_List with a link address is
+/// refused (#3291), and the audit log gets the attempt with the error the
+/// client got, from an AddListElement as from a WriteProperty, and from a
+/// local write.
+#[tokio::test]
+async fn audit_reporter_list_records_a_refused_link_address_recipient() {
+    use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
+    use bacnet_objects::notification_class::NotificationClass;
+    use bacnet_types::constructed::{BACnetAddress, BACnetDestination};
+    use bacnet_types::{bitstring::DaysOfWeek, primitives::Time};
+    let time = |hour, minute| Time {
+        hour,
+        minute,
+        second: 0,
+        hundredths: 0,
+    };
+    let link_address = BACnetDestination {
+        valid_days: DaysOfWeek::all(),
+        from_time: time(0, 0),
+        to_time: time(23, 59),
+        recipient: BACnetRecipient::Address(BACnetAddress {
+            network_number: 0,
+            mac_address: MacAddr::from_slice(&[7]),
+        }),
+        process_identifier: 1,
+        issue_confirmed_notifications: false,
+        transitions: bacnet_types::bitstring::EventTransitionBits::all(),
+    };
+    let mut list = BytesMut::new();
+    bacnet_encoding::constructed::encode_destination_list(&mut list, &[link_address]).unwrap();
+    let target = oid(ObjectType::NOTIFICATION_CLASS, 1);
+
+    let ports = vec![RouterPort::new(TestTransport::new(), 1)];
+    let started = BACnetRouter::start(ports, RouterOptions::new())
+        .await
+        .unwrap();
+    let (mut router, port, _) = started.into_application_port();
+    let capture = AuditCapture::default();
+    *capture.router_port.lock().unwrap() = Some(port);
+    let logger = oid(ObjectType::DEVICE, 20);
+    let mut fixture = try_servers_with(
+        vec![reporter()],
+        &[10],
+        Some(BACnetRecipient::Device(logger)),
+        vec![DeviceBinding::local(logger, LOGGER).unwrap()],
+        (true, 1476, capture),
+        vec![Box::new(NotificationClass::new(1, "class").unwrap())],
+    )
+    .await
+    .unwrap();
+
+    let mut write = BytesMut::new();
+    WritePropertyRequest {
+        object_identifier: target,
+        property_identifier: PropertyIdentifier::RECIPIENT_LIST,
+        property_array_index: None,
+        property_value: list.to_vec(),
+        priority: None,
+    }
+    .encode(&mut write)
+    .unwrap();
+    let property = PropertyIdentifier::RECIPIENT_LIST;
+    let add = list_request(target, property, None, list.to_vec());
+    let refused = (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE);
+    for (sent, (service, request)) in [
+        (ConfirmedServiceChoice::WRITE_PROPERTY, write.freeze()),
+        (ConfirmedServiceChoice::ADD_LIST_ELEMENT, add),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = dispatch(&fixture.server, service, request).await;
+        if service == ConfirmedServiceChoice::ADD_LIST_ELEMENT {
+            let answer = change_list_error(response, service);
+            assert_eq!(answer, (refused.0, refused.1, 1));
+        } else {
+            assert!(
+                matches!(&response, Apdu::Error(error)
+                    if (error.error_class, error.error_code) == refused),
+                "{response:?}"
+            );
+        }
+        settle().await;
+        let records = notifications(&fixture.transport.sent);
+        assert_eq!(records.len(), sent + 1, "{service:?}");
+        let record = &records[sent].notifications[0];
+        assert_eq!(record.target_object, Some(target), "{service:?}");
+        assert_eq!(record.target_value, Some(list.to_vec()), "{service:?}");
+        assert_eq!(record.current_value, Some(Vec::new()), "{service:?}");
+        assert_eq!(record.result, Some(refused), "{service:?}");
+    }
+    // A local caller gets a text; the log gets the same error as above.
+    let source = crate::LocalCommandSource::ServerDevice;
+    let value = PropertyValue::ApplicationData(list.to_vec());
+    let write = fixture
+        .server
+        .write_local(&target, property, None, value, None, source);
+    let error = write.await.unwrap_err();
+    assert!(matches!(error, Error::InvalidConfig(_)), "{error:?}");
+    settle().await;
+    let records = notifications(&fixture.transport.sent);
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2].notifications[0].result, Some(refused));
+    fixture.server.stop().await.unwrap();
+    router.stop().await.unwrap();
+}

@@ -573,3 +573,143 @@ pub(crate) async fn found<T: TransportPort + 'static>(
     .await;
     found.unwrap()
 }
+
+/// A router's application port refuses a unicast with no DNET, so on it a
+/// Notification Class recipient with network 0 and a MAC is a link address
+/// that names no one station. A Recipient_List holding one is refused with
+/// PROPERTY / VALUE_OUT_OF_RANGE when it is written, whole or through
+/// AddListElement, which names the element, and the list stays as it was
+/// (#3291); an Address naming one of the router's networks,
+/// and a Device recipient, are accepted.
+#[tokio::test(start_paused = true)]
+async fn a_notification_class_link_address_recipient_is_refused_on_a_routers_port() {
+    use bacnet_encoding::constructed::encode_destination_list;
+    use bacnet_objects::notification_class::NotificationClass;
+    use bacnet_types::MacAddr;
+    use bacnet_types::bitstring::{DaysOfWeek, EventTransitionBits};
+    use bacnet_types::constructed::{BACnetAddress, BACnetDestination, BACnetRecipient};
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    use bacnet_types::error::{Error, ErrorDetail, RemoteError};
+    use bacnet_types::primitives::Time;
+
+    fn destination(recipient: BACnetRecipient) -> BACnetDestination {
+        BACnetDestination {
+            valid_days: DaysOfWeek::all(),
+            from_time: Time {
+                hour: 0,
+                minute: 0,
+                second: 0,
+                hundredths: 0,
+            },
+            to_time: Time {
+                hour: 23,
+                minute: 59,
+                second: 59,
+                hundredths: 99,
+            },
+            recipient,
+            process_identifier: 1,
+            issue_confirmed_notifications: false,
+            transitions: EventTransitionBits::all(),
+        }
+    }
+    fn address(network: u16, mac: &[u8]) -> BACnetRecipient {
+        BACnetRecipient::Address(BACnetAddress {
+            network_number: network,
+            mac_address: MacAddr::from_slice(mac),
+        })
+    }
+    fn listed(destinations: &[BACnetDestination]) -> Vec<u8> {
+        let mut buf = bytes::BytesMut::new();
+        encode_destination_list(&mut buf, destinations).unwrap();
+        buf.to_vec()
+    }
+
+    let site = site().await;
+    let class = ObjectIdentifier::new(ObjectType::NOTIFICATION_CLASS, 0).unwrap();
+    let mut nc = NotificationClass::new(0, "Alarms").unwrap();
+    nc.add_destination(destination(address(1, &[REMOTE_CLIENT])))
+        .unwrap();
+    site.node
+        .server()
+        .unwrap()
+        .database()
+        .write()
+        .await
+        .add(Box::new(nc))
+        .unwrap();
+    let stored = async |site: &Site| {
+        let db = site.node.server().unwrap().database().read().await;
+        db.get(&class)
+            .unwrap()
+            .read_property(PropertyIdentifier::RECIPIENT_LIST, None)
+            .unwrap()
+    };
+    let before = stored(&site).await;
+
+    // One of the router's networks, and a Device: accepted below.
+    let good = [
+        destination(address(1, &[REMOTE_CLIENT])),
+        destination(BACnetRecipient::Device(device(REMOTE))),
+    ];
+    // A link address: network 0 with a MAC.
+    let link = destination(address(0, &[REMOTE_CLIENT]));
+    let error = site
+        .remote_client
+        .write_property(
+            &[ROUTER_ON_1],
+            class,
+            PropertyIdentifier::RECIPIENT_LIST,
+            None,
+            listed(std::slice::from_ref(&link)),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            error,
+            Err(Error::Remote(RemoteError::Error {
+                class: ErrorClass::PROPERTY,
+                code: ErrorCode::VALUE_OUT_OF_RANGE,
+            }))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(stored(&site).await, before);
+    let error = site
+        .remote_client
+        .add_list_element(
+            &[ROUTER_ON_1],
+            class,
+            PropertyIdentifier::RECIPIENT_LIST,
+            None,
+            listed(&[good[0].clone(), link]),
+        )
+        .await;
+    assert!(
+        matches!(
+            error,
+            Err(Error::Structured {
+                class: ErrorClass::PROPERTY,
+                code: ErrorCode::VALUE_OUT_OF_RANGE,
+                ref detail,
+            }) if matches!(**detail, ErrorDetail::FirstFailedElementNumber(2))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(stored(&site).await, before);
+
+    site.remote_client
+        .write_property(
+            &[ROUTER_ON_1],
+            class,
+            PropertyIdentifier::RECIPIENT_LIST,
+            None,
+            listed(&good),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_ne!(stored(&site).await, before);
+    site.stop().await;
+}
