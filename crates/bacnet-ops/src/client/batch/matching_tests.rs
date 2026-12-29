@@ -119,7 +119,7 @@ fn read(asked: &[Option<u32>], sent: &[(Option<u32>, Held)]) -> Vec<Held> {
     for batch in &batches {
         for answer in &answers {
             let mut read = Vec::new();
-            for (row, (key, entries)) in batch.iter().zip(matched(batch, answer.clone())) {
+            for (row, (key, entries)) in batch.iter().zip(matched(None, batch, answer.clone()).1) {
                 assert_eq!(key, row.key);
                 match entries {
                     Ok(entries) => {
@@ -275,12 +275,13 @@ fn the_one_reference_is_counted_over_the_whole_batch() {
         (ao, &[(P, Some(9))]),
     ]);
     assert!(
-        matched(&twice, sent.clone())
+        matched(None, &twice, sent.clone())
+            .1
             .iter()
             .all(|(_, r)| *r == Err(Missing))
     );
     let once = rows(&[(ao, eighth), (other, eighth), (ao, &[(NAME, WHOLE)])]);
-    let read = matched(&once, sent);
+    let (_, read) = matched(None, &once, sent);
     assert_eq!(read[0].1, Ok(vec![(P, one(8.0))]));
     assert_eq!((&read[1].1, &read[2].1), (&Err(Missing), &Err(Missing)));
 }
@@ -301,7 +302,7 @@ fn a_row_is_missing_only_when_nothing_answers_it() {
     ];
     for answer in missing {
         assert_eq!(
-            matched(&batch, answer.clone()),
+            matched(None, &batch, answer.clone()).1,
             [(0, Err(Missing))],
             "{answer:?}"
         );
@@ -312,7 +313,7 @@ fn a_row_is_missing_only_when_nothing_answers_it() {
         (unasked, WHOLE, one(62.0)),
         (P, Some(8), one(8.0)),
     ];
-    let read = matched(&batch, vec![result(ao, &sent)]);
+    let (_, read) = matched(None, &batch, vec![result(ao, &sent)]);
     let entries = vec![(NAME, NO_VALUE), (P, one(8.0)), (ID, no_array())];
     assert_eq!(read, [(0, Ok(entries))]);
 }
@@ -329,7 +330,7 @@ fn beside_the_wildcard(
         (device(7), &[(watched, WHOLE)]),
     ]);
     let read = |answer| {
-        let read = matched(&batch, answer);
+        let (_, read) = matched(None, &batch, answer);
         let entry = |at: usize| read[at].1.clone().map(|mut entries| entries.remove(0).1);
         [entry(0), entry(1)]
     };
@@ -418,10 +419,53 @@ fn the_wildcard_counts_as_a_reference_to_the_named_device() {
         (device(7), &[(list, Some(2))]),
     ]);
     let missing = [(0, Err(Missing)), (1, Err(Missing))];
-    assert_eq!(matched(&both, vec![unindexed(7)]), missing);
-    assert_eq!(matched(&both, vec![unindexed(7), unindexed(7)]), missing);
+    assert_eq!(matched(None, &both, vec![unindexed(7)]).1, missing);
+    assert_eq!(
+        matched(None, &both, vec![unindexed(7), unindexed(7)]).1,
+        missing
+    );
     // Another device's can only be the wildcard's.
-    let read = matched(&both, vec![unindexed(9)]);
+    let (_, read) = matched(None, &both, vec![unindexed(9)]);
     assert_eq!(read[0].1, Ok(vec![(list, identifier(1))]));
     assert_eq!(read[1].1, Err(Missing));
+}
+
+/// The proof a batch carries (#3234) takes its element before the rows: a
+/// row that reads the same was not asked for and has the same value, and the
+/// wildcard's row has the element after it. An answer without one leaves the
+/// rows what they have.
+#[test]
+fn a_proof_and_a_row_that_reads_the_same_share_an_element() {
+    let proof = Proof::of(7).unwrap();
+    let batch = rows(&[
+        (wildcard(), &[(ID, WHOLE)]),
+        (device(7), &[(ID, WHOLE), (NAME, WHOLE)]),
+        (output(1), &[(P, WHOLE)]),
+    ]);
+    let id = |instance| {
+        Ok(encoded(&[PropertyValue::ObjectIdentifier(device(
+            instance,
+        ))]))
+    };
+    let rest = [
+        result(device(7), &[(NAME, WHOLE, one(2.0))]),
+        result(output(1), &[(P, WHOLE, one(3.0))]),
+    ];
+    let own = result(device(7), &[(ID, WHOLE, id(7))]);
+    let gateway = result(device(8), &[(ID, WHOLE, id(8))]);
+    let read = |results: Vec<ReadAccessResult>| {
+        let (held, rows) = matched(Some(proof), &batch, results);
+        let rows: Vec<_> = rows.into_iter().map(|(_, read)| read).collect();
+        (held, rows)
+    };
+    let named = Ok(vec![(ID, id(7)), (NAME, one(2.0))]);
+    let output = Ok(vec![(P, one(3.0))]);
+    let all = [&[own.clone(), gateway.clone()][..], &rest].concat();
+    let wild = Ok(vec![(ID, id(8))]);
+    let expected = vec![wild.clone(), named.clone(), output.clone()];
+    assert_eq!(read(all), (id(7), expected.clone()));
+    let without = [&[gateway][..], &rest].concat();
+    assert_eq!(read(without), (NO_VALUE, expected));
+    let alone = [&[own][..], &rest].concat();
+    assert_eq!(read(alone), (id(7), vec![Err(Missing), named, output]));
 }

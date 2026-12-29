@@ -33,6 +33,13 @@
 //! On a device that takes no ReadPropertyMultiple nothing asks a property
 //! in two ways, so one that goes unanswered is asked once more: one lost
 //! answer never makes it silent.
+//!
+//! **With a proof** ([`Way::proving`], #3234) every probe asks for that, so
+//! its answer tells which device is there too, and each row asked alone
+//! carries it. What is read by ReadProperty counts, and what is found silent
+//! is a verdict, only once the proof held after it: the last probes go for
+//! that too. The first answer without it ends the read
+//! ([`Batched::unproven`]).
 
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_transport::port::TransportPort;
@@ -42,9 +49,9 @@ use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 use tokio::time::Instant;
 
+use super::proof::{self, Proof, Proved, Told, Unproven};
 use super::{
-    Asked, BatchRow, Batched, Cut, Missing, Read, Room, Sending, read_within, riding, rpm_batch,
-    send, size,
+    Asked, BatchRow, Batched, Cut, Missing, Room, Sending, To, read_within, riding, send, size,
 };
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{NEVER_STOPPED, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -229,6 +236,8 @@ pub(crate) struct Way<'a, T: TransportPort + 'static> {
     /// one, until a request goes unanswered.
     path: Station,
     tries: &'a Tries,
+    /// What proves that the device is the one the rows are read of.
+    proof: Option<Proof>,
 }
 
 impl<'a, T: TransportPort + 'static> Way<'a, T> {
@@ -250,7 +259,33 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
             device,
             path: path_to(client, device).await?,
             tries,
+            proof: None,
         })
+    }
+
+    /// The same way, to the device of `proof` only: no row is read without
+    /// it, and every probe asks for it, by the key of the one it takes the
+    /// place of ([`Proof::probes`]).
+    pub(crate) fn proving(self, proof: Proof) -> Self {
+        Self {
+            proof: Some(proof),
+            ..self
+        }
+    }
+
+    /// Where requests go by `path`.
+    fn by<'p>(&'p self, path: &'p Station) -> To<'p> {
+        To {
+            device: self.device,
+            path,
+            proof: self.proof,
+        }
+    }
+
+    /// Whether the device answered a probe with its proof; it did where
+    /// there is none to give.
+    fn judge(&self, answer: &Result<Bytes, PropertyError>) -> Proved {
+        self.by(&self.path).judge(answer)
     }
 
     /// The path to the device as it was found first.
@@ -268,7 +303,7 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         (self.limits, Some((self.tries, attempts)))
     }
 
-    /// One ReadProperty, sent with `attempts`.
+    /// One ReadProperty, sent with `attempts`. Its value has no proof.
     pub(crate) async fn ask<K>(&self, ask: &Ask<K>, attempts: Attempts) -> Reply {
         let (property, index) = ask.property;
         // Its turn may come minutes later, and another way be known by then.
@@ -312,7 +347,8 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
                 true => Attempts::InOne,
                 false => self.needed(),
             };
-            let end = match self.ask(target, attempts).await {
+            let ask = self.proof.map_or(*target, |proof| proof.ask(target.key));
+            let end = match self.ask(&ask, attempts).await {
                 Reply::Answer(value) => ProbeEnd::Answered(target.key, value),
                 Reply::Failed(error) => ProbeEnd::Failed(error),
                 Reply::Nothing(error) => {
@@ -327,7 +363,9 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         Probed { missed, end }
     }
 
-    /// One ReadPropertyMultiple for `batch`, sent with `attempts`.
+    /// One ReadPropertyMultiple for `batch`, sent with `attempts`. If the
+    /// device fails it as a whole the way's proof, if it has one, is asked
+    /// alone: an error given back is the batch's own.
     ///
     /// # Errors
     ///
@@ -336,17 +374,18 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         &self,
         batch: &[BatchRow<K>],
         attempts: Attempts,
-    ) -> Result<Read<K>, Error> {
+    ) -> Result<Told<K>, Error> {
         // An ask since the poll began may have found another way.
         let path = path_to(self.client, self.device).await?;
-        let at = (self.device, &path);
         let sending = self.sending(attempts);
-        rpm_batch(self.client, sending, at, batch, None).await
+        proof::batch(self.client, sending, self.by(&path), batch, None).await
     }
 
     /// Read `rows` a row at a time, as a batch is whose answer is too large
     /// ([`super::read`]), up to the first request left unanswered
-    /// ([`Batched::unanswered`]). Each request is sent with `attempts`.
+    /// ([`Batched::unanswered`]). Each request is sent with `attempts`. If
+    /// rows read one property at a time wait for their proof then, it ended
+    /// before the first of those.
     ///
     /// # Errors
     ///
@@ -362,9 +401,12 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
             row.cut = Cut::Before;
         }
         let path = path_to(self.client, self.device).await?;
-        let at = (self.device, &path);
+        let to = self.by(&path);
         let sending = self.sending(attempts);
-        read_within(self.client, sending, at, room, &rows, true, &NEVER_STOPPED).await
+        let read = read_within(self.client, sending, to, room, &rows, true, &NEVER_STOPPED).await;
+        let mut read = read?;
+        read.gives_up();
+        Ok(read)
     }
 }
 
@@ -382,11 +424,12 @@ pub(crate) async fn read<K: Copy + PartialEq, T: TransportPort + 'static>(
     rpm: bool,
     probes: &Probes<K>,
 ) -> Result<Isolated<K>, Error> {
-    let at = (way.device, &way.path);
+    let to = way.by(&way.path);
     let poll = way.tries.of_a_poll();
     let sending = (way.limits, Some((&poll, Attempts::Budget)));
-    let read = read_within(way.client, sending, at, room, rows, rpm, &NEVER_STOPPED).await;
-    let answered = read.as_ref().is_ok_and(|read| read.stopped.is_none());
+    let read = read_within(way.client, sending, to, room, rows, rpm, &NEVER_STOPPED).await;
+    let throughout = |read: &Batched<K>| read.stopped.is_none() && read.unproven.is_none();
+    let answered = read.as_ref().is_ok_and(throughout);
     way.tries.learn(&poll, answered);
     let mut read = read?;
     let Some(unanswered) = read.unanswered.take() else {
@@ -398,6 +441,9 @@ pub(crate) async fn read<K: Copy + PartialEq, T: TransportPort + 'static>(
             whole: unanswered.rows == 1,
             ..Before::default()
         }
+    } else if unanswered.rows == 0 {
+        // It asked for the proof alone.
+        Before::default()
     } else {
         let partial = std::mem::take(&mut read.partial);
         let part = partial.then(|| read.rows.pop()).flatten();
@@ -458,8 +504,17 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     let given_up = Instant::now();
     let asked = |key: &K| batch.iter().any(|row| row.key == *key);
     let probed = way.probe(probes, asked).await;
-    let there = match probed.end {
-        ProbeEnd::Answered(key, _) => Some(key),
+    let there = match &probed.end {
+        ProbeEnd::Answered(key, answer) => match way.judge(answer) {
+            Ok(()) => {
+                read.holds();
+                Some(*key)
+            }
+            Err(unproven) => {
+                read.fails(unproven);
+                None
+            }
+        },
         ProbeEnd::Silent(_) | ProbeEnd::Failed(_) => None,
     };
     let mut found = Found {
@@ -483,10 +538,11 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
             proven: (0, 0),
             served: 0,
         };
-        let all = rest.rows(&mut read, left, before, failed.0).await;
+        let mut all = rest.rows(&mut read, left, before, failed.0).await;
         read.answered = read.answered.max(rest.served);
         let served = rest.served;
-        if rest.unproven() {
+        let open = read.is_open();
+        if rest.unproven() || open {
             // First what the device answered just now, and last what it
             // didn't since.
             let rank = |key: &K, silent: &[K]| match *key == there {
@@ -494,15 +550,27 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
                 false => 1 + usize::from(asked(key) || silent.contains(key)),
             };
             let probes = (probes, probes.is_question(&there));
-            rest.prove(&mut read, silent, probes, rank).await;
+            let there = rest.prove(&mut read, silent, probes, rank).await;
+            all &= there || !open;
         }
         found.served = served;
         if all && failed.1 {
             found.missed = Some(size(batch));
         }
     }
+    read.drop_open();
+    if read.unproven.is_some() {
+        // That is said of every row not read.
+        found.unasked.clear();
+    }
+    if read.unproven == Some(Unproven::Refuted) {
+        // What was found was found of the device that isn't there any more.
+        found.silent.clear();
+        found.mute.clear();
+        (found.missed, found.served) = (None, 0);
+    }
     Isolated {
-        read,
+        read: read.settled(),
         found: Some(found),
     }
 }
@@ -527,6 +595,8 @@ enum Alone {
     Silent,
     /// The read ended before it was settled.
     Unsettled,
+    /// The device answered, and the proof didn't hold.
+    Unproven(Unproven),
     /// The client or its link failed a request itself.
     Failed(Error),
 }
@@ -558,54 +628,67 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
     }
 
     /// The device answered an ask: it was there while those before went
-    /// unanswered.
-    fn answered(&mut self) {
-        self.proven = (self.found.silent.len(), self.found.mute.len());
+    /// unanswered. With a proof to give, only an answer with that says so.
+    fn answered(&mut self, proven: bool) {
+        if proven || self.way.proof.is_none() {
+            self.proven = (self.found.silent.len(), self.found.mute.len());
+        }
     }
 
-    /// Whether anything was found silent since the device's last answer.
+    /// Whether anything was found silent since that last answer.
     fn unproven(&self) -> bool {
         self.proven != (self.found.silent.len(), self.found.mute.len())
     }
 
     /// Find out whether the device is there still, by `probes` from the
     /// question or not, the targets in the order of `rank`, before anything
-    /// it answered nothing after counts as silent. If it isn't, or can't be
-    /// told, that is taken back, and the read ends as unfinished: `stopped`
-    /// is why, for a silent device.
+    /// it answered nothing after counts as silent, or any open row as read.
+    /// If it isn't, or can't be told, that is taken back, and the read ends as
+    /// unfinished: `stopped` is why, for a silent device. Whether it is.
     async fn prove<R: Ord>(
         &mut self,
         read: &mut Batched<K>,
         stopped: Option<Error>,
         (probes, question_first): (&Probes<K>, bool),
         rank: impl Fn(&K, &[K]) -> R,
-    ) {
+    ) -> bool {
         // The client's own failure ended the read: a probe would fail too.
-        if read.stopped.is_none() {
+        // Or another device answered, or one that says nothing of itself.
+        if read.stopped.is_none() && read.unproven.is_none() {
             let silent = &self.found.silent;
             let targets = probes.in_order(question_first, |key| rank(key, silent));
             let probed = self.way.probe_each(probes, targets).await;
-            let there = match probed.end {
-                ProbeEnd::Answered(..) => Some(true),
-                ProbeEnd::Silent(_) => Some(false),
-                ProbeEnd::Failed(_) => None,
+            let there = match &probed.end {
+                ProbeEnd::Answered(_, answer) => match self.way.judge(answer) {
+                    Ok(()) => true,
+                    Err(unproven) => {
+                        read.fails(unproven);
+                        false
+                    }
+                },
+                ProbeEnd::Silent(_) => {
+                    read.stopped = stopped;
+                    false
+                }
+                ProbeEnd::Failed(_) => false,
             };
             self.found.probed.push(probed);
-            match there {
-                Some(true) => return,
-                Some(false) => read.stopped = stopped,
-                None => {}
+            if there {
+                read.holds();
+                return true;
             }
         }
         let mut back = self.found.silent.split_off(self.proven.0);
         let mute = self.found.mute.split_off(self.proven.1);
         back.extend(mute.into_iter().map(|(key, _)| key));
         read.rows.retain(|(key, _)| !back.contains(key));
+        back.extend(read.drop_open());
         if read.stopped.is_some() {
             self.found.unasked.clear();
         } else {
             self.found.unasked.append(&mut back);
         }
+        false
     }
 
     /// Ask `rows`, the first of which are the unanswered request's
@@ -630,13 +713,18 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
             if self.spent() {
                 self.found.unasked.push(row.key);
             } else {
-                match self.row(row, before.take().unwrap_or_default()).await {
+                match self.row(read, row, before.take().unwrap_or_default()).await {
                     Alone::Read(values, complete) => {
                         whole = complete;
                         read.rows.push((row.key, values));
                     }
                     Alone::Silent => self.found.silent.push(row.key),
                     Alone::Unsettled => self.found.unasked.push(row.key),
+                    Alone::Unproven(unproven) => {
+                        read.fails(unproven);
+                        all = false;
+                        break;
+                    }
                     Alone::Failed(error) => {
                         read.stopped = Some(error);
                         all = false;
@@ -650,8 +738,9 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
         all
     }
 
-    /// Ask `row` alone: `before` is what is known of it.
-    async fn row(&mut self, row: &BatchRow<K>, before: Before) -> Alone {
+    /// Ask `row` alone, the next of those `read`: `before` is what is known
+    /// of it.
+    async fn row(&mut self, read: &mut Batched<K>, row: &BatchRow<K>, before: Before) -> Alone {
         let mut whole = before.whole;
         let fits = row.is_whole(self.room);
         if self.rpm && fits && !whole {
@@ -660,11 +749,18 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 .batch(std::slice::from_ref(row), self.way.needed())
                 .await
             {
-                Ok(mut read) => {
-                    self.answered();
+                Ok(Told::Rows(mut rows)) => {
+                    self.answered(true);
+                    read.holds();
                     self.served = self.served.max(row.wanted.len());
-                    let read = read.pop().map_or(Err(Missing), |(_, read)| read);
-                    return Alone::Read(read, true);
+                    let values = rows.pop().map_or(Err(Missing), |(_, values)| values);
+                    return Alone::Read(values, true);
+                }
+                Ok(Told::Unproven(unproven)) => return Alone::Unproven(unproven),
+                // It failed the row's request, but may be gone since.
+                Ok(Told::ProofLost(_)) => {
+                    self.unanswered += 1;
+                    return Alone::Unsettled;
                 }
                 Err(error) if unreachable(&error) => {
                     self.unanswered += 1;
@@ -674,11 +770,13 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 // Answered, and as for any batch failed so, ReadProperty
                 // is next.
                 Err(error) => {
-                    self.answered();
+                    self.answered(true);
+                    read.holds();
                     self.rpm &= rpm_failure(&error) != RpmFailure::Refused;
                 }
             }
         }
+        read.opens(read.rows.len(), self.way.proof.is_some());
         // All it reads when its request may be too large, and otherwise as
         // much as one read by ReadProperty reads.
         let count = if whole || (self.rpm && !fits) {
@@ -701,6 +799,11 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
             // How often it went unanswered, in whichever way.
             let mut times = usize::from(whole) + usize::from(asked == Some(at));
             let property = row.wanted[at];
+            let to = self.way.by(&self.way.path);
+            if let Some(value) = to.proof_value(row.object, property) {
+                values[at] = Some((property.0, Ok(value)));
+                continue;
+            }
             let ask = Ask {
                 key: row.key,
                 object: row.object,
@@ -716,7 +819,7 @@ impl<K: Copy + PartialEq, T: TransportPort + 'static> Rest<'_, K, T> {
                 }
                 match self.way.ask(&ask, self.way.needed()).await {
                     Reply::Answer(value) => {
-                        self.answered();
+                        self.answered(false);
                         break value;
                     }
                     Reply::Failed(error) => return Alone::Failed(error),

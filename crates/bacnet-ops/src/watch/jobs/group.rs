@@ -33,6 +33,7 @@ use super::super::support::{CovSupport, NameAnswer, refuses_service};
 use super::whose::{self, There, Whose};
 use super::{First, IDENTITY_ROW, Outcome, Started, identity_row, kept};
 use crate::client::batch::isolate::{Probed, Probes, Way};
+use crate::client::batch::proof::Told;
 use crate::client::batch::{Asked, BatchRow, Batched, Missing, Room};
 use crate::client::tries::Attempts;
 use crate::client::{Client, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -238,7 +239,7 @@ async fn together<T: TransportPort + 'static>(
         let batch = &rows[from..];
         let asks_name = rides && from == 0;
         let error = match way.batch(batch, attempts).await {
-            Ok(rows) => {
+            Ok(Told::Rows(rows)) => {
                 let size = size(batch);
                 client.batch_answered(address, size);
                 return Came {
@@ -249,6 +250,8 @@ async fn together<T: TransportPort + 'static>(
                     left: Left::Singly,
                 };
             }
+            // No group asks for a proof yet.
+            Ok(Told::Unproven(_) | Told::ProofLost(_)) => return Came::singly(true),
             Err(error) => error,
         };
         if unreachable(&error) {
