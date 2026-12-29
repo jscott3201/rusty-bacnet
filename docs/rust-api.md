@@ -16318,19 +16318,21 @@ poll for its place is about
 `(devices being started + polls that wait) / (places a second that renewals and units leave)`.
 
 If you need your polls on time then, start the devices in steps: watch the points
-of a few, and those of the next once these are subscribed. These are the longest
-waits in a model of 63 devices with 16 subscriptions each, at ten requests a
-second, with 20 other local devices polled every 5 s. They are no promise.
+of a few, and those of the next once these are subscribed. The table was measured
+with the hub and the limits' queue on a simulated network: 63 local devices with
+16 subscriptions each, 20 of them also polled every 5 s, at ten requests a
+second, with answers after 50 ms. It has the longest wait of a poll in the start
+and is no promise.
 
 | Devices started at a time | No units: a poll waits, all started after | Units of nine requests without a pause: a poll waits, all started after |
 |---|---|---|
-| all 63 | 14 s, 3 min | 29 s, 6 min |
-| 16 | 7 s, 4 min | 13 s, 10 min |
-| 8 | 4 s, 5 min | 11 s, 15 min |
-| 4 | 3 s, 5 min | 12 s, 26 min |
+| all 63 | 11 s, 6 min | 27 s, 11 min |
+| 16 | 5 s, 9 min | 11 s, 18 min |
+| 8 | 3 s, 10 min | 11 s, 25 min |
+| 4 | 1 s, 10 min | 8 s, 41 min |
 
-Fewer than eight at a time gain nothing beside units. After the start a poll
-beside such units still waited for 9 to 11 s at the most.
+Fewer than 16 at a time gain little beside units: after the start a poll there
+still waited for 7 to 8 s at the most.
 
 ### Inventory
 
