@@ -15,6 +15,8 @@ from pathlib import Path
 import rusty_bacnet as rb
 from rusty_bacnet import BACnetNode, BACnetServer, ObjectIdentifier, ObjectType
 from sc_client_fixture import ClientScFixture, mtls
+from test_bip_modes import accepted_registration
+from test_router_application import bbmd_port, cleanup
 
 INSTANCE = 2620
 SINK = 2621
@@ -100,6 +102,31 @@ class BipRecordTests(RecordsMixin, unittest.IsolatedAsyncioTestCase):
         owner = BACnetNode.bip(INSTANCE, **LOOPBACK, **SOURCE,
                                audit_device_bindings=[(SINK_DEVICE, address)])
         await self.check_records(owner, address)
+
+
+class RouterRecordTests(RecordsMixin, unittest.IsolatedAsyncioTestCase):
+    async def test_a_nodes_own_writes_are_recorded(self):
+        """One run, as each start takes the router's port anew: the sink is
+        bound by its network and address there, which the router resolves."""
+        router = rb.BACnetRouter([bbmd_port(1), bbmd_port(5)], application=True)
+        await router.start()
+        self.addAsyncCleanup(cleanup, router.close)
+        [_, port] = await router.ports()
+        sink = BACnetServer(SINK, interface="127.0.0.1", port=0,
+                            foreign_device=rb.ForeignDevice(port.address, ttl=60))
+        await self.start_sink(sink)
+        await accepted_registration(sink)
+        address = await sink.local_address()
+        target = rb.RoutedTarget(5, address)
+        owner = BACnetNode.router(router, INSTANCE, **SOURCE,
+                                  audit_device_bindings=[(SINK_DEVICE, target)])
+        owner.server.add_audit_reporter(1, "Source", **SETTINGS)
+        await asyncio.wait_for(owner.start(), 10)
+        self.addAsyncCleanup(cleanup, owner.close)
+        await owner.client.write_property(target, AV1, rb.PropertyIdentifier.PRESENT_VALUE,
+                                          rb.PropertyValue.real(1.0), priority=9)
+        async with rb.BACnetClient(interface="127.0.0.1", port=0) as reader:
+            self.assertEqual(await self.priorities(reader, address, 1), [9])
 
 
 class ScRecordTests(RecordsMixin, ClientScFixture):

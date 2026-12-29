@@ -553,12 +553,12 @@ class RouterTransportTests(unittest.IsolatedAsyncioTestCase):
         # a local address names no one station: the priority calls refuse
         # it on await with nothing sent, where read_property sends and the
         # router refuses it.
-        router = BACnetRouter([bbmd_port(1)], application="client")
+        router = BACnetRouter([bbmd_port(1)], application=True)
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         address = (await router.ports())[0].address
         async with BACnetClient(transport="router", router=router, apdu_timeout_ms=2000) as c:
-            with self.assertRaisesRegex(ValueError, "transport='router' is on each"):
+            with self.assertRaisesRegex(ValueError, "a client on a router is on each"):
                 await asyncio.wait_for(c.device(address), 10)
             with self.assertRaisesRegex(BacnetError, "names no one station"):
                 await asyncio.wait_for(c.read_property(address, AO, PV), 10)

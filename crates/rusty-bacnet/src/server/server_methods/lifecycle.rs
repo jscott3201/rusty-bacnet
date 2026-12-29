@@ -118,7 +118,6 @@ impl BACnetServer {
         let sc_heartbeat_ms = (self.sc_heartbeat_interval_ms, self.sc_heartbeat_timeout_ms);
         let sc_reconnect = self.sc_reconnect.clone();
         let ipv6_interface = self.ipv6_interface.clone();
-        let router = self.router.clone();
 
         // The Audit routes, sink and settings, before the objects are
         // taken from the claim: a binding refused here gives them back.
@@ -163,33 +162,29 @@ impl BACnetServer {
                         .ok_or_else(|| PyRuntimeError::new_err("MS/TP transport was not prepared"))?
                         .into(),
                 ),
-                // The router's server port is taken below, after the Device
-                // is built, so a refusal before that leaves it for the next
-                // start.
+                // A server's transport until #3191.
                 "router" => {
-                    if router.is_none() {
-                        return Err(PyRuntimeError::new_err("transport='router' needs router="));
-                    }
-                    None
+                    return Err(PyRuntimeError::new_err(
+                        "unknown transport: 'router'. Use BACnetNode.router for a device on a \
+                         BACnetRouter's application",
+                    ));
                 }
                 other => {
                     return Err(PyRuntimeError::new_err(format!(
-                        "unknown transport: '{other}'. Use 'bip', 'ipv6', 'sc', 'mstp' \
-                             or 'router'"
+                        "unknown transport: '{other}'. Use 'bip', 'ipv6', 'sc' or 'mstp'"
                     )));
                 }
             };
 
-            let local_capacity = match (&prepared_transport, &router) {
-                (Some(transport), _) => transport.local_receive_apdu_capacity(),
-                // The router's port, read where it is parked.
-                (None, Some(router)) => router.capacity().await?,
-                // SC defers construction too. Its receive declaration
-                // is owned by ScTransport and available before opening a socket.
-                (None, None) => bacnet_transport::sc::ScTransport::<
-                    bacnet_transport::sc_tls::TlsWebSocket,
-                >::LOCAL_RECEIVE_APDU_CAPACITY,
-            };
+            let local_capacity =
+                match &prepared_transport {
+                    Some(transport) => transport.local_receive_apdu_capacity(),
+                    // SC defers construction too. Its receive declaration
+                    // is owned by ScTransport and available before opening a socket.
+                    None => bacnet_transport::sc::ScTransport::<
+                        bacnet_transport::sc_tls::TlsWebSocket,
+                    >::LOCAL_RECEIVE_APDU_CAPACITY,
+                };
 
             // Validate the generated Device before SC I/O.
             let identity = identity.resolve(local_capacity).map_err(to_py_err)?;
@@ -211,13 +206,9 @@ impl BACnetServer {
 
             let built: Vec<Box<dyn BACnetObject + Send>> = vec![Box::new(device)];
 
-            let transport = match (prepared_transport, router) {
-                (Some(transport), _) => transport,
-                // Spend the router's port. A refusal after this one, in the
-                // Rust server's own startup, spends it: the registrations
-                // come back, the port only with the router's next start.
-                (None, Some(router)) => AppTransport::Router(router.take().await?),
-                (None, None) => {
+            let transport = match prepared_transport {
+                Some(transport) => transport,
+                None => {
                     let hub_url = sc_hub.ok_or_else(|| {
                         PyRuntimeError::new_err("sc_hub is required for SC transport")
                     })?;

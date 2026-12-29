@@ -189,7 +189,7 @@ class RouterApplicationScopeTests(unittest.TestCase):
         # scope asks them all (#2601), but a station's address names no one
         # of them: refused before anything is sent.
         router = BACnetRouter([BipRouterPort(1, interface="127.0.0.1", port=0)],
-                              application="client")
+                              application=True)
         client = BACnetClient(transport="router", router=router)
         station = {"scope": "192.168.1.10"}
         for call in (client.who_is, client.discover):

@@ -62,7 +62,7 @@ pub(crate) struct NodeConfig {
 
 /// One BACnet node on one link: a full client, and with a Device a full
 /// server, on one address. Made by `BACnetNode.bip(...)`, `.ipv6(...)`,
-/// `.sc(...)` or `.mstp(...)`.
+/// `.sc(...)`, `.mstp(...)` or, on a `BACnetRouter`, `.router(...)`.
 #[pyclass(name = "BACnetNode", module = "rusty_bacnet", frozen)]
 pub struct PyBACnetNode {
     lifecycle: Lifecycle<Running, ()>,
@@ -190,7 +190,8 @@ impl Prepare {
     /// the objects in the database and build the node over both.
     ///
     /// A configuration fault is refused before the link opens, so it dials
-    /// no hub and opens no serial port. What the Rust node's build and start
+    /// no hub, opens no serial port and leaves a router's application port
+    /// parked. What the Rust node's build and start
     /// check without I/O is checked by then: at construction (the queue, the
     /// request settings, `max_apdu`, the revision and the registered port
     /// against the link, the source Audit bindings), in
@@ -207,11 +208,12 @@ impl Prepare {
     /// (lead, 2026-12-16)): [`crate::sc_port::open`], on the ports among
     /// the objects still held here.
     ///
-    /// Opening a BACnet/SC link waits for its hub, so the objects go in the
-    /// database only after it: until then a start that fails, or that a
-    /// cancelled call or a `close()` drops, still has each object and gives
-    /// it back. Nothing after it waits, and a refusal there gives them back
-    /// from the database.
+    /// Opening a BACnet/SC link waits for its hub, and a router's may wait
+    /// for the router, so the objects go in the database only after it:
+    /// until then a start that fails, or that a cancelled call or a
+    /// `close()` drops, still has each object and gives it back. Nothing
+    /// after it waits, and a refusal there gives them back from the
+    /// database, but a router's port, once taken, is spent.
     async fn run(self) -> PyResult<Running> {
         let Self {
             config,
@@ -407,13 +409,15 @@ fn node_error(error: super::lifecycle::LifecycleError<PyErr>) -> PyErr {
 #[pymethods]
 impl PyBACnetNode {
     /// Refused: a node is made by its link's constructor,
-    /// `BACnetNode.bip(...)`, `.ipv6(...)`, `.sc(...)` or `.mstp(...)`.
+    /// `BACnetNode.bip(...)`, `.ipv6(...)`, `.sc(...)`, `.mstp(...)` or
+    /// `.router(...)`.
     #[new]
     #[pyo3(signature = (*_args, **_kwargs))]
     fn py_new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         Err(PyTypeError::new_err(
             "BACnetNode is made by its link's constructor: BACnetNode.bip(...), \
-             BACnetNode.ipv6(...), BACnetNode.sc(...) or BACnetNode.mstp(...)",
+             BACnetNode.ipv6(...), BACnetNode.sc(...), BACnetNode.mstp(...) or \
+             BACnetNode.router(...)",
         ))
     }
 
@@ -488,7 +492,8 @@ impl PyBACnetNode {
 
     /// The node's address while it runs: `"ip:port"` on B/IP, the VMAC as
     /// `"bip6:0x..."` on B/IPv6 and as `"xx:xx:xx:xx:xx:xx"` on BACnet/SC,
-    /// the station on MS/TP. BacnetStateError before start and after close.
+    /// the station on MS/TP, and on a router its `"ip:port"` on its first
+    /// port. BacnetStateError before start and after close.
     fn local_address<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let session = self.lifecycle.session.clone();
         let link = self.config.link.clone();

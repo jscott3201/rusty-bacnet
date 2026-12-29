@@ -98,7 +98,7 @@ SERVER_KEYWORD_ONLY = ["mutation_policy", "dcc_policy", "dcc_source_restriction"
     "password_throttle", "utc_offset_minutes", "daylight_savings", "clock_zone_writable", "device_storage_path",
     "share_port_by_address", "share_wildcard_port", "segmentation_supported", "apdu_segment_timeout_ms",
     "bbmd", "foreign_device", "multicast", "sc_npdu_per_origin_limit", "sc_control_rate_limit",
-    "on_reinitialize", "after_reinitialize", "router", "protocol_revision",
+    "on_reinitialize", "after_reinitialize", "protocol_revision",
     "sc_key_exchange", "sc_peer_chain_limit", "sc_hub_name_check", "sc_hub_key_pins",
     "sc_authentication",
     "reconnect", "sc_port_change_policy", "sc_certificate_storage",

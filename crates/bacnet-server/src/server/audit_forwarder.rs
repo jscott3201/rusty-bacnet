@@ -319,7 +319,7 @@ impl<T: TransportPort + 'static> Forwarder<'_, T> {
         if encode_apdu(&mut bytes, &pdu).is_err() {
             return;
         }
-        route.record_next_hop(&operation);
+        route.record_next_hop(network, &operation);
         let network = Arc::clone(network);
         transactions.spawn(async move {
             let _permit = permit;

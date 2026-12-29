@@ -5201,7 +5201,11 @@ let ack = client
   and the next hop, so address each device by its network and MAC, as a routed
   device, whether its network is directly attached or not. The MAC passed as
   the router's is ignored. The router's address on the egress port is the
-  source unless `with_source(SourceSelection::Port(p))` names one port.
+  source unless `with_source(SourceSelection::Port(p))` names one port. With
+  that, a station on another of the router's networks may answer through a
+  second router on its network, and a server drops that answer to a confirmed
+  request of its own (#3191). Keep the default source, or have the stations
+  reach port `p`'s network through this router.
 - Every APDU the router delivers to its application reaches the client with
   its origin as SNET and SADR. One a router relayed keeps its own; one from a
   device on an attached network gets that network and the device's MAC, so its
@@ -5210,7 +5214,7 @@ let ack = client
   acknowledgement of a confirmed COV notification, go back through the reply
   plan the router saved with each request, as a server's replies do: from the
   endpoint that was asked, along the path the request came by. The port keeps
-  the plans of up to 64 requests for up to 30 seconds; an answer after that is
+  the plans of up to 128 requests for up to 30 seconds; an answer after that is
   originated like any other send.
 - The port is on each of the router's networks
   (`TransportPort::attached_networks`). A local broadcast, with no DNET, goes
@@ -5224,7 +5228,7 @@ let ack = client
   nothing was sent. A unicast with no DNET names a MAC on no one network and
   fails with `Error::InvalidArgument`, and a network message with
   `Error::Unsupported`.
-- A server on the port (`RouterApplicationPorts::server`) sends its local
+- A server on the port, a node's (below) or one alone, sends its local
   broadcasts the same way: `BACnetServer::broadcast_i_am`, an unconfirmed
   event notification to a local-broadcast recipient, a Notification
   Forwarder's copy of one, and the Who-Is that looks for a Device recipient
@@ -5248,68 +5252,69 @@ let ack = client
   limit falls, the router refuses a message routed onto that path that is too
   long with reject reason 4, and the port's own send fails with
   `Error::SendTooLong`.
-- The client takes every APDU for the router's application. To host a server
-  as well, split the entity, as below.
+- The port holds only a few APDUs and takes the next off the router's local
+  queue once it has room for it, so that queue, with its admission accounting,
+  stays the buffer that fills and drops when the owner falls behind. The
+  router never waits for it.
+- The port has one owner, which takes every APDU for the router's
+  application. To answer requests at the router's address as well as to ask,
+  run a node on it, as below.
 
-### A server and a client on the router itself
+### A node on the router itself
 
-`StartedRouter::into_application_ports()` splits the router's application
-entity between a client and a server (#2069). It returns a
-`RouterApplicationPorts` with a `client` and a `server` port, each a
-`RouterApplicationPort` that sends as above.
+A node runs on the same one port (#2617, #3191): a full client and, with a
+Device, a full server, both at the router's address on each of its networks.
+The Device is then the router's own. Hand the port to the node as any
+transport the caller built:
 
 ```rust,ignore
+use bacnet_endpoint::Node;
+use bacnet_endpoint::link::Prebuilt;
+
 let started = BACnetRouter::start(ports, RouterOptions::new()).await?;
-let (router, ports, _controls) = started.into_application_ports();
-let server = BACnetServer::generic_builder()
-    .device(identity)
+let (mut router, port, _controls) = started.into_application_port();
+let mut node = Node::builder(Prebuilt::new(port))
     .database(db)
-    .transport(ports.server)
-    .build()
+    .device(identity)
+    .start()
     .await?;
-let client = BACnetClient::generic_builder().transport(ports.client).build().await?;
+let client = node.client()?;
+// ...
+node.stop().await?;
+router.stop().await?;
 ```
 
-The router shares out what it delivers to its application:
-
-- A Confirmed-Request goes to the server, with two exceptions. A
-  ConfirmedCOVNotification or ConfirmedCOVNotificationMultiple goes to the
-  client alone. A
-  ConfirmedEventNotification goes to both: the client hears it, and the server
-  takes it for its Notification Forwarders. The server's answer is the one
-  sent; the client's is dropped. When the server's port can't take it (not
-  started, stopped, or its queue full), the client's answer is sent instead. A
-  ConfirmedAuditNotification goes to the server alone, since only the server
-  handles it.
-- An Unconfirmed-Request goes to both. The client hears I-Am, I-Have and
-  unconfirmed notifications; the server hears Who-Is, Who-Has and the rest.
-  Each ignores what it doesn't use.
-- An answer (Simple-ACK, Complex-ACK, Error, Reject, and a Segment-ACK or
-  Abort with the server bit set) goes to whichever stack sent the request it
-  answers, matched by device and invoke ID. The server sends requests too:
-  notifications, writes to Command targets and binding probes. A request stays
-  matched for 10 seconds after its final answer, so the requester's last
-  Segment-ACK and a device's repeated final segment still find it. An answer
-  that matches no request goes to the client, unless the client could take it
-  for a request that went out under another invoke ID; that one is dropped.
-- A Segment-ACK or Abort with the server bit clear comes from a device acting
-  as the requester, so it goes to the server.
-
-The two stacks choose invoke IDs on their own. When both have a request open
-to one device under the same invoke ID, the later one goes out under another ID
-that is free for that device, and its answers come back under its own ID. The
-ports track up to 1,024 requests, each for 60 seconds from its last segment,
-retry or answer; past 1,024, the least recently used one is forgotten, even if
-still open. Keep each stack's APDU and segment timeouts under 60 seconds, or a
-late answer goes unmatched.
-
-Each port holds only a few NPDUs, and the router's local queue stays the buffer
-that fills and drops, with its admission accounting. A stack that leaves its
-port's queue full for 100 ms is taken as stalled. The other stack stops
-waiting for it, and what arrives for it is dropped while its queue is full,
-until it takes something again. A stalled stack therefore holds the other up
-for at most 100 ms each time it frees a slot and then stays full again. When neither has room, nothing more is taken
-from the router's queue.
+- The node shares the port between its two roles as on any link; see [Full
+  server on an endpoint](#full-server-on-an-endpoint) for who answers what.
+  Both ask from the node's one pool of invoke IDs, so the router keeps no
+  table of its own of the requests that are out, and a stack's timeouts have
+  no limit from the router: a late answer finds the request that waits for it
+  however long that is.
+- An answer goes back along the path its request came by, a segmented one
+  included, and a request from any of the router's networks is answered on
+  that network. A broadcast reaches each role once.
+- `silent_client()` in the Device's place gives a node that answers no
+  Who-Is.
+- The Device claims what every one of the router's links can carry: a
+  revision that one of them can't is refused before the node runs, and the
+  database comes back with the error.
+- Give the identity one Network Port per router port, each with that port's
+  network number.
+- Source Audit bindings name a Device by its network and address there, with
+  `NodeBuilder::source_audit_routed_device_binding`. A link address names no
+  one station on the port, so `NodeBuilder::source_audit_device_binding` is
+  refused at build, and so is an Audit recipient provisioned as a link address
+  (#3191). A write of such a recipient at run time is refused as one without a
+  route.
+- The port is for one start, and a start that is refused spends it too: a
+  `NodeBuilder` that refuses its `build` or `start`, and a `Node` whose link
+  had started, hand back the database without the port. Restart the router
+  before the next one.
+- Stop the node first, then the router. A router that stops first closes the
+  port: the node's sends then fail with `Error::State` and
+  `Lifecycle::Closed`, and its `stop()` still ends cleanly. A node that stops
+  leaves the router forwarding, with no application until the router is
+  started again.
 
 ### Moving a router table from 0.12
 
@@ -13744,16 +13749,19 @@ learned and replaced only through the server's own router query
 
 A routed answer completes a request the server sent through a router only
 when it arrives from that router; any other counts in
-`BACnetServer::off_path_answer_drops()`. An answer to an attempt sent by
-local broadcast, every attempt while no router is known and every retry,
-may come through any station. Not covered: those broadcast attempts; a
-Device recipient bound from an I-Am, whose link source is its next hop
-(#2825); a station that is the only one to answer two of the server's
-queries a minute apart while no router is known, or while the known one
-carries nothing back; forwarded B/IP frames and B/IPv6 virtual addresses,
-whose link source is the sender's claim (#2837). The former
-public `ServerTsm` type and its unused transaction methods have been removed
-without a compatibility alias. `CovAckResult` remains available at its existing
+`BACnetServer::off_path_answer_drops()`. On a router's application port the
+router's own table picks the way, so there the answer of a station behind
+another router may come through any router, and that of a station on one of
+the router's networks counts only when it arrives from the station itself
+(#3191). On any other link, an answer to an attempt sent by local broadcast,
+every attempt while no router is known and every retry, may come through any
+station. Not covered: those broadcast attempts; a Device recipient bound from
+an I-Am, whose link source is its next hop (#2825); a station that is the only
+one to answer two of the server's queries a minute apart while no router is
+known, or while the known one carries nothing back; forwarded B/IP frames and
+B/IPv6 virtual addresses, whose link source is the sender's claim (#2837).
+The former public `ServerTsm` type and its unused transaction methods have
+been removed without a compatibility alias. `CovAckResult` remains available at its existing
 `bacnet_server::server` path. A refused confirmed request ends as
 `CovAckResult::Error(RemoteError)`: `RemoteError::Error { class, code }` for an
 Error PDU, `RemoteError::Reject { reason }` or `RemoteError::Abort { reason }`
@@ -17838,8 +17846,10 @@ Other links work the same way (#2357): B/IPv6, BACnet/SC, MS/TP and any other
 transport take Device bindings to a station on their own link, in its format,
 with `NodeBuilder::source_audit_device_binding(device, peer)`: a VMAC over
 an `ScSocketLink` or `ScHubLink`, a B/IPv6 VMAC over a `Bip6Link`, a station
-number over an `MstpLink`, a MAC over a `Prebuilt` transport. A binding
-there must be a direct unicast MAC: as long
+number over an `MstpLink`, a MAC over a `Prebuilt` transport. A router's
+application port takes none, as it is on each of the router's networks: bind
+a Device [there](#a-node-on-the-router-itself) by its network. A binding on
+the others must be a direct unicast MAC: as long
 as the node's own and not the node's own, not a group destination by the
 transport's rule, and not MS/TP's station 255, a six-octet all-ones broadcast
 (SC's broadcast VMAC) or a six-octet all-zero MAC (SC's reserved VMAC, no

@@ -128,14 +128,16 @@ def router_port():
 
 class RouterStateTests(StateErrorCase):
     async def test_before_start_twice_and_after_close(self):
-        router = rb.BACnetRouter([router_port()], application="client")
+        router = rb.BACnetRouter([router_port()], application=True)
         for call in (router.ports, router.counters, router.routes):
             await self.refused(call, "not_running", ROUTER_NOT_STARTED)
-        # A stack on the router's application entity checks it too.
-        share = rb.BACnetClient(transport="router", router=router)
-        await self.refused(
-            share.__aenter__, "not_running",
-            ROUTER_NOT_STARTED + ": start the router before the client on its application entity")
+        # A client or a node on the router's application port checks it too.
+        client = rb.BACnetClient(transport="router", router=router)
+        node = rb.BACnetNode.router(router, 1)
+        for start in (client.__aenter__, node.start):
+            await self.refused(
+                start, "not_running",
+                ROUTER_NOT_STARTED + ": start the router before the client or the node on it")
         await asyncio.wait_for(router.start(), 10)
         try:
             await self.refused(router.start, "already_started", "router already started")

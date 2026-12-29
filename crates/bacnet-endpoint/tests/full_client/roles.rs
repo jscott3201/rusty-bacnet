@@ -331,7 +331,7 @@ async fn a_confirmed_cov_multiple_notification_reaches_the_full_client() {
 }
 
 /// A ConfirmedEventNotification's parameters.
-fn event_notification() -> Vec<u8> {
+pub(super) fn event_notification() -> Vec<u8> {
     let request = EventNotificationRequest {
         process_identifier: 1,
         initiating_device_identifier: oid(ObjectType::DEVICE, 3003),

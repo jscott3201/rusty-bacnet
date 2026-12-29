@@ -1,5 +1,4 @@
 //! A successful startup result lost in asyncio only closes its own generation.
-use super::application::Application;
 use super::config::{PortConfig, RouterSettings};
 use super::lifecycle::{Lifecycle, StartError};
 use super::session::NativeSession;
@@ -31,7 +30,7 @@ impl Publication {
         &self,
         reenter: bool,
         configs: Vec<PortConfig>,
-        application: Application,
+        application: bool,
         settings: RouterSettings,
     ) -> Result<(), StartError<bacnet_types::error::Error, bacnet_network::router::RouterStopError>>
     {

@@ -12,7 +12,7 @@ use super::local_routes::{
 use super::*;
 use crate::client::{BACnetClient, Broadcast, ClientConfig, ClientOptions, NetworkNumberSource};
 use bacnet_network::layer::NetworkReport;
-use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
 use bacnet_npdu::NetworkMessageType;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::test_transport::TestTransport;
@@ -278,11 +278,10 @@ async fn a_given_number_is_refused_on_a_routers_application_port() {
         let started = BACnetRouter::start(ports, RouterOptions::new())
             .await
             .unwrap();
-        let (mut router, RouterApplicationPorts { client, .. }, _) =
-            started.into_application_ports();
-        assert_eq!(client.attached_networks(), [1, 2]);
+        let (mut router, port, _) = started.into_application_port();
+        assert_eq!(port.attached_networks(), [1, 2]);
         let options = ClientOptions::default().with_network_number(source);
-        let result = BACnetClient::start_with_options(ClientConfig::default(), client, options);
+        let result = BACnetClient::start_with_options(ClientConfig::default(), port, options);
         match (source, result.await) {
             (NetworkNumberSource::Given(_), result) => {
                 let text = refusal(result.map(|_| ()));

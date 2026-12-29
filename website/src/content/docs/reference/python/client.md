@@ -17,7 +17,7 @@ Async BACnet client for reading/writing properties on remote devices.
 
 Supports BACnet/IP (`"bip"`), BACnet/IPv6 (`"ipv6"`),
 BACnet/SC (`"sc"`), and BACnet MS/TP (`"mstp"`) transports, and a
-`BACnetRouter`'s own application entity (`"router"`, #2071).
+`BACnetRouter`'s own application port (`"router"`, #2071).
 
 For SC, sc\_ca\_cert, sc\_client\_cert, and sc\_client\_key must be nonempty
 paths; omission, None, or empty strings raise ValueError at construction.
@@ -202,21 +202,21 @@ it means. A Simple-ACK where an answer must carry data, such as a
 `read_property`'s, stays an error either way.
 
 `transport="router"` with `router` (a `BACnetRouter` built
-with `application="client"` or `"client_and_server"`): run the
-client on the router's own application entity (#2071), with the
-router's address on each network as its own. Entry takes the client's
-share from the running router, once per router start: before the
-router starts, or when a client already took it, entry raises
-RuntimeError. Requests go out through the router's table, so name
-each device by its network: discover it, then use the
+with `application=True`): run the client alone on the router's own
+application port (#2071), with the router's address on each network
+as its own; `BACnetNode.router` runs a Device there too (#3191).
+Entry takes the port from the running router, which has one per
+start: before the router starts entry raises BacnetStateError, and
+once a client or a node has taken the port RuntimeError, until the
+router is restarted. Requests go out through the router's table, so
+name each device by its network: discover it, then use the
 `_from_device` / `_to_device` methods. The local scope is each
 of the router's networks (#2601). A send to an `ip:port` names no
 one of them and raises BacnetError. Once the router closes,
 each request fails at once with BacnetStateError (state
-`"closed"`), with nothing sent; stop the client as usual. With
-`application="client_and_server"` the APDU timeout must be under
-60000 ms. `router` without `transport="router"`, or the reverse,
-raises ValueError.
+`"closed"`), with nothing sent; stop the client as usual.
+`router` without `transport="router"`, or the reverse, raises
+ValueError.
 
 `sc_failover_hub` (SC only, needs `reconnect`, else
 ValueError): a second hub's `wss://` URL, dialled with the same TLS

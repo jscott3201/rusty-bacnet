@@ -1,39 +1,46 @@
-//! A `BACnetServer` and a `BACnetClient` sharing a `BACnetRouter`'s own
-//! application entity (#2069), through `RouterApplicationPorts`, and the
-//! ports following a router port's NPDU limit (#2070), on in-process
-//! loopback links. The site:
+//! A node on a `BACnetRouter`'s own application port (#3191): one port,
+//! and on it the router's Device and a client beside it. The site, on
+//! in-process loopback links:
 //!
 //! - network 1 holds a `BACnetClient` as station 7;
 //! - network 2 holds a `BACnetServer` as station 5;
-//! - the router hosts a server of its own, device 100, and a client.
+//! - the router hosts the node, device 100, with its client.
 //!
 //! Each client reads the other side's server, a segmented reply each way,
 //! each finds the other side's server by Who-Is, and each server's
 //! confirmed COV notification is acknowledged once, which shows each
-//! answer reached the stack that asked.
+//! answer reached the role that asked. The port follows a router port's
+//! NPDU limit (#2070). `router_application_node_roles.rs` has what the two
+//! roles share: broadcasts, invoke IDs, long timeouts and the stops.
 
 use bacnet_test_support::{bounded, wait_until};
 use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, Broadcast, Station};
-use bacnet_network::router::{
-    BACnetRouter, RouterApplicationPort, RouterApplicationPorts, RouterOptions, RouterPort,
-};
+use bacnet_encoding::constructed::encode_event_notification;
+use bacnet_endpoint::Node;
+use bacnet_endpoint::link::Prebuilt;
+use bacnet_network::router::{BACnetRouter, RouterApplicationPort, RouterOptions, RouterPort};
 use bacnet_npdu::NpduLimits;
+use bacnet_objects::DeviceIdentity;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
+use bacnet_services::alarm_event::EventNotificationRequest;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
-use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation};
-use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::enums::{
+    EngineeringUnits, EventState, EventType, NotifyType, ObjectType, PropertyIdentifier,
+    Segmentation,
+};
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
 use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 
-/// The router-hosted server's device instance.
+/// The router's own device instance.
 const HOSTED: u32 = 100;
 /// The server on network 2.
 const REMOTE: u32 = 4321;
@@ -47,7 +54,7 @@ const SMALL_APDU: u16 = 128;
 
 /// A loopback link end that reports what it sends, and whose NPDU limit
 /// the test sets through the returned sender.
-fn link(
+pub(crate) fn link(
     link: LoopbackTransport,
 ) -> (
     TestTransport,
@@ -73,7 +80,8 @@ fn link(
 
 struct Site {
     router: BACnetRouter,
-    hosted: BACnetServer<RouterApplicationPort>,
+    node: Node<RouterApplicationPort>,
+    /// The node's client.
     client: BACnetClient<RouterApplicationPort>,
     remote_server: BACnetServer<LoopbackTransport>,
     remote_client: BACnetClient<LoopbackTransport>,
@@ -89,8 +97,8 @@ async fn site() -> Site {
     site_with(SMALL_APDU).await
 }
 
-/// The site, with the router's client advertising `client_max_apdu`.
-async fn site_with(client_max_apdu: u16) -> Site {
+/// The site, with the router's node advertising `node_max_apdu`.
+async fn site_with(node_max_apdu: u16) -> Site {
     let (near, far_client) = LoopbackTransport::pair(vec![ROUTER_ON_1], vec![REMOTE_CLIENT]);
     let (far, station) = LoopbackTransport::pair(vec![2], vec![STATION]);
     let (near, to_client, _) = link(near);
@@ -101,15 +109,16 @@ async fn site_with(client_max_apdu: u16) -> Site {
     )
     .await
     .unwrap();
-    let (router, RouterApplicationPorts { client, server, .. }, _) =
-        started.into_application_ports();
-    let hosted = serve(server, HOSTED).await;
-    let client = BACnetClient::generic_builder()
-        .transport(client)
-        .max_apdu_length(client_max_apdu)
-        .build()
+    let (router, port, _) = started.into_application_port();
+    let (identity, database) = hosted(HOSTED, node_max_apdu);
+    let node = Node::builder(Prebuilt::new(port))
+        .device(identity)
+        .database(database)
+        .server(BACnetServer::generic_builder())
+        .start()
         .await
         .unwrap();
+    let client = node.client().unwrap();
     let remote_server = serve(station, REMOTE).await;
     let remote_client = BACnetClient::generic_builder()
         .transport(far_client)
@@ -119,7 +128,7 @@ async fn site_with(client_max_apdu: u16) -> Site {
         .unwrap();
     let mut site = Site {
         router,
-        hosted,
+        node,
         client,
         remote_server,
         remote_client,
@@ -136,18 +145,21 @@ async fn site_with(client_max_apdu: u16) -> Site {
 
 impl Site {
     async fn stop(mut self) {
-        self.client.stop().await.unwrap();
         self.remote_client.stop().await.unwrap();
-        self.hosted.stop().await.unwrap();
+        self.node.stop().await.unwrap();
         self.remote_server.stop().await.unwrap();
         self.router.stop().await.unwrap();
     }
 }
 
-async fn serve<T: TransportPort + 'static>(transport: T, instance: u32) -> BACnetServer<T> {
-    let identity = bacnet_objects::DeviceIdentity::new(instance, 0)
+/// Device `instance`, which takes APDUs of `max_apdu` octets, and its
+/// objects: itself and a sensor.
+pub(crate) fn hosted(instance: u32, max_apdu: u16) -> (DeviceIdentity, ObjectDatabase) {
+    let identity = DeviceIdentity::new(instance, 0)
         .unwrap()
-        .with_segmentation(Segmentation::SEGMENTED_BOTH);
+        .with_segmentation(Segmentation::SEGMENTED_BOTH)
+        .with_max_apdu(max_apdu)
+        .unwrap();
     let mut db = ObjectDatabase::new();
     db.add(Box::new(
         DeviceObject::new(DeviceConfig {
@@ -161,6 +173,14 @@ async fn serve<T: TransportPort + 'static>(transport: T, instance: u32) -> BACne
         AnalogInputObject::new(3, format!("Sensor {instance}"), EngineeringUnits::PERCENT).unwrap(),
     ))
     .unwrap();
+    (identity, db)
+}
+
+pub(crate) async fn serve<T: TransportPort + 'static>(
+    transport: T,
+    instance: u32,
+) -> BACnetServer<T> {
+    let (identity, db) = hosted(instance, 1476);
     BACnetServer::generic_builder()
         .device(identity)
         .database(db)
@@ -170,21 +190,21 @@ async fn serve<T: TransportPort + 'static>(transport: T, instance: u32) -> BACne
         .unwrap()
 }
 
-fn sensor() -> ObjectIdentifier {
+pub(crate) fn sensor() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 3).unwrap()
 }
 
-fn device(instance: u32) -> ObjectIdentifier {
+pub(crate) fn device(instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap()
 }
 
-fn name(encoded: &[u8]) -> PropertyValue {
+pub(crate) fn name(encoded: &[u8]) -> PropertyValue {
     bacnet_encoding::primitives::decode_application_value(encoded, 0)
         .unwrap()
         .0
 }
 
-fn all_of(instance: u32) -> Vec<ReadAccessSpecification> {
+pub(crate) fn all_of(instance: u32) -> Vec<ReadAccessSpecification> {
     vec![ReadAccessSpecification {
         object_identifier: device(instance),
         list_of_property_references: vec![PropertyReference {
@@ -194,8 +214,30 @@ fn all_of(instance: u32) -> Vec<ReadAccessSpecification> {
     }]
 }
 
-/// The router's client reads the server on network 2, and the client on
-/// network 1 reads the router's server at the router's MAC there.
+/// An event notification of device 900's, for `process`.
+pub(crate) fn event_notification(process: u32) -> Vec<u8> {
+    let mut request = bytes::BytesMut::new();
+    let notification = EventNotificationRequest {
+        process_identifier: process,
+        initiating_device_identifier: device(900),
+        event_object_identifier: sensor(),
+        timestamp: BACnetTimeStamp::SequenceNumber(31),
+        notification_class: 3,
+        priority: 90,
+        event_type: EventType::CHANGE_OF_STATE,
+        message_text: Some("door open".into()),
+        notify_type: NotifyType::EVENT,
+        ack_required: false,
+        from_state: EventState::NORMAL,
+        to_state: EventState::OFFNORMAL,
+        event_values: None,
+    };
+    encode_event_notification(&notification, &mut request).unwrap();
+    request.to_vec()
+}
+
+/// The node's client reads the server on network 2, and the client on
+/// network 1 reads the router's Device at the router's MAC there.
 #[tokio::test(start_paused = true)]
 async fn each_client_reads_the_other_sides_server() {
     let site = site().await;
@@ -255,9 +297,8 @@ async fn each_client_reads_the_other_sides_server() {
 }
 
 /// A whole Device object, segmented each way: the remote server's reply to
-/// the router's client, acknowledged by the client's TSM, and the hosted
-/// server's reply to the remote client, whose Segment-ACKs reach the
-/// hosted server.
+/// the node's client, acknowledged by the client's TSM, and the node's
+/// reply to the remote client, whose Segment-ACKs reach its server.
 #[tokio::test(start_paused = true)]
 async fn a_segmented_reply_each_way() {
     let mut site = site().await;
@@ -292,7 +333,7 @@ async fn a_segmented_reply_each_way() {
             .list_of_results
             .is_empty()
     );
-    // The hosted server's segments, Complex-ACKs with more to follow.
+    // The node's segments, Complex-ACKs with more to follow.
     let sent: Vec<Vec<u8>> = std::iter::from_fn(|| site.to_client.try_recv().ok()).collect();
     let segments = sent
         .iter()
@@ -342,14 +383,14 @@ async fn who_is_finds_servers_on_both_sides() {
 #[tokio::test(start_paused = true)]
 async fn confirmed_notifications_are_acknowledged_to_their_sender() {
     let site = site().await;
-    // The hosted server notifies the remote client; the Simple-ACK must
-    // reach the hosted server, not the router's client.
+    // The node's server notifies the remote client; the Simple-ACK must
+    // reach that server, not the node's client.
     let mut heard = site.remote_client.cov_notifications();
     site.remote_client
         .subscribe_cov(&[ROUTER_ON_1], 1, sensor(), true, Some(300))
         .await
         .unwrap();
-    // The router's client hears the remote server's notification, a
+    // The node's client hears the remote server's notification, a
     // Confirmed-Request, and answers it through the saved plan.
     site.client.who_is(Broadcast::Global, None).await.unwrap();
     found(&site.client, REMOTE).await;
@@ -370,16 +411,16 @@ async fn confirmed_notifications_are_acknowledged_to_their_sender() {
     let count = |rx: &mut tokio::sync::broadcast::Receiver<_>| {
         std::iter::from_fn(|| rx.try_recv().ok()).count()
     };
-    assert_eq!(count(&mut heard), 1, "the hosted server's, once");
+    assert_eq!(count(&mut heard), 1, "the node's, once");
     assert_eq!(count(&mut routed), 1, "the remote server's, once");
     site.stop().await;
 }
 
-/// Network 2's link falls to 501 octets after the ports exist: both ports
-/// report it and publish it, and the router's client builds its next
-/// request for it.
+/// Network 2's link falls to 501 octets after the port exists: the port
+/// reports it and publishes it, to both roles, and the node's client
+/// builds its next request for it.
 #[tokio::test(start_paused = true)]
-async fn the_ports_follow_a_router_ports_limit() {
+async fn the_port_follows_a_router_ports_limit() {
     let mut site = site_with(1476).await;
     let mut changes = site
         .client
@@ -406,7 +447,8 @@ async fn the_ports_follow_a_router_ports_limit() {
     bounded(changes.changed()).await.unwrap();
     assert_eq!(*changes.borrow(), NpduLimits::both(501));
     assert_eq!(site.client.transport().max_npdu(), NpduLimits::both(501));
-    assert_eq!(site.hosted_transport_max_npdu(), NpduLimits::both(501));
+    let server = site.node.server().unwrap().transport().expect("running");
+    assert_eq!(server.max_npdu(), NpduLimits::both(501));
     assert_eq!(site.client.transport_max_apdu_length(), 480);
     // The receive capacity is a declaration, fixed when the port was made.
     assert_eq!(site.client.transport().local_receive_apdu_capacity(), 1476);
@@ -423,26 +465,24 @@ async fn the_ports_follow_a_router_ports_limit() {
     site.stop().await;
 }
 
-/// A ConfirmedEventNotification to the router reaches both stacks: the
-/// hosted server's Notification Forwarder forwards it, the router's client
-/// hears it, and the sender gets exactly one answer, the server's.
+/// A ConfirmedEventNotification to the router reaches both roles: the
+/// server's Notification Forwarder forwards it, the client hears it, and
+/// the sender gets exactly one answer, the server's.
 #[tokio::test(start_paused = true)]
 async fn an_event_notification_reaches_both_and_is_answered_once() {
-    use bacnet_encoding::constructed::{
-        encode_event_notification, encode_event_notification_subscription_list,
-    };
+    use bacnet_encoding::constructed::encode_event_notification_subscription_list;
     use bacnet_objects::notification_forwarder::NotificationForwarderObject;
-    use bacnet_services::alarm_event::EventNotificationRequest;
     use bacnet_types::MacAddr;
     use bacnet_types::constructed::{
         BACnetAddress, BACnetEventNotificationSubscription, BACnetRecipient,
     };
-    use bacnet_types::enums::{ConfirmedServiceChoice, EventState, EventType, NotifyType};
-    use bacnet_types::primitives::BACnetTimeStamp;
+    use bacnet_types::enums::ConfirmedServiceChoice;
 
     let mut site = site().await;
     let forwarder = ObjectIdentifier::new(ObjectType::NOTIFICATION_FORWARDER, 1).unwrap();
-    site.hosted
+    site.node
+        .server()
+        .unwrap()
         .database()
         .write()
         .await
@@ -491,26 +531,7 @@ async fn an_event_notification_reaches_both_and_is_answered_once() {
     let mut forwarded = site.remote_client.event_notifications();
     let mut heard = site.client.event_notifications();
     while site.to_client.try_recv().is_ok() {}
-    let mut request = bytes::BytesMut::new();
-    encode_event_notification(
-        &EventNotificationRequest {
-            process_identifier: 5,
-            initiating_device_identifier: device(900),
-            event_object_identifier: sensor(),
-            timestamp: BACnetTimeStamp::SequenceNumber(31),
-            notification_class: 3,
-            priority: 90,
-            event_type: EventType::CHANGE_OF_STATE,
-            message_text: Some("door open".into()),
-            notify_type: NotifyType::EVENT,
-            ack_required: false,
-            from_state: EventState::NORMAL,
-            to_state: EventState::OFFNORMAL,
-            event_values: None,
-        },
-        &mut request,
-    )
-    .unwrap();
+    let request = event_notification(5);
     let ack = site
         .remote_client
         .confirmed_request(
@@ -539,14 +560,8 @@ async fn an_event_notification_reaches_both_and_is_answered_once() {
     site.stop().await;
 }
 
-impl Site {
-    fn hosted_transport_max_npdu(&self) -> NpduLimits {
-        self.hosted.transport().expect("running").max_npdu()
-    }
-}
-
 /// Wait for a Who-Is answer from `instance`.
-async fn found<T: TransportPort + 'static>(
+pub(crate) async fn found<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     instance: u32,
 ) -> bacnet_client::discovery::DiscoveredDevice {
