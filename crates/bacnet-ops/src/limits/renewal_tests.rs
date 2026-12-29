@@ -3,6 +3,7 @@
 //! unpolled or too late leaves behind. The clock is paused, so every instant
 //! is exact.
 
+use super::hub::{HubAsk, Whom};
 use super::path::{Note, UNANSWERED};
 use super::renewals::Renewal;
 use super::share_tests::row;
@@ -301,6 +302,44 @@ async fn a_request_waits_for_one_renewal_of_its_device_or_three_urgent_ones() {
             }
         }
     }
+}
+
+/// Behind a router renewals have three of four turns of all that is no
+/// unit's, and take none from a watch's requests for an application's own:
+/// these two go in turn between them, as they do without renewals. A renewal
+/// was a watch's turn at first, and a hub's polls there had none beside a
+/// reader without a pause.
+#[tokio::test(start_paused = true)]
+async fn reads_and_polls_go_in_turn_between_renewals_on_a_path() {
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    let hub = HubAsk {
+        to: Whom::Answering,
+        number: None,
+    };
+    for name in ["read", "poll"] {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        tokio::spawn(async move {
+            let device = at(5, if name == "read" { 1 } else { 2 });
+            loop {
+                let turn = match name {
+                    "read" => limits.turn(&device).await,
+                    _ => limits.hub_turn(&device, hub).await,
+                };
+                log.put(name);
+                tokio::time::sleep(ms(50)).await;
+                drop(turn);
+            }
+        });
+        tokio::task::yield_now().await;
+    }
+    for device in 10..19 {
+        renewal(&limits, &log, at(5, device), "renewal", 60 * SECOND).await;
+    }
+    tokio::time::sleep(ms(480)).await;
+    let three = "renewal renewal renewal";
+    let expected = format!("read {three} poll {three} read {three} poll read poll");
+    assert_eq!(log.names().join(" "), expected);
 }
 
 /// A unit goes before a renewal of its device that waits, also as that is

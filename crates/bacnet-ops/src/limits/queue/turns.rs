@@ -8,7 +8,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::Instant;
 
 use super::super::gate::{DeviceGate, Queued};
-use super::super::path::{Path, Rank};
+use super::super::path::{Path, Rank, Wait};
 use super::super::rates::Rate;
 use super::choice::patience;
 use super::{
@@ -746,12 +746,14 @@ impl State {
         let lane = self.lanes.get(&network);
         let renewal = lane.is_some_and(|lane| self.renewal(lane).is_some());
         let lane = self.lane(network);
-        let watch = lane.any_waits(&[Rank::Watch, Rank::DoubtDue, Rank::SilentDue]);
-        let watch = watch || renewal;
-        let others = watch || lane.any_waits(&[Rank::Own]);
-        let watch = watch || !lane.asks.is_empty();
+        let wait = Wait {
+            own: lane.any_waits(&[Rank::Own]),
+            watch: lane.any_waits(&[Rank::Watch, Rank::DoubtDue, Rank::SilentDue]),
+            asks: !lane.asks.is_empty(),
+            renewal,
+        };
         let path = lane.path.as_deref_mut();
-        let long = path.is_some_and(|path| path.ended(turn, Instant::now(), others, watch));
+        let long = path.is_some_and(|path| path.ended(turn, Instant::now(), wait));
         if long {
             lane.rate.forgive();
         }
