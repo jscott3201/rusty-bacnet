@@ -6,6 +6,8 @@
 //! would undo their change without a word, so the revert leaves the entry
 //! and says why; a fresh write there is confirmed at its own tier.
 
+use std::pin::pin;
+
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_ops::DeviceAddress;
@@ -40,7 +42,7 @@ pub(super) async fn changed<T: TransportPort + 'static>(
     };
     let station = Station::from(at);
     let read = client.read_property(&station, object, property, index);
-    let bytes = match held.send(read).await {
+    let bytes = match held.send(pin!(read)).await {
         Ok(ack) => ack.property_value,
         Err(error) => {
             return Some(format!(

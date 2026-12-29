@@ -29,7 +29,7 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
@@ -910,7 +910,7 @@ impl Desk {
         }
         let target = (object, entry.property(), entry.index);
         let write = write_property(client, at, target, undo.bytes, entry.priority);
-        let result = held.send(write).await;
+        let result = held.send(pin!(write)).await;
         drop(held);
         Outcome::of(&result)
     }

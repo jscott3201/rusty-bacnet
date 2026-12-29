@@ -6,6 +6,7 @@
 //! ([`Device::retry`]).
 
 use std::ops::ControlFlow;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::Station;
@@ -323,7 +324,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let client = self.client.low_level();
         sent!(self, |at| {
             let (path, turn) = self.turn_at(at).await?;
-            turn.send(client.get_event_information(&path, after)).await
+            turn.send(pin!(client.get_event_information(&path, after)))
+                .await
         })
     }
 
@@ -333,7 +335,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let client = self.client.low_level();
         sent!(self, |at| {
             let (path, turn) = self.turn_at(at).await?;
-            turn.send(client.get_alarm_summary(&path)).await
+            turn.send(pin!(client.get_alarm_summary(&path))).await
         })
     }
 
@@ -345,7 +347,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let client = self.client.low_level();
         sent!(self, |at| {
             let (path, turn) = self.turn_at(at).await?;
-            turn.send(client.get_enrollment_summary(&path, request))
+            turn.send(pin!(client.get_enrollment_summary(&path, request)))
                 .await
         })
     }

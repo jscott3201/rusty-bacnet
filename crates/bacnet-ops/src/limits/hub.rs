@@ -153,6 +153,6 @@ impl Turn {
     /// Whether the first request of a unit waits for the path that this one,
     /// a hub's, has: always `false` on the local network.
     pub(crate) fn unit_waits(&self) -> bool {
-        self.path.as_ref().is_some_and(PathTurn::unit_waits)
+        self.path.as_deref().is_some_and(PathTurn::unit_waits)
     }
 }

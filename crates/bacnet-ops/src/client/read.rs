@@ -12,7 +12,7 @@
 //!   element in turn (Clause 12.11.16).
 
 use std::future::Future;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::{BACnetClient, Station};
@@ -395,7 +395,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         }
         let turn = self.take_turn().await?;
         let read = self.client.read_property(&path, object, property, index);
-        turn.send(read)
+        turn.send(pin!(read))
             .await
             .map(|ack| ack.property_value)
             .map_err(Halt::Device)
@@ -441,7 +441,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         specs: Vec<ReadAccessSpecification>,
     ) -> Result<ReadPropertyMultipleACK, Halt> {
         let path = self.path().await?;
-        turn.send(self.client.read_property_multiple(&path, specs))
+        turn.send(pin!(self.client.read_property_multiple(&path, specs)))
             .await
             .map_err(Halt::Device)
     }
@@ -476,7 +476,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         }
         let turn = self.take_turn().await?;
         let read = self.client.read_property_multiple(&path, vec![spec]);
-        let ack = turn.send(read).await.map_err(Halt::Device)?;
+        let ack = turn.send(pin!(read)).await.map_err(Halt::Device)?;
         Ok(rpm_rows(ack))
     }
 

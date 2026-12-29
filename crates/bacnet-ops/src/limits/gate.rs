@@ -25,6 +25,8 @@ use super::queue::Queue;
 /// A device's gate. What it counts changes under the queue's lock, but for
 /// what only ever makes the gate free sooner.
 pub(super) struct DeviceGate {
+    /// The device's network.
+    pub(super) network: u16,
     permit: Arc<Semaphore>,
     /// The units that hold the permit or have claimed it. One is counted
     /// only with the permit or in the semaphore's queue, so whoever gets the
@@ -44,8 +46,9 @@ pub(super) struct DeviceGate {
 }
 
 impl DeviceGate {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(network: u16) -> Self {
         Self {
+            network,
             permit: Arc::new(Semaphore::new(1)),
             units: AtomicUsize::new(0),
             unit_came: Notify::new(),

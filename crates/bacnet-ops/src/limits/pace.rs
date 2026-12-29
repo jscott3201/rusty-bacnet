@@ -41,7 +41,7 @@ impl RequestLimits {
         asks: Ask,
         gate: Option<&Arc<DeviceGate>>,
         until: impl Fn() -> Option<Instant>,
-    ) -> Result<Option<PathTurn>, TogetherError> {
+    ) -> Result<Option<Box<PathTurn>>, TogetherError> {
         match self.queue.enters_as(asks, gate).comes(until).await? {
             Came::Goes(goes) => Ok(goes.path),
             // Only one with a gate of its own leaves the queue for that.
@@ -50,13 +50,12 @@ impl RequestLimits {
     }
 
     /// The turn of a request of no unit's own that `goes`, at `gate`.
-    fn turn_of(asks: Ask, gate: &Arc<DeviceGate>, goes: Goes) -> Turn {
+    fn turn_of(gate: &Arc<DeviceGate>, goes: Goes) -> Turn {
         Turn {
             _holds: goes.holds,
             path: goes.path,
             unit: None,
             gate: Arc::clone(gate),
-            network: asks.network.unwrap_or_default(),
         }
     }
 
@@ -82,7 +81,7 @@ impl RequestLimits {
         loop {
             let held = match self.queue.enters_single(asks, gate, permit, gave_way) {
                 Ok(waiting) => match waiting.comes(&until).await? {
-                    Came::Goes(goes) => return Ok(Self::turn_of(asks, gate, goes)),
+                    Came::Goes(goes) => return Ok(Self::turn_of(gate, goes)),
                     Came::Back(_) => {
                         gave_way = true;
                         None
@@ -122,7 +121,7 @@ impl RequestLimits {
     ) -> Result<Turn, TogetherError> {
         let waiting = self.queue.enters_as(asks, Some(gate));
         match waiting.comes(never).await? {
-            Came::Goes(goes) => Ok(Self::turn_of(asks, gate, goes)),
+            Came::Goes(goes) => Ok(Self::turn_of(gate, goes)),
             // Until it goes the wait of the others is on for it.
             Came::Back(_due) => {
                 let rank = asks.rank.due();

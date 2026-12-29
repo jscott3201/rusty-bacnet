@@ -337,7 +337,7 @@ pub(super) struct Goes {
     pub(super) holds: Option<Holds>,
     /// Its turn on the path to a network behind a router: none for one that
     /// keeps the path it has, or takes none.
-    pub(super) path: Option<PathTurn>,
+    pub(super) path: Option<Box<PathTurn>>,
     /// Since when its unit has had the gate and a place there.
     pub(super) begun: Option<Instant>,
 }
@@ -357,11 +357,13 @@ impl Goes {
             && !matches!(entry.key.rank, Rank::Free | Rank::Keeping);
         Self {
             holds,
-            path: takes.then(|| PathTurn {
-                queue: Arc::clone(queue),
-                network: entry.network,
-                turn: entry.key.id,
-                number: entry.key.number,
+            path: takes.then(|| {
+                Box::new(PathTurn {
+                    queue: Arc::clone(queue),
+                    network: entry.network,
+                    turn: entry.key.id,
+                    number: entry.key.number,
+                })
             }),
             begun: entry.begun,
         }
@@ -554,7 +556,8 @@ impl Drop for Due {
     }
 }
 
-/// A request's turn on a path, given back as this is dropped.
+/// A request's turn on a path, given back as this is dropped. It is boxed
+/// where a turn holds it, as the futures of a change hold several turns.
 pub(super) struct PathTurn {
     queue: Arc<Queue>,
     network: Option<u16>,

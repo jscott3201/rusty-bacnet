@@ -11,6 +11,8 @@
 //! may have been applied, so no handle sends it again. By then the low-level
 //! client has repeated it as often as its retries say.
 
+use std::pin::pin;
+
 use bacnet_encoding::constructed::check_property_value;
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_transport::port::TransportPort;
@@ -314,7 +316,7 @@ impl<T: TransportPort + 'static> Device<T> {
             order.value.raw.clone(),
             order.priority.map(Priority::get),
         );
-        let sent = turn.send(write).await;
+        let sent = turn.send(pin!(write)).await;
         self.change_sent(&to.at, sent).await?;
         Ok(to.at)
     }

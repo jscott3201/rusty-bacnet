@@ -20,6 +20,7 @@
 //! request of its timed out, so a caller that counts timeouts counts it
 //! (#2131).
 
+use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -104,7 +105,7 @@ impl<'a, T: TransportPort + 'static> PagedLog<'a, T> {
         if !self.first.swap(false, Ordering::Relaxed) {
             turn = self.limits.again(turn).await?;
         }
-        let answer = turn.send(request).await;
+        let answer = turn.send(pin!(request)).await;
         *self.turn.locked() = Some(turn);
         answer
     }

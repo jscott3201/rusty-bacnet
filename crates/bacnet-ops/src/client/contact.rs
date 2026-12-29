@@ -65,6 +65,7 @@
 
 use std::future::Future;
 use std::num::NonZeroU8;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -460,8 +461,8 @@ where
     let Some(job) = job else {
         let turn = limits.turn(device).await?;
         return match sending {
-            Some((tries, attempts)) => turn.send(tries.count(attempts, request())).await,
-            None => turn.send(request()).await,
+            Some((tries, attempts)) => turn.send(pin!(tries.count(attempts, request()))).await,
+            None => turn.send(pin!(request())).await,
         };
     };
     let contact = job.contact(device);
@@ -516,7 +517,7 @@ where
         };
         sent = attempts.most(contact.budget).saturating_add(sent).get();
         let last = turns.is_none() || sent >= budget;
-        let came = turn.send(tries.count(attempts, request())).await;
+        let came = turn.send(pin!(tries.count(attempts, request()))).await;
         match &came {
             Err(error) if unreachable(error) => {
                 contact.missed(job.kind);

@@ -2,8 +2,7 @@
 //! next ones wait by that: an own request to a device that left the last one
 //! unanswered gives way ([`path`](super::path)).
 
-use std::future::{Future, poll_fn};
-use std::pin::pin;
+use std::future::Future;
 
 use bacnet_types::error::Error;
 use tokio::time::Instant;
@@ -20,7 +19,6 @@ struct Out<'a> {
     path: &'a PathTurn,
     /// What was said of the turn before.
     before: Note,
-    ended: bool,
 }
 
 impl<'a> Out<'a> {
@@ -28,21 +26,19 @@ impl<'a> Out<'a> {
         Self {
             path,
             before: path.note(Note::Out),
-            ended: false,
         }
     }
 
-    fn ends(mut self, note: Note) {
-        self.ended = true;
+    fn ends(self, note: Note) {
         self.path.note(note);
+        // It wasn't given up. There is nothing in it to free.
+        std::mem::forget(self);
     }
 }
 
 impl Drop for Out<'_> {
     fn drop(&mut self) {
-        if !self.ended {
-            self.path.note(Note::GivenUp(Instant::now()));
-        }
+        self.path.note(Note::GivenUp(Instant::now()));
     }
 }
 
@@ -95,18 +91,12 @@ impl Turn {
         &self,
         request: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
-        // Nothing waits for that on the local network.
-        let Some(path) = &self.path else {
-            return request.await;
-        };
-        let mut request = pin!(request);
-        let mut out = None;
-        let answer = poll_fn(|cx| {
-            // It leaves with its first poll.
-            out.get_or_insert_with(|| Out::now(path));
-            request.as_mut().poll(cx)
-        });
-        let answer = answer.await;
+        // One given by value is held twice, as given and as polled here: this
+        // library's own callers pin it, and lend it.
+        // It leaves with the first poll, which begins here. Nothing waits for
+        // that on the local network.
+        let out = self.path.as_deref().map(Out::now);
+        let answer = request.await;
         if let Some(out) = out {
             let note = match &answer {
                 Err(error) if unreachable(error) => Note::Unanswered(Instant::now()),

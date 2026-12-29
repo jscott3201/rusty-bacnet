@@ -8,6 +8,8 @@
 //! been sent. A ReinitializeDevice drops what the session knew of the
 //! device's BACnet/SC port Files (#3117): an activation may change them.
 
+use std::pin::pin;
+
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_tool::class::Class;
@@ -114,11 +116,11 @@ async fn send<T: TransportPort + 'static>(
         Action::Dcc { state, time } => {
             let minutes = time.minutes();
             let sent = to.device_communication_control(client, state, minutes, password);
-            held.send(sent).await
+            held.send(pin!(sent)).await
         }
         Action::Reinit { state } => {
             let sent = to.reinitialize_device(client, state, password);
-            held.send(sent).await
+            held.send(pin!(sent)).await
         }
     };
     drop(held);

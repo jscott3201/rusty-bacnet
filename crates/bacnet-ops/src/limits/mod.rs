@@ -128,12 +128,10 @@ pub struct Turn {
     // Dropped in this order, so that the gate is free as the path gets free.
     /// The device's gate; `None` for a unit's turn, whose unit has that.
     _holds: Option<Holds>,
-    path: Option<PathTurn>,
+    path: Option<Box<PathTurn>>,
     unit: Option<UnitTurn>,
     /// The device's gate, whoever holds it.
     gate: Arc<DeviceGate>,
-    /// The device's network.
-    network: u16,
 }
 
 /// How long the meter remembers a request.
@@ -205,7 +203,7 @@ impl RequestLimits {
         if let Some(gate) = gates.get(device) {
             return Arc::clone(gate);
         }
-        let gate = Arc::new(DeviceGate::new());
+        let gate = Arc::new(DeviceGate::new(device.network()));
         gates.insert(device.clone(), Arc::clone(&gate));
         gate
     }
@@ -348,7 +346,7 @@ impl RequestLimits {
     pub async fn again(&self, mut turn: Turn) -> Result<Turn, TogetherError> {
         // Others go meanwhile.
         turn.path = None;
-        let (network, gate) = (turn.network, &turn.gate);
+        let (network, gate) = (turn.gate.network, &turn.gate);
         let account = account::current();
         let account = account.as_deref();
         let agent = account::is_agent(account);
@@ -391,9 +389,9 @@ impl RequestLimits {
         // Not waited for, as the network would wait too.
         let bucket = account.and_then(Account::bucket);
         let token = bucket.and_then(TokenBucket::book).map(|(token, _)| token);
-        let number = turn.path.as_ref().map(PathTurn::number);
+        let number = turn.path.as_deref().map(PathTurn::number);
         let asks = Ask {
-            network: Some(turn.network),
+            network: Some(turn.gate.network),
             rank: Rank::Keeping,
             number: number.unwrap_or_else(|| self.number()),
             agent: account::is_agent(account),

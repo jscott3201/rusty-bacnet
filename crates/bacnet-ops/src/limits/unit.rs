@@ -238,7 +238,7 @@ impl Unit {
         limits: &'a RequestLimits,
         asks: impl FnOnce() -> Ask + 'a,
         gate: Option<&'a Arc<DeviceGate>>,
-    ) -> Pin<Box<impl Future<Output = Result<Option<PathTurn>, TogetherError>> + 'a>> {
+    ) -> Pin<Box<impl Future<Output = Result<Option<Box<PathTurn>>, TogetherError>> + 'a>> {
         Box::pin(async move {
             let placed = limits.placed(asks(), gate, || self.deadline());
             self.within(placed).await?
@@ -295,7 +295,6 @@ impl Unit {
                 _one: one.ok(),
             }),
             gate: Arc::clone(gate),
-            network,
         })
     }
 
@@ -306,7 +305,7 @@ impl Unit {
         limits: &RequestLimits,
         asks: Ask,
         gate: &Arc<DeviceGate>,
-    ) -> Result<Option<PathTurn>, TogetherError> {
+    ) -> Result<Option<Box<PathTurn>>, TogetherError> {
         let waiting = limits.queue.enters_as(asks, Some(gate));
         let _waits = self.waits(limits, &waiting)?;
         let goes = self.comes(waiting).await?;
@@ -323,7 +322,7 @@ impl Unit {
         limits: &RequestLimits,
         asks: Ask,
         gate: &Arc<DeviceGate>,
-    ) -> Result<Option<PathTurn>, TogetherError> {
+    ) -> Result<Option<Box<PathTurn>>, TogetherError> {
         let left = self.state.locked().kept.take();
         drop(left);
         let member = Member::one_more(&self.family);
@@ -551,7 +550,7 @@ impl UnitTurn {
         limits: &'a RequestLimits,
         (network, gate): (u16, &'a Arc<DeviceGate>),
         agent: bool,
-    ) -> Pin<Box<impl Future<Output = Result<Option<PathTurn>, TogetherError>> + 'a>> {
+    ) -> Pin<Box<impl Future<Output = Result<Option<Box<PathTurn>>, TogetherError>> + 'a>> {
         self.ended();
         Box::pin(async move {
             let asks = self.unit.asks(limits, network, agent);

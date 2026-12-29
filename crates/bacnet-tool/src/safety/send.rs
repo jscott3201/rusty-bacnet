@@ -1,6 +1,8 @@
 //! A write's requests and their audit fields, a revert's too: sending a confirmed preview
 //! to the address it was planned at, in the turn [`super::place`] gives.
 
+use std::pin::pin;
+
 use bacnet_client::client::BACnetClient;
 use bacnet_client::client::Station;
 use bacnet_services::common::BACnetPropertyValue;
@@ -41,7 +43,7 @@ pub(super) async fn send<T: TransportPort + 'static>(
             item.value.bytes.clone(),
             item.priority,
         );
-        return vec![Outcome::of(&held.send(write).await)];
+        return vec![Outcome::of(&held.send(pin!(write)).await)];
     }
     let mut specs: Vec<WriteAccessSpecification> = Vec::new();
     for item in items {
@@ -63,7 +65,7 @@ pub(super) async fn send<T: TransportPort + 'static>(
     }
     let station = Station::from(&preview.address);
     let write = client.write_property_multiple(&station, specs);
-    batch_outcomes(items, &held.send(write).await)
+    batch_outcomes(items, &held.send(pin!(write)).await)
 }
 
 /// One WriteProperty of `value` to `target` (object, property and index)
