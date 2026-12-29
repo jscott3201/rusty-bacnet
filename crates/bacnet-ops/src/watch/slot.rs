@@ -6,8 +6,8 @@
 //!
 //! [`shared`]: super::shared
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use bacnet_types::sync::MutexExt;
 use tokio::sync::Notify;
@@ -104,33 +104,78 @@ pub(super) struct DeviceSlot {
     /// What is known of the device for the requests the hub sends there.
     pub(super) contact: Arc<Contact>,
     pub(super) wake: Notify,
-    /// A silent instance's probe is out, or waits for the device's gate
-    /// ([`Probing`]). Set under the table's lock.
-    probing: AtomicBool,
+    /// Where its silent instance's probe is among those at the address
+    /// ([`Turn`]); `None` while none is to go.
+    probe: Mutex<Option<Probe>>,
 }
 
-/// The turn of a silent instance's probe among those at its address, until
-/// this is dropped.
-pub(super) struct Probing(Arc<DeviceSlot>);
+/// A silent instance's probe that is to go.
+#[derive(Debug, Clone, Copy)]
+enum Probe {
+    /// It waits for its turn, behind all of a lesser place: since when it
+    /// waits, and its instance, for those that wait as long.
+    Waits((Instant, Option<u32>)),
+    /// It is out, or waits for the device's gate.
+    Out,
+}
 
-impl Probing {
-    /// For the scheduler of `slot`, unless one of `there` has it. The caller
-    /// has the table's lock, so no two take it at a time.
-    pub(super) fn among<'a>(
+/// The place of a silent instance's probe among those at its address, until
+/// this is dropped. They go one at a time, the one that waits longest first
+/// (#3234).
+///
+/// Of two that wait as long the lesser instance goes first. That keeps the
+/// other waiting for one probe and no more: the next of the first waits since
+/// later.
+///
+/// The scheduler has this while its probe waits, and the probe's job while it
+/// is out. So a scheduler that ends, or a job that is dropped, holds up
+/// nobody. A scheduler whose probe isn't to go now, or that sends something
+/// else, has to drop it.
+pub(super) struct Turn(Arc<DeviceSlot>);
+
+impl Turn {
+    /// How much longer than it did a probe counts as having waited whose
+    /// device said that it is back. That is ahead of all the others, as a
+    /// hundred of them have their turn in that time at the default timeout. But
+    /// no device that says so again and again and answers nothing keeps them
+    /// from theirs for good.
+    const AHEAD: Duration = Duration::from_secs(600);
+
+    /// None yet, for the scheduler of `slot`.
+    pub(super) fn of(slot: &Arc<DeviceSlot>) -> Self {
+        Self(Arc::clone(slot))
+    }
+
+    /// Whether its turn has come among those `there`, the probe having waited
+    /// `since` then and its device being `back` as it said. If not, it waits
+    /// in its place. The caller has the table's lock, so no two come at a
+    /// time.
+    pub(super) fn comes<'a>(
+        &self,
         mut there: impl Iterator<Item = &'a Arc<DeviceSlot>>,
-        slot: &Arc<DeviceSlot>,
-    ) -> Option<Self> {
-        if there.any(|slot| slot.probing.load(Ordering::Acquire)) {
-            return None;
-        }
-        slot.probing.store(true, Ordering::Release);
-        Some(Self(Arc::clone(slot)))
+        since: Instant,
+        back: bool,
+    ) -> bool {
+        let own = self.0.exact;
+        let ahead = if back { Duration::ZERO } else { Self::AHEAD };
+        let place = (since + ahead, own);
+        let comes = !there.any(|slot| match *slot.probe.locked() {
+            _ if slot.exact == own => false,
+            Some(Probe::Waits(other)) => other < place,
+            Some(Probe::Out) => true,
+            None => false,
+        });
+        *self.0.probe.locked() = Some(match comes {
+            true => Probe::Out,
+            false => Probe::Waits(place),
+        });
+        comes
     }
 }
 
-impl Drop for Probing {
+impl Drop for Turn {
     fn drop(&mut self) {
-        self.0.probing.store(false, Ordering::Release);
+        *self.0.probe.locked() = None;
     }
 }
 
@@ -148,7 +193,7 @@ impl DeviceSlot {
                 alias: None,
             }),
             wake: Notify::new(),
-            probing: AtomicBool::new(false),
+            probe: Mutex::new(None),
         }
     }
 

@@ -6,21 +6,21 @@ use super::bench::{Site, World};
 use super::*;
 
 /// The client's APDU timeout, with three retries.
-const TIMEOUT: Duration = Duration::from_secs(6);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(6);
 
 /// How long two polls are apart, the second of which waited for an ordinary
 /// probe of a device that needs one attempt, and for one with all four.
-const ORDINARY: Duration = Duration::from_secs(10 + 6);
-const LONGEST: Duration = Duration::from_secs(10 + 24);
+pub(super) const ORDINARY: Duration = Duration::from_secs(10 + 6);
+pub(super) const LONGEST: Duration = Duration::from_secs(10 + 24);
 
-const HOUR: u64 = 3600;
+pub(super) const HOUR: u64 = 3600;
 
 /// The first of the instances that fall silent, and the last there may be.
-const SILENT: u32 = 801;
-const LAST: u32 = 809;
+pub(super) const SILENT: u32 = 801;
+const LAST: u32 = 819;
 
 /// The client's own timers, on the local link or behind a router.
-fn site(routed: bool) -> Site {
+pub(super) fn site(routed: bool) -> Site {
     Site {
         routed,
         timeout: TIMEOUT,
@@ -28,14 +28,14 @@ fn site(routed: bool) -> Site {
     }
 }
 
-/// A gateway that answers for [`N`] and nine more.
-async fn gateway(site: Site) -> Bench {
+/// A gateway that answers for [`N`] and nineteen more.
+pub(super) async fn gateway(site: Site) -> Bench {
     let gateway = Unit::new(N).with(|unit| unit.also = (SILENT..=LAST).collect());
     Bench::start_at(site, vec![gateway], Some(N), polls()).await
 }
 
 /// Whether `asks` is for one of the instances from [`SILENT`] on.
-fn is_for_another(asks: &Asks) -> bool {
+pub(super) fn is_for_another(asks: &Asks) -> bool {
     matches!(
         asks,
         Asks::Proof(SILENT..=LAST) | Asks::Batch(Some(SILENT..=LAST), _)
@@ -44,7 +44,7 @@ fn is_for_another(asks: &Asks) -> bool {
 
 /// When each proof of `instance` that went alone went first, and how often it
 /// was sent: the client does it again after each timeout.
-fn probes(sent: &[Went], instance: u32) -> Vec<(Instant, u32)> {
+pub(super) fn probes(sent: &[Went], instance: u32) -> Vec<(Instant, u32)> {
     let mut probes: Vec<(Instant, u32)> = Vec::new();
     let proofs = sent
         .iter()
@@ -59,14 +59,14 @@ fn probes(sent: &[Went], instance: u32) -> Vec<(Instant, u32)> {
 }
 
 /// When those were that had all attempts, in seconds since `from`.
-fn longest(probes: &[(Instant, u32)], from: Instant) -> Vec<u64> {
+pub(super) fn longest(probes: &[(Instant, u32)], from: Instant) -> Vec<u64> {
     let longest = probes.iter().filter(|(_, times)| *times == 4);
     longest.map(|(at, _)| (*at - from).as_secs()).collect()
 }
 
 /// The times between two polls of [`N`], but for those of the usual ten
 /// seconds and less.
-fn gaps(sent: &[Went]) -> Vec<Duration> {
+pub(super) fn gaps(sent: &[Went]) -> Vec<Duration> {
     let polls = sent
         .iter()
         .filter(|went| matches!(&went.asks, Asks::Batch(Some(N), rows) if !rows.is_empty()));

@@ -1,0 +1,175 @@
+//! The turns of the probes of several silent instances at one address, on
+//! schedulers built bare (#3234).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bacnet_transport::test_transport::TestTransport;
+
+use super::super::bare::{add, bare, lab};
+use super::super::{Device, Job, Mode, Op};
+use super::Exact;
+use crate::client::contact::Contact;
+use crate::watch::shared::DeviceSlot;
+use crate::watch::test_lab::{Lab, lab_at};
+
+/// The first wait after a silent device's last probe.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// The scheduler of `instance` at the lab device's address, in the hub's
+/// table, silent from now on with one point polled.
+fn silent(lab: &Lab, instance: u32) -> Device<TestTransport> {
+    let mut device = bare(lab);
+    let contact = Contact::of(lab.client.low_level(), lab_at());
+    device.slot = Arc::new(DeviceSlot::new(contact, Some(instance)));
+    device.exact = Exact::of(instance);
+    add(&mut device, instance, 1, Mode::Polled);
+    let mut table = lab.hub.inner.registry.table();
+    let slot = Arc::clone(&device.slot);
+    table.exact.insert((lab_at(), instance), slot);
+    drop(table);
+    device.went_silent("no answer");
+    device
+}
+
+/// What the scheduler does once it has no job.
+fn next(device: &mut Device<TestTransport>) -> Option<Job> {
+    let job = device.launch();
+    if job.is_some() {
+        device.exact.as_mut().unwrap().job_goes();
+    }
+    job
+}
+
+/// Its probe is over, and wasn't answered.
+fn unanswered(device: &mut Device<TestTransport>, probe: Job) {
+    drop(probe);
+    device.went_silent("no answer");
+}
+
+/// The probes go one at a time, that of the one that waits longest first and
+/// of the lesser instance if two wait as long, whichever scheduler looks
+/// first.
+#[tokio::test(start_paused = true)]
+async fn the_probe_that_waits_longest_goes_first() {
+    let lab = lab(None).await;
+    let (mut one, mut other) = (silent(&lab, 2), silent(&lab, 3));
+    tokio::time::sleep(WAIT / 2).await;
+    let mut late = silent(&lab, 1);
+    assert!(next(&mut other).is_none(), "its wait is on");
+    tokio::time::sleep(WAIT).await;
+    let first = next(&mut late).expect("no other waited as it looked");
+    for _ in 0..2 {
+        assert!(next(&mut other).is_none() && next(&mut one).is_none());
+    }
+    unanswered(&mut late, first);
+    assert!(next(&mut late).is_none() && next(&mut other).is_none());
+    let second = next(&mut one).expect("the lesser of two");
+    assert!(next(&mut other).is_none(), "one is out");
+    unanswered(&mut one, second);
+    let third = next(&mut other).expect("it waited longest");
+    // All wait for as long from here.
+    tokio::time::sleep(2 * WAIT).await;
+    assert!(next(&mut one).is_none() && next(&mut late).is_none());
+    unanswered(&mut other, third);
+    assert!(next(&mut other).is_none() && next(&mut one).is_none());
+    assert!(next(&mut late).is_some());
+    drop((late, one, other));
+    lab.stop().await;
+}
+
+/// A probe that waits has a place only while it is what its scheduler sends
+/// next: not while that sends something else, nor once the device answers,
+/// none of its points is watched or the scheduler is gone.
+#[tokio::test(start_paused = true)]
+async fn one_that_would_not_go_now_holds_up_nobody() {
+    let lab = lab(None).await;
+    for case in ["sends", "answers", "unwatched", "gone"] {
+        let (mut one, mut other) = (silent(&lab, 1), silent(&lab, 2));
+        let mut third = silent(&lab, 3);
+        tokio::time::sleep(WAIT).await;
+        let out = next(&mut third).unwrap();
+        assert!(next(&mut one).is_none() && next(&mut other).is_none());
+        unanswered(&mut third, out);
+        assert!(next(&mut other).is_none(), "{case}: the first is before it");
+        let mut sent = None;
+        match case {
+            "sends" => {
+                one.ops.push_back(Op::Other);
+                sent = next(&mut one);
+                assert!(sent.is_some());
+            }
+            "answers" => {
+                one.answered();
+                one.rows.clear();
+                assert!(next(&mut one).is_none());
+            }
+            "unwatched" => {
+                one.rows.clear();
+                assert!(next(&mut one).is_none());
+            }
+            _ => drop(one),
+        }
+        assert!(next(&mut other).is_some(), "{case}");
+        drop((sent, other, third));
+        lab.hub.inner.registry.table().exact.clear();
+    }
+    lab.stop().await;
+}
+
+/// A probe brought forward waits since it first was, and not since its wait
+/// would have been over.
+#[tokio::test(start_paused = true)]
+async fn one_brought_forward_waits_since_then() {
+    let lab = lab(None).await;
+    let mut third = silent(&lab, 3);
+    tokio::time::sleep(WAIT).await;
+    let mut one = silent(&lab, 1);
+    let out = next(&mut third).unwrap();
+    tokio::time::sleep(WAIT / 5).await;
+    let mut other = silent(&lab, 2);
+    // Each a second later: the wait of the first ends before the other's.
+    for again in [false, true] {
+        for device in [&mut other, &mut one] {
+            tokio::time::sleep(WAIT / 10).await;
+            device.line.probe_now();
+            assert!(next(device).is_none(), "{again}");
+        }
+    }
+    // The first of the two was brought forward again last.
+    other.line.probe_now();
+    unanswered(&mut third, out);
+    assert!(next(&mut one).is_none());
+    assert!(next(&mut other).is_some());
+    drop((one, other, third));
+    lab.stop().await;
+}
+
+/// One whose device said that it is back goes first, but for those that wait
+/// for ten minutes longer.
+#[tokio::test(start_paused = true)]
+async fn one_that_is_back_goes_first_for_ten_minutes() {
+    let lab = lab(None).await;
+    for (later, first) in [(599, true), (601, false)] {
+        let (mut one, mut third) = (silent(&lab, 1), silent(&lab, 3));
+        tokio::time::sleep(Duration::from_secs(later)).await;
+        let mut back = silent(&lab, 2);
+        tokio::time::sleep(WAIT).await;
+        back.exact.as_mut().unwrap().back = true;
+        let out = next(&mut third).unwrap();
+        assert!(next(&mut one).is_none() && next(&mut back).is_none());
+        unanswered(&mut third, out);
+        let jobs = (next(&mut one), next(&mut back));
+        let went = (jobs.0.is_some(), jobs.1.is_some());
+        assert_eq!(went, (!first, first), "{later}");
+        if let (_, Some(probe)) = jobs {
+            // It has to say so again for the next.
+            unanswered(&mut back, probe);
+            back.line.probe_now();
+            assert!(next(&mut back).is_none() && next(&mut one).is_some());
+        }
+        drop((one, back, third));
+        lab.hub.inner.registry.table().exact.clear();
+    }
+    lab.stop().await;
+}

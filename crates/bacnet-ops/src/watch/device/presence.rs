@@ -223,9 +223,9 @@ pub(super) struct Line {
     name_last: bool,
     /// How often its requests have to be sent.
     pub(super) tries: Tries,
-    /// A point arrived while the device is silent: the next probe goes
-    /// without the wait.
-    early: bool,
+    /// Since when the next probe is to go without the wait: a point arrived
+    /// while the device is silent, say.
+    early: Option<Instant>,
     /// A probe went first once a wait ended with a cancel queued, and
     /// wasn't answered: the cancel's turn is next, so a device that answers
     /// no read still sees it.
@@ -272,7 +272,7 @@ impl Line {
 
     /// Whether the silent device's wait is still on.
     fn waits(&self, now: Instant) -> bool {
-        self.is_silent() && !self.early && self.until.is_some_and(|until| until > now)
+        self.is_silent() && self.early.is_none() && self.until.is_some_and(|until| until > now)
     }
 
     /// How many asks in a row went unanswered, now that one more did after
@@ -288,7 +288,12 @@ impl Line {
     /// The silent device's next probe goes without the wait, which goes on
     /// if it isn't answered.
     pub(super) fn probe_now(&mut self) {
-        self.early = true;
+        self.early.get_or_insert_with(Instant::now);
+    }
+
+    /// Since when the silent device's probe is to go, once it is.
+    pub(super) fn waited(&self) -> Option<Instant> {
+        self.early.into_iter().chain(self.until).min()
     }
 
     /// The probe that was to go doesn't yet: it still is the next to.
@@ -364,7 +369,7 @@ impl Line {
     /// It said so to a probe sent early as well as to any, so the next is a
     /// whole wait away.
     pub(super) fn replaced(&mut self, backoff: Backoff, now: Instant, first: bool) {
-        (self.unanswered, self.cut_short, self.early) = (0, 0, false);
+        (self.unanswered, self.cut_short, self.early) = (0, 0, None);
         if first {
             (self.wait, self.until) = (Duration::ZERO, None);
             self.cancel_turn = false;
@@ -386,7 +391,7 @@ impl Line {
         }
         self.presence = Presence::Silent;
         self.owed = false;
-        if std::mem::take(&mut self.early) && self.until.is_some_and(|until| until > now) {
+        if self.early.take().is_some() && self.until.is_some_and(|until| until > now) {
             return;
         }
         self.wait = backoff.next(self.wait);
@@ -509,7 +514,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.wait = Duration::ZERO;
         self.line.until = None;
         (self.line.unanswered, self.line.cut_short) = (0, 0);
-        self.line.early = false;
+        self.line.early = None;
         self.line.cancel_turn = false;
         self.line.starts_whole();
         self.line.hold();
@@ -686,9 +691,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut turn = None;
         let probes = if silent {
             if self.line.waits(now) || !self.watches() {
+                self.no_turn();
                 return None;
             }
-            let Some(its) = self.probe_turn() else {
+            let Some(its) = self.probe_turn(now) else {
                 self.line.probe_put_off();
                 return None;
             };
@@ -699,6 +705,7 @@ impl<T: TransportPort + 'static> Device<T> {
         } else if self.line.owed || self.proof_due(now) {
             self.probes(self.inner.options.silent_after)
         } else {
+            self.no_turn();
             return None;
         };
         let inner = Arc::clone(&self.inner);

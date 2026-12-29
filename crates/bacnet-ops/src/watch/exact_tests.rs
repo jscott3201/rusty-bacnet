@@ -19,6 +19,7 @@ mod bench;
 mod beside;
 mod foreign;
 mod holds;
+mod in_turn;
 mod named;
 mod polled;
 mod random;

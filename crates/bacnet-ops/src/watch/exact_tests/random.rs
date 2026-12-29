@@ -15,6 +15,7 @@
 //! | The device refuses subscriptions only if one was refused and a proof held after that, before any other. |
 //! | While nothing is lost: the right device there, each point is live [`BACK`] later at most. Another there, all are given up after one poll, and subscribed ones after a lifetime less the margin. None there, all are unreachable then. |
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use bacnet_types::enums::{AbortReason, ErrorClass, ErrorCode, ObjectType, RejectReason};
@@ -27,6 +28,7 @@ use super::bench::{Cov, Rpm, Went, World, point_of};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
+mod many;
 mod shared;
 
 /// The seeds of the runs in CI.

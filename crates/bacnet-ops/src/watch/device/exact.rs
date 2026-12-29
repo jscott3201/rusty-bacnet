@@ -17,7 +17,9 @@
 //! each wait of [`WatchOptions::poll_backoff`], from the first, for all its
 //! points. An I-Am at the address, whichever device it names, brings the next
 //! forward, at the pace of the questions which device answers ([`Pace`]).
-//! `found` is what the other device names itself, asked once.
+//! `found` is what the other device names itself, asked once. Where several
+//! instances at an address are silent or given up, their probes go one at a
+//! time, the one that waits longest first ([`Device::probe_turn`]).
 //!
 //! **What a device says of a subscription** has no proof. So the proof goes
 //! alone, before anything else does ([`Device::proof_due`]), and what waits
@@ -58,7 +60,7 @@ use super::super::jobs::{IDENTITY_ROW, Outcome, Started};
 use super::super::options::Backoff;
 use super::super::place::Place;
 use super::super::shared::FirstSample;
-use super::super::slot::{Notes, Probing};
+use super::super::slot::{Notes, Turn};
 use super::super::support::NameAnswer;
 use super::alone::Purpose;
 use super::identity::given_up_for;
@@ -106,6 +108,11 @@ pub(super) struct Exact {
     /// That of those for an announcement, and whether one waits for its turn.
     cues: Pace,
     cued: bool,
+    /// The silent instance said that it is back since its last probe went: by
+    /// an I-Am, a notification or the notice of a restart.
+    back: bool,
+    /// The place of its probe among those at the address, while that waits.
+    turn: Option<Turn>,
 }
 
 /// A subscription of a point whose device named another sender before. It may
@@ -208,12 +215,16 @@ impl Exact {
             asks: Pace::default(),
             cues: Pace::default(),
             cued: false,
+            back: false,
+            turn: None,
         })
     }
 
-    /// The scheduler's next job goes.
+    /// The scheduler's next job goes: a probe that has its turn, or something
+    /// else in place of one that waits for it.
     pub(super) fn job_goes(&mut self) {
         self.job += 1;
+        self.turn = None;
     }
 
     /// Whether the refusal of the renewal of `process` counts: a proof held
@@ -305,20 +316,42 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The turn of a silent device's next probe. `None` for an instance while
-    /// another's there is out: then it goes at a later tick.
+    /// The turn of a silent device's next probe, which is to go `now`. `None`
+    /// for an instance while another's there is out, or waits for longer
+    /// ([`Turn`]): then this asks again at the next tick.
     ///
     /// The device's gate is first come, first served. An I-Am at the address
     /// brings the probes of all its silent instances forward, and a request
     /// for one that answers would wait for each of them there. So one is out
-    /// at a time. Behind a router the path has that order
+    /// at a time. From about ten instances on their probes take longer than
+    /// the waits between them, and one is due at any time: the order gives
+    /// each its turn. One that said it is back goes before those that say
+    /// nothing. Behind a router the path has an order of its own
     /// ([`contact`](crate::client::contact)).
-    pub(super) fn probe_turn(&self) -> Option<Option<Probing>> {
-        if self.exact.is_none() || !self.address.is_local() {
+    pub(super) fn probe_turn(&mut self, now: Instant) -> Option<Option<Turn>> {
+        let exact = self.exact.as_mut().filter(|_| self.address.is_local());
+        let Some(exact) = exact else {
             return Some(None);
+        };
+        let since = self.line.waited().unwrap_or(now);
+        let turn = exact.turn.take().unwrap_or_else(|| Turn::of(&self.slot));
+        let comes = {
+            let table = self.inner.registry.table();
+            turn.comes(table.exact_at(&self.address), since, exact.back)
+        };
+        if !comes {
+            exact.turn = Some(turn);
+            return None;
         }
-        let table = self.inner.registry.table();
-        Probing::among(table.exact_at(&self.address), &self.slot).map(Some)
+        exact.back = false;
+        Some(Some(turn))
+    }
+
+    /// No probe of a silent instance is to go now.
+    pub(super) fn no_turn(&mut self) {
+        if let Some(exact) = &mut self.exact {
+            exact.turn = None;
+        }
     }
 
     /// Whether the hub has no other scheduler at the address.
@@ -704,14 +737,16 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         let instance = exact.instance;
         let restarted = notes.restart == Some(instance);
+        let mut announced = notes.announced.iter();
+        let says = restarted || announced.any(|(found, fresh)| *fresh && *found == instance);
         if self.line.is_silent() {
+            exact.back |= says;
             if !notes.announced.is_empty() || notes.missed || restarted {
                 self.cue();
             }
             return;
         }
-        let mut announced = notes.announced.iter();
-        if restarted || announced.any(|(found, fresh)| *fresh && *found == instance) {
+        if says {
             self.restart_notice(instance);
         }
     }
@@ -742,6 +777,8 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         let since = std::mem::replace(&mut exact.looked, now);
+        let named = self.slot.last_named();
+        exact.back = silent && (exact.back || named.is_some_and(|at| at >= since));
         let rows = &self.rows;
         exact
             .refused
@@ -769,7 +806,6 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         // Another sender named since: its proof decides.
         if exact.foreign.is_none() {
-            let named = self.slot.last_named();
             self.tried(|trial| trial.ends <= now || named.is_some_and(|at| at >= trial.went));
         }
     }
@@ -789,3 +825,6 @@ impl Exact {
 pub(super) fn refuses(error: &Error) -> bool {
     !unreachable(error) && !failed_locally(error)
 }
+
+#[cfg(test)]
+mod tests;
