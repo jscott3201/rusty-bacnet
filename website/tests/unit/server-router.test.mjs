@@ -130,8 +130,10 @@ test('router page shows the exact programs, says they follow dev, and the Python
   splitDevSection(body, 'integrate/router');
   assert.deepEqual(fences(body, 'rust'), [program]);
   assert.deepEqual(fences(body, 'toml'), [manifest]);
-  const [onRouter, ...programs] = fences(body, 'python');
-  assert.deepEqual(programs, [python]);
+  // The downloadable program comes first; the browser test reads that one.
+  const [first, onRouter, ...others] = fences(body, 'python');
+  assert.equal(first, python);
+  assert.deepEqual(others, []);
   // A node on the router's one application port, with a Network Port for each
   // router port added to its server (#3191).
   for (const line of ['application=True', 'BACnetNode.router(router, ', 'node.server.add_bip_network_port(number, ', 'network_number=number', 'async with router, node:']) {

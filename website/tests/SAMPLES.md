@@ -96,11 +96,11 @@ update the sample.
 | integrate/pics.mdx:32 | toml | `<Code code={picsManifest} lang="toml" title="Cargo.toml" />` | run or compiled by another CI test |  |
 | integrate/pics.mdx:34 | rust | `<Code code={picsSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:42 | sh | `bacnet whois-router` | CLI arguments parsed by the CLI (--help) |  |
-| integrate/router.mdx:86 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
-| integrate/router.mdx:136 | toml | `<Code code={routerManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
-| integrate/router.mdx:138 | rust | `<Code code={routerSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
-| integrate/router.mdx:147 | python | `<Code code={routerPython} lang="python" title="bip_router...` | run or compiled by another CI test |  |
-| integrate/router.mdx:154 | text | `Router started: networks 1 and 5` | run or compiled by another CI test |  |
+| integrate/router.mdx:96 | toml | `<Code code={routerManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
+| integrate/router.mdx:98 | rust | `<Code code={routerSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
+| integrate/router.mdx:107 | python | `<Code code={routerPython} lang="python" title="bip_router...` | run or compiled by another CI test |  |
+| integrate/router.mdx:114 | text | `Router started: networks 1 and 5` | run or compiled by another CI test |  |
+| integrate/router.mdx:128 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | integrate/security.mdx:121 | toml | `<Code code={policyManifest} lang="toml" title="Cargo.toml...` | run or compiled by another CI test |  |
 | integrate/security.mdx:123 | rust | `<Code code={policySource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/security.mdx:129 | sh | `BACNET_DCC_PASSWORD='replace-me' cargo run -- operator.ex...` | run or compiled by another CI test |  |
