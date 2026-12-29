@@ -1,5 +1,5 @@
-//! The router's application ports as the binding parks and lends them
-//! (#2071), on loopback links.
+//! The router's application port as the binding parks and lends it (#2071,
+//! #3191), on loopback links.
 use super::*;
 use crate::app_transport::AppTransport;
 use bacnet_network::router::{RouterOptions, RouterPort};
@@ -23,50 +23,15 @@ async fn started() -> (StartedRouter, Vec<LoopbackTransport>) {
     (started, vec![far_one, far_two])
 }
 
-#[test]
-fn the_application_keyword() {
-    assert_eq!(Application::parse(None).unwrap(), Application::None);
-    assert_eq!(
-        Application::parse(Some("client")).unwrap(),
-        Application::Client
-    );
-    assert_eq!(
-        Application::parse(Some("client_and_server")).unwrap(),
-        Application::ClientAndServer
-    );
-    pyo3::Python::initialize();
-    assert!(Application::parse(Some("server")).is_err());
-    for application in [
-        Application::None,
-        Application::Client,
-        Application::ClientAndServer,
-    ] {
-        let name = application.name();
-        assert_eq!(Application::parse(name).unwrap(), application);
-    }
-}
-
+/// A router with an application parks one port at its start, which goes to
+/// the first stack that takes it; one without parks none.
 #[tokio::test]
-async fn each_share_parks_its_ports_once() {
-    for (application, client, server) in [
-        (Application::None, false, false),
-        (Application::Client, true, false),
-        (Application::ClientAndServer, true, true),
-    ] {
+async fn a_start_parks_one_port() {
+    for application in [false, true] {
         let (started, _links) = started().await;
-        let (mut router, slots) = Slots::split(application, started);
-        assert_eq!(
-            slots.take(Role::Client).is_some(),
-            client,
-            "{application:?}"
-        );
-        assert_eq!(
-            slots.take(Role::Server).is_some(),
-            server,
-            "{application:?}"
-        );
-        assert!(slots.take(Role::Client).is_none());
-        assert!(slots.take(Role::Server).is_none());
+        let (mut router, slot) = Slot::park(application, started);
+        assert_eq!(slot.take().is_some(), application);
+        assert!(slot.take().is_none());
         router.stop().await.unwrap();
     }
 }
@@ -74,8 +39,8 @@ async fn each_share_parks_its_ports_once() {
 #[tokio::test]
 async fn the_wrapped_port_is_the_router_port_and_has_no_link() {
     let (started, _links) = started().await;
-    let (mut router, slots) = Slots::split(Application::Client, started);
-    let mut transport = AppTransport::Router(slots.take(Role::Client).unwrap());
+    let (mut router, slot) = Slot::park(true, started);
+    let mut transport = AppTransport::from(slot.take().unwrap());
     assert!(transport.link().is_none());
     assert!(matches!(transport.as_bip(), Err(Error::Unsupported(_))));
     assert!(transport.bip_transport().is_none());

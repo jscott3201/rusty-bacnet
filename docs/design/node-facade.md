@@ -84,7 +84,7 @@ full `BACnetClient` (2026-11-22).
 | `BipEndpointBuilder` | `bip.rs:60` | `build_session` (`:338`), `build_session_wrapped` (`:352`) |
 | `ScEndpointBuilder` | `sc.rs:67` | `build_loopback_session` (`:285`), `build_hub_session` (`:320`), `connect_hub_session` (`:371`, dials), its `_wrapped` form (`:389`) |
 | `MstpEndpointBuilder<S>` | `mstp.rs:87` | `build_session` (`:394`), `build_session_wrapped` (`:406`) |
-| Router application entity | `crates/bacnet-network/src/router/application.rs` | `into_application_port` (`:240`): one port; `into_application_ports` (`:249`): two, with invoke-ID tracking between them |
+| Router application entity | `crates/bacnet-network/src/router/application.rs` | `into_application_port` (`:240`): one port; its two-port form went with PR 7 (§7) |
 | Python endpoint classes | `crates/rusty-bacnet/src/endpoint/` (5,655 lines); stub `rusty_bacnet.pyi:11498`, `:11906`, `:12207` | 34 to 37 keywords each; `await endpoint.client()`, `await endpoint.server()` |
 
 The three builders differ where they should not: `client_timers` is on
@@ -359,12 +359,12 @@ recipient as the bound link sees it.
 
 ## 7. The router's application entity runs a node
 
-A router gives its application entity out as one port for one stack, or as
-two ports for a client and a server. The two-port form keeps its own table
+A router gave its application entity out as one port for one stack, or as
+two ports for a client and a server. The two-port form kept its own table
 of requests and answers to send each APDU to the right side
 (`application_transactions.rs`, the `Side` split in `application_feed.rs`),
-with a rule that both stacks keep their timeouts under 60 seconds. That is
-the node's classifier written a second time. After PR 7:
+with a rule that both stacks keep their timeouts under 60 seconds. That was
+the node's classifier written a second time. Since PR 7 (#3191):
 
 ```rust
 let started = BACnetRouter::start(ports, RouterOptions::new()).await?;
@@ -373,30 +373,56 @@ let mut node = Node::builder(Prebuilt::new(port)).device(identity).start().await
 ```
 
 - `into_application_ports`, `RouterApplicationPorts`, the `Side` split and
-  `application_transactions.rs` are deleted, and the 60-second rule with
+  `application_transactions.rs` are gone, and the 60-second rule with
   them: the node's coordinator owns the invoke IDs. The reply plans
   (`application_replies.rs`) stay: any stack on the port answers through
   them, along the path a request came by.
 - The node needs nothing new from the port. `RouterApplicationPort` reports
-  the router's networks and links (`application.rs:471`, `:479`), and the
-  session already reads the links for the Protocol_Revision limit
-  (`session.rs:507`). The node's Device is the router's (Clause 6.1).
+  the router's networks and links (`attached_networks`,
+  `attached_data_links`), and the node already reads the links for the
+  Protocol_Revision limit. The node's Device is the router's (Clause 6.1).
+- The port has one queue now, which both roles depend on, so the node must
+  never stop reading it: a server that stops reading fills its own seat, and
+  the client's answers still arrive
+  (`crates/bacnet-endpoint-core/src/endpoint_router_port_tests.rs`).
+- One refusal is new. The port is on every one of the router's networks, so
+  a link address names no one station there, and
+  `NodeBuilder::source_audit_device_binding` is refused at build on it.
+  `source_audit_routed_device_binding` binds a Device by its network.
 
-**PR 7 lands after the Python `BACnetNode` (PR 11), in one PR with
-everything that uses what it deletes:**
+**What Python adds.** A Rust program holds the port itself; a Python program
+holds the router, so the rules of the port's life are the binding's:
 
-- Rust: the tests that pin behaviour on the split move to a node on the one
+- Each `start()` of a `BACnetRouter(..., application=True)` parks one port.
+  The start of a node or of a client takes it, once: a second start, of any
+  stack, raises RuntimeError and says to restart the router.
+- A node's start takes the port where another link opens. What is refused or
+  cancelled before that leaves the port parked. After it the port is spent,
+  also when the start then fails: the objects come back, and the same node
+  starts with them once the router has been restarted.
+- A router has a Network Port per router port, so `.router` refuses the three
+  keywords that describe a node's one Network Port, as `.mstp` does, and
+  says to add each port to `node.server`.
+- `local_address()` is the first router port's address, in the form its own
+  link uses. A Python router has B/IP ports alone, so that is `"ip:port"`.
+- `audit_device_bindings` takes routed addresses only, and `audit_recipient`
+  a Device only. Both are refused at construction, before the port is
+  touched.
+
+**PR 7 landed after the Python `BACnetNode` (PR 11), in one PR with
+everything that used what it deletes:**
+
+- Rust: the tests that pinned behaviour on the split run on a node on the one
   port and are the PR's acceptance tests:
   `crates/bacnet-server/src/server/*router_app*_tests.rs`,
-  `claim_on_router_tests.rs`, `claim_on_link_tests.rs`,
-  `crates/bacnet-integration-tests/tests/router_application_shared.rs` and
-  `crates/bacnet-network/src/router/application_feed_tests.rs`.
-- Python: `BACnetRouter(application=...)` becomes `application: bool =
-  False`. `True` keeps the application entity for one stack:
-  `BACnetNode.router(router, ...)`, which this PR adds, or a
-  `BACnetClient(router=...)`. The two strings and `BACnetServer(router=...)`
-  are removed. `crates/rusty-bacnet/src/router/` and `src/server/mod.rs`,
-  the stub and `tests/test_router_application.py` move in the same PR.
+  `claim_on_router_tests.rs`, `claim_on_link_tests.rs`, and
+  `crates/bacnet-integration-tests/tests/router_application_node.rs` with
+  `router_application_node_roles.rs`. The feed's own tests
+  (`application_feed_tests.rs`) keep what is left of it, its back-pressure.
+- Python: `BACnetRouter(application=...)` is `application: bool = False`.
+  `True` gives the application entity to one stack:
+  `BACnetNode.router(router, ...)`, or a `BACnetClient(transport="router",
+  router=...)`. The two strings and `BACnetServer(router=...)` are removed.
 - Website: `website/src/content/docs/integrate/router.mdx` and
   `website/tests/unit/server-router.test.mjs`, so the PR's merge gate
   includes Docs validation.
@@ -422,7 +448,7 @@ class BACnetNode:
     def mstp(cls, device_instance=None, *, silent=False, serial_port: str,
              mac: int = 1, baud: int = 38400, ...): ...
     @classmethod
-    def router(cls, router: BACnetRouter, device_instance=None, *, silent=False, ...): ...  # PR 7
+    def router(cls, router: BACnetRouter, device_instance=None, *, silent=False, ...): ...  # §7
 
     client: BACnetClient            # always present
     server: BACnetServer | None     # None on a silent node
@@ -479,8 +505,9 @@ that describes a Device, and every Server keyword, raises ValueError.
 `device_uuid` is a link keyword on `.sc`: required there, also with
 `silent=True`, and the Device's UUID when there is one. The three
 certificate-File keywords of `.sc` describe the Device's Network Port, so a
-silent node refuses them. A node on MS/TP has no Network Port object, so
-`.mstp` refuses the keywords that describe one.
+silent node refuses them. A node on MS/TP has no Network Port object, and one
+on a router has one per router port, so `.mstp` and `.router` refuse the
+keywords that describe one.
 
 ### 8.3 Defaults (decision 4)
 
@@ -554,7 +581,7 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | `endpoint.status()`, `.local_address()`, `.broadcast_i_am()`, the three properties | the same on the node; `EndpointStatus` becomes `NodeStatus` |
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `BACnetRouter(application="client")`, `application="client_and_server"` | `application=True` |
-| `BACnetClient(transport="router", router=r)` beside `BACnetServer(transport="router", router=r)` | `BACnetNode.router(r, device_instance)` |
+| `BACnetServer(transport="router", router=r)`, alone or beside a `BACnetClient(transport="router", router=r)` | `BACnetNode.router(r, device_instance)`, with its objects on `node.server` and its requests from `node.client`; the router port's Network Ports from `node.server.add_bip_network_port(...)` |
 
 ## 10. Instruction counts
 

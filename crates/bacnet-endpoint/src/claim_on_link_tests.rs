@@ -6,7 +6,7 @@
 //! needs is tested over a hub link (`tests/sc_port_store.rs`).
 use super::*;
 use crate::Node;
-use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
 use bacnet_server::server::BACnetServer;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::TestTransport;
@@ -71,9 +71,8 @@ async fn a_node_on_a_router_with_a_secure_connect_port_stops_at_23() {
         let started = BACnetRouter::start(ports, RouterOptions::new())
             .await
             .unwrap();
-        let (mut router, RouterApplicationPorts { server, .. }, _) =
-            started.into_application_ports();
-        let result = start(server, claimed).await;
+        let (mut router, port, _) = started.into_application_port();
+        let result = start(port, claimed).await;
         if refused {
             assert!(needs_its_port(result), "{second:?} {claimed}");
         } else {

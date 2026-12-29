@@ -68,12 +68,12 @@ class PeerChainLimitKeywordTests(unittest.TestCase):
         """A limit given off BACnet/SC would do nothing, so any value is
         refused, the default's included; None, the default, is not."""
         port = BipRouterPort(1, interface="127.0.0.1", port=0)
-        for cls, settings, application in (
-                (BACnetClient, {}, "client"),
-                (BACnetServer, {"device_instance": 1}, "client_and_server")):
-            router = {"router": BACnetRouter([port], application=application)}
-            for transport, extra in (("bip", {}), ("ipv6", {}), ("mstp", {}),
-                                     ("router", router)):
+        links = [("bip", {}), ("ipv6", {}), ("mstp", {})]
+        router = {"router": BACnetRouter([port], application=True)}
+        for cls, settings, transports in (
+                (BACnetClient, {}, [*links, ("router", router)]),
+                (BACnetServer, {"device_instance": 1}, links)):
+            for transport, extra in transports:
                 keywords = dict(settings, transport=transport, **extra)
                 with self.subTest(cls=cls.__name__, transport=transport):
                     cls(**keywords, sc_peer_chain_limit=None)

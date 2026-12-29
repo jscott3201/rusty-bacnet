@@ -503,6 +503,10 @@ mod seat;
 #[path = "endpoint_server_seat_tests.rs"]
 mod server_seat;
 
+/// Both seats on a router's application port (#3191).
+#[path = "endpoint_router_port_tests.rs"]
+mod router_port;
+
 /// The server hands the client seat a request it reassembled (#2743).
 #[path = "endpoint_client_copies_tests.rs"]
 mod client_copies;

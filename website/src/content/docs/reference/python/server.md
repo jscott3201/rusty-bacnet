@@ -27,8 +27,8 @@ differs from the transport's, an SC hub that refuses the dial, a Device
 that cannot be prepared (#2748), and a refusal inside the Rust server's
 own startup, such as a transport that will not bind (#2752). Only a
 cancel that lands once the registrations are in the Rust server's
-builder drops them: an SC dial and a router lookup wait before that
-hand-off, while a B/IP, B/IPv6 or MS/TP start hands them over at once.
+builder drops them: an SC dial waits before that hand-off, while a
+B/IP, B/IPv6 or MS/TP start hands them over at once.
 
 Every `add_*` builder checks its object at the call (#2711, #2748):
 instance 4194303 raises BacnetError; an identifier or name the Device or
@@ -159,7 +159,6 @@ BACnetServer(
     sc_control_rate_limit: tuple[int, int] | None = None,
     on_reinitialize: Optional[ReinitializeHandler] = None,
     after_reinitialize: Optional[AfterReinitialize] = None,
-    router: Optional[BACnetRouter] = None,
     protocol_revision: int = 22,
     sc_key_exchange: ScKeyExchangePolicy | None = None,
     sc_peer_chain_limit: int | None = None,
@@ -243,28 +242,6 @@ source out of guesses gets PASSWORD\_FAILURE for the right password
 too until a token comes back. A key it doesn't have, or a value of
 the wrong type, raises TypeError; a negative or oversized integer
 OverflowError; a value out of range ValueError.
-
-`transport="router"` with `router` (a `BACnetRouter` built
-with `application="client_and_server"`): host the device on the
-router's own application entity (#2071), answering at the router's
-address on each of its networks, beside a `BACnetClient` on the
-same router. `start()` takes the server's share from the running
-router, once per router start; before the router starts, or when a
-server already took it, it raises RuntimeError. Confirmed requests
-to the router reach this server, except confirmed COV notifications,
-which go to the client, and confirmed event notifications, which
-reach both with only this server's answer sent; confirmed audit
-notifications reach this server alone. Unconfirmed requests reach
-both. A start refused before the Rust server's own startup, such as
-a Device that cannot be prepared, leaves the share
-for the next start; one that server refuses after it took the share
-spends it, though the registrations come back (#2752). Its
-local broadcasts, such as its I-Am and an unconfirmed event
-notification to a local-broadcast recipient, go to each of the
-router's networks, isolated ports included (#2601); a recipient
-that names one network's number reaches that network alone.
-`apdu_segment_timeout_ms` must be under 60000. `router` without
-`transport="router"`, or the reverse, raises ValueError.
 
 `protocol_revision` (keyword-only, default 22): the
 Protocol\_Revision the device claims, 22, 23 or 24 (#2846). The
@@ -2531,14 +2508,12 @@ counters, for the next call: a `registered_network_port` that names no port or
 differs from the transport's, an SC hub that refuses the dial, a
 Device that cannot be prepared (#2748), and a refusal from the Rust
 server's own start, such as a port already in use or start-up
-validation (#2752). That last kind spends a router's application
-port: start the router again before the next start. A
-cancel gives the registrations back only before they reach the Rust
-server: an SC dial and a router lookup wait before that, while a
-B/IP, B/IPv6 or MS/TP start hands them over at once, so cancelling it
-once it runs drops them. What a cancelled start gives back returns
-when its future is dropped, so an immediate retry can raise "in
-progress" once. A running
+validation (#2752). A cancel gives the registrations back only
+before they reach the Rust server: an SC dial waits before that,
+while a B/IP, B/IPv6 or MS/TP start hands them over at once, so
+cancelling it once it runs drops them. What a cancelled start gives
+back returns when its future is dropped, so an immediate retry can
+raise "in progress" once. A running
 server raises RuntimeError; so do `add_*`, `set_file_*`, Audit
 selection and a second `start()` while a start is in progress. An endpoint's server
 (`await endpoint.server()`) raises RuntimeError: it started with its

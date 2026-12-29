@@ -1,4 +1,4 @@
-//! The four constructors, written by one macro: each link's keywords and
+//! The five constructors, written by one macro: each link's keywords and
 //! the groups every link shares.
 
 use pyo3::prelude::*;
@@ -7,6 +7,7 @@ use super::NodeLink;
 use super::bip::bip_link;
 use super::ipv6::ipv6_link;
 use super::mstp::MstpLinkKeywords;
+use super::router::router_link;
 use super::sc::{ScLinkKeywords, sc_link};
 use crate::node::class::{NodeConfig, PyBACnetNode};
 use crate::node::keywords::{
@@ -71,16 +72,21 @@ fn construct(
 /// required) that `$link` reads into a [`NodeLink`], then the shared
 /// groups. `device_uuid` is a shared Device keyword; a link that has one of
 /// its own (BACnet/SC) says so with `own device_uuid`, lists it among its
-/// link keywords and answers for it ([`NodeLink::device_uuid`]).
+/// link keywords and answers for it ([`NodeLink::device_uuid`]). A link that
+/// is an object the program has already made, a router, is no keyword but
+/// the first argument: `first (name: type)`, in the keywords' place.
 macro_rules! node_constructor {
     ($method:ident, $doc:literal, own device_uuid $link_keywords:tt, $link:expr) => {
-        node_constructor!(@build [] $method, $doc, $link_keywords, $link);
+        node_constructor!(@build [] () $method, $doc, $link_keywords, $link);
+    };
+    ($method:ident, $doc:literal, first ( $first:ident : $ft:ty ), $link:expr) => {
+        node_constructor!(@build [device_uuid] ($first: $ft) $method, $doc, {}, $link);
     };
     ($method:ident, $doc:literal, $link_keywords:tt, $link:expr) => {
-        node_constructor!(@build [device_uuid] $method, $doc, $link_keywords, $link);
+        node_constructor!(@build [device_uuid] () $method, $doc, $link_keywords, $link);
     };
     (
-        @build [$( $uuid:ident )?]
+        @build [$( $uuid:ident )?] ( $( $first:ident : $ft:ty )? )
         $method:ident,
         $doc:literal,
         { $( $lk:ident : $lt:ty $( = $ld:tt )? ),* $(,)? },
@@ -91,6 +97,7 @@ macro_rules! node_constructor {
             #[doc = $doc]
             #[classmethod]
             #[pyo3(signature = (
+                $( $first, )?
                 device_instance=None,
                 *,
                 $( $lk $( = $ld )?, )*
@@ -164,6 +171,7 @@ macro_rules! node_constructor {
             fn $method(
                 _cls: &Bound<'_, pyo3::types::PyType>,
                 py: Python<'_>,
+                $( $first: $ft, )?
                 device_instance: Option<u32>,
                 $( $lk: $lt, )*
                 silent: bool,
@@ -234,7 +242,7 @@ macro_rules! node_constructor {
                 #[pyo3(from_py_with = crate::high_level::watch_subscribe_arg)]
                 watch_subscribe: bool,
             ) -> PyResult<PyBACnetNode> {
-                let link = ($link)(py, $( $lk ),*)?;
+                let link = ($link)(py, $( $first, )? $( $lk ),*)?;
                 let max_apdu = link.max_apdu(max_apdu)?;
                 construct(
                     py,
@@ -489,4 +497,14 @@ node_constructor!(
         .parse()
         .map(|link| NodeLink::Mstp(Box::new(link)))
     }
+);
+
+node_constructor!(
+    router,
+    "A node on `router`, a `BACnetRouter` made with `application=True`: the \
+     router's own Device, with a client beside it. The router starts first, \
+     and one node or client runs on it per router start. See the class docs \
+     for the keywords every link shares.",
+    first(router: PyRef<'_, crate::router::PyBACnetRouter>),
+    |_py, router: PyRef<'_, crate::router::PyBACnetRouter>| router_link(&router)
 );

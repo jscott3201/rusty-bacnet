@@ -298,7 +298,6 @@ impl super::BACnetServer {
             pending_objects: Arc::new(std::sync::Mutex::new(Vec::new())),
             pending_forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
-            router: None,
             reserved: Vec::new(),
         }
     }

@@ -78,6 +78,12 @@ pub trait NodeIngress {
     /// [`LinkReceivers::local_mac`].
     fn link_unicast_facts(&self) -> Option<(MacAddr, GroupDestinations)>;
 
+    /// Whether the transport is a router's application port, which is on
+    /// each of the router's networks
+    /// ([`TransportPort::attached_networks`]), so that a link address alone
+    /// names no station on it (#3191).
+    fn on_a_routers_port(&self) -> bool;
+
     /// Pre-bind B/IP registration capability, with the configured mode.
     fn bip_port(&self) -> Option<BipPort>;
 

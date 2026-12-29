@@ -129,9 +129,8 @@ fn discovery_scope(
             _ => "pass scope=<network number> for its network",
         };
         PyValueError::new_err(format!(
-            "a client on transport='router' is on each of the router's networks, so the \
-             station address '{station}' names no one station for a directed {service}: \
-             {instead}"
+            "a client on a router is on each of the router's networks, so the station \
+             address '{station}' names no one station for a directed {service}: {instead}"
         ))
     };
     let Some(scope) = scope.filter(|scope| !scope.is_none()) else {
@@ -271,8 +270,8 @@ async fn send_who_has(
 /// - `"sc"`: BACnet/SC over TLS WebSocket (requires `sc_hub`, `sc_vmac`,
 ///   `sc_ca_cert`, `sc_client_cert`, `sc_client_key`, and persistent `sc_device_uuid`)
 /// - `"mstp"`: BACnet MS/TP over RS-485 (requires `serial_port`)
-/// - `"router"`: the application entity of `router=`, a `BACnetRouter`
-///   built with `application=` (#2071). Address devices by network, through
+/// - `"router"`: the application port of `router=`, a `BACnetRouter`
+///   built with `application=True` (#2071). Address devices by network, through
 ///   discovery and the `_from_device`/`_to_device` methods: an `ip:port`
 ///   names no one of the router's networks, so a send to one fails. The
 ///   local scope is each of the router's networks (#2601).
@@ -326,7 +325,7 @@ pub struct BACnetClient {
     ipv6_device_instance: Option<u32>,
     /// The MS/TP keywords, `serial_port` included.
     mstp: crate::mstp_py::MstpOptions,
-    /// The router whose application entity `transport="router"` runs on
+    /// The router whose application port `transport="router"` runs on
     /// (#2071).
     router: Option<crate::router::application::RouterApplication>,
     /// Least time between confirmed requests to one destination (#1535).

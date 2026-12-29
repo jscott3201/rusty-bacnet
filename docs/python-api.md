@@ -255,7 +255,8 @@ A client on a link reaches a device behind a router by naming its network:
 `"2:1234"` or `"2:0x05"`, or a `discover(scope=2)` row. The typed calls by
 `address` reach stations on the client's own network only.
 
-A client on a router's application (`transport="router"`) is on each of the
+A client on a router's application (`transport="router"`, or the client of a
+[node there](#a-node-on-the-router)) is on each of the
 router's networks, so every device is on a numbered network, and the local
 scope is each of the router's networks (#2601): a local Who-Is or Who-Has goes
 to every one of them, isolated ports included, and the router passes it no
@@ -1030,9 +1031,9 @@ neither is raised. A read that could read nothing raises.
 
 `BACnetRouter` owns forwarding across configured B/IP networks (Clause 6).
 This source-build API provides B/IP ports, router discovery, copied route
-inspection and counters, three router options, and a client and server on the
-router's own application entity
-([below](#a-client-and-a-server-on-the-router)). Other link types, route
+inspection and counters, three router options, and a node or a client on the
+router's own application port
+([below](#a-node-on-the-router)). Other link types, route
 administration, a wire-control authorizer, and the native router's congestion
 and duplicate-suppression options are outside this binding.
 
@@ -1179,64 +1180,68 @@ one moment, between the router's frames, so a policy denial under `"control"`
 shows with its `denied` (#2843). It raises `RuntimeError` before start and once
 close begins, as the snapshot methods do.
 
-### A client and a server on the router
+### A node on the router
 
 A router is a BACnet node in its own right, at its address on each of its
-networks (Clause 6). The keyword-only `application` argument shares that
-application entity with Python stacks (#2071):
-
-- `application=None`, the default: the router only forwards.
-- `application="client"`: one `BACnetClient` takes everything the router
-  delivers to its application.
-- `application="client_and_server"`: a `BACnetClient` and a `BACnetServer`
-  split it. Confirmed requests to the router reach the server, except
-  confirmed COV notifications, which go to the client, and confirmed event
-  notifications, which reach both with only the server's answer sent;
-  confirmed audit notifications reach the server alone. Unconfirmed requests
-  reach both, and each answer goes to the stack that sent the request.
-
-Build each stack with `transport="router", router=router`. It takes its share
-from the running router when it starts (`async with` for the client,
-`start()` for the server), once per router start.
+networks (Clause 6). `BACnetRouter(..., application=True)` gives that
+application entity out as one port (#2071, #3191), and `BACnetNode.router`
+runs a client and a Device on it; without the keyword the router only
+forwards.
 
 ```python
-from rusty_bacnet import (BACnetClient, BACnetRouter, BACnetServer,
-                          BipRouterPort, ObjectIdentifier, ObjectType,
-                          PropertyIdentifier)
+from rusty_bacnet import (BACnetNode, BACnetRouter, BipRouterPort,
+                          ObjectIdentifier, ObjectType, PropertyIdentifier)
 
+networks = {1: "192.0.2.10", 5: "198.51.100.10"}
 router = BACnetRouter([
-    BipRouterPort(1, interface="192.0.2.10", broadcast_address="192.0.2.255"),
-    BipRouterPort(5, interface="198.51.100.10", broadcast_address="198.51.100.255"),
-], application="client_and_server")
-async with router:
-    hosted = BACnetServer(2071, "Router device", transport="router", router=router)
-    hosted.add_analog_input(0, "Supply temperature", 62, 18.5)
-    await hosted.start()
-    async with BACnetClient(transport="router", router=router) as client:
-        # The router's application is on each of the router's networks,
-        # so its local Who-Is asks networks 1 and 5, and no further.
-        for device in await client.discover():
-            print(device.instance, device.network)
-        value = await client.read_property_from_device(
-            1005, ObjectIdentifier(ObjectType.ANALOG_INPUT, 0),
-            PropertyIdentifier.PRESENT_VALUE)
-    await hosted.stop()
+    BipRouterPort(1, interface=networks[1], broadcast_address="192.0.2.255"),
+    BipRouterPort(5, interface=networks[5], broadcast_address="198.51.100.255"),
+], application=True)
+node = BACnetNode.router(router, 2071, device_name="Router device")
+# One Network Port object for each router port.
+for number, address in networks.items():
+    node.server.add_bip_network_port(number, f"Network {number}",
+                                     network_number=number, ip_address=address)
+node.server.add_analog_input(0, "Supply temperature", 62, 18.5)
+
+async with router, node:
+    # The node is on each of the router's networks, so its local Who-Is
+    # asks networks 1 and 5, and no further.
+    for device in await node.client.discover():
+        print(device.instance, device.network)
+    value = await node.client.read_property_from_device(
+        1005, ObjectIdentifier(ObjectType.ANALOG_INPUT, 0),
+        PropertyIdentifier.PRESENT_VALUE)
 ```
+
+The Device answers at the router's address on each network, on the network a
+request came from. A node is one stack, so confirmed and unconfirmed requests,
+answers and notifications reach its two roles as on
+[any other link](#bacnetnode-one-link-both-roles), and its timeouts have no
+limit from the router. `silent=True` in the Device's place gives a node that
+answers no Who-Is. Give the Device's Network Ports with
+`node.server.add_bip_network_port`, one per router port as above:
+`network_number`, `network_port_instance` and `registered_network_port`
+describe a node's one Network Port and raise `ValueError` here.
+`local_address()` is the first router port's `"ip:port"`; `router.ports()` has
+the others.
 
 The client sends every request through the router's table, so it names each
 device by its network, as a routed device, even on a directly attached
 network. Every reply and I-Am reaches it with the sender's network and MAC
 as its source, so discover devices first and use the `_from_device` and
-`_to_device` methods. A local Who-Is goes to each of the router's networks,
-and a global one out of every port as a global broadcast. A send to an
-`ip:port` names no one of the router's networks: it raises `BacnetError`. A
-request to a
+`_to_device` methods, or name one with a `RoutedTarget`. A local Who-Is goes to
+each of the router's networks, and a global one out of every port as a global
+broadcast. A send to an `ip:port` names no one of the router's networks: it
+raises `BacnetError`. A request to a
 network the router doesn't know yet raises `BacnetTransportError` with errno
 `ENETUNREACH`, and the router starts looking for it; once the route is
-learned, a retry goes. The server answers at the router's address on each
-network.
+learned, a retry goes. Audit bindings name a Device the same way: an
+`audit_device_bindings` address is a `RoutedTarget` or
+`"network:0xMAC"` text, and another one, or an `audit_recipient` that is an
+address, raises `ValueError`.
 
-Every local broadcast either stack sends goes to each of the router's networks,
+Every local broadcast either role sends goes to each of the router's networks,
 isolated ports included, once each (#2601): the server's I-Am, an unconfirmed
 event notification to a local-broadcast recipient and the Who-Is that looks
 for a Device recipient, as well as the client's Who-Is, Who-Has, Who-Am-I and
@@ -1245,18 +1250,32 @@ network alone. A port that can't carry its copy fails the send with its error,
 yet the other networks' copies still go: an error doesn't mean nothing was
 sent.
 
-A stack whose role the router doesn't share raises `ValueError` at
-construction: a server needs `application="client_and_server"`. `router=`
-without `transport="router"` (or the reverse) raises `ValueError` before any
-I/O. On
-a split entity, the client's `apdu_timeout_ms` and the server's
-`apdu_segment_timeout_ms` must be under 60000, since the router forgets a
-request 60 seconds after its last segment, retry or answer. Starting a stack
-before the router, or a second stack of the same role on one router start,
-raises `RuntimeError`. Closing the router ends both shares: each request
-then fails at once with `BacnetStateError` (`state` `"closed"`, also a
-`RuntimeError`), with nothing sent; stop the stacks as usual. A restarted router makes new shares for stacks started
-after it. The router's network-control messages stay internal.
+**One stack per router start.** Each start of the router makes one
+application port, for one node or one client, which takes it when it starts:
+
+- Start the router first. `node.start()` raises `BacnetStateError` while the
+  router doesn't run, and takes nothing.
+- A start refused by its own configuration, or cancelled before it reaches the
+  router, leaves the port for the next start.
+- Once taken, the port is spent: also when that start then fails, and after
+  the node closes. The next start on this router, of this node or another
+  stack, raises `RuntimeError`. Restart the router, with `close()` and
+  `start()`, and start the node again. A failed start gave the objects back;
+  after a run, add them again, as on every link.
+- Close the node before the router; the router forwards on without it. Closing
+  the router first ends the port: each request then fails at once with
+  `BacnetStateError` (`state` `"closed"`, also a `RuntimeError`), with nothing
+  sent, and the node closes as usual.
+
+The router's network-control messages stay internal.
+
+A client alone runs there too: `BACnetClient(transport="router",
+router=router)` takes the port on entry, by the same rules. It asks as the
+node's client does, and no Device answers at the router's address. A node or a
+client on a router without `application=True` raises `ValueError` at
+construction, and so does `router=` without `transport="router"` or the
+reverse. A server alone has no form of its own: it is a node whose client isn't
+used.
 
 ## Enums
 
@@ -5015,33 +5034,30 @@ Async BACnet server that hosts objects and responds to remote requests.
 
 `device_instance` takes 0 to 4194302. Instance 4194303 is reserved, since no
 object may have it (Clause 12.1.1), so the constructor raises `ValueError` for
-it or anything larger (#2171). Every `add_*` builder checks its object at
-the call (see [Builder checks](#builder-checks)): an identifier
-or name the Device or an earlier registration already has raises
-`ValueError`, and instance 4194303 raises `BacnetError`. A repeated
-identifier is refused, not replaced (#2748): register each object once.
-A refused start keeps the registrations, the Audit recipient, the
-forwarders' save counters and the forwarding configuration, so the
-application can correct the fault and start again. `start()` checks first
-what the pending objects and the constructor's settings already show: a
-`registered_network_port` that names no Network Port, one of the wrong
-family, or one whose address or UDP port differs from the transport's raises
-`ValueError`. After that, an SC hub that refuses the dial and a router or
-Device that cannot be prepared are refused with the registrations kept
+it or anything larger (#2171). Every `add_*` builder checks its object at the
+call (see [Builder checks](#builder-checks)): an identifier or name the Device
+or an earlier registration already has raises `ValueError`, and instance
+4194303 raises `BacnetError`. A repeated identifier is refused, not replaced
+(#2748): register each object once. A refused start keeps the registrations,
+the Audit recipient, the forwarders' save counters and the forwarding
+configuration, so the application can correct the fault and start again.
+`start()` checks first what the pending objects and the constructor's settings
+already show: a `registered_network_port` that names no Network Port, one of
+the wrong family, or one whose address or UDP port differs from the
+transport's raises `ValueError`. After that, an SC hub that refuses the dial
+and a Device that cannot be prepared are refused with the registrations kept
 (#2748). A refusal inside the Rust server's own startup keeps them too: its
-builder hands the database back (#2752). That covers a transport that will
-not bind, such as a port another program holds (`BacnetTransportError`), and
-the startup checks of the settings, the Device and the registered port. Such
-a refusal spends a router's application port, so start the router again
-before the next start. Only a cancel loses registrations: one that lands
-once they are in the Rust server's builder drops them with it. An SC dial
-and a router lookup wait before that hand-off; a B/IP, B/IPv6 or MS/TP start
-hands them over at once, so cancelling it once it runs drops them. A running
-server raises `RuntimeError` from `start()`. `add_*`, the `set_file_*`
-calls, Audit selection and a second `start()` raise `RuntimeError` while a
-start is in progress; what a cancelled start gives back returns when the
-cancelled future is dropped on a runtime thread, so a retry straight after a
-cancel can meet that error once. Retry after a moment.
+builder hands the database back (#2752). That covers a transport that will not
+bind, such as a port another program holds (`BacnetTransportError`), and the
+startup checks of the settings, the Device and the registered port. Only a
+cancel loses registrations: one that lands once they are in the Rust server's
+builder drops them with it. An SC dial waits before that hand-off; a B/IP,
+B/IPv6 or MS/TP start hands them over at once, so cancelling it once it runs
+drops them. A running server raises `RuntimeError` from `start()`. `add_*`,
+the `set_file_*` calls, Audit selection and a second `start()` raise
+`RuntimeError` while a start is in progress; what a cancelled start gives back
+returns when the cancelled future is dropped on a runtime thread, so a retry
+straight after a cancel can meet that error once. Retry after a moment.
 
 ### Constructor
 
@@ -5052,13 +5068,12 @@ server = BACnetServer(
     interface="0.0.0.0",
     port=47808,
     broadcast_address="255.255.255.255",
-    transport="bip",             # "bip", "ipv6", "sc", "mstp" or "router"
+    transport="bip",             # "bip", "ipv6", "sc" or "mstp"
     share_port_by_address=False, # keyword-only; B/IP, see "Sharing a port by address"
     share_wildcard_port=False,   # keyword-only; B/IP or B/IPv6, see "Claiming the port"
     bbmd=None,                   # keyword-only; B/IP, see "BBMD and foreign-device modes"
     foreign_device=None,         # keyword-only; B/IP or B/IPv6; not with bbmd
     multicast=None,              # keyword-only; B/IP, see "B/IP multicast"
-    router=None,                 # keyword-only; a BACnetRouter, with transport="router"
     registered_network_port=None, # keyword-only; see "Registered B/IP Network Port"
     # MS/TP options same as BACnetClient (see "MS/TP serial ports");
     # request admission limits: see "Request admission limits"
@@ -8874,10 +8889,13 @@ Two limits:
 
 `BACnetNode` (#2617) runs a full client and, with a Device, a full server on
 one link and one address. It is made by its link's constructor,
-`BACnetNode.bip(...)`, `BACnetNode.ipv6(...)`, `BACnetNode.sc(...)` or
-`BACnetNode.mstp(...)`; `BACnetNode(...)` itself raises `TypeError` naming them. Give `device_instance` for a node with a
-Device, or `silent=True` for a node with none, which answers no Who-Is and
-serves nothing; neither or both raises `ValueError`.
+`BACnetNode.bip(...)`, `BACnetNode.ipv6(...)`, `BACnetNode.sc(...)`,
+`BACnetNode.mstp(...)` or, on a router's own application port,
+`BACnetNode.router(...)` ([A node on the router](#a-node-on-the-router));
+`BACnetNode(...)` itself raises `TypeError` naming them. Give
+`device_instance` for a node with a Device, or `silent=True` for a node with
+none, which answers no Who-Is and serves nothing; neither or both raises
+`ValueError`.
 
 ```python
 node = BACnetNode.bip(1001, interface="192.168.1.10")
@@ -8915,8 +8933,9 @@ A start checks the configuration before it opens the link, so a fault there
 (`reinit_password` without `on_reinitialize`, a source Audit Reporter that was
 not added) dials no hub and opens no serial port. It opens the link before it
 puts the objects in the node's database: on BACnet/SC it reads the TLS files
-and waits for the hub, on MS/TP it opens the serial port. A start that fails
-there, is cancelled there or meets a `close()` there gives the objects back.
+and waits for the hub, on MS/TP it opens the serial port, on a router it takes
+the router's port, which is then spent. A start that fails there, is cancelled
+there or meets a `close()` there gives the objects back.
 One cancelled after that finishes, then stops the run, and its objects are
 spent: add them again before the next start. A cancelled start raises
 `CancelledError`. A start that meets a `close()` while it checks or opens the
@@ -8943,6 +8962,7 @@ keyword of another link, or a prefixed one (`sc_hub=`), is a `TypeError`:
 | `.ipv6(...)` | `interface` (required), `port`, `share_wildcard_port`, `foreign_device` |
 | `.sc(...)` | `hub`, `vmac`, `device_uuid`, `ca_cert`, `client_cert` and `client_key` (required), `heartbeat_interval_ms`, `heartbeat_timeout_ms`, `reconnect`, `failover_hub`, `connect_timeout_ms`, `key_exchange`, `peer_chain_limit`, `hub_name_check`, `hub_key_pins`, `authentication`, `npdu_per_origin_limit`, `control_rate_limit`, `operational_certificate_file`, `issuer_certificate_files`, `certificate_signing_request_file` |
 | `.mstp(...)` | `serial_port` (required), `mac`, `baud`, `max_master`, `max_info_frames`, `extended_frames`, `echo`, `echo_grace_ms`, `transmit_latency_pad_ms`, `usage_timeout_ms`, `reply_timeout_ms` |
+| `.router(router, ...)` | none: the first argument is the `BACnetRouter`, built with `application=True` |
 
 The `.sc` and `.mstp` ones read as `BACnetClient`'s of the same name with
 `sc_` or `mstp_` before it, but for `reconnect` and `serial_port`, which have
@@ -8992,6 +9012,8 @@ On MS/TP, `BACnetNode.mstp(1001, serial_port="/dev/ttyUSB0", mac=3)`:
 - the Device has no Network Port object, so `network_number`,
   `network_port_instance` and `registered_network_port` raise `ValueError`.
 
+A node on a router has one Network Port per router port, so those three
+keywords raise `ValueError` there too.
 `registered_network_port` works on `.bip` and `.ipv6` alone.
 
 A silent node raises `ValueError` for a Device keyword or a server keyword,
@@ -9009,8 +9031,8 @@ On the node itself: `start()`, `close()`, `async with`, `status()` (a
 `NodeStatus` dict: `EndpointStatus`'s keys, with `device_instance` and
 `vendor_id` None on a silent node), `local_address()` (`"ip:port"` on B/IP,
 the VMAC as `"bip6:0x..."` on B/IPv6, the VMAC the link connected with as
-`"xx:xx:xx:xx:xx:xx"` on BACnet/SC, the station in decimal on MS/TP),
-`broadcast_i_am()`, and the
+`"xx:xx:xx:xx:xx:xx"` on BACnet/SC, the station in decimal on MS/TP, the first
+router port's `"ip:port"` on a router), `broadcast_i_am()`, and the
 `device_instance`, `vendor_id` and `protocol_revision` properties (None on a
 silent node). BBMD table reads, frames, I-Am arrivals and foreign
 registration are `node.client`'s calls.

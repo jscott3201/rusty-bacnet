@@ -98,9 +98,9 @@ fn already_started(message: &str) -> PyErr {
 /// - `"sc"`: BACnet/SC over TLS WebSocket (requires `sc_hub`, `sc_vmac`,
 ///   `sc_ca_cert`, `sc_client_cert`, `sc_client_key`, and persistent `sc_device_uuid`)
 /// - `"mstp"`: BACnet MS/TP over RS-485 (requires `serial_port`)
-/// - `"router"`: the server share of `router=`, a `BACnetRouter` built with
-///   `application="client_and_server"` (#2071). The server answers at the
-///   router's address on each of its networks.
+///
+/// A device on a `BACnetRouter`'s own application port is a
+/// `BACnetNode.router(...)` (#3191).
 ///
 /// SC credential paths must be nonempty at construction (ValueError otherwise).
 /// start() loads the files before dialing or draining registrations; local TLS
@@ -189,9 +189,6 @@ pub struct BACnetServer {
     /// Save counters of the forwarders the running server holds, replaced
     /// under the `inner` lock when a start publishes its server.
     forwarder_save_counters: Arc<std::sync::Mutex<Vec<ForwarderSaveCounterEntry>>>,
-    /// The router whose application entity `transport="router"` runs on
-    /// (#2071).
-    router: Option<crate::router::application::RouterApplication>,
     /// The objects a node's start builds beside the Device, its declared
     /// Network Ports (#2617): an `add_*` call is checked against them as
     /// against the Device. Empty on a standalone server.
