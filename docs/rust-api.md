@@ -5204,8 +5204,11 @@ let ack = client
   source unless `with_source(SourceSelection::Port(p))` names one port. With
   that, a station on another of the router's networks may answer through a
   second router on its network, and a server drops that answer to a confirmed
-  request of its own (#3191). Keep the default source, or have the stations
-  reach port `p`'s network through this router.
+  request of its own (#3191). What shows then: the server's request is sent
+  again with each retry and ends unanswered, and
+  `BACnetServer::off_path_answer_drops()` goes up by one for each such answer.
+  Keep the default source, or have the stations reach port `p`'s network
+  through this router.
 - Every APDU the router delivers to its application reaches the client with
   its origin as SNET and SADR. One a router relayed keeps its own; one from a
   device on an attached network gets that network and the device's MAC, so its
