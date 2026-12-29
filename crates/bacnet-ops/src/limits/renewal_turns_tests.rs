@@ -112,7 +112,7 @@ async fn only_a_timeout_is_worth_another_turn() {
     for (result, again) in cases {
         let limits = Arc::new(RequestLimits::new(0));
         let turn = limits.renewals(&at(5, 1)).turn(due_now(3)).await;
-        let wait = turn.ended(result.as_ref().map(|()| ()));
+        let wait = turn.ended(result.as_ref().copied());
         assert_eq!(wait.is_some(), again, "{result:?}");
         drop(wait);
         nothing_left(&limits);

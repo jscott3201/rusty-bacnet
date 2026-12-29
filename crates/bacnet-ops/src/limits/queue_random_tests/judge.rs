@@ -412,9 +412,7 @@ pub(super) fn judge_turns(asked: &[Asked], network: u16, what: &str) {
             }
             Kind::Renewal(..) => {
                 renewals += 1;
-                let other = Some(())
-                    .filter(|_| renewals > RENEWALS)
-                    .and_then(|()| other());
+                let other = (renewals > RENEWALS).then(other).flatten();
                 assert!(other.is_none(), "{what}: {other:?} waits at {one:?}");
             }
         }

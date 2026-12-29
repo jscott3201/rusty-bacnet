@@ -30,7 +30,7 @@ pub(super) struct AtGate<'a>(Option<&'a Queue>);
 
 impl AtGate<'_> {
     /// The request has the gate.
-    fn is_over(mut self) {
+    fn ends(mut self) {
         self.0 = None;
     }
 }
@@ -127,7 +127,7 @@ impl RequestLimits {
         });
         let output = output.await;
         *gave = stands.and_then(|stands| stands.ends()).unwrap_or(*gave);
-        waits.is_over();
+        waits.ends();
         output
     }
 

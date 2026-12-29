@@ -456,7 +456,7 @@ async fn renewals_and_others_have_their_turns_on_any_network() {
         let end = Instant::now() + RUN;
         let asked = run_with(limits, &tasks, Some(subscriptions), plan, &mut rng, RUN).await;
         let of = |network| match network {
-            0 if local > 0 => SECOND / local as u32,
+            0 if local > 0 => SECOND / local,
             6 => ms(500),
             _ => Duration::ZERO,
         };

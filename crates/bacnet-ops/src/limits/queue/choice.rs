@@ -56,7 +56,7 @@ impl Others {
     fn only(key: Key) -> Self {
         let renewal = Some(key).filter(|key| key.rank.is_renewal());
         Self {
-            other: Some(key).filter(|_| renewal.is_none()),
+            other: renewal.is_none().then_some(key),
             renewal,
             own: None,
         }

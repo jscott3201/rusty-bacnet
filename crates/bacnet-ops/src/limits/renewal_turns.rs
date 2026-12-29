@@ -148,7 +148,7 @@ impl Turns {
     /// time.
     async fn comes(&self, asked: &Asked) -> Turn {
         // One that went already is what the others wait for.
-        let until = Some(asked.patient_until).filter(|_| asked.sent == 0);
+        let until = (asked.sent == 0).then_some(asked.patient_until);
         loop {
             if let Some(until) = until {
                 self.gate.trusted(until).await;
