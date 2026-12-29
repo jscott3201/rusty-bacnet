@@ -17,6 +17,7 @@ use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
+use tokio::time::Instant;
 
 use super::hub::Inner;
 use super::hub::first::state_texts;
@@ -46,10 +47,20 @@ pub(super) async fn probe<T: TransportPort + 'static>(
     address: DeviceAddress,
     probes: Probes<u32>,
 ) -> Probed<u32> {
+    there(&inner, &address, &[], &probes).await
+}
+
+/// The same after a request for the points of `asked` went unanswered.
+pub(super) async fn there<T: TransportPort + 'static>(
+    inner: &Inner<T>,
+    address: &DeviceAddress,
+    asked: &[u32],
+    probes: &Probes<u32>,
+) -> Probed<u32> {
     let client = &inner.client;
     let probe = async {
-        match Way::to(client.low_level(), client.limits(), &address, &probes.tries).await {
-            Ok(way) => way.probe(&probes, |_| false).await,
+        match Way::to(client.low_level(), client.limits(), address, &probes.tries).await {
+            Ok(way) => way.probe(probes, |key| asked.contains(key)).await,
             Err(error) => Probed {
                 missed: Vec::new(),
                 end: ProbeEnd::Failed(error),
@@ -57,6 +68,27 @@ pub(super) async fn probe<T: TransportPort + 'static>(
         }
     };
     with_origin(Origin::WatchPoll, probe).await
+}
+
+/// What is found of the point of `process`, whose first read alone just went
+/// unanswered, when it is asked again later: only whether the device is
+/// there.
+pub(super) async fn once<T: TransportPort + 'static>(
+    inner: &Inner<T>,
+    address: &DeviceAddress,
+    process: u32,
+    probes: &Probes<u32>,
+) -> Found<u32> {
+    let given_up = Instant::now();
+    Found {
+        probed: vec![there(inner, address, &[process], probes).await],
+        asked: (vec![process], given_up),
+        rode: false,
+        silent: Vec::new(),
+        mute: Vec::new(),
+        unasked: vec![process],
+        missed: None,
+    }
 }
 
 /// What an ask of a point alone follows: so what it says of the device that

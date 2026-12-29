@@ -317,8 +317,8 @@ async fn a_device_that_is_back_is_polled_at_once() {
         let case = Case::start(3, options, requests).await;
         let leases = case.watch(3);
         wait(EVERY, "started", || leases.iter().all(is_live)).await;
-        // One poll and one probe lost, and the next question answered: the
-        // probe after the wait, or one that the device's own I-Am cues.
+        // One poll and one probe lost, and the next one, after the wait,
+        // answered.
         let losses = usize::from(requests.1) + 2;
         case.lab.silent(|silent| silent.next = losses);
         let from = Instant::now();
@@ -327,7 +327,7 @@ async fn a_device_that_is_back_is_polled_at_once() {
         wait(within, "the last loss", lost).await;
         let from = Instant::now();
         let read = |lease: &Lease| lease.snapshot().updated >= Some(from);
-        let within = case.one + short + 2 * TICK;
+        let within = case.one + case.waits(short) + 2 * TICK;
         wait(within, "read again", || leases.iter().all(read)).await;
         assert!(leases.iter().all(is_live));
         drop(leases);

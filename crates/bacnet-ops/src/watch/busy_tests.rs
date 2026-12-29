@@ -545,8 +545,9 @@ async fn what_answers_again_is_found_between_units(requests: Requests) {
                 }
             };
             // Asked once a minute, one after the other; of a device that
-            // ignores the question, every second time.
-            let device = if ignores { 180 } else { 90 };
+            // ignores the question, every second time, and in vain twice where
+            // one with every attempt goes between.
+            let device = if ignores { 240 } else { 90 };
             tokio::join!(
                 within(&new, 30),
                 within(&object[0], 90),

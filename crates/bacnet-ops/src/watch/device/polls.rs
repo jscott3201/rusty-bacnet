@@ -196,6 +196,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     pub(super) fn polled(&mut self, mut polled: Polled) {
         let checking = self.checking.take();
+        self.search.answered(polled.size);
         let checks = |process: &u32| {
             let checking = checking.as_ref()?;
             let checked = checking.processes.contains(process);
@@ -208,6 +209,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // theirs: given up, or left for the device there to say.
         let foreign = self.poll_identity(&polled);
         if polled.answered.is_some() {
+            self.search.named();
             // Before the request it left unanswered, if that didn't ask: so
             // the question, lost as a probe after that, is doubtful.
             let lost = polled.found.as_ref().filter(|found| !found.rode);

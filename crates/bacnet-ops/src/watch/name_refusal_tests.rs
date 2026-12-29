@@ -44,7 +44,7 @@ pub(super) const HOUR: Duration = Duration::from_secs(3600);
 pub(super) const LATE: Duration = Duration::from_millis(500);
 
 /// The answers that fail the question, each with whether it refuses it.
-const KINDS: [(Failure, bool); 10] = [
+pub(super) const KINDS: [(Failure, bool); 10] = [
     (Failure::UNKNOWN_OBJECT, true),
     (
         Failure::Error(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY),

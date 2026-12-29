@@ -43,8 +43,8 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::{
-    Asked, BatchRow, Batched, Missing, Read, Room, Sending, read_within, riding, rpm_batch, send,
-    size,
+    Asked, BatchRow, Batched, Cut, Missing, Read, Room, Sending, read_within, riding, rpm_batch,
+    send, size,
 };
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{NEVER_STOPPED, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -107,7 +107,7 @@ pub(crate) struct Probes<K> {
     /// others, as one may be why.
     pub(crate) targets: Vec<Ask<K>>,
     /// What it left unanswered when last asked, which comes after all of
-    /// those.
+    /// those, again what the unanswered request asked for last.
     pub(crate) doubtful: Vec<Ask<K>>,
     /// How many unanswered in a row make the device silent.
     pub(crate) count: usize,
@@ -137,11 +137,16 @@ impl<K: Copy + PartialEq> Probes<K> {
     }
 
     /// The probes in order, from the question if `question_first`: those
-    /// targets first that `rank` puts first, but the doubtful after all.
+    /// targets first that `rank` puts first, but the doubtful after all, in
+    /// that order too.
     fn in_order<R: Ord>(&self, question_first: bool, rank: impl Fn(&K) -> R) -> Vec<Ask<K>> {
-        let mut targets: Vec<_> = self.targets.iter().collect();
-        targets.sort_by_key(|target| rank(&target.key));
-        let mut targets = targets.into_iter().chain(&self.doubtful).copied().cycle();
+        let ranked = |targets: &[Ask<K>]| {
+            let mut targets = targets.to_vec();
+            targets.sort_by_key(|target| rank(&target.key));
+            targets
+        };
+        let targets = [ranked(&self.targets), ranked(&self.doubtful)].concat();
+        let mut targets = targets.into_iter().cycle();
         let question = self.question.map(|question| question.ask);
         let turns = (0..self.count).map(|turn| (turn % 2 == 0) == question_first);
         turns
@@ -241,6 +246,11 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         })
     }
 
+    /// The path to the device as it was found first.
+    pub(crate) fn path(&self) -> &Station {
+        &self.path
+    }
+
     /// As many attempts as the device's requests need.
     pub(crate) fn needed(&self) -> Attempts {
         Attempts::Most(self.tries.needed())
@@ -320,6 +330,29 @@ impl<'a, T: TransportPort + 'static> Way<'a, T> {
         let at = (self.device, &path);
         let sending = self.sending(attempts);
         rpm_batch(self.client, sending, at, batch, None).await
+    }
+
+    /// Read `rows` a row at a time, as a batch is whose answer is too large
+    /// ([`super::read`]), up to the first request left unanswered
+    /// ([`Batched::unanswered`]). Each request is sent with `attempts`.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::read`].
+    pub(crate) async fn each<K: Copy>(
+        &self,
+        rows: &[BatchRow<K>],
+        room: Room,
+        attempts: Attempts,
+    ) -> Result<Batched<K>, Error> {
+        let mut rows = rows.to_vec();
+        for row in rows.iter_mut().filter(|row| row.one_by_one > 0) {
+            row.cut = Cut::Before;
+        }
+        let path = path_to(self.client, self.device).await?;
+        let at = (self.device, &path);
+        let sending = self.sending(attempts);
+        read_within(self.client, sending, at, room, &rows, true, &NEVER_STOPPED).await
     }
 }
 

@@ -202,7 +202,8 @@ async fn no_unit_waits_for_a_longer_question() {
 /// more of them and slower ones, without and with subscriptions. The start
 /// asks it once, so its first value is there a timeout after it was read,
 /// each request having waited for the others' polls once, and its other points
-/// follow within a second timeout.
+/// follow within a second timeout. If they are only polled the question rides
+/// with their first reads, and is lost with them once before that.
 #[tokio::test(start_paused = true)]
 async fn an_ignored_question_holds_the_first_value_back_by_one_timeout() {
     let beside = [(1, 0), (5, 200), (10, 500), (20, 500)];
@@ -236,14 +237,20 @@ async fn an_ignored_question_holds_the_first_value_back_by_one_timeout() {
             let has_value = |lease: &Lease| lease.snapshot().updated.is_some();
             // What the others' polls take, one after another.
             let round = late * u32::from(others);
+            // Every attempt of the request with their first reads, the wait
+            // after the first of them, and the probe.
+            let together = match subscribe {
+                true => Duration::ZERO,
+                false => (one + round) * (u32::from(requests.1) + 2) + 3 * one + round,
+            };
             let second = Duration::from_secs(1);
             while !has_value(&leases[0]) {
-                let most = one + 2 * round + second;
+                let most = together + one + 2 * round + second;
                 assert!(from.elapsed() <= most, "{what}");
                 tokio::time::sleep(LATE / 2).await;
             }
             while !leases.iter().all(has_value) {
-                let most = 2 * one + 8 * round + second;
+                let most = together + 2 * one + 8 * round + second;
                 assert!(from.elapsed() <= most, "{what}");
                 tokio::time::sleep(LATE / 2).await;
             }

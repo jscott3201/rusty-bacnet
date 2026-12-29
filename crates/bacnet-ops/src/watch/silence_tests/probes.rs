@@ -1,6 +1,9 @@
 //! What a silent device is asked, one probe after each wait: every second
 //! time which instance it is, so that a device most of whose points are gone
 //! is found soon, and its points in turn.
+//!
+//! Each point starts by itself here ([`texts`]), so the request that finds
+//! the device silent asks for one.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -10,8 +13,8 @@ use bacnet_types::primitives::ObjectIdentifier;
 use tokio::time::Instant;
 
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::ai;
-use super::{Case, EVERY, REQUESTS, Requests, is_live, is_unreachable, polling, values, wait};
+use super::super::test_lab::bv;
+use super::{Case, EVERY, REQUESTS, Requests, is_live, is_unreachable, texts, values, wait};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -36,10 +39,10 @@ const PLACED: [Requests; 2] = [REQUESTS[0], REQUESTS[3]];
 
 /// `inputs` points of a device that answers, and then nothing.
 async fn silent(requests: Requests, inputs: u32, ignores: bool) -> (Case, Vec<Lease>) {
-    let case = Case::start(inputs, polling(), requests).await;
+    let case = Case::start(inputs, texts(), requests).await;
     case.lab.silent(|silent| silent.wildcard = ignores);
     case.lab.strange().await;
-    let leases = case.watch(inputs);
+    let leases = case.watch_texts(1..=inputs);
     wait(MINUTE, "started", || leases.iter().all(is_live)).await;
     tokio::time::sleep(3 * EVERY).await;
     case.lab.quirks.muted.store(true, Ordering::Relaxed);
@@ -49,7 +52,8 @@ async fn silent(requests: Requests, inputs: u32, ignores: bool) -> (Case, Vec<Le
 }
 
 /// The probes that settle the doubt are the question and a point in turn
-/// too, those the lost request asked for last. The question goes first,
+/// too, those the lost request asked for last, and of those never heard the
+/// last watched first. The question goes first,
 /// though the lost request asked it too, if the device answered it before;
 /// and second when it never did and that request asked it, or left it
 /// unanswered.
@@ -68,7 +72,7 @@ async fn the_question_goes_first_unless_it_may_be_why() {
         Ignores,
     }
     let kinds = [
-        (Before::NeverHeard, first(2, 3)),
+        (Before::NeverHeard, first(6, 5)),
         (Before::NeverAsked, second(4, 5, 6)),
         (Before::Answers, first(4, 5)),
         (Before::Ignores, second(4, 5, 6)),
@@ -77,7 +81,7 @@ async fn the_question_goes_first_unless_it_may_be_why() {
     {
         let options = WatchOptions {
             silent_after: 5,
-            ..polling()
+            ..texts()
         };
         let case = Case::start(6, options, requests).await;
         case.lab
@@ -88,7 +92,7 @@ async fn the_question_goes_first_unless_it_may_be_why() {
         let reads = |reads| case.lab.silent(|silent| silent.reads = reads);
         reads(before == Before::NeverHeard);
         let mut from = Instant::now();
-        let leases = case.watch(6);
+        let leases = case.watch_texts(1..=6);
         if before != Before::NeverHeard {
             wait(MINUTE, "started", || leases.iter().all(is_live)).await;
             if before != Before::NeverAsked {
@@ -105,7 +109,7 @@ async fn the_question_goes_first_unless_it_may_be_why() {
         let probes: Vec<_> = lost.take(5).collect();
         let asked = expected.into_iter();
         let asked: Vec<_> = asked
-            .map(|input| vec![input.map_or_else(question, ai)])
+            .map(|input| vec![input.map_or_else(question, bv)])
             .collect();
         assert_eq!(probes, asked, "{before:?}");
         let rode = request.contains(&question());
@@ -151,7 +155,7 @@ async fn every_second_probe_asks_which_instance_it_is() {
         let asked = probes(&case, from);
         let expected = expected.concat().into_iter();
         let expected: Vec<_> = expected
-            .map(|input| input.map_or_else(question, ai))
+            .map(|input| input.map_or_else(question, bv))
             .collect();
         assert_eq!(asked[..expected.len()], expected[..], "ignored: {ignored}");
         drop(leases);
@@ -178,18 +182,18 @@ async fn the_point_that_found_the_silence_is_probed_last() {
         case.lab.silent(|silent| {
             silent.next = 1;
             // The question, the second try, which reads each of the four
-            // properties of a first read, and the subscription are answered;
-            // or nothing is.
-            silent.then = [!second_try; 6].into();
+            // properties of a first read and the two state texts, and the
+            // subscription are answered; or nothing is.
+            silent.then = [!second_try; 8].into();
             silent.then.extend([true; 100]);
         });
-        let leases = case.watch(4);
+        let leases = case.watch_texts(1..=4);
         wait(MINUTE, "silent", || leases.iter().all(is_unreachable)).await;
         let from = Instant::now();
         tokio::time::sleep(10 * MINUTE).await;
         let mut asked = probes(&case, from);
         asked.retain(|asked| *asked != question());
-        let first = |n| asked.iter().position(|asked| *asked == ai(n));
+        let first = |n| asked.iter().position(|asked| *asked == bv(n));
         let (found, expected) = if second_try { (2, 1) } else { (1, 2) };
         assert_eq!(first(expected), Some(0), "{asked:?}");
         assert!(first(found) > first(3), "{asked:?}");
@@ -209,7 +213,7 @@ async fn a_device_is_found_with_its_first_points_gone() {
         let (case, leases) = silent(requests, 28, false).await;
         tokio::time::sleep(Duration::from_secs(after)).await;
         case.lab
-            .silent(|silent| silent.objects = (1..=8).map(ai).collect());
+            .silent(|silent| silent.objects = (1..=8).map(bv).collect());
         case.lab.quirks.muted.store(false, Ordering::Relaxed);
         let from = Instant::now();
         let read = |lease: &Lease| is_live(lease) && lease.snapshot().updated >= Some(from);
@@ -234,7 +238,7 @@ async fn a_device_that_ignores_the_question_is_found_by_its_points() {
             let (case, leases) = if known {
                 silent(requests, POINTS, true).await
             } else {
-                let case = Case::start(POINTS, polling(), requests).await;
+                let case = Case::start(POINTS, texts(), requests).await;
                 case.lab.strange().await;
                 case.lab.quirks.muted.store(true, Ordering::Relaxed);
                 let leases = case.watch(POINTS);
@@ -243,7 +247,7 @@ async fn a_device_that_ignores_the_question_is_found_by_its_points() {
             tokio::time::sleep(10 * MINUTE).await;
             case.lab.silent(|silent| {
                 silent.wildcard = true;
-                silent.objects = (1..=POINTS).filter(|n| *n != alive).map(ai).collect();
+                silent.objects = (1..=POINTS).filter(|n| *n != alive).map(bv).collect();
             });
             case.lab.quirks.muted.store(false, Ordering::Relaxed);
             let point = &leases[alive as usize - 1];

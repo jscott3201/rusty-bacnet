@@ -15,10 +15,25 @@ use super::super::notes::REFUSED_BEFORE;
 use super::super::shared::FirstSample;
 use super::super::support::fills_table;
 use super::presence::Silence;
-use super::{Device, Done, Job, Mode};
+use super::{Device, Done, Job, Mode, Row};
 use crate::client::{failed_locally, unreachable};
 use crate::format::PropertyError;
 use crate::limits::charged;
+
+impl Row {
+    /// A start of the point goes, the device last having named itself as
+    /// `known` says, if it did.
+    pub(super) fn starts(&mut self, known: Option<u32>) {
+        self.alone.restart();
+        if known.is_some() {
+            self.shared.learn(known, true);
+        }
+        self.mode = Mode::Starting;
+        // Nothing reported before stands; what its subscription reports, even
+        // before the start ends, does.
+        self.shared.lock().reference.restart();
+    }
+}
 
 impl<T: TransportPort + 'static> Device<T> {
     /// The job that starts the point of `process`; `None` when it is gone.
@@ -32,8 +47,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let slot = self.may_subscribe(process);
         let name = self.line.may_name();
         let probes = self.probes(self.inner.options.silent_after);
+        let round = self.search.round(process);
         let row = self.rows.get_mut(&process)?;
-        row.alone.restart();
         let asking = Asking {
             attempts: self
                 .line
@@ -43,14 +58,9 @@ impl<T: TransportPort + 'static> Device<T> {
             unsaid: self.line.unsaid(),
             probes,
             mute: row.alone.mute(),
+            round,
         };
-        if known.is_some() {
-            row.shared.learn(known, true);
-        }
-        row.mode = Mode::Starting;
-        // Nothing reported before stands; what its subscription
-        // reports, even before the start ends, does.
-        row.shared.lock().reference.restart();
+        row.starts(known);
         let shared = Arc::clone(&row.shared);
         let address = self.address.clone();
         Some(self.job(async move {
@@ -64,6 +74,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// from its first request.
     pub(super) fn started(&mut self, process: u32, mut started: Started, took: Duration) {
         self.asked_along(started.naming, true);
+        self.search.answered(started.size);
+        let found = started.found.as_ref();
+        let mute = found.is_some_and(|found| !found.mute.is_empty());
         let silence = self.first_unanswered(process, &mut started);
         if self.started_elsewhere(process, &started) {
             return;
@@ -78,6 +91,13 @@ impl<T: TransportPort + 'static> Device<T> {
             self.unconfirmed(process, skipped);
             return;
         }
+        let unread = |error: &Error| unreachable(error) || failed_locally(error);
+        let answered = started.first.as_ref();
+        let answered = answered.is_some_and(|first| !first.as_ref().is_err_and(unread));
+        if silence == Some(Silence::Once) {
+            return self.asked_once(process);
+        }
+        self.searched(process, answered && !mute);
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
@@ -100,9 +120,25 @@ impl<T: TransportPort + 'static> Device<T> {
             return;
         };
         let read_first = first.is_ok();
-        let unread = |error: &Error| unreachable(error) || failed_locally(error);
-        if !first.as_ref().is_err_and(unread) {
+        // While a group is searched the next point may be a silent one too.
+        if answered && self.search.is_over() {
             self.line.starts_whole();
+        }
+        // Nobody watches it any more, so nothing is told of it.
+        if leaving {
+            let held = match started.outcome {
+                Outcome::Asked(Ok(managed)) => {
+                    let events = managed.events();
+                    Some((Box::new(managed), events))
+                }
+                _ => None,
+            };
+            let row = self.rows.remove(&process).expect("looked up above");
+            self.cancel(row, held);
+            if silence == Some(Silence::Object) {
+                self.line.start_lost(took, true);
+            }
+            return;
         }
         let read_at = started
             .read_at
@@ -164,12 +200,6 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         // `None` when nothing was asked: the first read had no answer.
         let refusal = match started.outcome {
-            Outcome::Asked(Ok(managed)) if leaving => {
-                let row = self.rows.remove(&process).expect("looked up above");
-                let events = managed.events();
-                self.cancel(row, Some((Box::new(managed), events)));
-                return;
-            }
             Outcome::Asked(Ok(managed)) => {
                 let events = managed.events();
                 row.mode = Mode::Cov(Box::new(managed), events);
@@ -201,11 +231,6 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         row.capped = capped;
         lost |= unanswered;
-        if leaving {
-            let row = self.rows.remove(&process).expect("looked up above");
-            self.cancel(row, None);
-            return;
-        }
         row.mode = Mode::Polled;
         if read_first {
             // The first read stands in for a poll.

@@ -16,8 +16,12 @@ use tokio::time::Instant;
 
 use super::{RP, RPM, SUBSCRIBE_COV, SUBSCRIBE_COV_PROPERTY};
 
+/// Says of a read whether it goes unanswered: [`Noted::lost`] is that for all
+/// other reasons.
+pub(in crate::watch) type Loses = Box<dyn FnMut(&Noted) -> bool + Send>;
+
 /// What the device leaves unanswered: nothing, by default.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(in crate::watch) struct Silent {
     /// Every request that names one of these objects.
     pub(in crate::watch) objects: Vec<ObjectIdentifier>,
@@ -42,8 +46,12 @@ pub(in crate::watch) struct Silent {
     pub(in crate::watch) next: usize,
     /// Those after them, one by one: whether each is.
     pub(in crate::watch) then: VecDeque<bool>,
+    /// Every read this says so of, besides the rest.
+    pub(in crate::watch) by: Option<Loses>,
     /// What went unanswered so far.
     pub(in crate::watch) lost: Vec<Lost>,
+    /// Once `Some`, every read since, answered or not.
+    pub(in crate::watch) reads_noted: Option<Vec<Noted>>,
 }
 
 /// A request the device left unanswered.
@@ -53,6 +61,19 @@ pub(in crate::watch) struct Lost {
     pub(in crate::watch) service: u8,
     /// The objects it named, in order.
     pub(in crate::watch) objects: Vec<ObjectIdentifier>,
+}
+
+/// A read sent to the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::watch) struct Noted {
+    pub(in crate::watch) at: Instant,
+    pub(in crate::watch) service: u8,
+    /// The octets of its service data.
+    pub(in crate::watch) octets: usize,
+    /// Each object it named, in order, and how many properties of it.
+    pub(in crate::watch) objects: Vec<(ObjectIdentifier, usize)>,
+    /// It was left unanswered.
+    pub(in crate::watch) lost: bool,
 }
 
 /// What a request names: each object, and the properties read of it.
@@ -114,7 +135,22 @@ impl Silent {
             }
             None => self.then.pop_front().unwrap_or(false),
         };
-        let lost = objects || above || together || next || (read && self.reads);
+        let mut lost = objects || above || together || next || (read && self.reads);
+        if read && (self.by.is_some() || self.reads_noted.is_some()) {
+            let objects = named.iter().map(|(object, asked)| (*object, asked.len()));
+            let mut noted = Noted {
+                at: Instant::now(),
+                service,
+                octets: data.len(),
+                objects: objects.collect(),
+                lost,
+            };
+            lost |= self.by.as_mut().is_some_and(|by| by(&noted));
+            noted.lost = lost;
+            self.reads_noted
+                .iter_mut()
+                .for_each(|all| all.push(noted.clone()));
+        }
         if lost {
             self.lost.push(Lost {
                 at: Instant::now(),

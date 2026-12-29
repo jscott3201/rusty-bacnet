@@ -578,6 +578,13 @@ impl<T: TransportPort + 'static> Device<T> {
         client.batch_missed(&self.address, size, &self.splits.tester)
     }
 
+    /// Whether the device never answers the point of `process` in one request
+    /// with some others.
+    pub(super) fn halves(&self, process: u32) -> bool {
+        let mut halved = self.splits.halved.iter();
+        halved.any(|split| split.points.has(process))
+    }
+
     /// Whether the point of `process` is read with others.
     fn is_read(&self, process: u32) -> bool {
         self.rows.get(&process).is_some_and(|row| {

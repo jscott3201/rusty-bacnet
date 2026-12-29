@@ -24,6 +24,7 @@ use crate::device::test_bus::failure::Failure;
 mod first;
 mod heavy;
 mod routed;
+mod together;
 mod wide;
 
 /// A run's seed and its last phase.

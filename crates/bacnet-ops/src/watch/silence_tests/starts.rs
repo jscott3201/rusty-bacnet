@@ -1,5 +1,8 @@
 //! The starts of points that never answer, ahead of others that do: they
 //! don't hold up the polls, and the others start as soon as that allows.
+//!
+//! Each point has a start of its own here, as it reads state texts; those of
+//! points that share one are in [`first_reads`](super::first_reads).
 
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
@@ -8,11 +11,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::super::PointOptions;
 use super::super::hub::{Lease, WatchOptions};
-use super::super::test_lab::{Lost, RP, RPM, ai, settle};
+use super::super::test_lab::{Lost, RP, RPM, bv, settle};
 use super::{
-    Case, EVERY, REQUESTS, Requests, TICK, is_live, is_unreachable, live, polling, unanswered, wait,
+    Case, EVERY, REQUESTS, Requests, TICK, is_live, is_unreachable, live, texts, unanswered, wait,
 };
 
 /// The client's defaults: a timeout of 6 s, and three retries.
@@ -43,14 +45,14 @@ impl Start {
     ) -> Self {
         let options = WatchOptions {
             poll_every: every,
-            ..polling()
+            ..texts()
         };
         let case = Case::start(points, options, requests).await;
         case.lab.strange().await;
         case.lab
-            .silent(|quirk| quirk.objects = silent.clone().map(ai).collect());
+            .silent(|quirk| quirk.objects = silent.clone().map(bv).collect());
         Self {
-            leases: case.watch(points),
+            leases: case.watch_texts(1..=points),
             case,
             silent,
         }
@@ -203,7 +205,7 @@ async fn no_poll_waits_for_a_second_silent_start() {
 /// When each request that asks for point `n` alone was lost, and how often
 /// it was sent, a timeout of `one` apart.
 fn attempts(lost: &[Lost], n: u32, one: Duration) -> Vec<(Instant, usize)> {
-    let of: Vec<_> = lost.iter().filter(|lost| lost.objects == [ai(n)]).collect();
+    let of: Vec<_> = lost.iter().filter(|lost| lost.objects == [bv(n)]).collect();
     let again =
         |first: &&Lost, then: &&Lost| first.service == then.service && then.at - first.at <= one;
     let runs = of.chunk_by(again);
@@ -217,7 +219,7 @@ fn attempts(lost: &[Lost], n: u32, one: Duration) -> Vec<(Instant, usize)> {
 #[tokio::test(start_paused = true)]
 async fn a_start_after_a_lost_one_has_the_attempts_the_device_needs() {
     let start = Start::new(9, 2..=4, SELDOM, DEFAULTS).await;
-    start.case.lab.silent(|quirk| quirk.objects.push(ai(6)));
+    start.case.lab.silent(|quirk| quirk.objects.push(bv(6)));
     start.case.lab.quirks.late.lock().unwrap().all = start.case.one * 3 / 2;
     let from = Instant::now();
     let healthy = [1, 5, 7, 8, 9].map(|n| &start.leases[n - 1]);
@@ -264,14 +266,13 @@ async fn a_start_after_a_poll_has_the_attempts_that_poll_needed() {
 /// with it, behind it, is a short one again.
 #[tokio::test(start_paused = true)]
 async fn a_start_long_after_a_lost_one_has_every_attempt() {
-    let case = Case::start(5, polling(), DEFAULTS).await;
+    let case = Case::start(5, texts(), DEFAULTS).await;
     case.lab
-        .silent(|quirk| quirk.objects = (2..=5).map(ai).collect());
-    let first = case.watch(3);
+        .silent(|quirk| quirk.objects = (2..=5).map(bv).collect());
+    let first = case.watch_texts(1..=3);
     let from = Instant::now();
     tokio::time::sleep(HOUR).await;
-    let later = [4, 5].map(|n| (case.lab.object(ai(n)), PointOptions::default()));
-    let later = case.lab.hub.watch_all(later.into()).unwrap();
+    let later = case.watch_texts(4..=5);
     wait(5 * MINUTE, "lost", || later.iter().all(unanswered)).await;
     let lost = case.lab.lost(from);
     let sent = [2, 3, 4, 5].map(|n| attempts(&lost, n, case.one)[0].1);
@@ -308,22 +309,21 @@ async fn a_start_after_a_silence_has_every_attempt() {
 /// and not only four asks later.
 #[tokio::test(start_paused = true)]
 async fn a_start_of_a_point_just_heard_has_every_attempt() {
-    let case = Case::start(4, polling(), DEFAULTS).await;
+    let case = Case::start(4, texts(), DEFAULTS).await;
     let lab = &case.lab;
-    lab.silent(|quirk| quirk.objects = (2..=4).map(ai).collect());
+    lab.silent(|quirk| quirk.objects = (2..=4).map(bv).collect());
     let from = Instant::now();
-    let first = case.watch(2);
+    let first = case.watch_texts(1..=2);
     // Its start's two, and three alone.
     let asked = |n| attempts(&lab.lost(from), n, case.one);
     wait(5 * MINUTE, "asked", || asked(2).len() == 5).await;
     tokio::time::sleep(case.one).await;
-    lab.silent(|quirk| quirk.objects.retain(|object| *object != ai(2)));
-    lab.quirks.late.lock().unwrap().object = Some((ai(2), case.one * 3 / 2));
+    lab.silent(|quirk| quirk.objects.retain(|object| *object != bv(2)));
+    lab.quirks.late.lock().unwrap().object = Some((bv(2), case.one * 3 / 2));
     // The next ask is out, and two that never answer arrive.
     let healed = Instant::now();
     wait(5 * MINUTE, "asked again", || lab.sent(RP, healed) > 0).await;
-    let more = [3, 4].map(|n| (case.lab.object(ai(n)), PointOptions::default()));
-    let more = lab.hub.watch_all(more.into()).unwrap();
+    let more = case.watch_texts(3..=4);
     let within = 2 * EVERY + case.budget + 7 * case.one;
     wait(within, "live", || is_live(&first[1])).await;
     assert!(more.iter().all(unanswered), "it was behind them");
@@ -404,7 +404,7 @@ async fn an_early_try_comes_back_with_an_answer() {
 
     start.case.lab.silent(|quirk| quirk.objects.clear());
     wait(2 * SELDOM, "back", || is_live(point)).await;
-    start.case.lab.silent(|quirk| quirk.objects = vec![ai(2)]);
+    start.case.lab.silent(|quirk| quirk.objects = vec![bv(2)]);
     wait(2 * SELDOM, "unanswered", || unanswered(point)).await;
     let found = Instant::now();
     tokio::time::sleep(SELDOM / 2).await;
@@ -453,9 +453,9 @@ async fn a_lost_subscription_holds_up_no_start_that_is_over_in_time() {
     let case = Case::start(3, options, DEFAULTS).await;
     let sent = DEFAULTS.1 + 1;
     case.lab.quirks.swallow_cov.store(sent, Ordering::Relaxed);
-    case.lab.silent(|quirk| quirk.objects = vec![ai(2)]);
+    case.lab.silent(|quirk| quirk.objects = vec![bv(2)]);
     let from = Instant::now();
-    let leases = case.watch(3);
+    let leases = case.watch_texts(1..=3);
     let took = wait(SELDOM, "started", || is_live(&leases[2])).await;
     let within = 2 * case.budget + case.one;
     assert!((within..=within + TICK).contains(&took), "{took:?}");
@@ -478,8 +478,8 @@ async fn no_poll_waits_for_a_point_that_answers_again() {
             ..WatchOptions::default()
         };
         let case = Case::start(2, options, DEFAULTS).await;
-        case.lab.silent(|quirk| quirk.objects = vec![ai(2)]);
-        let leases = case.watch(2);
+        case.lab.silent(|quirk| quirk.objects = vec![bv(2)]);
+        let leases = case.watch_texts(1..=2);
         wait(10 * EVERY, "known", || unanswered(&leases[1])).await;
         let late = Duration::from_secs(late);
         case.lab.quirks.late.lock().unwrap().all = late;

@@ -56,6 +56,7 @@ mod alone;
 #[cfg(test)]
 mod bare;
 mod follow;
+mod groups;
 mod identity;
 mod job;
 mod missing;
@@ -83,6 +84,7 @@ use tokio::time::Instant;
 use super::Why;
 use super::asks;
 use super::hub::{Inner, Phase, Source};
+use super::jobs::group::Grouped;
 use super::jobs::{self, Answer, CancelEnd, Polled, Started};
 use super::shared::{Arrival, DeviceSlot, Running, Shared};
 use crate::client::batch::isolate::Probed;
@@ -184,6 +186,8 @@ enum Holder {
 
 enum Done {
     Started(u32, Box<Started>),
+    /// The start of several points in one request ([`groups`]).
+    Grouped(Box<Grouped>),
     /// The cancel of a process's subscription ended, as it did.
     Cancelled(u32, Holder, CancelEnd),
     Polled(Polled),
@@ -231,6 +235,8 @@ struct Device<T: TransportPort + 'static> {
     lingering: slots::Lingering,
     /// The points it never answers in one request ([`splits`]).
     splits: splits::Splits,
+    /// The first reads of several points it left unanswered ([`groups`]).
+    search: groups::Search,
 }
 
 /// Run `device`'s points until it has none left.
@@ -255,6 +261,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         checking: None,
         lingering: slots::Lingering::new(lifetime, left.unwrap_or_default()),
         splits: splits::Splits::default(),
+        search: groups::Search::default(),
     };
     let mut job: Option<Job> = None;
     // Told of silent devices behind the same router that answer again.
@@ -466,12 +473,14 @@ impl<T: TransportPort + 'static> Device<T> {
     /// then a queued op, then a poll of its polled points and the check
     /// reads due, and last a point asked alone ([`alone`]); once a start or
     /// a cancel went unanswered, the others may have to wait for the next
-    /// poll ([`Device::starts_wait`]). On a silent device the ops go but
+    /// poll ([`Device::starts_wait`]), and so they do while a group is
+    /// searched ([`Device::search_waits`]). On a silent device the ops go but
     /// starts and cancels, then its probe once the wait is over, or, the one
     /// before that unanswered, a cancel; with no points left the cancels end
     /// without a request ([`slots`]).
     fn launch(&mut self) -> Option<Job> {
         self.cancels_first();
+        self.search_left();
         // With none waiting, a later start holds up no other.
         if !self.ops.iter().any(|op| matches!(op, Op::Start(_))) {
             self.line.starts_whole();
@@ -480,11 +489,11 @@ impl<T: TransportPort + 'static> Device<T> {
             self.drop_cancels();
         }
         if self.line.is_silent() {
-            if let Some(op) = self.take_op(|op| !op.waits()) {
+            if let Some(op) = self.take_op(|_, op| !op.waits()) {
                 return self.run(op);
             }
             if self.cancel_goes()
-                && let Some(op) = self.take_op(|op| matches!(op, Op::Cancel { .. }))
+                && let Some(op) = self.take_op(|_, op| matches!(op, Op::Cancel { .. }))
             {
                 return self.run(op);
             }
@@ -493,14 +502,18 @@ impl<T: TransportPort + 'static> Device<T> {
         if let Some(job) = self.probe_job() {
             return Some(job);
         }
+        let mut polled = false;
         loop {
-            let held = self.starts_wait();
-            if let Some(op) = self.take_op(|op| !held || !op.waits()) {
+            let held = self.starts_wait() || (!polled && self.search_waits());
+            if let Some(op) =
+                self.take_op(|device, op| (!held || !op.waits()) && device.has_turn(op))
+            {
                 return self.run(op);
             }
             if let Some(job) = self.poll_job() {
                 return Some(job);
             }
+            polled = true;
             // Nothing to poll at this instant: what waited for it goes.
             if !held || self.starts_wait() {
                 return self.gap_job().or_else(|| self.early_job());
@@ -509,8 +522,8 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Take the first op queued that `goes`.
-    fn take_op(&mut self, goes: impl Fn(&Op) -> bool) -> Option<Op> {
-        let at = self.ops.iter().position(goes)?;
+    fn take_op(&mut self, goes: impl Fn(&Self, &Op) -> bool) -> Option<Op> {
+        let at = self.ops.iter().position(|op| goes(self, op))?;
         self.ops.remove(at)
     }
 
@@ -519,7 +532,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn run(&mut self, op: Op) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         match op {
-            Op::Start(process) => self.start_job(process),
+            Op::Start(process) => self.group_job(process).or_else(|| self.start_job(process)),
             Op::Locate(instance) => {
                 let address = self.address.clone();
                 Some(self.job(async move {
@@ -553,6 +566,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let went = went.unwrap_or_else(Instant::now);
         match done {
             Done::Started(process, started) => self.started(process, *started, went.elapsed()),
+            Done::Grouped(grouped) => self.grouped(*grouped),
             Done::Cancelled(process, holder, ended) => {
                 self.lingering
                     .cancelled(process, ended == CancelEnd::Answered);

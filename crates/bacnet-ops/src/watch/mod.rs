@@ -30,7 +30,8 @@
 //! SubscribeCOVProperty for one property) through the client's managed
 //! subscriptions, which renew it before it lapses. Points the device won't
 //! subscribe are polled instead, all of a device's together in batched
-//! ReadPropertyMultiple requests.
+//! ReadPropertyMultiple requests. The first reads of points that are only
+//! polled go in such batches too (#3254).
 //!
 //! A request a device leaves unanswered is followed by a probe, one small
 //! read of something else (#3188). Unanswered too, the device is silent:
@@ -42,7 +43,9 @@
 //! unreachable alone ([`Why::Unanswered`]) and asked for alone until it
 //! answers. When every one answers, twice in a row, the client asks that
 //! device for less at a time; or, if it answered a request as large before
-//! that one, the watch asks for those points in two.
+//! that one, the watch asks for those points in two. The points of a first
+//! read left unanswered are read one at a time as well, behind the others
+//! that wait, and none is unreachable alone before it was asked twice.
 //!
 //! One request at a time goes to a network behind a router. So the hub sends
 //! one attempt a turn there, and its requests that may go unanswered leave the

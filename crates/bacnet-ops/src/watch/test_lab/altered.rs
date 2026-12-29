@@ -3,22 +3,26 @@
 //! sends them in another order than asked.
 
 use bacnet_encoding::npdu::{decode_npdu, encode_npdu};
+use bacnet_encoding::primitives::encode_app_object_id;
 use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleACK};
 use bacnet_transport::port::ReceivedNpdu;
+use bacnet_types::enums::ObjectType;
 use bytes::BytesMut;
 
 use super::link::is_ack_of;
-use super::{Quirks, RPM};
+use super::{Quirks, RPM, oid};
 
 /// What is done to an answer's results.
 pub(in crate::watch) type Alter = fn(&mut Vec<ReadAccessResult>);
 
-/// `npdu` as [`Quirks::alter_rpm`] and [`Quirks::unnamed`] have it: changed
-/// when it is an answer to an RPM, else as it came.
+/// `npdu` as [`Quirks::alter_rpm`], [`Quirks::unnamed`] and
+/// [`Quirks::named`] have it: changed when it is an answer to an RPM, else as
+/// it came.
 pub(super) fn rpm(quirks: &Quirks, mut npdu: ReceivedNpdu) -> ReceivedNpdu {
     let alter = *quirks.alter_rpm.lock().unwrap();
     let unnamed = quirks.unnamed.lock().unwrap();
-    if alter.is_none() && unnamed.row.is_none() {
+    let named = *quirks.named.lock().unwrap();
+    if alter.is_none() && unnamed.row.is_none() && named.is_none() {
         return npdu;
     }
     if !is_ack_of(&npdu, 3, RPM) {
@@ -31,6 +35,9 @@ pub(super) fn rpm(quirks: &Quirks, mut npdu: ReceivedNpdu) -> ReceivedNpdu {
     if let Some(alter) = alter {
         alter(&mut ack.list_of_read_access_results);
     }
+    if let Some(named) = named {
+        name(&mut ack.list_of_read_access_results, named);
+    }
     unnamed.fail_row(&mut ack.list_of_read_access_results);
     let mut altered = BytesMut::from(&apdu[..3]);
     ack.encode(&mut altered).unwrap();
@@ -39,4 +46,21 @@ pub(super) fn rpm(quirks: &Quirks, mut npdu: ReceivedNpdu) -> ReceivedNpdu {
     encode_npdu(&mut frame, &answer).unwrap();
     npdu.npdu = frame.freeze();
     npdu
+}
+
+/// The device's own row, if `results` start with it, names it `instance`: it
+/// was asked which it is by the wildcard instance.
+fn name(results: &mut [ReadAccessResult], instance: u32) {
+    let first = results.first_mut();
+    let device =
+        |of: &&mut ReadAccessResult| of.object_identifier.object_type() == ObjectType::DEVICE;
+    let Some(first) = first.filter(device) else {
+        return;
+    };
+    first.object_identifier = oid(ObjectType::DEVICE, instance);
+    for element in &mut first.list_of_results {
+        let mut value = BytesMut::new();
+        encode_app_object_id(&mut value, &first.object_identifier);
+        element.property_value = element.property_value.is_some().then(|| value.freeze());
+    }
 }

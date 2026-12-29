@@ -13,7 +13,8 @@
 //! the device won't subscribe are polled, all of a device's together in
 //! batched ReadPropertyMultiple requests (the batches
 //! [`Device::read_many`](crate::Device::read_many) reads in), never faster
-//! than [`WatchOptions::poll_floor`]. Later leases on the point share the
+//! than [`WatchOptions::poll_floor`]. Points that will only be polled have
+//! their first reads in such batches too (#3254). Later leases on the point share the
 //! entry; the last one dropped stops it, and the scheduler cancels its
 //! subscription. A listener joining while the last one leaves gets either
 //! the running entry or a new one with its own subscriber process

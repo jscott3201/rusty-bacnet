@@ -269,10 +269,14 @@ async fn a_point_of_a_slow_device_is_found_where_its_polls_leave_no_room() {
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
     let leases = case.watch(3);
     let others = [&leases[0], &leases[2]];
-    wait(5 * MINUTE, "known", || {
+    // The request for all three is lost with the one, and its probe comes too
+    // late: silent, the device is found by the first probe with every attempt.
+    wait(6 * MINUTE, "known", || {
         unanswered(&leases[1]) && others.into_iter().all(is_live)
     })
     .await;
+    // The polls that waited for it go first.
+    tokio::time::sleep(EVERY + late).await;
     case.lab.silent(|silent| silent.objects.clear());
     // Four asks, each after a wait of a minute at most and a poll.
     let within = 4 * (MINUTE + EVERY + late + 2 * case.one) + 2 * late;
@@ -302,7 +306,7 @@ async fn a_silent_object_takes_little_of_a_slow_devices_time() {
     case.lab.quirks.late.lock().unwrap().all = late;
     case.lab.silent(|silent| silent.objects = vec![ai(2)]);
     let leases = case.watch(3);
-    wait(5 * MINUTE, "known", || unanswered(&leases[1])).await;
+    wait(6 * MINUTE, "known", || unanswered(&leases[1])).await;
     // A wait of a minute at most from here on.
     tokio::time::sleep(5 * MINUTE).await;
     let from = Instant::now();

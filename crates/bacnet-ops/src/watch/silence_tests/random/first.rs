@@ -4,11 +4,15 @@
 //! behind the silent ones have their first values within a time that is no
 //! matter of the interval, and one taken for silent by mistake is asked
 //! again soon.
+//!
+//! Each point starts by itself here, as it reads state texts. Those that
+//! share a request are in [`together`](super::together).
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use super::super::super::PointOptions;
+use super::super::super::test_lab::bv;
+use super::super::texts;
 use super::*;
 
 const SEEDS: Range<u64> = 0..60;
@@ -86,7 +90,7 @@ async fn run((seed, _): Run) {
         subscribe: subscribed > 0,
         max_subscriptions: (subscribed > 0).then_some(subscribed),
         poll_every: every,
-        ..values()
+        ..texts()
     };
     let points = u32::try_from(inputs).unwrap();
     let mut case = Case::start(points, options, requests).await;
@@ -107,7 +111,7 @@ async fn run((seed, _): Run) {
     let answered = rng.below(3 * inputs);
     let lost = [0, 1, 1 + rng.below(tries + 2)][rng.below(3)];
     case.lab.silent(|silent| {
-        silent.objects = dead.iter().map(|input| ai(*input)).collect();
+        silent.objects = dead.iter().map(|input| bv(*input)).collect();
         silent.then = [vec![false; answered], vec![true; lost]].concat().into();
     });
     let what = format!(
@@ -115,8 +119,7 @@ async fn run((seed, _): Run) {
          {manner:?}, dead {dead:?}, {lost} lost after {answered}"
     );
     println!("{what}");
-    let watched = (1..=points).map(|input| (case.lab.object(ai(input)), PointOptions::default()));
-    let leases = case.lab.hub.watch_all(watched.collect()).unwrap();
+    let leases = case.watch_texts(1..=points);
     let healthy: Vec<&Lease> = leases
         .iter()
         .zip(1..)

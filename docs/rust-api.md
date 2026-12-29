@@ -15352,13 +15352,49 @@ that never answers doesn't hold up the others for long. The points it didn't
 come to keep their state and go first in the next poll. `Device::read_many`
 doesn't do any of this.
 
-Nor does one hold up the first values of the points behind it for long. Its
-first read goes with the client's retries, and those of the points waiting
-behind it only as often as the device's requests need, until one is answered;
-each is then asked for once more alone. The next start follows at once if one like it
-would end before the next poll, and after that poll if not. With the default
-settings, eight such points in front of all the others hold those up for about
-two minutes, whatever the poll interval.
+**First reads share requests (#3254).** Points that are only polled
+(`with_subscribe(false)`, a device that refused COV, or a point beyond
+`with_max_subscriptions`) have their first reads sent together, as many in a
+ReadPropertyMultiple as in a poll. 50 points with two properties each take 4
+requests and not 50. A point that is to be subscribed, or whose state texts
+are read, starts by itself. Each point says what it would say after a read of
+its own: an object the device doesn't have, or a property it doesn't know, is
+an error of that point and of no other. A request that the device refuses as a
+whole is sent once more without the question which instance the device is, if it
+asked that, and then its points are read one at a time. A device that says it
+doesn't know the service gets no second request for several points.
+
+A first read left unanswered doesn't hold up the others for long either. If a
+probe finds the device there, the points of that request are asked for one at a
+time:
+
+- **Once each, by ReadPropertyMultiple.** Those that answer have their value.
+- **Once more, by ReadProperty,** for those that didn't. Only a point silent
+  both times is `Unreachable` for `Why::Unanswered`, so one lost answer never
+  makes it so.
+
+Each of these rounds goes behind what waits as it is due, so the other requests
+go first, and watches added later hold up neither round. After two requests in
+a row left unanswered, their points are asked for once each before anything
+else, as the size may be at fault: if all of them answer, the client asks that
+device for less at a time, as after a poll. The first request that goes
+unanswered was sent with the client's retries, and those after it only as often
+as the device's requests need. A poll that is due goes before the next of these
+asks, and one that may go unanswered waits for the poll if it can't end before
+it, so none makes a poll late by more than one ask.
+
+With the default settings and two properties a point, eight silent points among
+the first 16 of 50 hold up the healthy ones of that request for 72 s (24 s for
+the request, and 6 s for each of the eight) and the others for 24 s. Eight
+spread over all four requests of 52 points hold some up for 90 s. The rate of
+the client's requests, and polls that fall due meanwhile, add to that. A device
+that drops every ReadPropertyMultiple without a word, and answers ReadProperty,
+is slow to start: each of its points is asked for in vain first, so with these
+settings 20 points have their first values after 168 s, 50 after 360 s and 200
+after about 21 minutes. One that refuses the service with an answer isn't.
+Points that start by themselves are asked for one at a time from the first:
+eight silent ones in front of all the others hold those up for about two
+minutes.
 
 **Slower devices.** These times hold for a device that answers within one APDU
 timeout; for one, no other point waits longer than the poll interval and one
