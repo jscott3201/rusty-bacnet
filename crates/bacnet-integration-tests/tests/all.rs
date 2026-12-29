@@ -62,8 +62,10 @@ mod network_number_answers;
 mod pics_source;
 #[path = "router_application.rs"]
 mod router_application;
-#[path = "router_application_shared.rs"]
-mod router_application_shared;
+#[path = "router_application_node.rs"]
+mod router_application_node;
+#[path = "router_application_node_roles.rs"]
+mod router_application_node_roles;
 #[path = "router_discovery.rs"]
 mod router_discovery;
 #[path = "sc_lab_pki_source.rs"]

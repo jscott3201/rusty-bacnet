@@ -230,7 +230,7 @@ async fn a_seated_server_leaves_the_sc_ports_to_the_node() {
 /// Serve `ports` from the application port of a router whose ports are a
 /// B/IP link and a BACnet/SC link, and stop both.
 async fn serve_on_router(ports: &[NetworkPortEntry]) -> Result<(), String> {
-    use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+    use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
     use bacnet_transport::port::TransportPort;
     use bacnet_types::data_link::DataLink;
     let link = |mac: u8, link: DataLink| {
@@ -248,9 +248,9 @@ async fn serve_on_router(ports: &[NetworkPortEntry]) -> Result<(), String> {
     )
     .await
     .unwrap();
-    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
-    assert_eq!(server.data_link(), None);
-    let result = serve(server, ports).await;
+    let (mut router, port, _) = started.into_application_port();
+    assert_eq!(port.data_link(), None);
+    let result = serve(port, ports).await;
     let _ = router.stop().await;
     result
 }

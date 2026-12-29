@@ -8,7 +8,7 @@
 use super::*;
 use crate::server::event_delivery::{EventDelivery, fixture_device};
 use crate::server::test_transport::SentFrame;
-use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
 use bacnet_network::router_table::PortId;
 use bacnet_npdu::Mac;
 use bacnet_objects::analog::AnalogInputObject;
@@ -77,7 +77,7 @@ async fn a_router_application_server_sends_no_confirmed_notification_to_a_remote
     let started = BACnetRouter::start(ports, RouterOptions::new())
         .await
         .unwrap();
-    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
+    let (mut router, port, _) = started.into_application_port();
     let now = router.now();
     assert!(
         router
@@ -90,7 +90,7 @@ async fn a_router_application_server_sends_no_confirmed_notification_to_a_remote
         destination(address_recipient(9, &[0xFF]), 2, true),
         destination(address_recipient(9, &[0xFF]), 3, false),
     ])));
-    let network = Arc::new(NetworkLayer::new(server));
+    let network = Arc::new(NetworkLayer::new(port));
     let comm_state = Arc::new(CommState::default());
     let suppressions: Arc<super::super::event_suppression::EventSuppressions> = Arc::default();
     let learned_routers = Arc::new(RouterLearning::new());

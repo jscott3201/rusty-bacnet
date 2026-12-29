@@ -5,7 +5,7 @@
 use super::event_notifications_tests::local_broadcast_destination;
 use super::*;
 use crate::server::test_transport::{SendLog, SentFrame, TestTransport};
-use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort};
 use bacnet_network::router_table::PortId;
 use bacnet_npdu::Mac;
 use bacnet_objects::analog::AnalogInputObject;
@@ -52,7 +52,7 @@ fn database() -> ObjectDatabase {
 
 /// The router on network 1 (MAC 1) and isolated network 2 (MAC 2), with
 /// network 9 learned beyond network 1 through the router at MAC 7. The
-/// server's share of the application entity sends one TO_OFFNORMAL
+/// server on the application entity sends one TO_OFFNORMAL
 /// notification: network 1 and network 2 each see one copy, as that link's
 /// broadcast with no DNET, and nothing goes toward network 9.
 #[tokio::test(start_paused = true)]
@@ -78,7 +78,7 @@ async fn a_local_broadcast_notification_reaches_each_attached_network_once() {
     let started = BACnetRouter::start(ports, RouterOptions::new())
         .await
         .unwrap();
-    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
+    let (mut router, port, _) = started.into_application_port();
     let now = router.now();
     assert!(
         router
@@ -86,7 +86,7 @@ async fn a_local_broadcast_notification_reaches_each_attached_network_once() {
             .add_learned(9, PortId(0), Mac::from_array([7]), now)
     );
 
-    let network = Arc::new(NetworkLayer::new(server));
+    let network = Arc::new(NetworkLayer::new(port));
     let db = Arc::new(RwLock::new(database()));
     let comm_state = Arc::new(CommState::default());
     let suppressions = Arc::default();
