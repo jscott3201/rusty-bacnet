@@ -25,8 +25,8 @@ const EVENT_NOTIFICATION: &[u8] = &[0x00, 0x05, 0x23, 0x02];
 /// and the port's queue moves on to the client's answer each time.
 #[tokio::test]
 async fn a_server_that_stops_reading_keeps_no_answer_from_the_client() {
-    let (near, link) = test_transport();
-    let (far, _far_link) = test_transport();
+    let (near, mut link) = test_transport();
+    let (far, mut far_link) = test_transport();
     let ports = vec![RouterPort::new(near, 1), RouterPort::new(far, 2)];
     let started = BACnetRouter::start(ports, RouterOptions::new())
         .await
@@ -80,6 +80,11 @@ async fn a_server_that_stops_reading_keeps_no_answer_from_the_client() {
     // counted, never handed to the client in its place.
     assert_eq!(served.apdus + served.full_drops, 3 * ROUNDS as u64);
     assert!(served.apdus <= 4, "{served:?}");
+    // Nor does the port or the router answer for it: nothing was sent on
+    // either network.
+    for link in [&mut link, &mut far_link] {
+        assert!(link.sent.try_recv().is_err());
+    }
 
     endpoint.stop().await.unwrap();
     router.stop().await.unwrap();
