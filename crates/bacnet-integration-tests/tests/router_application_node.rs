@@ -576,9 +576,10 @@ pub(crate) async fn found<T: TransportPort + 'static>(
 
 /// A router's application port refuses a unicast with no DNET, so on it a
 /// Notification Class recipient with network 0 and a MAC is a link address
-/// that names no one station (#3191). A Recipient_List holding one is
-/// refused when it is written, whole or through AddListElement, and the
-/// list stays as it was; an Address naming one of the router's networks,
+/// that names no one station. A Recipient_List holding one is refused with
+/// PROPERTY / VALUE_OUT_OF_RANGE when it is written, whole or through
+/// AddListElement, which names the element, and the list stays as it was
+/// (#3291); an Address naming one of the router's networks,
 /// and a Device recipient, are accepted.
 #[tokio::test(start_paused = true)]
 async fn a_notification_class_link_address_recipient_is_refused_on_a_routers_port() {
@@ -646,6 +647,11 @@ async fn a_notification_class_link_address_recipient_is_refused_on_a_routers_por
     };
     let before = stored(&site).await;
 
+    // One of the router's networks, and a Device: accepted below.
+    let good = [
+        destination(address(1, &[REMOTE_CLIENT])),
+        destination(BACnetRecipient::Device(device(REMOTE))),
+    ];
     // A link address: network 0 with a MAC.
     let link = destination(address(0, &[REMOTE_CLIENT]));
     let error = site
@@ -655,7 +661,7 @@ async fn a_notification_class_link_address_recipient_is_refused_on_a_routers_por
             class,
             PropertyIdentifier::RECIPIENT_LIST,
             None,
-            listed(&[link.clone()]),
+            listed(std::slice::from_ref(&link)),
             None,
         )
         .await;
@@ -663,8 +669,8 @@ async fn a_notification_class_link_address_recipient_is_refused_on_a_routers_por
         matches!(
             error,
             Err(Error::Remote(RemoteError::Error {
-                class: ErrorClass::SERVICES,
-                code: ErrorCode::OTHER,
+                class: ErrorClass::PROPERTY,
+                code: ErrorCode::VALUE_OUT_OF_RANGE,
             }))
         ),
         "{error:?}"
@@ -677,27 +683,22 @@ async fn a_notification_class_link_address_recipient_is_refused_on_a_routers_por
             class,
             PropertyIdentifier::RECIPIENT_LIST,
             None,
-            listed(&[link]),
+            listed(&[good[0].clone(), link]),
         )
         .await;
     assert!(
         matches!(
             error,
             Err(Error::Structured {
-                class: ErrorClass::SERVICES,
-                code: ErrorCode::OTHER,
+                class: ErrorClass::PROPERTY,
+                code: ErrorCode::VALUE_OUT_OF_RANGE,
                 ref detail,
-            }) if matches!(**detail, ErrorDetail::FirstFailedElementNumber(1))
+            }) if matches!(**detail, ErrorDetail::FirstFailedElementNumber(2))
         ),
         "{error:?}"
     );
     assert_eq!(stored(&site).await, before);
 
-    // One of the router's networks, and a Device: accepted.
-    let good = [
-        destination(address(1, &[REMOTE_CLIENT])),
-        destination(BACnetRecipient::Device(device(REMOTE))),
-    ];
     site.remote_client
         .write_property(
             &[ROUTER_ON_1],

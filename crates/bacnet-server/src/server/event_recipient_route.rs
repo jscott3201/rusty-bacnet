@@ -3,8 +3,10 @@ use super::event_suppression::EventSuppression;
 use super::*;
 use bacnet_npdu::RemoteBroadcast;
 use bacnet_objects::notification_class::local_day_and_time;
+use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_types::bitstring::DaysOfWeek;
-use bacnet_types::constructed::BACnetAddress;
+use bacnet_types::constructed::{BACnetAddress, BACnetDestination, BACnetRecipient};
+use bacnet_types::error::ErrorDetail;
 use bacnet_types::mac_text::StationText;
 use bacnet_types::primitives::Time;
 use std::fmt;
@@ -470,12 +472,12 @@ impl RecipientRoute {
     }
 }
 
-/// Why a Notification Class Recipient_List is refused on a router's
-/// application port: a link address (network 0 with a MAC) is a local
-/// unicast there, and the port refuses a unicast with no DNET because it
-/// names no one station on any of the router's networks (#3191).
-fn link_address_error() -> bacnet_types::error::Error {
-    bacnet_types::error::Error::invalid_config(
+/// The refusal of a link address in a Notification Class Recipient_List on
+/// a router's application port, for a local caller: the port refuses a
+/// unicast with no DNET, since it names no one station on any of the
+/// router's networks. An Error PDU has no room for the text.
+pub(super) fn link_address_error() -> Error {
+    Error::invalid_config(
         "Notification Class Recipient_List: a link address (network 0 and a MAC) names no one \
          station on a router's application port; name the recipient's network",
     )
@@ -484,14 +486,13 @@ fn link_address_error() -> bacnet_types::error::Error {
 /// The index of the first destination that is a link address on a router's
 /// application port: one [`RecipientRoute::resolve_address`] makes a local
 /// unicast (network 0 with a MAC that is no link broadcast).
-fn link_address_destination<T: bacnet_transport::port::TransportPort + 'static>(
+fn link_address_destination<T: TransportPort + 'static>(
     network: &NetworkLayer<T>,
-    destinations: &[bacnet_types::constructed::BACnetDestination],
+    destinations: &[BACnetDestination],
 ) -> Option<usize> {
     let is_link_broadcast = |mac: &[u8]| network.transport().is_broadcast_mac(mac);
     destinations.iter().position(|destination| {
-        let bacnet_types::constructed::BACnetRecipient::Address(address) = &destination.recipient
-        else {
+        let BACnetRecipient::Address(address) = &destination.recipient else {
             return false;
         };
         matches!(
@@ -501,20 +502,24 @@ fn link_address_destination<T: bacnet_transport::port::TransportPort + 'static>(
     })
 }
 
-/// Refuse a Notification Class Recipient_List write holding a link address
-/// on a router's application port (#3191): the port would refuse each send
-/// to it, so the whole-list write is refused before the class stores it.
+/// Refuse a Notification Class Recipient_List holding a link address on a
+/// router's application port (#3291), whichever service writes the whole
+/// list: the port would refuse each send to it. The property can't take the
+/// value on this device, so the error is PROPERTY / VALUE_OUT_OF_RANGE
+/// (Clauses 15.3.1.3.1 and 15.9.1.3.1), as for a destination a device with
+/// no clock can't serve
+/// ([`check_clockless_recipients`](bacnet_device_core::write::check_clockless_recipients)).
 /// Any other object, property, index or link passes; so does a value that
 /// does not decode, for the class to refuse with its own error.
-pub(super) fn check_notification_recipients<T: bacnet_transport::port::TransportPort + 'static>(
+pub(super) fn check_notification_recipients<T: TransportPort + 'static>(
     network: &NetworkLayer<T>,
-    oid: bacnet_types::primitives::ObjectIdentifier,
-    property: bacnet_types::enums::PropertyIdentifier,
+    oid: ObjectIdentifier,
+    property: PropertyIdentifier,
     array_index: Option<u32>,
-    value: &bacnet_types::primitives::PropertyValue,
-) -> Result<(), bacnet_types::error::Error> {
-    if oid.object_type() != bacnet_types::enums::ObjectType::NOTIFICATION_CLASS
-        || property != bacnet_types::enums::PropertyIdentifier::RECIPIENT_LIST
+    value: &PropertyValue,
+) -> Result<(), Error> {
+    if oid.object_type() != ObjectType::NOTIFICATION_CLASS
+        || property != PropertyIdentifier::RECIPIENT_LIST
         || array_index.is_some()
         || network.transport().attached_networks().is_empty()
     {
@@ -524,58 +529,48 @@ pub(super) fn check_notification_recipients<T: bacnet_transport::port::Transport
         return Ok(());
     };
     match link_address_destination(network, &destinations) {
-        Some(_) => Err(link_address_error()),
+        Some(_) => Err(Error::protocol(
+            ErrorClass::PROPERTY,
+            ErrorCode::VALUE_OUT_OF_RANGE,
+        )),
         None => Ok(()),
     }
 }
 
-/// [`check_notification_recipients`] for the destinations an
-/// AddListElement adds to a Notification Class Recipient_List on a router's
-/// application port (#3191). A malformed request or element passes, for
-/// the list handler to refuse; a link address is refused naming the element
-/// in the request.
-pub(super) fn check_added_notification_recipients<
-    T: bacnet_transport::port::TransportPort + 'static,
->(
+/// [`check_notification_recipients`] for the destinations an AddListElement
+/// adds: the error it is refused with, naming the first link address by its
+/// position in the request (Clause 15.1.1.3), or `None`. A malformed request
+/// or element is the list handler's to refuse.
+pub(super) fn refused_added_recipients<T: TransportPort + 'static>(
     network: &NetworkLayer<T>,
     service_request: &[u8],
-) -> Result<(), bacnet_types::error::Error> {
+) -> Option<Error> {
     if network.transport().attached_networks().is_empty() {
-        return Ok(());
+        return None;
     }
-    let Ok(request) =
-        bacnet_services::list_manipulation::ListElementRequest::decode(service_request)
-    else {
-        return Ok(());
-    };
-    if request.object_identifier.object_type()
-        != bacnet_types::enums::ObjectType::NOTIFICATION_CLASS
-        || request.property_identifier != bacnet_types::enums::PropertyIdentifier::RECIPIENT_LIST
+    let request = ListElementRequest::decode(service_request).ok()?;
+    if request.object_identifier.object_type() != ObjectType::NOTIFICATION_CLASS
+        || request.property_identifier != PropertyIdentifier::RECIPIENT_LIST
         || request.property_array_index.is_some()
     {
-        return Ok(());
+        return None;
     }
     let mut destinations = Vec::new();
     let mut offset = 0;
     while offset < request.list_of_elements.len() {
-        let Ok((destination, next)) =
+        let (destination, next) =
             bacnet_encoding::constructed::decode_destination(&request.list_of_elements, offset)
-        else {
-            return Ok(());
-        };
+                .ok()?;
         destinations.push(destination);
         offset = next;
     }
-    match link_address_destination(network, &destinations) {
-        Some(index) => Err(bacnet_types::error::Error::with_detail(
-            bacnet_types::enums::ErrorClass::SERVICES,
-            bacnet_types::enums::ErrorCode::OTHER,
-            Some(bacnet_types::error::ErrorDetail::FirstFailedElementNumber(
-                u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1)),
-            )),
-        )),
-        None => Ok(()),
-    }
+    let index = link_address_destination(network, &destinations)?;
+    let position = u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1));
+    Some(Error::with_detail(
+        ErrorClass::PROPERTY,
+        ErrorCode::VALUE_OUT_OF_RANGE,
+        Some(ErrorDetail::FirstFailedElementNumber(position)),
+    ))
 }
 
 #[cfg(test)]

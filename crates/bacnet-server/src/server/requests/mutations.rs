@@ -6,6 +6,7 @@ use crate::mutation::{
     MutationTarget, MutationTrust,
 };
 use crate::server::event_notifications::{commit_written_transition, committing};
+use crate::server::event_recipient_route::refused_added_recipients;
 use crate::server::event_send::Settle;
 use crate::server::sc_port_gate;
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
@@ -640,28 +641,29 @@ impl Request<'_> {
             return self.error(&error);
         }
         // An added Notification Class recipient that is a link address names
-        // no station on a router's application port (#3191): refuse it
-        // before the list is edited, instead of refusing every send later.
-        if !remove
-            && let Err(error) =
-                crate::server::event_recipient_route::check_added_notification_recipients(
-                    &services.network,
-                    &self.req.service_request,
-                )
-        {
-            return self.error(&error);
-        }
-        // A list the object saves first saves here, without the guard.
-        let staged = durable_writes::stage(
-            db,
-            durable_writes::DurableTarget::list_element(&self.req.service_request, remove),
-        )
-        .await;
+        // no station on a router's application port: refuse it instead of
+        // every send to it (#3291). The list handler returns the refusal, so
+        // that a target it can't edit keeps its own error and the audit
+        // records the attempt.
+        let refused = if remove {
+            None
+        } else {
+            refused_added_recipients(&services.network, &self.req.service_request)
+        };
+        // A list the object saves first saves here, without the guard. A
+        // refused edit is not saved.
+        let targets = if refused.is_some() {
+            Vec::new()
+        } else {
+            durable_writes::DurableTarget::list_element(&self.req.service_request, remove)
+        };
+        let staged = durable_writes::stage(db, targets).await;
         let (result, written, schedule_cov) = {
             let mut db = db.write().await;
             let (result, written) = match handlers::handle_list_element_observed(
                 &mut db,
                 &self.req.service_request,
+                refused,
                 remove,
                 |db, request, current| audit.before_list(db, request, current),
             ) {

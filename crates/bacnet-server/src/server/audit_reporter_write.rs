@@ -168,8 +168,8 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
         value: &PropertyValue,
     ) -> Option<Result<(), Error>> {
         // A Notification Class recipient that is a link address names no
-        // station on a router's application port (#3191): refuse the write
-        // that would store it instead of refusing every send later.
+        // station on a router's application port: refuse the write that
+        // would store it instead of every send to it (#3291).
         if let Err(error) = crate::server::event_recipient_route::check_notification_recipients(
             self.network,
             write.oid,
