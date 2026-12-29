@@ -105,7 +105,7 @@ impl<'a, T: TransportPort + 'static> There<'a, T> {
         // unless it named itself to the client already.
         let marked = self.client.wildcard_refused(self.address);
         let unknown = shared.confirmed().is_none() && !marked;
-        let follows = shared.point.device.instance();
+        let follows = shared.point.device.follows();
         let ask = before.is_none() || (follows.is_some() && said.is_none());
         let unread = first.is_err_and(unreachable);
         // An error is an answer too, and a following point's subscription would

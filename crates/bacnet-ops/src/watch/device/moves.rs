@@ -365,7 +365,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };
-        let Some(instance) = row.shared.point.device.instance() else {
+        let Some(instance) = row.shared.point.device.follows() else {
             return;
         };
         if row.removing || row.shared.is_stopped() {

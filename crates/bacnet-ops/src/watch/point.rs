@@ -56,6 +56,15 @@ impl Binding {
             Self::Follows { instance, .. } => Some(*instance),
         }
     }
+
+    /// The instance the hub follows from address to address: a point's of
+    /// any other binding stays at the address it is watched at.
+    pub(crate) fn follows(&self) -> Option<u32> {
+        match self {
+            Self::At(_) => None,
+            Self::Follows { instance, .. } => Some(*instance),
+        }
+    }
 }
 
 impl From<DeviceAddress> for Binding {

@@ -148,7 +148,7 @@ impl Shared {
         samples: usize,
         at: DeviceAddress,
     ) -> Self {
-        let follows = point.device.instance();
+        let follows = point.device.follows();
         Self {
             point,
             process,
@@ -341,7 +341,7 @@ impl Shared {
     /// a following one [`Phase::Unreachable`] while the hub looks for its
     /// device (#2795).
     pub(super) fn gone(&self, seq: &AtomicU64, why: Why, note: String) {
-        let phase = match self.point.device.instance() {
+        let phase = match self.point.device.follows() {
             Some(_) => Phase::Unreachable,
             None => Phase::Gone,
         };

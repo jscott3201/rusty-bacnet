@@ -821,7 +821,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // remembers of the address decides nothing for a pinned one.
         let row = self.rows.get(&process);
         let decides = started.skipped == Some(Skipped::Elsewhere)
-            || row.is_some_and(|row| row.shared.point.device.instance().is_some());
+            || row.is_some_and(|row| row.shared.point.device.follows().is_some());
         let found = match (decides, started.before, started.vouched) {
             (true, Some(before), true) => Some(before),
             _ => started.instance,

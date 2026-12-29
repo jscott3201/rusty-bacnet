@@ -284,7 +284,7 @@ impl Row {
             Mode::Cov(..) => true,
             _ => false,
         };
-        let follows = self.shared.point.device.instance().is_some();
+        let follows = self.shared.point.device.follows().is_some();
         runs && follows && !self.removing && self.shared.confirmed().is_none()
     }
 }

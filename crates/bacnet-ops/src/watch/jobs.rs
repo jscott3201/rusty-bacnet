@@ -257,7 +257,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let client = &inner.client;
     if let Some(skipped) = whose::settle(client, point, address).await {
         return Started {
-            instance: point.device.instance(),
+            instance: point.device.follows(),
             skipped: Some(skipped),
             ..Started::nothing(None, false, client.cov_known(address, sends))
         };

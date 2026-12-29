@@ -318,7 +318,7 @@ pub(in crate::watch) async fn group<T: TransportPort + 'static>(
     let mut members = Vec::with_capacity(asking.members.len());
     for member in asking.members {
         let point = &member.shared.point;
-        let follows = point.device.instance();
+        let follows = point.device.follows();
         let skipped = match places.get(&point.device) {
             Some(known) => *known,
             None => {
