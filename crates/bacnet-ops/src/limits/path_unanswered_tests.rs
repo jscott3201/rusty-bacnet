@@ -6,7 +6,7 @@ use super::super::tests::at;
 use super::super::unit_tests::{Log, SECOND, ask, ms};
 use super::super::*;
 use super::doubt_tests::LIVE;
-use super::tests::{ROUTED, log_of, nothing_left, there};
+use super::tests::{ROUTED, log_of, nothing_left, sends, there};
 
 /// `future`, whose requests to `device` are of a `kind`: a unit's, or others
 /// by themselves.
@@ -53,14 +53,15 @@ async fn one(
 }
 
 /// Requests of a `kind` to `device`, each `pause` after the end of the one
-/// before, and out for as long as `times` says in turn, in milliseconds. A
+/// before, and out for as long as `times` says in turn, in milliseconds. One
+/// that takes a second or longer is `answered` then or not. A
 /// unit has two more, "later", answered in 20 ms. How long each waited goes
 /// to `waits`, and "asks" to the log as a watch's begins to.
 fn row(
     limits: &Arc<RequestLimits>,
     log: &Log,
     (kind, device, pause): (&'static str, u32, u64),
-    times: &'static [u64],
+    (times, answered): (&'static [u64], bool),
     waits: &Arc<Mutex<Vec<Duration>>>,
 ) {
     let (limits, log, waits) = (Arc::clone(limits), log.clone(), Arc::clone(waits));
@@ -75,7 +76,7 @@ fn row(
                 let turn = turn(&limits, (kind, &device)).await;
                 waits.locked().push(from.elapsed());
                 log.put(kind);
-                tokio::time::sleep(ms(*time)).await;
+                sends(&turn, ms(*time), answered || *time < 1_000).await;
                 drop(turn);
                 for _ in 0..if kind == "unit" { 2 } else { 0 } {
                     ask(&limits, &log, &device, "later", ms(20)).await.unwrap();
@@ -137,6 +138,9 @@ async fn after_an_unanswered_request_a_unit_goes_next() {
             ],
             ["unit", "own", "watch", "unit"],
         ),
+        // That unit had the path for 1.5 s while others waited, and owes them
+        // as much. They had 40 ms of it as another own one comes, so that
+        // goes before the next unit too.
         (
             ("unit", 1_500),
             [
@@ -145,7 +149,7 @@ async fn after_an_unanswered_request_a_unit_goes_next() {
                 ("own", quick),
                 ("own", quick),
             ],
-            ["own", "watch", "unit", "own"],
+            ["own", "watch", "own", "unit"],
         ),
     ] {
         let limits = Arc::new(RequestLimits::new(0));
@@ -198,7 +202,7 @@ async fn a_unit_that_comes_after_an_unanswered_request_goes_next() {
     let limits = Arc::new(RequestLimits::new(1));
     let log = Log::new();
     // A unit went last, so a watch's would be next.
-    limits.path(ROUTED).unwrap().unit_went();
+    limits.queue.unit_went(ROUTED);
     one(&limits, &log, ("own", 1), ms(1_500)).await;
     one(&limits, &log, ("watch", 2), ms(20)).await;
     tokio::time::sleep(SECOND).await;
@@ -212,33 +216,80 @@ async fn a_unit_that_comes_after_an_unanswered_request_goes_next() {
     nothing_left(&limits);
 }
 
-/// All three kinds without a pause, with every other request of the
-/// application's own and of a watch's to a device that is silent: a unit's
-/// first request waits for one of those and one short one at the most, and
-/// the others have their turns.
+/// All three kinds without a pause for an hour, own requests and a watch's
+/// out for as long as `own` and `watch` say in turn: how many of each went. A
+/// unit's first request waits for one of them that takes a second or longer
+/// at the most, and for others only as long as the unit before had the path.
+async fn units_wait_for_one(own: Slow, watch: Slow, answered: bool) -> [usize; 3] {
+    const QUICK: u64 = 20;
+    let limits = Arc::new(RequestLimits::new(0));
+    let log = Log::new();
+    let (units, others) = (Arc::default(), Arc::default());
+    row(&limits, &log, ("unit", 1, 0), (&[QUICK], true), &units);
+    row(&limits, &log, ("own", 2, 0), (own, answered), &others);
+    row(&limits, &log, ("watch", 3, 0), (watch, answered), &others);
+    tokio::time::sleep(3_600 * SECOND).await;
+    let case = format!("{own:?} {watch:?} {answered}");
+    let slowest = own.iter().chain(watch).max().unwrap();
+    // The time of a unit's three requests is owed to the others.
+    let held = 3 * QUICK;
+    let longest = units.locked().iter().max().copied().unwrap();
+    assert!(longest <= ms(slowest + held), "{case}: {longest:?}");
+    let (mut own, mut watch) = (own.iter().cycle(), watch.iter().cycle());
+    let mut slow = 0;
+    for name in log.names() {
+        let time = match name.as_str() {
+            "own" => own.next(),
+            "watch" => watch.next(),
+            "unit" => {
+                slow = 0;
+                None
+            }
+            _ => None,
+        };
+        slow += u32::from(time.is_some_and(|time| *time >= 1_000));
+        assert!(slow <= 1, "{case}: two in a row");
+    }
+    ["own", "watch", "unit"].map(|name| log.when(name).len())
+}
+
+/// How long each of a kind's requests is out, in turn, in milliseconds.
+type Slow = &'static [u64];
+
+const SLOW: [(Slow, Slow); 4] = [
+    (&[6_000, 20], &[6_000, 20]),
+    (&[6_000, 20], &[20, 6_000]),
+    (&[6_000], &[6_000]),
+    (&[24_000, 20], &[20, 20, 6_000]),
+];
+
+/// Requests of the application's own and of a watch's that go unanswered.
+/// Both kinds have as many turns and a unit goes after each two, or after
+/// each slow one. An own request to a device that left the one before
+/// unanswered for 24 s waits for as long, while the watch and the units go.
 #[tokio::test(start_paused = true)]
 async fn a_unit_waits_for_one_unanswered_request_at_the_most() {
-    for (own, watch) in [
-        (&[6_000, 20][..], &[6_000, 20][..]),
-        (&[6_000, 20], &[20, 6_000]),
-        (&[6_000], &[6_000]),
-        (&[24_000, 20], &[20, 20, 6_000]),
-    ] {
-        let limits = Arc::new(RequestLimits::new(0));
-        let log = Log::new();
-        let (units, others) = (Arc::default(), Arc::default());
-        row(&limits, &log, ("unit", 1, 0), &[20], &units);
-        row(&limits, &log, ("own", 2, 0), own, &others);
-        row(&limits, &log, ("watch", 3, 0), watch, &others);
-        tokio::time::sleep(3_600 * SECOND).await;
-        let case = format!("{own:?} {watch:?}");
-        let silent = own.iter().chain(watch).max().unwrap();
-        let longest = units.locked().iter().max().copied().unwrap();
-        assert!(longest <= ms(silent + 20), "{case}: {longest:?}");
-        let count = |name| log.when(name).len();
-        let (own, watch, units) = (count("own"), count("watch"), count("unit"));
-        assert!(own.abs_diff(watch) <= 1, "{case}: {own} {watch}");
-        assert!(own > 100 && units <= 2 * own + 1, "{case}: {units} {own}");
+    let expected = [
+        [593, 592, 593],
+        [593, 593, 593],
+        [298, 297, 595],
+        [149, 889, 371],
+    ];
+    for ((own, watch), expected) in SLOW.into_iter().zip(expected) {
+        let counts = units_wait_for_one(own, watch, false).await;
+        assert_eq!(counts, expected, "{own:?} {watch:?}");
+    }
+}
+
+/// The same where their devices answer, only slowly: both kinds have as many
+/// turns, and there are two units for each at the most.
+#[tokio::test(start_paused = true)]
+async fn a_unit_waits_for_one_slow_answer_at_the_most() {
+    for (own, watch) in SLOW {
+        let counts @ [owns, watches, units] = units_wait_for_one(own, watch, true).await;
+        let case = format!("{own:?} {watch:?}: {counts:?}");
+        assert!(owns.abs_diff(watches) <= 1, "{case}");
+        assert!(owns > 100 && units <= 2 * owns + 1, "{case}");
     }
 }
 
@@ -251,9 +302,9 @@ async fn slow_own_requests_and_units_dont_keep_a_poll_out() {
         let limits = Arc::new(RequestLimits::new(0));
         let log = Log::new();
         let waits = Arc::default();
-        row(&limits, &log, ("unit", 1, 0), &[20], &waits);
-        row(&limits, &log, ("own", 2, 0), &[1_200], &waits);
-        row(&limits, &log, ("watch", 3, pause), &[20], &waits);
+        row(&limits, &log, ("unit", 1, 0), (&[20], true), &waits);
+        row(&limits, &log, ("own", 2, 0), (&[1_200], true), &waits);
+        row(&limits, &log, ("watch", 3, pause), (&[20], true), &waits);
         tokio::time::sleep(600 * SECOND).await;
         let names = log.names();
         let mut polls = 0;
@@ -312,4 +363,17 @@ async fn only_the_time_a_request_was_out_counts() {
         assert_eq!(log.names()[2], next, "{read} {write:?}");
         nothing_left(&limits);
     }
+}
+
+/// A turn that is kept for a second request, held for long and given back
+/// with nothing sent says nothing of the device.
+#[tokio::test(start_paused = true)]
+async fn a_kept_turn_that_sends_nothing_marks_no_device() {
+    let limits = RequestLimits::new(0);
+    let turn = limits.turn(&there(1)).await.unwrap();
+    turn.send(async { Ok(()) }).await.unwrap();
+    let turn = limits.again_keeping_path(turn).await.unwrap();
+    tokio::time::sleep(3 * SECOND).await;
+    drop(turn);
+    assert!(!limits.left_silent(&there(1)));
 }

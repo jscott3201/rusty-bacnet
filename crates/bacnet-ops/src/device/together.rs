@@ -44,17 +44,72 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// # How they go
     ///
-    /// The first request takes the device's gate once the request that is
-    /// out has ended, ahead of the others that wait, but for the renewal of
-    /// a COV subscription that waited before. The gate is then held until
-    /// `future` ends or is dropped. Each request takes the next place under
-    /// the client's request rates that hasn't begun, and the places booked
-    /// behind it move back by one, so the rates hold and no place is kept
-    /// while an answer is awaited.
+    /// The first request waits for its place at the client's request rates.
+    /// Until that comes the device's other requests go on as if nothing was
+    /// kept together. Then the device is taken, ahead of the others that
+    /// wait for it, but for the renewal of a COV subscription that waited
+    /// before. If a request to it is out, the place goes to somebody else,
+    /// and a second later the device is claimed: the unit, as we call these
+    /// requests, goes once that one has ended. The device is held until
+    /// `future` ends or is dropped.
     ///
-    /// So calls that follow one another without a pause can take the whole
-    /// rate, and leave none of it to other requests, a watch hub's polls
-    /// included. A pause between them makes room for the others.
+    /// The later requests go ahead of all others at the rates. No place is
+    /// kept while an answer is awaited.
+    ///
+    /// **Units leave half of the places to the others that wait.** A place
+    /// that a unit takes while another request could have gone is owed to
+    /// those, and the next unit begins once nothing is owed, or while none of
+    /// them can go. After eight places of units in a row one other request
+    /// goes between. So polls go on however many units follow one another.
+    /// Behind a router the same holds for the time that a unit has the path
+    /// to its network. None of this is for one device: two callers that keep
+    /// units to the same one going, each longer than a second, let no other
+    /// request to it between.
+    ///
+    /// # How long the first request can wait
+    ///
+    /// Among many units the wait is long, and the longest time below doesn't
+    /// cover it. At ten requests a second units of nine requests that follow
+    /// one another behind a router wait 3 to 13 s with one to five routers.
+    /// They wait for longer
+    ///
+    /// - with 20 routers: 37 s, as each has its turn;
+    /// - on a network that is limited to two requests a second: 18 s;
+    /// - beside an application that reads a device there without a pause and
+    ///   gets no answer for 24 s each time: 28 s. Pause between two reads of
+    ///   such a device: values that a watch polls there get old as well.
+    ///
+    /// Units of 30 requests waited for up to 57 s. And units that want more
+    /// than their half pile up, as units of nine every 10 s behind each of
+    /// five routers do.
+    ///
+    /// Behind a router, or on a network with a rate of its own, a unit that a
+    /// younger one went before takes turns with the other requests there. So
+    /// it goes on beside callers that send one unit after another to local
+    /// devices, and others that read behind the same router without a pause
+    /// (#3290): it waited 2 to 12 s at ten requests a second. It can wait for
+    /// longer
+    ///
+    /// - if its answers take much longer than the others' there. These then
+    ///   have the path for as long as the unit before had it, and need a
+    ///   place for each request: so the wait is about the time that unit had
+    ///   the path, divided by the time of one of the others' answers, times
+    ///   the time from one of their places to the next. Nine requests
+    ///   answered in 900 ms had it for 8.1 s, which is 54 reads answered in
+    ///   150 ms; beside one routine of local units of nine these have a
+    ///   place a second, and the unit waited 53 s. That is an example, not a
+    ///   limit: quicker reads, a lower rate or longer units make it minutes;
+    /// - if many came before it, as units begin in the order they were asked
+    ///   for: 200 local units of nine that came at once took 200 s, and it
+    ///   went just after them. How long units ran before it came makes no
+    ///   difference: it waits for about as many of the others' requests as
+    ///   the longest of them made.
+    ///
+    /// For a limit on the whole wait put a timeout of your own around the
+    /// call, one that leaves room for it. Dropped while it waits, the unit
+    /// has sent nothing. The timeout alone doesn't tell whether something
+    /// was sent: note inside `future`, just before its write, that it got
+    /// there.
     ///
     /// Keep `future` short, and wait in it for nothing but its own
     /// requests: every other request to the device waits for it, so waiting
@@ -62,10 +117,11 @@ impl<T: TransportPort + 'static> Device<T> {
     ///
     /// # The longest time
     ///
-    /// [`TogetherOptions::longest`] after it got the gate, the gate is free
-    /// for the others, even while `future` runs on or isn't polled, as one
-    /// left in a `select!` or a stream. A request that is out by then ends
-    /// first. The requests `future` makes after it fail as
+    /// [`TogetherOptions::longest`] after its device was held and its first
+    /// place had come, behind a router with the path free, the device is
+    /// free for the others, even while `future` runs on or isn't polled, as
+    /// one left in a `select!` or a stream. A request that is out by then
+    /// ends first. The requests `future` makes after it fail as
     /// [`OpsError::Together`], with nothing sent, whatever device they are
     /// for, with one exception: inside another `together`, requests to that
     /// one's device still go, as they are its own, for its longest time.

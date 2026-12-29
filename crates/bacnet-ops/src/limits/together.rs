@@ -18,8 +18,9 @@ use std::time::Duration;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TogetherOptions {
-    /// The longest the device is held, from when it is free for the first
-    /// request; none begins after it. `None`, the default, is four times the
+    /// The longest the device is held, from when it is held and the first
+    /// request has its place; none begins after it. The wait before that
+    /// isn't counted. `None`, the default, is four times the
     /// client's APDU timeout with its retries: a read, a write and a read
     /// back that each take as long as they may, and one more.
     pub longest: Option<Duration>,

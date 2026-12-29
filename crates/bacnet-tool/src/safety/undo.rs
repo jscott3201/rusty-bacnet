@@ -6,9 +6,12 @@
 //! would undo their change without a word, so the revert leaves the entry
 //! and says why; a fresh write there is confirmed at its own tier.
 
+use std::pin::pin;
+
 use bacnet_client::client::{BACnetClient, Station};
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_ops::DeviceAddress;
+use bacnet_ops::limits::Turn;
 use bacnet_ops::write::commands;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
@@ -20,7 +23,7 @@ use super::desk::CHANGED;
 use super::ledger::Entry;
 
 /// Why the revert of `entry` (its object `object`) putting back `undo` may
-/// not go: its target, read at `at` in the turn the caller holds, holds
+/// not go: its target, read at `at` in the turn `held`, holds
 /// neither what the entry wrote nor `undo`, or couldn't be read. A
 /// commandable entry is read as its Priority_Array's slot, the value
 /// encoded as a write to it carries it, as the ledger keeps it; another
@@ -28,7 +31,7 @@ use super::ledger::Entry;
 /// revert may go.
 pub(super) async fn changed<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
-    at: &DeviceAddress,
+    (at, held): (&DeviceAddress, &Turn),
     (entry, object): (&Entry, ObjectIdentifier),
     undo: &Stored,
 ) -> Option<String> {
@@ -38,10 +41,8 @@ pub(super) async fn changed<T: TransportPort + 'static>(
         None => (entry.property(), entry.index),
     };
     let station = Station::from(at);
-    let bytes = match client
-        .read_property(&station, object, property, index)
-        .await
-    {
+    let read = client.read_property(&station, object, property, index);
+    let bytes = match held.send(pin!(read)).await {
         Ok(ack) => ack.property_value,
         Err(error) => {
             return Some(format!(
@@ -51,7 +52,7 @@ pub(super) async fn changed<T: TransportPort + 'static>(
     };
     let now = match slot {
         None => bytes,
-        Some(priority) => match held(&bytes, priority) {
+        Some(priority) => match in_slot(&bytes, priority) {
             Some(now) => now,
             None => {
                 return Some(
@@ -67,7 +68,7 @@ pub(super) async fn changed<T: TransportPort + 'static>(
 
 /// What slot `priority` of the Priority_Array `priority_array` holds,
 /// encoded as a write to the slot carries it (NULL when it is empty).
-fn held(priority_array: &[u8], priority: u8) -> Option<Vec<u8>> {
+fn in_slot(priority_array: &[u8], priority: u8) -> Option<Vec<u8>> {
     let slots = commands(priority_array)?;
     let value = slots.get(usize::from(priority.checked_sub(1)?))?;
     let mut buf = BytesMut::new();
@@ -97,12 +98,12 @@ mod tests {
         slots[11] = PropertyValue::Real(42.5);
         let array = encoded(&slots);
         assert_eq!(
-            held(&array, 12),
+            in_slot(&array, 12),
             Some(encoded(&[PropertyValue::Real(42.5)]))
         );
-        assert_eq!(held(&array, 8), Some(super::super::NULL.to_vec()));
-        assert_eq!(held(&array, 0), None);
-        assert_eq!(held(&array, 17), None);
-        assert_eq!(held(&encoded(&slots[..15]), 12), None);
+        assert_eq!(in_slot(&array, 8), Some(super::super::NULL.to_vec()));
+        assert_eq!(in_slot(&array, 0), None);
+        assert_eq!(in_slot(&array, 17), None);
+        assert_eq!(in_slot(&encoded(&slots[..15]), 12), None);
     }
 }

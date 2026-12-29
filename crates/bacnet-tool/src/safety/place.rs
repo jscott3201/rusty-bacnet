@@ -275,6 +275,9 @@ async fn ask<T: TransportPort + 'static>(
 /// device it is first, with one ReadProperty; while a row exists, nothing
 /// is sent to check. A routed address with no row has no route.
 ///
+/// Send each request of the change with [`Turn::send`], so that the limits
+/// know whether the device answered.
+///
 /// # Errors
 ///
 /// [`Unsent::OtherDevice`] when the row at the address, or the device's

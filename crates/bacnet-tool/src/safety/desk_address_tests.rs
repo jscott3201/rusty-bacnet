@@ -82,7 +82,7 @@ fn spec(address: DeviceAddress) -> WriteSpec {
 
 /// AO:1's sixteen priority slots on each scripted device, by its MAC: each
 /// slot's encoded value, NULL (`0x00`) when empty. Writes to Present_Value
-/// at a priority land in them.
+/// at a priority land in them. A device with none answers no write.
 type Slots = Arc<Mutex<HashMap<Vec<u8>, Vec<Vec<u8>>>>>;
 
 /// AO:1's priority slots at `mac` as `slots` holds them.
@@ -211,6 +211,8 @@ fn answer(frame: &SentFrame, identity: Option<u32>, slots: &Slots) -> Option<Rec
             }
             _ => complex(identity_ack(identity?)),
         }
+    } else if slots_at(slots, &frame.mac).is_empty() {
+        return None;
     } else {
         if request.service_choice == ConfirmedServiceChoice::WRITE_PROPERTY
             && let Ok(write) = WritePropertyRequest::decode(&request.service_request)
@@ -614,6 +616,9 @@ mod writers;
 
 #[path = "desk_audit_tests.rs"]
 mod audit_log;
+
+#[path = "desk_sends_tests.rs"]
+mod sends;
 
 #[path = "desk_person_tests.rs"]
 mod person;

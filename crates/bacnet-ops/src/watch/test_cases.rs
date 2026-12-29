@@ -6,7 +6,7 @@ use std::future::Future;
 /// Runs `test` on a paused clock, as `#[tokio::test(start_paused = true)]`
 /// does, but on a runtime without I/O. The other asks the system for some at
 /// each step of the clock: about half of the time these tests took on macOS.
-pub(super) fn on_paused_time(test: impl Future<Output = ()>) {
+pub(crate) fn on_paused_time(test: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .start_paused(true)
@@ -37,4 +37,4 @@ macro_rules! by_case {
     };
 }
 
-pub(super) use by_case;
+pub(crate) use by_case;

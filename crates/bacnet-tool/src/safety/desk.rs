@@ -29,7 +29,7 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
@@ -702,7 +702,7 @@ impl Desk {
         // route to it, or another device there now, none is sent.
         let outcomes = match turn(client, rate, &preview.address, preview.device).await {
             Ok(held) => {
-                let outcomes = send(client, preview).await;
+                let outcomes = send(client, &held, preview).await;
                 drop(held);
                 outcomes
             }
@@ -885,7 +885,7 @@ impl Desk {
             Ok(held) => held,
             Err(error) => return Outcome::NotSent(error.to_string()),
         };
-        if let Some(why) = super::undo::changed(client, at, (entry, object), &undo).await {
+        if let Some(why) = super::undo::changed(client, (at, &held), (entry, object), &undo).await {
             return Outcome::NotSent(why);
         }
         // The write is a request of its own, but no other of ours goes to the
@@ -909,7 +909,8 @@ impl Desk {
             return Outcome::NotSent(caller.unsent_text(entry, &moved));
         }
         let target = (object, entry.property(), entry.index);
-        let result = write_property(client, at, target, undo.bytes, entry.priority).await;
+        let write = write_property(client, at, target, undo.bytes, entry.priority);
+        let result = held.send(pin!(write)).await;
         drop(held);
         Outcome::of(&result)
     }
