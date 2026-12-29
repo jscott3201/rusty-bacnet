@@ -27,6 +27,8 @@ use super::bench::{Cov, Rpm, Went, World, point_of};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
+mod shared;
+
 /// The seeds of the runs in CI.
 const SEEDS: Range<u64> = 0..1_000;
 
@@ -52,6 +54,8 @@ struct Noise {
     fails: usize,
     /// The notifications that follow it are lost.
     deaf: usize,
+    /// Its answer is, after the device did what it asks.
+    unheard: usize,
 }
 
 impl Noise {
@@ -63,6 +67,7 @@ impl Noise {
             late: some([0, 0, 20, 60]),
             fails: some([0, 0, 5, 20]),
             deaf: some([0, 0, 50, 100]),
+            unheard: some([0, 0, 10, 30]),
         }
     }
 
@@ -84,6 +89,7 @@ impl Noise {
             });
         }
         world.turn.deaf = rng.chance(self.deaf);
+        world.turn.unheard = rng.chance(self.unheard);
         if rng.chance(self.lost) {
             // One time in five the client can't even send it.
             world.turn.unsent = rng.chance(20);
@@ -94,8 +100,8 @@ impl Noise {
 }
 
 /// Another device is there than was, or the same: none one time in five. What
-/// one holds the other does as well, half of the time. The right one isn't
-/// back where the hub can't see that it was away.
+/// one holds the other does as well, half of the time. One whose points are
+/// watched isn't back where the hub can't see that it was away.
 fn put(world: &mut World, rng: &mut Rng) {
     if rng.chance(50) {
         let held = world.held.iter().collect::<Vec<_>>().into_iter();
@@ -103,7 +109,7 @@ fn put(world: &mut World, rng: &mut Rng) {
         world.held = both.collect();
     }
     let who = [Some(N), Some(N), Some(OTHER), Some(OTHER), None][rng.below(5)];
-    if who != Some(N) || !world.unseen {
+    if who.is_none_or(|who| world.unseen.get(&who) != Some(&true)) {
         world.put(who);
     }
 }
@@ -165,6 +171,28 @@ impl Kind {
         }
         noise
     }
+}
+
+/// Begin a phase, a `clean` one with no fault: its faults, and who is there.
+fn begin(bench: &Bench, kind: Kind, clean: bool, rng: &mut Rng) -> (Noise, Option<u32>) {
+    let noise = match clean {
+        true => Noise::default(),
+        false => kind.noise(rng),
+    };
+    let unclear = !clean && rng.chance(20);
+    let who = bench.world(|world| {
+        world.unit(N).unclear = unclear;
+        world.unit(OTHER).unclear = unclear && rng.chance(50);
+        for instance in [N, OTHER] {
+            // Each of a few objects may not answer this time.
+            let silent = !clean && rng.chance(30);
+            let silent = (1..=4).filter(|_| silent && rng.chance(40)).collect();
+            world.unit(instance).silent = silent;
+        }
+        put(world, rng);
+        world.there.map(|there| world.units[there].instance)
+    });
+    (noise, who)
 }
 
 /// A device of `instance`.
@@ -310,23 +338,7 @@ async fn run((seed, last): Run) {
         judge.what = format!("seed {seed}, {kind:?}, phase {phase}");
         // The odd ones are clean, and long enough to end somewhere.
         let clean = phase % 2 == 1;
-        let noise = match clean {
-            true => Noise::default(),
-            false => kind.noise(&mut rng),
-        };
-        let unclear = !clean && rng.chance(20);
-        let who = bench.world(|world| {
-            world.unit(N).unclear = unclear;
-            world.unit(OTHER).unclear = unclear && rng.chance(50);
-            for instance in [N, OTHER] {
-                // Each of a few objects may not answer this time.
-                let silent = !clean && rng.chance(30);
-                let silent = (1..=4).filter(|_| silent && rng.chance(40)).collect();
-                world.unit(instance).silent = silent;
-            }
-            put(world, &mut rng);
-            world.there.map(|there| world.units[there].instance)
-        });
+        let (noise, who) = begin(&bench, kind, clean, &mut rng);
         let mut meets = Rng::new(seed, STREAM + 1 + phase as u64);
         bench.meets(move |world, _| noise.meets(world, &mut meets));
         if rng.chance(40) {

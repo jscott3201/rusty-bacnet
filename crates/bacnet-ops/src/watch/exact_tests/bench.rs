@@ -196,6 +196,8 @@ pub(super) struct Turn {
     pub(super) fails: Option<Failure>,
     /// The notifications that follow it are lost.
     pub(super) deaf: bool,
+    /// Its answer is lost: the device did what it asks.
+    pub(super) unheard: bool,
     /// The client can't send it.
     pub(super) unsent: bool,
 }
@@ -219,10 +221,10 @@ pub(super) struct World {
     notes: VecDeque<Bytes>,
     /// What becomes of the request that is met.
     pub(super) turn: Turn,
-    /// Another device than that of [`N`] answered a ReadProperty for a value,
-    /// and no proof since. Were that one back now, nothing would show it: the
-    /// limit of ReadProperty.
-    pub(super) unseen: bool,
+    /// For [`N`], and each other instance a test adds: another device than its
+    /// answered a ReadProperty for a value, and no proof since. Were that one
+    /// back now, nothing would show it: the limit of ReadProperty.
+    pub(super) unseen: BTreeMap<u32, bool>,
 }
 
 impl World {
@@ -240,7 +242,7 @@ impl World {
             count: 0,
             notes: VecDeque::new(),
             turn: Turn::default(),
-            unseen: false,
+            unseen: BTreeMap::from([(N, false)]),
         }
     }
 
@@ -333,18 +335,26 @@ impl World {
             Some(failure) => Some(Bytes::from(failure.apdu(invoke, service))),
             None => self.reply(there, (invoke, service), &asks, data),
         });
+        let answer = answer.filter(|_| !self.turn.unheard);
         let lost = answer.is_none();
         // A simple acknowledgement.
         let accepted = answer.as_ref().is_some_and(|apdu| apdu[0] == 0x20);
         if self.turn.deaf {
             self.notes.clear();
         }
-        let proof = there.filter(|_| self.turn.fails.is_none() && !lost);
-        let proof = proof.and_then(|there| self.says(there, &asks));
-        if self.turn.late < Duration::from_secs(1) && !lost && to != Some(N) {
-            self.unseen |= matches!(asks, Asks::Value(..));
-            self.unseen &= proof.is_none();
+        let clear = there.filter(|_| self.turn.fails.is_none() && !lost);
+        let proof = |of| clear.and_then(|there| self.says(there, &asks, of));
+        let mut unseen = self.unseen.clone();
+        let known = self.turn.late < Duration::from_secs(1) && !lost;
+        for (of, unseen) in unseen
+            .iter_mut()
+            .filter(|(of, _)| known && to != Some(**of))
+        {
+            *unseen |= matches!(asks, Asks::Value(..));
+            *unseen &= proof(*of).is_none();
         }
+        let proof = proof(N);
+        self.unseen = unseen;
         self.sent.push(Went {
             at,
             to,
@@ -358,13 +368,13 @@ impl World {
     }
 
     /// What the answer of the unit `there` to `asks` says of the instance
-    /// [`N`].
-    fn says(&self, there: usize, asks: &Asks) -> Option<bool> {
+    /// `of`.
+    fn says(&self, there: usize, asks: &Asks, of: u32) -> Option<bool> {
         let unit = &self.units[there];
-        let device = oid(ObjectType::DEVICE, N);
+        let device = oid(ObjectType::DEVICE, of);
         let whole = match asks {
-            Asks::Proof(N) => false,
-            Asks::Batch(Some(N), objects) => {
+            Asks::Proof(asked) if *asked == of => false,
+            Asks::Batch(Some(asked), objects) if *asked == of => {
                 let asked = objects.iter().map(|(_, count)| count).sum::<usize>() + 1;
                 let unknown = unit.rpm == Rpm::AllOrNothing && !has(unit, device);
                 unit.rpm == Rpm::Refuses || asked > unit.most || unknown

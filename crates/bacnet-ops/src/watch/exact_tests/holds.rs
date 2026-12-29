@@ -9,7 +9,7 @@ use super::subscribed::{is_subscribe, live, subscribed};
 use super::*;
 
 /// The inputs the unit of that index holds a subscription of now, in order.
-fn held(bench: &Bench, unit: usize) -> Vec<u32> {
+pub(super) fn held(bench: &Bench, unit: usize) -> Vec<u32> {
     let now = Instant::now();
     let held: BTreeSet<u32> = bench.world(|world| {
         let held = world.held.iter();
