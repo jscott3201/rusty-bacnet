@@ -104,6 +104,33 @@ async fn a_newer_notification_outlasts_the_read() {
     assert_eq!(shared.snapshot().seq, before);
 }
 
+/// A read that takes long brings values older than those a notification gave
+/// meanwhile: the point is as old as the newest of them, by either clock.
+#[tokio::test(start_paused = true)]
+async fn a_late_read_makes_the_point_no_older() {
+    for cut_off in [false, true] {
+        let shared = if cut_off { cut() } else { subscribed() };
+        let asked = Instant::now();
+        let came = when();
+        let at = later().await;
+        let time = came.1 + Duration::from_secs(1);
+        shared.lock().updated((at, time));
+        let read = |came| match cut_off {
+            true => shared.back(&SEQ, value(42.0), asked, came),
+            false => shared.read(&SEQ, value(42.0), true, None, came),
+        };
+        read(came);
+        let updated = |shared: &Shared| (shared.snapshot().updated, shared.lock().wall);
+        assert_eq!(updated(&shared), (Some(at), Some(time)), "{cut_off}");
+        assert_eq!(shared.snapshot().rows, value(42.0));
+        if !cut_off {
+            let newer = (at + Duration::from_secs(1), time + Duration::from_secs(1));
+            read(newer);
+            assert_eq!(updated(&shared), (Some(newer.0), Some(newer.1)));
+        }
+    }
+}
+
 /// A read whose answer left the value out makes the point live as well, as
 /// the device answered, and counts as a failed check.
 #[tokio::test(start_paused = true)]
