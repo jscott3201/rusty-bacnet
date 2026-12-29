@@ -1,6 +1,6 @@
 //! The turns of the renewals that the client sends by itself ([`RenewalTurns`],
 //! #3241): each waits in the [`queue`](super::queue) as the
-//! [`renewals`](super::renewals) there do.
+//! [`renewals`] there do.
 //!
 //! **Behind a router it goes again itself**, as a watch hub's requests do
 //! ([`in_turns`](crate::client::contact::in_turns)): with as many attempts in a

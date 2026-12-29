@@ -7,9 +7,10 @@
 //! could wait for each other. A request of a unit's to another device keeps
 //! to that too: the unit holds its gate between its requests, and no turn.
 
-use std::future::poll_fn;
-use std::pin::pin;
+use std::future::Future;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use tokio::time::Instant;
 
@@ -41,22 +42,45 @@ impl Drop for AtGate<'_> {
     }
 }
 
-/// A request in line at a gate, until this is dropped.
-struct Stands<'a> {
+/// A wait for `gate`'s permit, for the request that `asks` for its place with
+/// that: it stands in line there until it has it, or this is dropped. What it
+/// `gave` there grows meanwhile. Written by hand, as every request's future has
+/// room for one: an async function that did the same made that of a turn 808
+/// bytes and not 616.
+struct InLineAt<'a, F> {
+    queue: &'a Queue,
     gate: &'a DeviceGate,
-    id: u64,
+    asks: &'a Ask,
+    gave: &'a mut GaveWay,
+    wait: Pin<&'a mut F>,
+    /// What it stands there as. One that gets the permit at once never does.
+    stands: Option<u64>,
 }
 
-impl Stands<'_> {
-    /// It has the gate: what it gave there.
-    fn ends(self) -> Option<GaveWay> {
-        self.gate.stands_no_more(self.id).map(|one| one.gave)
+impl<F: Future> Future for InLineAt<'_, F> {
+    type Output = F::Output;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        let this = &mut *self;
+        let polled = this.wait.as_mut().poll(cx);
+        if polled.is_ready() {
+            let stood = this.stands.take();
+            if let Some(stood) = stood.and_then(|id| this.gate.stands_no_more(id)) {
+                *this.gave = stood.gave;
+            }
+        } else if this.stands.is_none() {
+            let id = this.queue.stands(this.gate, *this.asks, *this.gave);
+            this.stands = Some(id);
+        }
+        polled
     }
 }
 
-impl Drop for Stands<'_> {
+impl<F> Drop for InLineAt<'_, F> {
     fn drop(&mut self) {
-        self.gate.stands_no_more(self.id);
+        if let Some(id) = self.stands {
+            self.gate.stands_no_more(id);
+        }
     }
 }
 
@@ -104,31 +128,22 @@ impl RequestLimits {
         AtGate(Some(&self.queue))
     }
 
-    /// The output of `wait`, a wait for `gate`'s permit, for the request that
-    /// `asks` for its place with that; what it `gave` there grows meanwhile.
-    async fn in_line<F: Future>(
-        &self,
-        gate: &DeviceGate,
-        asks: Ask,
-        gave: &mut GaveWay,
-        wait: F,
-    ) -> F::Output {
-        let waits = self.at_a_gate();
-        let mut wait = pin!(wait);
-        // One that gets the permit at once was never in line.
-        let mut stands = None;
-        let output = poll_fn(|cx| {
-            let polled = wait.as_mut().poll(cx);
-            if polled.is_pending() && stands.is_none() {
-                let id = self.queue.stands(gate, asks, *gave);
-                stands = Some(Stands { gate, id });
-            }
-            polled
-        });
-        let output = output.await;
-        *gave = stands.and_then(|stands| stands.ends()).unwrap_or(*gave);
-        waits.ends();
-        output
+    /// See [`InLineAt`].
+    fn in_line<'a, F: Future>(
+        &'a self,
+        gate: &'a DeviceGate,
+        asks: &'a Ask,
+        gave: &'a mut GaveWay,
+        wait: Pin<&'a mut F>,
+    ) -> InLineAt<'a, F> {
+        InLineAt {
+            queue: &self.queue,
+            gate,
+            asks,
+            gave,
+            wait,
+            stands: None,
+        }
     }
 
     /// `gate` and a place for one request that is no unit's own and `asks`
@@ -146,37 +161,44 @@ impl RequestLimits {
     ) -> Result<Turn, TogetherError> {
         let refused = TogetherError::GateHeld;
         let mut gave = GaveWay::default();
-        let mut permit = match inside {
-            true => {
-                let wait = Box::pin(gate.unclaimed(gate.pass()));
-                self.in_line(gate, asks, &mut gave, wait)
-                    .await
-                    .ok_or(refused)?
-            }
-            false => self.in_line(gate, asks, &mut gave, gate.pass()).await,
-        };
+        let mut held = None;
+        let mut again = false;
         loop {
-            let held = match self.queue.enters_single(asks, gate, permit, gave) {
+            // Dropped after the wait for the gate, which lets that go.
+            let at_gate = self.at_a_gate();
+            let permit = match (inside, again) {
+                (true, false) => {
+                    let mut wait = Box::pin(gate.unclaimed(gate.pass()));
+                    let wait = self.in_line(gate, &asks, &mut gave, wait.as_mut());
+                    wait.await.ok_or(refused)?
+                }
+                (true, true) => {
+                    let wait = gate.pass_again(held.take(), asks.number);
+                    let mut wait = Box::pin(gate.unclaimed(wait));
+                    let wait = self.in_line(gate, &asks, &mut gave, wait.as_mut());
+                    wait.await.ok_or(refused)?
+                }
+                (false, false) => {
+                    let wait = pin!(gate.pass());
+                    self.in_line(gate, &asks, &mut gave, wait).await
+                }
+                (false, true) => {
+                    // Boxed, as few come here and every turn has room for it.
+                    let mut wait = Box::pin(gate.pass_again(held.take(), asks.number));
+                    let wait = self.in_line(gate, &asks, &mut gave, wait.as_mut());
+                    wait.await
+                }
+            };
+            at_gate.ends();
+            again = true;
+            match self.queue.enters_single(asks, gate, permit, gave) {
                 Ok(waiting) => match waiting.comes(&until).await? {
                     Came::Goes(goes) => return Ok(Self::turn_of(gate, goes)),
-                    Came::Back(_) => {
-                        gave.to_unit = true;
-                        None
-                    }
-                    Came::Aside(_) => None,
+                    Came::Back(_) => gave.to_unit = true,
+                    Came::Aside(_) => {}
                 },
-                Err(held) => held,
-            };
-            let again = gate.pass_again(held, asks.number);
-            permit = match inside {
-                true => {
-                    let wait = Box::pin(gate.unclaimed(again));
-                    self.in_line(gate, asks, &mut gave, wait)
-                        .await
-                        .ok_or(refused)?
-                }
-                false => self.in_line(gate, asks, &mut gave, again).await,
-            };
+                Err(permit) => held = permit,
+            }
         }
     }
 

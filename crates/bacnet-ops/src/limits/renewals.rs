@@ -19,7 +19,7 @@
 //!
 //! Between two requests of a unit that has begun only one goes, a renewal or
 //! another. That is so after eight, and after each one while an urgent
-//! renewal could go ([`is_full`](super::queue::renewals::is_full)). A unit
+//! renewal could go (`is_full` in [`queue`](super::queue)). A unit
 //! behind a router has its network to itself all the same.
 //!
 //! **In front is** one that is urgent, half of its margin after it was due
