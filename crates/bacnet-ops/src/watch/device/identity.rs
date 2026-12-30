@@ -132,13 +132,15 @@ use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
 use super::super::hub::Source;
-use super::super::jobs::{self, Answer, Polled, Restart, Skipped, Started};
+use super::super::jobs::time::Restart;
+use super::super::jobs::{self, Answer, Polled, Skipped, Started};
 use super::super::shared::{Alias, Running};
 use super::super::support::NameAnswer;
 use super::super::{ToldBy, Why};
 use super::moves::give_up;
 use super::pace::Pace;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
+use crate::client::batch::isolate::Probed;
 use crate::client::tries::Attempts;
 use crate::limits::charged;
 
@@ -158,8 +160,9 @@ pub(super) enum Check {
     /// Whether device `sender`'s Device object answers at the address,
     /// whose device `device` names itself so in its notifications.
     Alias { device: u32, sender: u32 },
-    /// Read device `instance`'s Time_Of_Device_Restart.
-    RestartTime { instance: u32 },
+    /// Read device `instance`'s Time_Of_Device_Restart, as `told_by` made the
+    /// hub look.
+    RestartTime { instance: u32, told_by: ToldBy },
 }
 
 /// What a [`Check`] found.
@@ -180,7 +183,13 @@ pub(super) enum Checked {
         sender: u32,
         answer: Answer,
     },
-    RestartTime(u32, Restart),
+    /// What came of that, and what the probes after it found, if any went.
+    RestartTime {
+        instance: u32,
+        told_by: ToldBy,
+        time: Restart,
+        probed: Option<Probed<u32>>,
+    },
 }
 
 /// What a scheduler knows of which device answers at its address.
@@ -291,13 +300,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     answer,
                 })
             }),
-            Check::RestartTime { instance } => {
-                let (place, tries) = (self.place(), self.line.tries.clone());
-                self.job(async move {
-                    let time = jobs::restart_time(inner, place, instance, tries);
-                    Done::Checked(Checked::RestartTime(instance, charged(account, time).await))
-                })
-            }
+            Check::RestartTime { instance, told_by } => self.read_time((instance, told_by), false),
         }
     }
 
@@ -326,7 +329,12 @@ impl<T: TransportPort + 'static> Device<T> {
                 sender,
                 answer,
             } => self.aliased(device, sender, answer),
-            Checked::RestartTime(instance, time) => self.timed(instance, time),
+            Checked::RestartTime {
+                instance,
+                told_by,
+                time,
+                probed,
+            } => self.timed((instance, told_by), time, probed),
         }
     }
 

@@ -95,6 +95,7 @@ use std::time::Duration;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
+use super::super::jobs::time::TIME_ROW;
 use super::super::jobs::{self, IDENTITY_ROW, Polled};
 use super::alone::Tested;
 use super::{Device, Job, Mode, Row};
@@ -524,11 +525,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let rows = &self.rows;
         let checks = |process| is_check(rows, process);
         self.splits.answered(&polled.together, checks);
-        let Some((found, size)) = polled
-            .found
-            .as_ref()
-            .and_then(|found| Some((found, found.missed?)))
-        else {
+        // One that asked for the time too may have been lost for that.
+        let found = polled.found.as_ref();
+        let found = found.filter(|found| !found.asked_for(&TIME_ROW));
+        let Some((found, size)) = found.and_then(|found| Some((found, found.missed?))) else {
             return;
         };
         let limits = self.batch_missed((size, found.served), found.asked.1);

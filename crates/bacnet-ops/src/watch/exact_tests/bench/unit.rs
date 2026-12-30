@@ -1,6 +1,12 @@
 //! What a device of the [`bench`](super) is and does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use bacnet_encoding::primitives;
+use bacnet_types::primitives::BACnetTimeStamp;
+use bytes::BytesMut;
+
+use crate::device::test_bus::failure::Failure;
 
 /// How a device answers a ReadPropertyMultiple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +35,30 @@ pub(in crate::watch::exact_tests) enum Since {
     Number(u16),
     /// An Unsigned with the tag of its type, which is no time.
     Unsigned(u8),
+}
+
+impl Since {
+    pub(super) fn encoded(self) -> BytesMut {
+        let mut value = BytesMut::new();
+        match self {
+            Self::Unsigned(at) => primitives::encode_app_unsigned(&mut value, at.into()),
+            Self::Number(at) => {
+                let at = BACnetTimeStamp::SequenceNumber(at);
+                primitives::encode_timestamp_choice(&mut value, &at).unwrap();
+            }
+        }
+        value
+    }
+}
+
+/// What it does with a request for the time of its last restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::watch::exact_tests) enum Timed {
+    Takes,
+    /// It fails the request as a whole.
+    Fails(Failure),
+    /// It leaves it unanswered.
+    Ignores,
 }
 
 /// One device, that answers all it has at once.
@@ -62,6 +92,13 @@ pub(in crate::watch::exact_tests) struct Unit {
     pub(in crate::watch::exact_tests) steady: bool,
     /// When it last restarted, as it says, if it has that property.
     pub(in crate::watch::exact_tests) restarted: Option<Since>,
+    /// The same for the instances of `also` that have a time of their own.
+    pub(in crate::watch::exact_tests) times: BTreeMap<u32, Since>,
+    /// It gives that for whichever Device object it is asked of.
+    pub(in crate::watch::exact_tests) tells: bool,
+    /// What it does if it is asked for that in a poll, and alone.
+    pub(in crate::watch::exact_tests) timed: Timed,
+    pub(in crate::watch::exact_tests) time_alone: Timed,
 }
 
 impl Unit {
@@ -83,6 +120,10 @@ impl Unit {
             omitted: BTreeSet::new(),
             steady: false,
             restarted: None,
+            times: BTreeMap::new(),
+            tells: false,
+            timed: Timed::Takes,
+            time_alone: Timed::Takes,
         }
     }
 

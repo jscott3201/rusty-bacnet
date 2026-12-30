@@ -347,6 +347,13 @@ impl Lab {
         self.quirks.unnamed.lock().unwrap().asked(from)
     }
 
+    /// When the device was asked alone for its time of restart, at or after
+    /// `from`: once an hour, if it doesn't have it and is polled (#3233).
+    pub(super) fn timed(&self, from: Instant) -> Vec<Instant> {
+        let timed = self.quirks.timed.lock().unwrap();
+        timed.iter().filter(|at| **at >= from).copied().collect()
+    }
+
     /// The requests the device left unanswered at or after `from`, by
     /// [`silent`](Self::silent).
     pub(super) fn lost(&self, from: Instant) -> Vec<silent::Lost> {

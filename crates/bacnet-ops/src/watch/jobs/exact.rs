@@ -19,7 +19,6 @@ use std::sync::Arc;
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::host::with_origin;
 use bacnet_transport::port::TransportPort;
-use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -28,11 +27,11 @@ use super::super::hub::Inner;
 use super::super::place::Place;
 use super::super::shared::Shared;
 use super::super::support::NameAnswer;
-use super::{Asking, First, Outcome, Restart, Round, Started, Subscribed, kept, subscribe_point};
+use super::{Asking, First, Outcome, Round, Started, Subscribed, kept, subscribe_point};
 use crate::client::batch::isolate::{self, Found, Isolated, ProbeEnd, Probes, Way};
 use crate::client::batch::proof::Unproven;
 use crate::client::batch::{Asked, BatchRow, Batched, Cut, When};
-use crate::client::tries::{Attempts, Tries};
+use crate::client::tries::Attempts;
 use crate::client::unreachable;
 use crate::device::DeviceAddress;
 use crate::format::{RawRow, StateTexts};
@@ -309,34 +308,4 @@ pub(in crate::watch) async fn other<T: TransportPort + 'static>(
     let account = Arc::clone(&inner.account);
     let named = charged(account, inner.client.ask_instance(&address)).await;
     NameAnswer::from(&named)
-}
-
-/// Read `property` of `device`, the one that has to prove itself at `place`:
-/// when it restarted.
-pub(super) async fn restart_time<T: TransportPort + 'static>(
-    inner: &Inner<T>,
-    place: &Place,
-    (device, property): (ObjectIdentifier, PropertyIdentifier),
-    tries: &Tries,
-) -> Restart {
-    let Ok(way) = place.way(&inner.client, tries).await else {
-        return Restart::Silent;
-    };
-    let row = own_row(device, vec![(property, None)]);
-    let rpm = !inner.client.refused_rpm(&place.address);
-    let room = inner.client.batch_room(&place.address);
-    let Ok(mut read) = way.each(&[row], room, (rpm, Attempts::Budget)).await else {
-        return Restart::Silent;
-    };
-    if let Some(unproven) = read.unproven {
-        return Restart::Unproven(unproven);
-    }
-    match read.rows.pop() {
-        Some((_, Ok(rows))) if !read.partial => match rows.into_iter().next() {
-            Some((_, Ok(time))) => Restart::At(time.to_vec()),
-            _ => Restart::Absent,
-        },
-        Some((_, Err(_))) => Restart::Absent,
-        _ => Restart::Silent,
-    }
 }

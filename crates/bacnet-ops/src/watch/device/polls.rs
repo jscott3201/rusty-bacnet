@@ -221,6 +221,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let poll = jobs::Poll {
             rows: due,
             name: self.line.may_name(),
+            time: self.asks_time(),
             probes: self.probes(options.silent_after),
         };
         let account = Arc::clone(&inner.account);
@@ -257,7 +258,8 @@ impl<T: TransportPort + 'static> Device<T> {
             self.search.named();
             // Before the request it left unanswered, if that didn't ask: so
             // the question, lost as a probe after that, is doubtful.
-            let lost = polled.found.as_ref().filter(|found| !found.rode);
+            let lost = polled.found.as_ref();
+            let lost = lost.filter(|found| !found.asked_for(&IDENTITY_ROW));
             self.line
                 .named_in_poll(lost.map_or(now, |found| found.asked.1));
         }
@@ -279,8 +281,9 @@ impl<T: TransportPort + 'static> Device<T> {
                     matches!(probed.end, ProbeEnd::Answered(IDENTITY_ROW, _))
                 };
                 let named = found.probed.iter().any(named);
+                let rode = found.asked_for(&IDENTITY_ROW);
                 there = self.take_all(found.probed);
-                if there == Some(true) && found.rode && !named {
+                if there == Some(true) && rode && !named {
                     self.line.nameless();
                 }
                 for (process, property) in found.mute {
@@ -294,6 +297,10 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             None => (Vec::new(), Vec::new()),
         };
+        // Before the values, so that a point has one update of both.
+        let device = self.slot.exact.or(polled.answered);
+        let is_there = there == Some(true) && unproven.is_none();
+        self.time_polled(polled.time.take(), device, is_there);
         let seq = &self.inner.registry.seq;
         let Polled {
             rows,

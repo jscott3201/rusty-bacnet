@@ -34,12 +34,18 @@ fn between_reads(sent: &[Sent], n: u8) -> Duration {
 
 /// 480 subscriptions behind a router, two of an application's reads there that
 /// always wait, and units of nine on the local network one after another. No
-/// subscription ends, and the reads and the polls there go on.
-#[tokio::test(start_paused = true)]
-async fn subscriptions_behind_a_router_beside_local_units() {
+/// subscription ends, and the reads and the polls there go on. Where the
+/// polled devices are `timeless`, each is asked alone once an hour when it
+/// restarted (#3233): that is ten turns of the router more, all within a
+/// minute or so.
+async fn subscriptions_beside_local_units(timeless: bool) {
     let devices = (1..=32).chain([near(0)]);
     let site = site(devices, options(secs(60)), RequestLimits::new(10)).await;
     slow(&site, 1..=32);
+    for n in 1..=10 {
+        site.device(n, |device| device.timeless = timeless);
+    }
+    let most = secs(if timeless { 60 } else { 40 });
     let hub = Hub::new(site.client.clone(), polling(secs(10))).unwrap();
     let polls = polled(&hub, 1..=10);
     let mut application = Application::new(&site);
@@ -55,7 +61,7 @@ async fn subscriptions_behind_a_router_beside_local_units() {
     none_ended(&site, leases.len(), "behind the router");
     let sent = site.sent(after);
     // One request goes there at a time, and beside the units five go in 2 s.
-    for (sent, polled) in [(&start, secs(180)), (&sent, secs(40))] {
+    for (sent, polled) in [(&start, secs(180)), (&sent, most)] {
         let polls = between_polls(sent, 1..=10);
         assert!(polls <= polled, "{polls:?} between two polls");
         let reads = [31, 32].map(|n| between_reads(sent, n));
@@ -67,6 +73,16 @@ async fn subscriptions_behind_a_router_beside_local_units() {
     assert!(hub.shutdown(secs(600)).await);
     drop(hub);
     site.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn subscriptions_behind_a_router_beside_local_units() {
+    subscriptions_beside_local_units(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn subscriptions_of_devices_that_dont_say_when_they_restarted() {
+    subscriptions_beside_local_units(true).await;
 }
 
 /// How many points of each of 30 devices behind a router are subscribed, and

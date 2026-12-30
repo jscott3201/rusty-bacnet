@@ -94,6 +94,10 @@ pub(crate) enum Cut {
     /// None, and it is read property by property, all it reads: even a
     /// request for it alone goes unanswered.
     Apart,
+    /// Those after it, for a row that only rides with them
+    /// ([`BatchRow::one_by_one`]), until their answer is too large: then it
+    /// leaves before they are asked apart (#3233).
+    Loose,
 }
 
 /// One row of a batch: what it reads of which object.
@@ -113,7 +117,8 @@ pub(crate) struct BatchRow<K> {
     /// which device answers, #2603): put first, it joins the first batch
     /// without counting toward its limits and is never asked alone, so it
     /// costs no request of its own; a batch the device fails with it is
-    /// asked again without it ([`Batched::riders_refused`]).
+    /// asked again without it, the first of several leaving first
+    /// ([`Batched::riders_refused`]).
     pub(crate) one_by_one: usize,
     /// Who a request reading this row is recorded as made by
     /// ([`with_origin`]): a request whose rows, riders aside, all name one
@@ -133,6 +138,17 @@ impl<K> BatchRow<K> {
     }
 }
 
+impl<K: Copy> BatchRow<K> {
+    /// The row, which only rides, leaves the batch that failed with `error`.
+    fn refused(&self, error: Error) -> Rider<K> {
+        Rider {
+            key: self.key,
+            error,
+            blamed: false,
+        }
+    }
+}
+
 /// When an answer came, by the wall clock too.
 pub(crate) type When = (Instant, SystemTime);
 
@@ -147,14 +163,16 @@ pub(crate) fn when() -> When {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Missing;
 
-/// A batch the device failed as a whole with rows that only ride in it.
+/// A row that only rides in a batch, and left as the device failed that as
+/// a whole.
 #[derive(Debug)]
-pub(crate) struct Riders {
-    /// The error it failed with.
+pub(crate) struct Rider<K> {
+    pub(crate) key: K,
+    /// The error the batch failed with.
     pub(crate) error: Error,
-    /// The riders are why: asked again without them, by another
+    /// The row is why: asked again without it, by another
     /// ReadPropertyMultiple, the same batch was answered. Otherwise nothing
-    /// says so: one of its own rows may be why, or the device may lack the
+    /// says so: one of the others may be why, or the device may lack the
     /// service.
     pub(crate) blamed: bool,
 }
@@ -187,10 +205,11 @@ pub(crate) struct Batched<K> {
     /// property: the rows after `rows` weren't read, and the last of `rows`
     /// may be `partial`.
     pub(crate) cancelled: bool,
-    /// The device failed a batch with rows that only ride in it: the others
-    /// were asked again without them, whatever came of that (#2603), and the
-    /// caller says when they may ride again (#2833).
-    pub(crate) riders_refused: Option<Riders>,
+    /// The rows that only ride with others and were in a batch that the
+    /// device failed, in the order they left it: the others were asked again
+    /// without each, whatever came of that (#2603), and the caller says when
+    /// it may ride again (#2833).
+    pub(crate) riders_refused: Vec<Rider<K>>,
     /// The device answered, but the proof the read carries didn't hold
     /// ([`proof`]), which ended the read: the rows after `rows` weren't
     /// read, or not with a proof.
@@ -241,7 +260,7 @@ impl<K> Batched<K> {
             partial: false,
             too_large: false,
             cancelled: false,
-            riders_refused: None,
+            riders_refused: Vec::new(),
             unproven: None,
             answered: 0,
             together: Vec::new(),
@@ -356,7 +375,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
     let mut read = Batched::none();
     read.rows.reserve(rows.len());
     let mut batches: VecDeque<&[BatchRow<K>]> = batches(rows, room).collect();
-    // The batch that goes next failed with its riders and goes without.
+    // The batch that goes next failed with one more rider and goes without.
     let mut stripped = false;
     'batches: while let Some(batch) = batches.pop_front() {
         // Where the batch starts in `rows`: the batches left hold the rest.
@@ -384,8 +403,8 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                 Ok(Told::Rows(rows)) => {
                     read.came = proves.then(when);
                     read.by_rpm = true;
-                    if let Some(riders) = read.riders_refused.as_mut().filter(|_| again) {
-                        riders.blamed = true;
+                    if let Some(rider) = read.riders_refused.last_mut().filter(|_| again) {
+                        rider.blamed = true;
                     }
                     read.answered = read.answered.max(size(batch));
                     read.together.push(from..from + batch.len());
@@ -416,16 +435,16 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                     read.cut_off(error)?;
                     break;
                 }
-                // The riders may be why: asked again without them, so they
-                // never cost the device's RPM.
+                // The first rider may be why: asked again without it, so
+                // none ever costs the device's RPM.
                 Err(error)
                     if riding(batch) > 0
-                        && !matches!(rpm_failure(&error), RpmFailure::TooLarge) =>
+                        && (batch[0].cut == Cut::Loose
+                            || !matches!(rpm_failure(&error), RpmFailure::TooLarge)) =>
                 {
-                    let blamed = false;
-                    read.riders_refused = Some(Riders { error, blamed });
+                    read.riders_refused.push(batch[0].refused(error));
                     stripped = true;
-                    batches.push_front(&batch[riding(batch)..]);
+                    batches.push_front(&batch[1..]);
                     continue;
                 }
                 Err(error) => match rpm_failure(&error) {
@@ -453,10 +472,9 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                         tracing::debug!(
                             "device {device}: batch read failed ({error}); reading it one property at a time"
                         );
-                        // One row with them was too large: they may be why.
+                        // One row with a rider was too large: that may be why.
                         if riding(batch) > 0 {
-                            let blamed = false;
-                            read.riders_refused = Some(Riders { error, blamed });
+                            read.riders_refused.push(batch[0].refused(error));
                         }
                     }
                 },

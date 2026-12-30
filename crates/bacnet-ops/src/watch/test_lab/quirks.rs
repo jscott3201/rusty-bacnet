@@ -66,6 +66,8 @@ pub(in crate::watch) struct Quirks {
     /// (an Unsigned, which the hub only compares); `None` for its server's
     /// answer, which has no such property.
     pub(in crate::watch) restart_time: Mutex<Option<u8>>,
+    /// When the device had a ReadProperty of that.
+    pub(in crate::watch) timed: Mutex<Vec<tokio::time::Instant>>,
     /// The instance the device names itself, in place of [`LAB`](super::LAB), when its
     /// Device object is read by the wildcard instance and as the sender of
     /// its COV notifications: another device there, as far as which device

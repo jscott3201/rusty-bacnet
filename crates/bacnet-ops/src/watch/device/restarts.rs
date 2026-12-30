@@ -8,11 +8,12 @@
 //! each instance that points name here, and stays when they are given up, so
 //! a device that restarts while it is away is told of once it is back.
 //!
-//! The time is read once when the points are first subscribed, and after a
-//! cue, at most once a lifetime. A cue waits a part of [`SPREAD`] set by the
-//! address and the hub, so devices answering one Who-Is are asked one after
-//! another. A read finding no such Device object learns nothing, and asks the
-//! device its name. A restart notification's own time isn't taken.
+//! The time is asked for in each poll that says which device answers
+//! ([`asked`]). It is read alone once when the points are first subscribed,
+//! and after a cue, at most once a lifetime. A cue waits a part of [`SPREAD`]
+//! set by the address and the hub, so devices answering one Who-Is are asked
+//! one after another. A read finding no such Device object learns nothing, and
+//! asks the device its name. A restart notification's own time isn't taken.
 //!
 //! The points of a device that restarted are subscribed again at once, but
 //! not within [`QUIET`] of the last time, or of the first subscription: then
@@ -20,6 +21,7 @@
 //! with them. A device without that property, or without a clock that moves,
 //! tells nothing, and its points are recovered at their renewal.
 
+mod asked;
 mod reading;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,11 +31,13 @@ use std::time::{Duration, SystemTime};
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
-use super::super::jobs::Restart;
+use super::super::jobs::time::Restart;
 use super::super::{Restarted, ToldBy};
 use super::identity::Check;
 use super::{Device, Mode, Op, Row};
+use crate::client::batch::isolate::{ProbeEnd, Probed};
 use crate::device::{DeviceAddress, QUIET};
+use asked::Answers;
 use reading::Reading;
 
 /// The longest a restart check waits after an announcement: a part of it
@@ -48,10 +52,11 @@ pub(super) struct Restarts {
     /// It was asked for at the first subscription since the points were last
     /// given up, or read since.
     learnt: bool,
-    /// The device, of this instance, has no such property.
-    lacks: Option<u32>,
-    /// What made the hub look, while a read of the time is queued or running.
-    asking: Option<ToldBy>,
+    /// How the device answers for it.
+    answers: Answers,
+    /// A read of the time alone is queued or running, for a cue or the first
+    /// subscription.
+    asking: bool,
     /// What said that the device may have restarted, and when to read the
     /// time for it.
     cue: Option<(ToldBy, Instant)>,
@@ -85,7 +90,7 @@ impl Restarts {
     pub(super) fn given_up(&mut self, dropped: bool) {
         *self = Self {
             known: std::mem::take(&mut self.known),
-            asking: self.asking.filter(|_| !dropped),
+            asking: self.asking && !dropped,
             ..Self::default()
         };
     }
@@ -116,12 +121,12 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Read the points' device's Time_Of_Device_Restart, as `told_by` made
     /// the hub look, unless that is under way.
     fn read_restart_time(&mut self, told_by: ToldBy) {
-        let Some(instance) = self.watched().filter(|_| self.restarts.asking.is_none()) else {
+        let Some(instance) = self.watched().filter(|_| !self.restarts.asking) else {
             return;
         };
-        self.restarts.asking = Some(told_by);
-        self.ops
-            .push_back(Op::Check(Check::RestartTime { instance }));
+        self.restarts.asking = true;
+        let check = Check::RestartTime { instance, told_by };
+        self.ops.push_back(Op::Check(check));
     }
 
     /// Device `instance` at the address may have restarted, by `told_by`: read
@@ -148,28 +153,57 @@ impl<T: TransportPort + 'static> Device<T> {
     fn restart_check(&mut self, now: Instant, told_by: ToldBy) {
         let lifetime = self.lifetime();
         let read = self.restarts.gated.is_some_and(|at| now < at + lifetime);
-        let lacks = self.restarts.lacks.is_some() && self.restarts.lacks == self.watched();
-        if !lacks && !read && self.restarts.asking.is_none() {
+        let waits = self.restarts.answers.waits(now);
+        if !waits && !read && !self.restarts.asking {
             self.restarts.gated = Some(now);
             self.read_restart_time(told_by);
         }
     }
 
-    /// What came of reading device `instance`'s Time_Of_Device_Restart alone.
-    /// A read finding no such Device object learns nothing, and asks the
-    /// device its name; one finding no such property is kept only for an
-    /// instance an answer named.
-    pub(super) fn timed(&mut self, instance: u32, time: Restart) {
-        let told_by = self.restarts.asking.take().unwrap_or(ToldBy::Poll);
+    /// What came of reading device `instance`'s Time_Of_Device_Restart alone,
+    /// as `told_by` made the hub look, and what the probes after found if
+    /// nothing came. A read finding no such Device object learns nothing, and
+    /// asks the device its name; one finding no such property is kept only for
+    /// an instance an answer named.
+    pub(super) fn timed(
+        &mut self,
+        (instance, told_by): (u32, ToldBy),
+        time: Restart,
+        probed: Option<Probed<u32>>,
+    ) {
+        self.restarts.asking = false;
         match time {
-            Restart::Silent => {}
+            Restart::Silent => self.time_lost(probed),
+            Restart::Failed => self.time_failed(),
             Restart::Unproven(why) => self.judged(why),
             Restart::NoDevice => self.name_device(),
             // Of an instance no answer named (a forged row's, say): it may
             // not be the device's, so it doesn't turn restart reads off.
             Restart::Absent if self.known() != Some(instance) => {}
-            Restart::Absent => self.restarts.lacks = Some(instance),
-            Restart::At(raw) => self.took_time(instance, &raw, told_by),
+            Restart::Absent => self.restarts.answers.refused(),
+            Restart::At(raw) => {
+                self.restarts.answers.given(false);
+                self.took_time(instance, &raw, told_by);
+            }
+        }
+    }
+
+    /// Nothing came for the time asked alone, and `probed` says whether the
+    /// device is there: `None` for one known to be silent.
+    fn time_lost(&mut self, probed: Option<Probed<u32>>) {
+        let Some(probed) = probed else { return };
+        self.line.doubt();
+        if let Some(why) = probed.end.unproven() {
+            return self.judged(why);
+        }
+        let error = match &probed.end {
+            ProbeEnd::Silent(Some(error)) => error.to_string(),
+            _ => String::from("the device isn't answering"),
+        };
+        match self.take_probes(probed) {
+            Some(true) => self.time_unheard(),
+            Some(false) => self.went_silent(&error),
+            None => self.time_failed(),
         }
     }
 
@@ -180,7 +214,6 @@ impl<T: TransportPort + 'static> Device<T> {
         let names = |row: &Row| row.shared.identity() == Some(instance);
         let restarts = &mut self.restarts;
         restarts.learnt = true;
-        restarts.lacks = None;
         // As many as the points name, whatever the device calls itself.
         let rows = &self.rows;
         restarts.known.retain(|known, _| {

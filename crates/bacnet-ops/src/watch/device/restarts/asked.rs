@@ -1,0 +1,197 @@
+//! When the device is asked for its Time_Of_Device_Restart (#3233), by how it
+//! answers that.
+//!
+//! The time rides in the first request of every poll that says which device
+//! answers it: by the question, or by the proof that the points of an
+//! instance need. It never costs a request there, and never keeps a poll from
+//! its values for long:
+//!
+//! | The device | The time |
+//! |---|---|
+//! | answers it with an error, or fails or finds too large a request that it answers without it | is left out of the polls |
+//! | leaves a request with it unanswered, and answers something else after that | is in the next poll all the same, if the device ever answered it in one: that may have been one lost answer. After two such polls in a row, or one if it never did, it is left out |
+//! | fails the request without it too | the same, as nothing says that the time isn't why |
+//!
+//! A request left unanswered with the time says nothing of the size that the
+//! device takes: the next one without it does.
+//!
+//! **Left out**, it is asked alone after [`REMEMBERED_FOR`], in the gap after
+//! a poll ([`alone`](super::super::alone)). An answer has it ride again, and
+//! an error leaves it out for as long again. So does a lost answer, if the last
+//! ask before was lost too, in a poll or alone. A first one goes once more
+//! after [`AGAIN`].
+
+use std::num::NonZeroU8;
+use std::time::Duration;
+
+use bacnet_transport::port::TransportPort;
+use tokio::time::Instant;
+
+use super::super::super::ToldBy;
+use super::super::super::jobs::time::{self, InPoll};
+use super::super::identity::Checked;
+use super::super::{Device, Done, Job};
+use crate::client::REMEMBERED_FOR;
+use crate::client::tries::Attempts;
+use crate::limits::charged;
+
+/// The wait after a read alone that was lost, and the first in a row.
+const AGAIN: Duration = Duration::from_secs(60);
+
+/// How the device answers for its time.
+#[derive(Debug, Default)]
+pub(super) struct Answers {
+    /// It did in a poll.
+    polled: bool,
+    /// The asks in a row that say nothing of it, in polls and alone.
+    lost: u32,
+    /// It is left out of the polls, and asked alone then.
+    out: Option<Instant>,
+}
+
+impl Answers {
+    /// Whether the polls may ask for the time.
+    fn rides(&self) -> bool {
+        self.out.is_none()
+    }
+
+    /// Until when it isn't asked at all, `now` being before that.
+    pub(super) fn waits(&self, now: Instant) -> bool {
+        self.out.is_some_and(|until| until > now)
+    }
+
+    /// The device gave it, in a poll if `polled`.
+    pub(super) fn given(&mut self, polled: bool) {
+        self.polled |= polled;
+        (self.lost, self.out) = (0, None);
+    }
+
+    /// The device doesn't give it: it is left out.
+    pub(super) fn refused(&mut self) {
+        self.lost = 0;
+        self.leave_out();
+    }
+
+    fn leave_out(&mut self) {
+        self.out = Some(Instant::now() + REMEMBERED_FOR);
+    }
+
+    /// A poll asked for it and says nothing of it, the device being there.
+    fn lost_in_poll(&mut self) {
+        self.lost = self.lost.saturating_add(1);
+        if !self.polled || self.lost >= 2 {
+            self.leave_out();
+        }
+    }
+
+    /// The device left a read of it alone unanswered, being there.
+    fn lost_alone(&mut self) {
+        self.lost = self.lost.saturating_add(1);
+        if self.lost >= 2 {
+            self.leave_out();
+        } else {
+            self.again(AGAIN);
+        }
+    }
+
+    /// Left out, it is asked alone after `wait`.
+    fn again(&mut self, wait: Duration) {
+        if let Some(until) = &mut self.out {
+            *until = Instant::now() + wait;
+        }
+    }
+}
+
+impl<T: TransportPort + 'static> Device<T> {
+    /// Whether the next poll asks for the time, if it says which device
+    /// answers it.
+    pub(in crate::watch::device) fn asks_time(&self) -> bool {
+        self.restarts.answers.rides()
+    }
+
+    /// What came of the time in a poll, whose answer named or proved device
+    /// `instance`, or none, so that it is nobody's; `there` when the device answered since a request of it went
+    /// unanswered, or none did.
+    pub(in crate::watch::device) fn time_polled(
+        &mut self,
+        time: Option<InPoll>,
+        instance: Option<u32>,
+        there: bool,
+    ) {
+        let answers = &mut self.restarts.answers;
+        match (time, instance) {
+            (Some(InPoll::At(raw)), Some(instance)) => {
+                answers.given(true);
+                self.took_time(instance, &raw, ToldBy::Poll);
+            }
+            (Some(InPoll::Refused), _) => answers.refused(),
+            (Some(InPoll::Lost), _) if there => answers.lost_in_poll(),
+            _ => {}
+        }
+    }
+
+    /// When the time that the polls leave out is asked alone, if they would
+    /// ask for it otherwise.
+    pub(in crate::watch::device) fn time_due(&self) -> Option<Instant> {
+        let client = &self.inner.client;
+        let named = || self.line.may_name() && !client.wildcard_refused(&self.address);
+        let polls = self.reads_any() && !client.refused_rpm(&self.address);
+        let due = self.restarts.answers.out?;
+        (polls && (self.exact.is_some() || named()) && self.watched().is_some()).then_some(due)
+    }
+
+    /// The job that reads the time alone in the gap after a poll.
+    pub(in crate::watch::device) fn time_job(&mut self) -> Option<Job> {
+        let instance = self.watched()?;
+        Some(self.read_time((instance, ToldBy::Poll), true))
+    }
+
+    /// The job that reads the time of a device `instance` alone, as `told_by`
+    /// made the hub look. It has as many attempts as fit before the next poll,
+    /// or no more than the device needs if the last was lost. In the `gap`
+    /// after a poll it makes nothing else wait, and behind a router it may be
+    /// put off for the next.
+    pub(in crate::watch::device) fn read_time(
+        &self,
+        (instance, told_by): (u32, ToldBy),
+        gap: bool,
+    ) -> Job {
+        let silent = self.line.is_silent();
+        let doubtful = self.restarts.answers.lost > 0;
+        let needed = self.line.tries.needed();
+        let attempts = match (silent, doubtful) {
+            (true, _) => Attempts::Budget,
+            (false, true) => self.fitting(Instant::now(), NonZeroU8::MIN..=needed),
+            (false, false) => self.fitting(Instant::now(), needed..=NonZeroU8::MAX),
+        };
+        let probes = (self.probes(self.inner.options.silent_after), silent);
+        let (inner, place) = (self.inner.clone(), self.place());
+        let read = async move {
+            let read = time::alone(&inner, &place, (instance, attempts), probes);
+            let (time, probed) = charged(inner.account.clone(), read).await;
+            Done::Checked(Checked::RestartTime {
+                instance,
+                told_by,
+                time,
+                probed,
+            })
+        };
+        match gap {
+            true => self.quiet_job(read),
+            false => self.job(read),
+        }
+    }
+
+    /// The time asked alone went unanswered, and the device answered
+    /// something else since.
+    pub(super) fn time_unheard(&mut self) {
+        self.restarts.answers.lost_alone();
+    }
+
+    /// The client failed the read of the time alone, or the probe after it:
+    /// that says nothing of the device.
+    pub(super) fn time_failed(&mut self) {
+        let first = self.inner.options.poll_backoff.first;
+        self.restarts.answers.again(first);
+    }
+}

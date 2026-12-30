@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use bacnet_types::primitives::BACnetTimeStamp;
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 
 use super::bench::{Since, World, point_of};
 use super::subscribed::is_subscribe;
@@ -13,6 +13,9 @@ use super::*;
 use crate::watch::stream_tests::ready;
 use crate::watch::test_lab::{ai, oid};
 use crate::watch::{Restarted, State, ToldBy, Update, Watch};
+
+mod polled;
+mod refused;
 
 /// What the points name of their device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,16 @@ impl By {
 
     fn instance(self) -> Option<u32> {
         (self == Self::Instance).then_some(N)
+    }
+
+    /// Whether `went` is a poll of its points in one request, which says which
+    /// device answers.
+    fn is_poll(self, went: &Went) -> bool {
+        let device = match self {
+            Self::Address => ObjectIdentifier::WILDCARD_INSTANCE,
+            Self::Instance => N,
+        };
+        matches!(&went.asks, Asks::Batch(Some(asked), _) if *asked == device) && went.asks.reads()
     }
 }
 
@@ -70,6 +83,12 @@ impl Told {
                 self.updates.push((Instant::now(), update));
             }
         }
+    }
+
+    /// The updates that came from `from` on.
+    fn since(&self, from: Instant) -> usize {
+        let updates = self.updates.iter();
+        updates.filter(|(at, _)| *at >= from).count()
     }
 
     /// The last each input was told, in their order.
@@ -125,6 +144,18 @@ fn input(update: &Update) -> u32 {
 
 fn is_subscribed(state: &State) -> bool {
     *state == State::Subscribed
+}
+
+fn is_polled(state: &State) -> bool {
+    matches!(state, State::Polled { .. })
+}
+
+/// A watch of points that are all polled, and were twice.
+async fn polled(bench: &Bench, by: By, inputs: u32) -> Told {
+    let mut told = Told::new(bench, by, inputs);
+    told.after(25).await;
+    assert!(told.all_are(is_polled), "{:?}", told.last());
+    told
 }
 
 /// The device is asked nothing from here on but what the test looks at: its
