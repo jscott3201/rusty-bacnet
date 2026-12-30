@@ -235,7 +235,7 @@ pub(super) struct Line {
     /// A probe went first once a wait ended with a cancel queued, and
     /// wasn't answered: the cancel's turn is next, so a device that answers
     /// no read still sees it.
-    cancel_turn: bool,
+    pub(super) cancel_turn: bool,
     /// No start or cancel goes before the next poll.
     held: bool,
     /// How long the next start may take, by the last if that went
@@ -307,7 +307,7 @@ impl Line {
 
     /// Whether only a call has the silent device's next request go at `now`:
     /// the hub's own waits still.
-    fn cuts_for_call(&self, now: Instant) -> bool {
+    pub(super) fn cuts_for_call(&self, now: Instant) -> bool {
         let waits = self.until.is_some_and(|until| until > now);
         self.called.is_some() && self.early.is_none() && waits
     }
@@ -777,26 +777,6 @@ impl<T: TransportPort + 'static> Device<T> {
             true => self.quiet_job(probe),
             false => self.job(probe),
         })
-    }
-
-    /// Whether a cancel goes in place of the silent device's next probe:
-    /// the one before went first and wasn't answered, or there is nothing
-    /// to probe for. None does for a call: that asks for a probe, and a cancel
-    /// left unanswered starts the next, longer wait.
-    pub(super) fn cancel_goes(&mut self) -> bool {
-        let queued = self.ops.iter().any(|op| matches!(op, Op::Cancel { .. }));
-        if !self.line.is_silent() || !queued || self.backing_off() {
-            return false;
-        }
-        if self.line.cuts_for_call(Instant::now()) {
-            return false;
-        }
-        if !self.watches() {
-            return true;
-        }
-        let turn = self.line.cancel_turn;
-        self.line.cancel_turn = !turn;
-        turn
     }
 
     /// The question which instance the device is, and when it goes.

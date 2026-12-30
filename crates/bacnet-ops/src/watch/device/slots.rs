@@ -392,6 +392,26 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         }
     }
+
+    /// Whether a cancel goes in place of the silent device's next probe:
+    /// the one before went first and wasn't answered, or there is nothing
+    /// to probe for. None does for a call: that asks for a probe, and a cancel
+    /// left unanswered starts the next, longer wait.
+    pub(super) fn cancel_goes(&mut self) -> bool {
+        let queued = self.ops.iter().any(|op| matches!(op, Op::Cancel { .. }));
+        if !self.line.is_silent() || !queued || self.backing_off() {
+            return false;
+        }
+        if self.line.cuts_for_call(Instant::now()) {
+            return false;
+        }
+        if !self.watches() {
+            return true;
+        }
+        let turn = self.line.cancel_turn;
+        self.line.cancel_turn = !turn;
+        turn
+    }
 }
 
 #[cfg(test)]

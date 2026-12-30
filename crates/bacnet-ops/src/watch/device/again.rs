@@ -26,9 +26,10 @@
 //! are counted from this read. It asks for the object's COV_Increment too if
 //! that isn't known, as nothing but the checks asks for it otherwise. While it
 //! isn't known, the read says nothing of the subscription, whether it has a
-//! value or fails, and the hub's own check read is due when it was. A subscription is found silent by a check
-//! that is due and never by a read that a call asked for: two calls in a row
-//! leave a notification no time to come ([`Shared::check`]).
+//! value or fails, and the hub's own check read is due when it was. A
+//! subscription is found silent by a check that is due and never by a read that
+//! a call asked for: two calls in a row leave a notification no time to come
+//! ([`Shared::check`]).
 //!
 //! **An increment that never comes** costs a few timeouts, whichever way it is
 //! asked for, and a device that ignores the property does so for each of its
