@@ -18,8 +18,8 @@ use super::*;
 use crate::device::ClientEvent;
 use bacnet_types::enums::ObjectType;
 
-/// When a client hub's renewal goes after its subscription: the default
-/// lifetime less the margin the lab client's timers leave.
+/// When a client hub's renewal goes after its subscription, at the latest:
+/// the default lifetime less the margin the lab client's timers leave.
 fn renewal_due(lab: &Lab) -> Duration {
     let options = WatchSettings::default().options(lab.client.request_budget());
     options.lifetime.duration() - options.renewal_margin
@@ -167,9 +167,15 @@ async fn a_watch_keeps_its_subscription_renewed() {
     let mut watch = lab.client.watch([device.point("ai:1").unwrap()]).unwrap();
     until(&mut watch, |u| u.state == State::Subscribed).await;
     latest(&mut watch).await;
-    tokio::time::sleep(renewal_due(&lab) + Duration::from_secs(1)).await;
-    let remaining = lab.table().await[0].time_remaining;
-    assert!(remaining >= 298, "renewed: {remaining}");
+    // The first at a time of its own, and the next that long after it.
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let within = Instant::now() + renewal_due(&lab);
+        while lab.table().await[0].time_remaining < 298 {
+            assert!(Instant::now() < within, "not renewed");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
     if let Some(update) = latest(&mut watch).await {
         assert_eq!(update.via, Some(Via::Notification), "{update:?}");
         assert_eq!(update.state, State::Subscribed);

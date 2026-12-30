@@ -437,12 +437,7 @@ async fn every_call_waits_for_the_device_gate() {
     let ai = oid(ObjectType::ANALOG_INPUT, 1);
     let log = oid(ObjectType::TREND_LOG, 1);
     let wait = std::time::Duration::from_secs(30);
-    let held = client
-        .limits()
-        .gate(&lab_at())
-        .acquire_owned()
-        .await
-        .unwrap();
+    let held = client.limits().turn(&lab_at()).await.unwrap();
     let pv = [PropertyIdentifier::PRESENT_VALUE];
     assert!(
         tokio::time::timeout(

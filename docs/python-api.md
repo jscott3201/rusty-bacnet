@@ -552,7 +552,11 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   and renewed before each lifetime ends. A point the device won't
   subscribe, or every point with `subscribe=False`, is polled, with the
   device's other polled points, every `poll_interval_ms` (1000 to 3600000
-  ms). Both are ints of milliseconds, like every other timer (#2930). A device that refuses COV
+  ms). Both are ints of milliseconds, like every other timer (#2930).
+  Devices behind one router take turns, one request at a time, so while the
+  points of many devices there start, a poll there comes later. Where that
+  matters, watch a few devices at a time, and the next once those are
+  subscribed (#3241). A device that refuses COV
   altogether is remembered, and its later points are polled without
   asking.
 - A keyword left None takes the client's: `BACnetClient(watch_lifetime_ms=300000,

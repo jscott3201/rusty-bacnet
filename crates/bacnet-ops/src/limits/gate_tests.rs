@@ -7,6 +7,7 @@
 use tokio::task::JoinSet;
 
 use super::hub::{HubAsk, Whom};
+use super::renewal_tests::due_now;
 use super::share_tests::row;
 use super::tests::at;
 use super::unit_tests::{Log, SECOND, ask, ms, poll};
@@ -176,11 +177,11 @@ async fn a_unit_owes_its_place_to_the_one_it_took_the_gate_from() {
     nothing_left(&limits);
 }
 
-/// A renewal waits at the bare gate while units to that device come one
-/// after another from three callers, and take it over directly: it has the
-/// gate after the one that holds it.
+/// A renewal waits while units to its device come one after another from three
+/// callers, and take the gate over directly: it goes after what is left of the
+/// one that is out, and one more.
 #[tokio::test(start_paused = true)]
-async fn units_dont_starve_a_renewal_at_the_gate() {
+async fn units_dont_starve_a_renewal_of_their_device() {
     for (network, rate) in [(0, 0), (0, 10), (5, 0), (5, 10)] {
         let limits = Arc::new(RequestLimits::new(rate));
         let log = Log::new();
@@ -197,11 +198,13 @@ async fn units_dont_starve_a_renewal_at_the_gate() {
         tokio::time::sleep(ms(30)).await;
         for _ in 0..20 {
             let from = log.when("unit").len();
-            let renewal = limits.gate(&device).acquire_owned().await.unwrap();
+            let gate = limits.device_gate(&device);
+            let renewal = limits.renewal(due_now(&limits, 60 * SECOND), &gate);
+            let turn = renewal.await.unwrap();
             let units = log.when("unit").len() - from;
-            assert!(units <= 3, "{network} {rate}: {units} requests before it");
+            assert!(units <= 5, "{network} {rate}: {units} requests before it");
             tokio::time::sleep(ms(20)).await;
-            drop(renewal);
+            drop(turn);
             tokio::time::sleep(ms(70)).await;
         }
     }
@@ -291,18 +294,19 @@ async fn after_a_lost_one() -> (Arc<RequestLimits>, Log) {
     (limits, Log::new())
 }
 
-/// The path is free and only a renewal has the device in doubt, so nothing
-/// of the limits' own says when that ends: the request goes then all the
-/// same, and doesn't wait for its turn.
+/// The path is free and the device in doubt is held by one that is in no line,
+/// so nothing of the limits' own says when that ends: the request goes then
+/// all the same, and doesn't wait for its turn.
 #[tokio::test(start_paused = true)]
-async fn one_in_doubt_goes_as_a_renewal_leaves_its_device() {
+async fn one_in_doubt_goes_as_its_device_is_free() {
     let (limits, log) = after_a_lost_one().await;
     let device = at(5, 60);
-    let renewal = limits.gate(&device).acquire_owned().await.unwrap();
+    let gate = limits.device_gate(&device);
+    let out = gate.permit().acquire_owned().await.unwrap();
     // On a task of its own: its end polls nobody.
     tokio::spawn(async move {
         tokio::time::sleep(2 * SECOND).await;
-        drop(renewal);
+        drop(out);
     });
     let turn = limits.hub_turn(&device, DOUBT).await.unwrap();
     log.put("doubt");

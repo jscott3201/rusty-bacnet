@@ -13,6 +13,73 @@ use super::queue::PathTurn;
 use crate::client::contact::too_long;
 use crate::raw::{failed_locally, unreachable};
 
+/// What became of a request, by what it gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Became {
+    /// Its device answered, maybe with an error, a reject or an abort.
+    Answered,
+    Unanswered,
+    /// It never left: the client or the link refused it.
+    Unsent,
+}
+
+impl Became {
+    pub(super) fn of<T>(answer: Result<T, &Error>) -> Self {
+        match answer {
+            Err(error) if unreachable(error) => Self::Unanswered,
+            Err(error) if failed_locally(error) || too_long(error) => Self::Unsent,
+            _ => Self::Answered,
+        }
+    }
+
+    /// What is known of it now, in a turn of which `before` was said.
+    fn note(self, before: Note) -> Note {
+        match (self, before) {
+            (Self::Answered, _) => Note::Answered,
+            (Self::Unanswered, _) => Note::Unanswered(Instant::now()),
+            (Self::Unsent, Note::Unsaid) => Note::Nothing,
+            (Self::Unsent, before) => before,
+        }
+    }
+}
+
+/// The turn of a request that is out and isn't polled here, as those of
+/// [`Turn::send`] are: given up as this is dropped, unless it has ended.
+pub(super) struct OutTurn {
+    turn: Turn,
+    over: bool,
+}
+
+impl OutTurn {
+    /// The request of `turn` goes now, its first one.
+    pub(super) fn now(turn: Turn) -> Self {
+        let out = Self { turn, over: false };
+        out.says(Note::Out);
+        out
+    }
+
+    /// It ended so, and the turn with it.
+    pub(super) fn ends(mut self, became: Became) {
+        self.says(became.note(Note::Unsaid));
+        self.over = true;
+    }
+
+    fn says(&self, note: Note) {
+        if let Some(path) = &self.turn.path {
+            path.note(note);
+        }
+    }
+}
+
+impl Drop for OutTurn {
+    fn drop(&mut self) {
+        // Before the turn itself goes.
+        if !self.over {
+            self.says(Note::GivenUp(Instant::now()));
+        }
+    }
+}
+
 /// A request that is out until this is dropped: given up then, unless it
 /// has ended.
 struct Out<'a> {
@@ -98,14 +165,7 @@ impl Turn {
         let out = self.path.as_deref().map(Out::now);
         let answer = request.await;
         if let Some(out) = out {
-            let note = match &answer {
-                Err(error) if unreachable(error) => Note::Unanswered(Instant::now()),
-                Err(error) if failed_locally(error) || too_long(error) => match out.before {
-                    Note::Unsaid => Note::Nothing,
-                    before => before,
-                },
-                _ => Note::Answered,
-            };
+            let note = Became::of(answer.as_ref()).note(out.before);
             out.ends(note);
         }
         answer

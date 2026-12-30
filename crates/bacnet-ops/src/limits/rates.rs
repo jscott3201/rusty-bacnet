@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::METER_WINDOW;
 use super::path::Rank;
+use super::renewals::Renewals;
 
 /// The spacing of `per_second` requests a second; zero for 0 (no cap).
 pub(super) fn spacing(per_second: u32) -> Duration {
@@ -109,8 +110,21 @@ pub(super) struct Rate {
     pub(super) owed: u32,
     /// The same, of the places taken since the last unit began.
     since: u32,
-    /// How many places units took in a row while another could have gone.
+    /// How many places units took in a row while another could have gone. A
+    /// renewal's between them doesn't count, here or for what is owed.
     pub(super) row: u32,
+    /// One that is no unit's went since the last place of a unit.
+    pub(super) between: bool,
+    /// The renewals that went in a row.
+    pub(super) renewals: Renewals,
+}
+
+/// Who could have gone in the place that another takes.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Could {
+    pub(super) renewal: bool,
+    /// One that is no renewal and no unit's.
+    pub(super) other: bool,
 }
 
 impl Rate {
@@ -140,20 +154,24 @@ impl Rate {
         self.since = 0;
     }
 
-    /// A request of `rank` takes its place `now`, while another that is no
-    /// unit's `could` have gone, or at least `waits` for something.
-    pub(super) fn takes(&mut self, now: Instant, rank: Rank, could: bool, waits: bool) {
+    /// A request of `rank` takes its place `now`, while others that are no
+    /// unit's `could` have gone, or one at least `waits` for something.
+    pub(super) fn takes(&mut self, now: Instant, rank: Rank, could: Could, waits: bool) {
         self.last = Some(now);
+        self.renewals.went(rank, could.other);
+        self.between = !rank.is_units();
         if rank == Rank::First {
             self.since = 0;
         }
         if self.interval.is_zero() {
             self.settle();
+        } else if rank.is_renewal() {
+            // Its place counts for nobody: what was next is next after it.
         } else if !rank.is_units() {
             self.owed = self.owed.saturating_sub(1);
             self.since = self.since.saturating_sub(1);
             self.row = 0;
-        } else if could {
+        } else if could.renewal || could.other {
             self.since = self.since.saturating_add(1);
             self.owed = self.owed.max(self.since);
             self.row = self.row.saturating_add(1);

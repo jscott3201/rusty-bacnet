@@ -114,8 +114,7 @@ async fn a_station_that_keeps_announcing_another_device_ends_the_change() {
                 );
             }
             assert_eq!(requests(&lab.sent, READ, 3), asked + 1, "{what}");
-            let free = lab.client.limits().gate(&at(3)).available_permits();
-            assert_eq!(free, 1, "{what}");
+            assert!(lab.client.limits().is_free(&at(3)), "{what}");
             lab.stop().await;
         }
     }

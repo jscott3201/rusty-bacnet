@@ -148,15 +148,34 @@ impl Reads {
 pub struct WatchOptions {
     /// Each subscription's lifetime.
     pub lifetime: Lifetime,
-    /// How long before a lifetime ends the renewal goes. It covers a wait
-    /// for the device's gate and the renewal's own request with retries
-    /// (see [`renewal_margin`](super::hub::renewal_margin)).
+    /// How long before a lifetime ends the renewal is due. It covers the wait
+    /// for its turn under the client's request limits and the renewal's own
+    /// request with retries
+    /// (see [`renewal_margin`](super::hub::renewal_margin)). The first renewal
+    /// of each subscription is due sooner, at a time of its own.
+    ///
+    /// A renewal whose turn doesn't come in time isn't sent, and its point is
+    /// polled until it is subscribed again
+    /// ([`retry_cov`](Self::retry_cov)). So a rate carries only so many
+    /// subscriptions: [`RequestLimits`](crate::limits::RequestLimits) says how
+    /// many.
     pub renewal_margin: Duration,
     /// The time from the start of one poll of a device to the start of the
     /// next, all its polled points read together; at least
     /// [`poll_floor`](Self::poll_floor). A poll still running when the next
     /// is due skips it. One held up by the device's other work goes as soon
     /// as it can, and the next is due this long after it starts.
+    ///
+    /// **While subscriptions start** a poll waits longer for its place at a
+    /// rate (#3241): for about (the devices being started + the polls that
+    /// wait) / (the places a second that renewals and units leave). So a host
+    /// that needs its polls on time then starts its devices in steps, the next
+    /// few once the last are subscribed. Measured on a simulated network, for
+    /// 63 devices with 16 subscriptions each, 20 of them also polled, at ten
+    /// requests a second: the longest wait was 27 s with all started at once
+    /// beside units ([`together`](crate::limits::RequestLimits::together))
+    /// without a pause, 11 s with 16 at a time, and 5 s so without units. After
+    /// the start it was 8 s beside those units. That is no promise.
     pub poll_every: Duration,
     /// The shortest [`poll_every`](Self::poll_every) taken; at least
     /// [`POLL_FLOOR`].

@@ -118,6 +118,9 @@ pub(super) struct Sent {
 pub(super) struct Devices {
     pub(super) by: BTreeMap<u8, Device>,
     pub(super) sent: Vec<Sent>,
+    /// When each subscription was asked for, the first time and at each
+    /// renewal, and when it ends then: by the device and the process.
+    pub(super) subscribed: BTreeMap<(u8, u32), Vec<(Instant, Instant)>>,
     /// The routers know no way to the network, and say so of each request.
     pub(super) cut: bool,
 }
@@ -333,6 +336,10 @@ impl Devices {
                         false => {
                             let lifetime = asked.lifetime.expect("a hub's ends");
                             let until = Instant::now() + Duration::from_secs(lifetime.into());
+                            self.subscribed
+                                .entry((n, key.0))
+                                .or_default()
+                                .push((Instant::now(), until));
                             device.held.insert(key, until)
                         }
                     };

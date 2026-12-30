@@ -108,6 +108,14 @@ pub(crate) struct Tries {
 }
 
 impl Tries {
+    /// Of a device whose requests need so many `attempts`.
+    #[cfg(test)]
+    pub(crate) fn needing(attempts: u8) -> Self {
+        let tries = Self::default();
+        tries.needed.store(attempts - 1, Ordering::Relaxed);
+        tries
+    }
+
     /// As many attempts as the device's requests need.
     pub(crate) fn needed(&self) -> NonZeroU8 {
         NonZeroU8::MIN.saturating_add(self.needed.load(Ordering::Relaxed))

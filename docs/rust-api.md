@@ -11448,6 +11448,19 @@ last request went (`Local` or `Routed`), then cancel to that station with
 the subscription lives, and a renewal can still change it. A cancel to the
 bare address looks the row up again and fails once the purge has taken it.
 
+A subscription is renewed `renewal_margin` before it ends, once in a lifetime
+however many notifications come meanwhile (#3241). With
+`with_first_renewal_after(time)` its first renewal goes sooner, so that
+subscriptions made together needn't be renewed together. With
+`with_renewal_turns(turns)` each renewal waits for a turn first. In
+`bacnet-ops` that is `RequestLimits::renewals(&device)` (see
+[The renewals of subscriptions](#the-renewals-of-subscriptions)); the trait
+`RenewalTurns` is for an application with a gate of its own. It hears when the
+renewal fell due and when the subscription ends. A renewal whose turn doesn't
+come before that isn't sent, and fails with `Error::LimitReached`.
+`stop_renewing()` lets no renewal begin any more: one that waits gives its turn
+up, and one that is out has its answer. `stop` ends that one too.
+
 The full server owns the served Device execution profile. Every Device's
 `Protocol_Services_Supported` reports the fixed `EXECUTED_SERVICES`, with the
 existing clock-dependent time-service filter. Both `Active_COV_Subscriptions`
@@ -15059,7 +15072,8 @@ with no aliases left behind:
 | `engine.read(device, object, wanted)` and `read_property`, `list_objects`, `describe_device`, `read_trend`, `alarms`, `alarm_summary`, `enrollment_summary`, `log_columns`, `log_state_texts`, `inventory` with the instance first | the same method on `client.device(device).await?`, without it |
 | `engine.device(instance)`, the discovery table's row | `client.low_level().get_device(instance)` |
 | `engine.refused_rpm(instance)` | `client.refused_rpm(&address)` |
-| `RequestLimits::turn(u32)`, `turn_on(u32, Option<u16>)`, `gate(u32)`, `wait_device_free(u32)` | `turn`, `gate` and `wait_device_free` with a `&DeviceAddress`, whose network paces the request |
+| `RequestLimits::turn(u32)`, `turn_on(u32, Option<u16>)`, `wait_device_free(u32)` | `turn` and `wait_device_free` with a `&DeviceAddress`, whose network paces the request |
+| `RequestLimits::gate(u32)`, a semaphore | `renewals(&address)` for the renewals of a managed subscription, and `turn(&address)` for requests of your own (#3241) |
 | `engine::Reader { device: u32, .. }` | `Reader { device: DeviceAddress, instance: Option<u32>, .. }`; `Reader::instance` reads a missing instance by the wildcard, `Reader::rpm_in` sends an RPM in a turn the caller holds |
 | `engine::network_of` | gone: the address carries the network |
 | `watch::poll::poll(client, limits, u32, ..)` | private: `Device::read_many` reads in the same batches |
@@ -15287,11 +15301,14 @@ device takes it, no cap and no check reads. A client's defaults are its connect 
 is bound when no hub takes them) or a clone's
 (`client.with_watch_settings(..)`, as `with_resolve_wait` is per clone);
 `client.watch(points)` uses them and `client.watch_with(points, &settings)`
-takes others for one watch. A renewal goes early enough to leave room for
+takes others for one watch. A renewal is due early enough to leave room for
 two requests with every retry on the low-level client's own timers
 (`BACnetClient::apdu_timeout()` times one more than `apdu_retries()`: 48 s
 before a five-minute lifetime ends at the default 6 s and three retries), at
-most half the lifetime. A subscription that went unanswered, met a full
+most half the lifetime. The first renewal of each subscription is due sooner, at
+a time of its own. Renewals count in the client's request rate: see
+[The renewals of subscriptions](#the-renewals-of-subscriptions) for how many
+subscriptions a rate carries. A subscription that went unanswered, met a full
 table or failed its renewal is asked for again after 5 minutes.
 
 **Sharing a device (#3138).** A device's subscription table is shared by
@@ -15335,14 +15352,17 @@ it was last asked; the next asks for one of its points, and so on by turns.
   probe asks the device which instance it is, so one that is back without many
   of its objects is found soon.
   A subscribed point is `Unreachable` with the others, for `NoAnswer`, as no
-  notification can be expected. It keeps its subscription, which is renewed as
-  before. A notification makes its own point `Subscribed` again; the others are
+  notification can be expected. It keeps its subscription for as long as the
+  lifetime lasts. The renewal waits until the device answers, but for no longer
+  than three quarters of its margin (#3241), so a device that is back by then
+  keeps them all. A notification makes its own point `Subscribed` again; the others are
   read once with the first poll, and are `Subscribed` by that value with no new
   subscription. No check read goes meanwhile, so none counts as failed. Only a
   renewal that fails ends a subscription: that point is polled for `Lapsed` and
   subscribed again later. With none of the device's points polled and no
   `check_every` set, nothing is sent between renewals, so the silence is found
-  at the next one.
+  at the next one. That renewal fails and ends its subscription, while those of
+  the device's other points wait for what the probes find.
   With the client's default timeout and retries (6 s, three), a device that is
   gone is reported 30 s after the request; behind a router it can take longer
   (see "Behind a router"). One that never answered is reported after 54 s, or
@@ -16139,9 +16159,13 @@ request that waits has to be polled at least twice a second**: don't leave it in
 a `select!` or a stream while awaiting something else, or it can wait for very
 long while others fill the rate. A Who-Is, a Who-Has and the BBMD reads go
 to no single device: they take a place alone, so a discovery on a network
-doesn't wait behind a silent device there. A renewal of a managed COV
-subscription and a request made on the low-level client take no turn on the
-path: a request that has one can still wait for those in the client.
+doesn't wait behind a silent device there. A request made on the low-level
+client takes no turn on the path, nor does a renewal of a managed COV
+subscription made there without `RequestLimits::renewals`: a request that has
+one can still wait for those in the client.
+
+The renewals of a watch's subscriptions go ahead of the others in three of four
+places: see [The renewals of subscriptions](#the-renewals-of-subscriptions).
 
 A caller that paces requests of its own takes `limits.turn(&device).await?`
 for each and holds it for that one. It sends the request with
@@ -16202,7 +16226,8 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   renewal, cancel or other read of this client goes between. Behind a router the
   path isn't held: requests to other devices there go between them, but no more
   than the one that is out goes before a request that waits. The request that is out when
-  the unit comes ends first, and a renewal that waited already goes first.
+  the unit comes ends first. A unit goes before the renewals that wait for its
+  device, but one of these goes between two units there (#3241).
 - **The rates.** The rates hold, and no place is kept while an answer is
   awaited. The later requests of a unit go ahead of all others. But half of the
   places stay with those while they wait: see
@@ -16242,7 +16267,8 @@ The device still takes the requests one by one, so another client's write can
 come between them, and nothing is undone when a later one fails. Keep the
 future short and let it wait for nothing but its own requests: the device's
 polls wait for its end. A point's renewal that waits for longer than the
-subscription's renewal margin comes late.
+subscription's renewal margin isn't sent, and the point is polled until it is
+subscribed again.
 
 A front end with no `Client` calls `RequestLimits::together(&address, longest,
 future)`, which its `turn`, `again` and `without_turn` take part in. They
@@ -16253,6 +16279,79 @@ return a `Result` for it; outside such a call they never fail.
 | `limits.turn(&device).await`, a `Turn` | `limits.turn(&device).await?`, a `Result<Turn, TogetherError>` |
 | `limits.slot(network).await` before a later request in one `Turn` | `turn = limits.again(turn).await?` |
 | `limits.slot(network).await` and `limits.acquire().await` before a request to no single device | `limits.without_turn(network).await?`, a `Result<(), TogetherError>` |
+
+### The renewals of subscriptions
+
+A subscription has to be renewed before its lifetime ends, or the device drops
+it. So the renewals of a watch's subscriptions wait with everything else under
+the client's limits, and go ahead there (#3241). Each takes a place at the
+rates and, behind a router, a turn on the path. None is charged to an account.
+For managed subscriptions of your own, give
+`limits.renewals(&device)` to
+`ManagedCovSubscriptionOptions::with_renewal_turns`: they go by the same rules.
+One rule of a watch's is not among them. Once one of its renewals goes
+unanswered, those of the device's other points wait for the device to answer,
+for up to three quarters of their margin. Yours don't, so each finds a silent
+device by itself.
+
+- **When one is due.** `WatchOptions::renewal_margin` before the lifetime ends.
+  The first renewal of each subscription is due at a time of its own within the
+  first lifetime, so those that start together aren't renewed together.
+- **Beside other requests** renewals take three of four places from when they
+  are due, in that order. One that has waited for half of its margin is urgent.
+  It goes before those that aren't, and of the urgent ones the subscription that
+  ends first is the first. While nobody else waits they go at once.
+- **Beside units** the next request of one that has begun still goes first. What
+  the renewals leave is shared as ever: a renewal's place counts neither for the
+  units nor for the others, and what was next before it is next after it.
+- **At its device** a renewal holds nothing while it waits. Once its own place
+  has come, a poll or a read waits there for one renewal at the most, or for
+  three once they are urgent. Before that, renewals that cost it no place may go
+  first: they have three of four. A unit waits for none, but one goes between
+  two units.
+- **Behind a router** renewals take three of four turns of those that no unit
+  takes. One that isn't answered goes again in a later turn.
+- **Too late.** A renewal whose turn doesn't come before its subscription ends
+  sends nothing. The point is polled, for `Lapsed`, and subscribed again later.
+
+**How many subscriptions a rate carries.** They need
+`subscriptions / (lifetime - margin)` places a second. 1,000 of five minutes
+with a margin of one need 4.2. The most that renewals can have is
+
+- three quarters of the rate beside other requests that always wait;
+- three eighths beside one unit that goes on for longer than the margin;
+- three fifths beside short units that follow each other without a pause.
+
+Stay well below those. What renewals take is missing for the units and the
+polls, half each while units follow one another. A network behind a router has
+few places beside units on the local network that follow each other without a
+pause. With a rate of ten and answers after 150 ms, it had one a second for its
+own requests, renewals not counted, and 0.6 where its renewals needed two.
+
+**The start** takes two requests a point, the first read and the subscription,
+at the rate like any other. 1,000 points at ten a second take about four and a
+half minutes with the first renewals between them. Polls wait longer meanwhile,
+as each device that starts has a request waiting at all times. The wait of a
+poll for its place is about
+
+`(devices being started + polls that wait) / (places a second that renewals and units leave)`.
+
+If you need your polls on time then, start the devices in steps: watch the points
+of a few, and those of the next once these are subscribed. The table was measured
+with the hub and the limits' queue on a simulated network: 63 local devices with
+16 subscriptions each, 20 of them also polled every 5 s, at ten requests a
+second, with answers after 50 ms. It has the longest wait of a poll in the start
+and is no promise.
+
+| Devices started at a time | No units: a poll waits, all started after | Units of nine requests without a pause: a poll waits, all started after |
+|---|---|---|
+| all 63 | 11 s, 6 min | 27 s, 11 min |
+| 16 | 5 s, 9 min | 11 s, 18 min |
+| 8 | 3 s, 10 min | 11 s, 25 min |
+| 4 | 1 s, 10 min | 8 s, 41 min |
+
+Fewer than 16 at a time gain little beside units: after the start a poll there
+still waited for 7 to 8 s at the most.
 
 ### Inventory
 

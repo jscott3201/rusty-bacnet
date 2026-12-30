@@ -465,9 +465,11 @@ advertises `resources.subscribe` for every version.
   under its own account and token bucket (the principal rate, 5 a second,
   burst 20), besides the client's gates and rates, so they never take the
   agent's tokens. A shared point costs the same however many listeners,
-  and notifications cost nothing. Renewals take the device's gate but no
-  rate slot; cancels skip the hub's bucket. A resource read is charged to
-  the principal like a tool call; the alarm polls of a stream are too.
+  and notifications cost nothing. Renewals and cancels skip the hub's bucket,
+  but wait for the device's gate and a place at the rates like the rest; while
+  others wait, renewals have three of four places (#3241). A resource read is
+  charged to the principal like a tool call; the alarm polls of a stream are
+  too.
   The bound: at most 256 points (32 per principal) are watched, each
   polled at most every 10 s or renewed once a lifetime, and every hub
   request still waits for its device's gate, for its turn on the path

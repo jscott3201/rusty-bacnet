@@ -8,10 +8,11 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bacnet_types::primitives::PropertyValue;
 use tokio::time::Instant;
 
 use super::hub::{Backoff, Lease, Phase, Snapshot, Source, WatchOptions};
-use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, object, settle};
+use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, object, settle};
 use super::{PointOptions, Why};
 
 /// The check interval of these tests.
@@ -206,6 +207,66 @@ async fn an_unanswered_cancel_frees_its_slot_when_its_subscription_lapses() {
     );
     assert_eq!(most(&lab), 1, "{:?}", lab.services());
     drop(b);
+    settle().await;
+    lab.stop().await;
+}
+
+/// Cap 1: A let go of while its renewal waits for its turn, which so gives
+/// that up, and then its cancel lost. The device keeps the subscription until
+/// it runs out. It counts for a lifetime, and what it notifies changes no
+/// point, not even A's, which is watched again meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_left_to_run_out_counts_and_changes_no_point() {
+    let options = WatchOptions::default();
+    let (lifetime, margin) = (options.lifetime.duration(), options.renewal_margin);
+    let lab = capped(1, options).await;
+    lab.client.limits().renew_together();
+    let a = lease(&lab, 1, PointOptions::default());
+    let b = lease(&lab, 2, PointOptions::default());
+    watching(&a, subscribed).await;
+    watching(&b, capped_now).await;
+    // The device is busy as the renewal falls due.
+    tokio::time::sleep(lifetime - margin - Duration::from_secs(5)).await;
+    let turn = lab.client.limits().turn(&lab_at()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let dropped = Instant::now();
+    drop(a);
+    settle().await;
+    lab.quirks.swallow_cov.store(1, Ordering::Relaxed);
+    drop(turn);
+    let ended = || lab.hub.stats().cancelling == 0;
+    waiting_for(ended, || "the cancel's end".into()).await;
+    assert_eq!(lab.sent(SUBSCRIBE_COV, dropped), 1, "the cancel alone");
+    let table = lab.table().await;
+    assert_eq!(table.len(), 1, "A's still: {table:?}");
+    assert!(table[0].time_remaining < 60, "not renewed: {table:?}");
+
+    let again = lease(&lab, 1, PointOptions::default());
+    watching(&again, capped_now).await;
+    let polls = b.snapshot().polls;
+    watching(&b, |s| s.polls > polls).await;
+    let mut heard = lab.client.low_level().cov_notifications();
+    let seen = [&again, &b].map(|point| point.snapshot().seq);
+    let value = PropertyValue::Real(55.0);
+    let server = &lab.server;
+    server.set_present_value_local(&ai(1), value).await.unwrap();
+    settle().await;
+    assert!(heard.try_recv().is_ok(), "the device notifies");
+    for (point, seen) in [&again, &b].into_iter().zip(seen) {
+        let now = point.snapshot();
+        assert_eq!((now.seq, now.notifications), (seen, 0), "{now:?}");
+    }
+
+    let one_is = || subscribed(&again.snapshot()) || subscribed(&b.snapshot());
+    waiting_for(one_is, || "a free slot".into()).await;
+    let next = first_sent(&lab, SUBSCRIBE_COV, dropped + Duration::from_secs(5));
+    let waited = next.unwrap() - dropped;
+    assert!(
+        waited >= lifetime && waited <= lifetime + Duration::from_secs(5),
+        "{waited:?}"
+    );
+    assert_eq!(most(&lab), 1, "{:?}", lab.services());
+    drop((again, b));
     settle().await;
     lab.stop().await;
 }

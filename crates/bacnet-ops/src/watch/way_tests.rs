@@ -35,7 +35,7 @@ const STEP: Duration = Duration::from_millis(500);
 const EVERY: Duration = Duration::from_secs(10);
 
 /// Everything goes to a device every 15 minutes: a poll, or a renewal of a
-/// subscription.
+/// subscription, the first at that time too ([`site`]).
 fn options(subscribe: bool) -> WatchOptions {
     WatchOptions {
         subscribe,
@@ -51,7 +51,9 @@ async fn site(devices: u8, options: WatchOptions, (timeout, retries): (u64, u8))
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_secs(timeout))
         .with_apdu_retries(retries);
-    Site::start(devices, options, requests, RequestLimits::new(0)).await
+    let limits = RequestLimits::new(0);
+    limits.renew_together();
+    Site::start(devices, options, requests, limits).await
 }
 
 /// Each lease is live for `run`.

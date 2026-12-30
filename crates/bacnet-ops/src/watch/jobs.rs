@@ -11,7 +11,9 @@
 //! limits, so the hub, the browser and the writes never have more than one
 //! confirmed request outstanding to a device between them. The managed
 //! subscription's renewals, sent by its own task once per lifetime, take
-//! the same gate, though no rate slot. No lock is held across an await.
+//! turns under the same limits, ahead of most others there
+//! ([`RequestLimits::renewals`](crate::limits::RequestLimits::renewals)). No
+//! lock is held across an await.
 
 pub(super) mod group;
 mod subscription;
@@ -45,6 +47,7 @@ pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence, unnamed};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow};
+use crate::limits::Doubt;
 use crate::reading::owned_octets;
 use subscription::subscribe;
 pub(super) use subscription::{CancelEnd, Renewing, cancel, renewals};
@@ -142,6 +145,8 @@ pub(super) struct Asking {
     pub(super) round: Option<Round>,
     /// For the second: the first asked for all it reads in one request.
     pub(super) whole: bool,
+    /// The scheduler's, for the renewals of the point's subscription.
+    pub(super) renewal_doubt: Doubt,
 }
 
 /// The two asks of a point alone, after a request for several points and
@@ -355,7 +360,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
     } else if !asking.slot {
         (Outcome::Capped, None, known)
     } else {
-        let subscribe = subscribe(&inner, address, &shared, tries);
+        let subscribe = subscribe(&inner, address, &shared, (tries, &asking.renewal_doubt));
         let (outcome, again) = subscribe.await;
         asked_again = again;
         let (observed, cov) = match &outcome {

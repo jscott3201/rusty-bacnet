@@ -63,8 +63,7 @@ async fn read_just_before_a_poll(comes: bool) -> (Lab, Lease, Option<Lease>, Ins
     let takes = Duration::from_millis(50);
     let (lab, lease, polled, at) = checked(takes, true).await;
     tokio::time::sleep_until(at + EVERY - TICK).await;
-    let gate = lab.client.limits().gate(&lab_at());
-    let held = gate.acquire_owned().await.unwrap();
+    let held = lab.client.limits().turn(&lab_at()).await.unwrap();
     tokio::time::sleep_until(at + EVERY + Duration::from_millis(4_900)).await;
     silently(&lab, 36.0).await;
     drop(held);
