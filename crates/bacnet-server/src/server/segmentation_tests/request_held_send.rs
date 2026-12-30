@@ -672,3 +672,24 @@ async fn a_counted_first_segment_of_a_live_transfer_is_a_repeat() {
     lab.quiet().await;
     lab.server.stop().await.unwrap();
 }
+
+/// The link closes during a held turn: the counted frame is still taken, then
+/// the open transfer goes without an Abort.
+#[tokio::test(start_paused = true)]
+async fn a_closed_link_ends_the_open_transfer_after_the_counted_frames() {
+    // A transfer left open would draw an Abort after 16 s, before it is silent.
+    let mut lab = lab_with(Duration::from_secs(5)).await;
+    let chunks = write("never finished", 3);
+    lab.from(&A, &segment(1, 0, &chunks)).await;
+    lab.acknowledged(0).await;
+    lab.hold().await;
+    tokio::time::sleep(TSEG).await;
+    lab.from(&A, &segment(1, 1, &chunks)).await;
+    lab.input = mpsc::channel(1).0;
+    lab.link.release_sends(1);
+    lab.acknowledged(1).await;
+    tokio::time::advance(Duration::from_secs(17)).await;
+    settle().await;
+    lab.nothing_new();
+    lab.server.stop().await.unwrap();
+}
