@@ -439,11 +439,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 alone: alone::Alone::default(),
                 again: again::Again::default(),
             };
+            if let Some(restarted) = restarted {
+                self.came_with(&row.shared, restarted);
+            }
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
-            if let Some(restarted) = restarted {
-                self.came_with(process, restarted);
-            }
             self.arrived_silent(process);
         }
     }

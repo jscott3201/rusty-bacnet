@@ -3,6 +3,7 @@
 //! throughout, once the hub's own reads say the device went; nothing an
 //! unsolicited frame says moves one. On the device tests' bus.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType};
@@ -91,6 +92,61 @@ async fn a_restart_on_the_way_is_told_at_the_new_address() {
             assert_eq!(told, count, "{what}");
             lab.bus.unsilence(2);
             drop(there);
+            lab.stop().await;
+        }
+    }
+}
+
+/// A pinned and a following point are at station 2. The device goes to station
+/// 3, restarts there or not, and comes back. Of one restart each of them is told
+/// once, whichever way that came: the following point at station 3, and the
+/// pinned one once the device is back (#3233). Subscribed, that one has the time
+/// read then. Polled, as the device lacks its object, it is told as the other
+/// brings the time along.
+#[tokio::test(start_paused = true)]
+async fn a_restart_elsewhere_is_told_once_to_each_point_at_the_return() {
+    for (time, count) in [(1, 0), (2, 1)] {
+        for (object, subscribed) in [("ai:1", true), ("ai:2", false)] {
+            let what = format!("{time}, {object}");
+            let mut lab = Lab::timed(Handle::Follows, Some(1)).await;
+            let pinned = lab.client.device(at(2)).await.unwrap();
+            let stays = lab.client.watch([pinned.point(object).unwrap()]);
+            let mut stays = stays.unwrap();
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let state = std::iter::from_fn(|| ready(&mut stays))
+                .last()
+                .unwrap()
+                .state;
+            assert_eq!(state == State::Subscribed, subscribed, "{what}: {state:?}");
+            lab.bus.restart_time(3, Some(time));
+            let mut follows = move_to_three(&mut lab).await;
+            let mut counts = [BTreeSet::new(), BTreeSet::new()];
+            let counted = |u: &Update| u.restarted.as_ref().map_or(0, |told| told.count);
+            for second in 0..700 {
+                if second == 100 {
+                    assert_eq!((&follows.at, counted(&follows)), (&at(3), count), "{what}");
+                    lab.bus.restart_time(2, Some(time));
+                    lab.bus.silence(3);
+                    lab.bus.unsilence(2);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                while let Some(update) = ready(&mut lab.watch) {
+                    counts[0].insert(counted(&update));
+                    follows = update;
+                }
+                while let Some(update) = ready(&mut stays) {
+                    counts[1].insert(counted(&update));
+                }
+            }
+            assert_eq!(
+                (follows.at, follows.state),
+                (at(2), State::Subscribed),
+                "{what}"
+            );
+            let last = counts.map(|counts| counts.last().copied());
+            assert_eq!(last, [Some(count); 2], "{what}");
+            drop((stays, pinned));
+            lab.bus.unsilence(3);
             lab.stop().await;
         }
     }

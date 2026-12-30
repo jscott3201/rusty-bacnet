@@ -18,7 +18,6 @@
 
 use std::time::Duration;
 
-use bacnet_types::primitives::BACnetTimeStamp;
 use tokio::time::Instant;
 
 use super::Reading;
@@ -46,6 +45,8 @@ pub(super) enum Says {
 pub(in crate::watch) struct Known {
     /// The last reading.
     last: Reading,
+    /// When that was taken.
+    read: Instant,
     /// The changes in a row, up to [`MOVES`].
     changes: u8,
     /// What a reading has to agree with for the time to stand: that of the
@@ -54,10 +55,11 @@ pub(in crate::watch) struct Known {
 }
 
 impl Known {
-    /// The first reading.
-    pub(super) fn first(last: Reading) -> Self {
+    /// The first reading, taken at `read`.
+    pub(super) fn first(read: Instant, last: Reading) -> Self {
         Self {
             last,
+            read,
             changes: 0,
             stands: None,
         }
@@ -72,7 +74,7 @@ impl Known {
     pub(super) fn takes(&mut self, now: Instant, reading: Reading) -> Says {
         let moved = self.moves();
         let changed = !moved && !self.last.agrees(&reading);
-        self.last = reading;
+        (self.last, self.read) = (reading, now);
         if changed {
             self.changes += 1;
             // What says that the time moves isn't one of the two that agree.
@@ -94,17 +96,16 @@ impl Known {
         Says::Same
     }
 
-    /// The device's time, if it restarted since it gave `before`, as far as
-    /// these say.
-    pub(super) fn since(&self, before: &Self) -> Option<&BACnetTimeStamp> {
-        match &self.last {
-            Reading::At(at)
-                if !self.moves() && !before.moves() && !self.last.agrees(&before.last) =>
-            {
-                Some(at)
-            }
-            _ => None,
-        }
+    /// Whether the last reading was taken after that of `other`.
+    pub(super) fn is_newer(&self, other: &Self) -> bool {
+        self.read > other.read
+    }
+
+    /// The last reading, if the device restarted since it gave `before`, as
+    /// far as these say.
+    pub(super) fn since(&self, before: &Self) -> Option<&Reading> {
+        let stand = !self.moves() && !before.moves();
+        (stand && !self.last.agrees(&before.last)).then_some(&self.last)
     }
 }
 

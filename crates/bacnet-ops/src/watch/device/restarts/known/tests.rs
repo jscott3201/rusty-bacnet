@@ -33,7 +33,7 @@ fn at(seconds: u64) -> Reading {
 /// restarts told, and whether it moves by itself at the end.
 fn told(intervals: &[u64], length: u64, time: impl Fn(u64, u64) -> u64) -> (usize, bool) {
     let start = Instant::now();
-    let mut known = Known::first(at(time(0, 0)));
+    let mut known = Known::first(start, at(time(0, 0)));
     let (mut when, mut told) = (0, 0);
     for (nth, every) in intervals.iter().cycle().enumerate() {
         when += every;
@@ -94,7 +94,7 @@ fn restarts_with_a_reading_between_them_are_all_told() {
 #[test]
 fn a_time_that_moved_by_itself_says_something_once_it_stands() {
     let start = Instant::now();
-    let mut known = Known::first(at(0));
+    let mut known = Known::first(start, at(0));
     let mut take = |when: u64, time: u64| {
         let says = known.takes(start + Duration::from_secs(when), at(time));
         (says, known.moves())
@@ -119,7 +119,7 @@ fn a_time_that_moved_by_itself_says_something_once_it_stands() {
 fn a_run_ends_as_the_time_of_the_last_change_stands() {
     let start = Instant::now();
     let after = |last: &[(u64, u64)]| {
-        let mut known = Known::first(at(0));
+        let mut known = Known::first(start, at(0));
         for nth in 1..5 {
             known.takes(start + Duration::from_secs(nth * 60), at(nth * 60));
         }
@@ -147,10 +147,27 @@ fn a_time_that_moves_by_itself_tells_no_arrival() {
         }
         assert!(known.moves());
     };
-    let (one, mut other) = (Known::first(at(0)), Known::first(at(1000)));
+    let one = Known::first(start, at(0));
+    let mut other = Known::first(start, at(1000));
     assert_eq!(one.since(&one), None);
-    assert!(other.since(&one).is_some());
+    assert_eq!(other.since(&one), Some(&at(1000)));
     moves(&mut other);
     assert_eq!(other.since(&one), None);
     assert_eq!(one.since(&other), None);
+}
+
+/// Of what two schedulers know of a device, that counts which was read last,
+/// whether the time was another by then or not.
+#[test]
+fn the_reading_taken_last_is_the_newer() {
+    let start = Instant::now();
+    let mut one = Known::first(start, at(0));
+    let mut other = one.clone();
+    assert!(!other.is_newer(&one) && !one.is_newer(&other), "the same");
+    for (after, time) in [(10, 0), (20, 1000)] {
+        other.takes(start + Duration::from_secs(after), at(time));
+        assert!(other.is_newer(&one) && !one.is_newer(&other), "{after}");
+    }
+    one.takes(start + Duration::from_secs(21), at(1000));
+    assert!(one.is_newer(&other));
 }

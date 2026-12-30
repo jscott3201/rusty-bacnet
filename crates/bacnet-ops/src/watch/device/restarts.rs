@@ -15,7 +15,9 @@
 //! restart notification's own time isn't taken.
 //!
 //! A following point takes the time along as its device moves, so a restart on
-//! the way is told as the device is first asked where it is then.
+//! the way is told as the device is first asked where it is then. Where other
+//! points of the device are already, the reading taken last is kept: whichever
+//! side has the older one is told of what it missed.
 //!
 //! The points of a device that restarted are subscribed again at once, but
 //! not within [`QUIET`] of the last time, or of the first subscription: then
@@ -37,6 +39,7 @@ use bacnet_types::primitives::BACnetTimeStamp;
 use tokio::time::Instant;
 
 use super::super::jobs::time::Restart;
+use super::super::shared::Shared;
 use super::super::{Restarted, ToldBy};
 use super::{Device, Mode, Op, Row};
 use crate::client::batch::isolate::{ProbeEnd, Probed};
@@ -123,20 +126,25 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The point of `process` came here with its device, of whose time `before`
-    /// was known where it was. If another point here had another from the
-    /// device since, that restart is told to this one now.
-    pub(super) fn came_with(&mut self, process: u32, before: Known) {
-        let Some(row) = self.rows.get(&process) else {
-            return;
-        };
-        let Some(instance) = row.shared.identity() else {
+    /// The point `shared` is about to come here with its device, of whose time
+    /// `before` was known where it was. If the points here had another from
+    /// the device since, that restart is told to this one now. If theirs is
+    /// the older, as the device was elsewhere and is back, the restart is told
+    /// to them.
+    pub(super) fn came_with(&mut self, shared: &Shared, before: Known) {
+        let Some(instance) = shared.identity() else {
             return;
         };
         let known = self.restarts.known.entry(instance);
         let known = known.or_insert_with(|| before.clone());
-        if let Some(at) = known.since(&before) {
-            row.shared.restarted(restarted(at.clone(), ToldBy::Poll));
+        if before.is_newer(known) {
+            let missed = before.since(known).cloned();
+            *known = before;
+            if let Some(at) = missed {
+                self.changed(instance, at, ToldBy::Poll);
+            }
+        } else if let Some(Reading::At(at)) = known.since(&before) {
+            shared.restarted(restarted(at.clone(), ToldBy::Poll));
             self.restarts.noted = true;
         }
     }
@@ -231,18 +239,15 @@ impl<T: TransportPort + 'static> Device<T> {
         if !rows.values().any(names) {
             return;
         }
+        let read = Instant::now();
         let Some(known) = restarts.known.get_mut(&instance) else {
-            restarts.known.insert(instance, Known::first(now));
+            restarts.known.insert(instance, Known::first(read, now));
             return;
         };
         let moved = known.moves();
-        match known.takes(Instant::now(), now.clone()) {
+        match known.takes(read, now.clone()) {
             Says::Same => {}
-            Says::Restarted => {
-                let cap = self.lifetime();
-                self.restarts.cues.changed(Instant::now(), cap);
-                self.restarted(instance, now, told_by);
-            }
+            Says::Restarted => self.changed(instance, now, told_by),
             Says::Nothing => {
                 restarts.answers.leave_out();
                 if !moved {
@@ -262,9 +267,12 @@ impl<T: TransportPort + 'static> Device<T> {
         self.watched().and_then(known).is_some_and(Known::moves)
     }
 
-    /// Device `instance` restarted, by its time `at`: tell its points, and
-    /// subscribe again those that were subscribed or wait to be.
-    fn restarted(&mut self, instance: u32, at: Reading, told_by: ToldBy) {
+    /// Device `instance` restarted, by its time `at`: tell its points,
+    /// subscribe again those that were subscribed or wait to be, and have the
+    /// time read once more ([`cues`]).
+    fn changed(&mut self, instance: u32, at: Reading, told_by: ToldBy) {
+        let cap = self.lifetime();
+        self.restarts.cues.changed(Instant::now(), cap);
         tracing::info!("device {instance} at {} restarted", self.address);
         // Octets that say no time say that it is another, and not which.
         if let Reading::At(at) = at {
