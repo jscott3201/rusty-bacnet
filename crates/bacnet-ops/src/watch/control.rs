@@ -522,7 +522,7 @@ impl WatchControl {
     /// Its points are read as soon as it answers. Where several silent
     /// instances share an address, each waits for its turn there. A point that
     /// alone gets no answer from a device that does is asked in its next turn
-    /// after a poll, with no more wait. One given up for good
+    /// after a poll, with no more wait, also while calls never stop. One given up for good
     /// ([`State::Gone`](super::State::Gone)) stays so, and nothing is sent for
     /// it.
     ///

@@ -16,6 +16,12 @@
 //! which isn't brought forward for it: what kept the poll from it would hold
 //! up the others again and again.
 //!
+//! **The gap stays.** With calls that never pause a poll waits as each ends, so
+//! the gap after a poll ([`alone`](super::alone)) goes before one that is there
+//! for a call ([`Device::launch`]). That is one ask between two polls at the
+//! most. Behind a router, where such an ask may wait long for its turn, it gives
+//! way to the poll as to any, and goes once its turn has come.
+//!
 //! **What it changes.** The next polls, and the next check read of the point,
 //! are counted from this read. It asks for the object's COV_Increment too if
 //! that isn't known, as nothing but the checks asks for it otherwise. While it

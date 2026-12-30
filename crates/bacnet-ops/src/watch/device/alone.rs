@@ -30,7 +30,8 @@
 //! **The gap.** All of these asks go one job at a time after a poll, or at the
 //! instant of one with nothing to read, once nothing else is queued. Behind a
 //! router one may wait there for its turn, until the next poll has to go
-//! before it ([`job`](super::job)). The unproven points go first, all in one
+//! before it ([`job`](super::job)). A poll that goes early for a call comes after
+//! the gap of the last ([`again`](super::again)). The unproven points go first, all in one
 //! job. Then there are two turns, so that many of one kind don't keep the
 //! other waiting. One turn is the silent points'. The other is that of what
 //! the polls leave out, ask in two or in smaller requests: the properties, the

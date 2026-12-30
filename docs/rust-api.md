@@ -15715,7 +15715,7 @@ with a new `updated` time, though its value be the same:
   event, and not in a loop.
 - A silent device is probed at once and, because of calls, at most every 10 s.
   Its points are read when it answers. A point that alone gets no answer is
-  asked after the device's next poll. Nothing is sent for a point given up for
+  asked after the device's next poll, also while calls never stop. Nothing is sent for a point given up for
   good (`State::Gone`).
 - While another device answers for a watched instance (`Why::Replaced`), the
   next proof goes at once, under the same limit of 10 s. If it holds, the points

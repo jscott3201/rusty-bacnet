@@ -140,3 +140,57 @@ async fn a_refused_increment_costs_no_timeout() {
     drop((watch, control));
     lab.stop().await;
 }
+
+/// Where the device of [`calls_without_a_pause`] is.
+const PLACES: [u8; 2] = [NEAR, 1];
+
+/// A call each second to a device that takes longer to answer, so that one
+/// always waits as a poll ends. A point that alone goes unanswered is asked in
+/// the gaps all the same, and the others are polled between two such asks.
+async fn calls_without_a_pause(device: u8) {
+    let options = WatchOptions {
+        poll_backoff: Backoff::fixed(20 * MINUTE),
+        ..only_subscribes()
+    };
+    let site = Site::start_with(&[device], options, once(), RequestLimits::new(0)).await;
+    let points: Vec<_> = (1..=5).map(|n| test_site::point(device, n)).collect();
+    let mut watch = site.hub.stream(points.clone()).unwrap();
+    let control = watch.control();
+    tokio::time::sleep(30 * SECOND).await;
+    site.device(device, |one| one.loses.objects = vec![ai(1)]);
+    control.read_again().unwrap();
+    tokio::time::sleep(3 * MINUTE).await;
+    updates(&mut watch).await;
+    site.device(device, |one| one.late = Duration::from_millis(1500));
+    let from = Instant::now();
+    let mut read = from;
+    while from.elapsed() < 5 * MINUTE {
+        control.read_again().unwrap();
+        tokio::time::sleep(SECOND).await;
+        if updates(&mut watch)
+            .await
+            .iter()
+            .any(|u| u.point == points[4])
+        {
+            read = Instant::now();
+        }
+        // One ask of 3 s, the poll, and what a call and a look may be late.
+        assert!(read.elapsed() <= 6 * SECOND, "at {:?}", from.elapsed());
+    }
+    let asks = site.sent(from).iter().filter(|sent| sent.lost).count();
+    assert!(asks >= 20, "asked {asks} times");
+    site.device(device, |one| one.loses.objects.clear());
+    let from = Instant::now();
+    let mut back = false;
+    while !back {
+        control.read_again().unwrap();
+        tokio::time::sleep(SECOND).await;
+        let all = updates(&mut watch).await;
+        back = all.iter().any(|u| u.point == points[0] && is_check(u));
+        assert!(back || from.elapsed() <= 15 * SECOND, "still not read");
+    }
+    drop((watch, control));
+    site.stop().await;
+}
+
+by_case!(calls_without_a_pause in PLACES: on_the_local_network, behind_a_router);

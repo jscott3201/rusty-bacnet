@@ -519,7 +519,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Start the next job, if the device is idle and one is due. On a device
     /// that answers, the probes that settle a doubt go first ([`presence`]),
     /// then a queued op, then a poll of its polled points and the check
-    /// reads due, and last a point asked alone ([`alone`]); once a start or
+    /// reads due, and last a point asked alone ([`alone`]), which goes before a
+    /// poll that is early for a call ([`again`]); once a start or
     /// a cancel went unanswered, the others may have to wait for the next
     /// poll ([`Device::starts_wait`]), and so they do while a group is
     /// searched ([`Device::search_waits`]). On a silent device the ops go but
@@ -559,6 +560,14 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.take_op(|device, op| (!held || !op.waits()) && device.has_turn(op))
             {
                 return self.run(op);
+            }
+            // Calls may never leave a pause between two polls: one that goes for
+            // them leaves the last its gap.
+            if !held
+                && !self.schedule.is_due(Instant::now())
+                && let Some(job) = self.gap_job()
+            {
+                return Some(job);
             }
             if let Some(job) = self.poll_job() {
                 return Some(job);

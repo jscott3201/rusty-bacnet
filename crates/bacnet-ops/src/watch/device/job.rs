@@ -26,7 +26,8 @@
 //! for it. So once those of the gaps were put off for a minute, the next has
 //! no such limit, and a poll that comes due doesn't put it off any more if it
 //! waits for no other silent one's time. That poll is late by the ask and
-//! what goes before it.
+//! what goes before it. One put off for a poll that is to go now comes after
+//! that, whether it is due or goes early for a call.
 //!
 //! On the local network nothing but the device's own requests holds a job
 //! up, so none is put off.
@@ -180,8 +181,12 @@ impl<T: TransportPort + 'static> Device<T> {
         let limits = self.inner.client.limits();
         let network = self.address.network();
         let next = of_a_gap && (job.of.is_due() || limits.asks_silent(network));
-        let polls = self.poll_next(Instant::now()).is_none() && self.reads_any();
-        (polls && !next) || self.ops.iter().any(goes)
+        (self.poll_waits() && !next) || self.ops.iter().any(goes)
+    }
+
+    /// Whether a poll that has something to read is to go now.
+    pub(super) fn poll_waits(&self) -> bool {
+        self.reads_any() && self.poll_next(Instant::now()).is_none()
     }
 
     /// When the first request of `job`, which is over, went. Whether its ask
@@ -203,10 +208,11 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         self.line.probe_put_off();
         if let Some(asked_left_out) = quiet.gap {
-            // One too late for this gap goes in the next poll's.
+            // One too late for this gap goes in the next poll's, and so does
+            // one that a poll waits for: or it would be before that again.
             let now = Instant::now();
             self.line.made_room.get_or_insert(now);
-            self.line.gap = quiet.by.is_none_or(|by| by > now);
+            self.line.gap = !self.poll_waits() && quiet.by.is_none_or(|by| by > now);
             self.line.asked_left_out = asked_left_out;
         }
         if let Some(test) = quiet.test {
