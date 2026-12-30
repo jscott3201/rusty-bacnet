@@ -31,7 +31,7 @@ async fn bench(options: WatchOptions) -> Bench {
 }
 
 /// Whether `went` reads any point with the proof.
-fn is_poll(went: &&Went) -> bool {
+pub(super) fn is_poll(went: &&Went) -> bool {
     matches!(&went.asks, Asks::Batch(Some(N), rows) if !rows.is_empty())
 }
 

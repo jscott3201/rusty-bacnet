@@ -68,14 +68,20 @@ fn flags() -> RawRow {
 
 /// A check read of `property` giving `value`, asked now.
 async fn check(shared: &Shared, property: PropertyIdentifier, value: Option<Bytes>) -> Verdict {
+    let read = value.map(|value| vec![(property, Ok(value))]);
+    checked(shared, Checks::Due, read).await
+}
+
+/// A read of AI 1's Present_Value for a call, giving `value`, asked now.
+async fn called(shared: &Shared, value: Option<f32>) -> Verdict {
+    let read = value.map(|value| vec![(PV, Ok(real(value)))]);
+    checked(shared, Checks::Called, read).await
+}
+
+async fn checked(shared: &Shared, checks: Checks, read: Option<Vec<RawRow>>) -> Verdict {
     tokio::time::sleep(Duration::from_millis(1)).await;
-    let read: Option<Vec<RawRow>> = value.map(|value| vec![(property, Ok(value))]);
-    shared.check(
-        &AtomicU64::new(0),
-        read,
-        (Checks::Due, Instant::now()),
-        when(),
-    )
+    let asked = (checks, Instant::now());
+    shared.check(&AtomicU64::new(0), read, asked, when())
 }
 
 /// Checks of values that wander within the increment of the value the
@@ -107,6 +113,43 @@ async fn two_disagreeing_reads_are_a_silence() {
     assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Silent);
     assert!(!shared.suspect());
     assert_eq!(shared.snapshot().silences, 1);
+}
+
+/// Reads for calls never find a silence, however many disagree: the point
+/// stays suspect, also after one with no value, for the check that is due.
+/// One that agrees clears it.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_a_call_finds_no_silence() {
+    let shared = analog(Some(1.0));
+    assert_eq!(called(&shared, Some(12.0)).await, Verdict::Suspect);
+    for value in [Some(12.0), None, Some(13.0)] {
+        assert_eq!(called(&shared, value).await, Verdict::Still, "{value:?}");
+        assert!(shared.suspect());
+    }
+    assert_eq!(shared.snapshot().check_failures, 1);
+    assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Silent);
+    assert_eq!(called(&shared, Some(12.0)).await, Verdict::Suspect);
+    assert_eq!(called(&shared, Some(10.5)).await, Verdict::Agrees);
+    assert!(!shared.suspect());
+}
+
+/// Without the increment that weighs the value a read for a call says
+/// nothing, but where the point has its own; it is taken from the first
+/// read that has it.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_a_call_weighs_by_a_known_increment_only() {
+    let shared = analog(None);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Agrees);
+    shared.lock().reference.measures(Some(1.0));
+    shared.lock().reference.measures(None);
+    assert_eq!(called(&shared, Some(10.5)).await, Verdict::Agrees);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Suspect);
+    let own = (
+        object(ai(1)),
+        PointOptions::default().with_cov_increment(2.0),
+    );
+    let shared = first_read(own, PV, real(10.0), None);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Suspect);
 }
 
 /// A notification of the point between the two reads clears the suspicion,
