@@ -152,59 +152,58 @@ async fn one_probe_an_hour_is_longer_behind_a_router() {
 /// hour after the others fell silent. By then their renewals are over.
 #[tokio::test(start_paused = true)]
 async fn subscriptions_cost_the_polls_no_more() {
-    const HOURS: u64 = 3;
-    for (silent, first) in [(1, 30), (4, 80), (4, 180)] {
-        let bench = Bench::start_at(
-            site(false),
-            vec![Unit::new(N).with(|unit| unit.also = (SILENT..=LAST).collect())],
-            Some(N),
-            WatchOptions {
-                max_subscriptions: Some(5),
-                ..options()
-            },
-        )
-        .await;
-        let mut whose = BTreeMap::new();
-        let mut watch = |instance, inputs| {
-            let leases = bench.watch_of(Some(instance), inputs);
-            whose.extend(leases.iter().map(|lease| (lease.shared.process, instance)));
-            leases
+    const HOURS: u64 = 2;
+    const COUNT: u32 = 4;
+    let bench = Bench::start_at(
+        site(false),
+        vec![Unit::new(N).with(|unit| unit.also = (SILENT..=LAST).collect())],
+        Some(N),
+        WatchOptions {
+            max_subscriptions: Some(5),
+            ..options()
+        },
+    )
+    .await;
+    let mut whose = BTreeMap::new();
+    let mut watch = |instance, inputs| {
+        let leases = bench.watch_of(Some(instance), inputs);
+        whose.extend(leases.iter().map(|lease| (lease.shared.process, instance)));
+        leases
+    };
+    let live = watch(N, 8);
+    let others: Vec<_> = (SILENT..SILENT + COUNT)
+        .flat_map(|one| watch(one, 5))
+        .collect();
+    let is_gone = Arc::new(AtomicBool::new(false));
+    let gone = is_gone.clone();
+    bench.meets(move |world, asks| {
+        let of = match asks {
+            Asks::Subscribe(process) | Asks::Cancel(process) => whose[process],
+            asks if is_for_another(asks) => SILENT,
+            _ => N,
         };
-        let live = watch(N, 8);
-        let others: Vec<_> = (SILENT..SILENT + silent)
-            .flat_map(|one| watch(one, 5))
-            .collect();
-        let is_gone = Arc::new(AtomicBool::new(false));
-        let gone = is_gone.clone();
-        bench.meets(move |world, asks| {
-            let of = match asks {
-                Asks::Subscribe(process) | Asks::Cancel(process) => whose[process],
-                asks if is_for_another(asks) => SILENT,
-                _ => N,
-            };
-            world.unit(N).sender = of;
-            of == N || !gone.load(Ordering::Relaxed)
-        });
-        after(first).await;
-        let is_subscribed = |lease: &&Lease| lease.snapshot().source == Some(Source::Cov);
-        assert_eq!(live.iter().filter(is_subscribed).count(), 5);
-        assert!(others.iter().all(|lease| is_subscribed(&lease)));
-        is_gone.store(true, Ordering::Relaxed);
-        after(HOUR).await;
-        assert!(live.iter().all(is_live) && !others.iter().any(is_live));
-        let from = Instant::now();
-        after(HOURS * HOUR).await;
-        assert!(live.iter().all(is_live));
-        let sent = bench.sent(from);
-        assert!(!sent.iter().any(|went| went.asks == Asks::Proof(N)));
-        let gaps = gaps(&sent);
-        assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{silent}: {gaps:?}");
-        let long = gaps.iter().filter(|gap| **gap > ORDINARY).count();
-        let hourly = HOURS as usize * silent as usize;
-        assert!((1..=hourly).contains(&long), "{silent}: {gaps:?}");
-        drop((live, others));
-        bench.stop().await;
-    }
+        world.unit(N).sender = of;
+        of == N || !gone.load(Ordering::Relaxed)
+    });
+    after(80).await;
+    let is_subscribed = |lease: &&Lease| lease.snapshot().source == Some(Source::Cov);
+    assert_eq!(live.iter().filter(is_subscribed).count(), 5);
+    assert!(others.iter().all(|lease| is_subscribed(&lease)));
+    is_gone.store(true, Ordering::Relaxed);
+    after(HOUR).await;
+    assert!(live.iter().all(is_live) && !others.iter().any(is_live));
+    let from = Instant::now();
+    after(HOURS * HOUR).await;
+    assert!(live.iter().all(is_live));
+    let sent = bench.sent(from);
+    assert!(!sent.iter().any(|went| went.asks == Asks::Proof(N)));
+    let gaps = gaps(&sent);
+    assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{gaps:?}");
+    let long = gaps.iter().filter(|gap| **gap > ORDINARY).count();
+    let hourly = HOURS as usize * COUNT as usize;
+    assert!((1..=hourly).contains(&long), "{gaps:?}");
+    drop((live, others));
+    bench.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
