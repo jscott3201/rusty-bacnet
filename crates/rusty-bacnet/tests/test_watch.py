@@ -87,8 +87,9 @@ async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
 class CovRelay(Relay):
     """The inventory tests' relay, which can also refuse SubscribeCOV with
     a Reject for an unrecognized service, be pointed at another server
-    (``server``), and answer a ReadProperty of Time_Of_Device_Restart, which
-    the server doesn't have, with the sequence number ``restarts``."""
+    (``server``), and give the Time_Of_Device_Restart, which the server
+    doesn't have, as the sequence number ``restarts``: to a ReadProperty, and
+    in the answer to a ReadPropertyMultiple."""
 
     def __init__(self, server: tuple[str, int]) -> None:
         super().__init__(server)
@@ -108,6 +109,17 @@ class CovRelay(Relay):
             self.reply(addr, service, bytes([0x30, data[8], service]) + data[10:] + stamp)
         else:
             super().datagram_received(data, addr)
+
+    def answer(self, data: bytes) -> None:
+        if self.restarts is not None:
+            # The property (context 2), then the server's error (context 5) in
+            # place of a value (context 4).
+            asked = bytes([0x29, TIME_OF_DEVICE_RESTART])
+            error = re.compile(re.escape(asked) + rb"\x5e\x91.\x91.\x5f", re.DOTALL)
+            stamp = asked + bytes([0x4E, 0x19, self.restarts, 0x4F])
+            data = error.sub(lambda _: stamp, data)
+            data = data[:2] + len(data).to_bytes(2, "big") + data[4:]
+        super().answer(data)
 
     def reply(self, addr: tuple[str, int], service: int, apdu: bytes) -> None:
         """Answer a request for ``service`` with ``apdu`` in the server's place."""
@@ -379,34 +391,49 @@ class LifetimeTests(Lab):
         self.assertIsNotNone(block)
         updates, lines = [], []
 
+        def point(update: WatchUpdate) -> tuple:
+            return update.object_id, update.property_id
+
         async def recorded(watch: Watch):
             async for update in watch:
                 updates.append(update)
                 yield update
 
-        async def brought(test) -> None:
-            """Each point has had an update that ``test`` accepts."""
-            await until(lambda: len({u.object_id.instance for u in updates if test(u)}) == 2, 15)
+        async def brought(points: list, test) -> None:
+            """Each of the ``points`` has had an update that ``test`` accepts."""
+            await until(lambda: {point(u) for u in updates if test(u)} >= set(points), 15)
 
         scope = {"print": lambda *words: lines.append(words)}
         exec("async def loop(watch):\n" + textwrap.indent(block[1], "    "), scope)
-        self.relay.refuse_rpm = True
         self.relay.restarts = 7
+        first = [(AI, PropertyIdentifier.PRESENT_VALUE), (AI2, PropertyIdentifier.PRESENT_VALUE)]
+        later = (AI, PropertyIdentifier.OBJECT_NAME)
+        said = "restarted: check what you commanded there"
         async with client() as c:
             dev = await c.device(self.address)
             watch = await dev.watch(["ai:1", "ai:2"])
             loop = asyncio.create_task(scope["loop"](recorded(watch)))
-            await brought(subscribed)
+            await brought(first, subscribed)
             await self.device_restarts()
             await watch.read_again()
-            await brought(lambda update: update.restarted is not None)
-            updates.clear()
+            await brought(first, lambda update: update.restarted is not None)
+            self.assertCountEqual(lines, [(*point, said) for point in first])
+            # Another point of an object, added since, has a count of its own.
+            await watch.add([later])
+            await brought([later], lambda u: subscribed(u) and u.restarted is None)
+            self.relay.restarts += 1
             await watch.read_again()
-            await brought(lambda update: update.via == "check")
-            # Each later update has the restart too, and tells of no new one.
-            self.assertEqual({update.restarted.count for update in updates}, {1})
-            said = "restarted: check what you commanded there"
-            self.assertCountEqual(lines, [(AI, said), (AI2, said)])
+            told = [*first, later]
+            await until(lambda: len(lines) == 5, 15)
+            self.assertCountEqual(lines[2:], [(*point, said) for point in told])
+            for _ in range(3):
+                updates.clear()
+                await watch.read_again()
+                await brought(told, lambda update: update.via == "check")
+                # Each later update has the restart too, and tells of no new one.
+                counts = {point(update): update.restarted.count for update in updates}
+                self.assertEqual(counts, {**dict.fromkeys(first, 2), later: 1})
+            self.assertEqual(len(lines), 5)
             loop.cancel()
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:

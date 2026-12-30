@@ -48,9 +48,10 @@ A controller that restarted may have lost the values commanded to it, and its su
 ```python
 seen = {}
 async for update in watch:
-    if update.restarted and update.restarted.count != seen.get(update.object_id):
-        seen[update.object_id] = update.restarted.count
-        print(update.object_id, "restarted: check what you commanded there")
+    point = (update.object_id, update.property_id, update.array_index)
+    if update.restarted and update.restarted.count != seen.get(point):
+        seen[point] = update.restarted.count
+        print(update.object_id, update.property_id, "restarted: check what you commanded there")
 ```
 
 `restarted.at` is when the device says it restarted: a time by its own clock, or a sequence number.
