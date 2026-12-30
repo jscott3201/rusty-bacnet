@@ -252,3 +252,21 @@ async fn a_call_changes_nothing_of_the_wait_after_a_question() {
         }
     }
 }
+
+/// A probe that is put off keeps its turn before a cancel if the hub's own wait
+/// is over, whatever a call wants. One that only a call has go takes no turn.
+#[tokio::test(start_paused = true)]
+async fn only_the_hubs_own_probe_takes_the_turn_of_a_cancel() {
+    let first = Duration::from_secs(10);
+    let backoff = Backoff::fixed(first);
+    for (after, keeps) in [(first / 2, true), (first, false)] {
+        let mut line = Line::default();
+        let start = Instant::now();
+        line.silence(backoff, start);
+        line.cancel_turn = true;
+        line.probe_for_call();
+        line.probe_goes(start + after);
+        line.probe_put_off();
+        assert_eq!(line.cancel_turn, keeps, "after {after:?}");
+    }
+}
