@@ -156,7 +156,8 @@ struct Renewal {
 /// points, or a proof that held. After such a proof the next goes no sooner
 /// than a lifetime less the renewal margin later. That is one request for an
 /// instance and lifetime at most, however its renewals are spread, and none
-/// for a device that notifies as it has to.
+/// for a device that notifies as it has to. The time counts from when it held,
+/// as it may wait for its place at a request rate for long (#3241).
 #[derive(Debug, Default)]
 struct Renewals {
     /// Those not late yet, in order: one a tick at most, and so no more than
@@ -166,6 +167,8 @@ struct Renewals {
     late: Option<Renewal>,
     /// No proof goes for one before then.
     next: Option<Instant>,
+    /// The last that went for one hasn't held yet.
+    out: bool,
 }
 
 impl Renewals {
@@ -194,8 +197,16 @@ impl Renewals {
         if goes {
             self.late = None;
             self.next = Some(now + apart);
+            self.out = true;
         }
         goes
+    }
+
+    /// A proof held at `now`: that one, if it is out.
+    fn held(&mut self, now: Instant, apart: Duration) {
+        if std::mem::take(&mut self.out) {
+            self.next = Some(now + apart);
+        }
     }
 }
 
@@ -369,14 +380,19 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Whether the proof is to go alone at `now`, the device being there for
     /// all that is known.
     pub(super) fn proof_due(&mut self, now: Instant) -> bool {
-        let options = &self.inner.options;
-        let apart = options.lifetime.duration() - options.renewal_margin;
+        let apart = self.renewals_apart();
         let named = self.slot.last_named();
         let Some(exact) = &mut self.exact else {
             return false;
         };
         let renewed = exact.renewals.proof_goes((named, exact.held), now, apart);
         renewed || exact.wanted.is_some_and(|seen| exact.held <= seen)
+    }
+
+    /// How long after an answer a subscription is renewed.
+    fn renewals_apart(&self) -> Duration {
+        let options = &self.inner.options;
+        options.lifetime.duration() - options.renewal_margin
     }
 
     /// The client failed the proof that went alone.
@@ -398,10 +414,12 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// The proof held in the job that ended.
     pub(super) fn proven(&mut self) {
+        let apart = self.renewals_apart();
         let Some(exact) = &mut self.exact else {
             return;
         };
         exact.held = exact.job;
+        exact.renewals.held(Instant::now(), apart);
         (exact.wanted, exact.again) = (exact.wanted.filter(|seen| *seen >= exact.held), None);
         let (instance, was) = (exact.instance, exact.replaced.take());
         let unstarted = std::mem::take(&mut exact.unstarted);
