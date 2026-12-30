@@ -574,3 +574,48 @@ async fn no_clock_is_read_with_no_segmented_request_open() {
     assert_eq!(reads(), after, "and none again once it is whole");
     lab.server.stop().await.unwrap();
 }
+
+/// A's request is whole while three frames of a held turn are still counted,
+/// and no transfer is open for those. The count goes with it: C's transfer,
+/// opened later, ends before the first frame that came after it was due.
+#[tokio::test(start_paused = true)]
+async fn a_count_left_over_from_an_earlier_transfer_is_dropped() {
+    const C: [u8; 1] = [0x0C];
+    let mut lab = lab_with(Duration::from_secs(5)).await;
+    let chunks = write("whole before the count was", 2);
+    lab.from(&A, &segment(1, 0, &chunks)).await;
+    assert_positive_ack(lab.next(&A).await, 1, 0);
+    lab.hold().await;
+    lab.from(&A, &segment(1, 1, &chunks)).await;
+    // Responses to nothing the server sent: they draw nothing.
+    let unasked = Apdu::SimpleAck(bacnet_encoding::apdu::SimpleAck {
+        invoke_id: 200,
+        service_choice: WRITE,
+    });
+    for _ in 0..3 {
+        lab.from(&B, &unasked).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.link.release_sends(1);
+    assert_positive_ack(lab.next(&A).await, 1, 1);
+    lab.written(&A, 1, "whole before the count was").await;
+
+    lab.link.block_next_send();
+    lab.from(&C, &segment(1, 0, &chunks)).await;
+    bounded(lab.link.wait_blocked()).await;
+    assert_positive_ack(lab.next(&C).await, 1, 0);
+    lab.stray(41).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Each turn is held for longer than C's 16 s.
+    for held in [41, 42] {
+        lab.hold_the_next().await;
+        lab.stray_aborted(held).await;
+        lab.stray(held + 1).await;
+        tokio::time::sleep(Duration::from_secs(17)).await;
+    }
+    lab.link.release_sends(1);
+    assert_server_abort(lab.next(&C).await, 1, AbortReason::OTHER);
+    lab.stray_aborted(43).await;
+    lab.quiet().await;
+    lab.server.stop().await.unwrap();
+}
