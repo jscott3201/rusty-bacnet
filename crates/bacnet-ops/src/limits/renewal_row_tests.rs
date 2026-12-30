@@ -6,7 +6,7 @@
 use super::overtaken_tests::{Asks, Lab, Task, of};
 use super::path::Note;
 use super::renewal_tests::{due_now, nothing_left, renewal};
-use super::unit_tests::{Log, SECOND, ms, poll};
+use super::unit_tests::{Log, SECOND, ask, ms, poll};
 use super::*;
 use crate::watch::test_cases::by_case;
 
@@ -226,4 +226,166 @@ async fn beside_few_others_a_reader_elsewhere_has_every_fourth_place() {
         let (longest, _) = of(&reader);
         assert!(longest <= bound, "{longest:?}");
     }
+}
+
+/// How long a unit elsewhere is, in requests, and so in seconds what it owes
+/// there.
+const UNITS: [u64; 2] = [100, 400];
+
+/// What a unit on network 6 owes at the rate there is paid to a reader there,
+/// in the place of the next unit. That is no turn of the others', so these
+/// have theirs after three renewals, and one without a turn behind router 5
+/// waits for the reader's before its own. It waited for as long as the unit
+/// took.
+async fn one_without_a_turn_does_not_wait_for_a_unit_elsewhere(size: u64) {
+    let mut lab = lab(&[(6, 5)]);
+    lab.add(1, Asks::Units(size), (6, 1..2), 20);
+    lab.add(1, Asks::Own, (6, 2..3), 20);
+    lab.add(2, Asks::Renewals, (5, 1..3), 10);
+    let turnless = lab.add(1, OFTEN, (5, 1..2), 0);
+    // Every second place is network 6's, so a turn comes after 200 ms.
+    let bound = 2 * 4 * ms(200);
+    for _ in 0..2 {
+        tokio::time::sleep(SECOND * size as u32).await;
+        let (longest, went) = of(&turnless);
+        assert!(longest <= bound, "{longest:?}, {went}");
+    }
+}
+
+by_case!(
+    one_without_a_turn_does_not_wait_for_a_unit_elsewhere in UNITS:
+    of_a_hundred,
+    of_four_hundred,
+);
+
+/// So many tasks whose renewals go unanswered, and the rate of their network.
+const UNANSWERED: [(u32, u32); 3] = [(1, 2), (3, 2), (10, 2)];
+
+/// Where each renewal goes unanswered the path gives every second turn to a
+/// reader there, so there are never three renewals in a row at the network's
+/// own rate. One without a turn has the place of the reader that came later:
+/// it waits for one before it and for its own, each after one renewal. It had
+/// no place at all.
+async fn one_without_a_turn_goes_beside_unanswered_renewals((tasks, rate): (u32, u32)) {
+    let mut lab = lab(&[(5, rate)]);
+    lab.add(tasks, Asks::Unanswered, (5, 100..110), 400);
+    let there = lab.add(1, Asks::Own, (5, 2..3), 50);
+    let turnless = lab.add(1, OFTEN, (5, 1..2), 0);
+    let local = lab.add(1, Asks::Own, (0, 1..2), 50);
+    // A renewal keeps the path until its time is up.
+    let bound = 2 * (SECOND / rate + ms(500));
+    for _ in 0..2 {
+        tokio::time::sleep(RUN).await;
+        let waits = [&turnless, &there, &local].map(|tasks| of(tasks));
+        assert!(
+            waits.iter().all(|(longest, _)| *longest <= bound),
+            "{waits:?}"
+        );
+    }
+}
+
+by_case!(
+    one_without_a_turn_goes_beside_unanswered_renewals in UNANSWERED:
+    of_one_task,
+    of_three_tasks,
+    of_ten_tasks,
+);
+
+/// The same at a rate that is no lower than the shared one: there the others'
+/// turn comes to it, so it goes at no turn that the path gives to its reader.
+/// Of 14 places six are renewals', six that reader's, and one each its own and
+/// the local reader's.
+#[tokio::test(start_paused = true)]
+async fn one_without_a_turn_takes_none_of_the_paths_turns_at_the_global_rate() {
+    for rate in [0, 10] {
+        let mut lab = lab(&[(6, rate)]);
+        let renewals = lab.add(3, Asks::Unanswered, (6, 100..103), 20);
+        let there = lab.add(1, Asks::Own, (6, 2..3), 20);
+        let turnless = lab.add(1, OFTEN, (6, 1..2), 0);
+        let local = lab.add(1, Asks::Own, (0, 1..2), 50);
+        tokio::time::sleep(RUN).await;
+        let places = [&renewals, &there, &turnless, &local].map(|tasks| went(tasks));
+        for (went, of_14) in places.into_iter().zip([6, 6, 1, 1]) {
+            assert!(about(went, PLACES * of_14 / 14), "{places:?}");
+        }
+    }
+}
+
+/// Nor does the row change where such a turn comes between two requests of a
+/// unit that has begun, and all others are on a network that is kept for the
+/// next unit: with one gone before, two more go before the local poll.
+#[tokio::test(start_paused = true)]
+async fn one_between_units_leaves_the_renewals_row() {
+    let limits = Arc::new(RequestLimits::new(10).with_network_rates(0, [(6, 10)]));
+    let log = Log::new();
+    let gate = limits.device_gate(&tests::at(6, 1));
+    let first = limits.renewal(due_now(&limits, 600 * SECOND), &gate).await;
+    let first = first.unwrap();
+    for (network, requests) in [(0, 9), (6, 1)] {
+        let (limits, log) = (Arc::clone(&limits), log.clone());
+        tokio::spawn(async move {
+            let device = tests::at(network, 50);
+            let unit = async {
+                for _ in 0..requests {
+                    ask(&limits, &log, &device, format!("unit{network}"), ms(20)).await?;
+                }
+                Ok::<_, TogetherError>(())
+            };
+            limits.together(&device, 600 * SECOND, unit).await.unwrap();
+        });
+        tokio::task::yield_now().await;
+    }
+    for device in 10..14 {
+        renewal(&limits, &log, tests::at(6, device), "renewal", 600 * SECOND).await;
+    }
+    poll(&limits, &log, tests::at(6, 2), "there".into()).await;
+    tokio::time::sleep(ms(50)).await;
+    let path = first.path.as_deref().unwrap();
+    path.note(Note::Unanswered(Instant::now()));
+    drop(first);
+    tokio::time::sleep(ms(1_100)).await;
+    poll(&limits, &log, tests::at(0, 1), "local".into()).await;
+    tokio::time::sleep(10 * SECOND).await;
+    let names = log.names();
+    assert_eq!(names[..8], ["unit0"; 8]);
+    assert_eq!(
+        names[8..].join(" "),
+        "there unit0 unit6 renewal renewal local renewal renewal"
+    );
+    nothing_left(&limits);
+}
+
+/// So many subscriptions behind router 6 are renewed each minute, six a
+/// second, each due 20 s before its end.
+const SUBSCRIPTIONS: u32 = 360;
+
+/// None of the renewals comes too late at a demand that has three fifths of
+/// the places, however many ask for no device: with five such, a local reader
+/// and one on the renewals' path.
+#[tokio::test(start_paused = true)]
+async fn renewals_have_three_fifths_beside_many_without_a_turn() {
+    let mut lab = lab(&[]);
+    lab.add(5, OFTEN, (6, 1..10), 0);
+    lab.add(1, Asks::Own, (0, 1..2), 50);
+    lab.add(1, Asks::Own, (6, 1..2), 50);
+    let mut tasks = tokio::task::JoinSet::new();
+    let minute = 60 * SECOND;
+    for device in 0..SUBSCRIPTIONS {
+        let limits = Arc::clone(&lab.limits);
+        tasks.spawn(async move {
+            tokio::time::sleep(minute * device / SUBSCRIPTIONS).await;
+            let gate = limits.device_gate(&tests::at(6, 100 + device));
+            loop {
+                let due = Instant::now();
+                let renewal = due_now(&limits, 20 * SECOND);
+                let turn = limits.renewal(renewal, &gate).await;
+                let turn = turn.expect("it comes before the subscription ends");
+                tokio::time::sleep(ms(20)).await;
+                drop(turn);
+                tokio::time::sleep_until(due + minute).await;
+            }
+        });
+    }
+    let late = tokio::time::timeout(2 * RUN, tasks.join_next()).await;
+    assert!(late.is_err(), "{late:?}");
 }

@@ -16508,8 +16508,12 @@ device by itself. Of several instances that a watch names at one address (see
   The first renewal of each subscription is due at a time of its own within the
   first lifetime, so those that start together aren't renewed together.
 - **Beside other requests** renewals take three of four places from when they
-  are due, in that order. The fourth goes to the one of all others that came
-  first, on any network. One that has waited for half of its margin is urgent.
+  are due, in that order. The fourth is for the one of all others that came
+  first, on any network. If that one is behind a router and takes no turn, as a
+  Who-Is, renewals there that were due before it still go first. So after an
+  outage, with hundreds of them due at once, it waits for all of these, and so
+  do younger requests elsewhere. One that has waited for half of its margin is
+  urgent.
   It goes before those that aren't, and of the urgent ones the subscription that
   ends first is the first. While nobody else waits they go at once.
 - **Beside units** the next request of one that has begun still goes first. What
@@ -16523,9 +16527,9 @@ device by itself. Of several instances that a watch names at one address (see
 - **Behind a router** renewals take three of four turns of those that no unit
   takes. One that isn't answered goes again in a later turn, and another request
   has the next one there. Neither costs a request elsewhere its fourth place. A
-  request that takes no turn, as a Who-Is, waits for such a fourth place. Where
-  its network has a rate of its own below the global one, it also goes after
-  three renewals there (#3321).
+  request that takes no turn waits for such a fourth place. Where its network
+  has a rate of its own below the global one, it also goes after three renewals
+  there, and before a younger request that has the path's turn (#3321).
 - **Too late.** A renewal whose turn doesn't come before its subscription ends
   sends nothing. The point is polled, for `Lapsed`, and subscribed again later.
 
@@ -16534,7 +16538,9 @@ device by itself. Of several instances that a watch names at one address (see
 with a margin of one need 4.2. The most that renewals can have is
 
 - three quarters of the rate beside other requests that always wait;
-- three fifths if some of those always wait behind the renewals' own router;
+- three fifths if some of those always wait behind the renewals' own router, or
+  on the renewals' own local network where that has a rate that is no lower than
+  the global one;
 - three eighths beside one unit that goes on for longer than the margin;
 - three fifths beside short units that follow each other without a pause.
 

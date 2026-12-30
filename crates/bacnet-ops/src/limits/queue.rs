@@ -315,7 +315,7 @@ struct Chosen {
     since: Option<Instant>,
     /// The unit that it [goes before](Choice::before).
     before: Option<u64>,
-    /// The place is a renewal's turn, [given](Choice::given) to it.
+    /// The place is another's turn, [given](Choice::given) to it.
     given: bool,
 }
 

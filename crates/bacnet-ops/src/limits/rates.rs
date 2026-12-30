@@ -156,8 +156,8 @@ impl Rate {
 
     /// A request of `rank` takes its place `now`, while others that are no
     /// unit's `could` have gone, or one at least `waits` for something. If it
-    /// is `given` a renewal's turn, their row goes on: it was no turn of the
-    /// others'.
+    /// is `given` the turn of a renewal or a unit, the renewals' row stays as
+    /// it is: it was no turn of the others'.
     pub(super) fn takes(
         &mut self,
         now: Instant,

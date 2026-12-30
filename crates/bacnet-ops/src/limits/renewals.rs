@@ -11,14 +11,22 @@
 //!
 //! **A renewal's turn at the global rate may go to another** on its network,
 //! as the turns there say: after three renewals on that path, or after one
-//! that was left unanswered. That leaves the row at the global rate as it is.
-//! Only a place that was the others' turn ends it, so that one comes to the
-//! oldest of all others, on any network (#3321). A request that takes no turn
-//! on the path waits for that place: older than the renewals each time, such
-//! ones would have half of these turns. But at a rate of the network's own
-//! that is below the global one it may go after three renewals there too:
-//! requests elsewhere go between two places of such a network, and have the
-//! others' turn each time.
+//! that was left unanswered. A unit's place may go to another there too, as
+//! what the unit owes there is paid. Both leave the row at the global rate as
+//! it is. Only a place that was the others' turn ends it, so that one comes
+//! to the oldest of all others, on any network, however long a unit elsewhere
+//! is (#3321).
+//!
+//! **A request that takes no turn on the path** waits for that place: older
+//! than the renewals each time, such ones would have half of the renewals'
+//! turns. Renewals there that came before it go first at that place too, so
+//! one that comes after many waits for these, and requests elsewhere that are
+//! younger wait with it. At a rate of the network's own below the global one,
+//! requests elsewhere go between two places there and have the others' turn
+//! each time. So there it may also go at a renewal's turn, if it is older than
+//! the one that the path has next: after three renewals there, or where that
+//! one is no renewal. It waits for those that came before it there, each with
+//! three renewals before it at the most, and for a unit there.
 //!
 //! **Beside units** a renewal goes where another request would, and its place
 //! counts for nobody: it pays nothing of what units owe, and it isn't the one

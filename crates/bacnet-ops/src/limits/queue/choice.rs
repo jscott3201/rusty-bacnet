@@ -29,8 +29,9 @@ pub(super) struct Choice {
     /// The number of the new unit that would have it, but for one that takes
     /// no turn and [goes before that](Lane::before_a_unit).
     pub(super) for_unit: Option<u64>,
-    /// It is a renewal's turn at the global rate, and that one's network gives
-    /// it to another: the renewals' row goes on (#3321).
+    /// It is no turn of the others' at the global rate, but one of a renewal
+    /// or a unit whose network gives it to another: the renewals' row stays as
+    /// it is (#3321).
     pub(super) given: bool,
 }
 
@@ -152,14 +153,17 @@ impl Lane {
         self.head(Rank::Free).filter(|key| key.number <= passed)
     }
 
-    /// Whether one that takes no turn on the path may go at a renewal's turn:
-    /// at a rate of the network's own below the `global` one, after three
-    /// renewals in a row there. Requests elsewhere go between two places of
-    /// such a network and end the renewals' row at the global rate each time,
-    /// so the others' turn there would never come to it (#3321).
-    fn lets_turnless(&self, renewal: Option<Key>, global: &Rate) -> bool {
+    /// Whether one that takes no turn on the path may go at a renewal's turn,
+    /// if it is older than the `best` there: at a rate of the network's own
+    /// below the `global` one, after three renewals in a row there, or where
+    /// the path gives its turn to one that is none. Requests elsewhere go
+    /// between two places of such a network and end the renewals' row at the
+    /// global rate each time, so the others' turn there would never come to it
+    /// (#3321).
+    fn lets_turnless(&self, renewal: Option<Key>, best: Option<Key>, global: &Rate) -> bool {
         let over = |renewal: Key| !self.rate.renewals.go_on(renewal.rank);
-        self.rate.interval > global.interval && renewal.is_some_and(over)
+        let given = best.is_some_and(|best| !best.rank.is_renewal());
+        self.rate.interval > global.interval && (given || renewal.is_some_and(over))
     }
 
     /// The first that is no unit's and goes on the path, by the turns there:
@@ -312,7 +316,7 @@ impl State {
                 other: oldest([other, free, stands]),
                 renewal,
                 own,
-                best: match lane.lets_turnless(renewal, &self.all) {
+                best: match lane.lets_turnless(renewal, best, &self.all) {
                     true => own,
                     false => best,
                 },
@@ -448,7 +452,8 @@ impl State {
             };
             let first = || firsts.into_iter().find(goes);
             match later.or_else(first) {
-                Some((_, unit)) => (Some(unit.who), false),
+                // Another in the unit's place has that by the network's turns.
+                Some((_, unit)) => (Some(unit.who), !unit.who.rank.is_units()),
                 None => (other, given),
             }
         };
