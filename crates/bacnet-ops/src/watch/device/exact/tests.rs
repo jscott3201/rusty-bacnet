@@ -7,9 +7,9 @@ use std::time::Duration;
 use bacnet_transport::test_transport::TestTransport;
 use tokio::time::Instant;
 
-use super::super::bare::{add, bare, lab};
+use super::super::bare::{add, bare, lab, subscribed};
 use super::super::{Device, Job, Mode, Op};
-use super::Exact;
+use super::{Exact, Renewal, Renewals};
 use crate::client::contact::Contact;
 use crate::watch::shared::DeviceSlot;
 use crate::watch::slot::Notes;
@@ -47,6 +47,72 @@ fn next(device: &mut Device<TestTransport>) -> Option<Job> {
 fn unanswered(device: &mut Device<TestTransport>, probe: Job) {
     drop(probe);
     device.went_silent("no answer");
+}
+
+/// The proof that is left to a poll is owed until one held or a notification
+/// named the instance, and waits for one request's time at the most, counted
+/// anew for each. It leaves the time to the next one alone as it was.
+#[tokio::test(start_paused = true)]
+async fn a_proof_left_to_a_poll_is_owed() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let (request, apart) = (Duration::from_secs(24), Duration::from_secs(240));
+    let accepted = |renewals: &mut Renewals, job, since| {
+        let late = since;
+        renewals.look(Some(Renewal { since, job, late }), late);
+    };
+    let mut renewals = Renewals::default();
+    accepted(&mut renewals, 1, start);
+    assert!(renewals.proof_due((None, 1), start));
+    assert!(renewals.left_to(at(24), start, request));
+    assert!(renewals.proof_due((None, 1), at(20)));
+    assert!(renewals.left_to(at(24), at(20), request));
+    assert!(!renewals.left_to(at(25), at(20), request));
+    // A notification does for it.
+    assert!(!renewals.proof_due((Some(at(20)), 1), at(20)));
+    accepted(&mut renewals, 1, at(60));
+    assert!(renewals.proof_due((Some(at(20)), 1), at(60)));
+    assert!(renewals.left_to(at(84), at(60), request));
+    // The poll is job 2, and another is accepted while that is out. Its proof
+    // does for the one before.
+    accepted(&mut renewals, 2, at(75));
+    renewals.held(at(80), apart);
+    assert!(renewals.proof_due((None, 2), at(80)));
+    assert!(renewals.left_to(at(104), at(80), request));
+    renewals.held(at(90), apart);
+    assert!(!renewals.proof_due((None, 3), at(90)));
+    // The first that goes alone.
+    accepted(&mut renewals, 3, at(100));
+    assert!(renewals.proof_due((None, 3), at(100)));
+    assert!(!renewals.left_to(at(125), at(100), request));
+    renewals.proof_goes(at(100), apart);
+    assert!(!renewals.proof_due((None, 3), at(100)));
+    accepted(&mut renewals, 3, at(110));
+    assert!(!renewals.proof_due((None, 3), at(339)));
+    assert!(renewals.proof_due((None, 3), at(340)));
+    assert!(renewals.left_to(at(364), at(340), request));
+}
+
+/// The next poll a proof may be left to is one that reads any point: one that
+/// is polled with the others, or was cut off as the device turned silent.
+#[tokio::test(start_paused = true)]
+async fn the_next_poll_is_one_that_reads() {
+    let lab = lab(None).await;
+    let mut device = bare(&lab);
+    let now = Instant::now();
+    assert_eq!(device.next_poll(now), None);
+    subscribed(&lab, &mut device, 1).await;
+    assert_eq!(device.next_poll(now), None, "no check read goes");
+    // Asked alone, it is in no poll.
+    add(&mut device, 2, 2, Mode::Polled).alone.unproven();
+    assert_eq!(device.next_poll(now), None);
+    device.rows.get_mut(&2).unwrap().alone.proven();
+    assert_eq!(device.next_poll(now), Some(now));
+    device.rows.remove(&2);
+    device.went_silent("no answer");
+    assert_eq!(device.next_poll(now), Some(now), "cut off");
+    drop(device);
+    lab.stop().await;
 }
 
 /// The probes go one at a time, that of the one that waits longest first and

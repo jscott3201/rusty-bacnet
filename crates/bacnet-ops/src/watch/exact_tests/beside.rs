@@ -146,17 +146,27 @@ async fn one_probe_an_hour_is_longer_behind_a_router() {
     }
 }
 
-/// The same where all of them have subscriptions, the one that answers beside
-/// points that are polled, and each notification names its instance: nothing
-/// but the longer probes holds its polls up for more than a timeout, from an
-/// hour after the others fell silent. By then their renewals are over.
-#[tokio::test(start_paused = true)]
-async fn subscriptions_cost_the_polls_no_more() {
-    const HOURS: u64 = 2;
-    const COUNT: u32 = 4;
+/// The same where the one that answers has subscriptions beside points that
+/// are polled, and so do `silent` others, with `inputs` points each, that fall
+/// silent after `fall` seconds more: nothing but the longer probes holds its
+/// polls up for more than a timeout, for `seconds` from an hour after that. By
+/// then the renewals of the others are over. Whether the device `notifies`
+/// after a subscription, naming its instance, or doesn't, no proof goes alone,
+/// as the next poll is never further than one request.
+async fn subscriptions_cost_no_more(
+    silent: u32,
+    inputs: u32,
+    notifies: bool,
+    fall: u64,
+    seconds: u64,
+) {
+    let gateway = Unit::new(N).with(|unit| {
+        unit.also = (SILENT..=LAST).collect();
+        (unit.notifies, unit.steady) = (notifies, !notifies);
+    });
     let bench = Bench::start_at(
         site(false),
-        vec![Unit::new(N).with(|unit| unit.also = (SILENT..=LAST).collect())],
+        vec![gateway],
         Some(N),
         WatchOptions {
             max_subscriptions: Some(5),
@@ -171,8 +181,8 @@ async fn subscriptions_cost_the_polls_no_more() {
         leases
     };
     let live = watch(N, 8);
-    let others: Vec<_> = (SILENT..SILENT + COUNT)
-        .flat_map(|one| watch(one, 5))
+    let others: Vec<_> = (SILENT..SILENT + silent)
+        .flat_map(|one| watch(one, inputs))
         .collect();
     let is_gone = Arc::new(AtomicBool::new(false));
     let gone = is_gone.clone();
@@ -185,7 +195,7 @@ async fn subscriptions_cost_the_polls_no_more() {
         world.unit(N).sender = of;
         of == N || !gone.load(Ordering::Relaxed)
     });
-    after(80).await;
+    after(fall).await;
     let is_subscribed = |lease: &&Lease| lease.snapshot().source == Some(Source::Cov);
     assert_eq!(live.iter().filter(is_subscribed).count(), 5);
     assert!(others.iter().all(|lease| is_subscribed(&lease)));
@@ -193,17 +203,37 @@ async fn subscriptions_cost_the_polls_no_more() {
     after(HOUR).await;
     assert!(live.iter().all(is_live) && !others.iter().any(is_live));
     let from = Instant::now();
-    after(HOURS * HOUR).await;
+    after(seconds).await;
     assert!(live.iter().all(is_live));
     let sent = bench.sent(from);
     assert!(!sent.iter().any(|went| went.asks == Asks::Proof(N)));
     let gaps = gaps(&sent);
     assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{gaps:?}");
     let long = gaps.iter().filter(|gap| **gap > ORDINARY).count();
-    let hourly = HOURS as usize * COUNT as usize;
+    let hourly = seconds.div_ceil(HOUR) as usize * silent as usize;
     assert!((1..=hourly).contains(&long), "{gaps:?}");
     drop((live, others));
     bench.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn subscriptions_cost_the_polls_no_more() {
+    subscriptions_cost_no_more(4, 5, true, 80, 2 * HOUR).await;
+}
+
+/// A device that sends nothing after a subscription. A proof that went alone
+/// ahead of the next poll cost that a second one of the longer probes. Those
+/// come in a row an hour after the others fell silent. So it shows within a
+/// quarter of an hour from there, but not for each moment of the fall: with
+/// this one two polls were 48 s apart, and with the next 54 s.
+#[tokio::test(start_paused = true)]
+async fn nor_do_they_without_notifications_with_a_fall_at_50() {
+    subscriptions_cost_no_more(12, 1, false, 50, HOUR / 4).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn nor_do_they_without_notifications_with_a_fall_at_190() {
+    subscriptions_cost_no_more(12, 1, false, 190, HOUR / 4).await;
 }
 
 #[tokio::test(start_paused = true)]

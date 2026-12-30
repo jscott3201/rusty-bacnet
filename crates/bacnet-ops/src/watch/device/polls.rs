@@ -125,12 +125,25 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn next_reads(&self) -> bool {
         let now = Instant::now();
         let next = self.schedule.next(now).unwrap_or(now);
-        let check = |row: &Row| self.check_due(row).is_some_and(|due| due <= next);
-        let mut joining = self.rows.values().filter(|row| row.alone.joins());
-        joining.any(|row| match row.mode {
-            Mode::Polled => true,
-            Mode::Cov(..) => row.cut_off() || check(row),
-            _ => false,
+        self.reads_after(next).any(|reads| reads == next)
+    }
+
+    /// When the next poll is due that has any point to read or a check that is
+    /// due by then, if one is to come.
+    pub(super) fn next_poll(&self, now: Instant) -> Option<Instant> {
+        let next = self.schedule.next(now).unwrap_or(now);
+        self.reads_after(next).min()
+    }
+
+    /// When each point that polls read or check is due, `next` being the
+    /// instant of the next poll: no sooner than then.
+    fn reads_after(&self, next: Instant) -> impl Iterator<Item = Instant> {
+        let joining = self.rows.values().filter(|row| row.alone.joins());
+        joining.filter_map(move |row| match row.mode {
+            Mode::Polled => Some(next),
+            Mode::Cov(..) if row.cut_off() => Some(next),
+            Mode::Cov(..) => self.check_due(row).map(|due| due.max(next)),
+            _ => None,
         })
     }
 

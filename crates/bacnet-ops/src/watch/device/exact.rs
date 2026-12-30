@@ -23,8 +23,8 @@
 //!
 //! **What a device says of a subscription** has no proof. So the proof goes
 //! alone, before anything else does ([`Device::proof_due`]), and what waits
-//! for it counts once one that was asked for since holds, one for all of
-//! them:
+//! for it counts once one that was asked for since holds, a poll's as well,
+//! one for all of them:
 //!
 //! - a refused renewal: the point's subscription is over then. It is as well
 //!   if the proof goes unanswered, as one whose renewal does;
@@ -34,7 +34,8 @@
 //!   The first other sender has the proof go at once and the next at the pace
 //!   of [`Pace`], as the polls and starts bring one too;
 //! - an accepted renewal, which another device may accept as well
-//!   ([`Renewals`]).
+//!   ([`Renewals`]). The proof is left to the next poll then, if one is due
+//!   soon ([`Device::left_to_poll`]).
 //!
 //! An answer to a cancel, or to a point asked alone, says only that something
 //! is there. The renewals that wait since one went unanswered ([`Doubt`]) go
@@ -158,6 +159,10 @@ struct Renewal {
 /// instance and lifetime at most, however its renewals are spread, and none
 /// for a device that notifies as it has to. The time counts from when it held,
 /// as it may wait for its place at a request rate for long (#3241).
+///
+/// It is owed until then: left to a poll ([`Device::left_to_poll`]), it goes
+/// alone after all if that poll doesn't come in time or its proof doesn't
+/// hold.
 #[derive(Debug, Default)]
 struct Renewals {
     /// Those not late yet, in order: one a tick at most, and so no more than
@@ -167,6 +172,8 @@ struct Renewals {
     late: Option<Renewal>,
     /// No proof goes for one before then.
     next: Option<Instant>,
+    /// When the proof was to go that is left to a poll since.
+    left: Option<Instant>,
     /// The last that went for one hasn't held yet.
     out: bool,
 }
@@ -180,30 +187,35 @@ impl Renewals {
         }
     }
 
-    /// Whether the proof goes for them at `now`, the device last having been
-    /// `named` then, and proven in the job `held`. If so the next goes no
-    /// sooner than after `apart`.
-    fn proof_goes(
-        &mut self,
-        (named, held): (Option<Instant>, u64),
-        now: Instant,
-        apart: Duration,
-    ) -> bool {
+    /// Whether the proof is to go for them at `now`, the device last having
+    /// been `named` then, and proven in the job `held`.
+    fn proof_due(&mut self, (named, held): (Option<Instant>, u64), now: Instant) -> bool {
         let told = |renewal: &mut Renewal| {
             named.is_some_and(|named| named >= renewal.since) || held > renewal.job
         };
-        self.late.take_if(told);
-        let goes = self.late.is_some() && self.next.is_none_or(|next| next <= now);
-        if goes {
-            self.late = None;
-            self.next = Some(now + apart);
-            self.out = true;
+        if self.late.take_if(told).is_some() {
+            self.left = None;
         }
-        goes
+        self.late.is_some() && self.next.is_none_or(|next| next <= now)
     }
 
-    /// A proof held at `now`: that one, if it is out.
+    /// Whether that one, due at `now`, is left to a poll that is due at
+    /// `poll`: for no longer than `most`, however often that is put off.
+    fn left_to(&mut self, poll: Instant, now: Instant, most: Duration) -> bool {
+        poll <= *self.left.get_or_insert(now) + most
+    }
+
+    /// It goes alone at `now`. The next goes no sooner than after `apart`.
+    fn proof_goes(&mut self, now: Instant, apart: Duration) {
+        (self.late, self.left) = (None, None);
+        self.next = Some(now + apart);
+        self.out = true;
+    }
+
+    /// A proof held at `now`: that one, if it is out. One that is owed still,
+    /// for a renewal accepted meanwhile, is left to a poll from here on.
     fn held(&mut self, now: Instant, apart: Duration) {
+        self.left = None;
         if std::mem::take(&mut self.out) {
             self.next = Some(now + apart);
         }
@@ -385,8 +397,25 @@ impl<T: TransportPort + 'static> Device<T> {
         let Some(exact) = &mut self.exact else {
             return false;
         };
-        let renewed = exact.renewals.proof_goes((named, exact.held), now, apart);
-        renewed || exact.wanted.is_some_and(|seen| exact.held <= seen)
+        let wanted = exact.wanted.is_some_and(|seen| exact.held <= seen);
+        let renewed = exact.renewals.proof_due((named, exact.held), now);
+        let alone = renewed && !self.left_to_poll(now);
+        if let Some(exact) = self.exact.as_mut().filter(|_| alone) {
+            exact.renewals.proof_goes(now, apart);
+        }
+        alone || wanted
+    }
+
+    /// Whether the proof that is due at `now` for renewals is left to the next
+    /// poll, which has it too: if that is due within the time of one request
+    /// with every attempt, and reads any point or check by then. Beside
+    /// others at its address each of the two may wait for a silent one's
+    /// longest probe, and a poll after a proof for two of them.
+    fn left_to_poll(&mut self, now: Instant) -> bool {
+        let poll = self.next_poll(now);
+        let most = self.inner.client.request_budget();
+        let exact = self.exact.as_mut().zip(poll);
+        exact.is_some_and(|(exact, poll)| exact.renewals.left_to(poll, now, most))
     }
 
     /// How long after an answer a subscription is renewed.
