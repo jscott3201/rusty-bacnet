@@ -12,7 +12,7 @@ use super::super::audit_recipient::spawn_owned;
 use super::super::cov_fanout::CovFanout;
 use super::super::held_turns::HeldTurns;
 use super::super::request_tasks::RequestTasks;
-use super::super::segmented_receive::{due_before_frame, due_before_turn, next_counted};
+use super::super::segmented_receive::{Waited, WhileOpen};
 use super::super::server_seat::Apdus;
 use super::*;
 use bacnet_endpoint_core::segmented_request::SegmentedRequests;
@@ -126,37 +126,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             let mut idle_reap = super::request_tasks::IdleReap::new();
             loop {
                 requests.reap_finished();
-                // Drain all selected ownership before the first asynchronous Abort.
-                // With no reassembly open nothing can expire, so the clock
-                // isn't read (#1978 item 6).
-                let mut counted = false;
-                if !seg_receivers.is_empty() {
-                    let queued = apdu_rx.queued();
-                    let expired = due_before_turn(&mut seg_receivers, &mut turns, queued);
-                    if !expired.is_empty() {
-                        Box::pin(Self::abort_expired(&network_dispatch, expired)).await;
-                        turns.end(apdu_rx.queued(), super::super::held_turns::now());
-                    }
-                    counted = !seg_receivers.is_empty() && turns.next_began().is_some();
-                }
-                // The frames that waited for a held turn (#3277), on the heap
-                // so that the loop's own state doesn't grow.
-                let received = if counted {
-                    let next = next_counted(
-                        &notification_transactions_dispatch,
-                        &mut notifications_open,
-                        &mut apdu_rx,
-                    );
-                    match Box::pin(next).await {
-                        Some(received) => received,
-                        None => {
-                            turns.none_waiting();
-                            continue;
-                        }
-                    }
-                } else {
+                let received = if seg_receivers.is_empty() {
+                    // With no reassembly open nothing can expire, so the clock
+                    // isn't read (#1978 item 6).
                     tokio::select! {
-                        () = super::segmented_receive::wait_receive_deadline(&seg_receivers), if !seg_receivers.is_empty() => continue,
                         result = notification_transactions_dispatch.join_next(), if notifications_open => {
                             notifications_open = result.is_some();
                             NotificationTransactions::observe(result);
@@ -173,21 +146,32 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                                 // Local/periodic notification producers outlive ingress.
                                 // Keep both join consumers active, but never poll EOF again.
                                 ingress_open = false;
-                                seg_receivers.clear();
                                 continue;
                             }
                         },
                         else => break,
                     }
-                };
-                // Input and the timer can become ready together. Apply expiry
-                // before interpreting this segment in either scheduling order.
-                if !seg_receivers.is_empty() {
-                    let expired = due_before_frame(&mut seg_receivers, &mut turns, &received);
-                    if !expired.is_empty() {
-                        Box::pin(Self::abort_expired(&network_dispatch, expired)).await;
+                } else {
+                    let open = WhileOpen {
+                        network: &network_dispatch,
+                        requests: &requests,
+                        notifications: &notification_transactions_dispatch,
+                        notifications_open: &mut notifications_open,
+                        idle_reap: &mut idle_reap,
+                        receivers: &mut seg_receivers,
+                        turns: &mut turns,
+                        apdus: &mut apdu_rx,
+                    };
+                    match Box::pin(open.next()).await {
+                        Waited::Frame(received) => received,
+                        Waited::Again => continue,
+                        Waited::Closed => {
+                            ingress_open = false;
+                            seg_receivers.clear();
+                            continue;
+                        }
                     }
-                }
+                };
 
                 match apdu::decode_apdu(received.apdu.clone()) {
                     Ok(decoded) => {

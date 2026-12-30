@@ -44,27 +44,28 @@
 //! next deadline is off while frames are counted. If it then waited for a
 //! frame that isn't there, no transfer would end until the next one came. So
 //! it takes counted frames with [`Apdus::try_recv`]: when that finds none,
-//! none is left, and the loop goes back to its `select!`.
+//! none is left, and the loop goes back to waiting in a `select!`.
 //!
-//! The other branches of that `select!`, meanwhile:
+//! What the other branches of that `select!` wait for, meanwhile:
 //!
 //! - finished notifications are joined first, all of them before the next
 //!   counted frame;
 //! - finished requests are joined at the top of every turn, as always, so the
 //!   idle tick, which only makes such a turn, isn't needed;
-//! - closed ingress is met by the `select!` once the queue is drained. The
-//!   branch that joins requests after that is off until then in any case.
+//! - closed ingress is met by the `select!` once the queue is drained, and the
+//!   loop awaits finished requests only after that.
 //!
 //! # With no transfer open
 //!
-//! Nothing is noted and no clock is read. What an earlier transfer left here
-//! is dropped when the next one opens.
+//! Nothing is noted and no clock is read: the loop has a wait of its own for
+//! that, and the one with a transfer open is [`WhileOpen`]. What an earlier
+//! transfer left here is dropped when the next one opens.
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
 #[cfg(doc)]
-use super::server_seat::Apdus;
+use super::{segmented_receive::WhileOpen, server_seat::Apdus};
 
 /// The time now, for the dispatch loop's transfers.
 pub(super) fn now() -> Instant {
