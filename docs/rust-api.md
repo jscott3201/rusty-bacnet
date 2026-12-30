@@ -16245,7 +16245,9 @@ Of those that wait and could go now, a place takes, in this order:
 
 The unit that is next keeps its network free, if that is behind a router or has
 a rate of its own: another request there goes before it only if nobody elsewhere
-can.
+can. A request that takes no turn, as a Who-Is to that network, waits there for
+one new unit at the most: once one went before it, it goes before the next, and
+of several one goes before each new unit (#3297).
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the
