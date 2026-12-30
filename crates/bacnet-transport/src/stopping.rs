@@ -81,7 +81,10 @@ enum Gate {
 
 // The record of a link closed on purpose costs the gate no room (#3160): a
 // larger gate grows every transport, and the futures that hold a node by
-// value until it starts.
+// value until it starts. Checked when the crate's tests are built, without
+// running one, and not in a user's build: Rust promises no layout for these
+// types, and a size saving is not worth a build that stops (#3163).
+#[cfg(test)]
 const _: () = {
     #[allow(dead_code)]
     enum Before {
@@ -276,8 +279,9 @@ impl Drop for Stopping<'_> {
                 aborted, closed, ..
             } => (aborted, closed),
             // Not reached: only `open` moves the gate out of `Stopping` while
-            // this is alive. Each caller of it is a transport's `start`,
-            // which has `&mut` to the transport that this stop borrows.
+            // this is alive. `open` takes `&self`, so this holds by its
+            // callers alone: each is a transport's `start(&mut self)`, which
+            // can't run while a stop borrows the transport.
             _ => (false, false),
         };
         *gate = if self.finished {
