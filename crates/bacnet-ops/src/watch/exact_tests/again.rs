@@ -7,6 +7,8 @@ use super::left::is_poll;
 use super::subscribed::{RENEWS, is_subscribe, live, live_together, subscribed};
 use super::*;
 use crate::watch::Watch;
+use crate::watch::hub::Backoff;
+use crate::watch::test_cases::by_case;
 
 /// A device that sends nothing after a subscription, and whose values stay.
 fn quiet() -> Unit {
@@ -20,8 +22,7 @@ fn called(bench: &Bench, leases: &[Lease]) -> Watch {
 }
 
 /// On a hub that only subscribes, the read is one request with the proof, and
-/// each point has its value. From another device none has, and all are given up;
-/// a call sends nothing for them then.
+/// each point has its value. From another device none has, and all are given up.
 #[tokio::test(start_paused = true)]
 async fn the_read_carries_the_proof() {
     let units = vec![quiet(), Unit::new(OTHER)];
@@ -44,11 +45,6 @@ async fn the_read_carries_the_proof() {
     assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told());
     assert!(seen.is_clean());
     assert_eq!(checks(&seen), [1; 3], "a refuted proof gives no value");
-    // Its next proof is seconds away.
-    let from = Instant::now();
-    watch.control().read_again().unwrap();
-    seen.after(2).await;
-    assert_eq!(bench.asked(from), []);
     drop((watch, seen));
     bench.stop().await;
 }
@@ -145,4 +141,187 @@ async fn a_silent_instance_waits_for_its_turn() {
     assert!(seen.all_live());
     drop((watch, seen, others));
     bench.stop().await;
+}
+
+/// How often each point's state changed.
+fn seqs(seen: &Seen) -> Vec<u64> {
+    let snapshots = seen.snapshots().into_iter();
+    snapshots.map(|said| said.seq).collect()
+}
+
+/// Polls, and proofs while another device answers after 10 s, 20 s, 40 s and
+/// so on up to an hour.
+fn patient() -> WatchOptions {
+    WatchOptions {
+        poll_backoff: Backoff {
+            first: Duration::from_secs(10),
+            longest: Duration::from_secs(3600),
+        },
+        ..options()
+    }
+}
+
+/// Three points given up for another device at their address, `after` that
+/// many seconds, with a watch to call for them.
+async fn given_up(after: u64) -> (Bench, Seen, Watch) {
+    let (bench, mut seen) = live(vec![quiet(), Unit::new(OTHER)], 3, patient()).await;
+    let watch = called(&bench, &seen.leases);
+    bench.world(|world| world.put(Some(OTHER)));
+    watch.control().read_again().unwrap();
+    seen.after(after).await;
+    assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told());
+    (bench, seen, watch)
+}
+
+/// When a request went at or after `from`, each for the proof.
+fn proofs(bench: &Bench, from: Instant) -> Vec<Duration> {
+    let sent = bench.sent(from).into_iter();
+    let proofs = sent.map(|went| {
+        assert_eq!(went.asks, Asks::Proof(N));
+        went.at - from
+    });
+    proofs.collect()
+}
+
+/// The right device is back and the next proof far away: ten calls are one
+/// proof, and that starts the points again, each with its value.
+#[tokio::test(start_paused = true)]
+async fn a_call_finds_the_instance_that_is_back() {
+    let (bench, mut seen, watch) = given_up(1500).await;
+    let from = Instant::now();
+    seen.after(300).await;
+    assert_eq!(proofs(&bench, from), [], "none was near");
+    bench.world(|world| world.put(Some(N)));
+    let from = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(watch.control().read_again(), Ok(3));
+    }
+    seen.after(5).await;
+    assert_eq!(bench.asked(from)[0], Asks::Proof(N));
+    assert_eq!(bench.count(from, |asks| *asks == Asks::Proof(N)), 1);
+    assert!(subscribed(&seen) && seen.is_clean(), "{:?}", seen.told());
+    drop((watch, seen));
+    bench.stop().await;
+}
+
+/// It isn't back, and a call comes `every` so many seconds for an hour. Each
+/// brings one proof, none within ten seconds of the last; no point has an
+/// update; and the hub's own proofs go when they go without the calls.
+async fn proofs_go_on(every: u64) {
+    let mut own = Vec::new();
+    for calls in [false, true] {
+        let (bench, mut seen, watch) = given_up(5).await;
+        let (from, before) = (Instant::now(), seqs(&seen));
+        for _ in 0..3600 / every {
+            if calls {
+                watch.control().read_again().unwrap();
+            }
+            seen.after(every).await;
+        }
+        assert_eq!(seqs(&seen), before);
+        let went = proofs(&bench, from);
+        if !calls {
+            assert!((6..=9).contains(&went.len()), "{went:?}");
+            own = went;
+        } else {
+            let missing = own.iter().filter(|at| !went.contains(at));
+            assert_eq!(missing.count(), 0, "{own:?} in {went:?}");
+            let called: Vec<_> = went.iter().filter(|at| !own.contains(at)).collect();
+            let wanted = 3600 / every.max(10);
+            let count = u64::try_from(called.len()).unwrap();
+            // One that goes just then serves the calls before it.
+            assert!((wanted - 9..=wanted).contains(&count), "{called:?}");
+            for two in called.windows(2) {
+                assert!(*two[1] - *two[0] >= Duration::from_secs(10), "{called:?}");
+            }
+        }
+        drop((watch, seen));
+        bench.stop().await;
+    }
+}
+
+/// How many seconds apart the calls come.
+const EVERY: [u64; 3] = [3, 10, 60];
+
+by_case!(proofs_go_on in EVERY: every_3_s, every_10_s, every_minute);
+
+/// An I-Am brings the proof forward too, and the next wait starts with that,
+/// though calls come before and after: only a proof for a call alone leaves
+/// the wait.
+#[tokio::test(start_paused = true)]
+async fn after_an_announcement_the_next_wait_starts() {
+    let mut next = Vec::new();
+    for calls in [false, true] {
+        let (bench, mut seen, watch) = given_up(100).await;
+        let from = Instant::now();
+        let turn = bench.client.limits().turn(&bench.at()).await.unwrap();
+        bench.announce(N);
+        seen.after(1).await;
+        if calls {
+            watch.control().read_again().unwrap();
+        }
+        drop(turn);
+        seen.after(1).await;
+        assert_eq!(proofs(&bench, from).len(), 1, "one for both");
+        if calls {
+            watch.control().read_again().unwrap();
+        }
+        let from = Instant::now();
+        seen.after(400).await;
+        let went = proofs(&bench, from);
+        assert_eq!(went.len(), 1 + usize::from(calls), "{went:?}");
+        next.push(*went.last().unwrap());
+        drop((watch, seen));
+        bench.stop().await;
+    }
+    assert_eq!(next[0], next[1]);
+}
+
+/// An announcement while the proof for a call waits to go has its own after
+/// that, as it would have had without the call.
+#[tokio::test(start_paused = true)]
+async fn an_announcement_beside_a_call_keeps_its_proof() {
+    for announced in [false, true] {
+        let (bench, mut seen, watch) = given_up(100).await;
+        let from = Instant::now();
+        let turn = bench.client.limits().turn(&bench.at()).await.unwrap();
+        watch.control().read_again().unwrap();
+        seen.after(1).await;
+        if announced {
+            bench.announce(N);
+        }
+        seen.after(1).await;
+        assert_eq!(proofs(&bench, from), []);
+        drop(turn);
+        seen.after(2).await;
+        let went = proofs(&bench, from);
+        assert_eq!(went.len(), 1 + usize::from(announced), "{went:?}");
+        drop((watch, seen));
+        bench.stop().await;
+    }
+}
+
+/// Nor does a proof for a call take that of an announcement that waits, as
+/// the last one was a moment ago.
+#[tokio::test(start_paused = true)]
+async fn an_announcement_put_off_goes_on_beside_a_call() {
+    let mut next = Vec::new();
+    for calls in [false, true] {
+        let (bench, mut seen, watch) = given_up(100).await;
+        for _ in 0..2 {
+            bench.announce(N);
+            seen.after(2).await;
+        }
+        let from = Instant::now();
+        if calls {
+            watch.control().read_again().unwrap();
+        }
+        seen.after(90).await;
+        let went = proofs(&bench, from);
+        assert_eq!(went.len(), 1 + usize::from(calls), "{went:?}");
+        next.push(*went.last().unwrap());
+        drop((watch, seen));
+        bench.stop().await;
+    }
+    assert_eq!(next[0], next[1]);
 }

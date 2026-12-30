@@ -8,7 +8,8 @@
 //! | silent alone | in its next turn after a poll, without the rest of its wait |
 //! | of a silent device | as the device answers. The next probe goes at once for that, but no sooner than [`APART`] after the last that a call brought forward |
 //! | waiting for its start | by that |
-//! | given up | not at all |
+//! | given up, as another device answers for its instance ([`exact`](super::exact)) | as the proof holds. The next proof goes at once for that, under the same limit. Refuted, it changes nothing: neither the point nor when the hub's own next proof goes |
+//! | given up for good | not at all |
 //!
 //! Any read of a point that goes after a call serves that ([`shared`]), and so
 //! does one that fails. A point that a poll didn't come to is in the next,
@@ -43,8 +44,9 @@ use crate::client::REMEMBERED_FOR;
 use crate::client::batch::isolate::Reply;
 use crate::client::batch::{Asked, BatchRow};
 
-/// How far apart the probes of a silent device that calls bring forward are
-/// at least.
+/// How far apart the probes that calls bring forward are at least: those of a
+/// silent device, and the proofs while another answers for the instance. A
+/// scheduler has one or the other, so the limit is one.
 const APART: Duration = Duration::from_secs(10);
 
 /// The object's COV_Increment, as a read asks for it.
@@ -145,8 +147,8 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The silent device's next probe goes now if a call waits for one, and
-    /// the last that went for a call is long enough ago. A point given up,
-    /// also as another device answers for its instance, counts for none.
+    /// the last that went for a call is long enough ago. That is the proof for
+    /// points that wait for their instance, as another device answers.
     pub(super) fn probe_for_calls(&mut self) {
         if !self.line.is_silent() {
             self.calls.cued = false;
@@ -156,9 +158,10 @@ impl<T: TransportPort + 'static> Device<T> {
         if went.is_some_and(|went| went.elapsed() < APART) {
             return;
         }
-        let mut watched = self.rows.values().filter(|row| row.watched());
-        if watched.any(|row| row.shared.asked_again() > asked) {
-            self.line.probe_now();
+        let rows = self.rows.values();
+        let mut waiting = rows.filter(|row| row.watched() || self.is_awaited(row));
+        if waiting.any(|row| row.shared.asked_again() > asked) {
+            self.line.probe_for_call();
             self.calls.cued = true;
         }
     }

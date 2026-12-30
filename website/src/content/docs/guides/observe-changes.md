@@ -39,7 +39,7 @@ Such a watch takes values from device 1234 at that address only. Each read also 
 
 From the next release a watch can be asked to read its points now, for example when a person opens a page or presses a refresh button: `await watch.read_again()` in Python, `watch.control().read_again()` in Rust. Every point then gets an update with a new time, even if its value is the same, and subscriptions stay as they are. Points can be named to read only those.
 
-The reads keep to the device's turn and the client's request rate, and several requests in a row share one read. A device that is silent is probed at most every 10 seconds because of them, and its points are read when it answers. Use it for a request, not in a loop: an application that never stops asking polls its devices without a pause.
+The reads keep to the device's turn and the client's request rate, and several requests in a row share one read. A device that is silent is probed at most every 10 seconds because of them, and its points are read when it answers. A watch that names its device's instance, while another device answers at the address, asks at the same pace whether the right one is back: request a read after you put it back, and the points start again. Use it for a request, not in a loop: an application that never stops asking polls its devices without a pause.
 
 ## Before using COV for telemetry
 

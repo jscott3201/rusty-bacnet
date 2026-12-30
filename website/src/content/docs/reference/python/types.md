@@ -942,8 +942,10 @@ read is answered, its value changed or not: a subscribed one with
 watch's own do, in the device's turn and at the client's request
 rate, and calls made before a read goes share it. A silent device
 is probed at most every 10 s for calls, and its points are read
-once it answers; nothing is sent for a point given up, or while
-another device answers at its address. Raised: `TypeError` or
+once it answers. While another device answers for the watch's
+`instance`, a call has it asked at most as often whether the right
+one is back; the points start again if it is, and have no update if
+not. Nothing is sent for a point that is `"gone"`. Raised: `TypeError` or
 `ValueError` for a bad argument, `BacnetStateError` (`state`
 `"closed"`, also a `RuntimeError`) once the watch has ended.
 

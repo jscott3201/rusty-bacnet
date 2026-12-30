@@ -511,10 +511,15 @@ impl WatchControl {
     /// Its points are read as soon as it answers. Where several silent
     /// instances share an address, each waits for its turn there. A point that
     /// alone gets no answer from a device that does is asked in its next turn
-    /// after a poll, with no more wait. One given up
-    /// ([`State::Gone`](super::State::Gone), or unreachable for
-    /// [`Why::Replaced`](super::Why::Replaced)) stays so, and nothing is sent
-    /// for it.
+    /// after a poll, with no more wait. One given up for good
+    /// ([`State::Gone`](super::State::Gone)) stays so, and nothing is sent for
+    /// it.
+    ///
+    /// **While another device answers for the instance** that points name with
+    /// their address ([`Why::Replaced`](super::Why::Replaced)), the hub's next
+    /// question whether that is back goes at once, under the same limit of
+    /// once in 10 s. If it is, the points start again. If not, they have no
+    /// update, and the hub asks again when it would have without the call.
     ///
     /// A point that other watches hold too is read once for all of them, and
     /// each has the update.

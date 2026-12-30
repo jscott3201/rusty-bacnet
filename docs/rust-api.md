@@ -15712,8 +15712,14 @@ with a new `updated` time, though its value be the same:
   event, and not in a loop.
 - A silent device is probed at once and, because of calls, at most every 10 s.
   Its points are read when it answers. A point that alone gets no answer is
-  asked after the device's next poll. Nothing is sent for a point given up, or
-  while another device answers for a watched instance.
+  asked after the device's next poll. Nothing is sent for a point given up for
+  good (`State::Gone`).
+- While another device answers for a watched instance (`Why::Replaced`), the
+  next proof goes at once, under the same limit of 10 s. If it holds, the points
+  start again. If it doesn't, they have no update, and the hub's own next proof
+  goes when it would have without the call. So call after the right device was
+  put back: the hub's own proof may be a minute away, or a poll interval if that is
+  longer.
 
 A front end that picks its own hub settings makes a `watch::hub::Hub` with
 its `WatchOptions` (`subscribe` included) and takes a `Watch` from it with

@@ -228,6 +228,10 @@ pub(super) struct Line {
     /// Since when the next probe is to go without the wait: a point arrived
     /// while the device is silent, say.
     early: Option<Instant>,
+    /// The same for a call ([`again`](super::again)).
+    called: Option<Instant>,
+    /// The probe that is out went for that alone, before the wait was over.
+    for_call: bool,
     /// A probe went first once a wait ended with a cancel queued, and
     /// wasn't answered: the cancel's turn is next, so a device that answers
     /// no read still sees it.
@@ -274,7 +278,10 @@ impl Line {
 
     /// Whether the silent device's wait is still on.
     fn waits(&self, now: Instant) -> bool {
-        self.is_silent() && self.early.is_none() && self.until.is_some_and(|until| until > now)
+        self.is_silent()
+            && self.early.is_none()
+            && self.called.is_none()
+            && self.until.is_some_and(|until| until > now)
     }
 
     /// How many asks in a row went unanswered, now that one more did after
@@ -293,9 +300,21 @@ impl Line {
         self.early.get_or_insert_with(Instant::now);
     }
 
+    /// The same for a call.
+    pub(super) fn probe_for_call(&mut self) {
+        self.called.get_or_insert_with(Instant::now);
+    }
+
+    /// The silent device's probe goes `now`.
+    fn probe_goes(&mut self, now: Instant) {
+        let waits = self.until.is_some_and(|until| until > now);
+        self.for_call = self.called.is_some() && self.early.is_none() && waits;
+    }
+
     /// Since when the silent device's probe is to go, once it is.
     pub(super) fn waited(&self) -> Option<Instant> {
-        self.early.into_iter().chain(self.until).min()
+        let early = self.early.into_iter().chain(self.called);
+        early.chain(self.until).min()
     }
 
     /// The probe that was to go doesn't yet: it still is the next to.
@@ -369,14 +388,31 @@ impl Line {
     /// Another device answers in place of the points', which are probed for as
     /// those of a silent device are: from the first wait on if that is news.
     /// It said so to a probe sent early as well as to any, so the next is a
-    /// whole wait away.
-    pub(super) fn replaced(&mut self, backoff: Backoff, now: Instant, first: bool) {
-        (self.unanswered, self.cut_short, self.early) = (0, 0, None);
+    /// whole wait away. But one that went for a call ([`probe_for_call`]) is
+    /// as if it hadn't: `true`, and the wait it cut into goes on, or what
+    /// brought the next forward since stands.
+    ///
+    /// [`probe_for_call`]: Self::probe_for_call
+    pub(super) fn replaced(&mut self, backoff: Backoff, now: Instant, first: bool) -> bool {
+        (self.unanswered, self.cut_short) = (0, 0);
+        if !first && self.leaves_wait(now) {
+            return true;
+        }
+        self.early = None;
         if first {
             (self.wait, self.until) = (Duration::ZERO, None);
             self.cancel_turn = false;
         }
         self.silence(backoff, now);
+        false
+    }
+
+    /// Whether the probe that ended by `now` went for a call alone, and so
+    /// leaves the wait it cut into, or what brought the next forward since.
+    fn leaves_wait(&mut self, now: Instant) -> bool {
+        self.called = None;
+        let waits = self.early.is_some() || self.until.is_some_and(|until| until > now);
+        std::mem::take(&mut self.for_call) && waits
     }
 
     /// The wait that begins `now` ends no later than the hour does.
@@ -393,6 +429,9 @@ impl Line {
         }
         self.presence = Presence::Silent;
         self.owed = false;
+        if self.leaves_wait(now) {
+            return;
+        }
         if self.early.take().is_some() && self.until.is_some_and(|until| until > now) {
             return;
         }
@@ -520,7 +559,8 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.wait = Duration::ZERO;
         self.line.until = None;
         (self.line.unanswered, self.line.cut_short) = (0, 0);
-        self.line.early = None;
+        (self.line.early, self.line.called) = (None, None);
+        self.line.for_call = false;
         self.line.cancel_turn = false;
         self.line.starts_whole();
         self.line.hold();
@@ -706,6 +746,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 return None;
             };
             turn = its;
+            self.line.probe_goes(now);
             let probes = self.silent_probe();
             self.line.whole = probes.in_full;
             probes
