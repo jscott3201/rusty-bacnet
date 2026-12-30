@@ -15703,8 +15703,11 @@ with a new `updated` time, though its value be the same:
   should have notified is delivered, and only the check read due from a poll
   interval later finds the subscription silent. For an analog point without an
   increment of its own the read asks for the COV_Increment too, if the watch
-  hasn't read it. While that isn't known, a changed value is delivered and says
-  nothing about the subscription.
+  hasn't read it, and not again for an hour if the device leaves that
+  unanswered. While it isn't known, the value is delivered as any other, but the
+  call tells nothing about the subscription: it neither starts nor clears a
+  doubt of it, and the point's next check read goes when it was due.
+  `check_every` is what finds such a subscription silent.
 - Calls made before the read goes share it, and calls while it is out cause one
   more. So a hundred calls in a row read each point twice at the most. An
   application that never stops calling has its devices polled without a pause
@@ -15718,8 +15721,8 @@ with a new `updated` time, though its value be the same:
   next proof goes at once, under the same limit of 10 s. If it holds, the points
   start again. If it doesn't, they have no update, and the hub's own next proof
   goes when it would have without the call. So call after the right device was
-  put back: the hub's own proof may be a minute away, or a poll interval if that is
-  longer.
+  put back: the hub's own proof may be a minute away, or a poll interval if that
+  is longer.
 
 A front end that picks its own hub settings makes a `watch::hub::Hub` with
 its `WatchOptions` (`subscribe` included) and takes a `Watch` from it with

@@ -34,8 +34,10 @@
 //! that is due may come soon after the last, or before anything asked for the
 //! object's COV_Increment. So it finds no subscription silent: disagreeing
 //! while the point is suspect it leaves it so, as one that gives no value
-//! does, and the read that confirms goes when it was to. Nor does it make the
-//! point suspect while the increment that weighs it isn't known.
+//! does, and the read that confirms goes when it was to. While the increment
+//! that weighs it isn't known, it says nothing of the subscription at all
+//! ([`Verdict::Unjudged`]): it makes no point suspect, clears no suspicion, and
+//! stands for no check that is due later.
 //!
 //! A notification of the watched property that came while a read was out
 //! is newer than the read: the read says nothing then, and leaves the rows
@@ -206,6 +208,9 @@ pub(in crate::watch) enum Verdict {
     Agrees,
     /// The read disagreed, the first to: read again a poll interval later.
     Suspect,
+    /// The read, which a call asked for, gave a value that says nothing of the
+    /// subscription: what weighs it isn't known. All stays as it was.
+    Unjudged,
     /// The point was suspect, and the read, which a call asked for, didn't
     /// clear it: read again when it was to be.
     Still,
@@ -276,13 +281,17 @@ impl Shared {
         let weighed =
             self.increment.is_some() || !by_increment(&self.point) || !reference.is_unmeasured();
         let verdict = match (differs, reference.suspect) {
+            _ if checks == Checks::Called && !weighed => Verdict::Unjudged,
             (false, _) => Verdict::Agrees,
             (true, true) if checks == Checks::Called => Verdict::Still,
             (true, true) => Verdict::Silent,
-            (true, false) if checks == Checks::Called && !weighed => Verdict::Agrees,
             (true, false) => Verdict::Suspect,
         };
-        state.reference.suspect = matches!(verdict, Verdict::Suspect | Verdict::Still);
+        state.reference.suspect = match verdict {
+            Verdict::Unjudged => reference.suspect,
+            Verdict::Suspect | Verdict::Still => true,
+            Verdict::Agrees | Verdict::Silent => false,
+        };
         state.answered(&kept);
         state.updated(came);
         state.snapshot.via = Some(Via::Check);

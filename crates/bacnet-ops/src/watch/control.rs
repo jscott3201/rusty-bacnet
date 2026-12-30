@@ -498,6 +498,17 @@ impl WatchControl {
     /// interval later, as after a check read: only that read may find the
     /// subscription silent.
     ///
+    /// **An unknown COV_Increment.** How far an analog value may move with no
+    /// notification is told by the point's own increment, or by the object's
+    /// COV_Increment. The read asks for the latter if the hub doesn't know it,
+    /// and not again for an hour if the device leaves that unanswered. While it
+    /// stays unknown, as for a device that has none or refuses
+    /// ReadPropertyMultiple, the value is delivered as any other, but a call
+    /// tells nothing of the subscription: it neither starts nor clears a doubt
+    /// of it, and the next check read goes when it was due.
+    /// [`check_every`](super::WatchSettings::check_every) is what finds such a
+    /// subscription silent.
+    ///
     /// **Many calls.** A call while the read for an earlier one waits to go
     /// joins it, and one while the read is out makes one more. So a hundred
     /// calls in a row read each point twice at the most. But an application

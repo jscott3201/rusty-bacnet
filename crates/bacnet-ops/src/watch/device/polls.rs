@@ -409,7 +409,7 @@ impl<T: TransportPort + 'static> Device<T> {
             true => Checks::Due,
             false => Checks::Called,
         };
-        row.checked = Some(asked.due);
+        let before = row.checked.replace(asked.due);
         if row.cut_off()
             && let Some(rows) = read
         {
@@ -431,6 +431,8 @@ impl<T: TransportPort + 'static> Device<T> {
             Verdict::Agrees | Verdict::Silent => row.suspected = None,
             Verdict::Suspect => row.suspected = Some(now),
             Verdict::Still => {}
+            // The hub's own check goes when it was to: calls hide no silence.
+            Verdict::Unjudged => row.checked = before,
         }
         if verdict != Verdict::Silent {
             return;

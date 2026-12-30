@@ -134,21 +134,34 @@ async fn a_read_for_a_call_finds_no_silence() {
 }
 
 /// Without the increment that weighs the value a read for a call says
-/// nothing, but where the point has its own; it is taken from the first
-/// read that has it.
+/// nothing: it starts no suspicion, and clears none that a check started, with
+/// whichever value; and later checks aren't compared with it.
 #[tokio::test(start_paused = true)]
-async fn a_read_for_a_call_weighs_by_a_known_increment_only() {
+async fn a_read_for_a_call_says_nothing_while_the_increment_is_unknown() {
     let shared = analog(None);
-    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Agrees);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Unjudged);
+    assert!(!shared.suspect());
+    let first = check(&shared, PV, Some(real(50.0))).await;
+    assert_eq!(first, Verdict::Suspect, "against the 10.0 reported");
+    for value in [10.0, 50.0] {
+        assert_eq!(called(&shared, Some(value)).await, Verdict::Unjudged);
+        assert!(shared.suspect(), "{value}");
+    }
+    assert_eq!(check(&shared, PV, Some(real(50.0))).await, Verdict::Silent);
+    assert_eq!(shared.snapshot().checks, 5, "each value is delivered");
+}
+
+/// Its own increment weighs a point's value too, and the object's once a read
+/// has it.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_a_call_is_judged_by_a_known_increment() {
+    let shared = analog(None);
     shared.lock().reference.measures(Some(1.0));
     shared.lock().reference.measures(None);
     assert_eq!(called(&shared, Some(10.5)).await, Verdict::Agrees);
     assert_eq!(called(&shared, Some(50.0)).await, Verdict::Suspect);
-    let own = (
-        object(ai(1)),
-        PointOptions::default().with_cov_increment(2.0),
-    );
-    let shared = first_read(own, PV, real(10.0), None);
+    let own = PointOptions::default().with_cov_increment(2.0);
+    let shared = first_read((object(ai(1)), own), PV, real(10.0), None);
     assert_eq!(called(&shared, Some(50.0)).await, Verdict::Suspect);
 }
 

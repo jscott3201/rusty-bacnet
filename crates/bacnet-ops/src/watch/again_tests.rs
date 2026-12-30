@@ -319,6 +319,7 @@ async fn is_no_silence(has: Increment) {
             (&read.state, number(&read)),
             (&State::Subscribed, Some(value.into()))
         );
+        assert_eq!(lab.sent(SUBSCRIBE_COV, from), 0);
         // Known to go unanswered, it isn't asked for again.
         let lost = usize::from(has == Increment::Unanswered && calls == 1);
         assert_eq!(lab.lost(from).len().min(1), lost, "{has:?}");
@@ -331,6 +332,68 @@ async fn is_no_silence(has: Increment) {
 }
 
 by_case!(is_no_silence in INCREMENTS: given, unanswered, by_read_property);
+
+/// A hub that checks each minute a point of a device that gives no increment,
+/// and a watch of it.
+async fn unmeasured() -> (Lab, Watch, WatchControl) {
+    let options = WatchOptions {
+        check_every: Some(MINUTE),
+        ..only_subscribes()
+    };
+    let lab = Lab::start(options).await;
+    let property = PropertyIdentifier::COV_INCREMENT;
+    lab.silent(|silent| silent.every = Some(property));
+    let mut watch = lab.hub.stream([object(ai(1))]).unwrap();
+    let control = watch.control();
+    until(&mut watch, |u| u.state == State::Subscribed).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    latest(&mut watch).await;
+    let lease = lab.hub.watch(object(ai(1))).unwrap();
+    assert!(lease.shared.lock().reference.is_unmeasured());
+    drop(lease);
+    (lab, watch, control)
+}
+
+/// Calls more often than the checks don't hide a silent subscription where
+/// they can't judge it: the hub's own checks go when they were to.
+#[tokio::test(start_paused = true)]
+async fn calls_hide_no_silence_while_the_increment_is_unknown() {
+    let (lab, mut watch, control) = unmeasured().await;
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    let from = Instant::now();
+    let mut silences = 0;
+    while silences == 0 && from.elapsed() < 5 * MINUTE {
+        control.read_again().unwrap();
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        silences = latest(&mut watch).await.unwrap().silences;
+    }
+    assert_eq!(silences, 1);
+    let after = from.elapsed();
+    assert!(after <= MINUTE + 3 * POLL, "{after:?}");
+    drop((watch, control));
+    lab.stop().await;
+}
+
+/// A check read disagreed. The read for a call has the value reported before,
+/// and clears nothing: the hub's own next read confirms the silence.
+#[tokio::test(start_paused = true)]
+async fn a_call_clears_no_suspicion_while_the_increment_is_unknown() {
+    let (lab, mut watch, control) = unmeasured().await;
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    until(&mut watch, is_check).await;
+    silently(&lab, ai(1), PropertyValue::Real(10.0)).await;
+    control.read_again().unwrap();
+    // It asks for the increment, and once more without.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let read = only(&mut watch).await;
+    assert_eq!((number(&read), read.silences), (Some(10.0), 0));
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    tokio::time::sleep(POLL + 2 * TICK).await;
+    let confirmed = latest(&mut watch).await.unwrap();
+    assert_eq!(confirmed.silences, 1, "{confirmed:?}");
+    drop((watch, control));
+    lab.stop().await;
+}
 
 /// A call every second to a device that is silent: a probe at once, and one
 /// every ten seconds then. Each point is read as the device answers again.

@@ -589,7 +589,10 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   It resolves to how many, without waiting for the reads. Each point then has
   an update with a new `.timestamp`, its value changed or not: a subscribed
   one with `.via` `"check"`, and it stays subscribed. A read that gets no value
-  is counted in `.check_failures`. The reads wait for the device and the
+  is counted in `.check_failures`. For an analog point of a device that doesn't
+  give its COV increment, which the read asks for at most once an hour if the
+  device leaves that unanswered, the update tells nothing of whether the
+  subscription still works. The reads wait for the device and the
   client's request rate as polls do; calls made before a read goes share it, and
   the next polls are counted from it. A silent device is probed at most every
   10 s for calls, and so is a device that answers for another `instance` than
