@@ -503,9 +503,6 @@ impl SegmentedRequests {
             request.invoke_id,
             provenance,
         );
-        if !self.saves(&key, segment) {
-            return Vec::new();
-        }
         let (receive_timeout, limits) = (self.receive_timeout, self.limits);
         let opens = usize::from(!self.transfers.contains_key(&key));
         let bytes = request.service_request.len();
@@ -514,10 +511,16 @@ impl SegmentedRequests {
                 && from_peer + opens <= limits.per_peer
                 && saved.saturating_add(bytes) <= limits.saved_bytes
         };
+        // Without a look at each transfer: one peer has at most all of them,
+        // and a segment of an open transfer takes no place.
+        let open = self.transfers.len();
+        if fits((open, open * opens, self.saved_bytes)) || !self.saves(&key, segment) {
+            return Vec::new();
+        }
         // The peer as `open` counts it.
         let from_peer = |other: &TransferKey| usize::from(other.0 == key.0 && other.1 == key.1);
         let mut left = (
-            self.transfers.len(),
+            open,
             self.transfers.keys().map(from_peer).sum(),
             self.saved_bytes,
         );
