@@ -86,10 +86,11 @@ async fn the_answer_after_a_lost_renewal_is_no_value() {
         !matches!(asks, Asks::Subscribe(_))
     });
     let from = Instant::now();
-    // The first renewal is lost at 240 s. Each other waits until a poll after
-    // that has a proof (#3241), so they go at 251 and 261 s. The third point is
-    // asked alone at 271 s, and has its value 10 s later.
-    seen.after(280).await;
+    // The first renewal is lost at 240 s. The second goes with the answer to
+    // the point asked alone, a second later, and the third with that to the
+    // second point (#3241), as one is asked alone after each poll: at 251 s.
+    // So the third point is asked at 261 s, and has its value 10 s later.
+    seen.after(270).await;
     let sent = bench.sent(from);
     assert!(sent.iter().any(|went| went.to == Some(OTHER)), "{sent:?}");
     assert!(seen.is_clean(), "{:?}", seen.told());

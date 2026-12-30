@@ -23,6 +23,7 @@ mod in_turn;
 mod named;
 mod polled;
 mod random;
+mod renewals;
 mod replaced;
 mod silence;
 mod subscribed;

@@ -37,11 +37,16 @@
 //!   ([`Renewals`]).
 //!
 //! An answer to a cancel, or to a point asked alone, says only that something
-//! is there.
+//! is there. The renewals that wait since one went unanswered ([`Doubt`]) go
+//! for that, as they do for an answer with a proof or an unclear one: each
+//! asks for no more than an answer. While the instance is silent only a probe
+//! ends it. Nothing another scheduler asked for does, nor a notification or an
+//! I-Am.
 //!
 //! **Not caught:** by ReadProperty, a device that is exchanged and exchanged
 //! back within one poll, as the proof goes before and after its reads.
 //!
+//! [`Doubt`]: crate::limits::Doubt
 //! [`Binding::Exactly`]: super::super::Binding::Exactly
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
 
@@ -700,6 +705,8 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn heard_alone(&mut self, purpose: Purpose, process: u32, at: Instant) {
         let now = Instant::now();
         let needed = self.line.tries.needed();
+        // The other renewals wait no longer, as for any answer.
+        self.line.renewal_doubt.ends();
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };

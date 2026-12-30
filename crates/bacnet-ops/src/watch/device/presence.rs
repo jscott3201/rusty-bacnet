@@ -456,10 +456,12 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn heard_from(&mut self, done: &Done) {
         match done {
             // Something is there, and the next probe tells whether it is the
-            // points' device.
+            // points' device. If none is to go, the renewals that wait for an
+            // answer have it.
             Done::Cancelled(.., CancelEnd::Answered) if self.exact.is_some() => {
-                if self.line.is_silent() {
-                    self.line.probe_now();
+                match self.line.is_silent() {
+                    true => self.line.probe_now(),
+                    false => self.line.renewal_doubt.ends(),
                 }
             }
             done if answered_by(done) => self.answered(),
@@ -473,7 +475,8 @@ impl<T: TransportPort + 'static> Device<T> {
         self.proven();
     }
 
-    /// Something answered a request at the address.
+    /// Something answered a request of this scheduler's at the address. So a
+    /// renewal of its points would be answered too, whoever that is.
     pub(super) fn there(&mut self) {
         let was = std::mem::replace(&mut self.line.presence, Presence::Answering);
         self.line.known = true;
