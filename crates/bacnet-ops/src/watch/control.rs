@@ -537,9 +537,13 @@ impl WatchControl {
     /// ([`Restarted`](super::Restarted)). If its restart time isn't the one
     /// known here, every point of the device here is told
     /// ([`restarted`](super::Update::restarted)) and subscribed again. If it
-    /// is, the subscriptions stay. Hubs of one client share nothing of what
-    /// they find: if another hub, or anything else, saw the device restart, call
-    /// this here for a watch that only subscribes, and may not have seen it.
+    /// is, the subscriptions stay. The time comes in the same request if the
+    /// device gives it there. If not, a call is a cue as an I-Am is: the time
+    /// is read alone once the wait since the last such read is over, 60 s at
+    /// first and longer while the time stays the same, up to the lifetime. Hubs
+    /// of one client share nothing of what they find: if another hub, or
+    /// anything else, saw the device restart, call this here for a watch that
+    /// only subscribes, and may not have seen it.
     ///
     /// A point that other watches hold too is read once for all of them, and
     /// each has the update.

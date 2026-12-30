@@ -43,13 +43,25 @@ The reads keep to the device's turn and the client's request rate, and several r
 
 ## When a device restarts
 
-A controller that restarted may have lost the values commanded to it, and its subscriptions. From the next release a watch tells you: each point of the device gets one update with `restarted` set, in Python and in Rust, and the watch subscribes the points again by itself. `restarted.count` goes up by one each time, so compare it to notice a new restart, and then check what you commanded there. `restarted.at` is when the device says it restarted, by its own clock.
+A controller that restarted may have lost the values commanded to it, and its subscriptions. From the next release a watch that finds a restart tells you: each point of the device gets an update with `restarted` set, in Python and in Rust, and the watch subscribes the points again by itself. `restarted` stays set in every later update. What tells you of a new restart is a `restarted.count` that differs from the last one you saw for that point:
 
-The watch goes by the device's own Time\_Of\_Device\_Restart property, which it reads with its polls, and after the device announced itself. An announcement alone is not taken for a restart, because any station on the network can send one.
+```python
+seen = {}
+async for update in watch:
+    if update.restarted and update.restarted.count != seen.get(update.object_id):
+        seen[update.object_id] = update.restarted.count
+        print(update.object_id, "restarted: check what you commanded there")
+```
 
-Some restarts can't be told. A device without that property, or without a clock, gives no signal, and is subscribed again when its subscriptions are renewed. The same goes for a device that works out a new restart time for every answer: after four changes in a row the watch stops taking them for restarts, until the time stays the same. And a device that corrects the time once its clock was set gives one signal too many.
+`restarted.at` is when the device says it restarted: a time by its own clock, or a sequence number.
 
-If a second watch with other settings, or another program, saw the restart first, ask the watch to read the device's points again. It then finds the restart too.
+The watch goes by the device's own Time\_Of\_Device\_Restart property, which it reads with its polls, and after the device announced itself or sent a restart notification. An announcement alone is not taken for a restart, because any station on the network can send one.
+
+A device whose points are all subscribed is not polled. If it restarts without announcing that, the watch does not notice, and tells you nothing. Where that matters, have the watch ask at an interval: with `check_every` in the settings of a Rust watch, which reads the subscribed points again, or with `subscribe=False` in Python, which polls them. Or call `read_again()` when you have your own reason to doubt the device. In any case its points are subscribed again when their subscriptions are renewed.
+
+Some restarts can't be told at all, and the points wait for that renewal too. A device without that property, or whose clock doesn't move, gives no signal. Nor does a device that works out a new restart time for every answer: the watch takes the first four of those changes for restarts, and tells you nothing more until the time stays the same. And a device that corrects the time once its clock was set gives one signal too many.
+
+If a second watch with other settings, or another program, saw the restart first, ask the watch to read the device's points again. It then finds the restart too: with the values from most devices, and up to a minute or more later from one that takes no ReadPropertyMultiple.
 
 ## Before using COV for telemetry
 

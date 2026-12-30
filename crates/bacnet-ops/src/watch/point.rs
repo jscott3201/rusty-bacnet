@@ -162,7 +162,15 @@ pub struct Moved {
 /// Time_Of_Device_Restart, which the hub read itself, isn't the one it read
 /// before. What was commanded there may be lost.
 ///
-/// The hub can't tell every restart. A device without that property, or
+/// The hub finds a restart only when it asks: in its polls and check reads,
+/// after the device's I-Am or restart notification, and for a call of
+/// [`read_again`](super::WatchControl::read_again). So where every point of a
+/// device is subscribed and
+/// [`check_every`](super::WatchSettings::check_every) isn't set, a device that
+/// restarts without announcing it isn't found out until such a call, though its
+/// points are subscribed again at their renewal.
+///
+/// Nor can it tell every restart. A device without that property, or
 /// without a clock that moves, gives none: its points are subscribed again at
 /// their renewal. So does one whose restart time moves by itself, as it works
 /// it out anew for each answer. After four such changes the hub tells nothing

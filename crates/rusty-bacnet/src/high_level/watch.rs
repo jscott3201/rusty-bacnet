@@ -748,7 +748,10 @@ impl PyWatch {
     /// `"gone"`. Whether the device restarted is asked too: if so, its points
     /// are told (`WatchUpdate.restarted`) and subscribed again, also where
     /// another watch with other settings found it and this one, which only
-    /// subscribes, didn't. Raised when the call is made: TypeError or
+    /// subscribes, didn't. A device that doesn't give its restart time in the
+    /// same request is asked for it alone, once the wait since the last such
+    /// read is over: 60 s at first, and longer while the time stays the same,
+    /// up to the lifetime. Raised when the call is made: TypeError or
     /// ValueError for a bad argument, RuntimeError once the watch has ended.
     #[pyo3(signature = (points=None))]
     fn read_again<'py>(

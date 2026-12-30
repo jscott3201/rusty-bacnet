@@ -22,7 +22,10 @@ import asyncio
 import copy
 import gc
 import inspect
+from pathlib import Path
 import pickle
+import re
+import textwrap
 import time
 import unittest
 
@@ -61,6 +64,8 @@ READ_PROPERTY = 12
 SUBSCRIBE_COV = 5
 
 TIME_OF_DEVICE_RESTART = 203
+
+GUIDE = Path(__file__).resolve().parents[3] / "website/src/content/docs/guides/observe-changes.md"
 
 
 def client(**keywords) -> BACnetClient:
@@ -368,6 +373,41 @@ class LifetimeTests(Lab):
                 self.assertEqual(repr(restarted), 'WatchRestart(seq 8, told_by="poll")')
                 with self.assertRaises(TypeError):
                     pickle.dumps(restarted)
+
+    async def test_the_guides_loop_tells_a_restart_once_for_each_point(self) -> None:
+        block = re.search(r"^```python\n(seen = \{\}\n.*?)^```$", GUIDE.read_text("utf-8"), re.M | re.S)
+        self.assertIsNotNone(block)
+        updates, lines = [], []
+
+        async def recorded(watch: Watch):
+            async for update in watch:
+                updates.append(update)
+                yield update
+
+        async def brought(test) -> None:
+            """Each point has had an update that ``test`` accepts."""
+            await until(lambda: len({u.object_id.instance for u in updates if test(u)}) == 2, 15)
+
+        scope = {"print": lambda *words: lines.append(words)}
+        exec("async def loop(watch):\n" + textwrap.indent(block[1], "    "), scope)
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            loop = asyncio.create_task(scope["loop"](recorded(watch)))
+            await brought(subscribed)
+            await self.device_restarts()
+            await watch.read_again()
+            await brought(lambda update: update.restarted is not None)
+            updates.clear()
+            await watch.read_again()
+            await brought(lambda update: update.via == "check")
+            # Each later update has the restart too, and tells of no new one.
+            self.assertEqual({update.restarted.count for update in updates}, {1})
+            said = "restarted: check what you commanded there"
+            self.assertCountEqual(lines, [(AI, said), (AI2, said)])
+            loop.cancel()
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:

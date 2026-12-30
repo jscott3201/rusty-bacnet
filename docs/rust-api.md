@@ -15728,9 +15728,12 @@ with a new `updated` time, though its value be the same:
   goes when it would have without the call. So call after the right device was
   put back: the hub's own proof may be a minute away, or a poll interval if that
   is longer.
-- The time of the device's last restart is read too. If it changed, the points
-  are told (`Update::restarted`) and subscribed again; if not, their
-  subscriptions stay. One hub doesn't know what another of the same client
+- The time of the device's last restart is read too, in the same request if the
+  device gives it there. If not, the call is a cue as an announcement is: the
+  time is read alone once the wait since the last such read is over, 60 s at
+  first and longer while the time stays the same, up to the lifetime. If it
+  changed, the points are told (`Update::restarted`) and subscribed again; if
+  not, their subscriptions stay. One hub doesn't know what another of the same client
   found, so call this for a hub that only subscribes when a second one, or
   anything else, saw the device restart (see "When a device restarts").
 
@@ -16110,14 +16113,16 @@ What this costs, and what it doesn't catch:
   batches.
 
 **When a device restarts (#3233).** A controller that restarted may have lost
-what was commanded, and its subscriptions. Each of its points then has one
-update whose `restarted` is a `watch::Restarted { count, when, told_by, at }`.
-`count` tells a new restart from the last, also to a consumer that fell behind;
-`when` is when the hub learnt of it. `at` is the `BACnetTimeStamp` that the
-device itself gives: by its own clock, which may be wrong, or a sequence number.
-`told_by` is what made the hub look: `ToldBy::Poll` (nothing but the hub itself:
-a poll, the read for a call of `read_again`, or one that the hub makes by itself
-later), `IAm` or `RestartNotification`.
+what was commanded, and its subscriptions. Once the hub finds the restart, each
+point of the device has an update whose `restarted` is a
+`watch::Restarted { count, when, told_by, at }`. It stays set in every later
+update, so what tells a new restart, also to a consumer that fell behind, is a
+`count` that differs from the last one seen for the point: keep that, and don't
+act on `restarted` being set. `when` is when the hub learnt of it. `at` is the
+`BACnetTimeStamp` that the device itself gives: by its own clock, which may be
+wrong, or a sequence number. `told_by` is what made the hub look: `ToldBy::Poll`
+(nothing but the hub itself: a poll, the read for a call of `read_again`, or one
+that the hub makes by itself later), `IAm` or `RestartNotification`.
 
 Only another Time_Of_Device_Restart than the one before counts, read by the hub
 itself. An I-Am or a restart notification alone tells nothing, as any station
@@ -16131,6 +16136,12 @@ reading only teaches the time.
   request with it or finds it too large but takes the same without it, keeps its
   polls: it is asked for the time alone, once an hour. So is one that leaves a
   request with it unanswered, if it never answered one, or two in a row.
+- **Not without a cue.** Where every point of a device is subscribed and
+  `check_every` isn't set, no such poll goes. If the device restarts and sends
+  neither an I-Am nor a restart notification, the hub tells nothing until one of
+  the cues below has it ask. Set `check_every`, or call `read_again` when the
+  host has its own reason to doubt the device. The points are subscribed again at
+  their renewal in any case.
 - **Alone.** The time is read once by ReadProperty as the first point is
   subscribed. It is read alone again after an I-Am for the points' instance at
   their address, a restart notification from there or a call of `read_again`, if

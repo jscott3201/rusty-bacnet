@@ -96,8 +96,8 @@ pub struct Snapshot {
     /// (#2795): it watches the point at the new address since. `None` for a
     /// pinned point, and before any move.
     pub moved: Option<Moved>,
-    /// The latest restart of the point's device the hub took (#3233).
-    /// `None` before any.
+    /// The latest restart of the point's device the hub took (#3233), kept
+    /// from then on: another `count` tells a new one. `None` before any.
     pub restarted: Option<Restarted>,
     /// What is known of COV for this point: the device's own answer to
     /// its subscription once asked, before that what the device declared

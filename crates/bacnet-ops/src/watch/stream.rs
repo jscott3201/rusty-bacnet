@@ -195,9 +195,10 @@ pub struct Update {
     pub moved: Option<Moved>,
     /// The latest restart of the point's device the hub took (#3233), told
     /// to each of the device's points: what was commanded there may be
-    /// lost. A consumer that falls behind sees the latest restart only:
-    /// compare its `count` to tell a new one. `None` before any, and from a
-    /// device whose restarts can't be told ([`Restarted`]).
+    /// lost. It stays in every later update, so a `count` that differs from
+    /// the last one seen for the point is what tells a new restart. `None`
+    /// before any, and from a device whose restarts can't be told
+    /// ([`Restarted`]).
     pub restarted: Option<Restarted>,
     /// How its watch goes.
     pub state: State,
