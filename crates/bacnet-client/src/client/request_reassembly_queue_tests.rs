@@ -350,3 +350,52 @@ async fn a_transfers_clock_restarts_when_its_waiting_segment_is_taken() {
     lab.quiet().await;
     lab.client.stop().await.unwrap();
 }
+
+/// The link holds the Segment-ACK of a notification's first segment for
+/// longer than four segment timeouts, and the next segment comes 10 ms after
+/// it left: the notification is delivered (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_transfers_clocks_start_once_its_acknowledgement_is_sent() {
+    let mut lab = lab(true).await;
+    let mut events = lab.client.cov_notifications();
+    let parts = held_after_the_first_segment(&mut lab, 64).await;
+    tokio::time::sleep(Duration::from_millis(4 * TSEG_MS + 100)).await;
+    lab.client.transport().handle().release_sends(1);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    lab.from(&PEER, &parts[1]).await;
+
+    segment_ack(lab.next(&PEER).await, 30, 1, false, 1);
+    simple_ack(lab.next(&PEER).await, 30, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 64);
+    lab.quiet().await;
+    assert!(events.try_recv().is_err(), "delivered once");
+    lab.client.stop().await.unwrap();
+}
+
+/// A notifier gives up without an Abort and starts another notification
+/// under the same invoke ID while the task is held for longer than 16 s. The
+/// new one hears nothing of the old one, and only it is delivered (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_new_request_under_the_same_invoke_id_draws_no_abort_for_the_old_one() {
+    // Four segment timeouts are 20 s: the 16 s without progress come first,
+    // and they end a transfer with an Abort.
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let mut events = lab.client.cov_notifications();
+    let _given_up = opened(&mut lab, 1..2, 2).await;
+    held_in_a_send_to_another_peer(&mut lab).await;
+    let data = cov_body(65);
+    let new = segments(1, COV, &data, data.len().div_ceil(2), 1);
+    comes_after(&mut lab, 17_000, &new[0]).await;
+    released(&mut lab).await;
+
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+    lab.from(&PEER, &new[1]).await;
+    segment_ack(lab.next(&PEER).await, 1, 1, false, 1);
+    simple_ack(lab.next(&PEER).await, 1, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 65);
+    lab.quiet().await;
+    assert!(events.try_recv().is_err(), "only the new one is delivered");
+    lab.client.stop().await.unwrap();
+}
