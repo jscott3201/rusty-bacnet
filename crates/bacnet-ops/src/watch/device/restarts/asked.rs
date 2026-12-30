@@ -20,6 +20,9 @@
 //! an error leaves it out for as long again. So does a lost answer, if the last
 //! ask before was lost too, in a poll or alone. A first one goes once more
 //! after [`AGAIN`].
+//!
+//! A time that moves by itself ([`known`](super::known)) is left out as well,
+//! until it stands.
 
 use std::num::NonZeroU8;
 use std::time::Duration;
@@ -67,7 +70,7 @@ impl Answers {
         self.leave_out();
     }
 
-    fn leave_out(&mut self) {
+    pub(super) fn leave_out(&mut self) {
         self.out = Some(Instant::now() + REMEMBERED_FOR);
     }
 
@@ -150,11 +153,12 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// When the time that the polls leave out is asked alone, if they would
-    /// ask for it otherwise, or a cue waits for it.
+    /// ask for it otherwise, or a cue waits for it, or to find whether it
+    /// moves by itself still.
     pub(in crate::watch::device) fn time_due(&self) -> Option<Instant> {
         let due = self.restarts.answers.out?;
         let polls = || self.reads_any() && self.polls_name_device();
-        let wanted = self.restarts.cues.any() || polls();
+        let wanted = self.restarts.cues.any() || self.time_moves() || polls();
         (wanted && self.watched().is_some()).then_some(due)
     }
 

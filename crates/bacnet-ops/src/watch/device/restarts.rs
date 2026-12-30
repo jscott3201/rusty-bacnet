@@ -21,10 +21,12 @@
 //! not within [`QUIET`] of the last time, or of the first subscription: then
 //! they are when that is over. Those polled after a failure are tried again
 //! with them. A device without that property, or without a clock that moves,
-//! tells nothing, and its points are recovered at their renewal.
+//! or whose time moves by itself ([`known`]), tells nothing, and its points
+//! are recovered at their renewal.
 
 mod asked;
 mod cues;
+mod known;
 mod reading;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,13 +43,15 @@ use crate::client::batch::isolate::{ProbeEnd, Probed};
 use crate::device::QUIET;
 use asked::Answers;
 use cues::Cues;
-pub(in crate::watch) use reading::Reading;
+pub(in crate::watch) use known::Known;
+use known::Says;
+use reading::Reading;
 
 /// What a scheduler knows of its device's restarts.
 #[derive(Debug, Default)]
 pub(super) struct Restarts {
-    /// The time last read of each instance that points name here.
-    known: BTreeMap<u32, Reading>,
+    /// The time of each instance that points name here.
+    known: BTreeMap<u32, Known>,
     /// It was asked for at the first subscription since the points were last
     /// given up, or read since.
     learnt: bool,
@@ -90,9 +94,9 @@ impl Restarts {
         self.cues.answers_again();
     }
 
-    /// The time that device `instance` gave last, for its points that go
+    /// What is known of the time of device `instance`, for its points that go
     /// elsewhere with it.
-    pub(super) fn time_of(&self, instance: u32) -> Option<Reading> {
+    pub(super) fn time_of(&self, instance: u32) -> Option<Known> {
         self.known.get(&instance).cloned()
     }
 }
@@ -119,25 +123,20 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// The point of `process` came here with its device, which gave the time
-    /// `before` where it was. If another point here had another from the device
-    /// since, that restart is told to this one now.
-    pub(super) fn came_with(&mut self, process: u32, before: Reading) {
+    /// The point of `process` came here with its device, of whose time `before`
+    /// was known where it was. If another point here had another from the
+    /// device since, that restart is told to this one now.
+    pub(super) fn came_with(&mut self, process: u32, before: Known) {
         let Some(row) = self.rows.get(&process) else {
             return;
         };
         let Some(instance) = row.shared.identity() else {
             return;
         };
-        let known = self
-            .restarts
-            .known
-            .entry(instance)
-            .or_insert(before.clone());
-        if let Reading::At(at) = known.clone()
-            && !known.agrees(&before)
-        {
-            row.shared.restarted(restarted(at, ToldBy::Poll));
+        let known = self.restarts.known.entry(instance);
+        let known = known.or_insert_with(|| before.clone());
+        if let Some(at) = known.since(&before) {
+            row.shared.restarted(restarted(at.clone(), ToldBy::Poll));
             self.restarts.noted = true;
         }
     }
@@ -216,7 +215,8 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// Device `instance` gave `raw` as its Time_Of_Device_Restart, asked for
-    /// it as `told_by` made the hub look: another than the last is a restart.
+    /// it as `told_by` made the hub look: another than the last is a restart,
+    /// unless the time moves by itself.
     fn took_time(&mut self, instance: u32, raw: &[u8], told_by: ToldBy) {
         let now = Reading::of(raw);
         let names = |row: &Row| row.shared.identity() == Some(instance);
@@ -231,12 +231,35 @@ impl<T: TransportPort + 'static> Device<T> {
         if !rows.values().any(names) {
             return;
         }
-        let before = restarts.known.insert(instance, now.clone());
-        if before.is_some_and(|before| !before.agrees(&now)) {
-            let cap = self.lifetime();
-            self.restarts.cues.changed(Instant::now(), cap);
-            self.restarted(instance, now, told_by);
+        let Some(known) = restarts.known.get_mut(&instance) else {
+            restarts.known.insert(instance, Known::first(now));
+            return;
+        };
+        let moved = known.moves();
+        match known.takes(Instant::now(), now.clone()) {
+            Says::Same => {}
+            Says::Restarted => {
+                let cap = self.lifetime();
+                self.restarts.cues.changed(Instant::now(), cap);
+                self.restarted(instance, now, told_by);
+            }
+            Says::Nothing => {
+                restarts.answers.leave_out();
+                if !moved {
+                    tracing::info!(
+                        "the restart time of device {instance} at {} moves by itself: it \
+                         tells of no restart until it stands, and is read once an hour",
+                        self.address
+                    );
+                }
+            }
         }
+    }
+
+    /// Whether the time of the points' device moves by itself.
+    fn time_moves(&self) -> bool {
+        let known = |instance| self.restarts.known.get(&instance);
+        self.watched().and_then(known).is_some_and(Known::moves)
     }
 
     /// Device `instance` restarted, by its time `at`: tell its points, and

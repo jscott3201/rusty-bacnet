@@ -102,7 +102,7 @@ use crate::client::batch::proof::Proved;
 use crate::client::unreachable;
 use crate::device::DeviceAddress;
 use job::Job;
-pub(super) use restarts::Reading;
+pub(super) use restarts::Known;
 
 /// How often the scheduler looks at renewals and what is due.
 const TICK: Duration = Duration::from_millis(250);

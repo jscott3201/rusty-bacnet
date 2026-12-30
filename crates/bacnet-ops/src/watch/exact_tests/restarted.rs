@@ -16,6 +16,7 @@ use crate::watch::{Restarted, State, ToldBy, Update, Watch};
 
 mod calls;
 mod cues;
+mod moving;
 mod polled;
 mod refused;
 

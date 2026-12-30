@@ -96,6 +96,34 @@ async fn a_restart_on_the_way_is_told_at_the_new_address() {
     }
 }
 
+/// The device gives another time with each answer, and is found to before it
+/// moves (#3233): the point is told of four restarts in all, and of none more
+/// by the times that it gives where it is then.
+#[tokio::test(start_paused = true)]
+async fn a_time_that_moves_by_itself_goes_along_as_such() {
+    let mut lab = Lab::timed(Handle::Follows, Some(0)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    lab.bus.i_am(2, N);
+    let mut told = None;
+    for time in 1..=60 {
+        for station in [2, 3] {
+            lab.bus.restart_time(station, Some(time));
+        }
+        if time == 30 {
+            assert_eq!(told, Some(4));
+            move_to_three(&mut lab).await;
+        }
+        lab.bus.i_am(if time < 30 { 2 } else { 3 }, N);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        while let Some(update) = ready(&mut lab.watch) {
+            told = update.restarted.map(|restarted| restarted.count);
+        }
+    }
+    assert_eq!(told, Some(4));
+    lab.bus.unsilence(2);
+    lab.stop().await;
+}
+
 /// After its move the device goes quiet at station 3 too: the point is
 /// unreachable there, where it was followed to, and goes on there when the
 /// device answers again.

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bacnet_encoding::primitives;
-use bacnet_types::primitives::BACnetTimeStamp;
+use bacnet_types::primitives::{BACnetTimeStamp, Date, Time};
 use bytes::BytesMut;
 
 use crate::device::test_bus::failure::Failure;
@@ -33,6 +33,8 @@ pub(in crate::watch::exact_tests) enum Cov {
 pub(in crate::watch::exact_tests) enum Since {
     /// A sequence number.
     Number(u16),
+    /// So many seconds after a midnight, with the date.
+    Seconds(u64),
     /// An Unsigned with the tag of its type, which is no time.
     Unsigned(u8),
 }
@@ -40,13 +42,31 @@ pub(in crate::watch::exact_tests) enum Since {
 impl Since {
     pub(super) fn encoded(self) -> BytesMut {
         let mut value = BytesMut::new();
-        match self {
-            Self::Unsigned(at) => primitives::encode_app_unsigned(&mut value, at.into()),
-            Self::Number(at) => {
-                let at = BACnetTimeStamp::SequenceNumber(at);
-                primitives::encode_timestamp_choice(&mut value, &at).unwrap();
+        let at = match self {
+            Self::Unsigned(at) => {
+                primitives::encode_app_unsigned(&mut value, at.into());
+                return value;
             }
-        }
+            Self::Number(at) => BACnetTimeStamp::SequenceNumber(at),
+            Self::Seconds(at) => {
+                let part = |of: u64| u8::try_from(of).unwrap();
+                BACnetTimeStamp::DateTime {
+                    date: Date {
+                        year: 126,
+                        month: 12,
+                        day: part(1 + at / 86_400),
+                        day_of_week: Date::UNSPECIFIED,
+                    },
+                    time: Time {
+                        hour: part(at / 3600 % 24),
+                        minute: part(at / 60 % 60),
+                        second: part(at % 60),
+                        hundredths: 0,
+                    },
+                }
+            }
+        };
+        primitives::encode_timestamp_choice(&mut value, &at).unwrap();
         value
     }
 }

@@ -16,7 +16,7 @@ fn alone(bench: &Bench, from: Instant) -> Vec<u64> {
 /// Each of the `seconds` is at most the spread of an announcement and some
 /// ticks after the one of `expected`, or one before.
 #[track_caller]
-fn are_about(seconds: &[u64], expected: &[u64], what: &str) {
+pub(super) fn are_about(seconds: &[u64], expected: &[u64], what: &str) {
     let about =
         |(at, expected): (&u64, &u64)| (expected.saturating_sub(1)..=expected + 12).contains(at);
     let mut both = seconds.iter().zip(expected);

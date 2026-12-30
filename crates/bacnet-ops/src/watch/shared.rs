@@ -22,7 +22,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::control::{Core, Listener};
-use super::device::Reading;
+use super::device::Known;
 use super::hub::{Phase, Snapshot, Source};
 use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
@@ -597,9 +597,9 @@ fn post(state: &mut EntryState) {
 pub(super) struct Arrival {
     pub(super) shared: Arc<Shared>,
     pub(super) running: Running,
-    /// When the device last restarted, as it said where the point comes from
-    /// (#3233).
-    pub(super) restarted: Option<Reading>,
+    /// When the device last restarted, as far as was known where the point
+    /// comes from (#3233).
+    pub(super) restarted: Option<Known>,
 }
 
 /// Where the hub follows one instance on one network (#2795), for its

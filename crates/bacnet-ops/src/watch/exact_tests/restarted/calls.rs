@@ -12,7 +12,7 @@ fn read_by(rpm: Rpm) -> Unit {
 }
 
 /// Read the points of `told` again, as a host asks for.
-fn read_again(told: &Told) {
+pub(super) fn read_again(told: &Told) {
     let points = told.watch.points();
     let control = told.watch.control();
     assert_eq!(control.read_again_of(&points).unwrap(), points.len());
