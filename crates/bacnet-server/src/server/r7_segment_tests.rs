@@ -231,12 +231,8 @@ async fn r7_segment_capacity_abort_and_quiet_progress_expiry_keep_opening_route(
         Apdu::SegmentAck(_)
     ));
     let now = crate::runtime_clock::now() + Duration::from_secs(16);
-    BACnetServer::<TestTransport>::reap_expired_requests(
-        &context.services.network,
-        &mut table,
-        now,
-    )
-    .await;
+    BACnetServer::<TestTransport>::abort_expired(&context.services.network, table.expire(now))
+        .await;
     assert!(table.is_empty());
     assert!(
         matches!(routed.response(2000,5).await.0,Apdu::Abort(x) if x.abort_reason==AbortReason::OTHER)
@@ -255,12 +251,8 @@ async fn r7_segment_capacity_abort_and_quiet_progress_expiry_keep_opening_route(
         Apdu::SegmentAck(_)
     ));
     let now = crate::runtime_clock::now() + Duration::from_secs(16);
-    BACnetServer::<TestTransport>::reap_expired_requests(
-        &context.services.network,
-        &mut table,
-        now,
-    )
-    .await;
+    BACnetServer::<TestTransport>::abort_expired(&context.services.network, table.expire(now))
+        .await;
     assert!(
         table.is_empty() && routed.wire.try_recv().is_err(),
         "protocol inactivity expiry stays silent"
@@ -414,12 +406,8 @@ async fn r7_segment_alternate_return_paths_keep_opening_reply_plan() {
         ));
         assert_eq!(table.len(), 1);
         let now = crate::runtime_clock::now() + Duration::from_secs(16);
-        BACnetServer::<TestTransport>::reap_expired_requests(
-            &context.services.network,
-            &mut table,
-            now,
-        )
-        .await;
+        BACnetServer::<TestTransport>::abort_expired(&context.services.network, table.expire(now))
+            .await;
         assert!(
             matches!(routed.response(2000,17).await.0,Apdu::Abort(x) if x.abort_reason==AbortReason::OTHER)
         );
