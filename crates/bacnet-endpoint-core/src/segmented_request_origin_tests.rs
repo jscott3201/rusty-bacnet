@@ -129,6 +129,28 @@ async fn a_requesters_abort_ends_its_transfer_in_every_non_direct_context() {
     assert_eq!((table.len(), table.saved_bytes()), (0, 0));
 }
 
+/// A first segment ends the due transfers an Abort from its sender would end,
+/// in every context but a direct one, so the new request isn't refused for a
+/// trust context that is over (#3277).
+#[tokio::test]
+async fn a_first_segment_ends_its_due_transfer_in_every_non_direct_context() {
+    let relayed = ResponseRoute::new(relayed_origin().await, None);
+    let mut table = SegmentedRequests::new(Duration::from_secs(1));
+    assert!(matches!(
+        receive(&mut table, &[1], None, &relayed, &segment(0, true)),
+        Receipt::Ack(_)
+    ));
+    let unverified = TransportProvenance::unverified();
+    table.forget_due(&[1], None, 9, unverified.clone(), Instant::now());
+    assert_eq!(table.len(), 1, "it isn't due");
+    let due = Instant::now() + Duration::from_secs(5);
+    table.forget_due(&[1], None, 8, unverified.clone(), due);
+    table.forget_due(&[2], None, 9, unverified.clone(), due);
+    assert_eq!(table.len(), 1, "another request's first segment");
+    table.forget_due(&[1], None, 9, unverified, due);
+    assert_eq!((table.len(), table.saved_bytes()), (0, 0));
+}
+
 /// A router with three networks, whose own application takes what is
 /// addressed to its port on network 2000 or 3000.
 struct Routed {

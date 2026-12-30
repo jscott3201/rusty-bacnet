@@ -60,6 +60,17 @@
 //! 4 s up, the Device default of 5 s among them, the progress clock does,
 //! and the requester gets the Abort. [`SegmentedRequests::expire`] applies
 //! both; the caller runs it at [`SegmentedRequests::next_deadline`].
+//!
+//! The requester can't go on before it has its Segment-ACK, so the time a
+//! link holds a transfer's own Segment-ACK counts against neither clock: the
+//! caller hands it to [`SegmentedRequests::resume`]. A requester that only
+//! repeats itself thus keeps its transfer for [`PROGRESS_TIMEOUT`] plus the
+//! time its Segment-ACKs were held, and no longer (#3277).
+//!
+//! A requester that gave up without an Abort may use its invoke ID again
+//! while the old transfer is due but not yet ended. Its new first segment
+//! ends the old one through [`SegmentedRequests::forget_due`], without the
+//! Abort that it would take for its new request (#3277).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -206,6 +217,17 @@ struct Transfer {
 }
 
 impl Transfer {
+    /// Whether nothing at all came for longer than `receive_timeout`.
+    fn silent(&self, at: Instant, receive_timeout: Duration) -> bool {
+        at.saturating_duration_since(self.last_activity) > receive_timeout
+    }
+
+    /// Whether either clock has run out.
+    fn due(&self, at: Instant, receive_timeout: Duration, limits: Limits) -> bool {
+        self.silent(at, receive_timeout)
+            || at.saturating_duration_since(self.last_progress) >= limits.progress
+    }
+
     fn ack(&self, negative: bool, sequence_number: u8) -> SegmentAck {
         SegmentAck {
             negative_ack: negative,
@@ -357,19 +379,80 @@ impl SegmentedRequests {
         invoke_id: u8,
         provenance: TransportProvenance,
     ) {
+        for key in self.named(source_mac, source_network, invoke_id, provenance) {
+            self.remove(&key);
+        }
+    }
+
+    /// The transfers a peer names with an invoke ID: a direct peer its own
+    /// one only, any other peer those in every context but a direct one.
+    fn named(
+        &self,
+        source_mac: &[u8],
+        source_network: Option<&NpduAddress>,
+        invoke_id: u8,
+        provenance: TransportProvenance,
+    ) -> Vec<TransferKey> {
         let key = transfer_key(source_mac, source_network, invoke_id, provenance);
         if key.3.is_direct_peer() {
-            self.remove(&key);
-            return;
+            return vec![key];
         }
-        let doomed: Vec<TransferKey> = self
-            .transfers
+        self.transfers
             .keys()
             .filter(|other| same_transfer_elsewhere(other, &key))
             .cloned()
-            .collect();
-        for doomed in doomed {
-            self.remove(&doomed);
+            .collect()
+    }
+
+    /// Move both clocks of a transfer on by `held`, the time the link took to
+    /// send the Segment-ACK that [`receive`](Self::receive) just drew for it,
+    /// so that they stand still meanwhile. Nothing happens when no transfer
+    /// is open under that key.
+    ///
+    /// They are moved on, not set to the time of the send: a negative
+    /// Segment-ACK is no progress, and a requester that repeats itself must
+    /// not start those [`PROGRESS_TIMEOUT`] again with each one.
+    pub fn resume(
+        &mut self,
+        source_mac: &[u8],
+        source_network: Option<&NpduAddress>,
+        invoke_id: u8,
+        provenance: TransportProvenance,
+        held: Duration,
+    ) {
+        let key = transfer_key(source_mac, source_network, invoke_id, provenance);
+        if let Some(transfer) = self.transfers.get_mut(&key) {
+            for clock in [&mut transfer.last_activity, &mut transfer.last_progress] {
+                *clock = clock.checked_add(held).unwrap_or(*clock);
+            }
+        }
+    }
+
+    /// End, without a word, what is due at `at` of the transfers a first
+    /// segment names: a requester that uses the invoke ID again has given the
+    /// old request up, and would take an Abort for it as the new one's. The
+    /// caller asks this before it ends the other transfers that are due, and
+    /// for a first segment only.
+    ///
+    /// A transfer that isn't due stays, with its saved segments: the first
+    /// segment is then a repeat, and [`receive`](Self::receive) answers it as
+    /// one. The transfers named are those [`abort`](Self::abort) ends.
+    pub fn forget_due(
+        &mut self,
+        source_mac: &[u8],
+        source_network: Option<&NpduAddress>,
+        invoke_id: u8,
+        provenance: TransportProvenance,
+        at: Instant,
+    ) {
+        for key in self.named(source_mac, source_network, invoke_id, provenance) {
+            let due = self
+                .transfers
+                .get(&key)
+                .is_some_and(|transfer| transfer.due(at, self.receive_timeout, self.limits));
+            if due {
+                self.remove(&key);
+            }
         }
     }
 
@@ -378,16 +461,15 @@ impl SegmentedRequests {
     /// [`PROGRESS_TIMEOUT`] with an Abort (OTHER) to send. The first wins
     /// when both are due.
     pub fn expire(&mut self, now: Instant) -> Vec<Expired> {
-        let receive_timeout = self.receive_timeout;
-        let progress = self.limits.progress;
+        let (receive_timeout, limits) = (self.receive_timeout, self.limits);
         let mut expired = Vec::new();
         let mut freed = 0usize;
         self.transfers.retain(|_, transfer| {
-            if now.saturating_duration_since(transfer.last_activity) > receive_timeout {
+            if transfer.silent(now, receive_timeout) {
                 freed += transfer.saved_bytes;
                 return false;
             }
-            if now.saturating_duration_since(transfer.last_progress) >= progress {
+            if transfer.due(now, receive_timeout, limits) {
                 freed += transfer.saved_bytes;
                 expired.push(Opening {
                     source_mac: transfer.opening.source_mac.clone(),

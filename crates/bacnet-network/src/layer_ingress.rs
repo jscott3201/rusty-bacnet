@@ -184,6 +184,20 @@ impl ApduReceiver {
         }
     }
 
+    /// The NPDUs the transport has queued and nobody has taken yet.
+    ///
+    /// Network messages, and what [`Self::recv`] drops, are among them, so
+    /// this is an upper bound on the APDUs that `recv` still hands out of the
+    /// queue as it is: with nothing but network messages in it, `recv` waits
+    /// although this isn't 0. [`Self::try_recv`] doesn't.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "an empty queue is what try_recv reports; a count of 0 is only a moment's view"
+    )]
+    pub fn len(&self) -> usize {
+        self.queue().len()
+    }
+
     /// Stop the transport handing up more NPDUs, keeping those it already
     /// queued for [`Self::recv`] to drain.
     pub fn close(&mut self) {

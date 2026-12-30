@@ -10,6 +10,7 @@
 
 use super::super::audit_recipient::spawn_owned;
 use super::super::cov_fanout::CovFanout;
+use super::super::held_turns::HeldTurns;
 use super::super::request_tasks::RequestTasks;
 use super::super::server_seat::Apdus;
 use super::*;
@@ -92,6 +93,11 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// The dispatch loop: each APDU the link hands the server, decoded and
     /// dispatched, a segmented request through the reassembly it opens, and
     /// the request and notification tasks joined as they finish.
+    ///
+    /// The loop waits for what it sends itself. What a held send does to the
+    /// segmented requests that are open, and in which order their time runs
+    /// out and the frames that waited are taken, is in
+    /// [`held_turns`](super::super::held_turns).
     pub(super) fn spawn_dispatch_loop<A: Apdus>(
         audit_owner: AuditOwner,
         dispatch_loop: DispatchLoop<T, A>,
@@ -107,6 +113,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         } = dispatch_loop;
         spawn_owned(audit_owner, move || async move {
             let mut seg_receivers = SegmentedRequests::new(segment_timeout);
+            let mut turns = HeldTurns::default();
             let mut notifications_open = true;
             let mut ingress_open = true;
             // A peer's flood warns once per interval, the rest at debug (#1950).
@@ -121,15 +128,35 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 // Drain all selected ownership before the first asynchronous Abort.
                 // With no reassembly open nothing can expire, so the clock
                 // isn't read (#1978 item 6).
+                let mut counted = false;
                 if !seg_receivers.is_empty() {
-                    Self::reap_expired_requests(
+                    counted = Self::end_due_before_turn(
                         &network_dispatch,
                         &mut seg_receivers,
-                        runtime_clock::now(),
+                        &mut turns,
+                        &mut apdu_rx,
                     )
                     .await;
                 }
-                let received = tokio::select! {
+                // The frames that waited for a held turn (#3277).
+                let received = if counted {
+                    tokio::select! {
+                        biased;
+                        result = notification_transactions_dispatch.join_next(), if notifications_open => {
+                            notifications_open = result.is_some();
+                            NotificationTransactions::observe(result);
+                            continue;
+                        }
+                        received = super::segmented_receive::next_counted(&mut apdu_rx) => match received {
+                            Some(received) => received,
+                            None => {
+                                turns.none_waiting();
+                                continue;
+                            }
+                        },
+                    }
+                } else {
+                    tokio::select! {
                     () = super::segmented_receive::wait_receive_deadline(&seg_receivers), if !seg_receivers.is_empty() => continue,
                     result = notification_transactions_dispatch.join_next(), if notifications_open => {
                         notifications_open = result.is_some();
@@ -152,14 +179,16 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                         }
                     },
                     else => break,
+                    }
                 };
                 // Input and the timer can become ready together. Apply expiry
                 // before interpreting this segment in either scheduling order.
                 if !seg_receivers.is_empty() {
-                    Self::reap_expired_requests(
+                    Self::end_due_before_frame(
                         &network_dispatch,
                         &mut seg_receivers,
-                        runtime_clock::now(),
+                        &mut turns,
+                        &received,
                     )
                     .await;
                 }
@@ -218,6 +247,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                         {
                             // The shared receiver takes it (#2742); the plain
                             // path below is untouched.
+                            if seg_receivers.is_empty() {
+                                turns.clear();
+                            }
                             Self::receive_request_segment(
                                 &network_dispatch,
                                 &dispatch_context,

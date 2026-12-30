@@ -513,3 +513,41 @@ async fn sends_naming_the_global_network_are_refused_before_any_frame() {
     let (_, routed) = sent(frames.try_recv().unwrap());
     assert_eq!((routed.network, &routed.mac_address[..]), (5, &[7][..]));
 }
+
+/// `len` counts what the transport queued, a network message too, so it can
+/// be more than the APDUs there: `try_recv` then finds the queue empty (#3277).
+#[tokio::test]
+async fn a_receivers_length_counts_every_queued_npdu() {
+    use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
+    use bacnet_transport::test_transport::TestTransport;
+    use tokio::sync::mpsc;
+    let (transport, inbound) = TestTransport::inbound(8);
+    let mut network = NetworkLayer::new(transport);
+    let mut apdus = network.start().await.unwrap();
+    assert_eq!(apdus.len(), 0);
+    // An APDU (Who-Is), then Who-Is-Router-To-Network twice.
+    for npdu in [
+        &[0x01, 0x00, 0x10, 0x08][..],
+        &[0x01, 0x80, 0x00],
+        &[0x01, 0x80, 0x00],
+    ] {
+        let received = ReceivedNpdu {
+            npdu: Bytes::copy_from_slice(npdu),
+            source_mac: MacAddr::from_slice(&[2]),
+            link_layer_group: false,
+            data_attributes: Vec::new(),
+            provenance: TransportProvenance::unverified(),
+            direct_response: None,
+            reply_tx: None,
+        };
+        inbound.send(received).await.unwrap();
+    }
+    assert_eq!(apdus.len(), 3);
+    assert_eq!(apdus.try_recv().unwrap().apdu[..], [0x10, 0x08]);
+    assert_eq!(apdus.len(), 2, "no APDU among them");
+    assert!(matches!(
+        apdus.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert_eq!(apdus.len(), 0);
+}

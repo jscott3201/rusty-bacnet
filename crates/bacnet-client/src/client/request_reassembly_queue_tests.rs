@@ -399,3 +399,63 @@ async fn a_new_request_under_the_same_invoke_id_draws_no_abort_for_the_old_one()
     assert!(events.try_recv().is_err(), "only the new one is delivered");
     lab.client.stop().await.unwrap();
 }
+
+/// The first segment comes again in time, and the task, held in a send to
+/// another peer, takes it once the transfer's silence has run out. The
+/// transfer was live when it came, so it keeps the segments it has saved,
+/// and the repeat draws nothing, as with no hold (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_first_segment_repeated_in_a_live_transfer_keeps_what_is_saved() {
+    let mut lab = lab(true).await;
+    let mut events = lab.client.cov_notifications();
+    let data = cov_body(66);
+    let parts = segments(1, COV, &data, data.len().div_ceil(4), 3);
+    assert_eq!(parts.len(), 4);
+    lab.from(&PEER, &parts[0]).await;
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 3);
+    lab.from(&PEER, &parts[1]).await;
+    lab.from(&PEER, &parts[2]).await;
+    held_in_a_send_to_another_peer(&mut lab).await;
+    comes_after(&mut lab, TSEG_MS, &parts[0]).await;
+    tokio::time::sleep(Duration::from_millis(5 * TSEG_MS)).await;
+    released(&mut lab).await;
+    lab.quiet().await;
+
+    lab.from(&PEER, &parts[3]).await;
+    segment_ack(lab.next(&PEER).await, 1, 3, false, 3);
+    simple_ack(lab.next(&PEER).await, 1, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 66);
+    lab.quiet().await;
+    lab.client.stop().await.unwrap();
+}
+
+/// A notifier that only repeats its first segment is ended after the 16 s
+/// without progress and the time its own Segment-ACKs were held (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_repeats_itself_is_ended_after_sixteen_seconds_and_the_holds() {
+    for holds in [[0, 0], [3, 4]] {
+        let mut lab = lab_timed(true, None, 5_000).await;
+        let handle = lab.client.transport().handle();
+        let first = segment(1, COV, 0, 1, true, cov_body(67).slice(..4));
+        let start = tokio::time::Instant::now();
+        lab.from(&PEER, &first).await;
+        segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+        for held in holds {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            handle.block_next_send();
+            lab.from(&PEER, &first).await;
+            handle.wait_blocked().await;
+            segment_ack(lab.next(&PEER).await, 1, 0, true, 1);
+            tokio::time::sleep(Duration::from_secs(held)).await;
+            handle.release_sends(1);
+        }
+        let limit = start + Duration::from_secs(16 + holds[0] + holds[1]);
+        tokio::time::sleep_until(limit - Duration::from_millis(1)).await;
+        assert_eq!(lab.transfers().map(|(open, _)| open), Some(1));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        assert_eq!(lab.transfers().map(|(open, _)| open), Some(0));
+        aborted(lab.next(&PEER).await, 1, AbortReason::OTHER);
+        lab.client.stop().await.unwrap();
+    }
+}

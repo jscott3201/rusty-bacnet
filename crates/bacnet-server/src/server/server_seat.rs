@@ -72,6 +72,13 @@ use bacnet_types::sc_port::ScPortBeforeDial;
 pub(super) trait Apdus: Send + 'static {
     /// The next APDU, or `None` once the source has closed. Cancel safe.
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_;
+
+    /// The next APDU already there, without waiting; `None` with none there,
+    /// whether the source is open or closed.
+    fn try_recv(&mut self) -> Option<ReceivedApdu>;
+
+    /// The frames that wait to be taken: at least as many as there are APDUs.
+    fn queued(&self) -> usize;
 }
 
 /// A standalone server's own layer: the very future it always awaited.
@@ -79,6 +86,14 @@ impl Apdus for ApduReceiver {
     #[inline(always)]
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_ {
         ApduReceiver::recv(self)
+    }
+
+    fn try_recv(&mut self) -> Option<ReceivedApdu> {
+        ApduReceiver::try_recv(self).ok()
+    }
+
+    fn queued(&self) -> usize {
+        self.len()
     }
 }
 
@@ -105,6 +120,15 @@ impl Apdus for SeatApdus {
             }
             self.queue.recv().await
         }
+    }
+
+    // Asked only while a transfer is open, so the gate is gone by then.
+    fn try_recv(&mut self) -> Option<ReceivedApdu> {
+        self.queue.try_recv().ok()
+    }
+
+    fn queued(&self) -> usize {
+        self.queue.len()
     }
 }
 
