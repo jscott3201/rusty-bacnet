@@ -41,6 +41,16 @@ From the next release a watch can be asked to read its points now, for example w
 
 The reads keep to the device's turn and the client's request rate, and several requests in a row share one read. A device that is silent is probed at most every 10 seconds because of them, and its points are read when it answers. A watch that names its device's instance, while another device answers at the address, asks at the same pace whether the right one is back: request a read after you put it back, and the points start again. Use it for a request, not in a loop: an application that never stops asking polls its devices without a pause.
 
+## When a device restarts
+
+A controller that restarted may have lost the values commanded to it, and its subscriptions. From the next release a watch tells you: each point of the device gets one update with `restarted` set, in Python and in Rust, and the watch subscribes the points again by itself. `restarted.count` goes up by one each time, so compare it to notice a new restart, and then check what you commanded there. `restarted.at` is when the device says it restarted, by its own clock.
+
+The watch goes by the device's own Time\_Of\_Device\_Restart property, which it reads with its polls, and after the device announced itself. An announcement alone is not taken for a restart, because any station on the network can send one.
+
+Some restarts can't be told. A device without that property, or without a clock, gives no signal, and is subscribed again when its subscriptions are renewed. The same goes for a device that works out a new restart time for every answer: after four changes in a row the watch stops taking them for restarts, until the time stays the same. And a device that corrects the time once its clock was set gives one signal too many.
+
+If a second watch with other settings, or another program, saw the restart first, ask the watch to read the device's points again. It then finds the restart too.
+
 ## Before using COV for telemetry
 
 Define how your application represents missing data, detects stale values, handles reconnection, and re-establishes subscriptions. Qualify the selected device and network rather than assuming every implemented service works identically on every controller.

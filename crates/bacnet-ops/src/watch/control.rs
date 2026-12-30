@@ -533,6 +533,14 @@ impl WatchControl {
     /// once in 10 s. If it is, the points start again. If not, they have no
     /// update, and the hub asks again when it would have without the call.
     ///
+    /// **Whether the device restarted** is asked too, as far as it can be told
+    /// ([`Restarted`](super::Restarted)). If its restart time isn't the one
+    /// known here, every point of the device here is told
+    /// ([`restarted`](super::Update::restarted)) and subscribed again. If it
+    /// is, the subscriptions stay. Hubs of one client share nothing of what
+    /// they find: if another hub, or anything else, saw the device restart, call
+    /// this here for a watch that only subscribes, and may not have seen it.
+    ///
     /// A point that other watches hold too is read once for all of them, and
     /// each has the update.
     ///
@@ -545,7 +553,11 @@ impl WatchControl {
 
     /// Read those of `points` that the watch holds again, as
     /// [`read_again`](Self::read_again) does all of them: the count it holds.
-    /// One named twice counts once, and one not held not at all.
+    /// One named twice counts once, and one not held not at all. With the
+    /// points of a device that another hub, or anything else, saw restart, it
+    /// has this one find that too, tell all its points of that device and
+    /// subscribe them again; if the device's restart time didn't change, their
+    /// subscriptions stay.
     ///
     /// # Errors
     ///

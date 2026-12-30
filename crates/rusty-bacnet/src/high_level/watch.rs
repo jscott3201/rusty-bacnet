@@ -745,8 +745,11 @@ impl PyWatch {
     /// device answers for the watch's `instance`, a call has it asked at most
     /// as often whether the right one is back; the points start again if it
     /// is, and have no update if not. Nothing is sent for a point that is
-    /// `"gone"`. Raised when the call is made: TypeError or ValueError for a
-    /// bad argument, RuntimeError once the watch has ended.
+    /// `"gone"`. Whether the device restarted is asked too: if so, its points
+    /// are told (`WatchUpdate.restarted`) and subscribed again, also where
+    /// another watch with other settings found it and this one, which only
+    /// subscribes, didn't. Raised when the call is made: TypeError or
+    /// ValueError for a bad argument, RuntimeError once the watch has ended.
     #[pyo3(signature = (points=None))]
     fn read_again<'py>(
         &self,

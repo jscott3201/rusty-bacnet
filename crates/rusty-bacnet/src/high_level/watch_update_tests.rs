@@ -1,13 +1,13 @@
 //! A watch's states and reasons as Python reads them (#2561): every
 //! `State` by its name, and every `Why` as a `WatchReason`, its kind, the
 //! fields that kind carries and its line of text, an address it names
-//! shown in the link's form.
+//! shown in the link's form; and a restart of the device (#3233).
 
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{Binding, State, Why};
+use bacnet_ops::watch::{Binding, State, ToldBy, Why};
 
-use super::{PyWatchReason, state_name};
+use super::{PyWatchReason, state_name, told_by_name};
 
 /// A reason's kind, error, `to`, `watched`, `found`, `sender` and text.
 type Fields = (
@@ -254,4 +254,12 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
         assert_eq!(why.kind, "unconfirmed");
         assert!(why.text.starts_with(&format!("the device at {at} {says}")));
     }
+}
+
+#[test]
+fn what_told_of_a_restart_has_a_name() {
+    assert_eq!(told_by_name(ToldBy::Poll), "poll");
+    assert_eq!(told_by_name(ToldBy::IAm), "i-am");
+    let notified = told_by_name(ToldBy::RestartNotification);
+    assert_eq!(notified, "restart-notification");
 }

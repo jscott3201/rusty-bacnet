@@ -15245,6 +15245,10 @@ An `Update` (`#[non_exhaustive]`) carries:
   known) and `moved` (a following point's latest move the hub took, a
   `watch::Moved { from, to, when, count }`; `None` for a pinned point and before
   any move);
+- `restarted`, the latest restart of the device the hub found, a
+  `watch::Restarted { count, when, told_by, at }`: what was commanded there may
+  be lost (see "When a device restarts"); `None` before any, and from a device
+  whose restarts can't be told;
 - `state`, one `watch::State`: `Starting`, `Subscribed`, `Polled { why }`,
   `Unreachable { why }` or `Gone { why }`, where `why` is a `watch::Why`:
   `Refused` (the device said no; not asked again), `PollOnly` (the
@@ -15724,6 +15728,11 @@ with a new `updated` time, though its value be the same:
   goes when it would have without the call. So call after the right device was
   put back: the hub's own proof may be a minute away, or a poll interval if that
   is longer.
+- The time of the device's last restart is read too. If it changed, the points
+  are told (`Update::restarted`) and subscribed again; if not, their
+  subscriptions stay. One hub doesn't know what another of the same client
+  found, so call this for a hub that only subscribes when a second one, or
+  anything else, saw the device restart (see "When a device restarts").
 
 A front end that picks its own hub settings makes a `watch::hub::Hub` with
 its `WatchOptions` (`subscribe` included) and takes a `Watch` from it with
@@ -16100,29 +16109,67 @@ What this costs, and what it doesn't catch:
   request for it alone comes without the proof, and only sends it back into the
   batches.
 
-A watched device announcing itself again at its address, for its own
-instance, or sending a restart notification (process identifier 0, about
-its own Device object), may have restarted and lost its subscriptions.
-Its Time_Of_Device_Restart, read once when its points are first
-subscribed (one request a device), is read again then, once a lifetime at
-most: when it moved, its subscribed points are read and subscribed again
-(not within 30 s of the last time), and those polled after a failure
-(`NoAnswer`, `Full`, `Lapsed`, `Missing`) tried again, rather than at
-their next renewal or retry; unchanged, nothing more is sent. A read
-finding no such Device object learns nothing and asks the device its
-name, and one finding no such property is kept only for an instance an
-answer named, so a forged row can't turn restart reads off. The time a restart notification carries isn't taken, so a forged
-one costs one read at most a lifetime, and one from another device than
-the points' is ignored. A device without the property is sent nothing
-more, and like one whose restart time never moves (it has no clock), is
-recovered at its next renewal. So a Who-Is answered by every device
-costs a device with the property one read a lifetime, and one without it
-nothing. Each check waits up to 10 s, a part set by the device's address
-and the hub, so devices answering one Who-Is are asked one after
-another, and goes through the device's gate and the client's rate. A
-burst of announcements the hub's receiver fell behind on makes each
-device's scheduler read the discovery table at its address, which sends
-nothing.
+**When a device restarts (#3233).** A controller that restarted may have lost
+what was commanded, and its subscriptions. Each of its points then has one
+update whose `restarted` is a `watch::Restarted { count, when, told_by, at }`.
+`count` tells a new restart from the last, also to a consumer that fell behind;
+`when` is when the hub learnt of it. `at` is the `BACnetTimeStamp` that the
+device itself gives: by its own clock, which may be wrong, or a sequence number.
+`told_by` is what made the hub look: `ToldBy::Poll` (nothing but the hub itself:
+a poll, the read for a call of `read_again`, or one that the hub makes by itself
+later), `IAm` or `RestartNotification`.
+
+Only another Time_Of_Device_Restart than the one before counts, read by the hub
+itself. An I-Am or a restart notification alone tells nothing, as any station
+can send one, and the time that a notification carries isn't taken. The first
+reading only teaches the time.
+
+- **In polls.** A poll by ReadPropertyMultiple that asks which device answers
+  asks for the time beside that, at no request more, so a restart between two
+  polls shows in the second. So does a poll that only has check reads, or reads
+  that a call asked for. A device that answers with an error, or that fails a
+  request with it or finds it too large but takes the same without it, keeps its
+  polls: it is asked for the time alone, once an hour. So is one that leaves a
+  request with it unanswered, if it never answered one, or two in a row.
+- **Alone.** The time is read once by ReadProperty as the first point is
+  subscribed. It is read alone again after an I-Am for the points' instance at
+  their address, a restart notification from there or a call of `read_again`, if
+  no poll that asks for it is due within a minute: where every point is
+  subscribed, polls or checks are far apart, or the device takes ReadProperty
+  only. An announcement's read waits up to 10 s, a part set by the device's
+  address and the hub, so devices answering one Who-Is are asked one after
+  another. A minute after a restart the time is read once more, by a poll or
+  alone. Two reads for such cues are a minute apart at the least, then two, up
+  to a lifetime, and a minute again after a restart; what comes in between
+  shares the next. So forged announcements cost a read at that pace and tell
+  nothing. A read whose answer is lost goes again after the wait.
+- **The subscriptions.** The device's subscribed points are read and subscribed
+  again at once, and those polled after a failure (`NoAnswer`, `Full`, `Lapsed`,
+  `Missing`) tried again, rather than at their next renewal or retry. Within
+  30 s of the last time, or of the first subscription, they wait until that is
+  over; the restart is told at once.
+- **What the hub can't tell.** A device without the property, or without a clock
+  that moves, gives no restart, and its points are subscribed again at their
+  renewal. A device whose restart time moves by itself, as it works it out anew
+  for each answer, is like one without the property: if it restarts, its points
+  are subscribed again at their renewal, whether it announces itself or not. The
+  hub takes the first four such changes for restarts. From the fifth on it tells
+  nothing and reads the time once an hour, until two of those readings agree.
+  Two times less than 5 s apart are one restart, so a second more or less, or a
+  slow drift, tells nothing. A device that corrects its restart time once its
+  clock was set tells of one restart too many, which costs a look.
+- **Another hub.** Hubs of one client share nothing of what they find. If one of
+  them, or anything else, saw a device restart, call `read_again_of` with its
+  points on the other: that reads the time too, tells the points if it changed
+  and subscribes them again, and leaves the subscriptions if it didn't.
+
+A read finding no such Device object learns nothing and asks the device its
+name, and one finding no such property is kept only for an instance an answer
+named, so a forged row can't turn restart reads off. An announcement for another
+device than the points' is ignored. All of these reads go through the device's
+gate and the client's rate. A burst of announcements the hub's receiver fell
+behind on makes each device's scheduler read the discovery table at its address,
+which sends nothing.
 
 `CovSupport` (`Unknown`, `NotOffered`, `Offered`, `Accepted`, `Refused`;
 `#[non_exhaustive]`) says what is known of COV: `device.cov_support()` for

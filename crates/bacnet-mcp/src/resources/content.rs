@@ -9,7 +9,7 @@ use bacnet_ops::format::{self, RawRow};
 use bacnet_ops::label::kebab;
 use bacnet_ops::limits::charged;
 use bacnet_ops::watch::hub::{Phase, Snapshot, Source};
-use bacnet_ops::watch::{Watched, Why};
+use bacnet_ops::watch::{Restarted, ToldBy, Watched, Why};
 use bacnet_ops::{DeviceAddress, PropertyError, PropertyRef, Reading};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::sync::MutexExt;
@@ -178,6 +178,7 @@ pub(crate) fn point_body<T: TransportPort + 'static>(
             body["state"] = json!(state_name(snapshot.state));
             body["note"] = json!(snapshot.note);
             body["why"] = why_body(snapshot.why.as_ref());
+            body["restarted"] = restarted_body(snapshot.restarted.as_ref());
             body["seq"] = json!(snapshot.seq);
             body["age_ms"] = json!(
                 snapshot
@@ -193,6 +194,27 @@ pub(crate) fn point_body<T: TransportPort + 'static>(
         }
     }
     body
+}
+
+/// The latest restart of a watched point's device that the hub found (#3233):
+/// how many, how long ago, what made the hub look, and when the device says it
+/// was.
+fn restarted_body(restarted: Option<&Restarted>) -> Value {
+    let Some(restarted) = restarted else {
+        return Value::Null;
+    };
+    let age = restarted.when.elapsed().unwrap_or_default();
+    json!({
+        "count": restarted.count,
+        "age_ms": u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
+        "told_by": match restarted.told_by {
+            ToldBy::Poll => "poll",
+            ToldBy::IAm => "i-am",
+            ToldBy::RestartNotification => "restart-notification",
+            _ => "other",
+        },
+        "device_time": format::timestamp_text(&restarted.at),
+    })
 }
 
 /// Why a watched point isn't live, as data beside the note: its kind, with
@@ -566,4 +588,37 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
         })
         .collect();
     json!({ "entries": entries })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use bacnet_types::primitives::BACnetTimeStamp;
+
+    use super::*;
+
+    /// A restart as data (#3233): what a host needs to tell a new one, and when
+    /// the device says it was.
+    #[test]
+    fn a_restart_is_given_with_its_count_and_the_devices_time() {
+        assert_eq!(restarted_body(None), Value::Null);
+        for (told_by, name) in [
+            (ToldBy::Poll, "poll"),
+            (ToldBy::IAm, "i-am"),
+            (ToldBy::RestartNotification, "restart-notification"),
+        ] {
+            let restarted = Restarted {
+                count: 2,
+                when: SystemTime::now() - Duration::from_secs(90),
+                told_by,
+                at: BACnetTimeStamp::SequenceNumber(3),
+            };
+            let body = restarted_body(Some(&restarted));
+            assert_eq!(body["count"], json!(2));
+            assert_eq!(body["told_by"], json!(name));
+            assert_eq!(body["device_time"], json!("seq 3"));
+            assert!(body["age_ms"].as_u64().unwrap() >= 90_000, "{body}");
+        }
+    }
 }

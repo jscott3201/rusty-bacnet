@@ -33,6 +33,7 @@ from rusty_bacnet import (
     BacnetStateError,
     BACnetClient,
     BACnetServer,
+    BACnetTimeStamp,
     Device,
     EngineeringUnits,
     ObjectIdentifier,
@@ -43,6 +44,7 @@ from rusty_bacnet import (
     Watch,
     WatchMove,
     WatchReason,
+    WatchRestart,
     WatchUpdate,
 )
 
@@ -57,6 +59,8 @@ AI2 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 2)
 
 READ_PROPERTY = 12
 SUBSCRIBE_COV = 5
+
+TIME_OF_DEVICE_RESTART = 203
 
 
 def client(**keywords) -> BACnetClient:
@@ -77,23 +81,34 @@ async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
 
 class CovRelay(Relay):
     """The inventory tests' relay, which can also refuse SubscribeCOV with
-    a Reject for an unrecognized service, and be pointed at another
-    server (``server``)."""
+    a Reject for an unrecognized service, be pointed at another server
+    (``server``), and answer a ReadProperty of Time_Of_Device_Restart, which
+    the server doesn't have, with the sequence number ``restarts``."""
 
     def __init__(self, server: tuple[str, int]) -> None:
         super().__init__(server)
         self.refuse_cov = False
+        self.restarts: int | None = None
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         confirmed = len(data) > 9 and data[5] & 0x28 == 0 and data[6] >> 4 == 0
-        if self.refuse_cov and confirmed and data[9] == SUBSCRIBE_COV:
-            self.client = addr
-            self.services.append(SUBSCRIBE_COV)
-            reject = bytes([0x01, 0x00, 0x60, data[8], 9])
-            assert self.front is not None
-            self.front.sendto(b"\x81\x0a" + (len(reject) + 4).to_bytes(2, "big") + reject, addr)
-            return
-        super().datagram_received(data, addr)
+        service = data[9] if confirmed else None
+        if self.refuse_cov and service == SUBSCRIBE_COV:
+            self.reply(addr, service, bytes([0x60, data[8], 9]))
+        elif (self.restarts is not None and service == READ_PROPERTY
+                and data[15:] == bytes([0x19, TIME_OF_DEVICE_RESTART])):
+            stamp = bytes([0x3E, 0x19, self.restarts, 0x3F])
+            self.reply(addr, service, bytes([0x30, data[8], service]) + data[10:] + stamp)
+        else:
+            super().datagram_received(data, addr)
+
+    def reply(self, addr: tuple[str, int], service: int, apdu: bytes) -> None:
+        """Answer a request for ``service`` with ``apdu`` in the server's place."""
+        self.client = addr
+        self.services.append(service)
+        assert self.front is not None
+        length = (len(apdu) + 6).to_bytes(2, "big")
+        self.front.sendto(b"\x81\x0a" + length + b"\x01\x00" + apdu, addr)
 
     def point_at(self, address: str) -> None:
         host, port = address.rsplit(":", 1)
@@ -317,6 +332,34 @@ class LifetimeTests(Lab):
             self.assertIn(update.via, ("cov", "poll", "read"))
             self.assertNotEqual(update.state, "gone")
             await watch.close()
+
+    async def test_a_restart_that_a_call_finds_is_told_to_each_point(self) -> None:
+        # The device takes no ReadPropertyMultiple, so its restart time is
+        # read by itself: at the first subscription, and after a call.
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            live = set()
+            while len(live) < 2:
+                update = await next_where(watch, subscribed)
+                self.assertIsNone(update.restarted, "the first time only teaches it")
+                live.add(update.object_id.instance)
+            self.relay.restarts = 8
+            await watch.read_again()
+            told = {}
+            while len(told) < 2:
+                update = await next_where(watch, lambda u: u.restarted is not None)
+                told[update.object_id.instance] = update.restarted
+            for restarted in told.values():
+                self.assertIsInstance(restarted, WatchRestart)
+                self.assertEqual((restarted.count, restarted.told_by), (1, "poll"))
+                self.assertEqual(restarted.at, BACnetTimeStamp.sequence_number(8))
+                self.assertLess(abs(restarted.timestamp - time.time()), 60)
+                self.assertEqual(repr(restarted), 'WatchRestart(seq 8, told_by="poll")')
+                with self.assertRaises(TypeError):
+                    pickle.dumps(restarted)
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:
@@ -992,7 +1035,7 @@ class ChangeTests(Lab):
 
 
 class StubParityTests(unittest.TestCase):
-    CLASSES = ("Watch", "WatchUpdate", "WatchReason", "WatchMove")
+    CLASSES = ("Watch", "WatchUpdate", "WatchReason", "WatchMove", "WatchRestart")
 
     def test_every_public_member_matches_the_stub(self) -> None:
         for name in self.CLASSES:

@@ -18,13 +18,14 @@
 pub(crate) mod csv;
 pub(crate) mod sample;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bacnet_ops::format::timestamp_text;
 use bacnet_ops::label::{kebab, object_label};
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::target::AddressStyle;
@@ -34,6 +35,7 @@ use bacnet_ops::watch::hub::{
 use bacnet_ops::watch::{Binding, Moved, Point as WatchPoint, Watched, Why};
 use bacnet_ops::{Client, DeviceAddress};
 use bacnet_transport::port::TransportPort;
+use bacnet_types::primitives::BACnetTimeStamp;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
@@ -179,6 +181,8 @@ struct Row {
     started: bool,
     /// The device's latest move the row was told of.
     moved: Option<Moved>,
+    /// The restarts of the device the row was told of (#3233).
+    restarts: u64,
     /// Writes its values out with the format of its first read.
     writer: Writer,
 }
@@ -245,6 +249,7 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                         dropped: 0,
                         started: false,
                         moved: None,
+                        restarts: 0,
                         writer: Writer::new(point),
                     },
                 );
@@ -321,6 +326,7 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
         let mut samples = Vec::new();
         let mut gone = Vec::new();
         let mut moves = Vec::new();
+        let mut restarts = BTreeSet::new();
         let mut pinned = Vec::new();
         for (&id, row) in &mut self.rows {
             let snapshot = row.lease.snapshot();
@@ -346,6 +352,12 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                         moves.push(notice);
                     }
                 }
+            }
+            if let Some(restarted) = &snapshot.restarted
+                && restarted.count != row.restarts
+            {
+                row.restarts = restarted.count;
+                restarts.insert(restart_notice(&row.point.device_label(), &restarted.at));
             }
             let polled = snapshot.source == Some(hub::Source::Poll);
             let mut taken = Taken::default();
@@ -409,6 +421,10 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
             self.outbox.push_back(WatchEvent::Notice(format!(
                 "Device {device} moved from {from} to {to}; its watch rows follow it."
             )));
+        }
+        // One for a device, however many of its rows were told.
+        for notice in restarts {
+            self.outbox.push_back(WatchEvent::Notice(notice));
         }
         if !samples.is_empty() {
             samples.sort_by_key(|(_, sample)| sample.at);
@@ -542,6 +558,15 @@ pub(crate) async fn run<T: TransportPort + 'static>(
         log.close().await;
     }
     while closing.next().await.is_some() {}
+}
+
+/// What the list says of a restart of `device`, which gives the time `at` for
+/// it (#3233).
+fn restart_notice(device: &str, at: &BACnetTimeStamp) -> String {
+    let at = timestamp_text(at);
+    format!(
+        "Device {device} restarted ({at}, as it says itself): what was commanded there may be lost."
+    )
 }
 
 #[cfg(test)]

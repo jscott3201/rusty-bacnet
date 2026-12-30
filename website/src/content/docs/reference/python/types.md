@@ -945,7 +945,11 @@ is probed at most every 10 s for calls, and its points are read
 once it answers. While another device answers for the watch's
 `instance`, a call has it asked at most as often whether the right
 one is back; the points start again if it is, and have no update if
-not. Nothing is sent for a point that is `"gone"`. Raised: `TypeError` or
+not. Nothing is sent for a point that is `"gone"`. Whether the
+device restarted is asked too: if so, its points are told
+(`WatchUpdate.restarted`) and subscribed again, also where
+another watch with other settings found it and this one, which only
+subscribes, didn't. Raised: `TypeError` or
 `ValueError` for a bad argument, `BacnetStateError` (`state`
 `"closed"`, also a `RuntimeError`) once the watch has ended.
 
@@ -1016,6 +1020,7 @@ Properties:
 - `address: str`: Where the point is watched now, as text `BACnetClient.device` reads back: the watch's address, or, for a watch that follows its device, where the device answers now.
 - `instance: Optional[int]`: The device's instance, when known: the one a following watch follows, else the one the device at the address named, or the discovery table's.
 - `moved: Optional[WatchMove]`: For a watch that follows its device: the latest move the watch took (it watches the point at `moved.to`, which is `address`, since `moved.timestamp`); None before any move, and always for a watch of one address. A consumer that falls behind sees the latest move only: compare its `count` to tell a new one. The update a move makes is `"starting"`, with the value read before; values from the new address follow.
+- `restarted: Optional[WatchRestart]`: The latest restart of the point's device that the watch found (#3233): what was commanded there may be lost. Each point of the device has one update that tells of it. None before any, and always from a device whose restarts can't be told. A consumer that falls behind sees the latest only: compare its `count` to tell a new one.
 - `object_id: ObjectIdentifier`: The object.
 - `property_id: PropertyIdentifier`: The property whose value `value` is: Present\_Value for a point named by its object alone.
 - `array_index: Optional[int]`: The array element watched, None for the whole property.
@@ -1058,6 +1063,25 @@ Properties:
 - `to: str`: Where it answers now, as text `BACnetClient.device` reads back.
 - `count: int`: How many moves the watch has taken for the point, this one included: compare it to tell a new move.
 - `timestamp: float`: When the watch took the move, as POSIX seconds by the wall clock, as `time.time()`.
+
+## WatchRestart
+
+A restart of a watched point's device, as the watch took it (#3233):
+the device's Time\_Of\_Device\_Restart, which the watch read itself, isn't
+the one it read before. Frozen; refuses `copy` and `pickle`.
+
+Not every restart can be told: a device without that property, or
+without a clock that moves, gives none, nor does one whose restart time
+moves by itself, as it works it out anew for each answer (after four
+that are none). One that corrects its restart time once its clock was
+set gives one too many.
+
+Properties:
+
+- `count: int`: How many restarts the watch has taken for the point, this one included: compare it to tell a new one.
+- `timestamp: float`: When the watch learnt of it, as POSIX seconds by the wall clock, as `time.time()`.
+- `told_by: Literal["poll", "i-am", "restart-notification", "other"]`: What made the watch look: `"poll"` (nothing but the watch itself: a poll, a read that `Watch.read_again` asked for, or one that goes by itself later), `"i-am"` (the device announced itself) or `"restart-notification"`. An announcement alone is no restart, as any station can send one. `"other"` for one this version doesn't name.
+- `at: BACnetTimeStamp`: When the device restarted, as it says itself: by its own clock, which may be wrong, or as a sequence number.
 
 ## Discovered
 
