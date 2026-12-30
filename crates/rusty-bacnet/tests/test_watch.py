@@ -89,6 +89,7 @@ class CovRelay(Relay):
         super().__init__(server)
         self.refuse_cov = False
         self.restarts: int | None = None
+        self.restarts_read = 0
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         confirmed = len(data) > 9 and data[5] & 0x28 == 0 and data[6] >> 4 == 0
@@ -97,6 +98,7 @@ class CovRelay(Relay):
             self.reply(addr, service, bytes([0x60, data[8], 9]))
         elif (self.restarts is not None and service == READ_PROPERTY
                 and data[15:] == bytes([0x19, TIME_OF_DEVICE_RESTART])):
+            self.restarts_read += 1
             stamp = bytes([0x3E, 0x19, self.restarts, 0x3F])
             self.reply(addr, service, bytes([0x30, data[8], service]) + data[10:] + stamp)
         else:
@@ -333,6 +335,12 @@ class LifetimeTests(Lab):
             self.assertNotEqual(update.state, "gone")
             await watch.close()
 
+    async def device_restarts(self) -> None:
+        """The device restarts, once the watch knows the time of its last one:
+        it reads that after the points' subscriptions."""
+        await until(lambda: self.relay.restarts_read > 0, what="the first restart time")
+        self.relay.restarts += 1
+
     async def test_a_restart_that_a_call_finds_is_told_to_each_point(self) -> None:
         # The device takes no ReadPropertyMultiple, so its restart time is
         # read by itself: at the first subscription, and after a call.
@@ -346,7 +354,7 @@ class LifetimeTests(Lab):
                 update = await next_where(watch, subscribed)
                 self.assertIsNone(update.restarted, "the first time only teaches it")
                 live.add(update.object_id.instance)
-            self.relay.restarts = 8
+            await self.device_restarts()
             await watch.read_again()
             told = {}
             while len(told) < 2:
