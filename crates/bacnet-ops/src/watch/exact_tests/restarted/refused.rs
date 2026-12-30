@@ -4,6 +4,7 @@
 use bacnet_types::enums::{AbortReason, ErrorClass, ErrorCode, PropertyIdentifier};
 
 use super::super::bench::{Site, Timed, here};
+use super::cues::{alone, are_about};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
@@ -292,5 +293,145 @@ async fn a_lost_hourly_read_goes_once_more() {
             drop(told);
             bench.stop().await;
         }
+    }
+}
+
+/// An object of the points is gone, and the device fails each request for it
+/// whole. The time isn't why: the next poll goes without it, and an announced
+/// restart is told all the same. As the object is back, the time is in the
+/// polls again once one was answered whole.
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_fails_without_the_time_too_only_sets_it_aside() {
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| (unit.steady, unit.rpm) = (true, Rpm::AllOrNothing));
+        let bench = Bench::start(vec![unit], Some(N), polls()).await;
+        let mut told = polled(&bench, by, 3).await;
+        let from = Instant::now();
+        bench.world(|world| world.unit(N).missing = BTreeSet::from([3]));
+        told.after(300).await;
+        let timed = |from| {
+            let sent = bench.sent(from).into_iter();
+            sent.filter(|went| went.timed).count()
+        };
+        assert_eq!(timed(from), 1, "{by:?}: it costs one request");
+        for count in 1..=2 {
+            let from = Instant::now();
+            bench.world(restart);
+            bench.announce(N);
+            told.after(300).await;
+            let restarted = told.all_told(3, count).unwrap();
+            assert_eq!(restarted.told_by, ToldBy::IAm, "{by:?}");
+            are_about(&alone(&bench, from), &[0, 60], &format!("{by:?}"));
+            assert_eq!(timed(from), 0, "{by:?}");
+        }
+        let from = Instant::now();
+        bench.world(|world| world.unit(N).missing.clear());
+        while timed(from) == 0 {
+            told.after(1).await;
+            assert!(from.elapsed() < Duration::from_secs(HOUR), "{by:?}");
+        }
+        let sent = bench.sent(from);
+        let polls: Vec<_> = sent.iter().filter(|went| by.is_poll(went)).collect();
+        let asked: Vec<_> = polls.iter().map(|went| went.timed).collect();
+        assert_eq!(asked, [false, true], "{by:?}: {polls:?}");
+        bench.world(restart);
+        told.after(12).await;
+        let restarted = told.all_told(3, 3).unwrap();
+        assert_eq!(restarted.told_by, ToldBy::Poll, "{by:?}");
+        assert!(alone(&bench, from).is_empty(), "{by:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// The points ask for more than the device gives at once, so it finds each
+/// poll too large, with the time and without it, and they are read one by one.
+/// Only the first poll asks for the time, so none costs a request more for it.
+/// It is read alone for an I-Am, and an hour after its last answer.
+#[tokio::test(start_paused = true)]
+async fn a_device_whose_polls_are_too_large_gives_the_time_alone() {
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| (unit.steady, unit.most) = (true, 20));
+        let bench = Bench::start(vec![unit], Some(N), polls()).await;
+        let start = Instant::now();
+        let mut told = polled(&bench, by, 3).await;
+        bench.announce(N);
+        told.after(300).await;
+        assert_eq!(
+            told.all_told(3, 0),
+            None,
+            "{by:?}: it only teaches the time"
+        );
+        let from = Instant::now();
+        bench.world(restart);
+        bench.announce(N);
+        told.after(300).await;
+        let restarted = told.all_told(3, 1).unwrap();
+        assert_eq!(restarted.told_by, ToldBy::IAm, "{by:?}");
+        bench.world(restart);
+        told.after(HOUR - 360).await;
+        told.all_told(3, 1);
+        told.after(240).await;
+        let restarted = told.all_told(3, 2).unwrap();
+        assert_eq!(restarted.told_by, ToldBy::Poll, "{by:?}");
+        let hourly = 60 + HOUR;
+        are_about(&alone(&bench, from), &[0, 60, hourly, hourly + 60], "alone");
+        let timed = bench.sent(start).into_iter().filter(|went| went.timed);
+        assert_eq!(timed.count(), 1, "{by:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// What a size costs that a device starts to need, by the polls that are late
+/// until the hub knows it: the two that teach it, and those before that had the
+/// time, as nothing is learnt from them. That is one, or two if the device gave
+/// the time in a poll before.
+#[tokio::test(start_paused = true)]
+async fn a_size_is_learnt_one_or_two_late_polls_later_for_the_time() {
+    for by in By::BOTH {
+        for gave in [false, true] {
+            let what = format!("{by:?}, gave the time before: {gave}");
+            let unit = booted(1).with(|unit| unit.steady = true);
+            let bench = Bench::start(vec![unit], Some(N), polls()).await;
+            let mut told = Told::new(&bench, by, 12);
+            told.after(if gave { 25 } else { 5 }).await;
+            let from = Instant::now();
+            bench.world(|world| (world.unit(N).most, world.unit(N).drops) = (20, true));
+            told.after(600).await;
+            let sent = bench.sent(from).into_iter();
+            let late: Vec<_> = sent
+                .filter(|went| went.lost)
+                .map(|went| went.timed)
+                .collect();
+            let timed = if gave { 2 } else { 1 };
+            assert_eq!(late.len(), timed + 2, "{what}: {late:?}");
+            assert!(late[..timed].iter().all(|timed| *timed), "{what}: {late:?}");
+            assert!(!late[timed..].contains(&true), "{what}: {late:?}");
+            assert!(bench.client.rpm_limit(&here()).is_some(), "{what}");
+            drop(told);
+            bench.stop().await;
+        }
+    }
+}
+
+/// A device that gives the time alone, and leaves each poll with it
+/// unanswered. After each hourly read one poll asks for it, and is late: an
+/// answer to a read alone isn't one in a poll, which would cost a second.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_gives_the_time_only_alone_is_late_once_an_hour() {
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| unit.timed = Timed::Ignores);
+        let bench = Bench::start(vec![unit], Some(N), polls()).await;
+        let start = Instant::now();
+        let mut told = Told::new(&bench, by, 3);
+        told.after(3 * HOUR + 300).await;
+        let sent = bench.sent(start).into_iter();
+        let timed = sent.filter(|went| went.timed);
+        let timed: Vec<_> = timed.map(|went| (went.at - start).as_secs()).collect();
+        assert_eq!(timed.len(), 4, "{by:?}: {timed:?}");
+        assert_eq!(alone(&bench, start).len(), 3, "{by:?}");
+        drop(told);
+        bench.stop().await;
     }
 }

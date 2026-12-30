@@ -19,6 +19,10 @@
 //! (`a_check_never_answered_with_others_is_found_in_a_few_polls_of_its_group`
 //! has both). A half lost by chance costs a request more a poll for an hour.
 //!
+//! **A request that asked for the time** of the device's restart too
+//! ([`asked`](super::restarts)) is no miss, as the time may be why. That is one
+//! late poll more, or two if the device gave the time in a poll before.
+//!
 //! **How long a miss is known.** The second may come as late as the points
 //! are asked together again. So the first is kept for an hour, or for
 //! [`check_every`], two poll intervals and the time of one request with its
@@ -469,7 +473,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// End what is known of points of which one left the polls, or is read
     /// for other properties, and the misses that are over.
-    fn points_changed(&mut self) {
+    pub(super) fn points_changed(&mut self) {
         if self.splits.missed.is_empty() && self.splits.halved.is_empty() {
             return;
         }
@@ -499,6 +503,12 @@ impl<T: TransportPort + 'static> Device<T> {
     /// it.
     pub(super) fn split(&mut self, due: &mut [BatchRow<u32>]) {
         self.points_changed();
+        self.in_order(due);
+    }
+
+    /// The same by what is known of the points now, whether one left the
+    /// polls since or not.
+    pub(super) fn in_order(&self, due: &mut [BatchRow<u32>]) {
         if self.splits.halved.is_empty() && self.splits.missed.is_empty() {
             return;
         }

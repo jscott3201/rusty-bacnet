@@ -126,16 +126,14 @@ impl Row {
         checked.is_some_and(|checked| checked.elapsed() <= kept)
     }
 
-    /// `read`, which goes at `now` for a call, with the object's
-    /// COV_Increment if that `may` be asked for and the point is weighed by one
-    /// that isn't known.
-    pub(super) fn measuring(
-        &mut self,
-        mut read: BatchRow<u32>,
-        may: bool,
-        now: Instant,
-    ) -> BatchRow<u32> {
+    /// A poll checks the point at `now` for a call.
+    pub(super) fn checks_for_call(&mut self, now: Instant) {
         self.again.checked = Some(now);
+    }
+
+    /// `read`, which goes for a call, with the object's COV_Increment if that
+    /// `may` be asked for and the point is weighed by one that isn't known.
+    pub(super) fn measuring(&self, mut read: BatchRow<u32>, may: bool) -> BatchRow<u32> {
         let unknown = self.shared.increment.is_none()
             && by_increment(&self.shared.point)
             && self.shared.lock().reference.is_unmeasured();

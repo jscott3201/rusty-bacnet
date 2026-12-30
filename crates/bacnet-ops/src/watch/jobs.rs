@@ -41,7 +41,7 @@ use super::support::{CovSupport, NameAnswer, fills_table, refuses_service};
 use super::{Point, Watched, asks};
 use crate::client::batch::isolate::{self, Ask, Found, Isolated, Probes};
 use crate::client::batch::proof::Unproven;
-use crate::client::batch::{Asked, BatchRow, Cut, Missing, Rider, When, when};
+use crate::client::batch::{Asked, BatchRow, Cut, Missing, Rider, When, joined, when};
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{device_error, failed_locally, unreachable};
 pub(super) use crate::device::Answer;
@@ -665,9 +665,8 @@ pub(super) struct Polled {
     pub(super) unproven: Option<Unproven>,
     /// When the last value came, if the poll went on for the proof.
     pub(super) came: Option<When>,
-    /// What came of the time the device restarted at, if the poll asked for
-    /// it (#3233).
-    pub(super) time: Option<InPoll>,
+    /// What came of the time the device restarted at (#3233).
+    pub(super) time: InPoll,
 }
 
 /// The key of a poll's row, or a probe, that reads the Device object by the
@@ -763,6 +762,11 @@ pub(super) async fn poll<T: TransportPort + 'static>(
     let refused = refused.map(|read| std::mem::take(&mut read.read.riders_refused));
     let mut refused = refused.unwrap_or_default();
     let mut together = Vec::new();
+    let first = read
+        .as_ref()
+        .ok()
+        .and_then(|read| read.read.together.first());
+    let whole = (ask || proves) && first == Some(&(0..joined(&asked, room)));
     let size = read.as_ref().map_or(0, |read| read.read.answered);
     let unproven = read.as_ref().ok().and_then(|read| read.read.unproven);
     let came = read.as_ref().ok().and_then(|read| read.read.came);
@@ -789,7 +793,7 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         .and_then(|rows| rows.as_deref().ok())
         .and_then(named);
     let takes = (&refused[..], !client.refused_rpm(address));
-    let time = time::in_poll(&mut read_rows, takes, found.as_ref());
+    let time = time::in_poll(&mut read_rows, takes, found.as_ref(), whole);
     // Answered with no instance (an error, or left out), or its batch
     // failed with it and was asked again without it.
     let unnamed = match &identity {

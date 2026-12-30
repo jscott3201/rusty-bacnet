@@ -1,9 +1,16 @@
 //! A call for a read of points finds a restart that nothing announced, also of
 //! a hub that only subscribes (#3232).
 
+use bacnet_types::enums::{ErrorClass, ErrorCode};
+
 use super::super::super::hub::Hub;
 use super::super::super::test_cases::by_case;
+use super::super::bench::Timed;
+use super::cues::{alone, are_about};
 use super::*;
+use crate::device::test_bus::failure::Failure;
+
+const HOUR: u64 = 3600;
 
 /// A device that takes the reads as `rpm` says. By ReadProperty no poll says
 /// which device answers, so the time is read alone after the call.
@@ -180,3 +187,84 @@ async fn a_call_on_another_hub_finds_the_restart_that_one_found() {
         bench.stop().await;
     }
 }
+
+/// What became of the time in the poll for a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// The answer is lost, and the device never gave the time in a poll.
+    Lost,
+    /// The same, and it did.
+    LostOnce,
+    /// The device takes no request with it but one for it alone.
+    Refused,
+    /// It takes no request for one of the points either.
+    Failed,
+}
+
+/// The device restarts and nothing says so. The host has the points read again,
+/// and that poll `ends` without the time. The call is a cue all the same: the
+/// time is read alone after a wait, or by the hourly read if it is left out.
+async fn is_kept_as_a_cue((by, ends): (By, Ends)) {
+    let bench = Bench::start(vec![booted(1)], Some(N), options()).await;
+    let mut told = live(&bench, by, 3).await;
+    if ends == Ends::LostOnce {
+        read_again(&told);
+    }
+    told.after(60).await;
+    let from = Instant::now();
+    let mut lose = matches!(ends, Ends::Lost | Ends::LostOnce);
+    bench.meets(move |world, _| !(world.timed && std::mem::take(&mut lose)));
+    bench.world(|world| {
+        restart(world);
+        let unit = world.unit(N);
+        let error = Failure::Error(ErrorClass::DEVICE, ErrorCode::OTHER);
+        match ends {
+            Ends::Lost | Ends::LostOnce => {}
+            Ends::Refused => unit.timed = Timed::Fails(error),
+            Ends::Failed => {
+                unit.missing.insert(3);
+                unit.rpm = Rpm::AllOrNothing;
+            }
+        }
+    });
+    read_again(&told);
+    told.after(50).await;
+    let sent = bench.sent(from);
+    assert_eq!(sent.iter().filter(|went| went.timed).count(), 1);
+    assert_eq!(told.all_told(3, 0), None);
+    let read = match ends {
+        Ends::Lost | Ends::Refused => HOUR,
+        Ends::LostOnce | Ends::Failed => 60,
+    };
+    told.after(read + 75 - 50).await;
+    let restarted = told.all_told(3, 1).unwrap();
+    assert_eq!(restarted.told_by, ToldBy::Poll);
+    are_about(&alone(&bench, from), &[read, read + 60], "alone");
+    told.after(300).await;
+    let last = told.last();
+    assert!(last[..2].iter().all(|update| is_subscribed(&update.state)));
+    drop(told);
+    bench.stop().await;
+}
+
+const ENDS: [(By, Ends); 8] = [
+    (By::Address, Ends::Lost),
+    (By::Instance, Ends::Lost),
+    (By::Address, Ends::LostOnce),
+    (By::Instance, Ends::LostOnce),
+    (By::Address, Ends::Refused),
+    (By::Instance, Ends::Refused),
+    (By::Address, Ends::Failed),
+    (By::Instance, Ends::Failed),
+];
+
+by_case!(is_kept_as_a_cue in ENDS:
+    lost,
+    lost_of_an_instance,
+    lost_once,
+    lost_once_of_an_instance,
+    refused,
+    refused_of_an_instance,
+    failed,
+    failed_of_an_instance,
+);

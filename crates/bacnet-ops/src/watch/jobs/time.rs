@@ -53,46 +53,53 @@ pub(super) fn riding(place: &Place) -> BatchRow<u32> {
     time_row(device, true)
 }
 
-/// What came of the time that a poll asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What came of the time in a poll.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(in crate::watch) enum InPoll {
+    /// It wasn't asked.
+    #[default]
+    Unasked,
+    /// Nor was it here, and the device answered the first request whole, that
+    /// said which device it is.
+    Whole,
     /// Its encoded value.
     At(Vec<u8>),
     /// The device gave none, or failed the request with it and answered the
     /// same without.
     Refused,
-    /// Nothing that says anything of it: the request went unanswered, or the
-    /// device failed it without the time too.
+    /// The device failed the request with it, and the same without.
+    Failed,
+    /// Its request went unanswered.
     Lost,
 }
 
-/// What came of the time in a poll, `None` if it wasn't asked: its row, taken
-/// from the `rows` read, or what became of its request, as the riders
-/// `refused` and what was `found` of an unanswered one say. It is of the device
-/// that the same answer names or proves. A device that turned out to take no
-/// ReadPropertyMultiple, by `rpm`, wasn't asked for it.
+/// What came of the time in a poll: its row, taken from the `rows` read, or
+/// what became of its request, as the riders `refused` and what was `found` of
+/// an unanswered one say. It is of the device that the same answer names or
+/// proves. A device that turned out to take no ReadPropertyMultiple, by `rpm`,
+/// wasn't asked for it. `whole` says whether the poll's first request asked
+/// for that and was answered as it was sent.
 pub(super) fn in_poll(
     rows: &mut Vec<(u32, Result<Vec<RawRow>, Missing>)>,
     (refused, rpm): (&[Rider<u32>], bool),
     found: Option<&Found<u32>>,
-) -> Option<InPoll> {
+    whole: bool,
+) -> InPoll {
     if let Some(at) = rows.iter().position(|(key, _)| *key == TIME_ROW) {
         let value = rows.remove(at).1.ok().and_then(|mut rows| rows.pop());
-        return Some(match value {
+        return match value {
             Some((_, Ok(value))) => InPoll::At(value.to_vec()),
             _ => InPoll::Refused,
-        });
-    }
-    if let Some(rider) = refused.iter().find(|rider| rider.key == TIME_ROW) {
-        let lost = rpm.then_some(InPoll::Lost);
-        return if rider.blamed {
-            Some(InPoll::Refused)
-        } else {
-            lost
         };
     }
-    let lost = found.is_some_and(|found| found.asked_for(&TIME_ROW));
-    lost.then_some(InPoll::Lost)
+    match refused.iter().find(|rider| rider.key == TIME_ROW) {
+        Some(rider) if rider.blamed => InPoll::Refused,
+        Some(_) if rpm => InPoll::Failed,
+        Some(_) => InPoll::Unasked,
+        None if found.is_some_and(|found| found.asked_for(&TIME_ROW)) => InPoll::Lost,
+        None if whole => InPoll::Whole,
+        None => InPoll::Unasked,
+    }
 }
 
 /// A device's time, asked for alone.

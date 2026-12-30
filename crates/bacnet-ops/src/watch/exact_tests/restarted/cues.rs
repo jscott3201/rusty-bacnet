@@ -1,13 +1,17 @@
 //! What says that a device may have restarted, where no poll asks it for the
 //! time soon: the time is read alone, at a growing wait.
 
+use bacnet_types::enums::PropertyIdentifier;
+
+use super::super::super::hub::Reads;
+use super::super::super::test_cases::by_case;
 use super::*;
 
 const HOUR: u64 = 3600;
 
 /// When the requests from `from` on that ask for the time and nothing else
 /// went, in seconds since then.
-fn alone(bench: &Bench, from: Instant) -> Vec<u64> {
+pub(super) fn alone(bench: &Bench, from: Instant) -> Vec<u64> {
     let sent = bench.sent(from).into_iter();
     let alone = sent.filter(|went| went.asks.is_time());
     alone.map(|went| (went.at - from).as_secs()).collect()
@@ -521,6 +525,149 @@ async fn a_point_let_go_in_the_pause_is_not_subscribed_again() {
         assert_eq!(told.watch.control().remove([&gone]).unwrap(), 1);
         told.after(40).await;
         assert_eq!(bench.count(from, is_subscribe), 2, "{by:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// The device takes three properties at once, and its points are read for that
+/// many: by requests that nothing else fits in, or by ReadProperty. No poll
+/// asks for the time, however soon it is due, so an I-Am has it read alone.
+/// Points are polled, but for the first if one is `subscribed`: that one has
+/// taught the hub the time, and is subscribed again. Not here: requests that
+/// go unanswered with the question which device answers in them, as the time is
+/// left out for an hour after the first.
+async fn is_read_alone_where_no_poll_has_room((by, drops, subscribed): (By, bool, bool)) {
+    let options = WatchOptions {
+        reads: Reads {
+            object: vec![
+                PropertyIdentifier::PRESENT_VALUE,
+                PropertyIdentifier::STATUS_FLAGS,
+                PropertyIdentifier::UNITS,
+            ],
+            first: Vec::new(),
+            name: false,
+            ..polls().reads
+        },
+        subscribe: subscribed,
+        max_subscriptions: subscribed.then_some(1),
+        ..options()
+    };
+    let unit = booted(1).with(|unit| (unit.most, unit.drops, unit.steady) = (3, drops, true));
+    let bench = Bench::start(vec![unit], Some(N), options).await;
+    bench.renews_together();
+    let mut told = Told::new(&bench, by, 2);
+    told.after(600).await;
+    if !subscribed {
+        // The first reading only teaches the time.
+        bench.announce(N);
+        told.after(300).await;
+    }
+    assert_eq!(told.all_told(2, 0), None);
+    for count in 1..=3 {
+        let from = Instant::now();
+        bench.world(restart);
+        bench.announce(N);
+        told.after(12).await;
+        let restarted = told.all_told(2, count).unwrap();
+        assert_eq!(restarted.told_by, ToldBy::IAm);
+        let subscribes = bench.count(from, is_subscribe);
+        assert_eq!(subscribes, usize::from(subscribed));
+        told.after(300).await;
+        let polls = bench.sent(from);
+        assert!(polls.iter().all(|went| !went.timed), "no poll asks for it");
+        are_about(
+            &alone(&bench, from),
+            &[0, 60],
+            "for the I-Am and the change",
+        );
+    }
+    drop(told);
+    bench.stop().await;
+}
+
+const FULL: [(By, bool, bool); 6] = [
+    (By::Address, false, false),
+    (By::Instance, false, false),
+    (By::Instance, true, false),
+    (By::Address, false, true),
+    (By::Instance, false, true),
+    (By::Instance, true, true),
+];
+
+by_case!(is_read_alone_where_no_poll_has_room in FULL:
+    too_large,
+    too_large_of_an_instance,
+    unanswered_of_an_instance,
+    too_large_beside_a_subscription,
+    too_large_of_an_instance_beside_a_subscription,
+    unanswered_of_an_instance_beside_a_subscription,
+);
+
+/// A cue that comes while the time is out for the one before, read alone or in
+/// the poll for a call, isn't served by that answer: the device restarted
+/// after it gave that.
+#[tokio::test(start_paused = true)]
+async fn a_cue_while_the_time_is_out_is_not_served_by_it() {
+    for by in By::BOTH {
+        for called in [false, true] {
+            let what = format!("{by:?}, called: {called}");
+            let bench = Bench::start(vec![booted(1)], Some(N), options()).await;
+            let mut told = live(&bench, by, 2).await;
+            told.after(60).await;
+            bench.meets(|world, asks| {
+                if world.timed || asks.is_time() {
+                    world.turn.late = Duration::from_millis(800);
+                }
+                true
+            });
+            let from = Instant::now();
+            match called {
+                true => calls::read_again(&told),
+                false => bench.announce(N),
+            }
+            let asks = |went: &Went| went.timed || went.asks.is_time();
+            while !bench.sent(from).iter().any(asks) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let out = Instant::now();
+            bench.world(restart);
+            bench.announce(N);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(bench.sent(out).is_empty(), "{what}: one answer is out");
+            told.after(75).await;
+            let restarted = told.all_told(2, 1).unwrap();
+            assert_eq!(restarted.told_by, ToldBy::IAm, "{what}");
+            drop(told);
+            bench.stop().await;
+        }
+    }
+}
+
+/// An I-Am comes and the poll that was to serve it goes unanswered, as the
+/// device is off. It is there still, but nothing goes for it: the probes look
+/// for the device, and the time is told once that is back.
+#[tokio::test(start_paused = true)]
+async fn a_poll_that_a_silent_device_lost_has_nothing_read_alone() {
+    for by in By::BOTH {
+        let bench = Bench::start(vec![booted(1)], Some(N), polls()).await;
+        let mut told = polled(&bench, by, 2).await;
+        let from = Instant::now();
+        while bench.sent(from).is_empty() {
+            told.after(1).await;
+        }
+        let from = Instant::now();
+        bench.announce(N);
+        bench.world(|world| world.put(None));
+        told.after(1200).await;
+        assert!(bench.sent(from).iter().any(|went| went.timed), "{by:?}");
+        assert!(alone(&bench, from).is_empty(), "{by:?}");
+        bench.world(|world| {
+            restart(world);
+            world.put(Some(N));
+        });
+        told.after(120).await;
+        told.all_told(2, 1);
         drop(told);
         bench.stop().await;
     }
