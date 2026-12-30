@@ -16393,6 +16393,22 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   (#3290). A timeout of your own around the call limits it, and has to leave
   room for it. That timeout alone doesn't tell whether something was sent: note
   inside the future, just before its write, that it got there.
+- **A long unit behind a router** makes requests to other networks wait after it
+  (#3316). The time that it had the path is owed to the others on its network.
+  Until that is paid, requests that wait there have the places of the next unit
+  there, and go before those to other networks, and before a request to no single
+  device. So it is while a reader there goes on without a pause. At ten requests a
+  second, with every answer after 50 ms, a reader of a local device waited so
+  after one unit:
+
+  | Requests in the unit | Longest wait of the local reader |
+  |---|---|
+  | 40 | 2.5 to 3.1 seconds |
+  | 100 | 5.9 seconds |
+  | 1,000 | 56.5 seconds |
+
+  It is longer still if the unit's answers take longer than those of the reader
+  there. So keep units short, and split long work into several.
 - **The longest time.** `TogetherOptions::longest`, by default four times the
   client's APDU timeout with its retries, counts from when the unit has the
   gate and its first place, behind a router with the path free. After it the

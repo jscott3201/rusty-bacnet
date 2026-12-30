@@ -115,6 +115,26 @@ impl<T: TransportPort + 'static> Device<T> {
     /// requests: every other request to the device waits for it, so waiting
     /// for another task that asks the device waits until the longest time.
     ///
+    /// # What a long unit costs the others
+    ///
+    /// Behind a router the time that a unit had the path is owed to the other
+    /// requests on that network. Until it is paid, requests that wait there
+    /// have the places of the next unit there, and go before those to other
+    /// networks, and before a Who-Is or another request to no single device.
+    /// These wait until the time is paid, longer the longer the unit was. So
+    /// it is while a reader on that network goes on without a pause. At ten
+    /// requests a second, with every answer after 50 ms, a reader of a local
+    /// device waited so after one unit behind a router:
+    ///
+    /// | Requests in the unit | Longest wait of the local reader |
+    /// | --- | --- |
+    /// | 40 | 2.5 to 3.1 seconds |
+    /// | 100 | 5.9 seconds |
+    /// | 1,000 | 56.5 seconds |
+    ///
+    /// It is longer still if the unit's answers take longer than those of the
+    /// reader there. So keep units short, and split long work into several.
+    ///
     /// # The longest time
     ///
     /// [`TogetherOptions::longest`] after its device was held and its first

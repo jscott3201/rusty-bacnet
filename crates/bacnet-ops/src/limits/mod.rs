@@ -105,6 +105,12 @@ pub const METER_WINDOW_SECS: u64 = 10;
 /// 150 ms it had one a second for its own requests, renewals not counted, and
 /// 0.6 where the renewals there needed two.
 ///
+/// After a long unit behind a router, requests that wait on that network go
+/// before those to other networks until the time that the unit had the path is
+/// paid. The longer the unit, the longer the others wait: 56.5 seconds after
+/// one of 1,000 requests, at ten requests a second. So keep units short;
+/// [`Device::together`](crate::Device::together) has the figures.
+///
 /// Everything that shares these limits shares the turns: the
 /// [`Device`](crate::Device) handles and the watch hubs of one
 /// [`Client`](crate::Client). Those of two clients don't. A request made on
