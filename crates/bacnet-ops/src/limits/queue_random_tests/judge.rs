@@ -150,7 +150,8 @@ fn most_lost(asked: &[Asked], own: &Asked, now: Instant) -> usize {
 
 /// On the local network, at one rate: each place went to the one that the
 /// rules say. What waited since the same instant only may have come before
-/// the choice or after it, so nothing is said of that.
+/// the choice or after it, so nothing is said of that. It knows none without
+/// a turn.
 pub(super) fn judge_order(asked: &[Asked], what: &str) -> usize {
     let (mut owed, mut row) = (Count::default(), Count::default());
     // What is owed of the places since the last unit began.
@@ -285,7 +286,8 @@ pub(super) fn judge_order(asked: &[Asked], what: &str) -> usize {
                     let older = firsts().find(|other| other.asked < one.asked);
                     assert!(older.is_none(), "{}: {older:?} came before", what());
                 }
-                Kind::Own | Kind::Watch | Kind::Turnless | Kind::Renewal(..) => {
+                Kind::Turnless => unreachable!("{}", what()),
+                Kind::Own | Kind::Watch | Kind::Renewal(..) => {
                     assert!(
                         !later || row.most >= row_most && !between && may_hold_back,
                         "{}: a later one waits",
@@ -331,7 +333,8 @@ pub(super) fn judge_order(asked: &[Asked], what: &str) -> usize {
                 renewals.least += 1;
                 renewals.most += 1;
             }
-            Kind::Own | Kind::Watch | Kind::Turnless => renewals = Count::default(),
+            Kind::Own | Kind::Watch => renewals = Count::default(),
+            Kind::Turnless => unreachable!("no load that is judged here has any"),
             // The place after their three, which no other could have had.
             Kind::First | Kind::Later if !own_least && renewals.most >= RENEWALS => {
                 if !own_most {

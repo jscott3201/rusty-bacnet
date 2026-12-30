@@ -118,6 +118,24 @@ by_case!(
     ten_a_second,
 );
 
+/// It doesn't go too early either. One that comes just after a unit began
+/// waits for the rest of that, for the next unit, which goes before it, and
+/// for what that owes.
+#[tokio::test(start_paused = true)]
+async fn one_that_comes_as_a_unit_goes_on_waits_for_the_next() {
+    let (limits, books) = load(10, true);
+    tokio::time::sleep(10 * SECOND).await;
+    let units = || books.locked().units.clone();
+    let before = units().len();
+    while units().len() == before {
+        tokio::time::sleep(ms(1)).await;
+    }
+    limits.without_turn(Some(5)).await.unwrap();
+    let units = units();
+    assert_eq!(units.len(), before + 2, "one new unit went before it");
+    assert_eq!(units[before + 1].elapsed(), ms(600), "and all of that");
+}
+
 /// Of ten that come at once one goes before each new unit, beside a reader
 /// elsewhere that has the other places; without that more, for what the unit
 /// before owes. The units go on all the while.
@@ -283,33 +301,59 @@ async fn it_goes_before_a_unit_that_takes_an_owed_place() {
     assert_eq!(order(&limits, &line).await, [0, 1, 4, 5, 3, 2]);
 }
 
+/// A unit whose device is busy, in line before the one without a turn that
+/// goes in another unit's place, or after it; and the order they go in.
+const BUSY: [([One; 5], usize, [usize; 5]); 2] = [
+    (
+        [
+            One::Unit(5),
+            One::Own(0),
+            One::Unit(5),
+            One::Turnless(5),
+            One::Unit(0),
+        ],
+        4,
+        [0, 1, 3, 2, 4],
+    ),
+    (
+        [
+            One::Unit(5),
+            One::Own(0),
+            One::Unit(5),
+            One::Unit(0),
+            One::Turnless(5),
+        ],
+        3,
+        [0, 1, 4, 2, 3],
+    ),
+];
+
 /// One goes in the place of a unit. A younger unit, whose device is busy,
 /// claims that a second after its own turn came, and not after that place.
-#[tokio::test(start_paused = true)]
-async fn a_younger_unit_claims_its_device_no_sooner_for_it() {
+async fn a_younger_unit_claims_its_device_no_sooner_for_it(
+    (line, busy, order_of_them): ([One; 5], usize, [usize; 5]),
+) {
     let limits = Arc::new(RequestLimits::new(10));
-    let busy = at(0, 200);
-    let gate = limits.device_gate(&busy);
-    let _out = gate.permit().acquire_owned().await;
+    let gate = limits.device_gate(&at(0, busy as u32));
+    let out = gate.permit().acquire_owned().await;
     let from = Instant::now();
-    let line = {
+    let all = {
         let limits = Arc::clone(&limits);
-        let line = [One::Unit(5), One::Own(0), One::Unit(5), One::Turnless(5)];
         tokio::spawn(async move { order(&limits, &line).await })
     };
-    // They are in line, and it comes after them.
-    tokio::time::sleep(ms(10)).await;
-    let younger = tokio::spawn(async move {
-        let unit = async { limits.turn(&busy).await.map(drop) };
-        limits.together(&busy, SECOND, unit).await
-    });
     while !gate.claimed() {
         tokio::time::sleep(ms(10)).await;
         assert!(from.elapsed() < 10 * SECOND, "it claims its device");
     }
-    assert_eq!(line.await.unwrap(), [0, 1, 3, 2]);
-    // The four took their places after 100 to 400 ms.
+    // The others took their places after 100 to 400 ms.
     let claimed = from.elapsed();
     assert!((ms(1_500)..=ms(1_510)).contains(&claimed), "{claimed:?}");
-    assert!(!younger.is_finished(), "its device isn't free");
+    drop(out);
+    assert_eq!(all.await.unwrap(), order_of_them);
 }
+
+by_case!(
+    a_younger_unit_claims_its_device_no_sooner_for_it in BUSY:
+    last_in_line,
+    between_the_two,
+);
