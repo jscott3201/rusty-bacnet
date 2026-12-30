@@ -12,6 +12,8 @@ use crate::tui::watched::WatchEvent;
 
 const SECOND: u32 = 101;
 const SECOND_MAC: [u8; 6] = [10, 0, 0, 101, 0xBA, 0xC0];
+const THIRD: u32 = 102;
+const THIRD_MAC: [u8; 6] = [10, 0, 0, 102, 0xBA, 0xC0];
 
 /// The lab device as `instance` at 10.0.0.`octet`, that counts its restarts.
 fn counting(octet: u8, instance: u32) -> Server {
@@ -176,6 +178,90 @@ async fn devices_that_restart_together_are_told_together() {
     let text = format!("{footers}{screen}\n{}\n", lines.join("\n"));
     assert_snapshot!("watch_restarts_80x24", text);
     site.stop().await;
+}
+
+/// At 80 columns the line under the table names the selected row, subscribed or
+/// polled, as before its device restarted: when the restart was noticed is on
+/// one of its own.
+#[tokio::test(start_paused = true)]
+async fn the_line_under_the_table_names_a_row_that_restarted() {
+    let mut polled = counting(101, SECOND);
+    (polled.quirks.refuse_rpm, polled.quirks.refuse_cov) = (true, true);
+    let servers = vec![counting(100, LAB), polled];
+    let options = options(300, 10, 0);
+    let mut site = Site::start_with_options(servers, ClientLimits::default(), options).await;
+    site.who_is("", 2).await;
+    command(&mut site, "watch 100 ai:1").await;
+    command(&mut site, "watch 101 ai:1").await;
+    settle(&mut site).await;
+    let sources = sources(&site);
+    assert!(is_cov(&sources[0]) && !is_cov(&sources[1]), "{sources:?}");
+    let before = watch_screen(&mut site, 80, 24);
+    assert!(!before.contains("noticed"), "{before}");
+    // Polled by ReadProperty, the first announcement only teaches its time.
+    site.hub.announce(&SECOND_MAC, SECOND);
+    site.run_for(Duration::from_secs(120)).await;
+    restart(&site, &LAB_MAC, LAB);
+    restart(&site, &SECOND_MAC, SECOND);
+    site.run_for(Duration::from_secs(200)).await;
+    let mut text = String::new();
+    for (row, key) in [(0, KeyCode::Up), (1, KeyCode::Down)] {
+        site.press(key).await;
+        assert_eq!(site.app.watch.selected(), row);
+        text.push_str(&watch_screen(&mut site, 80, 24));
+    }
+    assert_snapshot!("watch_restarted_rows_80x24", text);
+    site.stop().await;
+}
+
+/// The next notice names a device whose restart was found within the minute as
+/// long as one of its rows is there.
+#[tokio::test(start_paused = true)]
+async fn a_device_whose_last_row_is_removed_leaves_the_notice() {
+    let servers = [(100, LAB), (101, SECOND), (102, THIRD)];
+    let servers = servers.map(|(octet, instance)| counting(octet, instance));
+    let mut site = watching(servers.into(), 2).await;
+    site.press(KeyCode::Char('3')).await;
+    while site.app.watch.selected() > 0 {
+        site.press(KeyCode::Up).await;
+    }
+    let seconds = Duration::from_secs(15);
+    restart(&site, &LAB_MAC, LAB);
+    let told = notices(&mut site, seconds).await;
+    assert_eq!(told, ["Device 100 restarted: commands may be lost."]);
+    site.press(KeyCode::Char('x')).await;
+    restart(&site, &SECOND_MAC, SECOND);
+    let told = notices(&mut site, seconds).await;
+    let both = "2 devices restarted, commands may be lost: 101, 100";
+    assert_eq!(told, [both]);
+    site.press(KeyCode::Char('x')).await;
+    let rows = site.app.watch.rows();
+    assert!(rows.iter().all(|row| row.point.device != LAB));
+    restart(&site, &THIRD_MAC, THIRD);
+    let told = notices(&mut site, seconds).await;
+    let both = "2 devices restarted, commands may be lost: 102, 101";
+    assert_eq!(told, [both]);
+    site.stop().await;
+}
+
+/// A device whose rows are all subscribed restarts and doesn't say so: the list
+/// finds that once a Who-Is has the device announce itself, also of a device
+/// that takes no ReadPropertyMultiple.
+#[tokio::test(start_paused = true)]
+async fn a_who_is_finds_a_restart_that_nothing_announced() {
+    for refuse_rpm in [false, true] {
+        let mut server = counting(100, LAB);
+        server.quirks.refuse_rpm = refuse_rpm;
+        let mut site = watching(vec![server], 2).await;
+        site.hub
+            .quirks(&LAB_MAC, |quirks| quirks.restarts = Some(2));
+        let quiet = notices(&mut site, Duration::from_secs(600)).await;
+        assert_eq!(quiet, [""; 0], "{refuse_rpm}");
+        site.who_is("", 1).await;
+        let told = notices(&mut site, Duration::from_secs(15)).await;
+        assert_eq!(told, ["Device 100 restarted: commands may be lost."]);
+        site.stop().await;
+    }
 }
 
 /// The footer at 80 columns has the whole notice for one device, whatever its

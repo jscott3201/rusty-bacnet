@@ -337,6 +337,14 @@ fn detail_line(row: &WatchRow, source: String, width: usize, theme: &Theme) -> V
     spans
 }
 
+/// The line below that for a `row` whose device restarted (#3233), `age` after
+/// the list came to know of it. When it was is the device's to say, by its own
+/// clock: the log has that.
+fn restart_line(row: &WatchRow, age: String) -> String {
+    let device = row.point.device_label();
+    format!(" restart of device {device} noticed {age} ago: commands may be lost")
+}
+
 /// The watch screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     let mut block = Block::bordered()
@@ -362,8 +370,15 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
         frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
         return;
     }
-    let [table_area, detail] =
-        Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).areas(inner);
+    // One line more once a device of the list restarted, whichever row is
+    // selected: the table keeps its height as the selection moves.
+    let noted = u16::from(rows.iter().any(|row| row.restarted.is_some()));
+    let [table_area, detail, note] = Layout::vertical([
+        Constraint::Min(2),
+        Constraint::Length(1),
+        Constraint::Length(noted),
+    ])
+    .areas(inner);
     let texts: Vec<Vec<String>> = rows
         .iter()
         .map(|row| COLUMNS.iter().map(|c| cell(row, app, *c)).collect())
@@ -415,12 +430,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             Source::Polled(reason) => format!("polled: {reason}"),
             Source::Failed(error) => error.clone(),
         };
-        let text = match row.restarted {
-            Some(at) => format!("device restarted {} ago; {text}", age_label(app.now, at)),
-            None => text,
-        };
         let line = Line::from(detail_line(row, text, usize::from(detail.width), theme));
         frame.render_widget(Paragraph::new(line), detail);
+        if let Some(at) = row.restarted {
+            let line = Line::styled(restart_line(row, age_label(app.now, at)), theme.warn());
+            frame.render_widget(Paragraph::new(line), note);
+        }
     }
 }
 

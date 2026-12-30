@@ -24,8 +24,8 @@ expression: text
 "│                                                                              │"
 "│                                                                              │"
 "│                                                                              │"
-"│                                                                              │"
-"│ device restarted 28s ago; COV, lifetime 300 s, renewed before it runs out    │"
+"│ COV, lifetime 300 s, renewed before it runs out · analog-input 1, Zone Temp  │"
+"│ restart of device 100 noticed 28s ago: commands may be lost                  │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
 " x remove  :watch DEV OBJ  Esc back  ? help  q quit                             "
 

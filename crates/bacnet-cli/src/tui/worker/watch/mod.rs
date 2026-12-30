@@ -223,10 +223,15 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
 
     /// Drop a row. The hub cancels what the point holds once its last
     /// lease goes; what waited for its first read is lost with it, and
-    /// counted.
+    /// counted. No notice names its device any more if it was the last.
     fn remove(&mut self, id: RowId) {
         if let Some(row) = self.rows.remove(&id) {
             self.sink.add_dropped(row.writer.held());
+            let device = row.point.device_label();
+            let mut others = self.rows.values();
+            if others.all(|row| row.point.device_label() != device) {
+                self.restarts.forget(&device);
+            }
         }
     }
 

@@ -1,7 +1,8 @@
 //! What the list says of watched devices that restarted (#3233): a line in the
 //! log for each, with the time that it gives, and one notice in the footer. A
 //! notice replaces the one before it and is gone in seconds, so it names every
-//! device that restarted lately: after a power cut they come back one by one.
+//! device that restarted lately and still has a row: after a power cut they come
+//! back one by one.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -10,17 +11,23 @@ use bacnet_ops::format::timestamp_text;
 use bacnet_types::primitives::BACnetTimeStamp;
 use tokio::time::Instant;
 
-/// Devices whose restarts were found no further apart are named in one notice.
-const TOGETHER: Duration = Duration::from_secs(60);
+/// How long after its last restart was found a device is named in the notices.
+const LATELY: Duration = Duration::from_secs(60);
 
-/// The devices that restarted lately.
-#[derive(Debug, Default)]
-pub(super) struct Restarts {
-    /// Each by its label with the time that it gave, the last first.
-    devices: Vec<(String, BACnetTimeStamp)>,
-    /// When the last was found.
-    last: Option<Instant>,
+/// A device that restarted lately.
+#[derive(Debug)]
+struct Device {
+    /// As the list names it.
+    label: String,
+    /// The time that it gave.
+    at: BACnetTimeStamp,
+    /// When that was found.
+    found: Instant,
 }
+
+/// The devices that restarted lately, the last first.
+#[derive(Debug, Default)]
+pub(super) struct Restarts(Vec<Device>);
 
 impl Restarts {
     /// Rows were told by `now` that these devices restarted, each at the time
@@ -31,31 +38,33 @@ impl Restarts {
         restarted: BTreeMap<String, BACnetTimeStamp>,
         now: Instant,
     ) -> Option<String> {
-        if self.last.is_some_and(|last| now - last > TOGETHER) {
-            self.devices.clear();
-        }
+        let devices = &mut self.0;
+        devices.retain(|device| now - device.found <= LATELY);
         let mut news = false;
-        for told in restarted {
-            if self.devices.contains(&told) {
+        for (label, at) in restarted {
+            let mut known = devices.iter();
+            if known.any(|device| device.label == label && device.at == at) {
                 continue;
             }
-            let (device, at) = &told;
-            let at = timestamp_text(at);
-            tracing::info!("device {device} restarted ({at}, as it says itself)");
-            self.devices.retain(|(known, _)| known != device);
-            self.devices.insert(0, told);
+            let text = timestamp_text(&at);
+            tracing::info!("device {label} restarted ({text}, as it says itself)");
+            devices.retain(|device| device.label != label);
+            let found = now;
+            devices.insert(0, Device { label, at, found });
             news = true;
         }
-        news.then(|| {
-            self.last = Some(now);
-            self.notice()
-        })
+        news.then(|| self.notice())
+    }
+
+    /// The list has no row of the device `label` any more.
+    pub(super) fn forget(&mut self, label: &str) {
+        self.0.retain(|device| device.label != label);
     }
 
     /// Short enough for the footer at 80 columns, which cuts the end: with
     /// several devices that is the last of their names.
     fn notice(&self) -> String {
-        let names: Vec<&str> = self.devices.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = self.0.iter().map(|device| device.label.as_str()).collect();
         match names.as_slice() {
             [device] => format!("Device {device} restarted: commands may be lost."),
             names => format!(
