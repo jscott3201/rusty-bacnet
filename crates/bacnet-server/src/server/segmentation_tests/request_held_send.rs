@@ -619,3 +619,56 @@ async fn a_count_left_over_from_an_earlier_transfer_is_dropped() {
     lab.quiet().await;
     lab.server.stop().await.unwrap();
 }
+
+/// A sends its first window without waiting, and sends it all again in time,
+/// behind a reply to B that is held past A's silence. The loop can't tell that
+/// from a new request, so it opens a new transfer: the repeated segments fill
+/// it, and the request is whole.
+#[tokio::test(start_paused = true)]
+async fn a_first_window_repeated_during_a_hold_starts_its_transfer_again() {
+    let mut lab = lab().await;
+    let chunks = write("the window again", 4);
+    let send = |seq| segment_at(3, 1, seq, &chunks);
+    for seq in 0..3 {
+        lab.from(&A, &send(seq)).await;
+    }
+    lab.acknowledged(0).await;
+    lab.hold().await;
+    tokio::time::sleep(TSEG).await;
+    for seq in 0..3 {
+        lab.from(&A, &send(seq)).await;
+    }
+    tokio::time::sleep(5 * TSEG).await;
+    lab.link.release_sends(1);
+    lab.acknowledged(0).await;
+    lab.from(&A, &send(3)).await;
+    lab.acknowledged(3).await;
+    lab.written(&A, 1, "the window again").await;
+    lab.quiet().await;
+    lab.server.stop().await.unwrap();
+}
+
+/// A first segment waits behind a held turn, and its transfer isn't due by the
+/// time it is taken: it is the repeat it always was, and what is saved stays.
+#[tokio::test(start_paused = true)]
+async fn a_counted_first_segment_of_a_live_transfer_is_a_repeat() {
+    let mut lab = lab().await;
+    let chunks = write("saved through the count", 4);
+    let send = |seq| segment_at(3, 1, seq, &chunks);
+    lab.from(&A, &send(0)).await;
+    lab.acknowledged(0).await;
+    lab.from(&A, &send(1)).await;
+    lab.from(&A, &send(2)).await;
+    lab.hold().await;
+    tokio::time::sleep(TSEG).await;
+    lab.from(&A, &send(0)).await;
+    tokio::time::sleep(2 * TSEG).await;
+    lab.link.release_sends(1);
+    settle().await;
+    lab.nothing_new();
+    lab.from(&A, &send(3)).await;
+    lab.acknowledged(3).await;
+    lab.written(&A, 1, "saved through the count").await;
+    lab.quiet().await;
+    lab.server.stop().await.unwrap();
+}

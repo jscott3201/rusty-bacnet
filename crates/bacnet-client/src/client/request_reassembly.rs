@@ -58,8 +58,10 @@
 //! An Abort brings no time along: its requester has given up and may already
 //! use the invoke ID for another request, which an Abort for the old one
 //! would end. For the same reason, a first segment ends its own transfer
-//! without a word if that was due when the segment came (#3277). If it wasn't
-//! due, the segment is a repeat, and the transfer keeps what it has saved.
+//! without a word if that is due (#3277). Due means now, when the task takes
+//! the segment, not when it came: a new request joined to the old transfer
+//! would mix the two. In a transfer that isn't due the segment is a repeat,
+//! and what is saved stays.
 //!
 //! The Aborts of transfers that end go out one after another, up to
 //! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)
@@ -349,14 +351,16 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     arrived,
                 } => {
                     // A requester that uses its invoke ID again hears
-                    // nothing of the request it gave up (#3277).
+                    // nothing of the request it gave up (#3277). By the time
+                    // now: by `arrived` the old one could still be open, and
+                    // the new request would be joined to it.
                     if request.sequence_number.unwrap_or(0) == 0 {
                         table.lock().forget_due(
                             &source_mac,
                             source_network.as_ref(),
                             request.invoke_id,
                             reply.route().provenance(),
-                            arrived,
+                            now(),
                         );
                     }
                     Self::end_due(&link, &table, arrived).await;

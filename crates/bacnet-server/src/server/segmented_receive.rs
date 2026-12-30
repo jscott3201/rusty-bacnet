@@ -19,63 +19,6 @@ use bacnet_network::layer::ReceivedApdu;
 use bacnet_network::response_route::ResponseRoute;
 
 impl<T: TransportPort + 'static> BACnetServer<T> {
-    /// At the top of a turn, with a transfer open: end what is due, by the
-    /// beginning that goes for the next frame ([`held_turns`](super::held_turns)),
-    /// and send the Aborts that takes. The table gives up every due transfer,
-    /// and its saved segments, before the first Abort awaits. The dispatch
-    /// loop owns this future, so a stop cancels it.
-    ///
-    /// Returns whether the next frame is a counted one.
-    pub(super) async fn end_due_before_turn<A: Apdus>(
-        network: &Arc<NetworkLayer<T>>,
-        receivers: &mut SegmentedRequests,
-        turns: &mut HeldTurns,
-        apdus: &mut A,
-    ) -> bool {
-        let now = held_turns::now();
-        turns.end(apdus.queued(), now);
-        let expired = receivers.expire(turns.next_began().unwrap_or(now));
-        if !expired.is_empty() {
-            turns.begin(now);
-            Self::abort_expired(network, expired).await;
-            turns.end(apdus.queued(), held_turns::now());
-        }
-        !receivers.is_empty() && turns.next_began().is_some()
-    }
-
-    /// Before a frame is read, with a transfer open: its turn begins, and
-    /// what is due by the time that goes for the frame ends first. The
-    /// transfer a first segment replaces ends without an Abort.
-    pub(super) async fn end_due_before_frame(
-        network: &Arc<NetworkLayer<T>>,
-        receivers: &mut SegmentedRequests,
-        turns: &mut HeldTurns,
-        received: &ReceivedApdu,
-    ) {
-        let now = held_turns::now();
-        turns.begin(now);
-        let at = turns.take().unwrap_or(now);
-        if let Some(invoke_id) = first_segment(received) {
-            receivers.forget_due(
-                &received.source_mac,
-                received.source_network.as_ref(),
-                invoke_id,
-                received.provenance.clone(),
-                now,
-            );
-        }
-        Self::reap_expired_requests(network, receivers, at).await;
-    }
-
-    /// End every transfer due at `at`, and send the Aborts that takes.
-    pub(super) async fn reap_expired_requests(
-        network: &Arc<NetworkLayer<T>>,
-        receivers: &mut SegmentedRequests,
-        at: Instant,
-    ) {
-        Self::abort_expired(network, receivers.expire(at)).await;
-    }
-
     /// Send an Abort (OTHER) along each expired transfer's opening route; a
     /// failed send leaves the rest to go.
     pub(super) async fn abort_expired(network: &Arc<NetworkLayer<T>>, expired: Vec<Opening>) {
@@ -388,12 +331,78 @@ pub(super) async fn wait_receive_deadline(receivers: &SegmentedRequests) {
     }
 }
 
-/// The next counted frame ([`held_turns`](super::held_turns)), if there is
-/// one, without waiting for it. Cancel safe: this waits only before it takes
-/// anything, when the task has used up its turn on the runtime.
-pub(super) async fn next_counted<A: Apdus>(apdus: &mut A) -> Option<ReceivedApdu> {
-    tokio::task::consume_budget().await;
-    apdus.try_recv()
+/// At the top of a turn, with a transfer open: end what is due, by the
+/// beginning that goes for the next frame ([`held_turns`](super::held_turns)).
+/// The table gives up every due transfer, and its saved segments, before the
+/// first Abort awaits. Aborts to send make a turn of their own, which begins
+/// here.
+///
+/// Out of line and not `async`, as is [`due_before_frame`]: the loop is laid
+/// out without them, and its plain path doesn't pay for them.
+#[cold]
+#[inline(never)]
+pub(super) fn due_before_turn(
+    receivers: &mut SegmentedRequests,
+    turns: &mut HeldTurns,
+    queued: usize,
+) -> Vec<Opening> {
+    let now = held_turns::now();
+    turns.end(queued, now);
+    let expired = receivers.expire(turns.next_began().unwrap_or(now));
+    if !expired.is_empty() {
+        turns.begin(now);
+    }
+    expired
+}
+
+/// Before a frame is read, with a transfer open: its turn begins, and what is
+/// due by the time that goes for the frame ends. The transfer that a first
+/// segment replaces ends without an Abort.
+#[cold]
+#[inline(never)]
+pub(super) fn due_before_frame(
+    receivers: &mut SegmentedRequests,
+    turns: &mut HeldTurns,
+    received: &ReceivedApdu,
+) -> Vec<Opening> {
+    let now = held_turns::now();
+    turns.begin(now);
+    let at = turns.take().unwrap_or(now);
+    // By the time now, not `at`, by which the old transfer could still be
+    // open, and the new request would be joined to it.
+    if let Some(invoke_id) = first_segment(received) {
+        receivers.forget_due(
+            &received.source_mac,
+            received.source_network.as_ref(),
+            invoke_id,
+            received.provenance.clone(),
+            now,
+        );
+    }
+    receivers.expire(at)
+}
+
+/// The next counted frame ([`held_turns`](super::held_turns)), or `None` when
+/// the queue has none left, without waiting for one. Every notification that
+/// has finished is joined first; `open` is cleared once they are closed.
+///
+/// Cancel safe: this waits only before it takes a frame, when the task has
+/// used up its turn on the runtime.
+pub(super) async fn next_counted<A: Apdus>(
+    notifications: &NotificationTransactions,
+    open: &mut bool,
+    apdus: &mut A,
+) -> Option<ReceivedApdu> {
+    loop {
+        tokio::select! {
+            biased;
+            result = notifications.join_next(), if *open => {
+                *open = result.is_some();
+                NotificationTransactions::observe(result);
+            }
+            () = tokio::task::consume_budget() => return apdus.try_recv(),
+        }
+    }
 }
 
 /// The invoke ID of a first segment addressed to this device.

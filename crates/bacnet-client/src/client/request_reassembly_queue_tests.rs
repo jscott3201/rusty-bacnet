@@ -380,30 +380,33 @@ async fn a_transfers_clocks_start_once_its_acknowledgement_is_sent() {
 async fn a_new_request_under_the_same_invoke_id_draws_no_abort_for_the_old_one() {
     // Four segment timeouts are 20 s: the 16 s without progress come first,
     // and they end a transfer with an Abort.
-    let mut lab = lab_timed(true, None, 5_000).await;
-    let mut events = lab.client.cov_notifications();
-    let _given_up = opened(&mut lab, 1..2, 2).await;
-    held_in_a_send_to_another_peer(&mut lab).await;
-    let data = cov_body(65);
-    let new = segments(1, COV, &data, data.len().div_ceil(2), 1);
-    comes_after(&mut lab, 17_000, &new[0]).await;
-    released(&mut lab).await;
+    // The new one comes after that, or before it and is taken after it.
+    for (comes, held_on) in [(17_000, 0), (15_000, 2_000)] {
+        let mut lab = lab_timed(true, None, 5_000).await;
+        let mut events = lab.client.cov_notifications();
+        let _given_up = opened(&mut lab, 1..2, 2).await;
+        held_in_a_send_to_another_peer(&mut lab).await;
+        let data = cov_body(65);
+        let new = segments(1, COV, &data, data.len().div_ceil(2), 1);
+        comes_after(&mut lab, comes, &new[0]).await;
+        tokio::time::sleep(Duration::from_millis(held_on)).await;
+        released(&mut lab).await;
 
-    segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
-    lab.from(&PEER, &new[1]).await;
-    segment_ack(lab.next(&PEER).await, 1, 1, false, 1);
-    simple_ack(lab.next(&PEER).await, 1, COV);
-    let event = events.try_recv().unwrap();
-    assert_eq!(event.subscriber_process_identifier(), 65);
-    lab.quiet().await;
-    assert!(events.try_recv().is_err(), "only the new one is delivered");
-    lab.client.stop().await.unwrap();
+        segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+        lab.from(&PEER, &new[1]).await;
+        segment_ack(lab.next(&PEER).await, 1, 1, false, 1);
+        simple_ack(lab.next(&PEER).await, 1, COV);
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.subscriber_process_identifier(), 65);
+        lab.quiet().await;
+        assert!(events.try_recv().is_err(), "only the new one is delivered");
+        lab.client.stop().await.unwrap();
+    }
 }
 
-/// The first segment comes again in time, and the task, held in a send to
-/// another peer, takes it once the transfer's silence has run out. The
-/// transfer was live when it came, so it keeps the segments it has saved,
-/// and the repeat draws nothing, as with no hold (#3277).
+/// The first segment comes again while the task is held in a send to another
+/// peer, and its transfer isn't due yet when the task takes it: the segments
+/// saved stay, and the repeat draws nothing, as with no hold (#3277).
 #[tokio::test(start_paused = true)]
 async fn a_first_segment_repeated_in_a_live_transfer_keeps_what_is_saved() {
     let mut lab = lab(true).await;
@@ -417,7 +420,7 @@ async fn a_first_segment_repeated_in_a_live_transfer_keeps_what_is_saved() {
     lab.from(&PEER, &parts[2]).await;
     held_in_a_send_to_another_peer(&mut lab).await;
     comes_after(&mut lab, TSEG_MS, &parts[0]).await;
-    tokio::time::sleep(Duration::from_millis(5 * TSEG_MS)).await;
+    tokio::time::sleep(Duration::from_millis(2 * TSEG_MS)).await;
     released(&mut lab).await;
     lab.quiet().await;
 

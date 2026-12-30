@@ -12,6 +12,7 @@ use super::super::audit_recipient::spawn_owned;
 use super::super::cov_fanout::CovFanout;
 use super::super::held_turns::HeldTurns;
 use super::super::request_tasks::RequestTasks;
+use super::super::segmented_receive::{due_before_frame, due_before_turn, next_counted};
 use super::super::server_seat::Apdus;
 use super::*;
 use bacnet_endpoint_core::segmented_request::SegmentedRequests;
@@ -130,67 +131,62 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 // isn't read (#1978 item 6).
                 let mut counted = false;
                 if !seg_receivers.is_empty() {
-                    counted = Self::end_due_before_turn(
-                        &network_dispatch,
-                        &mut seg_receivers,
-                        &mut turns,
-                        &mut apdu_rx,
-                    )
-                    .await;
+                    let queued = apdu_rx.queued();
+                    let expired = due_before_turn(&mut seg_receivers, &mut turns, queued);
+                    if !expired.is_empty() {
+                        Box::pin(Self::abort_expired(&network_dispatch, expired)).await;
+                        turns.end(apdu_rx.queued(), super::super::held_turns::now());
+                    }
+                    counted = !seg_receivers.is_empty() && turns.next_began().is_some();
                 }
-                // The frames that waited for a held turn (#3277).
+                // The frames that waited for a held turn (#3277), on the heap
+                // so that the loop's own state doesn't grow.
                 let received = if counted {
+                    let next = next_counted(
+                        &notification_transactions_dispatch,
+                        &mut notifications_open,
+                        &mut apdu_rx,
+                    );
+                    match Box::pin(next).await {
+                        Some(received) => received,
+                        None => {
+                            turns.none_waiting();
+                            continue;
+                        }
+                    }
+                } else {
                     tokio::select! {
-                        biased;
+                        () = super::segmented_receive::wait_receive_deadline(&seg_receivers), if !seg_receivers.is_empty() => continue,
                         result = notification_transactions_dispatch.join_next(), if notifications_open => {
                             notifications_open = result.is_some();
                             NotificationTransactions::observe(result);
                             continue;
                         }
-                        received = super::segmented_receive::next_counted(&mut apdu_rx) => match received {
+                        result = requests.join_next(), if !ingress_open && !requests.is_empty() => {
+                            super::request_tasks::RequestTasks::observe(result);
+                            continue;
+                        }
+                        () = idle_reap.tick(), if ingress_open && !requests.is_empty() => continue,
+                        received = apdu_rx.recv(), if ingress_open => match received {
                             Some(received) => received,
                             None => {
-                                turns.none_waiting();
+                                // Local/periodic notification producers outlive ingress.
+                                // Keep both join consumers active, but never poll EOF again.
+                                ingress_open = false;
+                                seg_receivers.clear();
                                 continue;
                             }
                         },
-                    }
-                } else {
-                    tokio::select! {
-                    () = super::segmented_receive::wait_receive_deadline(&seg_receivers), if !seg_receivers.is_empty() => continue,
-                    result = notification_transactions_dispatch.join_next(), if notifications_open => {
-                        notifications_open = result.is_some();
-                        NotificationTransactions::observe(result);
-                        continue;
-                    }
-                    result = requests.join_next(), if !ingress_open && !requests.is_empty() => {
-                        super::request_tasks::RequestTasks::observe(result);
-                        continue;
-                    }
-                    () = idle_reap.tick(), if ingress_open && !requests.is_empty() => continue,
-                    received = apdu_rx.recv(), if ingress_open => match received {
-                        Some(received) => received,
-                        None => {
-                            // Local/periodic notification producers outlive ingress.
-                            // Keep both join consumers active, but never poll EOF again.
-                            ingress_open = false;
-                            seg_receivers.clear();
-                            continue;
-                        }
-                    },
-                    else => break,
+                        else => break,
                     }
                 };
                 // Input and the timer can become ready together. Apply expiry
                 // before interpreting this segment in either scheduling order.
                 if !seg_receivers.is_empty() {
-                    Self::end_due_before_frame(
-                        &network_dispatch,
-                        &mut seg_receivers,
-                        &mut turns,
-                        &received,
-                    )
-                    .await;
+                    let expired = due_before_frame(&mut seg_receivers, &mut turns, &received);
+                    if !expired.is_empty() {
+                        Box::pin(Self::abort_expired(&network_dispatch, expired)).await;
+                    }
                 }
 
                 match apdu::decode_apdu(received.apdu.clone()) {

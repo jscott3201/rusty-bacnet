@@ -524,7 +524,7 @@ async fn a_receivers_length_counts_every_queued_npdu() {
     let (transport, inbound) = TestTransport::inbound(8);
     let mut network = NetworkLayer::new(transport);
     let mut apdus = network.start().await.unwrap();
-    assert_eq!(apdus.len(), 0);
+    assert!(apdus.is_empty());
     // An APDU (Who-Is), then Who-Is-Router-To-Network twice.
     for npdu in [
         &[0x01, 0x00, 0x10, 0x08][..],
@@ -545,9 +545,11 @@ async fn a_receivers_length_counts_every_queued_npdu() {
     assert_eq!(apdus.len(), 3);
     assert_eq!(apdus.try_recv().unwrap().apdu[..], [0x10, 0x08]);
     assert_eq!(apdus.len(), 2, "no APDU among them");
+    assert!(!apdus.is_empty());
     assert!(matches!(
         apdus.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
+    assert!(apdus.is_empty());
     assert_eq!(apdus.len(), 0);
 }
