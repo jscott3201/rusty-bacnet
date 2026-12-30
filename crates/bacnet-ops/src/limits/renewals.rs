@@ -42,6 +42,13 @@
 //! behind a router has its network to itself all the same, but for a request
 //! that takes no turn (#3297).
 //!
+//! **A network with a rate of its own is kept free** for its next unit until
+//! all that a unit owes at the global rate is paid, as long as others
+//! elsewhere can go. Requests without a turn wait there for that (#3297), and
+//! so do renewals. As renewals pay nothing and have three of four of the
+//! others' places, the debt is paid more slowly beside them: the longer the
+//! unit that owes it, the longer both wait (#3321).
+//!
 //! **In front is** one that is urgent, half of its margin after it was due
 //! ([`Rank::Urgent`]), and of these the one whose subscription ends first; of
 //! the others the one that was due first.
