@@ -265,10 +265,11 @@ const UNANSWERED: [(u32, u32); 3] = [(1, 2), (3, 2), (10, 2)];
 /// reader there, so there are never three renewals in a row at the network's
 /// own rate. One without a turn has the place of the reader that came later:
 /// it waits for one before it and for its own, each after one renewal. It had
-/// no place at all.
+/// no place at all. Of three places one is a renewal's, so each task's waits
+/// for one of all tasks.
 async fn one_without_a_turn_goes_beside_unanswered_renewals((tasks, rate): (u32, u32)) {
     let mut lab = lab(&[(5, rate)]);
-    lab.add(tasks, Asks::Unanswered, (5, 100..110), 400);
+    let renewals = lab.add(tasks, Asks::Unanswered, (5, 100..110), 400);
     let there = lab.add(1, Asks::Own, (5, 2..3), 50);
     let turnless = lab.add(1, OFTEN, (5, 1..2), 0);
     let local = lab.add(1, Asks::Own, (0, 1..2), 50);
@@ -281,6 +282,8 @@ async fn one_without_a_turn_goes_beside_unanswered_renewals((tasks, rate): (u32,
             waits.iter().all(|(longest, _)| *longest <= bound),
             "{waits:?}"
         );
+        let (longest, went) = of(&renewals);
+        assert!(longest <= 3 * tasks * SECOND / rate, "{longest:?}, {went}");
     }
 }
 
@@ -289,6 +292,46 @@ by_case!(
     of_one_task,
     of_three_tasks,
     of_ten_tasks,
+);
+
+/// So many that ask for no device, all the time, beside so many renewals
+/// elsewhere, on a network at so many places a second. With those the others'
+/// turn at the global rate comes to the oldest every fourth place, just as a
+/// network at three a second has its next.
+const MANY: [(u32, u32, u32); 4] = [(1, 0, 2), (5, 0, 2), (20, 0, 2), (20, 3, 3)];
+
+/// Behind a router to such a network, beside a reader there, renewals have
+/// three of five places however many others take no turn: one of these goes
+/// only after a renewal. The reader has one, and of those without a turn each
+/// waits for five places for each that asked before it and for itself, but for
+/// the reader that was there first. At three a second some places come late.
+async fn renewals_keep_their_share_at_a_lower_rate((none, elsewhere, rate): (u32, u32, u32)) {
+    let mut lab = lab(&[(5, rate)]);
+    let renewals = lab.add(3, Asks::Renewals, (5, 100..103), 20);
+    let there = lab.add(1, Asks::Own, (5, 1..2), 50);
+    let turnless = lab.add(none, OFTEN, (5, 1..30), 0);
+    lab.add(1, Asks::Own, (0, 1..2), 50);
+    lab.add(elsewhere, Asks::Renewals, (0, 100..103), 20);
+    tokio::time::sleep(RUN).await;
+    let places = [&renewals, &there, &turnless].map(|tasks| went(tasks));
+    let all: usize = places.iter().sum();
+    assert!(all >= RUN.as_secs() as usize * 2, "{places:?}");
+    for (went, fifths) in places.into_iter().zip([3, 1, 1]) {
+        assert!(about(went, all * fifths / 5), "{places:?}");
+    }
+    let place = SECOND * 6 / (5 * rate);
+    let (longest, _) = of(&renewals);
+    assert!(longest <= 5 * place, "{longest:?}");
+    let (longest, _) = of(&turnless);
+    assert!(longest <= (5 * none + 4) * place, "{longest:?}");
+}
+
+by_case!(
+    renewals_keep_their_share_at_a_lower_rate in MANY:
+    beside_one_without_a_turn,
+    beside_five_without_a_turn,
+    beside_twenty_without_a_turn,
+    beside_twenty_and_renewals_elsewhere,
 );
 
 /// The same at a rate that is no lower than the shared one: there the others'

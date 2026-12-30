@@ -156,14 +156,24 @@ impl Lane {
     /// Whether one that takes no turn on the path may go at a renewal's turn,
     /// if it is older than the `best` there: at a rate of the network's own
     /// below the `global` one, after three renewals in a row there, or where
-    /// the path gives its turn to one that is none. Requests elsewhere go
-    /// between two places of such a network and end the renewals' row at the
-    /// global rate each time, so the others' turn there would never come to it
-    /// (#3321).
+    /// the path gives its turn to one that is none after fewer. Requests
+    /// elsewhere go between two places of such a network and end the renewals'
+    /// row at the global rate each time, so the others' turn there would never
+    /// come to it (#3321).
     fn lets_turnless(&self, renewal: Option<Key>, best: Option<Key>, global: &Rate) -> bool {
         let over = |renewal: Key| !self.rate.renewals.go_on(renewal.rank);
         let given = best.is_some_and(|best| !best.rank.is_renewal());
         self.rate.interval > global.interval && (given || renewal.is_some_and(over))
+    }
+
+    /// Whether one that takes no turn on the path waits until the `renewal`
+    /// there went, older or not: at a rate of the network's own below the
+    /// `global` one, if none did since another request there. One after another
+    /// such ones would keep the path's turn from it, and all renewals out
+    /// (#3321).
+    fn holds_turnless(&self, renewal: Option<Key>, global: &Rate) -> bool {
+        let slower = self.rate.interval > global.interval;
+        slower && renewal.is_some() && !self.rate.renewals.any()
     }
 
     /// The first that is no unit's and goes on the path, by the turns there:
@@ -310,7 +320,8 @@ impl State {
             return (unit, others);
         };
         let all = |renewal: Option<Key>, other: Option<Key>, best: Option<Key>| {
-            let own = oldest([best, free]);
+            let waits = lane.holds_turnless(renewal, &self.all);
+            let own = oldest([best, free.filter(|_| !waits)]);
             let stands = self.stands_for(own);
             let others = Others {
                 other: oldest([other, free, stands]),

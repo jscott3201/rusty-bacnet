@@ -106,6 +106,11 @@ impl Renewals {
         }
     }
 
+    /// Whether one went since the last other.
+    pub(super) fn any(&self) -> bool {
+        self.0 > 0
+    }
+
     /// Another goes next, if one waits.
     pub(super) fn ends(&mut self) {
         self.0 = u32::MAX;
