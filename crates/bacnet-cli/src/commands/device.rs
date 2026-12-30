@@ -8,6 +8,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{EnableDisable, EventState, ObjectType, ReinitializedState};
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 
+use crate::commands::cert_file::{Profile, Request, judged, person_only};
 use crate::output::{self, OutputFormat};
 
 /// Synchronize time with a remote device.
@@ -234,18 +235,52 @@ pub async fn acknowledge_alarm_cmd<T: TransportPort + 'static>(
     Ok(())
 }
 
-/// Delete an object on a remote device.
+/// Delete an object on a remote device: on the profile `--profile` names,
+/// recorded in its audit log first (`commands::write::delete_object`), or
+/// without one ([`delete_unrecorded`]). Before a File goes either way, the
+/// device's Network Ports are read (#3130): nothing is sent for a File a
+/// BACnet/SC port names, and for a File on a device whose ports can't be
+/// read only from a person at a terminal on a profile.
 pub async fn delete_object_cmd<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
+    cli: &crate::args::Cli,
     to: &Destination,
-    object_type: ObjectType,
-    instance: u32,
+    object: ObjectIdentifier,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let oid = ObjectIdentifier::new(object_type, instance)?;
-    to.delete_object(client, oid).await?;
-    output::print_success(&format!("Deleted {}:{}", object_type, instance), format);
+    #[cfg(feature = "tui")]
+    if let Some(profile) = cli.write_profile.as_deref() {
+        return crate::commands::write::delete_object::run(client, profile, to, object, format)
+            .await;
+    }
+    let _ = cli;
+    delete_unrecorded(client, to, object, format).await
+}
+
+/// `delete-object` without a profile, so with no audit log to record it in:
+/// refused, with nothing sent, for a File a BACnet/SC port of the device
+/// names, or any File when which ones they name couldn't be learned
+/// ([`person_only`]); any other object is deleted, a File once the ports
+/// were read, the rest with nothing read.
+pub(crate) async fn delete_unrecorded<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    to: &Destination,
+    object: ObjectIdentifier,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(why) = judged(client, to, object).await {
+        let refusal = person_only(Request::DeleteObject, object, why, Profile::None);
+        return Err(Box::new(refusal));
+    }
+    to.delete_object(client, object).await?;
+    print_deleted(object, format);
     Ok(())
+}
+
+/// Say that `object` was deleted.
+pub(crate) fn print_deleted(object: ObjectIdentifier, format: OutputFormat) {
+    let (object_type, instance) = (object.object_type(), object.instance_number());
+    output::print_success(&format!("Deleted {object_type}:{instance}"), format);
 }
 
 /// Create an object on a remote device.

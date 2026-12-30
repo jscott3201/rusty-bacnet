@@ -14,7 +14,8 @@
 //! to one of those Files is for a person only
 //! ([`Reach::PersonOnly`](super::tiers::Reach::PersonOnly), at T3); a write
 //! to any other File keeps the table's tier. The CLI's `file-write`, an
-//! AtomicWriteFile, asks the same ([`judged`]).
+//! AtomicWriteFile, and its `delete-object` of a File (#3130) ask the same
+//! ([`judged`]).
 //!
 //! It fails closed: when the Files can't be learned (the device silent, an
 //! Abort, a read too long even in segments, a BACnet/SC port that names
@@ -122,8 +123,8 @@ pub fn changes_references(object_type: ObjectType, property: PropertyIdentifier)
     object_type == ObjectType::NETWORK_PORT && ScPortFiles::PROPERTIES.contains(&property)
 }
 
-/// Why a write that reaches `file` is for a person only, given what its
-/// device's ports `named`: [`CERTIFICATE_FILE`] for a File they name, the
+/// Why a write that reaches `file`, or its deletion, is for a person only,
+/// given what its device's ports `named`: [`CERTIFICATE_FILE`] for a File they name, the
 /// reason they couldn't be learned when they couldn't, and `None` for a
 /// File they don't name.
 pub fn judged(

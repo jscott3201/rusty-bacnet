@@ -83,7 +83,8 @@ fn loaded_as(
 
 /// An authorized profile that allows write sessions gives its workspace
 /// (made if missing), its danger and its transport; a command that isn't
-/// a write loads nothing, nor does a `file-write` that names none.
+/// a write loads nothing, nor does a `file-write` or a `delete-object` that
+/// names none.
 #[test]
 fn an_authorized_profile_gives_its_workspace_and_transport() {
     let dangerous = Safety {
@@ -134,6 +135,25 @@ fn an_authorized_profile_gives_its_workspace_and_transport() {
         "lab",
     ];
     assert!(loaded(file_write, dir.path()).unwrap().is_some());
+    // So does a `delete-object` (#3130).
+    let bare = &[
+        "bacnet",
+        "--allow-write",
+        "delete-object",
+        "10.0.0.1",
+        "file:8",
+    ];
+    assert!(loaded(bare, dir.path()).unwrap().is_none());
+    let delete_object = &[
+        "bacnet",
+        "--allow-write",
+        "delete-object",
+        "10.0.0.1",
+        "file:8",
+        "--profile",
+        "lab",
+    ];
+    assert!(loaded(delete_object, dir.path()).unwrap().is_some());
 }
 
 /// Refused before anything is sent: no `--profile` (naming it), transport
@@ -187,6 +207,21 @@ fn each_unusable_profile_is_refused_with_why() {
         "av:1",
         "pv",
         "1",
+        "--profile",
+        "lab",
+    ];
+    assert_eq!(
+        loaded(flags, good.path()).unwrap_err(),
+        (Reason::TransportFlags, vec![])
+    );
+    let flags = &[
+        "bacnet",
+        "--allow-write",
+        "--port",
+        "47809",
+        "delete-object",
+        "10.0.0.1",
+        "file:8",
         "--profile",
         "lab",
     ];

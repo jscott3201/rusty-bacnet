@@ -90,7 +90,7 @@ fn file_writes(site: &Site) -> usize {
 }
 
 /// The lab device, by instance and address.
-fn lab() -> Destination {
+pub(super) fn lab() -> Destination {
     Destination {
         address: DeviceAddress::local(&LAB_MAC).unwrap(),
         instance: Some(LAB),
@@ -107,14 +107,14 @@ fn into(instance: u32, input: &str) -> FileWrite<'_> {
 }
 
 /// The refusal in `error`.
-fn refused(error: Box<dyn std::error::Error>) -> Refusal {
+pub(super) fn refused(error: Box<dyn std::error::Error>) -> Refusal {
     *error
         .downcast::<Refusal>()
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The events of the audit records in `dir`, with their outcome's result.
-fn recorded(dir: &Path) -> Vec<(String, String)> {
+pub(super) fn recorded(dir: &Path) -> Vec<(String, String)> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     let records = audit(dir);
     let pair = |r: &Value| (text(&r["event"]), text(&r["outcome"]["result"]));
@@ -170,8 +170,8 @@ async fn file_write_sends_nothing_to_a_certificate_file() {
     assert_eq!(file_writes(&site), 1);
     let mut piped = Typed::new(false, &[]);
     let done = boxed(|| send(&client, &workspace, &desk, &to, into(8, input), &mut piped));
-    let done = done.await.unwrap();
-    assert_eq!((done.outcome, done.octets), (Outcome::Ack, 3));
+    let (octets, done) = done.await.unwrap();
+    assert_eq!((done.outcome, octets), (Outcome::Ack, 3));
     assert_eq!(file_writes(&site), 2);
     let records = recorded(dir.path());
     let last = [("sending", ""), ("file-write", "ack")].map(|(e, o)| (e.into(), o.into()));
@@ -237,7 +237,7 @@ async fn file_write_where_the_ports_cant_be_read_goes_from_a_person() {
 
     let mut typed = Typed::new(true, &["100"]);
     let sent = boxed(|| send(&client, &workspace, &desk, &to, file(), &mut typed)).await;
-    assert_eq!(sent.unwrap().outcome, Outcome::Ack);
+    assert_eq!(sent.unwrap().1.outcome, Outcome::Ack);
     assert_eq!(typed.prompts.len(), 1, "asked");
     assert_eq!(file_writes(&site), 1);
     let pairs = [

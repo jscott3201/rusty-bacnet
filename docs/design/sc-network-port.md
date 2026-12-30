@@ -2869,6 +2869,11 @@ cached per device, and raise only those to person-only.
   and without a profile, which leaves no audit log to record it in; a
   failed read of the device's instance is recorded too. On a device that
   names none it goes as before, recorded when a profile is given.
+- *`delete-object`* (#3130). The DeleteObject of a File goes as
+  `file-write` does, by the same judgement, prompt and records. One a port
+  names is refused at a terminal too: a person changes the port's
+  reference first. Any other object is deleted with nothing read. Neither
+  the TUI nor the MCP server sends DeleteObject.
 - *Effect.* A File a port names, or any File on a device whose
   references can't be learned, has no MCP path for File_Size at all: no
   plan covers it, and a person's approval at an attached TUI doesn't
@@ -2895,14 +2900,15 @@ cached per device, and raise only those to person-only.
   seen until the session ends or the tool changes the device. The
   references are written rarely, and only on a dangerous profile.
 - *Not covered.* Record_Count of a record-access File (no certificate
-  File is one). A write that names the File's data by another property.
-  DeleteObject of a File a port names, which the object-management
-  commands send without reading the references. In attached mode the two
-  memories of the ports (the server's for the preview, the TUI's for the
-  send) can disagree; the send's is the one that refuses. `file-write`
-  keeps no memory between runs and reads the references on every run: on
-  an MS/TP device that doesn't segment, an Object_List read an element at
-  a time, then each port's properties.
+  File is one). CreateObject of a File, which can't empty one a port
+  already names. A write that names the File's data by another property.
+  In attached mode the two memories of the ports (the server's for the
+  preview, the TUI's for the send) can disagree; the send's is the one
+  that refuses. `file-write` and `delete-object` keep no memory between
+  runs, so a File a port named before its reference changed may not be
+  held for them while that change waits for an activation. They read the
+  references on every run: on an MS/TP device that doesn't segment, an
+  Object_List read an element at a time, then each port's properties.
 - *perf-counts.* Unchanged: the harness builds neither `bacnet-ops` nor
   `bacnet-tool`, and the request paths of the client and server are not
   touched.
