@@ -12,7 +12,7 @@ use super::subscribed::is_subscribe;
 use super::*;
 use crate::watch::stream_tests::ready;
 use crate::watch::test_lab::{ai, oid};
-use crate::watch::{Restarted, State, ToldBy, Update, Watch};
+use crate::watch::{Restarted, State, ToldBy, Update, Via, Watch};
 
 mod calls;
 mod cues;
@@ -349,6 +349,60 @@ async fn octets_that_are_no_time_subscribe_again_and_tell_nothing() {
         told.after(30).await;
         assert_eq!(bench.count(from, is_subscribe), 2, "{by:?}");
         assert_eq!(told.all_told(2, 0), None);
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// The restart stays in each update after the one that told of it, whatever
+/// brought that: a check read, a notification or a poll. So it is the count
+/// that tells a new one.
+#[tokio::test(start_paused = true)]
+async fn a_restart_stays_in_each_later_update() {
+    let stays = |told: &Told, from: Instant, via: Via| {
+        let later = told.updates.iter().filter(|(at, _)| *at > from);
+        let later: Vec<_> = later.map(|(_, update)| update).collect();
+        for input in 1..=2 {
+            let mut brought = later.iter().filter(|update| update.via == Some(via));
+            assert!(
+                brought.any(|update| self::input(update) == input),
+                "{later:?}"
+            );
+        }
+        for update in later {
+            assert_eq!(update.restarted.as_ref().map(|told| told.count), Some(1));
+        }
+    };
+    for by in By::BOTH {
+        let bench = Bench::start(vec![booted(1)], Some(N), options()).await;
+        let mut told = live(&bench, by, 2).await;
+        bench.world(restart);
+        Says::IAm.send(&bench);
+        told.after(60).await;
+        told.all_told(2, 1);
+        let from = Instant::now();
+        calls::read_again(&told);
+        told.after(3).await;
+        stays(&told, from, Via::Check);
+        let from = Instant::now();
+        bench.notify();
+        told.after(3).await;
+        stays(&told, from, Via::Notification);
+        // Another watch of the points comes to know the last one too.
+        let mut second = Told::new(&bench, by, 2);
+        second.after(3).await;
+        second.all_told(2, 1);
+        drop((told, second));
+        bench.stop().await;
+
+        let bench = Bench::start(vec![booted(1)], Some(N), polls()).await;
+        let mut told = polled(&bench, by, 2).await;
+        bench.world(restart);
+        told.after(15).await;
+        told.all_told(2, 1);
+        let from = Instant::now();
+        told.after(30).await;
+        stays(&told, from, Via::Poll);
         drop(told);
         bench.stop().await;
     }
