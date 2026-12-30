@@ -73,9 +73,10 @@ pub(super) trait Apdus: Send + 'static {
     /// The next APDU, or `None` once the source has closed. Cancel safe.
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_;
 
-    /// The next APDU already there, without waiting; `None` with none there,
-    /// whether the source is open or closed.
-    fn try_recv(&mut self) -> Option<ReceivedApdu>;
+    /// The next APDU already there, without waiting, and how many of the
+    /// queued frames that took: its own and those passed over. `None` with
+    /// none there, whether the source is open or closed.
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)>;
 
     /// The frames that wait to be taken: at least as many as there are APDUs.
     fn queued(&self) -> usize;
@@ -88,8 +89,8 @@ impl Apdus for ApduReceiver {
         ApduReceiver::recv(self)
     }
 
-    fn try_recv(&mut self) -> Option<ReceivedApdu> {
-        ApduReceiver::try_recv(self).ok()
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)> {
+        self.try_recv_counted().ok()
     }
 
     fn queued(&self) -> usize {
@@ -122,9 +123,10 @@ impl Apdus for SeatApdus {
         }
     }
 
-    // Asked only while a transfer is open, so the gate is gone by then.
-    fn try_recv(&mut self) -> Option<ReceivedApdu> {
-        self.queue.try_recv().ok()
+    // Asked only while a transfer is open, so the gate is gone by then. The
+    // node hands over APDUs only, so none is ever passed over.
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)> {
+        Some((self.queue.try_recv().ok()?, 1))
     }
 
     fn queued(&self) -> usize {

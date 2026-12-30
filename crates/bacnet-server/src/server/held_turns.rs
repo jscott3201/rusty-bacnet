@@ -40,11 +40,15 @@
 //! # Counted frames are taken without waiting
 //!
 //! The number counts NPDUs. Network messages are among them, and the queue
-//! hands none of those out, so it may be too high. The loop's wait for the
-//! next deadline is off while frames are counted. If it then waited for a
-//! frame that isn't there, no transfer would end until the next one came. So
-//! it takes counted frames with [`Apdus::try_recv`]: when that finds none,
-//! none is left, and the loop goes back to waiting in a `select!`.
+//! hands none of those out. [`Apdus::try_recv`] says how many it passed over,
+//! and they go off the count with the frame it found: left on it, they would
+//! lend their beginning to frames that came after the turn.
+//!
+//! With only network messages left, there is no frame to find. The loop's wait
+//! for the next deadline is off while frames are counted, so if it waited for
+//! one, no transfer would end until it came. `try_recv` doesn't wait: when it
+//! finds none, none is left, and the loop goes back to waiting in a
+//! `select!`.
 //!
 //! What the other branches of that `select!` wait for, meanwhile:
 //!
@@ -129,16 +133,27 @@ impl HeldTurns {
         self.waiting.front().map(|waiting| waiting.began)
     }
 
-    /// A frame is taken: the beginning that goes for it, if it was counted.
-    pub(super) fn take(&mut self) -> Option<Instant> {
-        let next = self.waiting.front_mut()?;
-        let began = next.began;
-        next.frames -= 1;
-        if next.frames == 0 {
-            self.waiting.pop_front();
+    /// The next `taken` frames are gone, the last of them to be judged: the
+    /// beginning that goes for it, if it was counted.
+    pub(super) fn take(&mut self, mut taken: usize) -> Option<Instant> {
+        if taken > self.counted {
+            self.none_waiting();
+            return None;
         }
-        self.counted -= 1;
-        Some(began)
+        self.counted -= taken;
+        while let Some(next) = self.waiting.front_mut() {
+            let began = next.began;
+            if taken < next.frames {
+                next.frames -= taken;
+                return Some(began);
+            }
+            taken -= next.frames;
+            self.waiting.pop_front();
+            if taken == 0 {
+                return Some(began);
+            }
+        }
+        None
     }
 
     /// The queue had none left.

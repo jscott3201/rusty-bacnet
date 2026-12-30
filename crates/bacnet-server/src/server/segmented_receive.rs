@@ -380,9 +380,9 @@ impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
             }
         }
 
-        let received = if self.turns.next_began().is_some() {
+        let (received, taken) = if self.turns.next_began().is_some() {
             match self.next_counted().await {
-                Some(received) => received,
+                Some(counted) => counted,
                 None => {
                     self.turns.none_waiting();
                     return Waited::Again;
@@ -398,7 +398,7 @@ impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
                 }
                 () = self.idle_reap.tick(), if !self.requests.is_empty() => return Waited::Again,
                 received = self.apdus.recv() => match received {
-                    Some(received) => received,
+                    Some(received) => (received, 1),
                     None => return Waited::Closed,
                 },
             }
@@ -406,19 +406,19 @@ impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
 
         // Input and the timer can become ready together. Apply expiry before
         // interpreting this frame in either scheduling order.
-        let expired = self.due_before(&received);
+        let expired = self.due_before(&received, taken);
         if !expired.is_empty() {
             BACnetServer::abort_expired(self.network, expired).await;
         }
         Waited::Frame(received)
     }
 
-    /// The next counted frame, or `None` when the queue has none left, without
-    /// waiting for one. Every notification that has finished is joined first.
+    /// The next counted frame, and how many of the queue it took, or `None`
+    /// when the queue has none left, without waiting for one. Every notification that has finished is joined first.
     ///
     /// Cancel safe: this waits only before it takes a frame, when the task has
     /// used up its turn on the runtime.
-    async fn next_counted(&mut self) -> Option<ReceivedApdu> {
+    async fn next_counted(&mut self) -> Option<(ReceivedApdu, usize)> {
         loop {
             tokio::select! {
                 biased;
@@ -431,13 +431,13 @@ impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
         }
     }
 
-    /// The turn of `received` begins: take out what is due by the time that
-    /// goes for the frame. The transfer that a first segment replaces ends
-    /// without an Abort.
-    fn due_before(&mut self, received: &ReceivedApdu) -> Vec<Opening> {
+    /// The turn of `received`, the last of the `taken` frames that left the
+    /// queue, begins: take out what is due by the time that goes for it. The
+    /// transfer that a first segment replaces ends without an Abort.
+    fn due_before(&mut self, received: &ReceivedApdu, taken: usize) -> Vec<Opening> {
         let now = held_turns::now();
         self.turns.begin(now);
-        let at = self.turns.take().unwrap_or(now);
+        let at = self.turns.take(taken).unwrap_or(now);
         // By the time now, not `at`, by which the old transfer could still be
         // open, and the new request would be joined to it.
         if let Some(invoke_id) = first_segment(received) {

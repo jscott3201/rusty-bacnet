@@ -175,11 +175,20 @@ impl ApduReceiver {
     /// `Empty` means none is queued now; `Disconnected`, that the queue is
     /// closed and drained.
     pub fn try_recv(&mut self) -> Result<ReceivedApdu, mpsc::error::TryRecvError> {
+        self.try_recv_counted().map(|(apdu, _)| apdu)
+    }
+
+    /// [`Self::try_recv`], with how many queued NPDUs it took: the APDU's own
+    /// and those ahead of it that carried none. A caller that keeps count of
+    /// the NPDUs in the queue takes so many off, whatever came meanwhile.
+    pub fn try_recv_counted(&mut self) -> Result<(ReceivedApdu, usize), mpsc::error::TryRecvError> {
         let mut queue = self.npdu_rx.locked();
+        let mut taken = 0;
         loop {
             let received = queue.try_recv()?;
+            taken += 1;
             if let Some(apdu) = self.ingress.take(received) {
-                return Ok(apdu);
+                return Ok((apdu, taken));
             }
         }
     }

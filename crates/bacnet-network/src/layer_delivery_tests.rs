@@ -553,3 +553,34 @@ async fn a_receivers_length_counts_every_queued_npdu() {
     assert!(apdus.is_empty());
     assert_eq!(apdus.len(), 0);
 }
+
+/// `try_recv_counted` says how many NPDUs it took, those it passed over among
+/// them (#3277).
+#[tokio::test]
+async fn a_receiver_counts_the_npdus_it_passed_over() {
+    use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
+    use bacnet_transport::test_transport::TestTransport;
+    let (transport, inbound) = TestTransport::inbound(8);
+    let mut network = NetworkLayer::new(transport);
+    let mut apdus = network.start().await.unwrap();
+    let who_is_router = &[0x01, 0x80, 0x00][..];
+    let who_is = &[0x01, 0x00, 0x10, 0x08][..];
+    for npdu in [who_is, who_is_router, who_is_router, who_is, who_is_router] {
+        let received = ReceivedNpdu {
+            npdu: Bytes::copy_from_slice(npdu),
+            source_mac: MacAddr::from_slice(&[2]),
+            link_layer_group: false,
+            data_attributes: Vec::new(),
+            provenance: TransportProvenance::unverified(),
+            direct_response: None,
+            reply_tx: None,
+        };
+        inbound.send(received).await.unwrap();
+    }
+    for expected in [1, 3] {
+        let (apdu, taken) = apdus.try_recv_counted().unwrap();
+        assert_eq!((&apdu.apdu[..], taken), (&[0x10, 0x08][..], expected));
+    }
+    assert!(apdus.try_recv_counted().is_err());
+    assert!(apdus.is_empty());
+}
