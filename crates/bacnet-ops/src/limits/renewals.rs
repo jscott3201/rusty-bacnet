@@ -14,8 +14,11 @@
 //! that was left unanswered. A unit's place may go to another there too, as
 //! what the unit owes there is paid. Both leave the row at the global rate as
 //! it is. Only a place that was the others' turn ends it, so that one comes
-//! to the oldest of all others, on any network, however long a unit elsewhere
-//! is (#3321).
+//! to the oldest of all others, on any network (#3321). It comes late beside
+//! a unit elsewhere that has most places, and while what that owes is paid on
+//! its network. Where the networks with units are slower together than the
+//! global rate that is short; where they aren't, it is the longer the longer
+//! the units are.
 //!
 //! **A request that takes no turn on the path** waits for that place: older
 //! than the renewals each time, such ones would have half of the renewals'
@@ -25,8 +28,14 @@
 //! requests elsewhere go between two places there and have the others' turn
 //! each time. So there it may also go at a renewal's turn, if it is older than
 //! the one that the path has next: after three renewals there, or where that
-//! one is no renewal. It waits for those that came before it there, each with
-//! three renewals before it at the most, and for a unit there.
+//! one is no renewal. But at any turn it goes there only once a renewal did
+//! since the last other, if one waits: else such ones could follow each other
+//! and keep all renewals out. So it waits for at most five places for each
+//! other that came before it there, and for itself: its own, one of the path's
+//! and three renewals'. A unit there comes on top, and so do renewals that
+//! were due before it. Renewals have three of these five. With renewals
+//! elsewhere the others' turn comes more often, and they have at least three
+//! of seven, or one of three where they are left unanswered (#3321).
 //!
 //! **Beside units** a renewal goes where another request would, and its place
 //! counts for nobody: it pays nothing of what units owe, and it isn't the one
@@ -42,12 +51,14 @@
 //! behind a router has its network to itself all the same, but for a request
 //! that takes no turn (#3297).
 //!
-//! **A network with a rate of its own is kept free** for its next unit until
-//! all that a unit owes at the global rate is paid, as long as others
-//! elsewhere can go. Requests without a turn wait there for that (#3297), and
-//! so do renewals. As renewals pay nothing and have three of four of the
-//! others' places, the debt is paid more slowly beside them: the longer the
-//! unit that owes it, the longer both wait (#3321).
+//! **A network with a rate of its own is kept free** for its next unit while
+//! places are owed at the global rate and others elsewhere can go: once none
+//! are owed at its own rate, or after three renewals in a row there. Renewals
+//! there wait until all is paid. A request without a turn does so only once
+//! none are owed there (#3297); before that it has the turn after the three.
+//! As renewals pay nothing and have three of four of the others' places, the
+//! debt is paid more slowly beside them: the longer the unit that owes it, the
+//! longer they wait (#3321).
 //!
 //! **In front is** one that is urgent, half of its margin after it was due
 //! ([`Rank::Urgent`]), and of these the one whose subscription ends first; of

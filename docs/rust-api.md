@@ -16293,11 +16293,15 @@ long unit: after eight requests of units in a row it goes between two of them.
 And where that network has no rate of its own, it also has its turn at the
 places that units owe, as a request elsewhere does. On a network with a rate of
 its own it can still wait until a long unit, there or elsewhere, is through and
-all that it owes is paid, and such requests pile up if they come more often than
-units begin there (#3297). So can a renewal of a subscription there, and it
-is too late if that takes longer than its margin. Beside renewals it takes
-longer, as they have three of four of the others' places and pay nothing of what
-a unit owes. The longer the unit, the longer both wait (#3321).
+all that it owes at the global rate is paid, and such requests pile up if they
+come more often than units begin there (#3297). That is so once nothing is owed
+at the network's own rate: before, it goes after three renewals there. A renewal
+of a subscription there can wait for as long, after three in a row also while
+something is owed there, and it is too late if that takes longer than its
+margin. Beside renewals it takes longer, as they have three of four of the
+others' places and pay nothing of what a unit owes. The longer the unit, the
+longer both wait. Requests to other networks wait longer beside long units too,
+if the networks with units are together as fast as the global rate (#3321).
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the
@@ -16532,7 +16536,10 @@ device by itself. Of several instances that a watch names at one address (see
   has the next one there. Neither costs a request elsewhere its fourth place. A
   request that takes no turn waits for such a fourth place. Where its network
   has a rate of its own below the global one, it also goes after three renewals
-  there, and before a younger request that has the path's turn (#3321).
+  there, and before a younger request that has the path's turn, but not before
+  one renewal went there since the last other request, if one is due. So it
+  waits there for five places at the most for each other request before it and
+  for itself, and for a unit there and the renewals due before it (#3321).
 - **Too late.** A renewal whose turn doesn't come before its subscription ends
   sends nothing. The point is polled, for `Lapsed`, and subscribed again later.
 
@@ -16544,6 +16551,9 @@ with a margin of one need 4.2. The most that renewals can have is
 - three fifths if some of those always wait behind the renewals' own router, or
   on the renewals' own local network where that has a rate that is no lower than
   the global one;
+- behind a router to a network with a lower rate, three quarters of that rate,
+  three fifths if requests that take no turn always wait there too, and about
+  half if renewals are always due elsewhere as well;
 - three eighths beside one unit that goes on for longer than the margin;
 - three fifths beside short units that follow each other without a pause.
 
