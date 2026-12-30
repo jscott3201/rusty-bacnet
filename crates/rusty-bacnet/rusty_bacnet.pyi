@@ -11663,12 +11663,14 @@ class BACnetServer:
         (use ``write_property_local`` with a priority). Binary values are
         BACnet logical values after Polarity, not raw hardware/interface levels
         (a raw Binary Input state goes through ``set_physical_input_local``).
-        An object with Out_Of_Service set rejects this update to preserve
-        network simulation ownership. A Life Safety Point or Zone takes an
-        Enumerated BACnetLifeSafetyState (standard, or 256..=65535) whether or
-        not Out_Of_Service is set, since clients never write its Present_Value;
-        Tracking_Value, Silenced and Operation_Expected stay as they are. Other
-        object types are not writable through this method.
+        While Out_Of_Service is set, Present_Value stays as it is to preserve
+        network simulation ownership: an Input keeps the update, and its
+        Present_Value becomes the latest one on the return to service; a
+        Value or Loop raises WRITE_ACCESS_DENIED. A Life Safety Point or Zone
+        takes an Enumerated BACnetLifeSafetyState (standard, or 256..=65535)
+        whether or not Out_Of_Service is set, since clients never write its
+        Present_Value; Tracking_Value, Silenced and Operation_Expected stay as
+        they are. Other object types are not writable through this method.
         """
         ...
 

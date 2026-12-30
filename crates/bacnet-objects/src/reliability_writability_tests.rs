@@ -432,7 +432,7 @@ fn assert_present_value_ownership(
     object: &mut dyn BACnetObject,
     application_value: PropertyValue,
     simulated_value: PropertyValue,
-    rejected_application_value: PropertyValue,
+    kept_application_value: PropertyValue,
 ) {
     let initial = read(object, PropertyIdentifier::PRESENT_VALUE);
     let denied = object
@@ -482,14 +482,14 @@ fn assert_present_value_ownership(
         .expect("the network may supply an out-of-service simulation value");
     let simulated_reliability = read(object, PropertyIdentifier::RELIABILITY);
 
-    let denied = object
+    // Kept for the return to service (#3156), not served.
+    object
         .local_input()
         .unwrap()
         .apply_local_input(crate::traits::LocalInputValue::present_value(
-            rejected_application_value,
+            kept_application_value,
         ))
-        .expect_err("the application must not override an out-of-service value");
-    assert_protocol_error(denied, ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED);
+        .expect("the application's value is taken out of service");
     assert_eq!(
         read(object, PropertyIdentifier::PRESENT_VALUE),
         simulated_value
@@ -497,7 +497,7 @@ fn assert_present_value_ownership(
     assert_eq!(
         read(object, PropertyIdentifier::RELIABILITY),
         simulated_reliability,
-        "an OOS application rejection must not recompute Reliability"
+        "an OOS application update must not recompute Reliability"
     );
 }
 
@@ -710,14 +710,13 @@ fn multistate_application_updates_preserve_reliability_policy() {
         PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw()),
         "OOS must suppress local reliability evaluation"
     );
-    let error = object
+    object
         .local_input()
         .unwrap()
         .apply_local_input(crate::traits::LocalInputValue::present_value(
             PropertyValue::Unsigned(1),
         ))
-        .expect_err("application update must not replace the OOS simulation");
-    assert_protocol_error(error, ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED);
+        .expect("the application's state is kept for the return to service");
     assert_eq!(
         read(&object, PropertyIdentifier::PRESENT_VALUE),
         PropertyValue::Unsigned(2)

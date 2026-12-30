@@ -15,11 +15,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// In service the object derives Present_Value from it through
     /// Polarity: ACTIVE for ON under NORMAL and INACTIVE for ON under
     /// REVERSE (Table 12-7). A logical value goes through
-    /// [`BACnetServer::set_present_value_local`] instead. Unlike that
-    /// route, this one is taken while Out_Of_Service is TRUE: Present_Value
+    /// [`BACnetServer::set_present_value_local`] instead. Both routes are
+    /// taken while Out_Of_Service is TRUE: Present_Value
     /// then stays decoupled from the input and keeps a client's simulated
     /// value (Clause 12.6.10), the object keeps the state, and the return
-    /// to service derives Present_Value from the latest one. An unknown
+    /// to service derives Present_Value from the latest one, whichever
+    /// route gave it. An unknown
     /// object fails with OBJECT / UNKNOWN_OBJECT and any object other than
     /// a Binary Input with OBJECT / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED, as
     /// with `set_present_value_local`.

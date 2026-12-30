@@ -162,16 +162,48 @@ fn bi_out_of_service_decouples_present_value_from_the_input() {
     .unwrap();
     // A low-level logical value is a simulated one now: it implies no state.
     bi.set_present_value(INACTIVE);
-    // The logical route stays the client's while out of service.
-    let refused = local(&mut bi, LocalInputValue::present_value(Enumerated(ACTIVE)));
-    assert_eq!(
-        error_code(refused.unwrap_err()),
-        (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED)
-    );
     assert_eq!(present_value(&bi), INACTIVE);
 
     set_out_of_service(&mut bi, false);
     assert_eq!(present_value(&bi), ACTIVE, "OFF under REVERSE");
+}
+
+/// Both of the application's routes are kept out of service, and the return
+/// derives Present_Value from the latest, whichever gave it (#3156). A
+/// logical value stands for the physical state it implied when given, so a
+/// later Polarity change inverts it, as it does in service.
+#[test]
+fn bi_returns_to_the_latest_input_from_either_route() {
+    let logical = |value| LocalInputValue::present_value(Enumerated(value));
+    let physical = LocalInputValue::PhysicalInput;
+    let reverse = || LocalInputValue::Polarity(Polarity::REVERSE);
+    for (inputs, expected) in [
+        (vec![logical(ACTIVE)], ACTIVE),
+        (vec![physical(false), logical(ACTIVE)], ACTIVE),
+        (vec![logical(ACTIVE), physical(false)], INACTIVE),
+        (vec![logical(ACTIVE), reverse()], INACTIVE),
+        (vec![reverse(), logical(ACTIVE)], ACTIVE),
+        (vec![reverse(), physical(true)], INACTIVE),
+    ] {
+        let case = format!("{inputs:?}");
+        let mut bi = BinaryInputObject::new(1, "BI-1").unwrap();
+        // The client simulates what the return must not serve.
+        let simulated = 1 - expected;
+        set_out_of_service(&mut bi, true);
+        bi.write_property(
+            PropertyIdentifier::PRESENT_VALUE,
+            None,
+            Enumerated(simulated),
+            None,
+        )
+        .unwrap();
+        for input in inputs {
+            local(&mut bi, input).unwrap();
+            assert_eq!(present_value(&bi), simulated, "{case}");
+        }
+        set_out_of_service(&mut bi, false);
+        assert_eq!(present_value(&bi), expected, "{case}");
+    }
 }
 
 /// A return to service with no reading ever supplied keeps the value a

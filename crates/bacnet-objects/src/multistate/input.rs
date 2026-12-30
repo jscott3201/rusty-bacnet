@@ -1,4 +1,5 @@
 use super::*;
+use crate::latest_input::LatestInput;
 use crate::object_profile::TagsPersistence;
 use crate::property_metadata::PropertyMetadata;
 use alloc::sync::Arc;
@@ -12,12 +13,22 @@ use bacnet_types::enums::PropertyIdentifier as P;
 ///
 /// Read-only multi-state point. Present_Value is writable only when out-of-service.
 /// Present_Value is Unsigned, range 1..=number_of_states.
+///
+/// In service Present_Value follows the state its application gives it
+/// ([`Self::set_present_value`], or
+/// [`LocalInputValue::PresentValue`](crate::traits::LocalInputValue::PresentValue)).
+/// While Out_Of_Service is TRUE it is a client's to simulate (Clause
+/// 12.18.10): the object keeps the application's latest state aside, and
+/// Present_Value becomes it on the return to service (#3156). If the
+/// application never gave one, Present_Value stays as the client left it.
 pub struct MultiStateInputObject {
     pub(super) core: IoCore,
     /// CHANGE_OF_STATE event detector.
     event_detector: ChangeOfStateDetector,
     multistate: MultiStateProperties,
     present_value: u32,
+    /// The application's latest state, which Present_Value follows in service.
+    latest_input: LatestInput<u32>,
 }
 
 impl MultiStateInputObject {
@@ -34,6 +45,7 @@ impl MultiStateInputObject {
             event_detector: ChangeOfStateDetector::default(),
             multistate: MultiStateProperties::new(number_of_states)?,
             present_value: 1,
+            latest_input: LatestInput::none(),
         })
     }
 
@@ -78,36 +90,50 @@ impl MultiStateInputObject {
 
     /// Mutate `Present_Value` on an unattached or otherwise application-owned object.
     ///
+    /// In service the object also keeps `value` as the application's latest
+    /// state, which a return to service goes back to. Out of service it sets
+    /// the simulated state only, as a client's write would.
+    ///
     /// This low-level helper bypasses running-server `Out_Of_Service` ownership,
     /// range validation, intrinsic-event processing, and COV processing, while
     /// retaining this object's reliability recomputation. Applications updating
     /// a live object should use `BACnetServer::set_present_value_local`.
     pub fn set_present_value(&mut self, value: u32) {
         self.present_value = value;
+        if !self.core.out_of_service {
+            self.latest_input.keep(value);
+        }
         let _ = self.recompute_reliability();
     }
 
-    /// Validate and store a `Present_Value` write, without any access check.
-    ///
-    /// Shared by the network and internal routes, which differ only in the
-    /// `Out_Of_Service` condition each requires.
-    fn apply_present_value(&mut self, value: PropertyValue) -> Result<(), Error> {
+    /// In service, and once the application has given a state, make
+    /// Present_Value the latest one. The caller then works out Reliability.
+    fn follow_latest_input(&mut self) {
+        if let Some(state) = self.latest_input.followed(self.core.out_of_service) {
+            self.present_value = state;
+        }
+    }
+
+    /// Check a `Present_Value` a client writes or the application gives:
+    /// one of the object's states.
+    fn checked_present_value(&self, value: PropertyValue) -> Result<u32, Error> {
         let PropertyValue::Unsigned(v) = value else {
             return Err(common::invalid_data_type_error());
         };
         if v < 1 || v > self.multistate.number_of_states as u64 {
             return Err(common::value_out_of_range_error());
         }
-        self.present_value = v as u32;
-        let _ = self.recompute_reliability();
-        Ok(())
+        Ok(v as u32)
     }
 
     /// The values the object keeps that name a state, which a new count
-    /// may not strand: Present_Value and `alarm_values`, the Alarm_Values
-    /// the count will meet.
+    /// may not strand: Present_Value, the application's latest state, which
+    /// differs from it only out of service, and `alarm_values`, the
+    /// Alarm_Values the count will meet.
     fn held_states<'a>(&'a self, alarm_values: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
-        core::iter::once(self.present_value).chain(alarm_values.iter().copied())
+        core::iter::once(self.present_value)
+            .chain(self.latest_input.kept())
+            .chain(alarm_values.iter().copied())
     }
 
     /// Alarm_Values, which names states too.
@@ -179,7 +205,9 @@ impl BACnetObject for MultiStateInputObject {
             if !self.core.out_of_service {
                 return Err(common::write_access_denied_error());
             }
-            return self.apply_present_value(value);
+            self.present_value = self.checked_present_value(value)?;
+            let _ = self.recompute_reliability();
+            return Ok(());
         }
         // Clause 12.18 requires simulation/test writes while Out_Of_Service is TRUE:
         // Present_Value is writable, as is Reliability when that property exists
@@ -190,6 +218,11 @@ impl BACnetObject for MultiStateInputObject {
             self.core
                 .write(&mut self.event_detector, property, array_index, &value)
         {
+            if matches!(result, Ok(crate::io_core::CoreWrite::OutOfService)) {
+                // Back in service, Present_Value follows the input again,
+                // and Reliability is then worked out from it.
+                self.follow_latest_input();
+            }
             return self.core_written(result);
         }
         if property == P::STATE_TEXT {
@@ -235,17 +268,17 @@ crate::event::impl_builtin_intrinsic_reporting!(
     ChangeOfStateDetector::ALGORITHM
 );
 
-/// The Present_Value the application supplies.
+/// The Present_Value the application supplies, taken in or out of service.
 impl crate::traits::LocalInput for MultiStateInputObject {
     fn apply_local_input(&mut self, input: crate::traits::LocalInputValue) -> Result<(), Error> {
         let crate::traits::LocalInputValue::PresentValue { value, .. } = input else {
             return Err(crate::traits::not_supported());
         };
-        // Local safe-ownership policy: preserve the client's OOS simulation.
-        if self.core.out_of_service {
-            return Err(common::write_access_denied_error());
-        }
-        self.apply_present_value(value)
+        self.latest_input.keep(self.checked_present_value(value)?);
+        // Out of service these leave the client's simulation in place.
+        self.follow_latest_input();
+        let _ = self.recompute_reliability();
+        Ok(())
     }
 }
 

@@ -202,18 +202,39 @@ class InputPresentValueArtifactTests(unittest.TestCase):
                     notifications.get(), timeout=NOTIFICATION_TIMEOUT
                 )
                 self.assertEqual(oos_notification.monitored_object_identifier, ai)
-                await self._assert_rejected_without_mutation(
-                    server,
-                    ai,
-                    PropertyValue.real(30.0),
-                    ErrorClass.PROPERTY,
-                    ErrorCode.WRITE_ACCESS_DENIED,
-                )
+                # The application's value is kept, not served (#3156): a client
+                # may be simulating one.
+                served = await self._read_present_value(server, ai)
+                kept = PropertyValue.real(30.0)
+                self.assertNotEqual(served, kept)
+                self.assertIsNone(await server.set_present_value_local(ai, kept))
+                self.assertEqual(await self._read_present_value(server, ai), served)
                 self.assertEqual(
                     await server.read_property(
                         ai, PropertyIdentifier.OUT_OF_SERVICE
                     ),
                     PropertyValue.boolean(True),
+                )
+                await self._assert_notification_silence(notifications)
+
+                # The return to service serves the kept value and reports it.
+                await server.write_property_local(
+                    ai,
+                    PropertyIdentifier.OUT_OF_SERVICE,
+                    PropertyValue.boolean(False), source_object=None,
+                )
+                self.assertEqual(await self._read_present_value(server, ai), kept)
+                returned = await asyncio.wait_for(
+                    notifications.get(), timeout=NOTIFICATION_TIMEOUT
+                )
+                self.assertEqual(returned.monitored_object_identifier, ai)
+                self.assertIn(
+                    kept,
+                    [
+                        item["value"]
+                        for item in returned.values
+                        if item["property_id"] == PropertyIdentifier.PRESENT_VALUE
+                    ],
                 )
                 await self._assert_notification_silence(notifications)
 

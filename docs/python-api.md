@@ -7995,7 +7995,8 @@ never mistaken for a logical one:
   event and COV processing see the logical value. While Out_Of_Service is set
   the state is kept but Present_Value stays the client's; the return to
   service derives Present_Value from the latest state.
-  `set_present_value_local` still takes a logical value.
+  `set_present_value_local` still takes a logical value, and out of service it
+  is kept the same way.
 - `physical_output_local(object_id)` gives the state to drive a Binary
   Output's hardware to, `True` for ON: the commanded Present_Value through
   Polarity in service, held where it was while Out_Of_Service is set.
