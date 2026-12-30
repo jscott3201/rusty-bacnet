@@ -15,7 +15,7 @@ const URGENT_COST: usize = 3;
 
 /// Each went as soon as it could have: a place after the one before, at both
 /// rates, with its device and, behind a router, the path free. And no two
-/// had the same device or path at once.
+/// had the same device or path at once. One without a turn asks for neither.
 pub(super) fn judge_places(
     asked: &[Asked],
     global: Duration,
@@ -24,6 +24,7 @@ pub(super) fn judge_places(
 ) {
     let mut last: Option<&Asked> = None;
     let mut on_network: BTreeMap<u16, &Asked> = BTreeMap::new();
+    let mut on_path: BTreeMap<u16, &Asked> = BTreeMap::new();
     let mut at_device: BTreeMap<(u16, u32), &Asked> = BTreeMap::new();
     for one in asked.iter().filter(|one| one.went.is_some()) {
         let now = one.went.unwrap();
@@ -32,10 +33,13 @@ pub(super) fn judge_places(
         let place = last.map(|last| last.went.unwrap() + global);
         let there = on_network.get(&one.network);
         let its_place = there.map(|there| there.went.unwrap() + of(one.network));
-        let path = there
+        let turn = one.kind != Kind::Turnless;
+        let path = on_path.get(&one.network).filter(|_| turn);
+        let path = path
             .filter(|_| one.network != 0)
             .map(|there| over(there.ended));
         let device = at_device.get(&(one.network, one.device));
+        let device = device.filter(|_| turn);
         let device = device.map(
             |before| match one.kind == Kind::Later && before.of == one.of {
                 true => over(before.ended),
@@ -47,8 +51,35 @@ pub(super) fn judge_places(
         assert_eq!(now, could, "{what}: {one:?} after {last:?}");
         last = Some(one);
         on_network.insert(one.network, one);
-        at_device.insert((one.network, one.device), one);
+        if turn {
+            on_path.insert(one.network, one);
+            at_device.insert((one.network, one.device), one);
+        }
     }
+}
+
+/// On `network`, which units keep free of others: no new unit goes while one
+/// without a turn waits that another went before, unless one of those went
+/// between the two. How many waited while a new unit went.
+pub(super) fn judge_turnless(asked: &[Asked], network: u16, what: &str) -> usize {
+    let there: Vec<&Asked> = asked.iter().filter(|one| one.network == network).collect();
+    let turnless = || there.iter().filter(|one| one.kind == Kind::Turnless);
+    let (mut before, mut judged) = (None, 0);
+    for one in &there {
+        let Some(now) = one.went else { break };
+        match one.kind {
+            Kind::Turnless => before = None,
+            Kind::First => {
+                let waits = || turnless().filter(|other| other.waits(now));
+                let again = before.and_then(|before| waits().find(|other| other.asked < before));
+                assert!(again.is_none(), "{what}: {again:?} waits at {one:?} too");
+                judged += waits().count();
+                before = Some(now);
+            }
+            _ => {}
+        }
+    }
+    judged
 }
 
 /// A count that may be uncertain, as two things came in the same instant.
@@ -254,7 +285,7 @@ pub(super) fn judge_order(asked: &[Asked], what: &str) -> usize {
                     let older = firsts().find(|other| other.asked < one.asked);
                     assert!(older.is_none(), "{}: {older:?} came before", what());
                 }
-                Kind::Own | Kind::Watch | Kind::Renewal(..) => {
+                Kind::Own | Kind::Watch | Kind::Turnless | Kind::Renewal(..) => {
                     assert!(
                         !later || row.most >= row_most && !between && may_hold_back,
                         "{}: a later one waits",
@@ -300,7 +331,7 @@ pub(super) fn judge_order(asked: &[Asked], what: &str) -> usize {
                 renewals.least += 1;
                 renewals.most += 1;
             }
-            Kind::Own | Kind::Watch => renewals = Count::default(),
+            Kind::Own | Kind::Watch | Kind::Turnless => renewals = Count::default(),
             // The place after their three, which no other could have had.
             Kind::First | Kind::Later if !own_least && renewals.most >= RENEWALS => {
                 if !own_most {
@@ -387,7 +418,8 @@ pub(super) fn judge_turns(asked: &[Asked], network: u16, what: &str) {
         let Some(now) = one.went else { break };
         // At the same device something else may be first.
         let clear = |device| {
-            let mut same = there.iter().filter(|other| other.device == device);
+            let same = there.iter().filter(|other| other.kind != Kind::Turnless);
+            let mut same = same.filter(|other| other.device == device);
             same.all(|other| {
                 let own = matches!(other.kind, Kind::Own | Kind::Watch);
                 let ended = other.keeps_until() == Some(now);
@@ -403,6 +435,9 @@ pub(super) fn judge_turns(asked: &[Asked], network: u16, what: &str) {
         };
         match one.kind {
             Kind::Own | Kind::Watch => renewals = 0,
+            // It has no turn on a path, but a place at the rate.
+            Kind::Turnless if network == 0 => renewals = 0,
+            Kind::Turnless => {}
             // At a rate it had the place after their row, which nobody else
             // could have had. A path is a unit's in its own turn.
             Kind::First | Kind::Later => {
