@@ -325,3 +325,31 @@ async fn an_announcement_put_off_goes_on_beside_a_call() {
     }
     assert_eq!(next[0], next[1]);
 }
+
+/// The same with the proof already due and the call there as another job ends:
+/// the poll is what is to go next, and takes the proof along.
+#[tokio::test(start_paused = true)]
+async fn a_proof_and_a_call_that_wait_for_a_job_are_one_request() {
+    let (bench, mut seen) = live_together(vec![quiet()], 3, options()).await;
+    let from = Instant::now();
+    while bench.count(from, is_subscribe) == 0 {
+        seen.after(1).await;
+        assert!(from.elapsed().as_secs() < RENEWS, "no renewal");
+    }
+    let renewed = bench.sent(from)[0].at;
+    bench.meets(|_, _| true);
+    // The cancel of a point that goes has to wait for the device.
+    let turn = bench.client.limits().turn(&bench.at()).await.unwrap();
+    drop(seen.leases.pop());
+    tokio::time::sleep_until(renewed + Duration::from_millis(1300)).await;
+    let watch = called(&bench, &seen.leases);
+    watch.control().read_again().unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(turn);
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let mut sent = bench.sent(renewed);
+    sent.retain(|went| !is_subscribe(&went.asks) && !matches!(went.asks, Asks::Cancel(_)));
+    assert!(sent.len() == 1 && is_poll(&&sent[0]), "{sent:?}");
+    drop((watch, seen));
+    bench.stop().await;
+}

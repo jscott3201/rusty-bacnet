@@ -194,3 +194,89 @@ async fn calls_without_a_pause(device: u8) {
 }
 
 by_case!(calls_without_a_pause in PLACES: on_the_local_network, behind_a_router);
+
+/// A read disagreed, and calls come each second for `calls` seconds. The read
+/// that confirms the silence is due a poll interval after the first, whatever
+/// calls come: the first poll at that instant or after it is that read, and
+/// the polls run on from the last call. When it is found then.
+async fn found_after(calls: u32) -> Duration {
+    let lab = Lab::start(only_subscribes()).await;
+    increment(&lab, 1.0).await;
+    let (mut watch, control) = watching(&lab, &[ai(1)]).await;
+    silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    let from = Instant::now();
+    let calling = async {
+        for second in 0..=calls {
+            tokio::time::sleep_until(from + SECOND * second).await;
+            control.read_again().unwrap();
+        }
+    };
+    let found = async {
+        until(&mut watch, |update| update.silences == 1).await;
+        from.elapsed()
+    };
+    let ((), found) = tokio::join!(calling, found);
+    drop((watch, control));
+    lab.stop().await;
+    found
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_put_the_confirming_read_off_by_one_poll_at_most() {
+    // They go on across the instant it is due at, and end a second before it.
+    for (calls, due) in [(30, POLL), (9, 9 * SECOND + POLL)] {
+        let after = found_after(calls).await;
+        assert!(after >= due && after <= due + SECOND, "{calls}: {after:?}");
+        assert!(after <= 2 * POLL);
+    }
+}
+
+/// One call to a silent device is one probe, however long that is silent.
+#[tokio::test(start_paused = true)]
+async fn one_call_to_a_silent_device_is_one_probe() {
+    let options = WatchOptions {
+        poll_backoff: Backoff::fixed(20 * MINUTE),
+        ..only_subscribes()
+    };
+    let lab = Lab::start(options).await;
+    let (mut watch, control) = watching(&lab, &[ai(1), nc(1)]).await;
+    lab.off_the_link(true);
+    until(&mut watch, |u| !is_reached(u)).await;
+    tokio::time::sleep(2 * MINUTE).await;
+    let from = Instant::now();
+    control.read_again().unwrap();
+    tokio::time::sleep(5 * MINUTE).await;
+    assert_eq!((lab.sent(RP, from), lab.sent(RPM, from)), (1, 0));
+    lab.off_the_link(false);
+    drop((watch, control));
+    lab.stop().await;
+}
+
+/// The client's own link refuses the ask of a point silent alone. The point has
+/// no update of that, so the call waits for the next gap.
+#[tokio::test(start_paused = true)]
+async fn an_ask_that_never_left_goes_again() {
+    let options = WatchOptions {
+        poll_backoff: Backoff::fixed(20 * MINUTE),
+        ..only_subscribes()
+    };
+    let lab = Lab::start(options).await;
+    let (mut watch, control) = watching(&lab, &[ai(1), nc(1)]).await;
+    lab.silent(|silent| silent.objects = vec![ai(1)]);
+    control.read_again().unwrap();
+    until(&mut watch, |u| u.check_failures == 1).await;
+    lab.silent(|silent| silent.objects.clear());
+    tokio::time::sleep(MINUTE).await;
+    latest(&mut watch).await;
+    lab.quirks.unsent_reads.store(true, Ordering::Relaxed);
+    let from = Instant::now();
+    control.read_again_of([&object(ai(1))]).unwrap();
+    tokio::time::sleep(3 * POLL).await;
+    assert!(!updates(&mut watch).await.iter().any(is_ai1_checked));
+    lab.quirks.unsent_reads.store(false, Ordering::Relaxed);
+    let back = until(&mut watch, is_ai1_checked).await;
+    assert_eq!(back.state, State::Subscribed);
+    assert!(from.elapsed() <= 6 * POLL, "{:?}", from.elapsed());
+    drop((watch, control));
+    lab.stop().await;
+}
