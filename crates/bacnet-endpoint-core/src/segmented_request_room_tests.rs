@@ -189,6 +189,26 @@ fn a_peers_own_due_transfers_end_before_those_of_others() {
     }
 }
 
+/// A segment of a transfer that is open takes no place, so a full table and a
+/// peer's full share end nothing for it.
+#[test]
+fn a_segment_of_an_open_transfer_needs_no_place() {
+    let start = Instant::now();
+    let mut table = table(|limits| {
+        limits.transfers = 3;
+        limits.per_peer = 2;
+    });
+    let (one, two) = (Peer::new(1), Peer::new(2));
+    open(&mut table, &two, 7, b"due", start);
+    open(&mut table, &one, 7, b"due", start);
+    open(&mut table, &one, 8, b"own", start);
+    let now = start + SECOND * 20;
+    let next = segment(8, 1, 1, true, b"next");
+    assert!(ended(&mut table, &one, &next, now).is_empty());
+    acked(one.send(&mut table, &next, now), false, 1, 1);
+    assert_eq!(table.len(), 3);
+}
+
 /// 1476 octets of data are saved, and make room; one more is refused, and
 /// ends nothing.
 #[test]
@@ -216,4 +236,31 @@ fn a_segment_too_large_to_save_ends_nothing() {
         two.send(&mut table, &larger, now),
         AbortReason::BUFFER_OVERFLOW,
     );
+}
+
+/// A segment past the count of one request is refused, whatever ends.
+#[test]
+fn a_segment_past_the_segment_count_ends_nothing() {
+    let start = Instant::now();
+    let mut table = table(|limits| {
+        limits.segments = 2;
+        limits.saved_bytes = 12;
+    });
+    let (own, other) = (Peer::new(1), Peer::new(2));
+    open(&mut table, &other, 7, b"due", start);
+    open(&mut table, &own, 7, b"0", start);
+    acked(
+        own.send(&mut table, &segment(7, 1, 1, true, b"1"), start),
+        false,
+        1,
+        1,
+    );
+    let now = start + SECOND * 20;
+    let third = segment(7, 2, 1, false, b"too many");
+    assert!(ended(&mut table, &own, &third, now).is_empty());
+    aborted(
+        own.send(&mut table, &third, now),
+        AbortReason::BUFFER_OVERFLOW,
+    );
+    assert!(is_open(&table, &other, 7));
 }
