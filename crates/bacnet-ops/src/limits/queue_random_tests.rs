@@ -20,7 +20,8 @@ use crate::watch::test_cases::by_case;
 mod judge;
 
 use self::judge::{
-    judge_ends, judge_order, judge_places, judge_turnless, judge_turns, judge_waits,
+    judge_between, judge_ends, judge_line, judge_order, judge_places, judge_turnless, judge_turns,
+    judge_waits,
 };
 
 /// How long the tasks of a seed run.
@@ -483,11 +484,11 @@ async fn renewals_and_others_have_their_turns_on_any_network() {
 
 /// Requests without a turn beside all others, on networks that units keep free
 /// of them: behind routers, and at a rate of the network's own. One that a new
-/// unit there went before goes before the next (#3297), and nobody else waits
-/// for long.
+/// unit there went before goes before the next (#3297), and at a place that is
+/// owed, where the network has no rate of its own. Nobody else waits for long.
 #[tokio::test(start_paused = true)]
 async fn one_without_a_turn_waits_for_one_unit_there() {
-    let mut judged = 0;
+    let (mut judged, mut in_line) = (0, 0);
     let runs = seeds(SEEDS);
     for seed in runs.clone() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 3);
@@ -524,11 +525,16 @@ async fn one_without_a_turn_waits_for_one_unit_there() {
             judge_turns(&asked, network, &what);
             judged += judge_turnless(&asked, network, &what);
         }
+        judge_between(&asked, &what);
+        if local == 0 {
+            in_line += judge_line(&asked, 5, &what);
+        }
         judge_waits(&asked, end, &what);
     }
     // The judge had enough to say.
     let runs = (runs.end - runs.start) as usize;
     assert!(judged > 10 * runs, "{judged}");
+    assert!(in_line > 10 * runs, "{in_line}");
 }
 
 /// One load on the local network, behind a router and behind one to a slow

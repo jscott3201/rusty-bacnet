@@ -82,6 +82,59 @@ pub(super) fn judge_turnless(asked: &[Asked], network: u16, what: &str) -> usize
     judged
 }
 
+/// One without a turn goes between the requests of a unit that has begun on its
+/// network only after so many places of units in a row, there or in all, or
+/// while an urgent renewal waits.
+pub(super) fn judge_between(asked: &[Asked], what: &str) {
+    let (mut all, mut rows) = (0, BTreeMap::new());
+    for one in asked {
+        let Some(now) = one.went else { break };
+        let row = rows.entry(one.network).or_insert(0);
+        let waiting = || asked.iter().filter(|other| other.waits(now));
+        if one.kind == Kind::Turnless && all.max(*row) < ROW {
+            let there = |other: &&Asked| other.network == one.network;
+            let later = waiting()
+                .filter(there)
+                .find(|other| other.kind == Kind::Later);
+            let urgent = waiting().any(|other| other.kind.urgent(now).is_some());
+            assert!(
+                later.is_none() || urgent,
+                "{what}: {one:?} before {later:?}"
+            );
+        }
+        match one.kind {
+            Kind::First | Kind::Later => (all, *row) = (all + 1, *row + 1),
+            Kind::Renewal(..) => {}
+            Kind::Own | Kind::Watch | Kind::Turnless => (all, *row) = (0, 0),
+        }
+    }
+}
+
+/// On `network`, which has a path but no rate of its own, one without a turn
+/// is in one line with those on the local network at the global rate alone:
+/// none of these goes that came after it, unless another there came before.
+/// How many of them went as it waited.
+pub(super) fn judge_line(asked: &[Asked], network: u16, what: &str) -> usize {
+    let is_own = |one: &&Asked| matches!(one.kind, Kind::Own | Kind::Watch);
+    let local = || asked.iter().filter(|one| one.network == 0);
+    let mut judged = 0;
+    for one in local().filter(is_own) {
+        let Some(now) = one.went else { break };
+        let waits = |other: &&Asked| other.waits(now);
+        let there = asked.iter().filter(|other| other.network == network);
+        let mut turnless = there.filter(|other| other.kind == Kind::Turnless);
+        let Some(first) = turnless.find(waits) else {
+            continue;
+        };
+        let others = local().filter(waits);
+        let others = others.filter(|other| is_own(other) || other.kind == Kind::Turnless);
+        let oldest = others.fold(one.asked, |oldest, other| oldest.min(other.asked));
+        assert!(oldest <= first.asked, "{what}: {first:?} waits at {one:?}");
+        judged += 1;
+    }
+    judged
+}
+
 /// A count that may be uncertain, as two things came in the same instant.
 #[derive(Debug, Clone, Copy, Default)]
 struct Count {
