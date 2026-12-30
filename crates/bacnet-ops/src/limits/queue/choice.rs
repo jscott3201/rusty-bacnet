@@ -529,7 +529,10 @@ impl State {
     /// Not one that takes no turn, unless the network has a rate of its own,
     /// where the unit would lose that place: else it would wait until all that
     /// a unit owes is paid to requests elsewhere, the longer the more that one
-    /// sent (#3297).
+    /// sent (#3297). At such a rate it stays too while places are owed there
+    /// and at the global rate, and three renewals in a row went there: the
+    /// turn after them is its own, and the unit waits in any case for what is
+    /// owed at the global rate (#3321).
     ///
     /// Nor the renewal that is next there, once for each unit, if the place
     /// is a renewal's and none elsewhere could go: units there that follow
@@ -579,7 +582,12 @@ impl State {
             } else if settled || elsewhere.is_some_and(|at| at <= found.at) {
                 let others = found.others.take().filter(|_| found.at <= soonest);
                 passed_over.extend(others.map(|others| (found.network, others)));
-                let lane = lane.filter(|lane| lane.rate.interval.is_zero());
+                let lane = lane.filter(|lane| {
+                    let rate = &lane.rate;
+                    let row_is_over = !rate.renewals.go_on(Rank::Renewal);
+                    let owed = self.all.owed > 0 && rate.owed > 0;
+                    rate.interval.is_zero() || owed && row_is_over
+                });
                 let turnless = lane.and_then(|lane| lane.head(Rank::Free));
                 found.others = turnless.map(Others::only);
             }

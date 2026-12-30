@@ -433,25 +433,29 @@ async fn renewals_have_three_fifths_beside_many_without_a_turn() {
     assert!(late.is_err(), "{late:?}");
 }
 
-/// On a network with a rate of its own renewals and one without a turn wait
-/// for what a unit there owes elsewhere, for longer the longer that is: a
-/// known limit. It is for the next unit there, which waits a quarter of a
-/// second at the most for each request of the last one, little more than the
-/// 200 ms that each took. What lets the others go sooner must not cost it more.
-async fn a_unit_waits_no_longer_than_for_what_is_owed(size: u64) {
+/// On a network with a rate of its own a unit leaves two debts, one there and
+/// one at the global rate. While it is paid there a request without a turn has
+/// the others' turn also after three renewals in a row, which let the next unit
+/// be next there: it waits for eight places of a unit, three renewals and its
+/// own, whatever the unit's length. It waited until all was paid elsewhere.
+/// That costs the next unit little: it waits a quarter of a second at the most
+/// for each request of the last one, where each took 200 ms.
+async fn what_is_owed_at_two_rates_keeps_nobody_out(size: u64) {
     let mut lab = lab(&[(5, 5)]);
     let units = lab.add(1, Asks::Units(size), (5, 1..2), 20);
     lab.add(2, Asks::Renewals, (5, 2..4), 130);
-    lab.add(1, OFTEN, (5, 1..2), 0);
+    let turnless = lab.add(1, OFTEN, (5, 1..2), 0);
     lab.add(2, Asks::Renewals, (0, 1..3), 130);
     lab.add(1, Asks::Own, (0, 3..4), 130);
     tokio::time::sleep(6 * SECOND * size as u32).await;
     let (longest, went) = of(&units);
     assert!(longest <= size as u32 * ms(250), "{longest:?}, {went}");
+    let (longest, went) = of(&turnless);
+    assert!(longest <= 12 * ms(200), "{longest:?}, {went}");
 }
 
 by_case!(
-    a_unit_waits_no_longer_than_for_what_is_owed in UNITS:
+    what_is_owed_at_two_rates_keeps_nobody_out in UNITS:
     after_a_hundred,
     after_four_hundred,
 );
