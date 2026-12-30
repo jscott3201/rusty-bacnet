@@ -99,3 +99,89 @@ async fn a_new_request_behind_another_transfers_held_abort_opens_its_own() {
     lab.quiet().await;
     lab.server.stop().await.unwrap();
 }
+
+/// The timer ends [`C`]'s transfer, with no frame there, and the link holds
+/// its Abort. That is a turn too: [`A`]'s segment, which came in time
+/// meanwhile, counts.
+#[tokio::test(start_paused = true)]
+async fn a_segment_behind_the_abort_the_timer_drew_counts() {
+    let mut lab = lab_with(Duration::from_secs(5)).await;
+    let chunks = write("behind the timer", 2);
+    lab.from(&C, &segment(1, 0, &write("given up", 2))).await;
+    assert_positive_ack(lab.next(&C).await, 1, 0);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    lab.from(&A, &segment(1, 0, &chunks)).await;
+    lab.acknowledged(0).await;
+    lab.link.block_next_send();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_server_abort(lab.next(&C).await, 1, AbortReason::OTHER);
+    lab.from(&A, &segment(1, 1, &chunks)).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    lab.link.release_sends(1);
+    lab.acknowledged(1).await;
+    lab.written(&A, 1, "behind the timer").await;
+    lab.quiet().await;
+    lab.server.stop().await.unwrap();
+}
+
+/// The Abort goes out right before a frame. The frame's turn began before
+/// the Abort, not after it, so [`A`]'s segment behind it counts.
+#[tokio::test(start_paused = true)]
+async fn a_segment_behind_the_abort_sent_before_a_frame_counts() {
+    let chunks = write("behind the abort", 2);
+    let stray = segment(42, 1, &write("no first segment came", 2));
+    let mut lab = held_right_before(&B, &stray, &chunks).await;
+    lab.from(&A, &segment(1, 1, &chunks)).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    lab.link.release_sends(1);
+    lab.stray_aborted(42).await;
+    lab.acknowledged(1).await;
+    lab.written(&A, 1, "behind the abort").await;
+    lab.quiet().await;
+    lab.server.stop().await.unwrap();
+}
+
+/// A notification task that ended during the held turn is joined before the
+/// next counted frame, not once they are all through.
+#[tokio::test(start_paused = true)]
+async fn finished_notifications_are_joined_before_the_next_counted_frame() {
+    let mut lab = lab().await;
+    lab.from(&A, &segment(1, 0, &write("never finished", 2)))
+        .await;
+    lab.acknowledged(0).await;
+    lab.hold().await;
+    lab.stray(41).await;
+    tokio::time::sleep(TSEG).await;
+    let notifications = Arc::clone(&lab.server.notification_transactions);
+    assert!(notifications.spawn(async {}));
+    settle().await;
+    assert!(!notifications.workers_empty(), "the loop is held");
+    lab.hold_the_next().await;
+    lab.stray_aborted(41).await;
+    assert!(notifications.workers_empty(), "joined before the frame");
+    lab.link.release_sends(1);
+    lab.server.stop().await.unwrap();
+}
+
+/// A first segment sent to a group opens nothing (Clause 6.3), so it gives no
+/// request up: the due transfer under its invoke ID still ends with an Abort.
+#[tokio::test(start_paused = true)]
+async fn a_first_segment_to_a_group_leaves_the_due_transfer_its_abort() {
+    let mut lab = lab_with(Duration::from_secs(5)).await;
+    let first = segment(1, 0, &write("never finished", 2));
+    lab.from(&A, &first).await;
+    lab.acknowledged(0).await;
+    lab.hold().await;
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    let mut encoded = BytesMut::new();
+    encode_apdu(&mut encoded, &first).unwrap();
+    let frame = Npdu {
+        payload: encoded.freeze(),
+        ..Npdu::default()
+    };
+    lab.addressed_from(&A, &frame, true).await;
+    lab.link.release_sends(1);
+    assert_server_abort(lab.next(&A).await, 1, AbortReason::OTHER);
+    lab.quiet().await;
+    lab.server.stop().await.unwrap();
+}
