@@ -41,8 +41,9 @@
 //! is there. The renewals that wait since one went unanswered ([`Doubt`]) go
 //! for that, as they do for an answer with a proof or an unclear one: each
 //! asks for no more than an answer. While the instance is silent only a probe
-//! ends it. Nothing another scheduler asked for does, nor a notification or an
-//! I-Am.
+//! ends it, or a renewal that is answered after it waited for as long as it
+//! may (#3241). Nothing another scheduler asked for does, nor a notification
+//! or an I-Am.
 //!
 //! **Not caught:** by ReadProperty, a device that is exchanged and exchanged
 //! back within one poll, as the proof goes before and after its reads.

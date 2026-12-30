@@ -8,10 +8,11 @@ use bacnet_transport::test_transport::TestTransport;
 use tokio::time::Instant;
 
 use super::super::bare::{add, bare, lab, subscribed};
-use super::super::{Device, Job, Mode, Op};
+use super::super::{Device, Done, Holder, Job, Mode, Op};
 use super::{Exact, Renewal, Renewals};
 use crate::client::contact::Contact;
-use crate::watch::shared::DeviceSlot;
+use crate::watch::jobs::CancelEnd;
+use crate::watch::shared::{DeviceSlot, Running};
 use crate::watch::slot::Notes;
 use crate::watch::test_lab::{Lab, lab_at};
 
@@ -111,6 +112,29 @@ async fn the_next_poll_is_one_that_reads() {
     device.rows.remove(&2);
     device.went_silent("no answer");
     assert_eq!(device.next_poll(now), Some(now), "cut off");
+    drop(device);
+    lab.stop().await;
+}
+
+/// The answer to a cancel ends the doubt that holds the renewals up, but not
+/// while the instance is silent. Something is there then, and the probe that
+/// goes for it at once says what.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_answered_in_silence_ends_no_doubt() {
+    let lab = lab(None).await;
+    let mut device = silent(&lab, 1);
+    let cancelled = |device: &mut Device<TestTransport>| {
+        let holder = Holder::Alone(Running::new(&device.inner.registry));
+        device.heard_from(&Done::Cancelled(1, holder, CancelEnd::Answered));
+        device.line.renewal_doubt.is_on()
+    };
+    assert!(next(&mut device).is_none(), "its wait is on");
+    assert!(cancelled(&mut device));
+    assert!(next(&mut device).is_some());
+    device.answered();
+    assert!(!device.line.renewal_doubt.is_on());
+    device.line.renewal_doubt.begins();
+    assert!(!cancelled(&mut device));
     drop(device);
     lab.stop().await;
 }

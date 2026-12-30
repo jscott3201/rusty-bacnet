@@ -37,6 +37,12 @@ impl Doubt {
         self.set(false);
     }
 
+    /// Whether there is one.
+    #[cfg(test)]
+    pub(crate) fn is_on(&self) -> bool {
+        *self.0.borrow()
+    }
+
     fn set(&self, is: bool) {
         self.0
             .send_if_modified(|was| std::mem::replace(was, is) != is);
