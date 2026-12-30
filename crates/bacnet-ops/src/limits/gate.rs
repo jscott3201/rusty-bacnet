@@ -1,14 +1,14 @@
 //! One device's gate, and the units that go ahead of others at it
 //! ([`RequestLimits::together`](super::RequestLimits::together), #3231).
 //!
-//! The gate is a semaphore of one permit, first come first served, because
-//! a managed COV renewal takes it inside the low-level client, which knows
-//! nothing of units. A request that waits in the [`queue`](super::queue)
-//! holds the permit there. A unit goes ahead all the same: as its place
-//! comes it takes the permit over from such a request, or claims the gate if
-//! that is out. A request that gets the permit while a unit has a claim
-//! queues again behind it and passes the permit on. A renewal ahead of the
-//! unit goes first; one after it waits.
+//! The gate is a semaphore of one permit, first come first served. A request
+//! that waits in the [`queue`](super::queue) holds the permit there. A unit
+//! goes ahead all the same: as its place comes it takes the permit over from
+//! such a request, or claims the gate if that is out. A request that gets the
+//! permit while a unit has a claim queues again behind it and passes the
+//! permit on. A renewal of a managed subscription waits in the queue without
+//! the permit, and takes it as its place comes, as a unit does
+//! ([`renewals`](super::renewals)).
 
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
@@ -21,6 +21,7 @@ use tokio::sync::{AcquireError, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::unconstrained;
 
 use super::queue::Queue;
+use super::queue::renewals::InLine;
 
 /// A device's gate. What it counts changes under the queue's lock, but for
 /// what only ever makes the gate free sooner.
@@ -34,12 +35,17 @@ pub(super) struct DeviceGate {
     units: AtomicUsize,
     /// Wakes those that wait here and mustn't wait for a unit, as one comes.
     pub(super) unit_came: Notify,
-    /// The numbers of the requests that gave the permit up again, for a unit
-    /// or for another of these: none that came later goes before them.
+    /// The numbers of the requests that gave the permit up again, for a unit,
+    /// a renewal or another of these: none that came later goes before them.
     gave_way: Mutex<Vec<u64>>,
+    /// The requests that wait for the permit here, in the order they came.
+    line: Mutex<Vec<InLine>>,
     /// The request that holds the permit and waits in the queue, by its
     /// number there; 0 for none.
     waits: AtomicU64,
+    /// A unit had the gate while a renewal waited for it, and none of those
+    /// went since: one does before the next unit.
+    renewal_next: AtomicBool,
     /// The device left the last request of the application's own unanswered,
     /// and has answered none since.
     silent: AtomicBool,
@@ -53,12 +59,13 @@ impl DeviceGate {
             units: AtomicUsize::new(0),
             unit_came: Notify::new(),
             gave_way: Mutex::default(),
+            line: Mutex::default(),
             waits: AtomicU64::new(0),
+            renewal_next: AtomicBool::new(false),
             silent: AtomicBool::new(false),
         }
     }
 
-    /// The semaphore itself, for a renewal.
     pub(super) fn permit(&self) -> Arc<Semaphore> {
         Arc::clone(&self.permit)
     }
@@ -76,6 +83,34 @@ impl DeviceGate {
     /// Whether one of those came before the request with this `number`.
     pub(super) fn owes_one_before(&self, number: u64) -> bool {
         self.gave_way.locked().iter().any(|other| *other < number)
+    }
+
+    /// `one` waits for the permit in line.
+    pub(super) fn stands(&self, one: InLine) {
+        self.line.locked().push(one);
+    }
+
+    /// The one with `id` does so no more: what it was.
+    pub(super) fn stands_no_more(&self, id: u64) -> Option<InLine> {
+        let mut line = self.line.locked();
+        let at = line.iter().position(|one| one.id == id)?;
+        Some(line.remove(at))
+    }
+
+    /// The one in line that gets the permit next.
+    pub(super) fn first_in_line(&self) -> Option<InLine> {
+        let line = self.line.locked();
+        let mut line = line.iter();
+        line.find(|one| !self.owes_one_before(one.asks.number))
+            .copied()
+    }
+
+    /// The one in line with `id` lost a place to the renewal with that
+    /// `number`.
+    pub(super) fn loses(&self, id: u64, number: u64) {
+        let mut line = self.line.locked();
+        let one = line.iter_mut().find(|one| one.id == id);
+        one.into_iter().for_each(|one| one.gave.lost.loses(number));
     }
 
     /// Whether nobody holds the gate or goes before others at it.
@@ -102,6 +137,15 @@ impl DeviceGate {
         if self.waits() == Some(id) {
             self.waits.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Whether one of its renewals, if any waits, goes before the next unit.
+    pub(super) fn is_renewal_next(&self) -> bool {
+        self.renewal_next.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_renewal_next(&self, next: bool) {
+        self.renewal_next.store(next, Ordering::Relaxed);
     }
 
     pub(super) fn is_silent(&self) -> bool {
@@ -221,6 +265,8 @@ pub(super) enum Queued {
 pub(super) struct Holds {
     /// For a unit, which is counted there until this is dropped.
     unit_at: Option<Arc<DeviceGate>>,
+    /// For a renewal: what the queue knows it by.
+    renewal: Option<u64>,
     /// `None` only for a semaphore somebody closed, which nothing here does.
     permit: Option<OwnedSemaphorePermit>,
     queue: Arc<Queue>,
@@ -231,9 +277,21 @@ impl Holds {
     pub(super) fn new(permit: Option<OwnedSemaphorePermit>, queue: &Arc<Queue>) -> Self {
         Self {
             unit_at: None,
+            renewal: None,
             permit,
             queue: Arc::clone(queue),
         }
+    }
+
+    /// That of the renewal with `id`.
+    pub(super) fn renewals(
+        id: u64,
+        permit: Option<OwnedSemaphorePermit>,
+        queue: &Arc<Queue>,
+    ) -> Self {
+        let mut holds = Self::new(permit, queue);
+        holds.renewal = Some(id);
+        holds
     }
 
     /// That of a unit, counted at `gate` already.
@@ -254,6 +312,10 @@ impl Drop for Holds {
         // unit counted.
         if let Some(gate) = self.unit_at.take() {
             gate.unit_leaves();
+        }
+        // While nobody has the permit who may read what it lost.
+        if let Some(renewal) = self.renewal.take() {
+            self.queue.renewal_ends(renewal);
         }
         drop(self.permit.take());
         self.queue.look();

@@ -48,7 +48,7 @@ A row also fails, naming both instances, when another device answers at its addr
 
 Polling reads up to 16 rows of one device with one ReadPropertyMultiple. Rows that are only polled have their first values that way too, several in a request; if the device leaves such a request unanswered, its rows are read one at a time. A point is polled every `--poll-interval` seconds, 10 by default, counted from the start of a poll, skipping one due while the last still runs, and within the shared `--max-rate`. A device that stops answering is asked for one small value after a wait that doubles up to a minute, and polled again once it answers; its rows stay in the list meanwhile, also when the way to its network is lost. Its subscribed rows stop with the others, as no notification can be expected; they keep their subscriptions and go on with the first poll it answers, or with a notification that comes before. A row fails as not in the device table only if its device never was.
 
-The watch list keeps at most one of its own requests outstanding per device. The browser has its own one-per-device limit, so a device you browse while watching can have one of each. Renewals go out once per lifetime, outside both limits.
+The watch list, the browser and the renewals together have at most one request outstanding per device. Renewals go out once per lifetime and count in `--max-rate`, ahead of the polls that wait.
 
 ## Remove a point
 

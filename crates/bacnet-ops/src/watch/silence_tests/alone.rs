@@ -228,6 +228,8 @@ async fn a_question_that_rode_with_a_lost_poll_is_a_probe_if_it_was_answered() {
     for requests in REQUESTS {
         // One point polled, as the device's table is full, and one subscribed.
         let case = Case::start(2, WatchOptions::default(), requests).await;
+        // An answer would show that the device is there.
+        case.lab.client.limits().renew_together();
         case.lab.quirks.full_cov.store(1, Ordering::Relaxed);
         let leases = case.watch(2);
         tokio::time::sleep(3 * EVERY).await;

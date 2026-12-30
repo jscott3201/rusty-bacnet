@@ -77,6 +77,7 @@ async fn the_answer_to_a_lone_request_is_no_value() {
 #[tokio::test(start_paused = true)]
 async fn the_answer_after_a_lost_renewal_is_no_value() {
     let bench = Bench::start(both(), Some(N), options()).await;
+    bench.renews_together();
     let mut seen = Seen::of(&bench, 3);
     seen.after(5).await;
     bench.meets(|world: &mut World, asks| {
@@ -85,7 +86,10 @@ async fn the_answer_after_a_lost_renewal_is_no_value() {
         !matches!(asks, Asks::Subscribe(_))
     });
     let from = Instant::now();
-    seen.after(265).await;
+    // The first renewal is lost at 240 s. Each other waits until a poll after
+    // that has a proof (#3241), so they go at 251 and 261 s. The third point is
+    // asked alone at 271 s, and has its value 10 s later.
+    seen.after(280).await;
     let sent = bench.sent(from);
     assert!(sent.iter().any(|went| went.to == Some(OTHER)), "{sent:?}");
     assert!(seen.is_clean(), "{:?}", seen.told());

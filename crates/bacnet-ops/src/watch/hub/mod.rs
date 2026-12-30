@@ -125,7 +125,7 @@ fn next_process(base: u32, process: u32) -> u32 {
     base + (process.wrapping_sub(base).wrapping_add(1)) % PROCESS_SPAN
 }
 
-/// How long before a lifetime of `secs` ends its renewal should go: a
+/// How long before a lifetime of `secs` ends its renewal should be due: a
 /// tenth of it (1 to 30 s), but never later than two `request_budget`s
 /// before the end. A budget is the time one request takes with every
 /// retry: the renewal waits at most one for the request holding the
@@ -134,7 +134,9 @@ fn next_process(base: u32, process: u32) -> u32 {
 /// one lost packet lets it lapse. Each worker queues at most one request
 /// per device behind that holder, and they rarely all coincide with a
 /// renewal, so two budgets cover the case that matters without renewing
-/// far earlier than needed. The margin stays at most half the lifetime.
+/// far earlier than needed. They don't cover the wait for a place at a request
+/// rate that many subscriptions need much of (#3241): a large site wants a
+/// longer margin. The margin stays at most half the lifetime.
 pub fn renewal_margin(secs: u32, request_budget: Duration) -> Duration {
     let tenth = Duration::from_secs(u64::from(secs / 10).clamp(1, 30));
     let half = Duration::from_secs(u64::from(secs)) / 2;

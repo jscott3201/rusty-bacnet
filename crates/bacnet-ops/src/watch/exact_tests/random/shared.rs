@@ -20,7 +20,8 @@ const SEEDS: Range<u64> = 0..300;
 const STREAM: u64 = 0x5EED_0000_0000;
 
 /// How long a clean phase is: until each subscribed point is to be renewed,
-/// where the other device may be found. In seconds.
+/// where the other device may be found. In seconds. It is [`GONE`] with none
+/// there.
 const CLEAN: usize = 260;
 
 /// How long all may take to settle beyond the wait of a point polled for a
@@ -203,6 +204,7 @@ async fn run((seed, last): Run) {
         let elapsed = usize::try_from(start.elapsed().as_secs()).unwrap();
         let (looks, every) = match (clean, settles) {
             (false, _) => (4 * (1 + rng.below(300)), 250),
+            (true, false) if who.is_none() => (4 * GONE, 250),
             (true, false) => (4 * CLEAN, 250),
             (true, true) => ((elapsed + SETTLED) / 2, 2_000),
         };

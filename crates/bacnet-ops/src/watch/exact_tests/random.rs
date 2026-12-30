@@ -13,7 +13,7 @@
 //! | No ReadPropertyMultiple goes without the proof in front. |
 //! | Given up, nothing goes for a wait of the backoff but one question which device is there, unless one announced itself. |
 //! | The device refuses subscriptions only if one was refused and a proof held after that, before any other. |
-//! | While nothing is lost: the right device there, each point is live [`BACK`] later at most. Another there, all are given up after one poll, and subscribed ones after a lifetime less the margin. None there, all are unreachable then. |
+//! | While nothing is lost: the right device there, each point is live [`BACK`] later at most. Another there, all are given up after one poll, and subscribed ones after a lifetime less the margin. None there, all are unreachable [`GONE`] later. |
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -42,6 +42,13 @@ const STREAM: u64 = 0xE4AC_0000_0000;
 /// How long the right device may take to be there for all of its points: the
 /// longest wait of the backoff, and a poll.
 const BACK: u64 = 75;
+
+/// How long a subscribed point may stay live with no device there: until its
+/// renewal goes unanswered. That is due a lifetime less the margin after the
+/// last, but waits for three quarters of the margin more where the instance is
+/// silent already, and a notification made the point live since (#3241). In
+/// seconds.
+const GONE: usize = 240 + 45 + 5;
 
 /// A look and an answer at the same time go in any order.
 const SLACK: Duration = Duration::from_millis(20);
@@ -360,7 +367,7 @@ async fn run((seed, last): Run) {
             (true, Some(N)) => usize::try_from(BACK).unwrap(),
             // Until each is to be renewed.
             (true, Some(_)) if subscribes && !checked => 250,
-            (true, None) if subscribes => 250,
+            (true, None) if subscribes => GONE,
             (true, _) => 75,
         };
         for _ in 0..seconds * 4 {

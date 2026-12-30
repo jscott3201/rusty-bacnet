@@ -90,6 +90,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::gate::DeviceGate;
+use super::renewals::Renewals;
 
 /// A request out for so long holds up the others as an unanswered one does:
 /// a unit goes next. Where a caller doesn't say what became of it
@@ -110,6 +111,11 @@ pub(super) enum Rank {
     Keeping,
     /// The first request of a unit.
     First,
+    /// A renewal of a subscription that has waited for half of its margin
+    /// ([`renewals`](super::renewals)).
+    Urgent,
+    /// Another renewal that is due.
+    Renewal,
     /// Another of the application's own.
     Own,
     /// A watch hub's, to a device that answered its last one.
@@ -129,8 +135,8 @@ pub(super) enum Rank {
 }
 
 impl Rank {
-    /// Those that take a place as no unit's, but for the ones that go in
-    /// doubt before they are due.
+    /// Those that take a place as no unit's, but for renewals, and for the
+    /// ones that go in doubt before they are due.
     pub(super) const OTHERS: [Self; 5] = [
         Self::Own,
         Self::Watch,
@@ -142,6 +148,10 @@ impl Rank {
     /// Whether it takes its place as a unit's.
     pub(super) fn is_units(self) -> bool {
         self <= Self::First
+    }
+
+    pub(super) fn is_renewal(self) -> bool {
+        matches!(self, Self::Urgent | Self::Renewal)
     }
 
     /// The kind it goes in turn as on a path; units go as [`First`](Self::First).
@@ -198,6 +208,17 @@ impl Among {
     }
 }
 
+/// Those that are no unit's and wait there as a request ends.
+#[derive(Clone, Copy)]
+pub(super) struct Wait {
+    pub(super) own: bool,
+    /// A watch's that is in line.
+    pub(super) watch: bool,
+    /// One for what may not answer, which isn't due.
+    pub(super) asks: bool,
+    pub(super) renewal: bool,
+}
+
 /// What is known of a request that went.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Note {
@@ -216,7 +237,7 @@ pub(super) enum Note {
 }
 
 /// The request that has the path.
-struct Out {
+pub(super) struct Out {
     /// The number of the turn it has.
     turn: u64,
     rank: Rank,
@@ -231,9 +252,16 @@ struct Out {
 /// The path to one network, all of it under the queue's lock.
 pub(super) struct Path {
     out: Option<Out>,
-    /// The kinds that go in turn, the next one first.
+    /// The kinds that go in turn, the next one first; a renewal is a watch's
+    /// here.
     turns: [Rank; 3],
+    /// Own requests and a watch's among themselves, the next kind first. A
+    /// renewal changes nothing here: a watch's requests would lose their
+    /// turns to those of an application by it.
+    beside_units: [Rank; 2],
     among: Among,
+    /// The renewals that went in a row there.
+    pub(super) renewals: Renewals,
     /// The time that units had it while others waited, less what those had
     /// since.
     owed: Duration,
@@ -262,7 +290,9 @@ impl Default for Path {
         Self {
             out: None,
             turns: [Rank::First, Rank::Own, Rank::Watch],
+            beside_units: [Rank::Own, Rank::Watch],
             among: Among::default(),
+            renewals: Renewals::default(),
             owed: Duration::ZERO,
             unit_next: false,
             quiet_until: None,
@@ -292,7 +322,7 @@ impl Path {
             Rank::Watch => watch,
             _ => false,
         };
-        self.turns.into_iter().find(waits)
+        self.beside_units.into_iter().find(waits)
     }
 
     /// Whether another of `kind` goes before a unit that waits, as far as
@@ -321,6 +351,8 @@ impl Path {
             self.owed = Duration::ZERO;
             self.unit_next = false;
         }
+        // A unit's time there is paid by renewals too: none waits for more.
+        self.renewals.went(rank, true);
         self.out = Some(Out {
             turn,
             rank,
@@ -329,6 +361,16 @@ impl Path {
             gone: now,
             note: Note::Unsaid,
         });
+    }
+
+    /// The one that has the path, if that is `turn`: it has it no more until
+    /// it is [put back](Self::puts_back).
+    pub(super) fn without(&mut self, turn: u64) -> Option<Out> {
+        self.out.take_if(|out| out.turn == turn)
+    }
+
+    pub(super) fn puts_back(&mut self, out: Out) {
+        self.out = Some(out);
     }
 
     /// What the caller of `turn` says of its request; what it said before.
@@ -343,10 +385,9 @@ impl Path {
         out.is_some_and(|out| out.turn == turn && !out.rank.is_units())
     }
 
-    /// `turn` has ended `now`, while others wait there that are no unit's
-    /// (`others`), of a hub's among them (`watch`): its kind is the last to
-    /// go. Whether it was out for so long that a unit goes next.
-    pub(super) fn ended(&mut self, turn: u64, now: Instant, others: bool, watch: bool) -> bool {
+    /// `turn` has ended `now`, while others `wait` there: its kind is the last
+    /// to go. Whether it was out for so long that a unit goes next.
+    pub(super) fn ended(&mut self, turn: u64, now: Instant, wait: Wait) -> bool {
         let Some(out) = self.out.take_if(|out| out.turn == turn) else {
             return false;
         };
@@ -355,10 +396,17 @@ impl Path {
         let held = now.saturating_duration_since(out.since);
         let went = out.rank.kind();
         self.goes_last(went);
-        // With none of a watch's waiting, an own one went ahead of none.
-        if went == Rank::Own && !watch {
-            self.goes_last(Rank::Watch);
+        if !out.rank.is_renewal() {
+            self.beside_units.sort_by_key(|rank| *rank == went);
         }
+        // With none of a watch's waiting, an own one went ahead of none.
+        if went == Rank::Own && !(wait.watch || wait.asks) {
+            self.beside_units = [Rank::Own, Rank::Watch];
+            if !wait.renewal {
+                self.goes_last(Rank::Watch);
+            }
+        }
+        let others = wait.own || wait.watch || wait.renewal;
         let long = went != Rank::First && time >= UNANSWERED;
         self.owed = match went {
             Rank::First if others => self.owed + held,
@@ -383,7 +431,11 @@ impl Path {
         }
         let unanswered = matches!(out.note, Note::Unanswered(_));
         let doubtful = out.rank.is_doubtful();
-        self.among.doubtful_went = doubtful;
+        if !out.rank.is_renewal() {
+            self.among.doubtful_went = doubtful;
+        } else if unanswered {
+            self.renewals.ends();
+        }
         if doubtful {
             self.among.silent_next = !out.rank.is_silent();
             // It isn't the own requests' time.

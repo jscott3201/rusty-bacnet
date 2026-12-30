@@ -164,8 +164,7 @@ async fn its_device_is_free_meanwhile() {
     });
     for _ in 0..3 {
         tokio::time::sleep(SECOND).await;
-        let renewal = limits.gate(&there(1)).try_acquire_owned();
-        assert!(renewal.is_ok(), "the gate is free");
+        assert!(limits.is_free(&there(1)), "nobody has the gate");
         assert!(!own.is_finished());
     }
     hub.abort();

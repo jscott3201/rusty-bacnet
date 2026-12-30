@@ -1,8 +1,8 @@
-//! Random units and other requests at a rate (#3270, #3237), and a judge
-//! that knows the rules and none of the queue: from when each request was
-//! asked for, went and ended it counts what is owed, and says who could have
-//! gone at each place. The clock is paused, so a seed gives the same each
-//! time.
+//! Random units, renewals of subscriptions and other requests at a rate
+//! (#3270, #3237, #3241), and a judge that knows the rules and none of the
+//! queue: from when each request was asked for, went and ended it counts what
+//! is owed, and says who could have gone at each place. The clock is paused,
+//! so a seed gives the same each time.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -10,10 +10,16 @@ use std::sync::OnceLock;
 
 use super::hub::{HubAsk, Whom};
 use super::path::random_tests::Rng;
+use super::renewal_tests::nothing_left;
+use super::renewals::Renewal;
 use super::tests::at;
 use super::unit_tests::{SECOND, ms};
 use super::*;
 use crate::watch::test_cases::by_case;
+
+mod judge;
+
+use self::judge::{judge_ends, judge_order, judge_places, judge_turns, judge_waits};
 
 /// How long the tasks of a seed run.
 const RUN: Duration = Duration::from_secs(120);
@@ -37,9 +43,6 @@ pub(super) fn seeds(few: Range<u64>) -> Range<u64> {
     seed(from)..seed(to)
 }
 
-/// Units have so many places in a row at the most while others could go.
-const ROW: u32 = 8;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// A unit's first request, and its later ones.
@@ -48,6 +51,22 @@ enum Kind {
     Own,
     /// A hub's, to a device that answered.
     Watch,
+    /// Of a subscription, by when it is urgent and when that ends.
+    Renewal(Instant, Instant),
+}
+
+impl Kind {
+    fn is_renewal(self) -> bool {
+        matches!(self, Self::Renewal(..))
+    }
+
+    /// The end of its subscription, for a renewal that is urgent at `now`.
+    fn urgent(self, now: Instant) -> Option<Instant> {
+        match self {
+            Self::Renewal(urgent, ends) if urgent <= now => Some(ends),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +136,18 @@ async fn request(
     };
     let turn = match kind {
         Kind::Watch => limits.hub_turn(&device, hub).await?,
+        Kind::Renewal(urgent, ends) => {
+            let number = limits.number();
+            let renewal = Renewal {
+                number,
+                urgent,
+                ends,
+            };
+            let gate = limits.device_gate(&device);
+            // As the client does, which has a timer of its own.
+            let wait = tokio::time::timeout_at(ends, limits.renewal(renewal, &gate));
+            wait.await.ok().flatten().ok_or(TogetherError::TimeOver)?
+        }
         _ => limits.turn(&device).await?,
     };
     books.locked()[index].went = Some(Instant::now());
@@ -189,10 +220,73 @@ async fn task(
     }
 }
 
+/// The subscriptions of a seed: how many on which network, how long each
+/// lasts, how long before its end it is renewed, and at how many devices they
+/// are, the first ones of the units and the others.
+#[derive(Clone, Copy)]
+struct Subscriptions {
+    on: &'static [(u16, u64)],
+    lifetime: Duration,
+    margin: Duration,
+    devices: u64,
+}
+
+/// A task: one subscription, which is renewed until it is stopped. One that
+/// ends as its renewal was too late is made anew after a while. Some renewals
+/// are given up while they wait or are out.
+async fn subscription(
+    limits: Arc<RequestLimits>,
+    books: Books,
+    (of, network): (u32, u16),
+    all: Subscriptions,
+    (mut rng, answers): (Rng, u64),
+) {
+    let device = rng.below(all.devices) as u32;
+    let early = |rng: &mut Rng| all.lifetime.mul_f64(rng.below(1_000) as f64 / 1_000.0);
+    // As if it had been made some time ago.
+    let mut ends = Instant::now() + early(&mut rng).max(all.margin);
+    loop {
+        tokio::time::sleep_until(ends - all.margin).await;
+        let now = Instant::now();
+        let asked = Asked {
+            kind: Kind::Renewal(ends - all.margin / 2, ends),
+            of,
+            network,
+            device,
+            asked: now,
+            went: None,
+            ended: None,
+            unit: None,
+        };
+        let answer = ms(1 + rng.below(answers));
+        let renewal = request(&limits, &books, asked, answer);
+        let answered = match rng.below(20) {
+            0 => tokio::time::timeout(ms(rng.below(5_000)), renewal).await,
+            _ => Ok(renewal.await),
+        };
+        ends = match answered {
+            Ok(Ok(())) => Instant::now() - answer + all.lifetime,
+            _ => Instant::now() + early(&mut rng) + all.margin,
+        };
+    }
+}
+
 /// All requests of `tasks`, each on a network and of a kind, in so long.
 async fn run(
     limits: RequestLimits,
     tasks: &[(u16, Kind)],
+    plan: Plan,
+    rng: &mut Rng,
+    time: Duration,
+) -> Vec<Asked> {
+    run_with(limits, tasks, None, plan, rng, time).await
+}
+
+/// The same beside `subscriptions`.
+async fn run_with(
+    limits: RequestLimits,
+    tasks: &[(u16, Kind)],
+    subscriptions: Option<Subscriptions>,
     plan: Plan,
     rng: &mut Rng,
     time: Duration,
@@ -205,6 +299,17 @@ async fn run(
         let seed = Rng(rng.below(u64::MAX) | 1);
         let task = task(state.0, state.1, (of as u32, *network, *kind), plan, seed);
         running.push(tokio::spawn(task));
+    }
+    if let Some(all) = subscriptions {
+        let networks = all.on.iter();
+        let networks = networks.flat_map(|(network, count)| (0..*count).map(|_| *network));
+        for network in networks {
+            let of = (running.len() as u32, network);
+            let state = (Arc::clone(&limits), Arc::clone(&books));
+            let seed = Rng(rng.below(u64::MAX) | 1);
+            let one = subscription(state.0, state.1, of, all, (seed, plan.answers));
+            running.push(tokio::spawn(one));
+        }
     }
     tokio::time::sleep(time).await;
     let asked = books.locked().clone();
@@ -221,202 +326,9 @@ async fn run(
         task.abort();
         let _ = task.await;
     }
-    assert!(limits.queue.is_idle());
+    nothing_left(&limits);
     asked.sort_by_key(|asked| (asked.went.is_none(), asked.went));
     asked
-}
-
-/// Each went as soon as it could have: a place after the one before, at both
-/// rates, with its device and, behind a router, the path free. And no two
-/// had the same device or path at once.
-fn judge_places(asked: &[Asked], global: Duration, of: impl Fn(u16) -> Duration, what: &str) {
-    let mut last: Option<&Asked> = None;
-    let mut on_network: BTreeMap<u16, &Asked> = BTreeMap::new();
-    let mut at_device: BTreeMap<(u16, u32), &Asked> = BTreeMap::new();
-    for one in asked.iter().filter(|one| one.went.is_some()) {
-        let now = one.went.unwrap();
-        // One that isn't over yet, at the end of the run, had no successor.
-        let over = |until: Option<Instant>| until.unwrap_or(now + SECOND);
-        let place = last.map(|last| last.went.unwrap() + global);
-        let there = on_network.get(&one.network);
-        let its_place = there.map(|there| there.went.unwrap() + of(one.network));
-        let path = there
-            .filter(|_| one.network != 0)
-            .map(|there| over(there.ended));
-        let device = at_device.get(&(one.network, one.device));
-        let device = device.map(
-            |before| match one.kind == Kind::Later && before.of == one.of {
-                true => over(before.ended),
-                false => over(before.keeps_until()),
-            },
-        );
-        let could = [place, its_place, path, device].into_iter().flatten();
-        let could = could.fold(one.asked, Instant::max);
-        assert_eq!(now, could, "{what}: {one:?} after {last:?}");
-        last = Some(one);
-        on_network.insert(one.network, one);
-        at_device.insert((one.network, one.device), one);
-    }
-}
-
-/// A count that may be uncertain, as two things came in the same instant.
-#[derive(Debug, Clone, Copy, Default)]
-struct Count {
-    least: u32,
-    most: u32,
-}
-
-/// On the local network, at one rate: each place went to the one that the
-/// rules say. What waited since the same instant only may have come before
-/// the choice or after it, so nothing is said of that.
-fn judge_order(asked: &[Asked], what: &str) -> usize {
-    let (mut owed, mut row) = (Count::default(), Count::default());
-    // What is owed of the places since the last unit began.
-    let mut since = Count::default();
-    let mut judged = 0;
-    // When anything came or ended.
-    let instants = asked
-        .iter()
-        .flat_map(|one| [Some(one.asked), one.ended, one.keeps_until()]);
-    let instants: HashSet<Instant> = instants.flatten().collect();
-    let ended = asked
-        .iter()
-        .filter_map(|one| Some((one.device, one.ended?)));
-    let ended: HashSet<(u32, Instant)> = ended.collect();
-    // Of each task what it asked, one after the other; of each device who
-    // had it last.
-    let mut tasks: BTreeMap<u32, VecDeque<&Asked>> = BTreeMap::new();
-    for one in asked {
-        tasks.entry(one.of).or_default().push_back(one);
-    }
-    for all in tasks.values_mut() {
-        all.make_contiguous().sort_by_key(|one| one.asked);
-    }
-    let mut at_device: BTreeMap<u32, &Asked> = BTreeMap::new();
-    let mut last = None;
-    for one in asked {
-        let Some(now) = one.went else { break };
-        for all in tasks.values_mut() {
-            let gone = |one: &&Asked| one.went.or(one.ended).is_some_and(|gone| gone <= now);
-            while all.front().is_some_and(gone) {
-                all.pop_front();
-            }
-        }
-        let tie = instants.contains(&now);
-        let free = |other: &Asked| {
-            let there = at_device.get(&other.device);
-            there.is_none_or(|there| !there.keeps(now))
-        };
-        let waiting = || {
-            let first = tasks.values().filter_map(|all| all.front().copied());
-            first.filter(|other| other.waits(now))
-        };
-        // Of a device only the first that came waits for a place, and none
-        // while a unit might have claimed it.
-        let unit_at =
-            |device| waiting().any(|other| other.kind == Kind::First && other.device == device);
-        let others = || waiting().filter(|other| other.kind == Kind::Own && free(other));
-        // One at the device of the unit that goes may have been in the queue
-        // until that took it over, or not.
-        let took = |other: &&Asked| one.kind == Kind::First && other.device == one.device;
-        // The next one at a device is in the queue a moment after the one
-        // before it was given up, maybe as the place had gone.
-        let in_line = |device| !unit_at(device) && !ended.contains(&(device, now));
-        let surely = || others().filter(|other| in_line(other.device) && !took(other));
-        // If nobody was in the queue as the place came, nothing is owed since
-        // the next one did, maybe in this instant.
-        let idle = last.is_some_and(|last| now > last + ms(100));
-        let before = |other: &Asked| {
-            let there = at_device
-                .get(&other.device)
-                .map(|there| there.keeps_until());
-            other.asked < now && there.is_none_or(|until| until.is_some_and(|until| until < now))
-        };
-        let own = Some(one).filter(|one| one.kind == Kind::Own);
-        if idle || tie && !surely().chain(own).any(before) {
-            (owed.least, since.least, row.least) = (0, 0, 0);
-        }
-        let what = || format!("{what}: {one:?}, owed {owed:?}, in a row {row:?}");
-        let later = waiting().any(|other| other.kind == Kind::Later);
-        // A unit takes a device over from one that waits there, but not twice
-        // from the same one: nothing is said of a unit at such a device.
-        let own_at = |device| {
-            let mut there = waiting().chain([one]);
-            there.any(|other| other.kind == Kind::Own && other.device == device)
-        };
-        let firsts = || waiting().filter(|other| other.kind == Kind::First && free(other));
-        let firsts = || firsts().filter(|other| !own_at(other.device));
-        if !tie {
-            judged += 1;
-            match one.kind {
-                Kind::Later => {
-                    assert!(
-                        row.least < ROW || surely().all(|other| other.of == one.of),
-                        "{}: too many in a row",
-                        what()
-                    );
-                }
-                Kind::First => {
-                    assert!(!later, "{}: a later one waits", what());
-                    let other = surely().next();
-                    assert!(
-                        owed.least == 0 || other.is_none(),
-                        "{}: {other:?} is owed it",
-                        what()
-                    );
-                    let older = firsts().find(|other| other.asked < one.asked);
-                    assert!(older.is_none(), "{}: {older:?} came before", what());
-                }
-                Kind::Own | Kind::Watch => {
-                    assert!(!later || row.most >= ROW, "{}: a later one waits", what());
-                    let unit = firsts().next();
-                    assert!(
-                        unit.is_none() || owed.most > 0 || later,
-                        "{}: {unit:?} waits",
-                        what()
-                    );
-                    let older = surely().find(|other| other.asked < one.asked);
-                    assert!(older.is_none(), "{}: {older:?} came before", what());
-                }
-            }
-        }
-        // What this place adds.
-        let could_most = u32::from(tie || others().any(|other| other.of != one.of));
-        let could_least = u32::from(!tie && surely().any(|other| other.of != one.of));
-        if one.kind == Kind::Own {
-            for count in [&mut owed, &mut since] {
-                count.least = count.least.saturating_sub(1);
-                count.most = count.most.saturating_sub(1);
-            }
-            row = Count::default();
-        } else {
-            // With no other in the queue nothing is owed any more. One that
-            // waits for a device that is out, or that a unit may have
-            // claimed, isn't there.
-            let none_waits = !waiting().any(|other| other.kind == Kind::Own);
-            if one.kind == Kind::First {
-                since = Count::default();
-            }
-            for count in [&mut since, &mut row] {
-                count.least += could_least;
-                count.most += could_most;
-            }
-            // The larger one is owed, not both.
-            owed.least = owed.least.max(since.least);
-            owed.most = owed.most.max(since.most);
-            for count in [&mut owed, &mut since, &mut row] {
-                if surely().next().is_none() {
-                    count.least = 0;
-                }
-                if none_waits && !tie {
-                    count.most = 0;
-                }
-            }
-        }
-        last = Some(now);
-        at_device.insert(one.device, one);
-    }
-    judged
 }
 
 fn plan(rng: &mut Rng) -> Plan {
@@ -464,6 +376,98 @@ async fn each_place_goes_to_the_one_the_rules_say() {
         judged > 500 * (seeds.end - seeds.start) as usize,
         "{judged}"
     );
+}
+
+/// Subscriptions beside units and own requests on the local network, at the
+/// global rate or its own: each place goes to the one that the rules say,
+/// none goes too late, and as many are carried as there are places for.
+#[tokio::test(start_paused = true)]
+async fn renewals_go_as_the_rules_say() {
+    let (mut judged, mut renewed, mut lost) = (0, 0, 0);
+    let runs = seeds(SEEDS);
+    for seed in runs.clone() {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1);
+        let of_network = rng.below(2) == 0;
+        let limits = match of_network {
+            false => RequestLimits::new(10),
+            true => RequestLimits::new(0).with_network_rates(10, []),
+        };
+        let tasks = [(Kind::First, rng.below(4)), (Kind::Own, rng.below(20))];
+        let tasks = tasks.map(|(kind, count)| vec![(0, kind); count as usize]);
+        let plan = plan(&mut rng);
+        let subscriptions = subscriptions(&mut rng, plan, &[&[(0, 20)], &[(0, 90)], &[(0, 300)]]);
+        let all = (&tasks.concat(), Some(subscriptions));
+        let end = Instant::now() + RUN;
+        let asked = run_with(limits, all.0, all.1, plan, &mut rng, RUN).await;
+        let what = format!("seed {seed}");
+        let global = ms(if of_network { 0 } else { 100 });
+        judge_places(&asked, global, |_| ms(100), &what);
+        judged += judge_order(&asked, &what);
+        judge_waits(&asked, end, &what);
+        let (went, late) = judge_ends(&asked, &what);
+        (renewed, lost) = (renewed + went, lost + late);
+    }
+    // The judge had enough to say, and saw some too late.
+    let runs = (runs.end - runs.start) as usize;
+    assert!(judged > 500 * runs, "{judged}");
+    assert!(renewed > 200 * runs && lost > 5 * runs, "{renewed} {lost}");
+}
+
+/// One of `all`, with the other numbers at random.
+fn subscriptions(rng: &mut Rng, plan: Plan, all: &[&'static [(u16, u64)]]) -> Subscriptions {
+    let of = |rng: &mut Rng, all: [u64; 2]| all[rng.below(2) as usize];
+    Subscriptions {
+        on: all[rng.below(all.len() as u64) as usize],
+        lifetime: SECOND * of(rng, [30, 60]) as u32,
+        margin: SECOND * of(rng, [5, 15]) as u32,
+        devices: plan.devices,
+    }
+}
+
+/// Subscriptions on every network, two of them behind routers, beside units,
+/// own requests and a hub's polls: no place stays empty, none goes too late,
+/// a network with a path or a rate of its own gives the others every fourth
+/// of its turns, and nobody waits for long.
+#[tokio::test(start_paused = true)]
+async fn renewals_and_others_have_their_turns_on_any_network() {
+    for seed in seeds(SEEDS) {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 2);
+        let mut tasks = Vec::new();
+        for (network, kind, most) in [
+            (0, Kind::First, 3),
+            (0, Kind::Own, 6),
+            (0, Kind::Watch, 9),
+            (5, Kind::First, 3),
+            (5, Kind::Own, 3),
+            (5, Kind::Watch, 6),
+            (6, Kind::Watch, 3),
+        ] {
+            tasks.extend(vec![(network, kind); rng.below(most) as usize]);
+        }
+        let plan = plan(&mut rng);
+        let loads: [&[_]; 3] = [
+            &[(0, 30), (5, 10), (6, 3)],
+            &[(0, 10), (5, 60), (6, 10)],
+            &[(5, 100)],
+        ];
+        let subscriptions = subscriptions(&mut rng, plan, &loads);
+        let local = [0, 5][rng.below(2) as usize];
+        let limits = RequestLimits::new(10).with_network_rates(0, [(0, local), (6, 2)]);
+        let end = Instant::now() + RUN;
+        let asked = run_with(limits, &tasks, Some(subscriptions), plan, &mut rng, RUN).await;
+        let of = |network| match network {
+            0 if local > 0 => SECOND / local,
+            6 => ms(500),
+            _ => Duration::ZERO,
+        };
+        let what = format!("seed {seed}");
+        judge_places(&asked, ms(100), of, &what);
+        judge_ends(&asked, &what);
+        for network in [0, 5, 6].into_iter().filter(|n| *n != 0 || local > 0) {
+            judge_turns(&asked, network, &what);
+        }
+        judge_waits(&asked, end, &what);
+    }
 }
 
 /// One load on the local network, behind a router and behind one to a slow

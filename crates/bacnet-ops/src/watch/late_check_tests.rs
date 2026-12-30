@@ -78,6 +78,7 @@ async fn a_check_answered_after_its_point_lapsed_changes_nothing() {
         ..WatchOptions::default()
     };
     let lab = Lab::start(options).await;
+    lab.client.limits().renew_together();
     let lease = lab.hub.watch(object(ai(1))).unwrap();
     until(&lease, subscribed).await;
     let at = Instant::now();

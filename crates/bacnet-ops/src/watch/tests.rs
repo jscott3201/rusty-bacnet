@@ -142,21 +142,24 @@ async fn a_notification_storm_is_coalesced() {
     lab.stop().await;
 }
 
-/// Renewal goes before the lifetime ends, and the device's table shows the
-/// lifetime restarted.
+/// Renewals go before the lifetime ends, and the device's table shows the
+/// lifetime restarted. The first has a time of its own (#3241), and each later
+/// one goes a minute before the end.
 #[tokio::test(start_paused = true)]
 async fn a_subscription_is_renewed_before_it_lapses() {
     let lab = Lab::start(WatchOptions::default()).await;
     let lease = lab.hub.watch(object(ai(1))).unwrap();
     settle().await;
-    tokio::time::sleep(Duration::from_secs(239)).await;
-    assert_eq!(lease.snapshot().renewals, 0);
-    let remaining = lab.table().await[0].time_remaining;
-    assert!(remaining <= 62, "{remaining}");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(lease.snapshot().renewals, 1);
-    let remaining = lab.table().await[0].time_remaining;
-    assert!(remaining >= 298, "{remaining}");
+    for (after, renewals, left) in [(147, 0, 154), (238, 1, 62), (238, 2, 62)] {
+        tokio::time::sleep(Duration::from_secs(after)).await;
+        assert_eq!(lease.snapshot().renewals, renewals);
+        let remaining = lab.table().await[0].time_remaining;
+        assert!(remaining <= left, "{remaining}");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(lease.snapshot().renewals, renewals + 1);
+        let remaining = lab.table().await[0].time_remaining;
+        assert!(remaining >= 298, "{remaining}");
+    }
     lab.stop().await;
 }
 

@@ -43,10 +43,12 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_services::wpm::{
     WritePropertyAttempt, WritePropertyMultipleCursor, WritePropertyMultipleEvent,
 };
+use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::PropertyIdentifier;
 use tokio::sync::RwLock;
 
@@ -70,17 +72,22 @@ impl DecidedAhead {
     /// the attempts to stage. Without a policy that decides mutations, the
     /// mode answers alone: a permissive one stages every attempt objects save
     /// first, as the handler will allow each, and `DenyAll` stages nothing.
-    pub(super) async fn targets(
+    ///
+    /// The request also stops at an attempt the server refuses on `network`
+    /// whatever its object says ([`DurableTarget::refused_on`]), so neither
+    /// it nor any after it is staged.
+    pub(super) async fn targets<T: TransportPort + 'static>(
         &mut self,
         request: &Request<'_>,
         db: &Arc<RwLock<ObjectDatabase>>,
+        network: &NetworkLayer<T>,
     ) -> Vec<DurableTarget> {
         if request.config.mutation_policy == MutationPolicy::DenyAll {
             return Vec::new();
         }
         let service_data = &request.req.service_request;
         if request.config.mutation_decider().is_none() {
-            let attempts = DurableTarget::write_property_multiple(service_data);
+            let attempts = attempts_to_stage(service_data, network);
             return DurableTarget::in_object_order(attempts, |_| true);
         }
         self.asked = true;
@@ -97,7 +104,7 @@ impl DecidedAhead {
             let decisions = request.decide(targets).await;
             self.decided = checked.into_iter().zip(decisions).collect();
         }
-        let attempts = DurableTarget::write_property_multiple(service_data);
+        let attempts = attempts_to_stage(service_data, network);
         if attempts.is_empty() {
             return Vec::new();
         }
@@ -145,6 +152,19 @@ impl DecidedAhead {
             _ => Some(MutationDecision::Deny),
         }
     }
+}
+
+/// [`DurableTarget::write_property_multiple`]'s attempts, up to the first
+/// the server refuses on `network`.
+fn attempts_to_stage<T: TransportPort + 'static>(
+    service_data: &[u8],
+    network: &NetworkLayer<T>,
+) -> Vec<(WritePropertyAttempt, DurableTarget)> {
+    let mut attempts = DurableTarget::write_property_multiple(service_data);
+    if let Some(refused) = attempts.iter().position(|(_, t)| t.refused_on(network)) {
+        attempts.truncate(refused);
+    }
+    attempts
 }
 
 /// The attempts of a WritePropertyMultiple request that pass the checks its

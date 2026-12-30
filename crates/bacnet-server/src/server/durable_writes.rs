@@ -50,6 +50,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::durable::{PendingWrite, SaveWait, StageStep};
 use bacnet_services::list_manipulation::ListElementRequest;
@@ -57,12 +58,14 @@ use bacnet_services::wpm::{
     WritePropertyAttempt, WritePropertyMultipleCursor, WritePropertyMultipleEvent,
 };
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 use tokio::sync::RwLock;
 
 use crate::handlers;
+use crate::server::event_recipient_route::check_notification_recipients;
 
 /// How long a request that found an object busy waits before it stages
 /// again. The object drops a staged write its request has forgotten after a
@@ -369,6 +372,23 @@ impl DurableTarget {
             attempts.push((attempt, target));
         }
         attempts
+    }
+
+    /// Whether the server refuses this write on `network` before its object
+    /// sees it: a Notification Class Recipient_List with a link address on a
+    /// router's application port. It is then not staged, so storage never
+    /// holds the refused list (#3291). An AddListElement is judged by its
+    /// own check, before it makes a target.
+    pub(super) fn refused_on<T: TransportPort + 'static>(&self, network: &NetworkLayer<T>) -> bool {
+        let Change::Write {
+            property,
+            array_index,
+            value: TargetValue::Written(value),
+        } = &self.change
+        else {
+            return false;
+        };
+        check_notification_recipients(network, self.oid, *property, *array_index, value).is_err()
     }
 
     /// The writes of `attempts` to stage, in object order and then request

@@ -106,7 +106,10 @@ pub struct WatchSettings {
     /// next, all its polled points read together: 1 s to an hour. A poll
     /// still running when the next is due skips it. One held up by the
     /// device's other work goes as soon as it can, and the next is due this
-    /// long after it starts.
+    /// long after it starts. While the subscriptions of many devices start, a
+    /// poll waits longer for its place at a request rate, so watch them a few
+    /// devices at a time where that matters: see
+    /// [`WatchOptions::poll_every`](super::hub::WatchOptions::poll_every).
     pub poll_every: Duration,
     /// How many probes in a row a device must leave unanswered before its
     /// points are [`State::Unreachable`](super::State::Unreachable) for its

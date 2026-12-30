@@ -124,7 +124,7 @@ use crate::client::tries::{Attempts, Tries};
 use crate::client::{REMEMBERED_FOR, failed_locally, unreachable};
 use crate::device::confirm::{named, unnamed};
 use crate::format::PropertyError;
-use crate::limits::charged;
+use crate::limits::{Doubt, charged};
 
 /// What the hub knows of whether the device answers: see the module's
 /// table.
@@ -223,6 +223,8 @@ pub(super) struct Line {
     name_last: bool,
     /// How often its requests have to be sent.
     pub(super) tries: Tries,
+    /// Whether the renewals of its points wait.
+    pub(super) renewal_doubt: Doubt,
     /// Since when the next probe is to go without the wait: a point arrived
     /// while the device is silent, say.
     early: Option<Instant>,
@@ -477,6 +479,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.known = true;
         self.line.owed = false;
         self.line.name_last = false;
+        self.line.renewal_doubt.ends();
         if was == Presence::Silent {
             self.came_back();
         }
@@ -537,6 +540,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let now = Instant::now();
         self.trials_end();
         self.line.silence(backoff, now);
+        self.line.renewal_doubt.begins();
         self.search.forget();
         self.service.forget();
         self.ops.retain(|op| !matches!(op, Op::Service(_)));

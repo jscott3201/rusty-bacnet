@@ -4,6 +4,7 @@
 
 use std::task::{Context, Waker};
 
+use super::renewal_tests::renewal;
 use super::tests::at;
 use super::unit_tests::{Log, SECOND, ask, ms, poll, three};
 use super::*;
@@ -14,17 +15,9 @@ async fn polled_for<F: Future + Unpin>(time: Duration, future: &mut F) {
     assert!(tokio::time::timeout(time, future).await.is_err());
 }
 
-/// A renewal at the bare gate, and then a poll, both queued at `device`.
+/// A renewal, and then a poll, both queued at `device`.
 async fn others(limits: &Arc<RequestLimits>, log: &Log, device: &DeviceAddress) {
-    let gate = limits.gate(device);
-    let renewals = log.clone();
-    tokio::spawn(async move {
-        let permit = gate.acquire_owned().await.unwrap();
-        renewals.put("renewal");
-        tokio::time::sleep(ms(10)).await;
-        drop(permit);
-    });
-    tokio::task::yield_now().await;
+    renewal(limits, log, device.clone(), "renewal", 60 * SECOND).await;
     poll(limits, log, device.clone(), "poll".into()).await;
 }
 
@@ -37,7 +30,7 @@ fn nothing_left(limits: &RequestLimits, device: &DeviceAddress) {
 }
 
 /// A unit nobody polls between two of its requests frees its device when
-/// its time is over, for a renewal, which waits at the bare gate, and for a
+/// its time is over, for a renewal, which waits without the gate, and for a
 /// poll. Polled on later, its next request fails with nothing sent.
 #[tokio::test(start_paused = true)]
 async fn an_unpolled_unit_frees_its_device_in_time() {
@@ -52,7 +45,7 @@ async fn an_unpolled_unit_frees_its_device_in_time() {
     polled_for(ms(100), &mut unit).await;
     others(&limits, &log, &device).await;
     tokio::time::sleep(2 * SECOND).await;
-    let expected = [("unit", 0), ("renewal", 1_000), ("poll", 1_010)];
+    let expected = [("unit", 0), ("renewal", 1_000), ("poll", 1_020)];
     assert_eq!(log.all(), expected.map(|(name, at)| (name.to_string(), at)));
     assert_eq!(unit.await, Err(TogetherError::TimeOver));
     assert_eq!(log.all().len(), 3, "nothing more was sent");
@@ -76,7 +69,7 @@ async fn a_unit_unpolled_at_the_gate_frees_it_in_time() {
     polled_for(ms(10), &mut unit).await;
     others(&limits, &log, &device).await;
     tokio::time::sleep(2 * SECOND).await;
-    let expected = [("out", 0), ("renewal", 1_020), ("poll", 1_030)];
+    let expected = [("out", 0), ("renewal", 1_020), ("poll", 1_040)];
     assert_eq!(log.all(), expected.map(|(name, at)| (name.to_string(), at)));
     let over = Err(TogetherError::TimeOver);
     assert_eq!(unit.await, (over, over));
@@ -127,9 +120,8 @@ async fn a_unit_unpolled_at_its_place_frees_the_gate_in_time() {
         let gate = limits.device_gate(&device);
         assert!(!gate.claimed() && gate.permit().available_permits() == 1);
         tokio::time::sleep(SECOND).await;
-        let renewal = limits.gate(&device).acquire_owned().await.unwrap();
+        drop(gate.permit().acquire_owned().await.unwrap());
         assert_eq!(log.elapsed(), 3 * SECOND);
-        drop(renewal);
         assert_eq!(unit.await, Err(TogetherError::TimeOver));
         assert_eq!(log.names(), ["before"]);
         nothing_left(&limits, &device);

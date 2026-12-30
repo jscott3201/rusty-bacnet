@@ -2,11 +2,11 @@
 //! the proof, and an exchange shows at the renewal at the latest.
 
 use super::super::hub::Source;
-use super::bench::{Cov, World};
+use super::bench::{Cov, Site, World};
 use super::*;
 
 /// One lifetime less the margin, in seconds: a renewal goes so often.
-const RENEWS: u64 = 300 - 60;
+pub(super) const RENEWS: u64 = 300 - 60;
 
 pub(super) fn is_subscribe(asks: &Asks) -> bool {
     matches!(asks, Asks::Subscribe(_))
@@ -23,6 +23,21 @@ pub(super) fn subscribed(seen: &Seen) -> bool {
 
 pub(super) async fn live(units: Vec<Unit>, inputs: u32, options: WatchOptions) -> (Bench, Seen) {
     let bench = Bench::start(units, Some(N), options).await;
+    go_live(bench, inputs).await
+}
+
+/// The same with all first renewals [`RENEWS`] after the start.
+pub(super) async fn live_together(
+    units: Vec<Unit>,
+    inputs: u32,
+    options: WatchOptions,
+) -> (Bench, Seen) {
+    let bench = Bench::start(units, Some(N), options).await;
+    bench.renews_together();
+    go_live(bench, inputs).await
+}
+
+async fn go_live(bench: Bench, inputs: u32) -> (Bench, Seen) {
     let mut seen = Seen::of(&bench, inputs);
     seen.after(5).await;
     assert!(seen.all_live(), "{:?}", seen.told());
@@ -34,7 +49,7 @@ pub(super) async fn live(units: Vec<Unit>, inputs: u32, options: WatchOptions) -
 /// are given up by the renewal at the latest.
 #[tokio::test(start_paused = true)]
 async fn an_exchange_shows_at_the_renewal_at_the_latest() {
-    let (bench, mut seen) = live(both(), 3, options()).await;
+    let (bench, mut seen) = live_together(both(), 3, options()).await;
     assert!(subscribed(&seen));
     bench.world(|world| {
         // It took the subscriptions over, as from a backup.
@@ -87,7 +102,7 @@ async fn a_foreign_notification_brings_the_proof() {
 #[tokio::test(start_paused = true)]
 async fn renewals_that_another_device_accepts_silently_show_after_one_proof() {
     let quiet = Unit::new(OTHER).with(|unit| unit.notifies = false);
-    let (bench, mut seen) = live(vec![Unit::new(N), quiet], 5, options()).await;
+    let (bench, mut seen) = live_together(vec![Unit::new(N), quiet], 5, options()).await;
     bench.world(|world| world.put(Some(OTHER)));
     let from = Instant::now();
     seen.after(RENEWS + 2).await;
@@ -119,7 +134,7 @@ async fn a_device_that_notifies_costs_no_proof() {
 #[tokio::test(start_paused = true)]
 async fn a_device_that_does_not_notify_costs_one_proof_a_lifetime() {
     let units = vec![Unit::new(N).with(|unit| unit.notifies = false)];
-    let (bench, mut seen) = live(units, 16, options()).await;
+    let (bench, mut seen) = live_together(units, 16, options()).await;
     let from = Instant::now();
     seen.after(3000).await;
     assert!(subscribed(&seen));
@@ -193,7 +208,13 @@ async fn spread_renewals_cost_one_proof_a_lifetime() {
 /// a notification, and a notification that names another device doesn't.
 #[tokio::test(start_paused = true)]
 async fn only_the_devices_own_word_replaces_the_proof() {
-    // Check reads in every poll, which find no change it didn't tell of.
+    // Check reads in every poll, which find no change it didn't tell of. Two
+    // are due within the timeout after a renewal: where one alone is, and that
+    // in the tick in which the renewal is seen, the proof may go all the same.
+    let site = Site {
+        timeout: Duration::from_secs(3),
+        ..Site::QUICK
+    };
     let units = vec![Unit::new(N).with(|unit| (unit.notifies, unit.steady) = (false, true))];
     let checked = WatchOptions {
         poll_every: Duration::from_secs(1),
@@ -201,7 +222,8 @@ async fn only_the_devices_own_word_replaces_the_proof() {
         check_every: Some(Duration::from_secs(1)),
         ..options()
     };
-    let (bench, mut seen) = live(units, 4, checked).await;
+    let bench = Bench::start_at(site, units, Some(N), checked).await;
+    let (bench, mut seen) = go_live(bench, 4).await;
     let from = Instant::now();
     seen.after(1000).await;
     assert!(subscribed(&seen));
@@ -211,7 +233,7 @@ async fn only_the_devices_own_word_replaces_the_proof() {
     // A notification that names another, with the first renewal: the proof goes
     // for that at once, and the points are polled from there.
     let gateway = Unit::new(N).with(|unit| unit.notifies = false);
-    let (bench, mut seen) = live(vec![gateway], 4, options()).await;
+    let (bench, mut seen) = live_together(vec![gateway], 4, options()).await;
     bench.world(|world| world.unit(N).sender = OTHER);
     let from = Instant::now();
     let mut renewed = false;
@@ -239,7 +261,7 @@ async fn only_the_devices_own_word_replaces_the_proof() {
 /// polled for that.
 #[tokio::test(start_paused = true)]
 async fn refused_renewals_count_with_one_proof() {
-    let (bench, mut seen) = live(both(), 8, options()).await;
+    let (bench, mut seen) = live_together(both(), 8, options()).await;
     bench.world(|world| world.unit(N).cov = Cov::Full);
     let from = Instant::now();
     seen.after(RENEWS + 2).await;
@@ -266,7 +288,7 @@ async fn refused_renewals_count_with_one_proof() {
 #[tokio::test(start_paused = true)]
 async fn renewals_refused_by_another_device_are_not_the_devices() {
     let other = Unit::new(OTHER).with(|unit| unit.cov = Cov::Refuses);
-    let (bench, mut seen) = live(vec![Unit::new(N), other], 4, options()).await;
+    let (bench, mut seen) = live_together(vec![Unit::new(N), other], 4, options()).await;
     bench.world(|world| world.put(Some(OTHER)));
     let from = Instant::now();
     seen.after(RENEWS + 2).await;
@@ -284,7 +306,7 @@ async fn renewals_refused_by_another_device_are_not_the_devices() {
 /// then that the renewal was refused.
 #[tokio::test(start_paused = true)]
 async fn a_refused_renewal_with_no_word_leaves_the_last_value() {
-    let (bench, mut seen) = live(both(), 2, options()).await;
+    let (bench, mut seen) = live_together(both(), 2, options()).await;
     bench.world(|world| world.unit(N).cov = Cov::Full);
     bench.meets(|world: &mut World, asks| {
         // From the proof that goes for them.
@@ -433,7 +455,7 @@ async fn an_instance_that_goes_silent_takes_no_other_with_it() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_renewal_waits_for_the_answer_to_the_proof() {
     let other = Unit::new(OTHER).with(|unit| unit.cov = Cov::Full);
-    let (bench, mut seen) = live(vec![Unit::new(N), other], 3, options()).await;
+    let (bench, mut seen) = live_together(vec![Unit::new(N), other], 3, options()).await;
     bench.world(|world| world.put(Some(OTHER)));
     bench.meets(|world: &mut World, asks| {
         if asks.proves() {
@@ -460,7 +482,7 @@ async fn a_refused_renewal_waits_for_the_answer_to_the_proof() {
 /// point live again that has none.
 #[tokio::test(start_paused = true)]
 async fn a_refused_renewal_is_over_once_the_device_is_silent() {
-    let (bench, mut seen) = live(both(), 3, options()).await;
+    let (bench, mut seen) = live_together(both(), 3, options()).await;
     bench.world(|world| world.unit(N).cov = Cov::Full);
     bench.meets(|world: &mut World, asks| {
         if asks.proves() {
@@ -578,7 +600,7 @@ async fn a_restart_is_found_with_the_proof() {
         let mut units = both();
         units[0].restarted = Some(1);
         units[1].restarted = Some(2);
-        let (bench, mut seen) = live(units, 3, options()).await;
+        let (bench, mut seen) = live_together(units, 3, options()).await;
         // It has read the time it goes by.
         bench.announce(N);
         seen.after(400).await;

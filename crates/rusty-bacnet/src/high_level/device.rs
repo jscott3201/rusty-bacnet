@@ -585,7 +585,10 @@ impl PyDevice {
     /// `lifetime_ms` at a time (1000 to 28800000, whole seconds), renewed before each
     /// lifetime ends; a point the device won't subscribe, or every point
     /// with `subscribe=False`, is polled, with the device's other polled
-    /// points, every `poll_interval_ms` (1000 to 3600000). A keyword left
+    /// points, every `poll_interval_ms` (1000 to 3600000). Devices behind one
+    /// router take turns, one request at a time, so while the points of many
+    /// devices there start, a poll there comes later: where that matters,
+    /// watch a few devices at a time. A keyword left
     /// None takes the client's (`watch_lifetime_ms`, `watch_poll_interval_ms`,
     /// `watch_subscribe`); watches with equal settings share their
     /// subscriptions.

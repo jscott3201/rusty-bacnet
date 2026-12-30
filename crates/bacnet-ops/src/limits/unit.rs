@@ -372,7 +372,7 @@ impl Unit {
         match self.within(waiting.comes(|| self.deadline())).await?? {
             Came::Goes(goes) => Ok(goes),
             // Only a request with a gate of its own leaves for that.
-            Came::Back(_) => Err(TogetherError::GateHeld),
+            Came::Back(_) | Came::Aside(_) => Err(TogetherError::GateHeld),
         }
     }
 

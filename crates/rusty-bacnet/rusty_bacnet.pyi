@@ -4641,7 +4641,10 @@ class Device:
         the device's other polled points, every ``poll_interval_ms`` (1000
         to 3600000 ms). Both are ints of milliseconds, checked as the
         client's ``watch_lifetime_ms`` and ``watch_poll_interval_ms`` are
-        (#2930). A
+        (#2930). Devices behind one router take turns, one request at a
+        time, so while the points of many devices there start, a poll there
+        comes later: where that matters, watch a few devices at a time
+        (#3241). A
         keyword left None takes the client's (``watch_lifetime_ms``,
         ``watch_poll_interval_ms``, ``watch_subscribe``); watches with equal
         settings share their subscriptions (#2603).

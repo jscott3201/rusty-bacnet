@@ -8,8 +8,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::Instant;
 
 use super::super::gate::{DeviceGate, Queued};
-use super::super::path::{Path, Rank};
-use super::super::rates::Rate;
+use super::super::path::{Path, Rank, Wait};
+use super::super::rates::{Could, Rate};
 use super::choice::patience;
 use super::{
     AT_ONCE, After, CLAIMS, Choice, Chosen, Entry, GRACE, Hold, Key, Lane, Left, Stage, State, of,
@@ -35,7 +35,7 @@ impl State {
     }
 
     /// The choice is to be made anew at `at`, if nothing changes.
-    fn again_at(&mut self, at: Instant) {
+    pub(super) fn again_at(&mut self, at: Instant) {
         self.next = Some(self.next.map_or(at, |next| next.min(at)));
     }
 
@@ -55,24 +55,28 @@ impl State {
 
     /// `entry` comes to wait.
     pub(super) fn enters(&mut self, entry: Entry, now: Instant) {
-        if entry.stage == Stage::Waits {
-            self.joins(entry.network, entry.key, now);
+        let (network, key, waits) = (entry.network, entry.key, entry.stage == Stage::Waits);
+        if let Some(renewal) = entry.renewal {
+            self.urgent.insert((renewal.urgent, key.id));
         }
-        self.entries.insert(entry.key.id, entry);
+        self.entries.insert(key.id, entry);
+        if waits {
+            self.joins(network, key, now);
+        }
     }
 
     /// The one with `key` is in line from `now` on. If a place had come and
     /// none that is no unit's waited for it, nothing is owed.
     fn joins(&mut self, network: Option<u16>, key: Key, now: Instant) {
-        if Rank::OTHERS.contains(&key.rank) {
+        if Rank::OTHERS.contains(&key.rank) || key.rank.is_renewal() {
             let is_due = |rate: &Rate| rate.due().is_none_or(|due| due <= now);
-            let others_wait = |lane: &Lane| lane.any_waits(&Rank::OTHERS);
-            if self.all.owed > 0 && is_due(&self.all) && !self.lanes.values().any(others_wait) {
+            let is_owed = |rate: &Rate| rate.owed > 0 && is_due(rate);
+            if is_owed(&self.all) && !self.lanes.values().any(|lane| self.others_wait(lane)) {
                 self.all.settle();
             }
-            let lane = self.lane(network);
-            if lane.rate.owed > 0 && is_due(&lane.rate) && !others_wait(lane) {
-                lane.rate.settle();
+            let lane = self.lanes.get(&network);
+            if lane.is_some_and(|lane| is_owed(&lane.rate) && !self.others_wait(lane)) {
+                self.lane(network).rate.settle();
             }
         }
         self.lane(network).comes(key);
@@ -160,6 +164,7 @@ impl State {
             // In this order, as one that gives way keeps no ask from its turn.
             self.give_way(now, after);
             self.asks_are_due(now, after);
+            self.renewals_are_urgent(now);
             let choice = self.choose(now);
             if self.turns_come(choice, now, after) {
                 continue;
@@ -172,6 +177,7 @@ impl State {
                     id,
                     at: choice.at,
                     since: None,
+                    before: choice.before,
                 });
             }
             let Some(entry) = self.entries.get_mut(&id) else {
@@ -194,6 +200,7 @@ impl State {
                     id,
                     at: since,
                     since: Some(since),
+                    before: choice.before,
                 });
             }
             self.is_absent(id, None, after);
@@ -202,6 +209,7 @@ impl State {
                 self.asks_others(now, poller, after);
             }
         };
+        self.has_gate(self.chosen.map(|chosen| chosen.id), after);
         let in_doubt = self
             .lanes
             .values()
@@ -289,6 +297,12 @@ impl State {
     fn give_way(&mut self, now: Instant, after: &mut After) {
         let (mut held, mut back) = (Vec::new(), Vec::new());
         let mut next = None;
+        let renewals = self.lanes.iter().filter(|(_, lane)| {
+            let path = lane.path.as_deref();
+            let clock = path.is_some_and(|path| path.holds_back(now).is_some());
+            clock && self.renewal(lane).is_some()
+        });
+        let renewals: Vec<_> = renewals.map(|(network, _)| *network).collect();
         for (network, lane) in &mut self.lanes {
             let Some(path) = lane.path.as_deref_mut() else {
                 continue;
@@ -299,6 +313,7 @@ impl State {
             let is_free = path.is_free();
             let waits = |rank| lane.head(rank).is_some();
             let to = expects.is_some() || waits(Rank::First) || waits(Rank::Watch);
+            let to = to || renewals.contains(network);
             let entries = &self.entries;
             let silent = |key: &&Key| {
                 let gate = entries.get(&key.id).and_then(|entry| entry.gate.as_ref());
@@ -397,7 +412,7 @@ impl State {
             Some(choice) => match self.entries.get(&choice.id) {
                 Some(entry) if entry.key.rank == Rank::First => entry.key.number,
                 Some(entry) if entry.key.rank.is_units() => return false,
-                Some(entry) if self.all.owed > 0 => {
+                Some(entry) if choice.owed => {
                     instead = Some(entry.key);
                     u64::MAX
                 }
@@ -429,8 +444,8 @@ impl State {
                 comes = [comes, Some(due)].into_iter().flatten().min();
                 continue;
             }
-            let (_, other) = self.on_lane(lane, now);
-            if other.is_none_or(|other| !lane.holds_unit_for(other)) {
+            let (_, others) = self.on_lane(lane, now);
+            if others.is_none_or(|others| !lane.holds_unit_for(others.first())) {
                 busy.extend(there);
             }
         }
@@ -449,22 +464,33 @@ impl State {
                 changed = true;
                 continue;
             }
+            let (network, gate) = (entry.network, entry.gate.clone());
+            let units = gate.filter(|gate| gate.claimed());
+            if units.is_some_and(|gate| self.renewal_waits_at(network, &gate)) {
+                // It is told as the other unit ends.
+                self.entries.entry(id).and_modify(|entry| entry.came = None);
+                continue;
+            }
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
             let claims = *entry.came.get_or_insert(now) + CLAIMS;
             if claims <= now {
                 self.claims(id, after);
                 changed = true;
                 continue;
             }
-            if let Some(gate) = entry.gate.clone() {
-                self.keeper.wants(gate);
-            }
+            // Free, it is a renewal's next: asked for, it would come at once.
+            let gate = entry.gate.clone().filter(|gate| !self.is_free(gate));
+            gate.into_iter().for_each(|gate| self.keeper.wants(gate));
             self.again_at(claims);
         }
         changed
     }
 
-    /// The unit whose first request has `id` takes its device's gate, as
-    /// nobody is out on that. If somebody took it since, the unit hasn't it.
+    /// The unit whose first request has `id`, or the renewal with that, takes
+    /// its device's gate, as nobody is out on that. If somebody took it since,
+    /// it hasn't it.
     fn takes_gate(&mut self, id: u64, after: &mut After) {
         let Some(entry) = self.entries.get(&id) else {
             return;
@@ -472,13 +498,22 @@ impl State {
         let Some(gate) = entry.gate.clone() else {
             return;
         };
+        let renewal = entry.key.rank.is_renewal();
         let of_it = |spare: &mut (Arc<DeviceGate>, _)| Arc::ptr_eq(&spare.0, &gate);
         let permit = match (gate.waits(), self.spare.take_if(of_it)) {
             (_, Some((_, permit))) => Some(permit),
             (Some(waits), None) => self.gives_gate_to(id, waits, after),
             (None, None) => gate.take_now(),
         };
-        if permit.is_some() {
+        if permit.is_none() {
+        } else if renewal {
+            // Until it goes, a unit takes that, or it isn't the one that is
+            // chosen any more.
+            self.has_gate(None, after);
+            self.took_gate = Some(id);
+            gate.waits_as(id);
+            self.holds(id, Hold::Single(permit), after);
+        } else {
             gate.unit_comes();
             after.claimed.push(gate);
             self.holds(id, Hold::Claimed(permit), after);
@@ -523,12 +558,17 @@ impl State {
             return;
         };
         let claimed = matches!(hold, Hold::Claimed(_));
+        let gate = entry.gate.clone().filter(|_| claimed);
+        let network = entry.network;
         after.lets_go(std::mem::replace(&mut entry.hold, hold));
         after.wake(&mut entry.watcher);
         if claimed && entry.stage == Stage::AtGate {
             entry.stage = Stage::Waits;
-            let (network, key) = (entry.network, entry.key);
+            let key = entry.key;
             self.lane(network).waiting.insert(key);
+        }
+        if let Some(gate) = gate {
+            gate.set_renewal_next(self.renewal_waits_at(network, &gate));
         }
     }
 
@@ -547,30 +587,41 @@ impl State {
     }
 
     /// [`gives_gate`](Self::gives_gate) for the one with the id `waits`, to
-    /// the unit whose first request has `id`, at the place that has come.
+    /// the unit whose first request has `id`, or the renewal with that, at the
+    /// place that has come.
     fn gives_gate_to(
         &mut self,
         id: u64,
         waits: u64,
         after: &mut After,
     ) -> Option<OwnedSemaphorePermit> {
-        let there = self
-            .entries
-            .get(&waits)
-            .map(|entry| (entry.network, entry.key));
+        let waiting = self.entries.get(&waits);
+        let gave = waiting.is_some_and(|entry| entry.gave.to_unit);
+        let there = waiting.map(|entry| (entry.network, entry.key));
         let lane = |(network, key)| self.lanes.get(&network).zip(Some(key));
         let could = there
             .and_then(lane)
             .is_some_and(|(lane, key)| lane.waiting.contains(&key));
-        if let Some(unit) = self.entries.get_mut(&id) {
-            unit.went_ahead = could;
+        let mut left = Left::Back;
+        if let Some(taker) = self.entries.get_mut(&id) {
+            taker.went_ahead = could;
+            if taker.key.rank.is_renewal() {
+                left = Left::Aside;
+                taker.instead_of = there.filter(|_| could).map(|(_, key)| key);
+                taker.gave.to_unit = gave;
+            }
         }
-        self.gives_gate(waits, after)
+        self.gives_gate(waits, left, after)
     }
 
     /// The one with `id`, which waits with its device's gate, gives that to a
-    /// unit, and is to take it anew.
-    fn gives_gate(&mut self, id: u64, after: &mut After) -> Option<OwnedSemaphorePermit> {
+    /// unit or a renewal, and is to take it anew: it has `left` for that.
+    fn gives_gate(
+        &mut self,
+        id: u64,
+        left: Left,
+        after: &mut After,
+    ) -> Option<OwnedSemaphorePermit> {
         let entry = self.entries.get_mut(&id)?;
         let Hold::Single(permit) = &mut entry.hold else {
             return None;
@@ -579,9 +630,9 @@ impl State {
         entry.gate.iter().for_each(|gate| gate.waits_no_more(id));
         let (network, key) = (entry.network, entry.key);
         let lane = self.lane(network);
-        lane.waiting.remove(&key);
+        lane.home(key).remove(&key);
         lane.absent.remove(&key);
-        self.tells(id, Left::Back, after);
+        self.tells(id, left, after);
         permit
     }
 
@@ -592,13 +643,13 @@ impl State {
         let (Stage::Left(left), due) = (entry.stage, entry.due) else {
             return None;
         };
-        self.entries.remove(&id);
+        self.forgets(id);
         Some((left, due))
     }
 
     /// The one with `id` leaves, wherever it is; false if it had before.
     pub(super) fn leaves(&mut self, id: u64, after: &mut After) -> bool {
-        let Some(mut entry) = self.entries.remove(&id) else {
+        let Some(mut entry) = self.forgets(id) else {
             return false;
         };
         let (network, key) = (entry.network, entry.key);
@@ -608,6 +659,7 @@ impl State {
         let lane = self.lane(network);
         for keys in [
             &mut lane.waiting,
+            &mut lane.renewals,
             &mut lane.absent,
             &mut lane.asks,
             &mut lane.held,
@@ -627,6 +679,15 @@ impl State {
         true
     }
 
+    /// The one with `id` is no more; what it was.
+    fn forgets(&mut self, id: u64) -> Option<Entry> {
+        let entry = self.entries.remove(&id)?;
+        if let Some(renewal) = entry.renewal {
+            self.urgent.remove(&(renewal.urgent, id));
+        }
+        Some(entry)
+    }
+
     pub(super) fn no_longer_due(&mut self, network: Option<u16>, id: u64) {
         if let Some(path) = self.lane(network).path.as_deref_mut() {
             path.no_longer_due(id);
@@ -641,9 +702,15 @@ impl State {
             let permit = entry.gate.as_ref()?.take_now()?;
             entry.hold = Hold::Single(Some(permit));
         }
-        let mut entry = self.entries.remove(&id)?;
+        self.place_goes(now);
+        let mut entry = self.forgets(id)?;
         let (network, key) = (entry.network, entry.key);
         self.lane(network).home(key).remove(&key);
+        if let Some(gate) = entry.gate.as_ref().filter(|_| key.rank.is_renewal()) {
+            let gate = Arc::clone(gate);
+            gate.set_renewal_next(false);
+            self.renewals_out.push(super::renewals::Out { key, gate });
+        }
         if entry.due {
             self.no_longer_due(network, id);
         }
@@ -651,14 +718,20 @@ impl State {
         let unit = key.rank.is_units();
         let lanes = self.lanes.values();
         let ahead = entry.went_ahead;
-        let could = ahead || unit && lanes.clone().any(|lane| self.others_could(lane, now));
-        let waits = unit && lanes.clone().any(|lane| lane.any_waits(&Rank::OTHERS));
+        let could = |lanes: &mut dyn Iterator<Item = &Lane>| {
+            let could = |lane| self.others_could(lane, now);
+            let all = lanes.filter(|_| unit).map(could);
+            all.fold(Could::default(), |all, there| Could {
+                renewal: all.renewal || there.renewal,
+                other: all.other || there.other || ahead,
+            })
+        };
+        let waits = unit && lanes.clone().any(|lane| self.others_wait(lane));
         let lane = self.lanes.get(&network);
-        let there = lane.is_some_and(|lane| self.others_could(lane, now));
-        let could_there = ahead || unit && there;
+        let (could, could_there) = (could(&mut lanes.clone()), could(&mut lane.into_iter()));
+        let waits_there = lane.is_some_and(|lane| self.others_wait(lane));
         self.all.takes(now, key.rank, could, waits);
         let lane = self.lane(network);
-        let waits_there = lane.any_waits(&Rank::OTHERS);
         lane.rate.takes(now, key.rank, could_there, waits_there);
         if let (Some(path), Some(gate)) = (lane.path.as_deref_mut(), &entry.gate) {
             path.takes(id, key.rank, gate, now);
@@ -667,7 +740,10 @@ impl State {
             self.overtakes(key);
         }
         self.meter.went(now, entry.agent);
-        self.chosen = None;
+        let chosen = self.chosen.take();
+        if let Some(unit) = chosen.and_then(|chosen| self.entries.get_mut(&chosen.before?)) {
+            unit.let_go = true;
+        }
         // The next place comes later: they look when.
         after
             .wakers
@@ -693,12 +769,17 @@ impl State {
 
     /// The turn with the number `turn` on the path to `network` has ended.
     pub(super) fn ended(&mut self, network: Option<u16>, turn: u64) {
+        let lane = self.lanes.get(&network);
+        let renewal = lane.is_some_and(|lane| self.renewal(lane).is_some());
         let lane = self.lane(network);
-        let watch = lane.any_waits(&[Rank::Watch, Rank::DoubtDue, Rank::SilentDue]);
-        let others = watch || lane.any_waits(&[Rank::Own]);
-        let watch = watch || !lane.asks.is_empty();
+        let wait = Wait {
+            own: lane.any_waits(&[Rank::Own]),
+            watch: lane.any_waits(&[Rank::Watch, Rank::DoubtDue, Rank::SilentDue]),
+            asks: !lane.asks.is_empty(),
+            renewal,
+        };
         let path = lane.path.as_deref_mut();
-        let long = path.is_some_and(|path| path.ended(turn, Instant::now(), others, watch));
+        let long = path.is_some_and(|path| path.ended(turn, Instant::now(), wait));
         if long {
             lane.rate.forgive();
         }

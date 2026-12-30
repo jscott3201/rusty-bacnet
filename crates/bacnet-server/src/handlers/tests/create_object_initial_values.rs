@@ -171,6 +171,7 @@ fn a_raw_octet_initial_value_reaches_the_object_whole() {
         &mut BytesMut::new(),
         &mut target,
         Some(&crate::command_source::test_origin()),
+        &|_, _, _, _| Ok(()),
     )
     .unwrap();
     let oid = target.unwrap();
@@ -244,6 +245,7 @@ fn a_null_initial_value_still_relinquishes_a_commandable_present_value() {
         &mut BytesMut::new(),
         &mut target,
         Some(&crate::command_source::test_origin()),
+        &|_, _, _, _| Ok(()),
     )
     .unwrap();
     let oid = target.unwrap();
@@ -325,6 +327,7 @@ fn the_first_initial_value_that_fails_is_named_and_nothing_is_created() {
             &mut BytesMut::new(),
             &mut target,
             None,
+            &|_, _, _, _| Ok(()),
         )
         .unwrap_err();
         // Octets that don't decode make the request invalid, which isn't

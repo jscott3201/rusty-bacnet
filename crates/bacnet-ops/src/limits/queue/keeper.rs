@@ -24,9 +24,9 @@ pub(super) struct Keeper {
     /// Until when it sleeps; `None` until it is woken.
     until: Option<Instant>,
     waker: Option<Waker>,
-    /// The gates that some could go with now if those were free. Who has one
-    /// may be no request of these limits', as a renewal: nothing says then
-    /// that it is let go.
+    /// The gates that some could go with now if those were free. One that
+    /// waits at a gate in turn may have it, and be polled no more: nothing
+    /// says then that it is let go.
     wants: Vec<Arc<DeviceGate>>,
     /// Its places in the semaphores' queues of such gates, one for each: two
     /// would hand each other the permit.

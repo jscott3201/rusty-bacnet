@@ -11,7 +11,9 @@
 //! limits, so the hub, the browser and the writes never have more than one
 //! confirmed request outstanding to a device between them. The managed
 //! subscription's renewals, sent by its own task once per lifetime, take
-//! the same gate, though no rate slot. No lock is held across an await.
+//! turns under the same limits, ahead of most others there
+//! ([`RequestLimits::renewals`](crate::limits::RequestLimits::renewals)). No
+//! lock is held across an await.
 
 pub(super) mod exact;
 pub(super) mod group;
@@ -45,6 +47,7 @@ pub(super) use crate::device::Answer;
 use crate::device::confirm::{left_silence, named, silence, unnamed};
 use crate::device::{DeviceAddress, path_to};
 use crate::format::{PropertyError, RawRow};
+use crate::limits::Doubt;
 use crate::reading::owned_octets;
 use subscription::subscribe;
 pub(super) use subscription::{CancelEnd, Renewing, cancel, renewals};
@@ -146,6 +149,8 @@ pub(super) struct Asking {
     pub(super) round: Option<Round>,
     /// For the second: the first asked for all it reads in one request.
     pub(super) whole: bool,
+    /// The scheduler's, for the renewals of the point's subscription.
+    pub(super) renewal_doubt: Doubt,
 }
 
 /// The two asks of a point alone, after a request for several points and
@@ -355,7 +360,10 @@ pub(super) async fn start<T: TransportPort + 'static>(
     let subscribed = match read.is_err_and(unreachable) {
         // Subscribing would only time out too.
         true => Subscribed::not_asked(Outcome::NotAsked, known),
-        false => subscribe_point(&inner, address, &shared, (asking.slot, known), tries).await,
+        false => {
+            let renewed_by = (tries, &asking.renewal_doubt);
+            subscribe_point(&inner, address, &shared, (asking.slot, known), renewed_by).await
+        }
     };
     let Subscribed {
         outcome,
@@ -417,13 +425,14 @@ impl Subscribed {
 
 /// Ask for `shared`'s subscription, its first read being answered, unless the
 /// hub polls every point, the device refused the service before, as `known`
-/// says, or the point has no `slot` ([`Asking::slot`]).
+/// says, or the point has no `slot` ([`Asking::slot`]). Its scheduler's
+/// `tries` and doubt say how its renewals go.
 async fn subscribe_point<T: TransportPort + 'static>(
     inner: &Inner<T>,
     address: &DeviceAddress,
     shared: &Shared,
     (slot, known): (bool, CovSupport),
-    tries: &Tries,
+    (tries, doubt): (&Tries, &Doubt),
 ) -> Subscribed {
     if !inner.options.subscribe {
         return Subscribed::not_asked(Outcome::PollOnly, known);
@@ -434,7 +443,7 @@ async fn subscribe_point<T: TransportPort + 'static>(
     if !slot {
         return Subscribed::not_asked(Outcome::Capped, known);
     }
-    let (outcome, asked_again) = subscribe(inner, address, shared, tries).await;
+    let (outcome, asked_again) = subscribe(inner, address, shared, (tries, doubt)).await;
     let (observed, cov) = match &outcome {
         Ok(_) => (Some(true), CovSupport::Accepted),
         // Not the device's last word: it is asked again. A request

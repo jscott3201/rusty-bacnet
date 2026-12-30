@@ -141,6 +141,7 @@ async fn device_of(port: TestTransport, instance: u32, points: u32) -> BACnetSer
 /// `devices` devices of `points` points each on a new bus, watched by a
 /// client limited to `rate` requests a second (0 for none), all
 /// subscribed; with each device's Time_Of_Device_Restart `time`, if set.
+/// They are renewed together, so that the tests know when nothing is.
 async fn fleet(
     devices: u8,
     points: u32,
@@ -157,6 +158,7 @@ async fn fleet(
     let sent = port.sent();
     let low = BACnetClient::start(config(), port).await.unwrap();
     let client = crate::Client::new(Arc::new(low), Arc::new(RequestLimits::new(rate)));
+    client.limits().renew_together();
     let mut watched = Vec::new();
     for n in 0..devices {
         bus.i_am(2 + n, N + u32::from(n));

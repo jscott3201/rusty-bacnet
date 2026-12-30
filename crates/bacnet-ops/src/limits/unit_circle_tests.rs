@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::renewal_tests::due_now;
 use super::tests::at;
 use super::unit_tests::{Log, SECOND, ask, ms, poll, three};
 use super::*;
@@ -298,7 +299,7 @@ fn the_refusal_passes_through_the_low_level_clients_error() {
     assert!(matches!(OpsError::from(other), OpsError::Client(_)));
 }
 
-/// Units, polls, bare renewals and dropped waits on real threads, with a
+/// Units, polls, renewals and dropped waits on real threads, with a
 /// longest time that runs out in the middle of some units, and some units
 /// not polled for a while: a device never
 /// has two requests out, no other request goes between two of a unit's,
@@ -367,10 +368,12 @@ async fn on_real_threads_nothing_goes_between_and_nothing_stays_held() {
                             }
                         }
                         1 => {
-                            let permit = limits.gate(&device).acquire_owned().await.unwrap();
+                            let gate = limits.device_gate(&device);
+                            let renewal = due_now(&limits, 60 * SECOND);
+                            let turn = limits.renewal(renewal, &gate).await.unwrap();
                             seen.others.fetch_add(1, Ordering::SeqCst);
                             seen.request().await;
-                            drop(permit);
+                            drop(turn);
                         }
                         _ => {
                             let turn = limits.turn(&device).await.unwrap();

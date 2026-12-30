@@ -340,8 +340,7 @@ async fn a_check_takes_the_devices_gate_and_the_clients_rate() {
     let lab = checking().await;
     let (mut watch, _) = subscribed(&lab, PointOptions::default(), ai(1)).await;
     settle().await;
-    let gate = lab.client.limits().gate(&lab_at());
-    let held = gate.acquire_owned().await.unwrap();
+    let held = lab.client.limits().turn(&lab_at()).await.unwrap();
     let from = Instant::now();
     tokio::time::sleep(EVERY + Duration::from_secs(10)).await;
     assert_eq!(lab.sent(RPM, from), 0, "no check while the gate is held");

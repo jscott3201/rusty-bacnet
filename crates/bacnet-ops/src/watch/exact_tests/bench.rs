@@ -40,9 +40,11 @@ use crate::format::RawRow;
 use crate::limits::RequestLimits;
 
 mod asks;
+mod unit;
 
 pub(super) use asks::Asks;
 use asks::asks;
+pub(super) use unit::{Cov, Rpm, Unit};
 
 /// The instance the points name, the right device's.
 pub(super) const N: u32 = 700;
@@ -88,87 +90,6 @@ impl Site {
             true => BytesMut::from(&[1u8, 0x08, 0, 9, 1, 7][..]),
             false => BytesMut::from(&[1u8, 0][..]),
         }
-    }
-}
-
-/// How a device answers a ReadPropertyMultiple.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Rpm {
-    Takes,
-    /// Rejects the service.
-    Refuses,
-    /// Fails one that asks for an object it doesn't have as a whole.
-    AllOrNothing,
-}
-
-/// How it answers a subscription, or its renewal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Cov {
-    Takes,
-    /// It doesn't have the service.
-    Refuses,
-    /// It has no room for one more.
-    Full,
-}
-
-/// One device, that answers all it has at once.
-#[derive(Debug, Clone)]
-pub(super) struct Unit {
-    /// Its number on the bench, in every value it gives.
-    mark: u32,
-    pub(super) instance: u32,
-    /// The Device objects it answers for besides its own, as a gateway.
-    pub(super) also: BTreeSet<u32>,
-    /// It refuses the wildcard instance.
-    pub(super) unnamed: bool,
-    /// It answers the read of any Device object with an error that may pass.
-    pub(super) unclear: bool,
-    /// The instance its notifications name.
-    pub(super) sender: u32,
-    pub(super) rpm: Rpm,
-    /// An answer for more properties than so many is too large, and it says
-    /// so, or leaves the request unanswered.
-    pub(super) most: usize,
-    pub(super) drops: bool,
-    pub(super) cov: Cov,
-    /// It sends a notification after each subscription.
-    pub(super) notifies: bool,
-    /// The Analog Inputs that answer nothing, and those it doesn't have.
-    pub(super) silent: BTreeSet<u32>,
-    pub(super) missing: BTreeSet<u32>,
-    /// Those its answers to a batch leave out.
-    pub(super) omitted: BTreeSet<u32>,
-    /// Its values never change.
-    pub(super) steady: bool,
-    /// When it last restarted, as it says, if it has that property.
-    pub(super) restarted: Option<u8>,
-}
-
-impl Unit {
-    pub(super) fn new(instance: u32) -> Self {
-        Self {
-            mark: 0,
-            instance,
-            also: BTreeSet::new(),
-            unnamed: false,
-            unclear: false,
-            sender: instance,
-            rpm: Rpm::Takes,
-            most: usize::MAX,
-            drops: false,
-            cov: Cov::Takes,
-            notifies: true,
-            silent: BTreeSet::new(),
-            missing: BTreeSet::new(),
-            omitted: BTreeSet::new(),
-            steady: false,
-            restarted: None,
-        }
-    }
-
-    pub(super) fn with(mut self, change: impl FnOnce(&mut Self)) -> Self {
-        change(&mut self);
-        self
     }
 }
 
@@ -732,6 +653,13 @@ impl Bench {
 
     pub(super) fn at(&self) -> DeviceAddress {
         self.site.at()
+    }
+
+    /// From here on the first renewal of a subscription goes a lifetime less
+    /// the margin after it, as each later one does, and not at a time of its
+    /// own (#3241): for a test that needs to know when, or several at once.
+    pub(super) fn renews_together(&self) {
+        self.client.limits().renew_together();
     }
 
     /// Change who is there, or look.

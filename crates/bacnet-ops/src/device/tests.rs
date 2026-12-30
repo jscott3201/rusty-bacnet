@@ -221,7 +221,7 @@ async fn one_gate_per_address_however_named() {
         client.device(N).await.unwrap(),
         client.device("10.0.0.2:47808").await.unwrap(),
     ];
-    let held = client.limits().gate(&at(2)).acquire_owned().await.unwrap();
+    let held = client.limits().turn(&at(2)).await.unwrap();
     let wait = Duration::from_secs(30);
     for device in devices {
         let read = tokio::time::timeout(wait, name_of(&device)).await;

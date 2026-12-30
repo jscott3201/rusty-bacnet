@@ -60,13 +60,31 @@ fn names_no_station(error: &Error) -> bool {
         if why.to_string().contains("Audit recipient") && why.to_string().contains("by its network"))
 }
 
-/// Confirmed records reach Device 999 on one of the router's networks, and
-/// its answers complete them: a record it leaves unanswered sets
-/// COMMUNICATION_FAILURE, and the next, answered, clears it.
+/// Confirmed records reach Device 999, bound on one of the router's
+/// networks.
 #[tokio::test(start_paused = true)]
 async fn a_routed_binding_delivers_from_a_routers_port() {
+    confirmed_records_complete(None).await;
+}
+
+/// Confirmed records reach an Address on one of the router's networks, with
+/// no Device bound at all (#3291).
+#[tokio::test(start_paused = true)]
+async fn an_address_recipient_takes_confirmed_records_on_a_routers_port() {
+    confirmed_records_complete(Some(address(2, &STATION))).await;
+}
+
+/// Confirmed records reach [`STATION`] on network 2, and its answers
+/// complete them: a record it leaves unanswered sets COMMUNICATION_FAILURE,
+/// and the next, answered, clears it. The recipient is the `address` given,
+/// or else Device 999, bound there.
+async fn confirmed_records_complete(address: Option<BACnetRecipient>) {
     let (mut router, port, [_quiet, station]) = router().await;
     let mut db = provisioned();
+    let binds_a_device = address.is_none();
+    if let Some(address) = address {
+        provision(&mut db, address);
+    }
     let mut resets = AuditOperationFlags::empty();
     resets.insert(AuditOperation::DEVICE_RESET);
     db.get_mut(&selected())
@@ -82,7 +100,7 @@ async fn a_routed_binding_delivers_from_a_routers_port() {
             None,
         )
         .unwrap();
-    let mut node = Node::builder(Prebuilt::new(port))
+    let mut builder = Node::builder(Prebuilt::new(port))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .requests(
             RequestSettings::new()
@@ -91,15 +109,15 @@ async fn a_routed_binding_delivers_from_a_routers_port() {
         )
         .database(db)
         .server(allowing())
-        .source_audit_reporter(selected())
-        .source_audit_routed_device_binding(
+        .source_audit_reporter(selected());
+    if binds_a_device {
+        builder = builder.source_audit_routed_device_binding(
             oid(ObjectType::DEVICE, 999),
             2,
             MacAddr::from_slice(&STATION),
-        )
-        .start()
-        .await
-        .unwrap();
+        );
+    }
+    let mut node = builder.start().await.unwrap();
     let mut peer = NetworkLayer::new(station);
     let mut rx = peer.start().await.unwrap();
 
@@ -184,9 +202,9 @@ async fn a_recipient_at_a_link_address_is_refused_on_a_routers_port() {
 }
 
 /// Written while the node runs, a recipient with no route is refused and
-/// the value stays: one with no network number, and one with the number of
-/// a network the router is on, which only a bound Device's address has a
-/// route to.
+/// the value stays: one with no network number, and one on a network the
+/// router is not on. One naming a network the router is on is written: it
+/// is a station on that network (#3291).
 #[tokio::test(start_paused = true)]
 async fn a_recipient_with_no_route_is_not_written_on_a_routers_port() {
     let (mut router, port, _links) = router().await;
@@ -199,7 +217,7 @@ async fn a_recipient_with_no_route_is_not_written_on_a_routers_port() {
             .unwrap()
     };
     let before = recipient(&node).await;
-    for refused in [address(0, &STATION), address(0, &[]), address(2, &STATION)] {
+    for refused in [address(0, &STATION), address(0, &[]), address(9, &STATION)] {
         let error = node.write_audit_recipient(Some(refused.clone())).await;
         assert!(
             matches!(&error, Err(Error::Remote(bacnet_types::error::RemoteError::Error { class, code }))
@@ -208,23 +226,89 @@ async fn a_recipient_with_no_route_is_not_written_on_a_routers_port() {
         );
         assert_eq!(recipient(&node).await, before, "{refused:?}");
     }
+    for attached in [address(1, &[1]), address(2, &STATION)] {
+        node.write_audit_recipient(Some(attached.clone()))
+            .await
+            .unwrap_or_else(|error| panic!("{attached:?}: {error}"));
+        assert_ne!(recipient(&node).await, before, "{attached:?}");
+        // Put the prior recipient back for the next check.
+        node.write_audit_recipient(Some(address(2, &STATION)))
+            .await
+            .unwrap();
+    }
     node.stop().await.unwrap();
     router.stop().await.unwrap();
 }
 
 /// Provisioned with the number of a network the router is on, an Address
-/// starts as one on any other network does: with no route, which its
-/// Reporter reads as CONFIGURATION_ERROR.
+/// recipient is delivered to that station on that network, whatever the
+/// length of its MAC there (#3291). Here the router joins a B/IP-shaped
+/// network 1, with six-octet MACs, and an MS/TP-shaped network 2, with
+/// one-octet MACs: the application port's own MAC is the longer, six-octet
+/// one, so the one-octet MAC is shorter than it.
 #[tokio::test(start_paused = true)]
-async fn an_attached_networks_address_starts_with_a_configuration_error() {
-    let (mut router, port, _links) = router().await;
-    let mut db = provisioned();
-    provision(&mut db, address(2, &STATION));
-    let mut node = reporting_on(port).database(db).start().await.unwrap();
-    assert_eq!(
-        reliability(&node).await,
-        Reliability::CONFIGURATION_ERROR.to_raw()
-    );
-    node.stop().await.unwrap();
-    router.stop().await.unwrap();
+async fn an_address_recipient_on_each_attached_network_gets_records() {
+    const BIP_ROUTER: [u8; 6] = [0x02, 0, 0, 0, 0, 1];
+    const BIP_STATION: [u8; 6] = [0x02, 0, 0, 0, 0, 2];
+    const MSTP_ROUTER: [u8; 1] = [0xFD];
+    const MSTP_STATION: [u8; 1] = [5];
+    for (network, mac) in [(1u16, &BIP_STATION[..]), (2u16, &MSTP_STATION[..])] {
+        let (near, quiet) = LoopbackTransport::pair(BIP_ROUTER.to_vec(), BIP_STATION.to_vec());
+        let (far, station) = LoopbackTransport::pair(MSTP_ROUTER.to_vec(), MSTP_STATION.to_vec());
+        let started = BACnetRouter::start(
+            vec![RouterPort::new(near, 1), RouterPort::new(far, 2)],
+            RouterOptions::new(),
+        )
+        .await
+        .unwrap();
+        let (mut router, port, _) = started.into_application_port();
+        let mut db = provisioned();
+        provision(&mut db, address(network, mac));
+        let mut resets = AuditOperationFlags::empty();
+        resets.insert(AuditOperation::DEVICE_RESET);
+        db.get_mut(&selected())
+            .unwrap()
+            .audit_reporter_mut()
+            .unwrap()
+            .configure(
+                AuditLevel::AUDIT_ALL,
+                resets,
+                false,
+                None,
+                BACnetPriorityFilter::empty(),
+                None,
+            )
+            .unwrap();
+        let mut node = Node::builder(Prebuilt::new(port))
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .database(db)
+            .server(allowing())
+            .source_audit_reporter(selected())
+            .start()
+            .await
+            .unwrap();
+        let (mut peer_quiet, mut peer_station) =
+            (NetworkLayer::new(quiet), NetworkLayer::new(station));
+        let mut rx1 = peer_quiet.start().await.unwrap();
+        let mut rx2 = peer_station.start().await.unwrap();
+        node.report_device_reset_local().await.unwrap();
+        let rx = if network == 1 { &mut rx1 } else { &mut rx2 };
+        let received = bounded_for(WAIT, rx.recv()).await.unwrap();
+        let (record, _) = notification(&received, false);
+        assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
+        let expected = if network == 1 {
+            &BIP_ROUTER[..]
+        } else {
+            &MSTP_ROUTER[..]
+        };
+        assert_eq!(
+            received.source_mac.as_slice(),
+            expected,
+            "network {network}"
+        );
+        node.stop().await.unwrap();
+        peer_quiet.stop().await.unwrap();
+        peer_station.stop().await.unwrap();
+        router.stop().await.unwrap();
+    }
 }

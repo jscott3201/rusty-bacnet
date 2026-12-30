@@ -150,8 +150,15 @@ async fn the_renewal_goes_before_the_lifetime_ends() {
         .filter(|(service, _)| *service == SUBSCRIBE_COV)
         .map(|(_, at)| at)
         .collect();
-    assert!(subscribes.len() >= 3, "{subscribes:?}");
-    for pair in subscribes.windows(2) {
+    // The first renewal has a time of its own within the first lifetime
+    // (#3241).
+    assert_eq!(subscribes.len(), 4, "{subscribes:?}");
+    let first = subscribes[1] - subscribes[0];
+    assert!(
+        first < Duration::from_secs(44),
+        "first renewed after {first:?}"
+    );
+    for pair in subscribes[1..].windows(2) {
         let gap = pair[1] - pair[0];
         assert!(
             // Renewed two 8 s request budgets early (#1791).
@@ -422,8 +429,8 @@ async fn a_failed_renewal_subscribes_again() {
     command(&mut site, "watch 100 ai:2").await;
     settle(&mut site).await;
     assert_eq!(sources(&site), [Source::Cov { lifetime: 60 }]);
-    // Renewed 8 s early, at 52 s; four tries time out by 60 s.
-    site.run_for(Duration::from_secs(70)).await;
+    // The first renewal goes at 27 s (#3241); its four tries time out by 35 s.
+    site.run_for(Duration::from_secs(45)).await;
     let sources_now = sources(&site);
     let [Source::Polled(reason)] = sources_now.as_slice() else {
         panic!("{:?}", sources(&site));

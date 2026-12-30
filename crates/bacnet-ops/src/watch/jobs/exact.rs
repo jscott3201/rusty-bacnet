@@ -98,7 +98,8 @@ pub(super) async fn start<T: TransportPort + 'static>(
     };
     let slot = (asking.slot, known);
     let tries = &asking.probes.tries;
-    let mut subscribed = subscribe_point(inner, address, shared, slot, tries).await;
+    let renewed_by = (tries, &asking.renewal_doubt);
+    let mut subscribed = subscribe_point(inner, address, shared, slot, renewed_by).await;
     // The word of whoever answered: it counts only if a proof asked for
     // after it holds.
     let refused = matches!(&subscribed.outcome, Outcome::Asked(Err(error)) if answers(error));

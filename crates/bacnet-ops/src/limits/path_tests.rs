@@ -689,7 +689,7 @@ async fn a_turn_taken_again_and_dropped_or_over_time_frees_the_device() {
     };
     let dropped = tokio::time::timeout(SECOND, page).await;
     assert!(dropped.is_err());
-    assert_eq!(limits.gate(&device).available_permits(), 1);
+    assert!(limits.is_free(&device));
     for polled in [true, false] {
         let limits = Arc::new(RequestLimits::new(0));
         // One that ranks before the later requests of any other unit.
@@ -716,7 +716,7 @@ async fn a_turn_taken_again_and_dropped_or_over_time_frees_the_device() {
         let asked = tokio::time::timeout(time, &mut unit).await;
         assert_eq!(asked.is_ok(), polled);
         tokio::time::sleep_until(start + 2 * SECOND + ms(1)).await;
-        assert_eq!(limits.gate(&device).available_permits(), 1, "{polled}");
+        assert!(limits.is_free(&device), "{polled}");
         let asked = match asked {
             Ok(asked) => asked,
             Err(_) => unit.await,

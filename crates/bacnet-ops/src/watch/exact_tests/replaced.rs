@@ -70,6 +70,7 @@ async fn the_right_device_is_live_whatever_is_remembered_of_the_address() {
     for cov in [Cov::Takes, Cov::Refuses] {
         let units = vec![Unit::new(N).with(|unit| unit.cov = cov)];
         let bench = Bench::start(units, Some(OTHER), options()).await;
+        bench.renews_together();
         bench.client.note_said(&super::bench::here(), OTHER);
         let mut seen = Seen::of(&bench, 3);
         for _ in 0..200 {

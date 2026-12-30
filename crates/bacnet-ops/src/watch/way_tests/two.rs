@@ -212,8 +212,8 @@ async fn a_cancel_goes_the_way_of_another_ones_renewal() {
     }
 }
 
-/// The same with the renewal answered while the cancel waits for the device,
-/// which an application's request holds: it goes before the cancel.
+/// The same with the renewal out as the point is let go of: the cancel waits
+/// for its answer. One that only waits for the device by then isn't sent.
 #[tokio::test(start_paused = true)]
 async fn a_cancel_hears_of_a_renewal_that_went_before_it() {
     let site = site(2, options(true), REQUESTS[0]).await;
@@ -224,12 +224,11 @@ async fn a_cancel_hears_of_a_renewal_that_went_before_it() {
     site.announce(1).await;
     tokio::time::sleep(MINUTE - STEP).await;
     let from = Instant::now();
-    let own = site.client.limits().turn(&station(1)).await.unwrap();
+    site.device(1, |device| device.late = 4 * STEP);
     site.announce(2).await;
     tokio::time::sleep(2 * STEP).await;
+    assert_eq!(site.sent(from).len(), 1, "the renewal is out");
     drop(leases);
-    tokio::time::sleep(2 * STEP).await;
-    drop(own);
     tokio::time::sleep(MINUTE).await;
     let mut sent = site.sent(from);
     sent.retain(|sent| sent.to == 1);
