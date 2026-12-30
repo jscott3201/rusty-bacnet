@@ -247,20 +247,20 @@ mod running {
             .status()
             .unwrap();
         assert!(killed.success());
-        // A packet at a time until the capture stops reading.
+        // A packet at a time until the capture stops reading. A thread of
+        // the capture's own sets the flag, so any number of packets may
+        // come first (#3304): the bound is on time, for all of them.
         let mut printed = 1;
-        for i in 1..=50 {
-            if fifo.write_all(&record(i, 47808)).is_err() {
-                break;
+        support::bounded(async {
+            while fifo.write_all(&record(printed, 47808)).is_ok() {
+                let Some(line) = lines.next_or_end().await else {
+                    break;
+                };
+                assert_eq!(line["type"], "packet", "{line}");
+                printed += 1;
             }
-            match lines.next_or_end().await {
-                Some(line) => {
-                    assert_eq!(line["type"], "packet", "{line}");
-                    printed += 1;
-                }
-                None => break,
-            }
-        }
+        })
+        .await;
         let status = child.exited().await;
         assert!(status.success(), "{status:?}");
         assert_eq!(child.stderr(), format!("\nCaptured {printed} packets\n"));
