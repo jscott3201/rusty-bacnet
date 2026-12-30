@@ -49,6 +49,8 @@
 //! itself, and what came meanwhile goes first) asks
 //! [`SegmentedRequests::make_room`] before it takes a segment, so that no
 //! limit refuses the segment for the sake of a transfer that is over (#3277).
+//! The peer that asks pays first: its own due transfers end before another
+//! peer's, whose next segment may be waiting behind this one.
 //!
 //! # Timers
 //!
@@ -482,11 +484,12 @@ impl SegmentedRequests {
     /// [`expire`](Self::expire) does. Ask it right before
     /// [`receive`](Self::receive), at the same `now`.
     ///
-    /// Only what the limit needs gone ends, the longest due first: of the
-    /// peer's own transfers for the limit per peer, of them all for the
-    /// others. The segment's own transfer never does. Nothing ends when no
-    /// limit is in the way, when the segment draws an Abort for another
-    /// reason, or when it wouldn't fit even so.
+    /// Only what the limit needs gone ends: the transfers of the segment's own
+    /// peer first, the longest due first among them, then those of others, the
+    /// longest due first. The limit per peer needs only the peer's own gone.
+    /// The segment's own transfer never ends. Nothing ends when no limit is in
+    /// the way, when the segment isn't saved for another reason, or when it
+    /// wouldn't fit even so.
     pub fn make_room(&mut self, segment: &Segment<'_>, now: Instant) -> Vec<Expired> {
         let provenance = segment.route.provenance();
         let request = segment.request;
@@ -507,6 +510,7 @@ impl SegmentedRequests {
                 && from_peer + opens <= limits.per_peer
                 && saved.saturating_add(bytes) <= limits.saved_bytes
         };
+        // The peer as `open` counts it.
         let from_peer = |other: &TransferKey| usize::from(other.0 == key.0 && other.1 == key.1);
         let mut left = (
             self.transfers.len(),
@@ -528,9 +532,10 @@ impl SegmentedRequests {
         if !fits(left) {
             return Vec::new();
         }
-        // With all of them gone it fits. Each that it still fits with stays,
-        // the last to fall due first.
-        due.sort_by_key(|(deadline, _)| std::cmp::Reverse(*deadline));
+        // With all of them gone it fits. Each that it still fits with stays:
+        // those of other peers are asked first, then the peer's own, and of
+        // each the last to fall due first.
+        due.sort_by_key(|(deadline, other)| (from_peer(other), std::cmp::Reverse(*deadline)));
         let mut ended = Vec::new();
         for (_, other) in due {
             let saved = self.transfers[&other].saved_bytes;

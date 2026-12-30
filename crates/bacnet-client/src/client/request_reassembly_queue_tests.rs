@@ -455,6 +455,42 @@ async fn a_due_transfer_ends_before_the_peers_share_refuses_a_request() {
     lab.client.stop().await.unwrap();
 }
 
+/// Eight peers have 127 of the 128 places, and [`PEER`] the one that is due
+/// for the longest. The eighth asks for one more ahead of PEER's last segment,
+/// which came in time: it pays with a transfer of its own, and PEER's
+/// notification is delivered (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_peer_in_a_full_table_pays_with_its_own_due_transfer() {
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let mut events = lab.client.cov_notifications();
+    let rest = opened(&mut lab, 1..2, 2).await;
+    let first = |invoke_id| segment(invoke_id, COV, 0, 1, true, cov_body(70).slice(..4));
+    let handle = lab.client.transport().handle();
+    for place in 0..127 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        if place == 126 {
+            // The task is held in the last one's Segment-ACK.
+            handle.block_next_send();
+        }
+        let (peer, invoke_id) = ([0x10 + place / 16], 1 + place % 16);
+        lab.from(&peer, &first(invoke_id)).await;
+        segment_ack(lab.next(&peer).await, invoke_id, 0, false, 1);
+    }
+    handle.wait_blocked().await;
+    lab.from(&[0x17], &first(16)).await;
+    comes_after(&mut lab, 1_000, &rest[0][0]).await;
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    handle.release_sends(1);
+
+    aborted(lab.next(&[0x17]).await, 1, AbortReason::OTHER);
+    segment_ack(lab.next(&[0x17]).await, 16, 0, false, 1);
+    segment_ack(lab.next(&PEER).await, 1, 1, false, 1);
+    simple_ack(lab.next(&PEER).await, 1, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 1);
+    lab.client.stop().await.unwrap();
+}
+
 /// The first segment comes again while the task is held in a send to another
 /// peer, and its transfer isn't due yet when the task takes it: the segments
 /// saved stay, and the repeat draws nothing, as with no hold (#3277).

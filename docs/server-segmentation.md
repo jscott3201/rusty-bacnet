@@ -44,9 +44,10 @@ clock counts that against a requester that kept its time (#3277):
   come later don't hold it back.
 - That gives way where the table is full. When one of the limits below would
   refuse a segment, the transfers that are over by the time now and that the
-  segment needs gone end first, the longest due first, each with its `Abort`
-  where it draws one. A segment that waited for one of those draws the
-  invalid-state Abort, even if it came in time.
+  segment needs gone end first, each with its `Abort` where it draws one. The
+  requester that sent the segment pays first: its own transfers end before
+  those of others, and of each the longest due first. A segment that waited for
+  one of those draws the invalid-state Abort, even if it came in time.
 - While the link holds a transfer's own SegmentACK, both of its clocks stand
   still. A requester that only repeats itself keeps its transfer for the 16
   seconds below plus those holds. Their sum has no limit of its own: a requester
@@ -56,7 +57,6 @@ clock counts that against a requester that kept its time (#3277):
   due opens a new one. The old one ends without an Abort, which the requester
   would take for its new request. While the transfer is live, segment zero is a
   repeat, and the saved segments stay.
-
 The existing local 16-second no-progress cap remains a resource policy. When
 it expires, the server removes the transfer and sends a server `Abort` with
 reason `OTHER` using the original next hop, routed destination and response

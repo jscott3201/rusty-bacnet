@@ -161,3 +161,30 @@ fn nothing_ends_when_that_would_not_help() {
     assert!(ended(&mut table, &peers[1], &other, now).is_empty());
     assert_eq!((table.len(), table.saved_bytes()), (3, 8));
 }
+
+/// The peer that asks pays first, although another's transfer is due for
+/// longer; only then does the longest due of the others end.
+#[test]
+fn a_peers_own_due_transfers_end_before_those_of_others() {
+    let start = Instant::now();
+    let now = start + SECOND * 20;
+    // What the new segment brings, and who ends for it at three places and 12
+    // bytes: the place alone, and more bytes than the peer's own saved.
+    for (data, ends) in [
+        (&b"new"[..], &[(1, 4)][..]),
+        (b"new, 8 b", &[(1, 4), (2, 7)]),
+    ] {
+        let mut table = table(|limits| {
+            limits.transfers = 3;
+            limits.saved_bytes = 12;
+        });
+        let (one, two, three) = (Peer::new(1), Peer::new(2), Peer::new(3));
+        open(&mut table, &two, 7, b"2222", start);
+        open(&mut table, &three, 7, b"3333", start + SECOND);
+        open(&mut table, &one, 4, b"1111", start + SECOND * 2);
+        let new = segment(5, 0, 1, true, data);
+        assert_eq!(ended(&mut table, &one, &new, now), ends);
+        acked(one.send(&mut table, &new, now), false, 0, 1);
+        assert!(is_open(&table, &three, 7));
+    }
+}

@@ -3,6 +3,7 @@
 //! a segment for them. A segment timeout of 5 s, so each ends with an Abort.
 
 use super::*;
+use bacnet_encoding::npdu::NpduAddress;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// So that it is known which is the longest due, and none is silent yet.
@@ -59,19 +60,12 @@ async fn a_due_transfer_ends_before_a_full_table_refuses_a_request() {
     lab.server.stop().await.unwrap();
 }
 
-/// The next segment of [`A`]'s request, with the whole byte budget taken by
-/// transfers that are over. It came in time, so its own transfer stays,
-/// although that is over by now as well.
-#[tokio::test(start_paused = true)]
-async fn a_due_transfer_ends_before_the_byte_budget_refuses_a_segment() {
+/// Take the byte budget but for `spared` bytes with 12 transfers of 0x20, of
+/// at most 255 segments each, at a window of 127.
+async fn fill_the_budget(lab: &mut Lab, spared: usize) {
     const BUDGET: usize = 4 * 1024 * 1024;
     const WHOLE: usize = 1476;
-    let mut lab = lab_with(TIMEOUT).await;
-    let chunks = write("within the budget", 2);
-    lab.from(&A, &segment(1, 0, &chunks)).await;
-    lab.acknowledged(0).await;
-    // Twelve transfers of at most 255 segments each, at a window of 127.
-    let mut left = BUDGET - chunks[0].len();
+    let mut left = BUDGET - spared;
     let mut invoke_id = 0;
     while left > 0 {
         invoke_id += 1;
@@ -94,6 +88,19 @@ async fn a_due_transfer_ends_before_the_byte_budget_refuses_a_segment() {
         tokio::time::sleep(APART).await;
     }
     assert_eq!(invoke_id, 12);
+}
+
+/// The next segment of [`A`]'s request, with the whole byte budget taken by
+/// transfers that are over. It came in time, so its own transfer stays,
+/// although that is over by now as well.
+#[tokio::test(start_paused = true)]
+async fn a_due_transfer_ends_before_the_byte_budget_refuses_a_segment() {
+    let mut lab = lab_with(TIMEOUT).await;
+    let chunks = write("within the budget", 2);
+    lab.from(&A, &segment(1, 0, &chunks)).await;
+    lab.acknowledged(0).await;
+    tokio::time::sleep(APART).await;
+    fill_the_budget(&mut lab, chunks[0].len()).await;
     only_the_first_ends(&mut lab, 0x20, &segment(1, 1, &chunks)).await;
     lab.acknowledged(1).await;
     // The others' Aborts, and the answer among them.
@@ -107,5 +114,76 @@ async fn a_due_transfer_ends_before_the_byte_budget_refuses_a_segment() {
     }
     assert_eq!(answers, 1);
     assert_eq!(present_value(&lab.server).await, "within the budget");
+    lab.server.stop().await.unwrap();
+}
+
+/// 0x20's `request`, for which a limit has no room, waits behind a held send
+/// ahead of the last segment of [`A`]'s write, which came in time. By the time
+/// they are taken every transfer is over, and A's for the longest. 0x20 pays
+/// for its request, and A's write is done.
+async fn the_peer_that_asks_pays(lab: &mut Lab, request: &Npdu, invoke_id: u8, last: &Apdu) {
+    lab.hold().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.npdu_from(&[0x20], request).await;
+    lab.from(&A, last).await;
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    lab.link.release_sends(1);
+    assert_server_abort(lab.next(&[0x20]).await, 1, AbortReason::OTHER);
+    assert_positive_ack(lab.next(&[0x20]).await, invoke_id, 0);
+    lab.acknowledged(1).await;
+    // The write's answer is among the Aborts of the others.
+    tokio::time::sleep(APART).await;
+    assert_eq!(present_value(&lab.server).await, "not the one to pay");
+}
+
+/// A frame with `apdu` from `source` on network 7, or from the sender itself.
+fn frame(source: Option<u8>, apdu: &Apdu) -> Npdu {
+    let mut payload = BytesMut::new();
+    encode_apdu(&mut payload, apdu).unwrap();
+    Npdu {
+        source: source.map(|mac| NpduAddress {
+            network: 7,
+            mac_address: MacAddr::from_slice(&[mac]),
+        }),
+        payload: payload.freeze(),
+        ..Npdu::default()
+    }
+}
+
+/// One address, within its 16 places, has the byte budget full but for what
+/// [`A`]'s last segment needs, and asks for one byte more.
+#[tokio::test(start_paused = true)]
+async fn a_peer_at_the_byte_budget_pays_with_its_own_due_transfer() {
+    let mut lab = lab_with(TIMEOUT).await;
+    let chunks = write("not the one to pay", 2);
+    lab.from(&A, &segment(1, 0, &chunks)).await;
+    lab.acknowledged(0).await;
+    tokio::time::sleep(APART).await;
+    let room = chunks[1].len();
+    fill_the_budget(&mut lab, chunks[0].len() + room).await;
+    let request = segment(13, 0, &[vec![0; room + 1], Vec::new()]);
+    let last = segment(1, 1, &chunks);
+    the_peer_that_asks_pays(&mut lab, &frame(None, &request), 13, &last).await;
+    lab.server.stop().await.unwrap();
+}
+
+/// One station names eight sources behind it and has 127 places; the 128th is
+/// [`A`]'s. The eighth source, with 15 of its own, asks for one more.
+#[tokio::test(start_paused = true)]
+async fn a_source_in_a_full_table_pays_with_its_own_due_transfer() {
+    let mut lab = lab_with(TIMEOUT).await;
+    let chunks = write("not the one to pay", 2);
+    lab.from(&A, &segment(1, 0, &chunks)).await;
+    lab.acknowledged(0).await;
+    tokio::time::sleep(APART).await;
+    let from = |source, invoke_id| frame(Some(source), &segment(invoke_id, 0, &chunks));
+    for place in 0..127 {
+        let (source, invoke_id) = (1 + place / 16, 1 + place % 16);
+        lab.npdu_from(&[0x20], &from(source, invoke_id)).await;
+        assert_positive_ack(lab.next(&[0x20]).await, invoke_id, 0);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let last = segment(1, 1, &chunks);
+    the_peer_that_asks_pays(&mut lab, &from(8, 16), 16, &last).await;
     lab.server.stop().await.unwrap();
 }

@@ -66,7 +66,8 @@
 //! A transfer that is over by the time now, but wasn't when the segment at
 //! hand came, still has its place. When a limit would refuse the segment for
 //! it, it ends first, with its Abort: only as many of them as the segment
-//! needs gone, the longest due first (#3277).
+//! needs gone, the requester's own before those of others, and of each the
+//! longest due first (#3277).
 //!
 //! The Aborts of transfers that end go out one after another, up to
 //! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)
