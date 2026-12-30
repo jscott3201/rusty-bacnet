@@ -67,7 +67,9 @@
 //! hand came, still has its place. When a limit would refuse the segment for
 //! it, it ends first, with its Abort: only as many of them as the segment
 //! needs gone, the requester's own before those of others, and of each the
-//! longest due first (#3277).
+//! longest due first (#3277). A requester that has already used the invoke ID
+//! of such a transfer again, in a first segment further back in the queue,
+//! hears that Abort before its new request is taken.
 //!
 //! The Aborts of transfers that end go out one after another, up to
 //! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)

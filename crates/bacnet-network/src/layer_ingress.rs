@@ -180,7 +180,9 @@ impl ApduReceiver {
 
     /// [`Self::try_recv`], with how many queued NPDUs it took: the APDU's own
     /// and those ahead of it that carried none. A caller that keeps count of
-    /// the NPDUs in the queue takes so many off, whatever came meanwhile.
+    /// the NPDUs in the queue takes so many off, whatever came meanwhile. An
+    /// `Err` doesn't say how many it took before the queue was empty: the
+    /// caller's count starts again at 0, as the full server's does.
     pub fn try_recv_counted(&mut self) -> Result<(ReceivedApdu, usize), mpsc::error::TryRecvError> {
         let mut queue = self.npdu_rx.locked();
         let mut taken = 0;

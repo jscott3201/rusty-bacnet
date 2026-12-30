@@ -56,7 +56,11 @@ clock counts that against a requester that kept its time (#3277):
 - A segment zero under the invoke ID of the same requester's transfer that is
   due opens a new one. The old one ends without an Abort, which the requester
   would take for its new request. While the transfer is live, segment zero is a
-  repeat, and the saved segments stay.
+  repeat, and the saved segments stay. The exception is the full table above: if
+  the old transfer ends there for a segment ahead of the new segment zero, its
+  `Abort` goes out, and the requester hears it before the SegmentACK of the new
+  request.
+
 The existing local 16-second no-progress cap remains a resource policy. When
 it expires, the server removes the transfer and sends a server `Abort` with
 reason `OTHER` using the original next hop, routed destination and response

@@ -429,7 +429,8 @@ impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
     }
 
     /// The next counted frame, and how many of the queue it took, or `None`
-    /// when the queue has none left, without waiting for one. Every notification that has finished is joined first.
+    /// when the queue has none left, without waiting for one. Every
+    /// notification that has finished is joined first.
     ///
     /// Cancel safe: this waits only before it takes a frame, when the task has
     /// used up its turn on the runtime.

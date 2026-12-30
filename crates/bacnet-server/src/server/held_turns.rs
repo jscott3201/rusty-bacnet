@@ -39,6 +39,11 @@
 //! before those of others, and of each the longest due first. A segment that
 //! waited for one of them, even one that came in time, then finds it ended.
 //!
+//! What the next section says of a first segment gives way too. When a peer has
+//! used the invoke ID of such a transfer again, and that first segment is
+//! further back in the queue, the old transfer's Abort goes out before the new
+//! request is taken.
+//!
 //! # A first segment
 //!
 //! The loop can't tell whether a first segment that waited came before its

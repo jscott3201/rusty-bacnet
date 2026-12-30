@@ -458,8 +458,10 @@ impl SegmentedRequests {
     /// End, without a word, what is due at `at` of the transfers a first
     /// segment names: a requester that uses the invoke ID again has given the
     /// old request up, and would take an Abort for it as the new one's. The
-    /// caller asks this before it ends the other transfers that are due, and
-    /// for a first segment only.
+    /// caller asks this for a first segment only: before it ends the other
+    /// transfers that are due, and, if it sent Aborts for those, again right
+    /// before [`make_room`](Self::make_room), since a link may have held them
+    /// until this transfer was due too.
     ///
     /// A transfer that isn't due stays, with its saved segments: the first
     /// segment is then a repeat, and [`receive`](Self::receive) answers it as
