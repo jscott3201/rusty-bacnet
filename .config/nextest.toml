@@ -33,7 +33,8 @@ final-status-level = "leak"
 # clock, which never waits: with two threads each, eight ran at once on four
 # cores, and took about twice their time on Windows. So their modules, which
 # the second group leaves out, take four: of busy devices, of names, of
-# renewals and of silence, and the random ones of watches that name an instance.
+# renewals and of silence, and of those of watches that name an instance
+# (`exact_tests`) the random ones, `ways_out` and `in_turn`.
 test-threads = 16
 
 # The first override that sets a value wins, and these come before the default
@@ -55,7 +56,7 @@ threads-required = 1
 filter = '''
     binary_id(bacnet-client)
   | binary_id(bacnet-endpoint)
-  | (binary_id(bacnet-ops) & test(/^watch::/) - test(/^watch::((busy|name_[a-z]+|renewal|silence)_tests|exact_tests::random)::/))
+  | (binary_id(bacnet-ops) & test(/^watch::/) - test(/^watch::((busy|name_[a-z]+|renewal|silence)_tests|exact_tests::(random|ways_out|in_turn))::/))
   | (binary_id(bacnet-server) & test(/^server::/))
   | binary_id(bacnet-transport)
 '''
