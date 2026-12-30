@@ -209,6 +209,11 @@ impl Alone {
         self.mute.iter().map(|mute| mute.property).collect()
     }
 
+    /// Whether `property` never answers.
+    pub(super) fn is_mute(&self, property: Asked) -> bool {
+        self.mute.iter().any(|mute| mute.property == property)
+    }
+
     /// The properties of `mute`, found so, never answer: they aren't asked
     /// for until then.
     pub(super) fn silence(&mut self, mute: impl IntoIterator<Item = Asked>, until: Instant) {
@@ -236,8 +241,7 @@ impl Alone {
     /// `row` without the properties that never answer.
     pub(super) fn heard(&self, mut row: BatchRow<u32>) -> BatchRow<u32> {
         if !self.mute.is_empty() {
-            let mute = |asked: &Asked| self.mute.iter().any(|mute| mute.property == *asked);
-            row.wanted.retain(|asked| !mute(asked));
+            row.wanted.retain(|asked| !self.is_mute(*asked));
             row.one_by_one = row.one_by_one.min(row.wanted.len());
         }
         row

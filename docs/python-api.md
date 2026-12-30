@@ -596,8 +596,9 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   client's request rate as polls do; calls made before a read goes share it, and
   the next polls are counted from it. A silent device is probed at most every
   10 s for calls, and so is a device that answers for another `instance` than
-  the watch's, whose points start again once the right one is back. An application that never stops calling has its devices
-  polled without a pause between, so call when a person asks and not in a loop.
+  the watch's, whose points start again once the right one is back. An
+  application that never stops calling has its devices polled without a pause
+  between, so call when a person asks and not in a loop.
 - The watch never ends on its own, not even with every point removed. It
   ends on `close()` (or leaving `async with`), when the object goes away,
   or on the client's `stop()`, whichever comes first: a step then raises

@@ -15703,8 +15703,8 @@ with a new `updated` time, though its value be the same:
   should have notified is delivered, and only the check read due from a poll
   interval later finds the subscription silent. For an analog point without an
   increment of its own the read asks for the COV_Increment too, if the watch
-  hasn't read it, and not again for an hour if the device leaves that
-  unanswered. While it isn't known, the value is delivered as any other, but the
+  hasn't read it. Once one of the device's objects leaves that unanswered, no
+  read for a call asks the device for any for an hour. While it isn't known, the value is delivered as any other, but the
   call tells nothing about the subscription: it neither starts nor clears a
   doubt of it, and the point's next check read goes when it was due.
   `check_every` is what finds such a subscription silent.

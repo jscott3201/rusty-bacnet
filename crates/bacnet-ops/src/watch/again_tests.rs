@@ -22,6 +22,8 @@ use super::{State, Update, Via, Watch, WatchControl, WatchError, Why};
 use crate::device::test_bus::{N, at, server, stop};
 use crate::limits::RequestLimits;
 
+mod bounds;
+
 /// How late the scheduler may look at what is due.
 const TICK: Duration = Duration::from_millis(250);
 
@@ -383,8 +385,7 @@ async fn a_call_clears_no_suspicion_while_the_increment_is_unknown() {
     until(&mut watch, is_check).await;
     silently(&lab, ai(1), PropertyValue::Real(10.0)).await;
     control.read_again().unwrap();
-    // It asks for the increment, and once more without.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    settle().await;
     let read = only(&mut watch).await;
     assert_eq!((number(&read), read.silences), (Some(10.0), 0));
     silently(&lab, ai(1), PropertyValue::Real(36.0)).await;

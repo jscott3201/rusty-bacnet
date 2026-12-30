@@ -179,6 +179,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // holds checks alone more often.
         let mut due = self.together(false);
         let mut processes = BTreeSet::new();
+        let may_measure = self.calls.may_measure(now);
         for (process, row) in &mut self.rows {
             if !matches!(row.mode, Mode::Cov(..)) || !row.alone.joins() {
                 continue;
@@ -194,7 +195,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let read = row.alone.heard(read);
             due.push(match cut_off || checked {
                 true => read,
-                false => row.measuring(read, now),
+                false => row.measuring(read, may_measure, now),
             });
             processes.insert(*process);
         }
@@ -283,9 +284,8 @@ impl<T: TransportPort + 'static> Device<T> {
                     self.line.nameless();
                 }
                 for (process, property) in found.mute {
-                    let reads = &self.inner.options.reads;
-                    if let Some(row) = self.rows.get_mut(&process)
-                        && !row.stays_unmeasured(reads, property, now)
+                    if !self.left_unmeasured(process, property, now)
+                        && let Some(row) = self.rows.get_mut(&process)
                     {
                         row.alone.silence([property], now + REMEMBERED_FOR);
                     }

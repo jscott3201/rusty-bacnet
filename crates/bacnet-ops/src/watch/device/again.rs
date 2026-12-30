@@ -18,13 +18,20 @@
 //!
 //! **What it changes.** The next polls, and the next check read of the point,
 //! are counted from this read. It asks for the object's COV_Increment too if
-//! that isn't known, as nothing but the checks asks for it otherwise, and for
-//! an hour not again if the device leaves that unanswered. While it isn't
-//! known, the value says nothing of the subscription, and the hub's own check
-//! read is due when it was. A
-//! subscription is found silent by a check that is due and never by a read
-//! that a call asked for: two calls in a row leave a notification no time to
-//! come ([`Shared::check`]).
+//! that isn't known, as nothing but the checks asks for it otherwise. While it
+//! isn't known, the value says nothing of the subscription, and the hub's own
+//! check read is due when it was. A subscription is found silent by a check
+//! that is due and never by a read that a call asked for: two calls in a row
+//! leave a notification no time to come ([`Shared::check`]).
+//!
+//! **An increment that never comes** costs a few timeouts, whichever way it is
+//! asked for, and a device that ignores the property does so for each of its
+//! objects. So what one point finds holds for all of the scheduler for an
+//! hour ([`Device::left_unmeasured`]): their reads don't ask for it. One
+//! object that alone ignores it takes it from no other, as the poll that finds
+//! that reads the others too, each by itself and with its increment. Nor is it
+//! asked for where the point's own start found it so. A refusal is an answer,
+//! in the same request as the value, and isn't remembered.
 //!
 //! [`shared`]: super::super::shared
 //! [`Shared::check`]: super::super::shared::Shared::check
@@ -63,9 +70,6 @@ pub(super) struct Again {
     tried: u64,
     /// When a poll last checked the point for a call.
     checked: Option<Instant>,
-    /// The object left its COV_Increment unanswered: it isn't asked for it
-    /// until then.
-    unmeasured: Option<Instant>,
 }
 
 /// What a scheduler knows of the calls for its points.
@@ -82,6 +86,16 @@ pub(super) struct Calls {
     cued: bool,
     /// When the last that did went.
     went: Option<Instant>,
+    /// An object left its COV_Increment unanswered: no read for a call asks
+    /// for any until then.
+    unmeasured: Option<Instant>,
+}
+
+impl Calls {
+    /// Whether a read that goes at `now` may ask for a COV_Increment.
+    pub(super) fn may_measure(&self, now: Instant) -> bool {
+        self.unmeasured.is_none_or(|until| until <= now)
+    }
 }
 
 impl Row {
@@ -103,33 +117,22 @@ impl Row {
     }
 
     /// `read`, which goes at `now` for a call, with the object's
-    /// COV_Increment if the point is weighed by one that isn't known.
-    pub(super) fn measuring(&mut self, mut read: BatchRow<u32>, now: Instant) -> BatchRow<u32> {
+    /// COV_Increment if that `may` be asked for and the point is weighed by one
+    /// that isn't known.
+    pub(super) fn measuring(
+        &mut self,
+        mut read: BatchRow<u32>,
+        may: bool,
+        now: Instant,
+    ) -> BatchRow<u32> {
         self.again.checked = Some(now);
-        let waits = self.again.unmeasured.is_some_and(|until| until > now);
         let unknown = self.shared.increment.is_none()
             && by_increment(&self.shared.point)
             && self.shared.lock().reference.is_unmeasured();
-        if unknown && !waits && !read.wanted.contains(&INCREMENT) {
+        if may && unknown && !self.alone.is_mute(INCREMENT) && !read.wanted.contains(&INCREMENT) {
             read.wanted.push(INCREMENT);
         }
         read
-    }
-
-    /// Whether `property`, which the point is read for by `reads` and left
-    /// unanswered, is only what [`measuring`](Self::measuring) asked for: it
-    /// isn't until an hour from `now`.
-    pub(super) fn stays_unmeasured(
-        &mut self,
-        reads: &Reads,
-        property: Asked,
-        now: Instant,
-    ) -> bool {
-        let only = property == INCREMENT && self.hides_increment(reads);
-        if only {
-            self.again.unmeasured = Some(now + REMEMBERED_FOR);
-        }
-        only
     }
 
     /// Whether the object's COV_Increment is none of what the point is read
@@ -140,6 +143,19 @@ impl Row {
 }
 
 impl<T: TransportPort + 'static> Device<T> {
+    /// Whether `property`, which the object of `process` left unanswered in a
+    /// poll by `now`, is only what [`measuring`](Row::measuring) asked for:
+    /// noted for all points then, and none of what the point reads.
+    pub(super) fn left_unmeasured(&mut self, process: u32, property: Asked, now: Instant) -> bool {
+        let reads = &self.inner.options.reads;
+        let row = self.rows.get(&process);
+        let only = property == INCREMENT && row.is_some_and(|row| row.hides_increment(reads));
+        if only {
+            self.calls.unmeasured = Some(now + REMEMBERED_FOR);
+        }
+        only
+    }
+
     /// When the next poll is due after `now`; `None` if one is to go now, at
     /// its instant or for a call.
     pub(super) fn poll_next(&self, now: Instant) -> Option<Instant> {

@@ -500,9 +500,9 @@ impl WatchControl {
     ///
     /// **An unknown COV_Increment.** How far an analog value may move with no
     /// notification is told by the point's own increment, or by the object's
-    /// COV_Increment. The read asks for the latter if the hub doesn't know it,
-    /// and not again for an hour if the device leaves that unanswered. While it
-    /// stays unknown, as for a device that has none or refuses
+    /// COV_Increment. The read asks for the latter if the hub doesn't know it.
+    /// Once an object of the device leaves that unanswered, no such read asks
+    /// the device for any for an hour. While it stays unknown, as for a device that has none or refuses
     /// ReadPropertyMultiple, the value is delivered as any other, but a call
     /// tells nothing of the subscription: it neither starts nor clears a doubt
     /// of it, and the next check read goes when it was due.

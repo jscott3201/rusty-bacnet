@@ -1,0 +1,142 @@
+//! What calls cost at the most, and what they can't put off (#3232).
+
+use bacnet_client::client::ClientOptions;
+use bacnet_services::rpm::ReadAccessResult;
+use bacnet_types::enums::{ErrorClass, ErrorCode};
+
+use super::super::test_lab::Place;
+use super::*;
+
+const SECOND: Duration = Duration::from_secs(1);
+
+const INCREMENT: PropertyIdentifier = PropertyIdentifier::COV_INCREMENT;
+
+/// Requests that are sent once and wait for 3 s.
+fn once() -> RequestSettings {
+    let requests = RequestSettings::new().with_apdu_timeout(3 * SECOND);
+    requests.with_apdu_retries(0)
+}
+
+/// A device with `inputs` analog points, and a hub that watches all of them.
+async fn holding(
+    inputs: u32,
+    options: WatchOptions,
+    has: impl FnOnce(&Lab),
+) -> (Lab, Watch, WatchControl) {
+    let client = ClientOptions::default();
+    let lab = Lab::start_holding((inputs, Place::Local), options, client, once()).await;
+    has(&lab);
+    let points = (1..=inputs).map(|input| object(ai(input)));
+    let mut watch = lab.hub.stream(points).unwrap();
+    let control = watch.control();
+    // Long enough for starts that lose requests too.
+    tokio::time::sleep(20 * MINUTE).await;
+    latest(&mut watch).await;
+    (lab, watch, control)
+}
+
+/// Whether the hub doesn't know the increment of AI `input`.
+fn is_unmeasured(lab: &Lab, input: u32) -> bool {
+    let lease = lab.hub.watch(object(ai(input))).unwrap();
+    let state = lease.shared.lock();
+    state.reference.is_unmeasured()
+}
+
+/// The device ignores each read that asks for an increment. However many
+/// points it has, a call costs as much and each has its one update by the
+/// second poll, which goes at its instant. For an hour no call costs anything.
+async fn an_ignored_increment_costs_the_same(inputs: u32) {
+    let ignores = |lab: &Lab| lab.silent(|silent| silent.every = Some(INCREMENT));
+    let (lab, mut watch, control) = holding(inputs, only_subscribes(), ignores).await;
+    let from = Instant::now();
+    control.read_again().unwrap();
+    // The poll ends as four asks went unanswered, one after another.
+    tokio::time::sleep(2 * POLL - SECOND).await;
+    let mut all = updates(&mut watch).await;
+    assert_eq!(all.len(), 2, "{all:?}");
+    tokio::time::sleep(2 * SECOND).await;
+    all.append(&mut updates(&mut watch).await);
+    assert!(all.iter().all(is_check), "{all:?}");
+    all.sort_by_key(|update| update.point.object.instance_number());
+    let read: Vec<_> = all.iter().map(|update| update.point.clone()).collect();
+    let points: Vec<_> = (1..=inputs).map(|input| object(ai(input))).collect();
+    assert_eq!(read, points, "each once");
+    assert_eq!(lab.lost(from).len(), 5);
+    for (wait, lost) in [(MINUTE, false), (57 * MINUTE, false), (2 * MINUTE, true)] {
+        tokio::time::sleep(wait).await;
+        updates(&mut watch).await;
+        let from = Instant::now();
+        control.read_again().unwrap();
+        settle().await;
+        assert_eq!(lab.lost(from).len(), usize::from(lost), "after {wait:?}");
+    }
+    drop((watch, control));
+    lab.stop().await;
+}
+
+const INPUTS: [u32; 3] = [5, 20, 50];
+
+by_case!(an_ignored_increment_costs_the_same in INPUTS: of_5, of_20, of_50);
+
+/// Where the hub makes checks each start asked for the increment, and found it
+/// unanswered: no call asks again.
+#[tokio::test(start_paused = true)]
+async fn what_the_start_found_unanswered_is_not_asked_for() {
+    let options = WatchOptions {
+        check_every: Some(60 * MINUTE),
+        ..only_subscribes()
+    };
+    let ignores = |lab: &Lab| lab.silent(|silent| silent.every = Some(INCREMENT));
+    let (lab, mut watch, control) = holding(5, options, ignores).await;
+    let from = Instant::now();
+    control.read_again().unwrap();
+    assert_eq!(updates(&mut watch).await.len(), 5, "at once");
+    assert_eq!((lab.sent(RPM, from), lab.lost(from).len()), (1, 0));
+    drop((watch, control));
+    lab.stop().await;
+}
+
+/// One object alone ignores it: the others' increments are read by the same
+/// call.
+#[tokio::test(start_paused = true)]
+async fn one_object_takes_the_increment_from_no_other() {
+    let ignores = |lab: &Lab| lab.silent(|silent| silent.property = Some((ai(2), INCREMENT)));
+    let (lab, mut watch, control) = holding(5, only_subscribes(), ignores).await;
+    control.read_again().unwrap();
+    tokio::time::sleep(POLL).await;
+    assert_eq!(updates(&mut watch).await.len(), 5);
+    let unmeasured: Vec<u32> = (1..=5)
+        .filter(|input| is_unmeasured(&lab, *input))
+        .collect();
+    assert_eq!(unmeasured, [2]);
+    drop((watch, control));
+    lab.stop().await;
+}
+
+/// The device's answer has an error for each increment.
+fn refuse(results: &mut [ReadAccessResult]) {
+    let all = results.iter_mut().flat_map(|of| &mut of.list_of_results);
+    for one in all.filter(|one| one.property_identifier == INCREMENT) {
+        one.property_value = None;
+        one.error = Some((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY));
+    }
+}
+
+/// A refused increment comes in the one answer with the values: each call is
+/// one request, with no timeout and no wait.
+#[tokio::test(start_paused = true)]
+async fn a_refused_increment_costs_no_timeout() {
+    let refuses = |lab: &Lab| *lab.quirks.alter_rpm.lock().unwrap() = Some(|all| refuse(all));
+    let (lab, mut watch, control) = holding(5, only_subscribes(), refuses).await;
+    for _ in 0..3 {
+        let from = Instant::now();
+        control.read_again().unwrap();
+        let all = updates(&mut watch).await;
+        assert!(all.len() == 5 && all.iter().all(is_check), "{all:?}");
+        tokio::time::sleep(MINUTE).await;
+        assert_eq!((lab.sent(RPM, from), lab.sent(RP, from)), (1, 0));
+    }
+    assert!(is_unmeasured(&lab, 1));
+    drop((watch, control));
+    lab.stop().await;
+}
