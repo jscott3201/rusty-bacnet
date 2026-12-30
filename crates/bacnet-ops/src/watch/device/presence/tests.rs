@@ -270,3 +270,26 @@ async fn only_the_hubs_own_probe_takes_the_turn_of_a_cancel() {
         assert_eq!(line.cancel_turn, keeps, "after {after:?}");
     }
 }
+
+/// A probe for a call that is out as the hub's own wait ends stands for the
+/// hub's. It doesn't before that, nor once something else has the next go, as
+/// that is the hub's own turn then.
+#[tokio::test(start_paused = true)]
+async fn a_probe_for_a_call_stands_for_the_hubs_own_as_its_wait_ends() {
+    let first = Duration::from_secs(10);
+    let start = Instant::now();
+    let (before, end) = (start + first / 2, start + first);
+    for (called, forward) in [(true, false), (true, true), (false, false)] {
+        let mut line = Line::default();
+        line.silence(Backoff::fixed(first), start);
+        if called {
+            line.probe_for_call();
+        }
+        line.probe_goes(before);
+        if forward {
+            line.probe_now();
+        }
+        assert!(!line.stands_for_own(before));
+        assert_eq!(line.stands_for_own(end), called && !forward);
+    }
+}

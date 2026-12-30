@@ -539,18 +539,19 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.line.is_silent() && self.rows.is_empty() {
             self.drop_cancels();
         }
+        let now = Instant::now();
         if self.line.is_silent() {
             if let Some(op) = self.take_op(|_, op| !op.waits()) {
                 return self.run(op);
             }
-            if self.cancel_goes()
+            if self.cancel_goes(now)
                 && let Some(op) = self.take_op(|_, op| matches!(op, Op::Cancel { .. }))
             {
                 return self.run(op);
             }
-            return self.probe_job();
+            return self.probe_job(now);
         }
-        if let Some(job) = self.probe_job() {
+        if let Some(job) = self.probe_job(now) {
             return Some(job);
         }
         let mut polled = false;

@@ -277,7 +277,7 @@ impl Line {
     }
 
     /// Whether the silent device's wait is still on.
-    fn waits(&self, now: Instant) -> bool {
+    pub(super) fn waits(&self, now: Instant) -> bool {
         self.is_silent()
             && self.early.is_none()
             && self.called.is_none()
@@ -315,6 +315,13 @@ impl Line {
     /// The silent device's probe is to go at `now`.
     fn probe_goes(&mut self, now: Instant) {
         self.for_call = self.cuts_for_call(now);
+    }
+
+    /// Whether the probe that ended by `now` went for a call, and the hub's own
+    /// wait ended while it was out: it stands for the hub's own probe then.
+    pub(super) fn stands_for_own(&self, now: Instant) -> bool {
+        let over = self.until.is_some_and(|until| until <= now);
+        self.for_call && self.early.is_none() && over
     }
 
     /// Since when the silent device's probe is to go, once it is.
@@ -495,11 +502,6 @@ fn answered_by(done: &Done) -> bool {
 }
 
 impl<T: TransportPort + 'static> Device<T> {
-    /// Whether the device is silent and isn't due its next probe yet.
-    pub(super) fn backing_off(&self) -> bool {
-        self.line.waits(Instant::now())
-    }
-
     /// Take in whether `done` shows the device answering.
     pub(super) fn heard_from(&mut self, done: &Done) {
         match done {
@@ -740,9 +742,8 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The job for a silent device's next request, or the probes that settle
-    /// a doubt, if either is to go now.
-    pub(super) fn probe_job(&mut self) -> Option<Job> {
-        let now = Instant::now();
+    /// a doubt, if either is to go `now`.
+    pub(super) fn probe_job(&mut self, now: Instant) -> Option<Job> {
         let silent = self.line.is_silent();
         let mut turn = None;
         let probes = if silent {
@@ -978,6 +979,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// The probes of a job of their own came back, whose first `went` then.
     pub(super) fn probes_done(&mut self, probed: Probed<u32>, went: Instant) {
+        self.keep_cancels_turn(Instant::now());
         if let Some(why) = probed.end.unproven() {
             return self.judged(why);
         }

@@ -277,17 +277,30 @@ async fn an_ask_that_never_left_goes_again() {
 }
 
 /// When the hub probes a device that is away, and when it sends the cancels of
-/// the points dropped meanwhile, each after so many seconds; with a call every
-/// 11 s for a while, or none.
-async fn away(calls: bool) -> [Vec<u64>; 2] {
+/// the points dropped meanwhile, in seconds after that. Each request goes
+/// `tries` times and waits for `timeout` seconds, the waits between the probes
+/// are of `longest` at the most, and a call comes at each second of `calls`.
+async fn away(
+    (timeout, tries): (u32, u8),
+    longest: Duration,
+    calls: impl IntoIterator<Item = u32>,
+) -> [Vec<u64>; 2] {
     let options = WatchOptions {
         poll_backoff: Backoff {
             first: POLL,
-            longest: 60 * MINUTE,
+            longest,
         },
         ..only_subscribes()
     };
-    let lab = Lab::start_holding((8, Place::Local), options, ClientOptions::default(), once());
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(timeout * SECOND)
+        .with_apdu_retries(tries - 1);
+    let lab = Lab::start_holding(
+        (8, Place::Local),
+        options,
+        ClientOptions::default(),
+        requests,
+    );
     let lab = lab.await;
     let mut leases: Vec<_> = (1..=8)
         .map(|n| lab.hub.watch(object(ai(n))).unwrap())
@@ -297,24 +310,28 @@ async fn away(calls: bool) -> [Vec<u64>; 2] {
     tokio::time::sleep(5 * SECOND).await;
     lab.off_the_link(true);
     control.read_again().unwrap();
-    // The next wait is on for some minutes.
+    // With waits of up to an hour, the next is on for some minutes.
     tokio::time::sleep(200 * SECOND).await;
     leases.truncate(4);
     tokio::time::sleep(SECOND).await;
     let from = Instant::now();
-    for _ in 0..8 {
-        if calls {
-            control.read_again().unwrap();
-        }
-        tokio::time::sleep(11 * SECOND).await;
+    for second in calls {
+        tokio::time::sleep_until(from + second * SECOND).await;
+        control.read_again().unwrap();
     }
-    tokio::time::sleep(120 * MINUTE).await;
+    tokio::time::sleep_until(from + 120 * MINUTE).await;
     let sent = [RP, SUBSCRIBE_COV].map(|service| {
         let sent = lab.sent_at(service).into_iter();
         let after = sent
             .filter(|at| *at >= from)
             .map(|at| (at - from).as_secs());
-        after.collect()
+        let mut last = None;
+        // The first time each went, not those it was sent again.
+        let first = |at: &u64| {
+            last.replace(*at)
+                .is_none_or(|last| *at > last + u64::from(timeout))
+        };
+        after.filter(first).collect()
     });
     lab.off_the_link(false);
     drop((watch, control, leases));
@@ -326,11 +343,68 @@ async fn away(calls: bool) -> [Vec<u64>; 2] {
 /// probes nor its cancels go at other times for it.
 #[tokio::test(start_paused = true)]
 async fn calls_leave_the_wait_of_a_silent_device_with_cancels_queued() {
-    let [own, cancels] = away(false).await;
+    let longest = 60 * MINUTE;
+    let [own, cancels] = away((3, 1), longest, []).await;
     assert!(own.len() >= 2 && cancels.len() >= 2, "{own:?} {cancels:?}");
-    let [mut probes, beside] = away(true).await;
+    let calls = (0..8).map(|call| 11 * call);
+    let [mut probes, beside] = away((3, 1), longest, calls.clone()).await;
     assert_eq!(beside, cancels);
-    let for_calls: Vec<u64> = (0..8).map(|call| 11 * call).collect();
-    probes.retain(|at| !for_calls.contains(at));
+    probes.retain(|at| !calls.clone().any(|call| u64::from(call) == *at));
     assert_eq!(probes, own);
 }
+
+/// The hub's own wait ends while the probe for a call is out, before a probe of
+/// its own and before a cancel. That probe is of 3 s, and no cancel goes sooner
+/// or later by more than it.
+#[tokio::test(start_paused = true)]
+async fn one_call_as_the_wait_ends_puts_off_no_cancel() {
+    let longest = 60 * MINUTE;
+    let [own, cancels] = away((3, 1), longest, []).await;
+    // A second before each of the hub's own turns.
+    let mut turns = [own, cancels.clone()].concat();
+    turns.sort_unstable();
+    assert!(turns.len() >= 4, "{turns:?}");
+    for turn in &turns[..4] {
+        let call = u32::try_from(turn - 1).unwrap();
+        let [_, went] = away((3, 1), longest, [call]).await;
+        assert_eq!(went.len(), cancels.len(), "{call}: {went:?}");
+        let mut pairs = went.iter().zip(&cancels);
+        assert!(
+            pairs.all(|(went, own)| went.abs_diff(*own) <= 3),
+            "{call}: {went:?}, not {cancels:?}"
+        );
+    }
+}
+
+/// The timeout of a request in seconds, and how often it goes: sent once, and
+/// by the client's defaults.
+const REQUESTS: [(u32, u8); 2] = [(3, 1), (6, 4)];
+
+/// A call each second, with no pause: as many cancels go as without. Two turns
+/// of the hub's own take it from one cancel to the next, a probe's and a
+/// cancel's. At the first the probe for a call may be out, which is longer than
+/// the hub's own by one probe at the most, as some go once and others with
+/// every attempt. At the second it may put the cancel off by one more.
+async fn calls_that_never_pause_leave_the_cancels(requests: (u32, u8)) {
+    // While calls come: a renewal goes much later.
+    let calls = 0..1200;
+    let [_, mut own] = away(requests, MINUTE, []).await;
+    let [_, mut went] = away(requests, MINUTE, calls.clone()).await;
+    for all in [&mut own, &mut went] {
+        all.retain(|at| *at < u64::from(calls.end));
+    }
+    assert_eq!(own.len(), 4, "one for each point: {own:?}");
+    assert_eq!(went.len(), own.len(), "{went:?}, not {own:?}");
+    let two_probes = 2 * u64::from(requests.0) * u64::from(requests.1);
+    let apart = |all: &[u64]| -> Vec<u64> {
+        let since = std::iter::once(&0).chain(all);
+        all.iter().zip(since).map(|(at, last)| at - last).collect()
+    };
+    let mut pairs = std::iter::zip(apart(&went), apart(&own));
+    assert!(
+        pairs.all(|(went, own)| went <= own + two_probes),
+        "{went:?}, not {own:?}"
+    );
+}
+
+by_case!(calls_that_never_pause_leave_the_cancels in REQUESTS: sent_once, by_default);

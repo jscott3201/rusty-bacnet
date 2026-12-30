@@ -1,10 +1,11 @@
 //! Points that name their device's instance read again on request (#3232):
 //! the read has the proof as any poll has, and a silent instance its turn.
 
+use super::bench::Site;
 use super::beside::{SILENT, gateway, probes, site};
 use super::in_turn::answer;
 use super::left::is_poll;
-use super::subscribed::{RENEWS, is_subscribe, live, live_together, subscribed};
+use super::subscribed::{RENEWS, go_live, is_subscribe, live, live_together, subscribed};
 use super::*;
 use crate::watch::Watch;
 use crate::watch::hub::Backoff;
@@ -381,3 +382,53 @@ async fn one_limit_holds_as_a_silent_instance_is_replaced() {
     drop((watch, seen));
     bench.stop().await;
 }
+
+/// Whether another device answers for the instance.
+const REPLACED: [bool; 2] = [false, true];
+
+/// Two points are dropped while their instance is silent, and calls for the
+/// third come each second. Their cancels go to the silent instance in their
+/// turns, whatever probe for a call is out then. None goes to another device
+/// that is there from then on, for these or for a point dropped later.
+async fn cancels_go_beside_calls_unless_replaced(replaced: bool) {
+    let units = vec![quiet(), Unit::new(OTHER)];
+    // The client's defaults, with which a probe for a call is nearly always out.
+    let site = Site {
+        timeout: Duration::from_secs(6),
+        retries: 3,
+        ..Site::QUICK
+    };
+    let bench = Bench::start_at(site, units, Some(N), options()).await;
+    let (bench, mut seen) = go_live(bench, 4).await;
+    let watch = called(&bench, &seen.leases[..1]);
+    bench.world(|world| world.put(None));
+    watch.control().read_again().unwrap();
+    seen.after(100).await;
+    let from = Instant::now();
+    seen.leases.truncate(2);
+    seen.samples.truncate(2);
+    if replaced {
+        bench.world(|world| world.put(Some(OTHER)));
+    }
+    for second in 0..600 {
+        if replaced && second == 60 {
+            assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told());
+            seen.leases.truncate(1);
+            seen.samples.truncate(1);
+        }
+        watch.control().read_again().unwrap();
+        seen.after(1).await;
+    }
+    // Each goes four times: by the subscription.
+    let sent = bench.asked(from).into_iter();
+    let cancels = sent.filter_map(|asks| match asks {
+        Asks::Cancel(process) => Some(process),
+        _ => None,
+    });
+    let cancelled = cancels.collect::<BTreeSet<_>>().len();
+    assert_eq!(cancelled, if replaced { 0 } else { 2 });
+    drop((watch, seen));
+    bench.stop().await;
+}
+
+by_case!(cancels_go_beside_calls_unless_replaced in REPLACED: silent, another_there);

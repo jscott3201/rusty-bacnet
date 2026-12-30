@@ -37,7 +37,7 @@ pub(super) async fn live_together(
     go_live(bench, inputs).await
 }
 
-async fn go_live(bench: Bench, inputs: u32) -> (Bench, Seen) {
+pub(super) async fn go_live(bench: Bench, inputs: u32) -> (Bench, Seen) {
     let mut seen = Seen::of(&bench, inputs);
     seen.after(5).await;
     assert!(seen.all_live(), "{:?}", seen.told());
