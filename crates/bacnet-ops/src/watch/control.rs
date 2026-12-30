@@ -506,7 +506,7 @@ impl WatchControl {
     /// that has none or refuses ReadPropertyMultiple, the value is delivered as
     /// any other, but a call tells nothing of the subscription: it neither
     /// starts nor clears a doubt of it, and the next check read goes when it
-    /// was due.
+    /// was due. So it is with a read that fails, but the failure is counted.
     /// [`check_every`](super::WatchSettings::check_every) is what finds such a
     /// subscription silent.
     ///

@@ -1,8 +1,6 @@
 //! What calls cost at the most, and what they can't put off (#3232).
 
 use bacnet_client::client::ClientOptions;
-use bacnet_services::rpm::ReadAccessResult;
-use bacnet_types::enums::{ErrorClass, ErrorCode};
 
 use super::super::test_lab::Place;
 use super::*;
@@ -113,20 +111,12 @@ async fn one_object_takes_the_increment_from_no_other() {
     lab.stop().await;
 }
 
-/// The device's answer has an error for each increment.
-fn refuse(results: &mut [ReadAccessResult]) {
-    let all = results.iter_mut().flat_map(|of| &mut of.list_of_results);
-    for one in all.filter(|one| one.property_identifier == INCREMENT) {
-        one.property_value = None;
-        one.error = Some((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY));
-    }
-}
-
 /// A refused increment comes in the one answer with the values: each call is
 /// one request, with no timeout and no wait.
 #[tokio::test(start_paused = true)]
 async fn a_refused_increment_costs_no_timeout() {
-    let refuses = |lab: &Lab| *lab.quirks.alter_rpm.lock().unwrap() = Some(|all| refuse(all));
+    let refuses =
+        |lab: &Lab| *lab.quirks.alter_rpm.lock().unwrap() = Some(|all| refuse(all, INCREMENT));
     let (lab, mut watch, control) = holding(5, only_subscribes(), refuses).await;
     for _ in 0..3 {
         let from = Instant::now();

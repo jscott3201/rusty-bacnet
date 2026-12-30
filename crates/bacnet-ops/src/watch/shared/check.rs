@@ -208,8 +208,8 @@ pub(in crate::watch) enum Verdict {
     Agrees,
     /// The read disagreed, the first to: read again a poll interval later.
     Suspect,
-    /// The read, which a call asked for, gave a value that says nothing of the
-    /// subscription: what weighs it isn't known. All stays as it was.
+    /// The read, which a call asked for, says nothing of the subscription, a
+    /// value or none: what weighs one isn't known. All stays as it was.
     Unjudged,
     /// The point was suspect, and the read, which a call asked for, didn't
     /// clear it: read again when it was to be.
@@ -247,6 +247,10 @@ impl Shared {
             return Verdict::Agrees;
         }
         let state = &mut *guard;
+        let weighed = self.increment.is_some()
+            || !by_increment(&self.point)
+            || !state.reference.is_unmeasured();
+        let unjudged = checks == Checks::Called && !weighed;
         let value = read
             .as_deref()
             .and_then(|rows| rows.iter().find(|(p, _)| *p == watched))
@@ -259,6 +263,7 @@ impl Shared {
             self.changed(state, seq, Duration::ZERO);
             release(guard);
             return match still {
+                _ if unjudged => Verdict::Unjudged,
                 true => Verdict::Still,
                 false => Verdict::Agrees,
             };
@@ -267,7 +272,10 @@ impl Shared {
             state.notified.get(property).is_some_and(|at| *at >= asked)
         };
         if newer(&watched) {
-            return Verdict::Agrees;
+            return match unjudged {
+                true => Verdict::Unjudged,
+                false => Verdict::Agrees,
+            };
         }
         let kept: Vec<RawRow> = rows.iter().filter(|(p, _)| !newer(p)).cloned().collect();
         let reference = &state.reference;
@@ -278,10 +286,8 @@ impl Shared {
                 .value
                 .as_deref()
                 .is_some_and(|held| self.differs(held, &value, reference.increment));
-        let weighed =
-            self.increment.is_some() || !by_increment(&self.point) || !reference.is_unmeasured();
         let verdict = match (differs, reference.suspect) {
-            _ if checks == Checks::Called && !weighed => Verdict::Unjudged,
+            _ if unjudged => Verdict::Unjudged,
             (false, _) => Verdict::Agrees,
             (true, true) if checks == Checks::Called => Verdict::Still,
             (true, true) => Verdict::Silent,

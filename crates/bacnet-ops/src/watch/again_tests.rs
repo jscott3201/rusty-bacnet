@@ -5,7 +5,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_types::enums::PropertyIdentifier;
+use bacnet_services::rpm::ReadAccessResult;
+use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
 use bacnet_types::request_settings::RequestSettings;
 use tokio::time::Instant;
@@ -16,6 +17,7 @@ use super::hub::{Backoff, Lifetime, Reads, WatchOptions};
 use super::move_cue_tests::{Handle, Lab as Bus};
 use super::stream_tests::{latest, number, ready, until};
 use super::test_cases::by_case;
+use super::test_lab::altered::Alter;
 use super::test_lab::{LAB, Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, settle};
 use super::test_site::{self, NEAR, Site};
 use super::{State, Update, Via, Watch, WatchControl, WatchError, Why};
@@ -356,25 +358,71 @@ async fn unmeasured() -> (Lab, Watch, WatchControl) {
     (lab, watch, control)
 }
 
+/// The device's answer has an error for each value.
+fn refuse_values(results: &mut [ReadAccessResult]) {
+    refuse(results, PropertyIdentifier::PRESENT_VALUE);
+}
+
+/// `results` with an error for each `property`.
+fn refuse(results: &mut [ReadAccessResult], property: PropertyIdentifier) {
+    let all = results.iter_mut().flat_map(|of| &mut of.list_of_results);
+    for one in all.filter(|one| one.property_identifier == property) {
+        one.property_value = None;
+        one.error = Some((ErrorClass::PROPERTY, ErrorCode::OTHER));
+    }
+}
+
+/// Calls so many seconds apart, how manieth of them has no value, and by which
+/// of its attempts the hub finds the silence.
+///
+/// An attempt is a check, a minute after the last, and the read that confirms
+/// it a poll interval later. Each rides in the first read that goes then, and
+/// is in vain if that is one of those without a value. The next check is 9
+/// reads on where they are 7 s apart, and 55 where 1 s: none of those again,
+/// nor is the read 2 or 10 after it. With 50 s between them the hub's own go
+/// between the calls.
+const CALLS: [(u32, u32, u32); 5] = [(1, 0, 1), (7, 0, 1), (7, 4, 2), (1, 30, 2), (50, 1, 1)];
+
 /// Calls more often than the checks don't hide a silent subscription where
-/// they can't judge it: the hub's own checks go when they were to.
-#[tokio::test(start_paused = true)]
-async fn calls_hide_no_silence_while_the_increment_is_unknown() {
+/// they can't judge it, whether they are answered or not: the hub's own checks
+/// go when they were to.
+async fn calls_hide_no_silence((every, fails, attempts): (u32, u32, u32)) {
     let (lab, mut watch, control) = unmeasured().await;
     silently(&lab, ai(1), PropertyValue::Real(36.0)).await;
+    let every = Duration::from_secs(every.into());
+    // The first read after an instant comes no later: the next call's, with
+    // what the lab needs to settle, or the next poll.
+    let gap = (every + 2 * TICK).min(POLL + TICK);
+    let bound = attempts * (MINUTE + POLL + 2 * gap);
     let from = Instant::now();
-    let mut silences = 0;
-    while silences == 0 && from.elapsed() < 5 * MINUTE {
+    let (mut silences, mut failures) = (0, 0);
+    for call in 1.. {
+        let fail = fails > 0 && call % fails == 0;
+        let refuse: Option<Alter> = fail.then_some(|all| refuse_values(all));
+        *lab.quirks.alter_rpm.lock().unwrap() = refuse;
         control.read_again().unwrap();
-        tokio::time::sleep(Duration::from_secs(7)).await;
-        silences = latest(&mut watch).await.unwrap().silences;
+        settle().await;
+        *lab.quirks.alter_rpm.lock().unwrap() = None;
+        tokio::time::sleep(every).await;
+        for update in updates(&mut watch).await {
+            silences = update.silences;
+            failures = failures.max(update.check_failures);
+        }
+        if silences > 0 {
+            break;
+        }
+        assert!(from.elapsed() <= bound, "not after {bound:?}");
     }
     assert_eq!(silences, 1);
-    let after = from.elapsed();
-    assert!(after <= MINUTE + 3 * POLL, "{after:?}");
+    assert_eq!(failures > 0, fails > 0, "each failure is counted");
     drop((watch, control));
     lab.stop().await;
 }
+
+by_case!(
+    calls_hide_no_silence in CALLS:
+    each_second, each_7_s, a_fourth_fails, a_thirtieth_fails, all_fail
+);
 
 /// A check read disagreed. The read for a call has the value reported before,
 /// and clears nothing: the hub's own next read confirms the silence.

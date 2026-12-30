@@ -15707,8 +15707,8 @@ with a new `updated` time, though its value be the same:
   read for a call asks the device for any for an hour. While it isn't known,
   the value is delivered as any other, but the call tells nothing about the
   subscription: it neither starts nor clears a doubt of it, and the point's next
-  check read goes when it was due. `check_every` is what finds such a
-  subscription silent.
+  check read goes when it was due. So it is with a read that fails, but the
+  failure is counted. `check_every` is what finds such a subscription silent.
 - Calls made before the read goes share it, and calls while it is out cause one
   more. So a hundred calls in a row read each point twice at the most. An
   application that never stops calling has its devices polled without a pause

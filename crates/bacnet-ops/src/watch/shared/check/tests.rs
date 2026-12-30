@@ -135,20 +135,28 @@ async fn a_read_for_a_call_finds_no_silence() {
 
 /// Without the increment that weighs the value a read for a call says
 /// nothing: it starts no suspicion, and clears none that a check started, with
-/// whichever value; and later checks aren't compared with it.
+/// whichever value or none; and later checks aren't compared with it.
 #[tokio::test(start_paused = true)]
 async fn a_read_for_a_call_says_nothing_while_the_increment_is_unknown() {
     let shared = analog(None);
-    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Unjudged);
-    assert!(!shared.suspect());
+    for value in [Some(50.0), None] {
+        assert_eq!(called(&shared, value).await, Verdict::Unjudged);
+        assert!(!shared.suspect(), "{value:?}");
+    }
     let first = check(&shared, PV, Some(real(50.0))).await;
     assert_eq!(first, Verdict::Suspect, "against the 10.0 reported");
-    for value in [10.0, 50.0] {
-        assert_eq!(called(&shared, Some(value)).await, Verdict::Unjudged);
-        assert!(shared.suspect(), "{value}");
+    for value in [Some(10.0), None, Some(50.0)] {
+        assert_eq!(called(&shared, value).await, Verdict::Unjudged);
+        assert!(shared.suspect(), "{value:?}");
     }
     assert_eq!(check(&shared, PV, Some(real(50.0))).await, Verdict::Silent);
-    assert_eq!(shared.snapshot().checks, 5, "each value is delivered");
+    let snapshot = shared.snapshot();
+    assert_eq!(snapshot.checks, 5, "each value is delivered");
+    assert_eq!(snapshot.check_failures, 2, "and each failure counted");
+    // The value notified while the read is out is newer.
+    let later = Instant::now() + Duration::from_secs(1);
+    shared.lock().notified.insert(PV, later);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Unjudged);
 }
 
 /// Its own increment weighs a point's value too, and the object's once a read
