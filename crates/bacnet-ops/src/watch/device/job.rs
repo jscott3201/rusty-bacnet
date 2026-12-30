@@ -40,6 +40,7 @@ use std::time::Duration;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
+use super::super::shared::Registry;
 use super::alone::Tested;
 use super::{Device, Done, Op};
 use crate::client::contact::{self, Kind};
@@ -55,6 +56,10 @@ pub(super) struct Job {
     run: Pin<Box<dyn Future<Output = Done> + Send>>,
     /// What a quiet one stands for; `None` for any other.
     pub(super) quiet: Option<Quiet>,
+    registry: Arc<Registry>,
+    /// The last call for reads before its first request went
+    /// ([`again`](super::again)).
+    joined: u64,
 }
 
 /// What a quiet job stands for, beside the request itself.
@@ -83,6 +88,11 @@ impl Future for Job {
     type Output = Done;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Done> {
+        // Looked at before the request may go, so one that comes just then
+        // counts as later and has a read of its own.
+        if self.went().is_none() {
+            self.joined = self.registry.calls();
+        }
         self.run.as_mut().poll(cx)
     }
 }
@@ -118,6 +128,8 @@ impl<T: TransportPort + 'static> Device<T> {
             run: Box::pin(of.run(run)),
             of,
             quiet,
+            registry: Arc::clone(&self.inner.registry),
+            joined: 0,
         }
     }
 
@@ -132,7 +144,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn leaves_room(&self) -> Option<Instant> {
         let now = Instant::now();
         let polls = !self.line.is_silent() && self.reads_any() && !self.address.is_local();
-        let next = self.schedule.next(now).filter(|_| polls)?;
+        let next = self.poll_next(now).filter(|_| polls)?;
         next.checked_sub(self.one_ask()).filter(|by| *by > now)
     }
 
@@ -168,7 +180,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let limits = self.inner.client.limits();
         let network = self.address.network();
         let next = of_a_gap && (job.of.is_due() || limits.asks_silent(network));
-        let polls = self.schedule.is_due(Instant::now()) && self.reads_any();
+        let polls = self.poll_next(Instant::now()).is_none() && self.reads_any();
         (polls && !next) || self.ops.iter().any(goes)
     }
 
@@ -177,6 +189,7 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn went(&mut self, job: &Job) -> Option<Instant> {
         let went = job.went();
         self.line.short = job.of.cut_short();
+        self.calls.joined = job.joined;
         if job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some()) && went.is_some() {
             self.line.made_room = None;
         }

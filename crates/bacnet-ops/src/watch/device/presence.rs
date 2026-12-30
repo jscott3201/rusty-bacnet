@@ -644,7 +644,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// next poll is due. With nothing to poll, none is.
     pub(super) fn in_time(&self, takes: Duration) -> bool {
         let now = Instant::now();
-        let next = self.schedule.next(now);
+        let next = self.poll_next(now);
         !self.reads_any() || next.is_some_and(|due| now + takes <= due)
     }
 
@@ -994,7 +994,7 @@ impl Row {
     }
 
     /// Whether the point is read or subscribed, or is to start.
-    fn watched(&self) -> bool {
+    pub(super) fn watched(&self) -> bool {
         let read = matches!(
             self.mode,
             Mode::Queued | Mode::Starting | Mode::Polled | Mode::Cov(..)

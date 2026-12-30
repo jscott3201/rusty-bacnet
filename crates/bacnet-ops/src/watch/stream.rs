@@ -462,6 +462,10 @@ impl<T: TransportPort + 'static> Port for Hub<T> {
     fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError> {
         Hub::watch_all(self, points)
     }
+
+    fn read_again(&self, points: &[Arc<Shared>]) {
+        self.inner.registry.read_again(points);
+    }
 }
 
 impl<T: TransportPort + 'static> Hub<T> {

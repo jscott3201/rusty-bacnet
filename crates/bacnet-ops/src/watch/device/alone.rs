@@ -418,6 +418,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 return None;
             };
             let due = match row.mode {
+                // A call ends its wait.
+                Mode::Polled | Mode::Cov(..) if row.is_owed() => asked,
                 Mode::Polled => asked + wait,
                 Mode::Cov(..) if row.cut_off() => asked + wait,
                 Mode::Cov(..) => (asked + wait).max(row.checked? + check_every?),
@@ -493,7 +495,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let checks = self.inner.options.check_every.is_some();
         self.rows.values().any(|row| match row.mode {
             Mode::Polled => row.alone.joins(),
-            Mode::Cov(..) => (checks || row.cut_off()) && row.alone.joins(),
+            Mode::Cov(..) => (checks || row.cut_off() || row.is_owed()) && row.alone.joins(),
             _ => false,
         })
     }
@@ -509,7 +511,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return Attempts::Most(*bounds.end());
         }
         Attempts::Before(Before {
-            next: self.schedule.next(at).unwrap_or(at),
+            next: self.poll_next(at).unwrap_or(at),
             timeout: self.inner.client.low_level().apdu_timeout(),
             least: *bounds.start(),
             most: *bounds.end(),
@@ -679,7 +681,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Purpose::Object if matches!(row.mode, Mode::Cov(..)) => {
                 self.point_answered(process, now);
                 let read = Some(vec![(watched, value)]);
-                self.checked_read(process, read, polls::Asked { due: at, at }, when());
+                self.checked_read(process, read, polls::Asked::alone(at), when());
             }
             Purpose::Object | Purpose::Name => {
                 row.alone.needed = Some(self.line.tries.needed());
@@ -761,7 +763,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if matches!(row.mode, Mode::Cov(..)) {
             let note = format!("the device answers, but not for this point: {UNANSWERED}");
             row.shared.still_cut_off(&self.inner.registry.seq, note);
-            self.checked_read(process, None, polls::Asked { due: at, at }, when());
+            self.checked_read(process, None, polls::Asked::alone(at), when());
         } else {
             let error = Err(UNANSWERED.to_string());
             row.shared.sample(error, Via::Poll);

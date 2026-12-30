@@ -53,7 +53,10 @@
 //! it is, [`naming`] says. Points that name the instance with the address have
 //! a scheduler of their own, which takes nothing without the device's proof
 //! ([`exact`]).
+//!
+//! A call may ask for a read of points at once ([`again`]).
 
+mod again;
 mod alone;
 #[cfg(test)]
 mod bare;
@@ -153,6 +156,8 @@ struct Row {
     silenced: Option<(Instant, Duration)>,
     /// How its object answers, and what it is asked alone ([`alone`]).
     alone: alone::Alone,
+    /// The reads that calls asked for ([`again`]).
+    again: again::Again,
 }
 
 enum Op {
@@ -262,6 +267,8 @@ struct Device<T: TransportPort + 'static> {
     service: service::Service,
     /// The instance its points name with the address, if they do.
     exact: Option<exact::Exact>,
+    /// The reads that calls asked for ([`again`]).
+    calls: again::Calls,
 }
 
 /// Run `device`'s points until it has none left.
@@ -294,6 +301,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         search: groups::Search::default(),
         service: service::Service::default(),
         exact,
+        calls: again::Calls::default(),
     };
     let mut job: Option<Job> = None;
     // Told of silent devices behind the same router that answer again.
@@ -362,7 +370,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         let silent = device.line.is_silent();
         let next = match silent {
             true => device.line.next(now),
-            false => device.schedule.next(now),
+            false => device.poll_next(now),
         };
         let next = next.filter(|_| job.as_ref().is_none_or(|job| device.may_put_off(job)));
         let room = job.as_ref().and_then(|job| device.waits_until(job));
@@ -419,6 +427,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 suspected: None,
                 silenced: None,
                 alone: alone::Alone::default(),
+                again: again::Again::default(),
             };
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
@@ -520,6 +529,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn launch(&mut self) -> Option<Job> {
         self.cancels_first();
         self.search_left();
+        self.probe_for_calls();
         // With none waiting, a later start holds up no other.
         let starts = |op: &Op| matches!(op, Op::Start(_) | Op::Service(_));
         if !self.ops.iter().any(starts) {
@@ -607,6 +617,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// device's gate or the path to its network (#3188), and that says
     /// nothing of the device: what is timed from a request starts there.
     fn done(&mut self, done: Done, went: Option<Instant>) {
+        self.serve(&done, went);
         self.heard_from(&done);
         let went = went.unwrap_or_else(Instant::now);
         match done {

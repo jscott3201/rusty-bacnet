@@ -72,8 +72,9 @@
 //! limit. There is little more to keep than there are points.
 //!
 //! A split belongs to this watch and ends when one of its points leaves the
-//! polls, by being removed or moved, silent, or subscribed and not checked, or
-//! is read for other properties; and so does what is known of a miss. A point
+//! polls, by being removed or moved, silent, or subscribed and not checked
+//! (nor within the hour for a call, [`again`](super::again)), or is read for
+//! other properties; and so does what is known of a miss. A point
 //! that only starts again stays one of them, and one added to the watch isn't
 //! one: it is asked with the points of no split.
 //!
@@ -475,10 +476,11 @@ impl<T: TransportPort + 'static> Device<T> {
         let missed = std::mem::take(&mut self.splits.missed);
         let halved = std::mem::take(&mut self.splits.halved);
         let checks = self.inner.options.check_every.is_some();
+        let kept = self.miss_kept();
         let stays = |row: &Row| match row.mode {
             _ if row.removing || row.alone.is_silent() => false,
             Mode::Queued | Mode::Starting | Mode::Polled => true,
-            Mode::Cov(..) => checks || row.cut_off(),
+            Mode::Cov(..) => checks || row.cut_off() || row.checked_for_call(kept),
             Mode::Waiting | Mode::Held | Mode::Gone => false,
         };
         let same = |points: &Together| {

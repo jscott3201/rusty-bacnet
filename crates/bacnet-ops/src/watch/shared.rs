@@ -31,11 +31,12 @@ use crate::client::batch::{When, when};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
+mod again;
 mod check;
 mod outage;
 mod unproven;
 mod whose;
-pub(super) use check::{Verdict, by_increment, take_increment};
+pub(super) use check::{Checks, Verdict, by_increment, take_increment};
 
 /// One entry's state, shared by its scheduler, its leases and the
 /// dispatcher.
@@ -58,6 +59,8 @@ pub(super) struct Shared {
     pub(super) samples: broadcast::Sender<Sample>,
     /// Set once to stop the entry.
     stop: watch::Sender<bool>,
+    /// The last call that asked for a read of the point ([`again`]).
+    again: AtomicU64,
 }
 
 pub(super) struct EntryState {
@@ -186,6 +189,7 @@ impl Shared {
             signal: watch::Sender::new(0),
             samples: broadcast::Sender::new(samples),
             stop: watch::Sender::new(false),
+            again: AtomicU64::new(0),
         }
     }
 
@@ -672,6 +676,8 @@ impl Table {
 pub(super) struct Registry {
     pub(super) table: Mutex<Table>,
     pub(super) seq: AtomicU64,
+    /// Counts the calls that asked for reads ([`again`]).
+    calls: AtomicU64,
     pub(super) lagged: AtomicU64,
     /// COV-multiple notifications the receiver left alone
     /// ([`HubStats::cov_multiple_ignored`](super::hub::HubStats::cov_multiple_ignored)).
@@ -732,6 +738,7 @@ impl Registry {
                 shut: false,
             }),
             seq: AtomicU64::new(0),
+            calls: AtomicU64::new(0),
             lagged: AtomicU64::new(0),
             cov_multiple_ignored: AtomicU64::new(0),
             foreign: AtomicU64::new(0),

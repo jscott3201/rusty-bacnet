@@ -14,7 +14,7 @@ use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
 use super::super::Shared;
-use super::{Verdict, take_increment};
+use super::{Checks, Verdict, take_increment};
 use crate::client::batch::when;
 use crate::format::RawRow;
 use crate::watch::test_lab::{ai, lab_at, object, oid};
@@ -70,7 +70,12 @@ fn flags() -> RawRow {
 async fn check(shared: &Shared, property: PropertyIdentifier, value: Option<Bytes>) -> Verdict {
     tokio::time::sleep(Duration::from_millis(1)).await;
     let read: Option<Vec<RawRow>> = value.map(|value| vec![(property, Ok(value))]);
-    shared.check(&AtomicU64::new(0), read, Instant::now(), when())
+    shared.check(
+        &AtomicU64::new(0),
+        read,
+        (Checks::Due, Instant::now()),
+        when(),
+    )
 }
 
 /// Checks of values that wander within the increment of the value the
@@ -250,14 +255,20 @@ async fn a_notification_of_any_property_while_a_read_is_out_counts() {
     let asked = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
     shared.lock().reference.notified(PV, &[flags()]);
-    assert_eq!(shared.check(&seq, far(), asked, when()), Verdict::Agrees);
+    assert_eq!(
+        shared.check(&seq, far(), (Checks::Due, asked), when()),
+        Verdict::Agrees
+    );
     assert!(!shared.suspect());
 
     assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Suspect);
     let asked = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
     shared.lock().reference.notified(PV, &[flags()]);
-    assert_eq!(shared.check(&seq, far(), asked, when()), Verdict::Agrees);
+    assert_eq!(
+        shared.check(&seq, far(), (Checks::Due, asked), when()),
+        Verdict::Agrees
+    );
     assert!(!shared.suspect());
     assert_eq!(shared.snapshot().silences, 0);
 }
