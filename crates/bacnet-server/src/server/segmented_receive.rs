@@ -362,8 +362,8 @@ pub(super) enum Waited {
 
 impl<T: TransportPort + 'static, A: Apdus> WhileOpen<'_, T, A> {
     /// End what is due and wait for the next frame, by the rule in
-    /// [`held_turns`]. The table gives up every due
-    /// transfer, and its saved segments, before the first Abort awaits.
+    /// [`held_turns`]. The table gives up every due transfer, and its saved
+    /// segments, before the first Abort awaits.
     pub(super) async fn next(mut self) -> Waited {
         let now = held_turns::now();
         self.turns.end(self.apdus.queued(), now);

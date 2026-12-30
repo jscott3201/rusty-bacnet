@@ -98,7 +98,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// The loop waits for what it sends itself. What a held send does to the
     /// segmented requests that are open, and in which order their time runs
     /// out and the frames that waited are taken, is in
-    /// [`held_turns`](super::super::held_turns).
+    /// [`held_turns`].
     pub(super) fn spawn_dispatch_loop<A: Apdus>(
         audit_owner: AuditOwner,
         dispatch_loop: DispatchLoop<T, A>,
