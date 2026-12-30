@@ -163,7 +163,7 @@ mod support;
 mod ways;
 
 pub use self::control::WatchControl;
-pub use self::point::{Binding, Moved, Point, PointOptions, Watched, Why};
+pub use self::point::{Binding, Moved, Point, PointOptions, Restarted, ToldBy, Watched, Why};
 pub use self::sample::Via;
 pub(crate) use self::settings::Pool;
 pub use self::settings::WatchSettings;

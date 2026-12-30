@@ -23,7 +23,7 @@ use bacnet_types::enums::{
     ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, Segmentation, UnconfirmedServiceChoice,
 };
 use bacnet_types::error::Error;
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 use bacnet_types::request_settings::RequestSettings;
 use bacnet_types::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
@@ -44,7 +44,7 @@ mod unit;
 
 pub(super) use asks::Asks;
 use asks::asks;
-pub(super) use unit::{Cov, Rpm, Unit};
+pub(super) use unit::{Cov, Rpm, Since, Unit};
 
 /// The instance the points name, the right device's.
 pub(super) const N: u32 = 700;
@@ -464,8 +464,14 @@ impl World {
                 primitives::encode_app_real(&mut value, self.next(unit));
             }
             PropertyIdentifier::TIME_OF_DEVICE_RESTART if unit.restarted.is_some() => {
-                let at = unit.restarted.unwrap();
-                primitives::encode_app_unsigned(&mut value, at.into());
+                let at = match unit.restarted.unwrap() {
+                    Since::Unsigned(at) => {
+                        primitives::encode_app_unsigned(&mut value, at.into());
+                        return (named, Ok(value));
+                    }
+                    Since::Number(at) => BACnetTimeStamp::SequenceNumber(at),
+                };
+                primitives::encode_timestamp_choice(&mut value, &at).unwrap();
             }
             PropertyIdentifier::STATUS_FLAGS => {
                 primitives::encode_app_bit_string(&mut value, 4, &[0]);

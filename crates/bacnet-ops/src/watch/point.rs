@@ -1,13 +1,13 @@
 //! What a watch names and reports: a [`Point`] by what its device is
 //! bound to ([`Binding`]), [`Why`] a point is polled, unreachable or given
-//! up, and where a followed device [`Moved`].
+//! up, where a followed device [`Moved`], and that a device [`Restarted`].
 
 use std::fmt;
 use std::time::SystemTime;
 
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Refusal;
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 
 use super::WatchError;
 use crate::client::batch::proof::Proof;
@@ -156,6 +156,45 @@ pub struct Moved {
     /// a consumer that fell behind compares it to tell a new move, whatever
     /// the wall clock did meanwhile.
     pub count: u64,
+}
+
+/// A restart of a point's device, as the hub took it (#3233): the device's
+/// Time_Of_Device_Restart, which the hub read itself, isn't the one it read
+/// before. What was commanded there may be lost.
+///
+/// The hub can't tell every restart: a device without that property, or
+/// without a clock that moves, gives none. And one that corrects its restart
+/// time once its clock was set gives one too many.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Restarted {
+    /// How many restarts the hub has taken for the point, this one included:
+    /// a consumer that fell behind compares it to tell a new one, whatever
+    /// the wall clock did meanwhile.
+    pub count: u64,
+    /// When the hub learnt of it, by the wall clock.
+    pub when: SystemTime,
+    /// What made the hub look.
+    pub told_by: ToldBy,
+    /// When the device restarted, as it gives that itself: by its own clock,
+    /// which may be wrong, or as a number that only another one follows.
+    pub at: BACnetTimeStamp,
+}
+
+/// What made the hub read a device's restart time, when it found a restart
+/// ([`Restarted::told_by`]). An announcement alone is no restart, as any
+/// station can send one: only the time read after it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ToldBy {
+    /// Nothing but the hub itself: a poll, a read that a call of
+    /// [`read_again`](super::WatchControl::read_again) asked for, or the
+    /// read of the time alone, once an hour, of a device that can't be asked
+    /// for it in its polls.
+    Poll,
+    /// The device announced itself (I-Am).
+    IAm,
+    /// The device sent a restart notification.
+    RestartNotification,
 }
 
 /// What a watch follows on an object.

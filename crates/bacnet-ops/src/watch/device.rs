@@ -71,6 +71,7 @@ mod naming;
 mod pace;
 mod polls;
 mod presence;
+mod restarts;
 mod schedule;
 mod service;
 mod slots;
@@ -244,8 +245,10 @@ struct Device<T: TransportPort + 'static> {
     slot: Arc<DeviceSlot>,
     /// The instances whose locate is queued or running.
     locating: BTreeSet<u32>,
-    /// Which device answers at the address, and when it restarted.
+    /// Which device answers at the address.
     ids: identity::Ids,
+    /// When it restarted, and what that leaves to do.
+    restarts: restarts::Restarts,
     /// The reads where the device is said to have moved.
     moves: moves::Moves,
     rows: BTreeMap<u32, Row>,
@@ -290,6 +293,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         slot: Arc::clone(&slot),
         locating: BTreeSet::new(),
         ids: identity::Ids::default(),
+        restarts: restarts::Restarts::default(),
         moves: moves::Moves::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
@@ -664,6 +668,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Served(served) => self.served(served),
             Done::Tested(tested, came) => self.tested(tested, came),
         }
+        self.tell_restarts();
     }
 
     /// Ask where the device of `instance` went, unless that is under way, or
@@ -693,6 +698,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn tick(&mut self) {
         let now = Instant::now();
         self.identity_due(now);
+        self.restarts_due(now);
         self.moves_due(now);
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;

@@ -22,6 +22,15 @@ pub(in crate::watch::exact_tests) enum Cov {
     Full,
 }
 
+/// What it gives as the time of its last restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::watch::exact_tests) enum Since {
+    /// A sequence number.
+    Number(u16),
+    /// An Unsigned with the tag of its type, which is no time.
+    Unsigned(u8),
+}
+
 /// One device, that answers all it has at once.
 #[derive(Debug, Clone)]
 pub(in crate::watch::exact_tests) struct Unit {
@@ -52,7 +61,7 @@ pub(in crate::watch::exact_tests) struct Unit {
     /// Its values never change.
     pub(in crate::watch::exact_tests) steady: bool,
     /// When it last restarted, as it says, if it has that property.
-    pub(in crate::watch::exact_tests) restarted: Option<u8>,
+    pub(in crate::watch::exact_tests) restarted: Option<Since>,
 }
 
 impl Unit {

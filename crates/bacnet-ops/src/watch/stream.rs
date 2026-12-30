@@ -29,7 +29,7 @@ use super::hub::{self, Hub, Lease, Snapshot, Source};
 use super::sample::Via;
 use super::shared::Shared;
 use super::support::CovSupport;
-use super::{Moved, Point, PointOptions, WatchError, Why};
+use super::{Moved, Point, PointOptions, Restarted, WatchError, Why};
 use crate::device::DeviceAddress;
 use crate::format::{Floats, PropertyError, RawRow, StateTexts, Value, ValueFormat, units};
 
@@ -193,6 +193,12 @@ pub struct Update {
     /// move only: compare its `count` to tell a new one. `None` for a pinned
     /// point, and before any move.
     pub moved: Option<Moved>,
+    /// The latest restart of the point's device the hub took (#3233), told
+    /// to each of the device's points: what was commanded there may be
+    /// lost. A consumer that falls behind sees the latest restart only:
+    /// compare its `count` to tell a new one. `None` before any, and from a
+    /// device whose restarts can't be told ([`Restarted`]).
+    pub restarted: Option<Restarted>,
     /// How its watch goes.
     pub state: State,
     /// Why the point is polled or not live, in words for a person to read:
@@ -393,7 +399,7 @@ pub(super) fn listen(shared: &Shared, listener: Listener) {
 fn update(shared: &Shared, mark: Mark) -> Update {
     let point = shared.point.clone();
     let (property, _) = point.property();
-    let ((rows, via, state, note, cov, failure, updated), (at, instance, moved), checks) = {
+    let ((rows, via, state, note, cov, failure, updated), (at, instance, moved, restarted), checks) = {
         let entry = shared.lock();
         let snapshot = &entry.snapshot;
         (
@@ -406,7 +412,12 @@ fn update(shared: &Shared, mark: Mark) -> Update {
                 entry.failure.clone(),
                 entry.wall,
             ),
-            (entry.at.clone(), entry.identity, snapshot.moved.clone()),
+            (
+                entry.at.clone(),
+                entry.identity,
+                snapshot.moved.clone(),
+                snapshot.restarted.clone(),
+            ),
             (snapshot.check_failures, snapshot.silences),
         )
     };
@@ -420,6 +431,7 @@ fn update(shared: &Shared, mark: Mark) -> Update {
         at,
         instance,
         moved,
+        restarted,
         state,
         note,
         value,

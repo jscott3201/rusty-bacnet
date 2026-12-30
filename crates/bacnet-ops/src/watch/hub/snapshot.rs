@@ -5,7 +5,7 @@ use tokio::time::Instant;
 
 use super::super::sample::Via;
 use super::super::support::CovSupport;
-use super::super::{Moved, Why};
+use super::super::{Moved, Restarted, Why};
 use crate::format::RawRow;
 
 /// Where a point's values come from now.
@@ -96,6 +96,9 @@ pub struct Snapshot {
     /// (#2795): it watches the point at the new address since. `None` for a
     /// pinned point, and before any move.
     pub moved: Option<Moved>,
+    /// The latest restart of the point's device the hub took (#3233).
+    /// `None` before any.
+    pub restarted: Option<Restarted>,
     /// What is known of COV for this point: the device's own answer to
     /// its subscription once asked, before that what the device declared
     /// or did for its other points.
@@ -128,6 +131,7 @@ impl Snapshot {
             silences: 0,
             why: None,
             moved: None,
+            restarted: None,
             cov: CovSupport::Unknown,
         }
     }
