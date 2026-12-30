@@ -16106,9 +16106,10 @@ one new unit at the most: once one went before it, it goes before the next, and
 of several at least one goes before each new unit. Nor does it wait for all of a
 long unit: after eight requests of units in a row it goes between two of them.
 And where that network has no rate of its own, it also has its turn at the
-places that units owe, as a request elsewhere does. If the network's own rate is
-more than half of the global one, it can still wait until all that a long unit
-owes is paid (#3297).
+places that units owe, as a request elsewhere does. On a network with a rate of
+its own it can still wait until a long unit, there or elsewhere, is through and
+all that it owes is paid, and such requests pile up if they come more often than
+units begin there (#3297).
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the

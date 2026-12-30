@@ -366,7 +366,9 @@ impl State {
     /// So does one that takes no turn, if a new unit went before it there: it
     /// waits for one of them at the most, and of several one goes before each
     /// (#3297). It isn't kept from a place that is owed, where the network has
-    /// no rate of its own: it takes nothing from the unit there.
+    /// no rate of its own. That takes nothing from the unit there but the
+    /// place after three renewals, which was the unit's while no other could
+    /// go.
     pub(super) fn choose(&self, now: Instant) -> Option<Choice> {
         let mut found: Vec<Found> = Vec::new();
         let all = self.all.due().unwrap_or(now).max(now);

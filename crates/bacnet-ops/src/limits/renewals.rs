@@ -20,7 +20,8 @@
 //! Between two requests of a unit that has begun only one goes, a renewal or
 //! another. That is so after eight, and after each one while an urgent
 //! renewal could go (`is_full` in [`queue`](super::queue)). A unit
-//! behind a router has its network to itself all the same.
+//! behind a router has its network to itself all the same, but for a request
+//! that takes no turn (#3297).
 //!
 //! **In front is** one that is urgent, half of its margin after it was due
 //! ([`Rank::Urgent`]), and of these the one whose subscription ends first; of
