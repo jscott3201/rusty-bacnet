@@ -603,11 +603,12 @@ impl PyWatchMove {
 /// one it read before. Frozen; refuses `copy` and `pickle`.
 ///
 /// Not every restart is told. A device whose points are all subscribed isn't
-/// polled, and is asked only after it announced itself or sent a restart
+/// polled, and one that takes no ReadPropertyMultiple isn't asked by its polls:
+/// such a device is asked only after it announced itself or sent a restart
 /// notification, or after `Watch.read_again`. A device without that property,
-/// or without a clock that moves, tells of none. Nor does one whose restart
-/// time moves by itself, as it works it out anew for each answer: the watch
-/// takes the first four such changes for restarts, and tells nothing more
+/// or without a clock that moves, tells of none. One whose restart time moves
+/// by itself, as it works it out anew for each answer, is taken to have
+/// restarted at the first four such changes, and tells of nothing after them
 /// until the time stays the same. A device that corrects its restart time once
 /// its clock was set tells of one too many.
 #[pyclass(name = "WatchRestart", module = "rusty_bacnet", frozen)]

@@ -597,15 +597,18 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   the next polls are counted from it. A silent device is probed at most every
   10 s for calls, and so is a device that answers for another `instance` than
   the watch's, whose points start again once the right one is back. Whether the
-  device restarted is asked too (see the next point), in the same request if the
+  device restarted is asked too (see the next points), in the same request if the
   device gives its restart time there. If not, as with one that takes no
   ReadPropertyMultiple, the call is a cue: the time is read alone once the wait
   since the last such read is over, 60 s at first and longer while the time
   stays the same, up to the lifetime. So a restart may be told that much after
-  the values. Watches with different settings share nothing of what they find, so
-  call this on one that only subscribes when another, or anything else, saw the
-  device restart. An application that never stops calling has its devices polled
-  without a pause between, so call when a person asks and not in a loop.
+  the values. A device that answered the time with an error, or left requests
+  for it unanswered (two in a row, or one if it never gave the time with other
+  values), is asked once an hour, and no call has it asked sooner. Watches with
+  different settings share nothing of what they find, so call this on one that
+  only subscribes when another, or anything else, saw the device restart. An
+  application that never stops calling has its devices polled without a pause
+  between, so call when a person asks and not in a loop.
 - A device that restarted may have lost what was commanded, and its
   subscriptions (#3233). Once the watch finds the restart, each point of the
   device has an update with `.restarted` set, a `WatchRestart` with `.count`,
@@ -617,20 +620,27 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   the first to compare with, and act on it only if you commanded something there
   before its `.timestamp`.
 - To find a restart the watch has to ask: it goes by the device's
-  Time_Of_Device_Restart alone, and reads that with its polls, after the device
-  announced itself or sent a restart notification, after `read_again`, and a
-  minute after a restart. An announcement alone tells nothing, as any station
-  can send one, and has the time read at most once a minute, then less often.
+  Time_Of_Device_Restart alone. It reads that as the first point is subscribed,
+  after the device announced itself or sent a restart notification, after
+  `read_again`, and a minute after a restart. An announcement alone tells
+  nothing, as any station can send one, and has the time read at most once a
+  minute, then less often. Each poll asks too, if the device takes
+  ReadPropertyMultiple and gives the time in it; the polls of one that takes none
+  never do.
   **A device whose points are all subscribed isn't polled. If it restarts and
   doesn't announce that, the watch tells nothing** until one of those has it ask.
-  Call `read_again` when the application has its own reason to doubt the device,
-  or watch with `subscribe=False`, whose polls ask each time. The points are
-  subscribed again at their renewal in any case.
+  Call `read_again` when the application has its own reason to doubt the device.
+  For a device that takes ReadPropertyMultiple, a watch with `subscribe=False`
+  finds the restart with its next poll. Don't use that for one that takes none:
+  its polls don't ask, and as nothing is subscribed the time isn't read at the
+  start either, so the first announcement or call only teaches it, and a restart
+  before that is never told. The points are subscribed again at their renewal in
+  any case.
 - Some restarts can't be told, and the points are subscribed again at their
   renewal: those of a device without that property, or without a clock that
   moves. A device whose restart time moves by itself, as it works it out anew for
-  each answer, is like it: the watch takes the first four such changes for
-  restarts, then reads the time once an hour and tells nothing until two of those
+  each answer, is taken to have restarted at the first four such changes. Then
+  the watch reads the time once an hour and tells nothing until two of those
   readings agree. A device that corrects its restart time once its clock was set
   tells of one restart too many.
 - The watch never ends on its own, not even with every point removed. It

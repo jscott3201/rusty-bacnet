@@ -162,21 +162,25 @@ pub struct Moved {
 /// Time_Of_Device_Restart, which the hub read itself, isn't the one it read
 /// before. What was commanded there may be lost.
 ///
-/// The hub finds a restart only when it asks: in its polls and check reads,
-/// after the device's I-Am or restart notification, and for a call of
-/// [`read_again`](super::WatchControl::read_again). So where every point of a
-/// device is subscribed and
-/// [`check_every`](super::WatchSettings::check_every) isn't set, a device that
-/// restarts without announcing it isn't found out until such a call, though its
-/// points are subscribed again at their renewal.
+/// The hub finds a restart only when it asks: after the device's I-Am or
+/// restart notification, for a call of
+/// [`read_again`](super::WatchControl::read_again), and in its polls and check
+/// reads, if the device takes ReadPropertyMultiple and gives the time in it. So
+/// where every point of a device is subscribed, a restart that it doesn't
+/// announce isn't found until such a call, though the points are subscribed
+/// again at their renewal. [`check_every`](super::WatchSettings::check_every)
+/// finds it too, but not for a device that takes no ReadPropertyMultiple. With
+/// every point of such a device polled the hub knows no time to compare with
+/// until the first of these cues: that one only teaches it.
 ///
 /// Nor can it tell every restart. A device without that property, or
 /// without a clock that moves, gives none: its points are subscribed again at
-/// their renewal. So does one whose restart time moves by itself, as it works
-/// it out anew for each answer. After four such changes the hub tells nothing
-/// more, and subscribes nothing again before its renewal, whether the device
-/// announces itself or not, until two readings an hour apart agree. A device
-/// that corrects its restart time once its clock was set gives one too many.
+/// their renewal. One whose restart time moves by itself, as it works it out
+/// anew for each answer, is taken to have restarted at the first four such
+/// changes. After those the hub tells nothing, and subscribes nothing again
+/// before its renewal, whether the device announces itself or not, until two
+/// readings an hour apart agree. A device that corrects its restart time once
+/// its clock was set gives one too many.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Restarted {
     /// How many restarts the hub has taken for the point, this one included:

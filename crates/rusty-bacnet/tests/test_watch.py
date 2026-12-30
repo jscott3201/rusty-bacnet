@@ -61,6 +61,7 @@ AI = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 AI2 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 2)
 
 READ_PROPERTY = 12
+READ_PROPERTY_MULTIPLE = 14
 SUBSCRIBE_COV = 5
 
 TIME_OF_DEVICE_RESTART = 203
@@ -435,6 +436,43 @@ class LifetimeTests(Lab):
                 self.assertEqual(counts, {**dict.fromkeys(first, 2), later: 1})
             self.assertEqual(len(lines), 5)
             loop.cancel()
+
+    async def polls(self, service: int, times: int = 3) -> None:
+        """So many polls by ``service`` go by."""
+        before = self.relay.count(service)
+        await until(lambda: self.relay.count(service) >= before + times, what="polls")
+
+    async def test_polls_find_a_restart_that_nothing_announced(self) -> None:
+        # Each poll by ReadPropertyMultiple asks for the restart time too.
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.polls(READ_PROPERTY_MULTIPLE)
+            self.relay.restarts += 1
+            update = await next_where(watch, lambda update: update.restarted is not None)
+            self.assertEqual((update.restarted.count, update.restarted.told_by), (1, "poll"))
+            self.assertEqual(self.relay.restarts_read, 0)
+
+    async def test_polls_by_read_property_find_no_restart(self) -> None:
+        # Nor does the first call: until then the watch has no time to compare
+        # with.
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.polls(READ_PROPERTY)
+            self.relay.restarts += 1
+            await self.polls(READ_PROPERTY)
+            self.assertEqual(self.relay.restarts_read, 0)
+            await watch.read_again()
+            await until(lambda: self.relay.restarts_read == 1)
+            await self.polls(READ_PROPERTY)
+            await watch.read_again()
+            asked = time.time()
+            update = await next_where(watch, lambda update: (update.timestamp or 0) >= asked)
+            self.assertIsNone(update.restarted)
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:

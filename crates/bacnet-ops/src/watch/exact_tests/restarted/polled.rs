@@ -4,6 +4,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 
 use super::super::super::hub::Reads;
 use super::super::bench::{Cov, Site};
+use super::calls::read_again;
 use super::*;
 use crate::watch::{Point, Watched};
 
@@ -35,6 +36,46 @@ async fn a_restart_between_two_polls_is_told_once_to_each_point() {
         told.all_told(3, 2);
         drop(told);
         bench.stop().await;
+    }
+}
+
+/// What the documentation says of a device that takes no ReadPropertyMultiple:
+/// neither its polls nor its check reads ask for the time, so they find no
+/// restart. An I-Am or a call finds it if the points are `subscribed`, as the
+/// time was read with the first subscription. If they are polled, the first of
+/// these only teaches it.
+#[tokio::test(start_paused = true)]
+async fn polls_and_checks_by_read_property_find_no_restart() {
+    for (subscribed, calls) in [(true, true), (true, false), (false, true), (false, false)] {
+        for by in By::BOTH {
+            let what = format!("{by:?}, subscribed: {subscribed}, calls: {calls}");
+            let checked = WatchOptions {
+                check_every: Some(Duration::from_secs(30)),
+                ..options()
+            };
+            let options = if subscribed { checked } else { polls() };
+            let unit = booted(1).with(|unit| unit.rpm = Rpm::Refuses);
+            let bench = Bench::start(vec![unit], Some(N), options).await;
+            let mut told = match subscribed {
+                true => live(&bench, by, 2).await,
+                false => polled(&bench, by, 2).await,
+            };
+            let from = Instant::now();
+            bench.world(restart);
+            told.after(600).await;
+            assert_eq!(told.all_told(2, 0), None, "{what}");
+            assert!(bench.count(from, |asks| asks.reads()) >= 20, "{what}");
+            assert_eq!(bench.count(from, |asks| asks.is_time()), 0, "{what}");
+            match calls {
+                true => read_again(&told),
+                false => bench.announce(N),
+            }
+            told.after(12).await;
+            assert_eq!(bench.count(from, |asks| asks.is_time()), 1, "{what}");
+            told.all_told(2, u64::from(subscribed));
+            drop(told);
+            bench.stop().await;
+        }
     }
 }
 

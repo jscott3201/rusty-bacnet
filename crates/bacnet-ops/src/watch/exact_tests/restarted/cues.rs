@@ -5,6 +5,7 @@ use bacnet_types::enums::PropertyIdentifier;
 
 use super::super::super::hub::Reads;
 use super::super::super::test_cases::by_case;
+use super::calls::read_again;
 use super::*;
 
 const HOUR: u64 = 3600;
@@ -277,22 +278,26 @@ async fn a_lost_first_reading_is_read_again() {
     }
 }
 
-/// While the time is left out, as the device has no such property, an I-Am has
-/// nothing read. The next hourly read is for all of them, and after that none
-/// goes until another comes.
+/// While the time is left out, as the device has no such property, neither an
+/// I-Am nor a call for a read of the points has it read. The next hourly read
+/// is for all of them, and after that none goes until another comes.
 #[tokio::test(start_paused = true)]
 async fn a_cue_waits_for_the_hourly_read_while_the_time_is_left_out() {
-    for by in By::BOTH {
+    for (by, calls) in By::BOTH.map(|by| [(by, false), (by, true)]).concat() {
         let bench = Bench::start(vec![Unit::new(N)], Some(N), options()).await;
         let from = Instant::now();
         let mut told = live(&bench, by, 2).await;
         for _ in 0..20 {
-            bench.announce(N);
+            match calls {
+                true => read_again(&told),
+                false => bench.announce(N),
+            }
             told.after(60).await;
         }
-        assert_eq!(alone(&bench, from), [0], "{by:?}");
+        let what = format!("{by:?}, calls: {calls}");
+        assert_eq!(alone(&bench, from), [0], "{what}");
         told.after(3 * HOUR).await;
-        are_about(&alone(&bench, from), &[0, HOUR], &format!("{by:?}"));
+        are_about(&alone(&bench, from), &[0, HOUR], &what);
         drop(told);
         bench.stop().await;
     }

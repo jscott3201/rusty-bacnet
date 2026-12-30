@@ -15733,15 +15733,23 @@ with a new `updated` time, though its value be the same:
   put back: the hub's own proof may be a minute away, or a poll interval if that
   is longer.
 - The time of the device's last restart is read too, in the same request if the
-  device gives it there. If not, the call is a cue as an announcement is: the
-  time is read alone once the wait since the last such read is over, 60 s at
-  first and longer while the time stays the same, up to the lifetime. So it is
-  if the device gave no answer to that request or failed it, but then it may
-  take an hour (see "When a device restarts"). If it changed, the points are
-  told (`Update::restarted`) and subscribed again; if not, their subscriptions
-  stay. One hub doesn't know what another of the same client found, so call
-  this for a hub that only subscribes when a second one, or anything else, saw
-  the device restart (see "When a device restarts").
+  device gives it there. If it changed, the points are told
+  (`Update::restarted`) and subscribed again; if not, their subscriptions stay.
+  If that request brings no time, there are two cases (see "When a device
+  restarts"):
+  - The hub reads it alone: from a device that takes no ReadPropertyMultiple,
+    whose requests fail without the time too, or that gave it in a poll before
+    and left this one request unanswered. The call is a cue as an announcement
+    is: the read goes once the wait since the last such read is over, 60 s at
+    first and longer while the time stays the same, up to the lifetime.
+  - The hub leaves it out for an hour: the device answered it with an error,
+    failed the request but answers the same without it, or left the request
+    unanswered and never gave the time in a poll, or left two in a row. It is
+    read when that hour is over, and no call has it read sooner.
+
+  One hub doesn't know what another of the same client found, so call this for a
+  hub that only subscribes when a second one, or anything else, saw the device
+  restart.
 
 A front end that picks its own hub settings makes a `watch::hub::Hub` with
 its `WatchOptions` (`subscribe` included) and takes a `Watch` from it with
@@ -16142,7 +16150,8 @@ reading only teaches the time.
 - **In polls.** A poll by ReadPropertyMultiple that asks which device answers
   asks for the time beside that, at no request more, so a restart between two
   polls shows in the second. So does a poll that only has check reads, or reads
-  that a call asked for. A device that answers with an error, or that fails a
+  that a call asked for. A device that takes no ReadPropertyMultiple isn't asked
+  by any of these. A device that answers with an error, or that fails a
   request with it or finds it too large but takes the same without it, keeps its
   polls: it is asked for the time alone, once an hour. So is one that leaves a
   request with it unanswered, if it never answered one, or two in a row. Where
@@ -16152,22 +16161,29 @@ reading only teaches the time.
 - **Not without a cue.** Where every point of a device is subscribed and
   `check_every` isn't set, no such poll goes. If the device restarts and sends
   neither an I-Am nor a restart notification, the hub tells nothing until one of
-  the cues below has it ask. Set `check_every`, or call `read_again` when the
-  host has its own reason to doubt the device. The points are subscribed again at
-  their renewal in any case.
+  the cues below has it ask. If the device takes ReadPropertyMultiple and gives
+  the time in it, `check_every` finds the restart, and so do polls. If it takes
+  none, neither does. Then it is best to have its points subscribed: with
+  all of them polled the time isn't read at the start either, so the first cue
+  only teaches it, and a restart before that is never told. Of either device
+  whose points are subscribed, a call of `read_again` finds the restart, so make
+  one when the host has its own reason to doubt the device. The points are
+  subscribed again at their renewal in any case.
 - **Alone.** The time is read once by ReadProperty as the first point is
   subscribed. It is read alone again after an I-Am for the points' instance at
   their address, a restart notification from there or a call of `read_again`,
   if no poll that asks for it is due within a minute: where every point is
   subscribed, polls or checks are far apart, the device takes ReadProperty
-  only, or its polls have no room for the time. An announcement's read waits up
-  to 10 s, a part set by the device's address and the hub, so devices answering
-  one Who-Is are asked one after another. A minute after a restart the time is
-  read once more, by a poll or alone. Two reads for such cues are a minute
-  apart at the least, then two, up to a lifetime, and a minute again after a
-  restart; what comes in between shares the next. So forged announcements cost
-  a read at that pace and tell nothing. A read whose answer is lost goes again
-  after the wait.
+  only, the first point of the next poll is read property by property, or the
+  polls go without the time as they fail without it too. For a device that is
+  asked once an hour (see "In polls") no cue has the time read: the hourly read
+  serves them all. An announcement's read waits up to 10 s, a part set by the
+  device's address and the hub, so devices answering one Who-Is are asked one
+  after another. A minute after a restart the time is read once more, by a poll
+  or alone. Two reads for such cues are a minute apart at the least, then two,
+  up to a lifetime, and a minute again after a restart; what comes in between
+  shares the next. So forged announcements cost a read at that pace and tell
+  nothing. A read whose answer is lost goes again after the wait.
 - **The subscriptions.** The device's subscribed points are read and subscribed
   again at once, and those polled after a failure (`NoAnswer`, `Full`, `Lapsed`,
   `Missing`) tried again, rather than at their next renewal or retry. Within
@@ -16176,10 +16192,10 @@ reading only teaches the time.
 - **What the hub can't tell.** A device without the property, or without a clock
   that moves, gives no restart, and its points are subscribed again at their
   renewal. A device whose restart time moves by itself, as it works it out anew
-  for each answer, is like one without the property: if it restarts, its points
-  are subscribed again at their renewal, whether it announces itself or not. The
-  hub takes the first four such changes for restarts. From the fifth on it tells
-  nothing and reads the time once an hour, until two of those readings agree.
+  for each answer, is taken to have restarted at the first four such changes.
+  From the fifth on the hub tells nothing and reads the time once an hour, until
+  two of those readings agree: if the device restarts meanwhile, its points are
+  subscribed again at their renewal, whether it announces itself or not.
   Two times less than 5 s apart are one restart, so a second more or less, or a
   slow drift, tells nothing. A device that corrects its restart time once its
   clock was set tells of one restart too many, which costs a look.
