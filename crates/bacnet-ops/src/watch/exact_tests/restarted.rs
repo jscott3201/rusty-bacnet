@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 
-use super::bench::{Rpm, Since, World, point_of};
+use super::bench::{Cov, Rpm, Since, World, point_of};
 use super::subscribed::is_subscribe;
 use super::*;
 use crate::watch::stream_tests::ready;
@@ -300,6 +300,99 @@ async fn a_point_polled_for_good_in_the_pause_is_not_subscribed_again() {
     assert!(told.all_are(polled), "{:?}", told.last());
     drop(told);
     bench.stop().await;
+}
+
+/// A device had no room for the subscriptions of its points, which are polled
+/// and wait to be tried again. As it restarts it has, and they are tried with
+/// those that it lost.
+#[tokio::test(start_paused = true)]
+async fn points_polled_after_a_failure_are_subscribed_at_a_restart() {
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| unit.cov = Cov::Full);
+        let bench = Bench::start(vec![unit], Some(N), options()).await;
+        let mut told = Told::new(&bench, by, 2);
+        told.after(45).await;
+        assert!(told.all_are(is_polled), "{by:?}: {:?}", told.last());
+        bench.world(|world| world.unit(N).cov = Cov::Takes);
+        let from = Instant::now();
+        told.after(20).await;
+        assert_eq!(bench.count(from, is_subscribe), 0, "{by:?}: not tried yet");
+        bench.world(restart);
+        told.after(12).await;
+        told.all_told(2, 1);
+        assert_eq!(bench.count(from, is_subscribe), 2, "{by:?}");
+        assert!(told.all_are(is_subscribed), "{by:?}: {:?}", told.last());
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// A point that is let go while it waits for its turn to be subscribed again:
+/// the device may have kept the subscription that it had, so that is
+/// cancelled.
+#[tokio::test(start_paused = true)]
+async fn a_point_let_go_before_it_is_subscribed_again_is_cancelled() {
+    for by in By::BOTH {
+        // By ReadProperty its points start one after another.
+        let unit = booted(1).with(|unit| unit.rpm = Rpm::Refuses);
+        let bench = Bench::start(vec![unit], Some(N), options()).await;
+        let mut told = live(&bench, by, 3).await;
+        told.after(60).await;
+        let from = Instant::now();
+        bench.world(|world| world.unit(N).restarted = Some(Since::Number(2)));
+        bench.announce(N);
+        bench.meets(|world, _| {
+            world.turn.late = Duration::from_millis(500);
+            true
+        });
+        let starts = |asks: &Asks| !asks.inputs().is_empty() || is_subscribe(asks);
+        while bench.count(from, starts) == 0 {
+            told.after(1).await;
+        }
+        let gone = point_of(by.instance(), ai(3));
+        assert_eq!(told.watch.control().remove([&gone]).unwrap(), 1);
+        told.after(30).await;
+        assert_eq!(bench.count(from, is_subscribe), 2, "{by:?}");
+        let cancels = |asks: &Asks| matches!(asks, Asks::Cancel(_));
+        assert_eq!(bench.count(from, cancels), 1, "{by:?}");
+        let held = bench.world(|world| world.held.values().map(|held| held.0).collect::<Vec<_>>());
+        assert!(!held.contains(&ai(3)), "{by:?}: {held:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// A restart is found in the pause after the first subscriptions, and the
+/// device is off before that is over: nothing is subscribed until it is back.
+#[tokio::test(start_paused = true)]
+async fn a_silent_device_is_subscribed_again_as_it_is_back() {
+    let checked = WatchOptions {
+        check_every: Some(Duration::from_secs(5)),
+        poll_every: Duration::from_secs(5),
+        poll_floor: Duration::from_secs(1),
+        ..options()
+    };
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| unit.steady = true);
+        let bench = Bench::start(vec![unit], Some(N), checked.clone()).await;
+        bench.renews_together();
+        let mut told = Told::new(&bench, by, 2);
+        told.after(3).await;
+        bench.world(restart);
+        told.after(6).await;
+        told.all_told(2, 1);
+        let from = Instant::now();
+        bench.world(|world| world.put(None));
+        told.after(120).await;
+        assert!(!told.all_are(is_subscribed), "{by:?}: {:?}", told.last());
+        assert_eq!(bench.count(from, is_subscribe), 0, "{by:?}");
+        bench.world(|world| world.put(Some(N)));
+        told.after(90).await;
+        assert_eq!(bench.count(from, is_subscribe), 2, "{by:?}");
+        assert!(told.all_are(is_subscribed), "{by:?}: {:?}", told.last());
+        drop(told);
+        bench.stop().await;
+    }
 }
 
 /// The device restarts while another is at its address: its points are given
