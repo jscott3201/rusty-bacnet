@@ -50,14 +50,26 @@
 //!
 //! A segment restarts its own transfer's clocks when the task takes it, not
 //! when it came: the peer can't go on before the Segment-ACK leaves, so the
-//! wait in the queue isn't held against it. Two other waits still are. The
-//! clocks run while the link holds that Segment-ACK itself. And the dispatch
-//! task sends too, so a segment may wait before it is handed over, and the
-//! link notes no time for it.
+//! wait in the queue isn't held against it. Nor is the time the link holds
+//! that Segment-ACK itself: the clocks stand still meanwhile (#3277). One
+//! other wait still is. The dispatch task sends too, so a segment may wait
+//! before it is handed over, and the link notes no time for it.
 //!
 //! An Abort brings no time along: its requester has given up and may already
 //! use the invoke ID for another request, which an Abort for the old one
-//! would end.
+//! would end. For the same reason, a first segment ends its own transfer
+//! without a word if that is due (#3277). Due means now, when the task takes
+//! the segment, not when it came: a new request joined to the old transfer
+//! would mix the two. In a transfer that isn't due the segment is a repeat,
+//! and what is saved stays.
+//!
+//! A transfer that is over by the time now, but wasn't when the segment at
+//! hand came, still has its place. When a limit would refuse the segment for
+//! it, it ends first, with its Abort: only as many of them as the segment
+//! needs gone, the requester's own before those of others, and of each the
+//! longest due first (#3277). A requester that has already used the invoke ID
+//! of such a transfer again, in a first segment further back in the queue,
+//! hears that Abort before its new request is taken.
 //!
 //! The Aborts of transfers that end go out one after another, up to
 //! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)
@@ -346,6 +358,19 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     request,
                     arrived,
                 } => {
+                    // A requester that uses its invoke ID again hears
+                    // nothing of the request it gave up (#3277). By the time
+                    // now: by `arrived` the old one could still be open, and
+                    // the new request would be joined to it.
+                    if request.sequence_number.unwrap_or(0) == 0 {
+                        table.lock().forget_due(
+                            &source_mac,
+                            source_network.as_ref(),
+                            request.invoke_id,
+                            reply.route().provenance(),
+                            now(),
+                        );
+                    }
                     Self::end_due(&link, &table, arrived).await;
                     Self::receive_request_segment(
                         &link,
@@ -397,15 +422,35 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         request: ConfirmedRequestPdu,
     ) {
         let invoke_id = request.invoke_id;
-        let receipt = table.lock().receive(
-            Segment {
+        let provenance = reply.route().provenance();
+        let taken = now();
+        let (ended, receipt) = {
+            let mut table = table.lock();
+            // Asked again: its own transfer may have fallen due while the
+            // link held the Aborts of others (#3277).
+            if request.sequence_number.unwrap_or(0) == 0 {
+                table.forget_due(
+                    source_mac,
+                    source_network.as_ref(),
+                    invoke_id,
+                    provenance.clone(),
+                    taken,
+                );
+            }
+            let segment = Segment {
                 source_mac,
                 source_network: source_network.as_ref(),
                 route: reply.route(),
                 request: &request,
-            },
-            now(),
-        );
+            };
+            (
+                table.make_room(&segment, taken),
+                table.receive(segment, taken),
+            )
+        };
+        for opening in ended {
+            Self::abort_opening(link, opening, AbortReason::OTHER).await;
+        }
         match receipt {
             // On MS/TP the reply sender drops unused, so the link answers
             // with Reply Postponed.
@@ -420,6 +465,13 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     );
                 }
                 Self::send_request_segment_ack(link, source_mac, source_network, reply, ack).await;
+                table.lock().resume(
+                    source_mac,
+                    source_network.as_ref(),
+                    invoke_id,
+                    provenance,
+                    now().saturating_duration_since(taken),
+                );
             }
             Receipt::Abort(reason) => {
                 warn_throttled!(

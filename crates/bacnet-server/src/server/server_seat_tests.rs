@@ -61,10 +61,9 @@ fn read_device_name(invoke_id: u8) -> ReceivedNpdu {
         property_array_index: None,
     }
     .encode(&mut parameters);
-    let mut apdu = BytesMut::new();
-    encode_apdu(
-        &mut apdu,
-        &Apdu::ConfirmedRequest(ConfirmedRequestPdu {
+    from_peer(
+        &PEER,
+        ConfirmedRequestPdu {
             segmented: false,
             more_follows: false,
             segmented_response_accepted: false,
@@ -75,15 +74,20 @@ fn read_device_name(invoke_id: u8) -> ReceivedNpdu {
             proposed_window_size: None,
             service_choice: ConfirmedServiceChoice::READ_PROPERTY,
             service_request: parameters.freeze(),
-        }),
+        },
     )
-    .unwrap();
+}
+
+/// `request` as the link hands it up from `peer`.
+fn from_peer(peer: &[u8], request: ConfirmedRequestPdu) -> ReceivedNpdu {
+    let mut apdu = BytesMut::new();
+    encode_apdu(&mut apdu, &Apdu::ConfirmedRequest(request)).unwrap();
     let mut npdu = vec![0x01, 0x04];
     npdu.extend_from_slice(&apdu);
     ReceivedNpdu {
         direct_response: None,
         npdu: Bytes::from(npdu),
-        source_mac: MacAddr::from_slice(&PEER),
+        source_mac: MacAddr::from_slice(peer),
         link_layer_group: false,
         data_attributes: Vec::new(),
         provenance: TransportProvenance::unverified(),
@@ -167,6 +171,52 @@ async fn a_seated_server_answers_and_its_stop_leaves_the_node_its_link() {
     assert_eq!(node.link.stops(), 1);
     drop(server);
     assert_eq!(node.link.stops(), 1);
+}
+
+/// On a seat too, a segment that waited in time behind a held send keeps its
+/// transfer (#3277): the frames are counted in the seat's queue.
+#[tokio::test(start_paused = true)]
+async fn a_seated_servers_segment_that_came_in_time_counts_after_a_held_send() {
+    let (mut node, seat) = node().await;
+    let mut server = BACnetServer::generic_builder()
+        .seat(seat)
+        .build()
+        .await
+        .unwrap();
+    // A ReadProperty of the Device's Object_Name, in two segments.
+    let segment = |sequence_number: u8, data: &'static [u8]| ConfirmedRequestPdu {
+        segmented: true,
+        more_follows: sequence_number == 0,
+        segmented_response_accepted: false,
+        max_segments: None,
+        max_apdu_length: 1476,
+        invoke_id: 7,
+        sequence_number: Some(sequence_number),
+        proposed_window_size: Some(1),
+        service_choice: ConfirmedServiceChoice::READ_PROPERTY,
+        service_request: Bytes::from_static(data),
+    };
+    let first = segment(0, &[0x0C, 0x02, 0x3F]);
+    let last = segment(1, &[0xFF, 0xFF, 0x19, 0x4D]);
+    node.inbound.send(from_peer(&PEER, first)).await.unwrap();
+    answered(&node.sent, 1).await;
+    // Another peer's stray segment draws an Abort, which the link holds.
+    node.link.block_next_send();
+    let stray = from_peer(&[0x22], last.clone());
+    node.inbound.send(stray).await.unwrap();
+    node.link.wait_blocked().await;
+    node.inbound.send(from_peer(&PEER, last)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    node.link.release_sends(1);
+
+    let replies = answered(&node.sent, 3).await;
+    assert!(
+        matches!(&replies[..], [Apdu::SegmentAck(_), Apdu::SegmentAck(ack), Apdu::ComplexAck(answer)]
+            if ack.sequence_number == 1 && !ack.negative_ack && answer.invoke_id == 7),
+        "{replies:?}"
+    );
+    server.stop().await.unwrap();
+    node.ingress.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

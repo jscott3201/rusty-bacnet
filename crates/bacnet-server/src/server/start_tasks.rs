@@ -10,7 +10,9 @@
 
 use super::super::audit_recipient::spawn_owned;
 use super::super::cov_fanout::CovFanout;
+use super::super::held_turns::HeldTurns;
 use super::super::request_tasks::RequestTasks;
+use super::super::segmented_receive::{Waited, WhileOpen};
 use super::super::server_seat::Apdus;
 use super::*;
 use bacnet_endpoint_core::segmented_request::SegmentedRequests;
@@ -92,6 +94,11 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// The dispatch loop: each APDU the link hands the server, decoded and
     /// dispatched, a segmented request through the reassembly it opens, and
     /// the request and notification tasks joined as they finish.
+    ///
+    /// The loop waits for what it sends itself. What a held send does to the
+    /// segmented requests that are open, and in which order their time runs
+    /// out and the frames that waited are taken, is in
+    /// [`held_turns`].
     pub(super) fn spawn_dispatch_loop<A: Apdus>(
         audit_owner: AuditOwner,
         dispatch_loop: DispatchLoop<T, A>,
@@ -107,6 +114,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         } = dispatch_loop;
         spawn_owned(audit_owner, move || async move {
             let mut seg_receivers = SegmentedRequests::new(segment_timeout);
+            let mut turns = HeldTurns::default();
             let mut notifications_open = true;
             let mut ingress_open = true;
             // A peer's flood warns once per interval, the rest at debug (#1950).
@@ -118,51 +126,52 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             let mut idle_reap = super::request_tasks::IdleReap::new();
             loop {
                 requests.reap_finished();
-                // Drain all selected ownership before the first asynchronous Abort.
-                // With no reassembly open nothing can expire, so the clock
-                // isn't read (#1978 item 6).
-                if !seg_receivers.is_empty() {
-                    Self::reap_expired_requests(
-                        &network_dispatch,
-                        &mut seg_receivers,
-                        runtime_clock::now(),
-                    )
-                    .await;
-                }
-                let received = tokio::select! {
-                    () = super::segmented_receive::wait_receive_deadline(&seg_receivers), if !seg_receivers.is_empty() => continue,
-                    result = notification_transactions_dispatch.join_next(), if notifications_open => {
-                        notifications_open = result.is_some();
-                        NotificationTransactions::observe(result);
-                        continue;
+                let received = if seg_receivers.is_empty() {
+                    // With no reassembly open nothing can expire, so the clock
+                    // isn't read (#1978 item 6).
+                    tokio::select! {
+                        result = notification_transactions_dispatch.join_next(), if notifications_open => {
+                            notifications_open = result.is_some();
+                            NotificationTransactions::observe(result);
+                            continue;
+                        }
+                        result = requests.join_next(), if !ingress_open && !requests.is_empty() => {
+                            super::request_tasks::RequestTasks::observe(result);
+                            continue;
+                        }
+                        () = idle_reap.tick(), if ingress_open && !requests.is_empty() => continue,
+                        received = apdu_rx.recv(), if ingress_open => match received {
+                            Some(received) => received,
+                            None => {
+                                // Local/periodic notification producers outlive ingress.
+                                // Keep both join consumers active, but never poll EOF again.
+                                ingress_open = false;
+                                continue;
+                            }
+                        },
+                        else => break,
                     }
-                    result = requests.join_next(), if !ingress_open && !requests.is_empty() => {
-                        super::request_tasks::RequestTasks::observe(result);
-                        continue;
-                    }
-                    () = idle_reap.tick(), if ingress_open && !requests.is_empty() => continue,
-                    received = apdu_rx.recv(), if ingress_open => match received {
-                        Some(received) => received,
-                        None => {
-                            // Local/periodic notification producers outlive ingress.
-                            // Keep both join consumers active, but never poll EOF again.
+                } else {
+                    let open = WhileOpen {
+                        network: &network_dispatch,
+                        requests: &requests,
+                        notifications: &notification_transactions_dispatch,
+                        notifications_open: &mut notifications_open,
+                        idle_reap: &mut idle_reap,
+                        receivers: &mut seg_receivers,
+                        turns: &mut turns,
+                        apdus: &mut apdu_rx,
+                    };
+                    match Box::pin(open.next()).await {
+                        Waited::Frame(received) => received,
+                        Waited::Again => continue,
+                        Waited::Closed => {
                             ingress_open = false;
                             seg_receivers.clear();
                             continue;
                         }
-                    },
-                    else => break,
+                    }
                 };
-                // Input and the timer can become ready together. Apply expiry
-                // before interpreting this segment in either scheduling order.
-                if !seg_receivers.is_empty() {
-                    Self::reap_expired_requests(
-                        &network_dispatch,
-                        &mut seg_receivers,
-                        runtime_clock::now(),
-                    )
-                    .await;
-                }
 
                 match apdu::decode_apdu(received.apdu.clone()) {
                     Ok(decoded) => {
@@ -218,6 +227,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                         {
                             // The shared receiver takes it (#2742); the plain
                             // path below is untouched.
+                            if seg_receivers.is_empty() {
+                                turns.clear();
+                            }
                             Self::receive_request_segment(
                                 &network_dispatch,
                                 &dispatch_context,

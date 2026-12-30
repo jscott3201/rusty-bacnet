@@ -45,6 +45,13 @@
 //! first two draws BUFFER_OVERFLOW or OUT_OF_RESOURCES; a segment past the
 //! last two ends its transfer with BUFFER_OVERFLOW.
 //!
+//! A caller that leaves a due transfer open for a while (it was held up
+//! itself, and what came meanwhile goes first) asks
+//! [`SegmentedRequests::make_room`] before it takes a segment, so that no
+//! limit refuses the segment for the sake of a transfer that is over (#3277).
+//! The peer that asks pays first: its own due transfers end before another
+//! peer's, whose next segment may be waiting behind this one.
+//!
 //! # Timers
 //!
 //! Two clocks run on each transfer, and the first to run out ends it:
@@ -60,6 +67,18 @@
 //! 4 s up, the Device default of 5 s among them, the progress clock does,
 //! and the requester gets the Abort. [`SegmentedRequests::expire`] applies
 //! both; the caller runs it at [`SegmentedRequests::next_deadline`].
+//!
+//! The requester can't go on before it has its Segment-ACK, so the time a
+//! link holds a transfer's own Segment-ACK counts against neither clock: the
+//! caller hands it to [`SegmentedRequests::resume`]. A requester that only
+//! repeats itself thus keeps its transfer for [`PROGRESS_TIMEOUT`] plus the
+//! time its Segment-ACKs were held (#3277). The sum of those holds has no
+//! limit of its own.
+//!
+//! A requester that gave up without an Abort may use its invoke ID again
+//! while the old transfer is due but not yet ended. Its new first segment
+//! ends the old one through [`SegmentedRequests::forget_due`], without the
+//! Abort that it would take for its new request (#3277).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -88,6 +107,13 @@ pub const MAX_SAVED_BYTES: usize = 4 * 1024 * 1024;
 /// Segments in one request. The sequence number counts modulo 256, so the
 /// 257th would land on segment zero's slot.
 pub const MAX_SEGMENTS: usize = 256;
+
+/// Service data in one segment that a [`SegmentReceiver`] saves; it refuses
+/// more.
+const MAX_SEGMENT_DATA: usize = 1476;
+
+/// The window sizes a requester may propose (Clause 20.1.2.8).
+const WINDOWS: std::ops::RangeInclusive<u8> = 1..=127;
 
 /// How long a transfer may go without saving a new segment, whatever else
 /// it hears, before it ends with an Abort. A local defence, not a timer of
@@ -206,6 +232,29 @@ struct Transfer {
 }
 
 impl Transfer {
+    /// Whether nothing at all came for longer than `receive_timeout`.
+    fn silent(&self, at: Instant, receive_timeout: Duration) -> bool {
+        at.saturating_duration_since(self.last_activity) > receive_timeout
+    }
+
+    /// Whether either clock has run out.
+    fn due(&self, at: Instant, receive_timeout: Duration, limits: Limits) -> bool {
+        self.silent(at, receive_timeout)
+            || at.saturating_duration_since(self.last_progress) >= limits.progress
+    }
+
+    /// The first instant at which it is [due](Self::due). Silence ends a
+    /// transfer only once it is strictly longer than `receive_timeout`, so
+    /// that is one nanosecond past.
+    fn deadline(&self, receive_timeout: Duration, limits: Limits) -> Option<Instant> {
+        let silent = self
+            .last_activity
+            .checked_add(receive_timeout)
+            .and_then(|at| at.checked_add(Duration::from_nanos(1)));
+        let stalled = self.last_progress.checked_add(limits.progress);
+        [silent, stalled].into_iter().flatten().min()
+    }
+
     fn ack(&self, negative: bool, sequence_number: u8) -> SegmentAck {
         SegmentAck {
             negative_ack: negative,
@@ -357,19 +406,178 @@ impl SegmentedRequests {
         invoke_id: u8,
         provenance: TransportProvenance,
     ) {
+        for key in self.named(source_mac, source_network, invoke_id, provenance) {
+            self.remove(&key);
+        }
+    }
+
+    /// The transfers a peer names with an invoke ID: a direct peer its own
+    /// one only, any other peer those in every context but a direct one.
+    fn named(
+        &self,
+        source_mac: &[u8],
+        source_network: Option<&NpduAddress>,
+        invoke_id: u8,
+        provenance: TransportProvenance,
+    ) -> Vec<TransferKey> {
         let key = transfer_key(source_mac, source_network, invoke_id, provenance);
         if key.3.is_direct_peer() {
-            self.remove(&key);
-            return;
+            return vec![key];
         }
-        let doomed: Vec<TransferKey> = self
-            .transfers
+        self.transfers
             .keys()
             .filter(|other| same_transfer_elsewhere(other, &key))
             .cloned()
-            .collect();
-        for doomed in doomed {
-            self.remove(&doomed);
+            .collect()
+    }
+
+    /// Move both clocks of a transfer on by `held`, the time the link took to
+    /// send the Segment-ACK that [`receive`](Self::receive) just drew for it,
+    /// so that they stand still meanwhile. Nothing happens when no transfer
+    /// is open under that key.
+    ///
+    /// They are moved on, not set to the time of the send: a negative
+    /// Segment-ACK is no progress, and a requester that repeats itself must
+    /// not start those [`PROGRESS_TIMEOUT`] again with each one.
+    pub fn resume(
+        &mut self,
+        source_mac: &[u8],
+        source_network: Option<&NpduAddress>,
+        invoke_id: u8,
+        provenance: TransportProvenance,
+        held: Duration,
+    ) {
+        let key = transfer_key(source_mac, source_network, invoke_id, provenance);
+        if let Some(transfer) = self.transfers.get_mut(&key) {
+            for clock in [&mut transfer.last_activity, &mut transfer.last_progress] {
+                *clock = clock.checked_add(held).unwrap_or(*clock);
+            }
+        }
+    }
+
+    /// End, without a word, what is due at `at` of the transfers a first
+    /// segment names: a requester that uses the invoke ID again has given the
+    /// old request up, and would take an Abort for it as the new one's. The
+    /// caller asks this for a first segment only: before it ends the other
+    /// transfers that are due, and, if it sent Aborts for those, again right
+    /// before [`make_room`](Self::make_room), since a link may have held them
+    /// until this transfer was due too.
+    ///
+    /// A transfer that isn't due stays, with its saved segments: the first
+    /// segment is then a repeat, and [`receive`](Self::receive) answers it as
+    /// one. The transfers named are those [`abort`](Self::abort) ends.
+    pub fn forget_due(
+        &mut self,
+        source_mac: &[u8],
+        source_network: Option<&NpduAddress>,
+        invoke_id: u8,
+        provenance: TransportProvenance,
+        at: Instant,
+    ) {
+        for key in self.named(source_mac, source_network, invoke_id, provenance) {
+            let due = self
+                .transfers
+                .get(&key)
+                .is_some_and(|transfer| transfer.due(at, self.receive_timeout, self.limits));
+            if due {
+                self.remove(&key);
+            }
+        }
+    }
+
+    /// End the transfers due at `now` that keep a limit from taking `segment`,
+    /// and hand back those to send an Abort (OTHER), as
+    /// [`expire`](Self::expire) does. Ask it right before
+    /// [`receive`](Self::receive), at the same `now`.
+    ///
+    /// Only what the limit needs gone ends: the transfers of the segment's own
+    /// peer first, the longest due first among them, then those of others, the
+    /// longest due first. The limit per peer needs only the peer's own gone.
+    /// The segment's own transfer never ends. Nothing ends when no limit is in
+    /// the way, when the segment isn't saved for another reason, or when it
+    /// wouldn't fit even so.
+    pub fn make_room(&mut self, segment: &Segment<'_>, now: Instant) -> Vec<Expired> {
+        let provenance = segment.route.provenance();
+        let request = segment.request;
+        let key = transfer_key(
+            segment.source_mac,
+            segment.source_network,
+            request.invoke_id,
+            provenance,
+        );
+        let (receive_timeout, limits) = (self.receive_timeout, self.limits);
+        let opens = usize::from(!self.transfers.contains_key(&key));
+        let bytes = request.service_request.len();
+        let fits = |(open, from_peer, saved): (usize, usize, usize)| {
+            open + opens <= limits.transfers
+                && from_peer + opens <= limits.per_peer
+                && saved.saturating_add(bytes) <= limits.saved_bytes
+        };
+        // Without a look at each transfer: one peer has at most all of them,
+        // and a segment of an open transfer takes no place.
+        let open = self.transfers.len();
+        if fits((open, open * opens, self.saved_bytes)) || !self.saves(&key, segment) {
+            return Vec::new();
+        }
+        // The peer as `open` counts it.
+        let from_peer = |other: &TransferKey| usize::from(other.0 == key.0 && other.1 == key.1);
+        let mut left = (
+            open,
+            self.transfers.keys().map(from_peer).sum(),
+            self.saved_bytes,
+        );
+        if fits(left) {
+            return Vec::new();
+        }
+        let mut due: Vec<(Option<Instant>, TransferKey)> = Vec::new();
+        for (other, transfer) in &self.transfers {
+            if *other != key && transfer.due(now, receive_timeout, limits) {
+                left.0 -= 1;
+                left.1 -= from_peer(other);
+                left.2 -= transfer.saved_bytes;
+                due.push((transfer.deadline(receive_timeout, limits), other.clone()));
+            }
+        }
+        if !fits(left) {
+            return Vec::new();
+        }
+        // With all of them gone it fits. Each that it still fits with stays:
+        // those of other peers are asked first, then the peer's own, and of
+        // each the last to fall due first.
+        due.sort_by_key(|(deadline, other)| (from_peer(other), std::cmp::Reverse(*deadline)));
+        let mut ended = Vec::new();
+        for (_, other) in due {
+            let saved = self.transfers[&other].saved_bytes;
+            let with = (left.0 + 1, left.1 + from_peer(&other), left.2 + saved);
+            if fits(with) {
+                left = with;
+            } else if let Some(transfer) = self.remove(&other)
+                && !transfer.silent(now, receive_timeout)
+            {
+                ended.push(transfer.opening);
+            }
+        }
+        ended
+    }
+
+    /// Whether [`receive`](Self::receive) saves `segment`, if the limits on
+    /// what is open and saved let it.
+    fn saves(&self, key: &TransferKey, segment: &Segment<'_>) -> bool {
+        let request = segment.request;
+        let sequence = request.sequence_number.unwrap_or(0);
+        if request.service_request.len() > MAX_SEGMENT_DATA
+            || self.provenance_conflict(key).is_some()
+        {
+            return false;
+        }
+        match self.transfers.get(key) {
+            Some(transfer) => {
+                transfer.opening.route.same_origin(segment.route)
+                    && request.service_choice == transfer.header.service_choice
+                    && sequence == transfer.expected_sequence
+                    && transfer.accepted < self.limits.segments
+            }
+            None => sequence == 0 && WINDOWS.contains(&request.proposed_window_size.unwrap_or(0)),
         }
     }
 
@@ -378,16 +586,15 @@ impl SegmentedRequests {
     /// [`PROGRESS_TIMEOUT`] with an Abort (OTHER) to send. The first wins
     /// when both are due.
     pub fn expire(&mut self, now: Instant) -> Vec<Expired> {
-        let receive_timeout = self.receive_timeout;
-        let progress = self.limits.progress;
+        let (receive_timeout, limits) = (self.receive_timeout, self.limits);
         let mut expired = Vec::new();
         let mut freed = 0usize;
         self.transfers.retain(|_, transfer| {
-            if now.saturating_duration_since(transfer.last_activity) > receive_timeout {
+            if transfer.silent(now, receive_timeout) {
                 freed += transfer.saved_bytes;
                 return false;
             }
-            if now.saturating_duration_since(transfer.last_progress) >= progress {
+            if transfer.due(now, receive_timeout, limits) {
                 freed += transfer.saved_bytes;
                 expired.push(Opening {
                     source_mac: transfer.opening.source_mac.clone(),
@@ -404,19 +611,11 @@ impl SegmentedRequests {
     }
 
     /// When [`expire`](Self::expire) next has work, if any transfer is in
-    /// progress. Silence ends a transfer only once it is strictly longer
-    /// than four segment timeouts, so that deadline is one nanosecond past.
+    /// progress.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.transfers
             .values()
-            .flat_map(|transfer| {
-                let silent = transfer
-                    .last_activity
-                    .checked_add(self.receive_timeout)
-                    .and_then(|at| at.checked_add(Duration::from_nanos(1)));
-                let stalled = transfer.last_progress.checked_add(self.limits.progress);
-                [silent, stalled].into_iter().flatten()
-            })
+            .filter_map(|transfer| transfer.deadline(self.receive_timeout, self.limits))
             .min()
     }
 
@@ -438,7 +637,7 @@ impl SegmentedRequests {
             return Receipt::Abort(AbortReason::INVALID_APDU_IN_THIS_STATE);
         }
         let window = request.proposed_window_size.unwrap_or(0);
-        if !(1..=127).contains(&window) {
+        if !WINDOWS.contains(&window) {
             return Receipt::Abort(AbortReason::WINDOW_SIZE_OUT_OF_RANGE);
         }
         if self.transfers.len() >= self.limits.transfers {
