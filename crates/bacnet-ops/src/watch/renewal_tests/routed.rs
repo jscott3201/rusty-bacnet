@@ -1,6 +1,7 @@
 //! Subscriptions behind a router, where one request goes at a time, beside an
 //! application's reads there and what it does on the local network.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use bacnet_types::sync::MutexExt;
@@ -34,12 +35,18 @@ fn between_reads(sent: &[Sent], n: u8) -> Duration {
     gaps.max().expect("reads")
 }
 
-/// How many points of each of 30 devices are subscribed as a part begins, and
-/// how many subscriptions there are at all as it ends.
-type Part = (u32, usize);
+/// How many points of each of 30 devices are subscribed as a part begins, how
+/// many subscriptions there are at all as it ends, and within how many seconds
+/// they are made, if it is a part of the start.
+type Part = (u32, usize, Option<u64>);
 
-/// The start of 16 for each device in two halves, and what follows it.
-const PARTS: [Part; 3] = [(0, 240), (8, 480), (16, 480)];
+/// The start of 16 for each device in two halves, which have an hour between
+/// them, and what follows it.
+const PARTS: [Part; 3] = [
+    (0, 240, Some(1_700)),
+    (8, 480, Some(1_900)),
+    (16, 480, None),
+];
 
 /// 480 subscriptions behind a router, two of an application's reads there that
 /// always wait, and units of nine on the local network one after another. No
@@ -49,12 +56,14 @@ const PARTS: [Part; 3] = [(0, 240), (8, 480), (16, 480)];
 /// It is one run in three parts, to share the time (#3323). The first is how
 /// the run begins. For each other, what the parts before it made is made
 /// without a rate, which takes less long, and then all goes on as in the run.
-async fn subscriptions_behind_a_router_beside_local_units((ready, made): Part) {
+async fn subscriptions_behind_a_router_beside_local_units((ready, made, within): Part) {
     let devices = (1..=32).chain([near(0)]);
     let site = site(devices, options(secs(60)), RequestLimits::new(0)).await;
     slow(&site, 1..=32);
     let hub = Hub::new(site.client.clone(), polling(secs(10))).unwrap();
     let polls = polled(&hub, 1..=10);
+    // This has to end before the client forgets devices 31 and 32, after 10 to
+    // 15 minutes: the application's reads there fail then. It takes 219 s at most.
     let (mut leases, _) = subscribed(&site, 1..=30, ready).await;
     let mut application = Application::new(&site);
     application.reads([31, 32]);
@@ -65,11 +74,11 @@ async fn subscriptions_behind_a_router_beside_local_units((ready, made): Part) {
         rates: Vec::new(),
     }));
     let mut from = Instant::now();
-    let polled = if ready < 16 {
+    let polled = if let Some(within) = within {
         let rest = (1..=30).flat_map(|n| (ready + 1..=16).map(move |input| (n, input)));
         leases.extend(rest.map(|(n, input)| site.lease(n, input)));
         while leases.iter().filter(|lease| is_subscribed(lease)).count() < made {
-            assert!(from.elapsed() < secs(3_600));
+            assert!(from.elapsed() < secs(within));
             sleep(secs(1)).await;
         }
         secs(180)
@@ -80,9 +89,14 @@ async fn subscriptions_behind_a_router_beside_local_units((ready, made): Part) {
         sleep(secs(900)).await;
         secs(40)
     };
-    // The answer to one more may be on its way.
-    let asked = site.devices.locked().subscribed.len();
-    assert!((made..=made + 1).contains(&asked), "{asked} of {made}");
+    // Each is of a lease, and the answer to one more may be on its way.
+    let own: HashSet<_> = leases.iter().map(|lease| lease.shared.process).collect();
+    let asked: Vec<_> = site.devices.locked().subscribed.keys().copied().collect();
+    let is_own = |(_, process): &(u8, u32)| own.contains(process);
+    assert!(asked.iter().all(is_own), "one is of no lease");
+    let asked = asked.len();
+    let most = leases.len().min(made + 1);
+    assert!((made..=most).contains(&asked), "{asked} of {made}");
     none_ended(&site, asked, "behind the router");
     let sent = site.sent(from);
     // One request goes there at a time, and beside the units five go in 2 s.
