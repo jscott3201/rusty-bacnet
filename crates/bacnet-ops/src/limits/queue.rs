@@ -23,7 +23,9 @@
 //! rates count for themselves. A unit that a younger one went before has its
 //! turn at places that are owed too, or it could wait without an end (#3290).
 //! So could a request that takes no turn, on a network that units keep free
-//! of others: one that a new unit there went before goes before the next
+//! of others: one that a new unit there went before goes before the next, and
+//! after a row of a long unit's places it goes between two of them. It has its
+//! turn at places that are owed too, if the network has no rate of its own
 //! (#3297). [`State::choose`] has the order.
 //!
 //! **Renewals** of subscriptions have three of four of the others' places

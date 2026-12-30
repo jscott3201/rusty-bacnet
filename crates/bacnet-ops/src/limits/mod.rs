@@ -432,9 +432,13 @@ impl RequestLimits {
     /// waits for no device and for no path, so a device that doesn't answer
     /// holds up none of these. On a network behind a router or with a rate of
     /// its own, new units go before it, but no second one while it is the
-    /// first of these that waits there. A request to a device takes a
-    /// [`turn`](Self::turn), and a later one in the same turn takes it
-    /// [`again`](Self::again).
+    /// first of these that waits there, and of a long unit eight requests in a
+    /// row. Without a rate of the network's own it has its turn at the places
+    /// that units owe to others, too; with one of more than half of the global
+    /// rate it can wait until all that a long unit owes is paid.
+    ///
+    /// A request to a device takes a [`turn`](Self::turn), and a later one in
+    /// the same turn takes it [`again`](Self::again).
     ///
     /// # Errors
     ///

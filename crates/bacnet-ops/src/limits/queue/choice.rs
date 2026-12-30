@@ -298,8 +298,13 @@ impl State {
             others.some()
         };
         if let Some(later) = oldest([lane.head(Rank::Later), lane.head(Rank::Keeping)]) {
-            // Nothing goes between the requests of a unit on a path.
-            return (Some(for_unit(later, later)), all(None, None, None));
+            // Nothing goes on a path between the requests of a unit. One that
+            // takes no turn there does, after so many places of units in a row
+            // at the network's own rate, or it would wait as long as the unit
+            // takes (#3297).
+            let others = all(None, None, None);
+            let between = free.filter(|_| is_full(&lane.rate, others.into_iter()));
+            return (Some(for_unit(later, between.unwrap_or(later))), others);
         }
         let watch = lane.of_a_watch(path);
         let watch = watch.or_else(|| self.in_doubt(lane, path, now));
@@ -360,7 +365,8 @@ impl State {
     ///
     /// So does one that takes no turn, if a new unit went before it there: it
     /// waits for one of them at the most, and of several one goes before each
-    /// (#3297).
+    /// (#3297). It isn't kept from a place that is owed, where the network has
+    /// no rate of its own: it takes nothing from the unit there.
     pub(super) fn choose(&self, now: Instant) -> Option<Choice> {
         let mut found: Vec<Found> = Vec::new();
         let all = self.all.due().unwrap_or(now).max(now);
@@ -465,7 +471,12 @@ impl State {
     /// keeps free, where one elsewhere goes no later: those of them that
     /// could have gone at the place that comes `soonest`.
     ///
-    /// Not the renewal that is next there, once for each unit, if the place
+    /// Not one that takes no turn, unless the network has a rate of its own,
+    /// where the unit would lose that place: else it would wait until all that
+    /// a unit owes is paid to requests elsewhere, the longer the more that one
+    /// sent (#3297).
+    ///
+    /// Nor the renewal that is next there, once for each unit, if the place
     /// is a renewal's and none elsewhere could go: units there that follow
     /// each other without a pause would keep it out until it is too late.
     fn keep_networks(&self, found: &mut [Found], soonest: Instant) -> Vec<(Option<u16>, Others)> {
@@ -504,7 +515,8 @@ impl State {
         };
         let mut passed_over = Vec::new();
         for (found, _) in found.iter_mut().zip(kept).filter(|(_, kept)| *kept) {
-            let settled = self.lanes.get(&found.network).is_some_and(Lane::is_settled);
+            let lane = self.lanes.get(&found.network);
+            let settled = lane.is_some_and(Lane::is_settled);
             found.lets = lets(found).filter(|_| !settled);
             if found.lets.is_some() {
                 let there = found.others.iter_mut();
@@ -512,6 +524,9 @@ impl State {
             } else if settled || elsewhere.is_some_and(|at| at <= found.at) {
                 let others = found.others.take().filter(|_| found.at <= soonest);
                 passed_over.extend(others.map(|others| (found.network, others)));
+                let lane = lane.filter(|lane| lane.rate.interval.is_zero());
+                let turnless = lane.and_then(|lane| lane.head(Rank::Free));
+                found.others = turnless.map(Others::only);
             }
         }
         passed_over
