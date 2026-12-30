@@ -15974,7 +15974,10 @@ renewal doesn't say which device accepted it, but a device sends a notification
 after it. If one APDU timeout later neither a notification that names the
 instance nor a proof that held has come, one proof goes alone: at most one for an
 instance in a lifetime less the renewal margin, and none for a device that
-notifies. So an exchange shows at the next renewal at the latest.
+notifies. The points are renewed at different times, so not each renewal has a
+proof of its own. Where nothing is polled, an exchange shows after a lifetime
+less the margin as a rule, about 4 minutes by default, and later if the renewals
+wait for the request rate.
 
 What this costs, and what it doesn't catch:
 
@@ -15985,7 +15988,9 @@ What this costs, and what it doesn't catch:
   timeout as a rule. A probe with all of the client's attempts, by which a
   device that got slower in its silence is found, goes there once an hour for
   each silent instance and not every fourth time: a poll of the others is up to
-  24 s late for it at the default 6 s and three retries.
+  24 s late for it at the default 6 s and three retries. For subscribed and polled
+  points of a device that sends no notification after a subscription it was up to
+  38 s, as the proof that goes alone for it takes its turn between two probes.
 - On the local link the probes of several silent instances at one address go one
   at a time, the one that has waited longest first. From about ten on that is
   longer than the wait of a minute: at the defaults, twelve were each probed
@@ -15997,14 +16002,18 @@ What this costs, and what it doesn't catch:
   or 18 that announced themselves without end, a quiet one waited about 810 s at
   the longest.
 - An instance that falls silent holds the others at its address on the local
-  link up for longer, once: the last request that goes to it has all of the
-  client's attempts, 24 s at the defaults, and that is so for a poll and for
-  each renewal and cancel of its points. The others' next poll waits for all of
-  them. With polls every 10 s, two polls of an instance that answers were 96 s
-  apart as 4 others fell silent together, 288 s as 12 did and 456 s as 19 did
-  (120 s without retries). As one with 8 subscribed points did, it was 202 s for
-  their renewals. With 7 of the 8 let go just then it was 152 s, and about 30 s
-  five times after that, for their cancels. These are measurements, not limits.
+  link up for longer. The last request that goes to it has all of the client's
+  attempts, 24 s at the defaults, and so has each renewal and cancel of its
+  points. The others' next poll waits for those that are due by then. With polls
+  every 10 s, two polls of an instance that answers were 96 s apart as 4 others
+  fell silent together, 288 s as 12 did and 456 s as 19 did (120 s without
+  retries). The renewals of a silent instance go once each at the end of their
+  wait, so not together. As one with 8 subscribed points fell silent, two polls
+  were up to 57 s apart, a few times within one lifetime. With 16 points it was
+  up to 150 s, and with 40 up to 168 s. With 7 of 8 let go just then it was up to
+  54 s, and about 30 s five or six times after that, for their cancels. With five
+  subscribed points for each it was up to 222 s as 4 instances fell silent, 360 s
+  as 12 did and 528 s as 19 did. These are measurements, not limits.
 - What the hub learns of a device's silence and of its COV service is for each
   instance named at the address on its own. What it learns of request sizes and
   of ReadPropertyMultiple is the address's.
@@ -16019,9 +16028,10 @@ What this costs, and what it doesn't catch:
   isn't noticed.
 - If another device accepted the renewals just before the right one is back, the
   right one holds no subscription until the next renewal, though its points are
-  `Subscribed`: for a lifetime less the renewal margin at the most, about 4 minutes
-  by default. A value that changes in that time comes with the next check read, if
-  `check_every` is set.
+  `Subscribed`: for a lifetime less the renewal margin as a rule, about 4 minutes
+  by default, and for a whole lifetime at the most, if that renewal has to wait. A
+  value that changes in that time comes with the next check read, if `check_every`
+  is set.
 - If another device refused the first subscription of a point and the right one
   was back for the proof after that, two exchanges within one start, the point is
   polled as `Why::Refused` from then on, and so are the points of that instance
@@ -16409,7 +16419,8 @@ For managed subscriptions of your own, give
 One rule of a watch's is not among them. Once one of its renewals goes
 unanswered, those of the device's other points wait for the device to answer,
 for up to three quarters of their margin. Yours don't, so each finds a silent
-device by itself.
+device by itself. Of several instances that a watch names at one address (see
+"One device at one address"), each waits for its own answers alone.
 
 - **When one is due.** `WatchOptions::renewal_margin` before the lifetime ends.
   The first renewal of each subscription is due at a time of its own within the

@@ -33,26 +33,27 @@ fn went(bench: &Bench, start: Instant) -> [Vec<f64>; 2] {
     [of(is_subscribe), of(Asks::proves)]
 }
 
-/// Cap 1 for each of two instances. A point of the first is let go of while
+/// Cap 2 for each of two instances. A point of the first is let go of while
 /// its renewal waits for the device, and its cancel is lost: that renewal
-/// never goes, and the subscription counts for a lifetime. So the first's
-/// other point has to wait, and none of the other instance's has anything from
-/// that: its own renewal goes, and it has one still.
+/// never goes, and the subscription counts for a lifetime. So the point of the
+/// first that waits for room has it after that. The other instance has nothing
+/// from it: its own subscription is renewed, and its second one goes at once
+/// meanwhile. Only its third has no room.
 #[tokio::test(start_paused = true)]
 async fn a_subscription_that_runs_out_counts_for_its_instance_alone() {
     let capped = WatchOptions {
-        max_subscriptions: Some(1),
+        max_subscriptions: Some(2),
         ..options()
     };
     let bench = Bench::start(vec![quiet_gateway()], Some(N), capped).await;
     bench.renews_together();
     let watch = |instance, input| bench.hub.watch(point_of(Some(instance), ai(input)));
-    let [a, b] = [1, 2].map(|input| watch(N, input).unwrap());
-    let [c, d] = [11, 12].map(|input| watch(SILENT, input).unwrap());
+    let [a, b, waits] = [1, 2, 3].map(|input| watch(N, input).unwrap());
+    let c = watch(SILENT, 11).unwrap();
     let is_subscribed = |lease: &Lease| lease.snapshot().source == Some(Source::Cov);
     let is_capped = |lease: &Lease| lease.snapshot().why == Some(Why::Capped);
     after(RENEWS - 5).await;
-    assert!(is_subscribed(&a) && is_capped(&b) && is_subscribed(&c) && is_capped(&d));
+    assert!([&a, &b, &c].into_iter().all(is_subscribed) && is_capped(&waits));
     let from = Instant::now();
     // The device is busy as the renewals fall due.
     let turn = bench.client.limits().turn(&bench.at()).await.unwrap();
@@ -67,28 +68,49 @@ async fn a_subscription_that_runs_out_counts_for_its_instance_alone() {
         goes
     });
     drop(turn);
-    while !is_subscribed(&b) {
-        after(1).await;
+    after(20).await;
+    let [d, e] = [12, 13].map(|input| watch(SILENT, input).unwrap());
+    after(5).await;
+    while !is_subscribed(&waits) {
         assert!(dropped.elapsed() < Duration::from_secs(310));
-        assert!(is_subscribed(&c) && is_capped(&d));
+        assert!([&b, &c, &d].into_iter().all(is_subscribed));
+        assert!(is_capped(&waits) && is_capped(&e));
         let held = held(&bench, 0);
-        assert!(held.iter().filter(|input| **input < 10).count() <= 1);
-        assert!(
-            held.iter().filter(|input| **input > 10).count() == 1,
-            "{held:?}"
-        );
+        let of = |ten: u32| held.iter().filter(|input| **input / 10 == ten).count();
+        assert!(of(0) <= 2 && of(1) == 2, "{held:?}");
+        after(1).await;
     }
-    assert!(
-        dropped.elapsed() >= Duration::from_secs(300),
-        "{:?}",
-        dropped.elapsed()
-    );
+    let lasted = dropped.elapsed();
+    assert!(lasted >= Duration::from_secs(300), "{lasted:?}");
+    assert!([&b, &c, &d].into_iter().all(is_subscribed) && is_capped(&e));
     let asked = bench.asked(from);
     assert!(!asked.contains(&Asks::Subscribe(process)), "{asked:?}");
     let cancels = asked.iter().filter(|asks| matches!(asks, Asks::Cancel(_)));
     assert_eq!(cancels.count(), 1);
-    drop((b, c, d));
+    drop((b, waits, c, d, e));
     bench.stop().await;
+}
+
+/// Another device accepts the renewals and sends nothing. As not each has a
+/// proof, that shows after a lifetime less the margin, and two timeouts for
+/// the proof, at the latest. Whenever the device was exchanged, no value of
+/// the other's is taken.
+#[tokio::test(start_paused = true)]
+async fn an_exchange_shows_within_the_time_between_two_proofs() {
+    for exchanged in (0..RENEWS).step_by(20) {
+        let quiet = both().into_iter();
+        let quiet = quiet.map(|unit| unit.with(|unit| unit.notifies = false));
+        let bench = Bench::start(quiet.collect(), Some(N), options()).await;
+        let mut seen = Seen::of(&bench, 5);
+        seen.after(RENEWS + exchanged).await;
+        assert!(subscribed(&seen), "{:?}", seen.told());
+        bench.world(|world| world.put(Some(OTHER)));
+        seen.after(RENEWS + 3).await;
+        assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told());
+        assert!(seen.is_clean());
+        drop(seen);
+        bench.stop().await;
+    }
 }
 
 /// The renewals of a device that sends nothing after them wait for it until
