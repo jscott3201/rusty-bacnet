@@ -63,6 +63,11 @@
 //! would mix the two. In a transfer that isn't due the segment is a repeat,
 //! and what is saved stays.
 //!
+//! A transfer that is over by the time now, but wasn't when the segment at
+//! hand came, still has its place. When a limit would refuse the segment for
+//! it, it ends first, with its Abort: only as many of them as the segment
+//! needs gone, the longest due first (#3277).
+//!
 //! The Aborts of transfers that end go out one after another, up to
 //! [`MAX_TRANSFERS`](bacnet_endpoint_core::segmented_request::MAX_TRANSFERS)
 //! of them, and what the queue holds waits for them.
@@ -416,7 +421,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let invoke_id = request.invoke_id;
         let provenance = reply.route().provenance();
         let taken = now();
-        let receipt = {
+        let (ended, receipt) = {
             let mut table = table.lock();
             // Asked again: its own transfer may have fallen due while the
             // link held the Aborts of others (#3277).
@@ -429,16 +434,20 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                     taken,
                 );
             }
-            table.receive(
-                Segment {
-                    source_mac,
-                    source_network: source_network.as_ref(),
-                    route: reply.route(),
-                    request: &request,
-                },
-                taken,
+            let segment = Segment {
+                source_mac,
+                source_network: source_network.as_ref(),
+                route: reply.route(),
+                request: &request,
+            };
+            (
+                table.make_room(&segment, taken),
+                table.receive(segment, taken),
             )
         };
+        for opening in ended {
+            Self::abort_opening(link, opening, AbortReason::OTHER).await;
+        }
         match receipt {
             // On MS/TP the reply sender drops unused, so the link answers
             // with Reply Postponed.

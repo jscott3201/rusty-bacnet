@@ -434,6 +434,27 @@ async fn a_new_request_behind_another_transfers_held_abort_opens_its_own() {
     lab.client.stop().await.unwrap();
 }
 
+/// The peer's 16 transfers, all it may have, fall due while its new request
+/// waits in the queue: one of them ends for it, and the request isn't refused.
+#[tokio::test(start_paused = true)]
+async fn a_due_transfer_ends_before_the_peers_share_refuses_a_request() {
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let first = |invoke_id| segment(invoke_id, COV, 0, 1, true, cov_body(69).slice(..4));
+    for invoke_id in 1..=16 {
+        lab.from(&PEER, &first(invoke_id)).await;
+        segment_ack(lab.next(&PEER).await, invoke_id, 0, false, 1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    held_in_a_send_to_another_peer(&mut lab).await;
+    comes_after(&mut lab, 1_000, &first(17)).await;
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    released(&mut lab).await;
+
+    aborted(lab.next(&PEER).await, 1, AbortReason::OTHER);
+    segment_ack(lab.next(&PEER).await, 17, 0, false, 1);
+    lab.client.stop().await.unwrap();
+}
+
 /// The first segment comes again while the task is held in a send to another
 /// peer, and its transfer isn't due yet when the task takes it: the segments
 /// saved stay, and the repeat draws nothing, as with no hold (#3277).

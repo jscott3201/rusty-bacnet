@@ -655,6 +655,9 @@ fn another_service_is_refused_at_every_sequence_number_and_the_next_try_opens() 
     }
 }
 
+#[path = "segmented_request_room_tests.rs"]
+mod room_tests;
+
 #[path = "segmented_request_budget_tests.rs"]
 mod budget;
 

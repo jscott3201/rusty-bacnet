@@ -29,6 +29,15 @@
 //! turn have a later beginning, by which the transfer was due, so it ends
 //! before the first of them.
 //!
+//! # A table at its limit
+//!
+//! A transfer that stays past its time keeps its place, and the bytes it
+//! saved. When a limit (transfers at once, or from one peer, or saved bytes)
+//! would refuse a segment for that, the rule gives way: of the transfers that
+//! are due by the time now, those the segment needs gone end first, the
+//! longest due first, with their Aborts as always. A segment that waited for
+//! one of them, even one that came in time, then finds it ended.
+//!
 //! # A first segment
 //!
 //! The loop can't tell whether a first segment that waited came before its

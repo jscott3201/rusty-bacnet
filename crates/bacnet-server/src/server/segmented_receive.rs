@@ -76,7 +76,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let taken = held_turns::now();
         // Asked again: the Aborts of other transfers may have gone out since
         // `due_before`, and its own may have fallen due while the link held
-        // them (#3277). Nothing waits between here and `receive`.
+        // them (#3277). Nothing below waits before `receive`.
         if request.sequence_number.unwrap_or(0) == 0 {
             receivers.forget_due(
                 source_mac,
@@ -120,15 +120,17 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             Self::send_request_segment_ack(network, source_mac, source_network, &route, ack).await;
             return;
         }
-        let receipt = receivers.receive(
-            Segment {
-                source_mac,
-                source_network: received.source_network.as_ref(),
-                route: &route,
-                request,
-            },
-            taken,
-        );
+        let segment = Segment {
+            source_mac,
+            source_network: received.source_network.as_ref(),
+            route: &route,
+            request,
+        };
+        let ended = receivers.make_room(&segment, taken);
+        let receipt = receivers.receive(segment, taken);
+        if !ended.is_empty() {
+            Box::pin(Self::abort_expired(network, ended)).await;
+        }
         match receipt {
             Receipt::Saved => {}
             Receipt::Discarded => {
@@ -155,8 +157,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     ack,
                 )
                 .await;
-                // Its clocks stand still while the link holds the
-                // acknowledgement: the requester can't go on before (#3277).
+                // Its clocks stand still until the acknowledgement is out,
+                // however long the link held it: the requester can't go on
+                // before (#3277).
                 receivers.resume(
                     source_mac,
                     received.source_network.as_ref(),

@@ -19,6 +19,7 @@ const B: [u8; 1] = [0x0B];
 const TSEG: Duration = Duration::from_secs(1);
 const WRITE: ConfirmedServiceChoice = ConfirmedServiceChoice::WRITE_PROPERTY;
 
+mod limits;
 mod turns;
 
 /// A server on a link the test feeds and whose sends it reads and holds.
