@@ -230,7 +230,8 @@ pub(super) struct Line {
     early: Option<Instant>,
     /// The same for a call ([`again`](super::again)).
     called: Option<Instant>,
-    /// The probe that is out went for that alone, before the wait was over.
+    /// The probe that is out went for that, and nothing else brought it
+    /// forward.
     for_call: bool,
     /// A probe went first once a wait ended with a cancel queued, and
     /// wasn't answered: the cancel's turn is next, so a device that answers
@@ -305,10 +306,9 @@ impl Line {
         self.called.get_or_insert_with(Instant::now);
     }
 
-    /// The silent device's probe goes `now`.
-    fn probe_goes(&mut self, now: Instant) {
-        let waits = self.until.is_some_and(|until| until > now);
-        self.for_call = self.called.is_some() && self.early.is_none() && waits;
+    /// The silent device's probe goes.
+    fn probe_goes(&mut self) {
+        self.for_call = self.called.is_some() && self.early.is_none();
     }
 
     /// Since when the silent device's probe is to go, once it is.
@@ -746,7 +746,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 return None;
             };
             turn = its;
-            self.line.probe_goes(now);
+            self.line.probe_goes();
             let probes = self.silent_probe();
             self.line.whole = probes.in_full;
             probes

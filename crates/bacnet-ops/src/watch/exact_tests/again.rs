@@ -190,7 +190,7 @@ async fn a_call_finds_the_instance_that_is_back() {
     let (bench, mut seen, watch) = given_up(1500).await;
     let from = Instant::now();
     seen.after(300).await;
-    assert_eq!(proofs(&bench, from), [], "none was near");
+    assert!(proofs(&bench, from).is_empty(), "none was near");
     bench.world(|world| world.put(Some(N)));
     let from = Instant::now();
     for _ in 0..10 {
@@ -291,7 +291,7 @@ async fn an_announcement_beside_a_call_keeps_its_proof() {
             bench.announce(N);
         }
         seen.after(1).await;
-        assert_eq!(proofs(&bench, from), []);
+        assert!(proofs(&bench, from).is_empty());
         drop(turn);
         seen.after(2).await;
         let went = proofs(&bench, from);

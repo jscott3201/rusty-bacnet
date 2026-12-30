@@ -9,11 +9,11 @@ use bacnet_types::MacAddr;
 use tokio::time::Instant;
 
 use super::super::bare::{add, bare, lab, subscribed};
-use super::{IDENTITY_ROW, Mode, Presence, Probed};
+use super::{IDENTITY_ROW, Line, Mode, Presence, Probed};
 use crate::client::batch::isolate::ProbeEnd;
 use crate::client::contact::Kind;
 use crate::watch::Why;
-use crate::watch::hub::{Phase, Source};
+use crate::watch::hub::{Backoff, Phase, Source};
 
 /// A subscribed point cut off says what the device did last: also where the
 /// device was heard in between and silent again before the point was read.
@@ -177,4 +177,44 @@ async fn each_point_has_a_longer_probe_each_way() {
         }
     }
     lab.stop().await;
+}
+
+/// While another device answers, a probe that went for a call alone leaves the
+/// wait it cut into. One that an announcement brought forward too starts the
+/// next, longer wait, as does the hub's own.
+#[tokio::test(start_paused = true)]
+async fn only_a_probe_for_a_call_alone_leaves_the_wait() {
+    let second = Duration::from_secs(1);
+    let backoff = Backoff {
+        first: 10 * second,
+        longest: 1000 * second,
+    };
+    let mut line = Line::default();
+    let start = Instant::now();
+    line.replaced(backoff, start, true);
+    assert_eq!(line.next(start), Some(start + 10 * second));
+    // For what it goes, when, and the end of the wait after that.
+    let probes = [
+        ((true, false), 3, 10),
+        ((true, false), 5, 10),
+        ((true, true), 6, 26),
+        ((false, true), 7, 47),
+        ((true, false), 46, 47),
+        ((false, false), 47, 127),
+        ((true, false), 127, 287),
+    ];
+    for ((called, announced), at, until) in probes {
+        if called {
+            line.probe_for_call();
+        }
+        if announced {
+            line.probe_now();
+        }
+        let now = start + at * second;
+        assert!(!line.waits(now));
+        line.probe_goes();
+        line.replaced(backoff, now, false);
+        assert_eq!(line.next(now), Some(start + until * second), "at {at}");
+        assert!(line.waits(now), "at {at}");
+    }
 }

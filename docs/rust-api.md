@@ -15989,7 +15989,7 @@ instance is taken for it. What the device answers decides for its points:
 | The device at the address | The points of that instance |
 |---|---|
 | answers as the instance | go on, or start again |
-| has no such Device object, or names another | all are `Unreachable` with `Why::Replaced { watched, found }` at once, their values dropped. One proof for all of them goes after each wait of `poll_backoff` (for a watch, the poll interval at first, doubling to a minute), sooner after an I-Am there, and they start again by themselves once it holds. `found` is what the other device names itself, asked once |
+| has no such Device object, or names another | all are `Unreachable` with `Why::Replaced { watched, found }` at once, their values dropped. One proof for all of them goes after each wait of `poll_backoff` (for a watch, the poll interval at first, doubling to a minute), sooner after an I-Am there or a call of `read_again`, and they start again by themselves once it holds. `found` is what the other device names itself, asked once |
 | answers with another error, or without the proof | those of the request are `Unreachable` with `Why::Unconfirmed`, keep the last value that had its proof, and are asked for with the next poll. A subscribed point stays so |
 | doesn't answer | the instance is silent, as in "When a device stops answering"; each probe is the proof |
 
