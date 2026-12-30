@@ -459,3 +459,27 @@ by_case!(
     after_a_hundred,
     after_four_hundred,
 );
+
+/// A renewal in a unit's place doesn't count in the row at the global rate.
+/// Network 6 has every second place there, and what a unit owes there is paid
+/// to its renewals and its reader in the next unit's place. If those renewals
+/// counted, the others' turn came every fourth place, each time as network 6
+/// had just had one: one without a turn there waited until all was paid.
+async fn a_renewal_in_a_units_place_is_none_of_the_row(size: u64) {
+    let mut lab = lab(&[(6, 5)]);
+    lab.add(1, Asks::Units(size), (6, 1..2), 20);
+    lab.add(2, Asks::Unanswered, (6, 100..102), 300);
+    lab.add(1, Asks::Own, (6, 2..3), 20);
+    let turnless = lab.add(1, OFTEN, (6, 1..2), 0);
+    lab.add(2, Asks::Renewals, (5, 1..3), 10);
+    lab.add(1, Asks::Own, (0, 1..2), 50);
+    tokio::time::sleep(3 * SECOND * size as u32).await;
+    let (longest, went) = of(&turnless);
+    assert!(longest <= 5 * SECOND, "{longest:?}, {went}");
+}
+
+by_case!(
+    a_renewal_in_a_units_place_is_none_of_the_row in UNITS:
+    after_a_hundred,
+    after_four_hundred,
+);
