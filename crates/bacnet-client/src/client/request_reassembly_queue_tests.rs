@@ -404,6 +404,36 @@ async fn a_new_request_under_the_same_invoke_id_draws_no_abort_for_the_old_one()
     }
 }
 
+/// The old transfer falls due only after its new first segment has left the
+/// queue, while the link holds the Abort for another peer's transfer: the new
+/// request gets a transfer of its own all the same.
+#[tokio::test(start_paused = true)]
+async fn a_new_request_behind_another_transfers_held_abort_opens_its_own() {
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let handle = lab.client.transport().handle();
+    let first = |invoke_id: u8| segment(invoke_id, COV, 0, 1, true, cov_body(68).slice(..4));
+    // OTHER's falls due at 16 s, PEER's at 18 s.
+    lab.from(&OTHER, &first(2)).await;
+    segment_ack(lab.next(&OTHER).await, 2, 0, false, 1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lab.from(&PEER, &first(1)).await;
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+    held_in_a_send_to_another_peer(&mut lab).await;
+    comes_after(&mut lab, 15_000, &first(1)).await;
+    // The Reject for the held request, then OTHER's Abort.
+    handle.block_next_send();
+    released(&mut lab).await;
+    handle.block_next_send();
+    handle.release_sends(1);
+    handle.wait_blocked().await;
+    aborted(lab.next(&OTHER).await, 2, AbortReason::OTHER);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    handle.release_sends(1);
+
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+    lab.client.stop().await.unwrap();
+}
+
 /// The first segment comes again while the task is held in a send to another
 /// peer, and its transfer isn't due yet when the task takes it: the segments
 /// saved stay, and the repeat draws nothing, as with no hold (#3277).

@@ -73,6 +73,19 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             .await;
             return;
         }
+        let taken = held_turns::now();
+        // Asked again: the Aborts of other transfers may have gone out since
+        // `due_before`, and its own may have fallen due while the link held
+        // them (#3277). Nothing waits between here and `receive`.
+        if request.sequence_number.unwrap_or(0) == 0 {
+            receivers.forget_due(
+                source_mac,
+                received.source_network.as_ref(),
+                invoke_id,
+                received.provenance.clone(),
+                taken,
+            );
+        }
         // A segment of a request already whole and still executing is
         // acknowledged again (Clause 5.4.5.3, #2751); while its answer goes
         // out in segments, a segment zero opens a transfer (#2770).
@@ -107,7 +120,6 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             Self::send_request_segment_ack(network, source_mac, source_network, &route, ack).await;
             return;
         }
-        let taken = held_turns::now();
         let receipt = receivers.receive(
             Segment {
                 source_mac,

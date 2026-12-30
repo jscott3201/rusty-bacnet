@@ -109,13 +109,18 @@ impl Lab {
     }
 
     async fn npdu_from(&self, peer: &[u8], frame: &Npdu) {
+        self.addressed_from(peer, frame, false).await;
+    }
+
+    /// A frame from `peer`, to the server's own address or to a `group`.
+    async fn addressed_from(&self, peer: &[u8], frame: &Npdu, group: bool) {
         let mut npdu = BytesMut::new();
         encode_npdu(&mut npdu, frame).unwrap();
         let received = ReceivedNpdu {
             direct_response: None,
             npdu: npdu.freeze(),
             source_mac: MacAddr::from_slice(peer),
-            link_layer_group: false,
+            link_layer_group: group,
             data_attributes: Vec::new(),
             provenance: TransportProvenance::unverified(),
             reply_tx: None,

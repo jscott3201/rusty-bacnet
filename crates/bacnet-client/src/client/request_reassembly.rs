@@ -416,15 +416,29 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let invoke_id = request.invoke_id;
         let provenance = reply.route().provenance();
         let taken = now();
-        let receipt = table.lock().receive(
-            Segment {
-                source_mac,
-                source_network: source_network.as_ref(),
-                route: reply.route(),
-                request: &request,
-            },
-            taken,
-        );
+        let receipt = {
+            let mut table = table.lock();
+            // Asked again: its own transfer may have fallen due while the
+            // link held the Aborts of others (#3277).
+            if request.sequence_number.unwrap_or(0) == 0 {
+                table.forget_due(
+                    source_mac,
+                    source_network.as_ref(),
+                    invoke_id,
+                    provenance.clone(),
+                    taken,
+                );
+            }
+            table.receive(
+                Segment {
+                    source_mac,
+                    source_network: source_network.as_ref(),
+                    route: reply.route(),
+                    request: &request,
+                },
+                taken,
+            )
+        };
         match receipt {
             // On MS/TP the reply sender drops unused, so the link answers
             // with Reply Postponed.
