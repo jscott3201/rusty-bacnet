@@ -1,6 +1,7 @@
 //! Requests that take no turn, as a Who-Is to one network does, beside units
 //! behind the same router (#3297): one waits for one new unit there at the
-//! most, and the units go on. The clock is paused, so every instant is exact.
+//! most, and not for all of a long one, and the units go on. The clock is
+//! paused, so every instant is exact.
 
 use super::tests::at;
 use super::unit_tests::{SECOND, ms};
@@ -10,22 +11,24 @@ use crate::watch::test_cases::by_case;
 /// What went to network 5, and when.
 #[derive(Default)]
 struct Went {
-    /// The first request of each unit.
+    /// The first request of each unit, and how many of theirs went.
     units: Vec<Instant>,
+    requests: u64,
     /// Each request without a turn: when it was asked for, and when it went.
     turnless: Vec<(Instant, Option<Instant>)>,
 }
 
 type Books = Arc<Mutex<Went>>;
 
-/// One caller of units of three behind router 5, one after another, each
-/// request answered after 50 ms.
-async fn units(limits: Arc<RequestLimits>, books: Books) {
-    let device = at(5, 1);
+/// One caller of units of `size` for a device behind router 5, one after
+/// another, each request answered after 50 ms.
+async fn units(limits: Arc<RequestLimits>, books: Books, (device, size): (u32, u64)) {
+    let device = at(5, device);
     loop {
         let unit = async {
-            for i in 0..3 {
+            for i in 0..size {
                 let _turn = limits.turn(&device).await?;
+                books.locked().requests += 1;
                 if i == 0 {
                     books.locked().units.push(Instant::now());
                 }
@@ -58,11 +61,20 @@ async fn turnless(limits: Arc<RequestLimits>, books: Books) {
 }
 
 /// 10 requests a second in all, and so many to network 5; none for no rate of
-/// its own. The units there have begun, and the local reader if there is one.
+/// its own. One caller's units of three there have begun, and the local reader
+/// if there is one.
 fn load(rate: u32, reader: bool) -> (Arc<RequestLimits>, Books) {
+    load_of(rate, reader, (1, 3))
+}
+
+/// The same with so many callers of units, and so many requests in each.
+fn load_of(rate: u32, reader: bool, (callers, size): (u32, u64)) -> (Arc<RequestLimits>, Books) {
     let limits = RequestLimits::new(10).with_network_rates(0, [(5, rate)]);
     let (limits, books) = (Arc::new(limits), Books::default());
-    tokio::spawn(units(Arc::clone(&limits), Arc::clone(&books)));
+    for device in 1..=callers {
+        let (limits, books) = (Arc::clone(&limits), Arc::clone(&books));
+        tokio::spawn(units(limits, books, (device, size)));
+    }
     if reader {
         tokio::spawn(local_reader(Arc::clone(&limits)));
     }
@@ -136,9 +148,131 @@ async fn one_that_comes_as_a_unit_goes_on_waits_for_the_next() {
     assert_eq!(units[before + 1].elapsed(), ms(600), "and all of that");
 }
 
-/// Of ten that come at once one goes before each new unit, beside a reader
-/// elsewhere that has the other places; without that more, for what the unit
-/// before owes. The units go on all the while.
+/// The callers of units behind router 5, and the requests in each unit.
+const LONG: [(u32, u64); 6] = [(1, 9), (1, 40), (1, 1_000), (3, 9), (3, 40), (3, 1_000)];
+
+/// Beside `callers` of units of `size`, one that comes every ten seconds waits
+/// for `most` at the most. All units together sent at least so many requests a
+/// second.
+async fn none_waits_as_long_as_a_unit_takes(
+    (callers, size): (u32, u64),
+    rate: u32,
+    (most, a_second): (Duration, f64),
+) {
+    const ASKED: u64 = 60;
+    let (limits, books) = load_of(rate, true, (callers, size));
+    let from = Instant::now();
+    for i in 0..ASKED {
+        tokio::time::sleep(10 * SECOND + ms(i * 7)).await;
+        tokio::spawn(turnless(Arc::clone(&limits), Arc::clone(&books)));
+    }
+    tokio::time::sleep(10 * SECOND).await;
+    let went = books.locked();
+    let waits = went.turnless.iter();
+    let waits = waits.map(|(asked, gone)| gone.expect("it goes") - *asked);
+    let longest = waits.max().unwrap();
+    assert!(longest <= most, "{longest:?}");
+    let sent = went.requests as f64 / from.elapsed().as_secs_f64();
+    assert!(sent >= a_second, "{sent} a second");
+}
+
+/// With no rate of the network's own it waits as any other does, however long
+/// the units are: for eight places of units, for the reader, which may have
+/// come before it, and for eight more. Its place is the next, the 18th. It
+/// isn't kept from those that a unit owes either, and the reader takes turns
+/// with it there.
+async fn a_long_unit_doesnt_keep_it_waiting(units: (u32, u64)) {
+    none_waits_as_long_as_a_unit_takes(units, 0, (ms(1_800), 4.9)).await;
+}
+
+by_case!(
+    a_long_unit_doesnt_keep_it_waiting in LONG:
+    of_nine,
+    of_forty,
+    of_a_thousand,
+    of_nine_by_three,
+    of_forty_by_three,
+    of_a_thousand_by_three,
+);
+
+/// At 2 a second there it waits for eight of the network's places and has the
+/// ninth. Each comes half a second after the one before, or a place of the
+/// global rate later, if the reader has that first: 600 ms. The units have all
+/// the others.
+async fn a_long_unit_at_the_networks_own_rate_doesnt_either(units: (u32, u64)) {
+    none_waits_as_long_as_a_unit_takes(units, 2, (ms(5_400), 1.6)).await;
+}
+
+by_case!(
+    a_long_unit_at_the_networks_own_rate_doesnt_either in LONG:
+    of_nine,
+    of_forty,
+    of_a_thousand,
+    of_nine_by_three,
+    of_forty_by_three,
+    of_a_thousand_by_three,
+);
+
+/// A rate of network 5, whether the local reader has places too, the network of
+/// a unit, the requests in it, and how many of them go before one without a turn
+/// to that network, which came as the first had gone.
+const BETWEEN: [(u32, bool, u16, u64, u64); 6] = [
+    // Eight that it waited for, in a row there though not in all.
+    (2, true, 5, 20, 9),
+    // Eight in a row of all.
+    (2, false, 5, 20, 9),
+    (0, false, 5, 20, 9),
+    (0, false, 0, 20, 9),
+    // All of a unit that sends no more than that.
+    (2, true, 5, 9, 9),
+    (2, true, 5, 5, 5),
+];
+
+async fn it_goes_between_after_eight_places(
+    (rate, reader, network, size, before): (u32, bool, u16, u64, u64),
+) {
+    let limits = RequestLimits::new(10).with_network_rates(0, [(5, rate)]);
+    let limits = Arc::new(limits);
+    let sent = Arc::new(Mutex::new(0));
+    let unit = {
+        let (limits, sent) = (Arc::clone(&limits), Arc::clone(&sent));
+        tokio::spawn(async move {
+            let device = at(network, 1);
+            let unit = async {
+                for _ in 0..size {
+                    let _turn = limits.turn(&device).await?;
+                    *sent.locked() += 1;
+                    tokio::time::sleep(ms(50)).await;
+                }
+                Ok::<_, TogetherError>(())
+            };
+            limits.together(&device, 3_600 * SECOND, unit).await
+        })
+    };
+    tokio::time::sleep(ms(10)).await;
+    if reader {
+        tokio::spawn(local_reader(Arc::clone(&limits)));
+    }
+    limits.without_turn(Some(network)).await.unwrap();
+    assert_eq!(*sent.locked(), before);
+    unit.await.unwrap().unwrap();
+    assert_eq!(*sent.locked(), size);
+}
+
+by_case!(
+    it_goes_between_after_eight_places in BETWEEN:
+    beside_a_reader_elsewhere,
+    at_the_networks_own_rate,
+    at_the_global_rate,
+    on_the_local_network,
+    not_in_a_unit_of_nine,
+    not_in_a_shorter_one,
+);
+
+/// Of ten that come at once at least one goes before each new unit, and the
+/// units go on all the while. With no rate of the network's own up to three
+/// go, for the three places that the unit before owes, with a reader elsewhere
+/// or without. At a rate of its own it is one, as the reader has what is owed.
 const TEN: [(u32, bool); 4] = [(0, true), (2, true), (10, true), (0, false)];
 
 async fn ten_at_once_go_between_the_units((rate, reader): (u32, bool)) {
@@ -163,7 +297,7 @@ async fn ten_at_once_go_between_the_units((rate, reader): (u32, bool)) {
     });
     let between: Vec<_> = between.collect();
     // A unit owes the places that it took.
-    let most = if reader { 1 } else { 3 };
+    let most = if rate == 0 { 3 } else { 1 };
     let each = between.iter().all(|count| (1..=most).contains(count));
     assert!(each, "{between:?}");
     // Those that went for what the unit before them owed aren't counted.
@@ -275,6 +409,74 @@ by_case!(
     a_unit_elsewhere_did,
     on_a_network_that_nobody_keeps,
     at_a_rate_of_the_networks_own,
+);
+
+/// A rate of network 5, those in line, and the order they go in: a unit there
+/// is next, and places are owed.
+const OWED: [(u32, [One; 5], [usize; 5]); 4] = [
+    // It has one of these, in its place in line.
+    (
+        0,
+        [
+            One::Long(0),
+            One::Turnless(5),
+            One::Own(0),
+            One::Own(0),
+            One::Unit(5),
+        ],
+        [0, 1, 2, 3, 4],
+    ),
+    // The unit would lose that place at a rate of the network's own: it waits
+    // for those elsewhere, and for the unit.
+    (
+        10,
+        [
+            One::Long(0),
+            One::Turnless(5),
+            One::Own(0),
+            One::Own(0),
+            One::Unit(5),
+        ],
+        [0, 2, 3, 4, 1],
+    ),
+    // One that takes a turn there waits all the same until nobody elsewhere
+    // can go.
+    (
+        0,
+        [
+            One::Long(0),
+            One::Own(5),
+            One::Own(0),
+            One::Turnless(5),
+            One::Unit(5),
+        ],
+        [0, 2, 1, 3, 4],
+    ),
+    // Nothing is owed: it takes no place from a unit.
+    (
+        0,
+        [
+            One::Turnless(5),
+            One::Unit(5),
+            One::Own(0),
+            One::Own(0),
+            One::Own(0),
+        ],
+        [1, 0, 2, 3, 4],
+    ),
+];
+
+async fn it_has_a_place_that_is_owed((rate, line, order_of_them): (u32, [One; 5], [usize; 5])) {
+    let limits = RequestLimits::new(10).with_network_rates(0, [(5, rate)]);
+    assert_eq!(order(&Arc::new(limits), &line).await, order_of_them);
+}
+
+by_case!(
+    it_has_a_place_that_is_owed in OWED:
+    in_its_order,
+    not_at_a_rate_of_the_networks_own,
+    not_one_with_a_turn,
+    none_that_isnt_owed,
 );
 
 /// A unit that a younger one went before has a turn at a place that is owed,
