@@ -34,10 +34,11 @@
 //! asked for, and a device that ignores the property does so for each of its
 //! objects. So what one point finds holds for all of the scheduler for an
 //! hour ([`Device::left_unmeasured`]): their reads don't ask for it. One
-//! object that alone ignores it takes it from no other, as the poll that finds
-//! that reads the others too, each by itself and with its increment. Nor is it
-//! asked for where the point's own start found it so. A refusal is an answer,
-//! in the same request as the value, and isn't remembered.
+//! object that alone ignores it takes it from no other in that poll, which goes
+//! on to read each by itself with its increment; a point that wasn't in it
+//! waits for the hour to end too. Nor is it asked for where the point's own
+//! start found it so. A refusal is an answer, in the same request as the value,
+//! and isn't remembered.
 //!
 //! [`shared`]: super::super::shared
 //! [`Shared::check`]: super::super::shared::Shared::check

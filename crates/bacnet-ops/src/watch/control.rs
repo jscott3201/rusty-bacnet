@@ -502,10 +502,11 @@ impl WatchControl {
     /// notification is told by the point's own increment, or by the object's
     /// COV_Increment. The read asks for the latter if the hub doesn't know it.
     /// Once an object of the device leaves that unanswered, no such read asks
-    /// the device for any for an hour. While it stays unknown, as for a device that has none or refuses
-    /// ReadPropertyMultiple, the value is delivered as any other, but a call
-    /// tells nothing of the subscription: it neither starts nor clears a doubt
-    /// of it, and the next check read goes when it was due.
+    /// the device for any for an hour. While it stays unknown, as for a device
+    /// that has none or refuses ReadPropertyMultiple, the value is delivered as
+    /// any other, but a call tells nothing of the subscription: it neither
+    /// starts nor clears a doubt of it, and the next check read goes when it
+    /// was due.
     /// [`check_every`](super::WatchSettings::check_every) is what finds such a
     /// subscription silent.
     ///
@@ -522,9 +523,9 @@ impl WatchControl {
     /// Its points are read as soon as it answers. Where several silent
     /// instances share an address, each waits for its turn there. A point that
     /// alone gets no answer from a device that does is asked in its next turn
-    /// after a poll, with no more wait, also while calls never stop. One given up for good
-    /// ([`State::Gone`](super::State::Gone)) stays so, and nothing is sent for
-    /// it.
+    /// after a poll, with no more wait, also while calls never stop. One given
+    /// up for good ([`State::Gone`](super::State::Gone)) stays so, and nothing
+    /// is sent for it.
     ///
     /// **While another device answers for the instance** that points name with
     /// their address ([`Why::Replaced`](super::Why::Replaced)), the hub's next

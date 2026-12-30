@@ -15704,10 +15704,11 @@ with a new `updated` time, though its value be the same:
   interval later finds the subscription silent. For an analog point without an
   increment of its own the read asks for the COV_Increment too, if the watch
   hasn't read it. Once one of the device's objects leaves that unanswered, no
-  read for a call asks the device for any for an hour. While it isn't known, the value is delivered as any other, but the
-  call tells nothing about the subscription: it neither starts nor clears a
-  doubt of it, and the point's next check read goes when it was due.
-  `check_every` is what finds such a subscription silent.
+  read for a call asks the device for any for an hour. While it isn't known,
+  the value is delivered as any other, but the call tells nothing about the
+  subscription: it neither starts nor clears a doubt of it, and the point's next
+  check read goes when it was due. `check_every` is what finds such a
+  subscription silent.
 - Calls made before the read goes share it, and calls while it is out cause one
   more. So a hundred calls in a row read each point twice at the most. An
   application that never stops calling has its devices polled without a pause
@@ -15715,8 +15716,8 @@ with a new `updated` time, though its value be the same:
   event, and not in a loop.
 - A silent device is probed at once and, because of calls, at most every 10 s.
   Its points are read when it answers. A point that alone gets no answer is
-  asked after the device's next poll, also while calls never stop. Nothing is sent for a point given up for
-  good (`State::Gone`).
+  asked after the device's next poll, also while calls never stop. Nothing is
+  sent for a point given up for good (`State::Gone`).
 - While another device answers for a watched instance (`Why::Replaced`), the
   next proof goes at once, under the same limit of 10 s. If it holds, the points
   start again. If it doesn't, they have no update, and the hub's own next proof
