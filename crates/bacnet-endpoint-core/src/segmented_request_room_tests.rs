@@ -188,3 +188,32 @@ fn a_peers_own_due_transfers_end_before_those_of_others() {
         assert!(is_open(&table, &three, 7));
     }
 }
+
+/// 1476 octets of data are saved, and make room; one more is refused, and
+/// ends nothing.
+#[test]
+fn a_segment_too_large_to_save_ends_nothing() {
+    let start = Instant::now();
+    let now = start + SECOND * 20;
+    let two = Peer::new(2);
+    let full = || {
+        let mut table = table(|limits| limits.transfers = 1);
+        open(&mut table, &Peer::new(1), 7, b"due", start);
+        table
+    };
+    let mut table = full();
+    let largest = segment(1, 0, 1, true, &[0; 1476]);
+    assert_eq!(ended(&mut table, &two, &largest, now), [(1, 7)]);
+    acked(two.send(&mut table, &largest, now), false, 0, 1);
+
+    let mut table = full();
+    let larger = segment(1, 0, 1, true, &[0; 1477]);
+    assert!(ended(&mut table, &two, &larger, now).is_empty());
+    assert_eq!(table.len(), 1);
+    // For its size: it is refused in an empty table too.
+    table.clear();
+    aborted(
+        two.send(&mut table, &larger, now),
+        AbortReason::BUFFER_OVERFLOW,
+    );
+}

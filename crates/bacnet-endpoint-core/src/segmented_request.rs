@@ -108,6 +108,10 @@ pub const MAX_SAVED_BYTES: usize = 4 * 1024 * 1024;
 /// 257th would land on segment zero's slot.
 pub const MAX_SEGMENTS: usize = 256;
 
+/// Service data in one segment that a [`SegmentReceiver`] saves; it refuses
+/// more.
+const MAX_SEGMENT_DATA: usize = 1476;
+
 /// The window sizes a requester may propose (Clause 20.1.2.8).
 const WINDOWS: std::ops::RangeInclusive<u8> = 1..=127;
 
@@ -556,7 +560,9 @@ impl SegmentedRequests {
     fn saves(&self, key: &TransferKey, segment: &Segment<'_>) -> bool {
         let request = segment.request;
         let sequence = request.sequence_number.unwrap_or(0);
-        if self.provenance_conflict(key).is_some() {
+        if request.service_request.len() > MAX_SEGMENT_DATA
+            || self.provenance_conflict(key).is_some()
+        {
             return false;
         }
         match self.transfers.get(key) {
