@@ -16294,14 +16294,11 @@ And where that network has no rate of its own, it also has its turn at the
 places that units owe, as a request elsewhere does. On a network with a rate of
 its own it can still wait until a long unit, there or elsewhere, is through and
 all that it owes at the global rate is paid, and such requests pile up if they
-come more often than units begin there (#3297). That is so once nothing is owed
-at the network's own rate: before, it goes after three renewals there. A renewal
-of a subscription there can wait for as long, after three in a row also while
-something is owed there, and it is too late if that takes longer than its
-margin. Beside renewals it takes longer, as they have three of four of the
-others' places and pay nothing of what a unit owes. The longer the unit, the
-longer both wait. Requests to other networks wait longer beside long units too,
-if the networks with units are together as fast as the global rate (#3321).
+come more often than units begin there (#3297). So can a renewal of a
+subscription there, and it is too late if that takes longer than its margin.
+Beside renewals it takes longer, as they have three of four of the others'
+places and pay nothing of what a unit owes. The longer the unit, the longer both
+wait. Requests to other networks can wait longer beside long units too (#3321).
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the

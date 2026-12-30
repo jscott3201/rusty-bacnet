@@ -54,11 +54,10 @@
 //! **A network with a rate of its own is kept free** for its next unit while
 //! places are owed at the global rate and others elsewhere can go: once none
 //! are owed at its own rate, or after three renewals in a row there. Renewals
-//! there wait until all is paid. A request without a turn does so only once
-//! none are owed there (#3297); before that it has the turn after the three.
-//! As renewals pay nothing and have three of four of the others' places, the
-//! debt is paid more slowly beside them: the longer the unit that owes it, the
-//! longer they wait (#3321).
+//! there wait then until all is paid, and so do requests without a turn
+//! (#3297). As renewals pay nothing and have three of four of the others'
+//! places, the debt is paid more slowly beside them: the longer the unit that
+//! owes it, the longer both wait (#3321).
 //!
 //! **In front is** one that is urgent, half of its margin after it was due
 //! ([`Rank::Urgent`]), and of these the one whose subscription ends first; of
