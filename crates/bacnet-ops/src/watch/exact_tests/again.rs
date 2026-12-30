@@ -353,3 +353,31 @@ async fn a_proof_and_a_call_that_wait_for_a_job_are_one_request() {
     drop((watch, seen));
     bench.stop().await;
 }
+
+/// The ten seconds are the instance's, whether it is silent or another device
+/// answers in its place: a probe for a call that finds the other is the last
+/// for ten seconds too.
+#[tokio::test(start_paused = true)]
+async fn one_limit_holds_as_a_silent_instance_is_replaced() {
+    let units = vec![quiet(), Unit::new(OTHER)];
+    let (bench, mut seen) = live(units, 2, patient()).await;
+    let watch = called(&bench, &seen.leases);
+    bench.world(|world| world.put(None));
+    watch.control().read_again().unwrap();
+    // The hub's own next probe is more than a minute away.
+    seen.after(200).await;
+    assert!(!seen.all_replaced(None));
+    bench.world(|world| world.put(Some(OTHER)));
+    let from = Instant::now();
+    for _ in 0..25 {
+        watch.control().read_again().unwrap();
+        seen.after(1).await;
+    }
+    assert!(seen.all_replaced(Some(OTHER)), "{:?}", seen.told());
+    let mut sent = bench.sent(from);
+    sent.retain(|went| went.asks == Asks::Proof(N));
+    let went: Vec<u64> = sent.iter().map(|went| (went.at - from).as_secs()).collect();
+    assert_eq!(went, [0, 10, 20]);
+    drop((watch, seen));
+    bench.stop().await;
+}
