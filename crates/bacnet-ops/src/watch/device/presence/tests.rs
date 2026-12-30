@@ -212,9 +212,43 @@ async fn only_a_probe_for_a_call_alone_leaves_the_wait() {
         }
         let now = start + at * second;
         assert!(!line.waits(now));
-        line.probe_goes();
+        line.probe_goes(now);
         line.replaced(backoff, now, false);
         assert_eq!(line.next(now), Some(start + until * second), "at {at}");
         assert!(line.waits(now), "at {at}");
+    }
+}
+
+/// A question sent while the device is silent goes whatever a call wants, and
+/// left unanswered it starts the next wait as it does without: also with the
+/// call's probe put off for it. That goes after it, and leaves the new wait.
+#[tokio::test(start_paused = true)]
+async fn a_call_changes_nothing_of_the_wait_after_a_question() {
+    let first = Duration::from_secs(10);
+    let backoff = Backoff {
+        first,
+        longest: 1000 * first,
+    };
+    for (called, put_off) in [(false, false), (true, false), (true, true)] {
+        let mut line = Line::default();
+        let start = Instant::now();
+        line.silence(backoff, start);
+        let now = start + first / 2;
+        if called {
+            line.probe_for_call();
+        }
+        if put_off {
+            line.probe_goes(now);
+            line.probe_put_off();
+        }
+        line.silence(backoff, now);
+        let until = Some(now + 2 * first);
+        assert_eq!(line.next(now), until, "{called}, {put_off}");
+        if called {
+            line.probe_for_call();
+            line.probe_goes(now);
+            line.silence(backoff, now);
+            assert_eq!(line.next(now), until);
+        }
     }
 }

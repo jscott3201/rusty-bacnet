@@ -230,8 +230,7 @@ pub(super) struct Line {
     early: Option<Instant>,
     /// The same for a call ([`again`](super::again)).
     called: Option<Instant>,
-    /// The probe that is out went for that, and nothing else brought it
-    /// forward.
+    /// The probe that is out cut into the wait for that alone.
     for_call: bool,
     /// A probe went first once a wait ended with a cancel queued, and
     /// wasn't answered: the cancel's turn is next, so a device that answers
@@ -306,9 +305,16 @@ impl Line {
         self.called.get_or_insert_with(Instant::now);
     }
 
-    /// The silent device's probe goes.
-    fn probe_goes(&mut self) {
-        self.for_call = self.called.is_some() && self.early.is_none();
+    /// Whether only a call has the silent device's next request go at `now`:
+    /// the hub's own waits still.
+    fn cuts_for_call(&self, now: Instant) -> bool {
+        let waits = self.until.is_some_and(|until| until > now);
+        self.called.is_some() && self.early.is_none() && waits
+    }
+
+    /// The silent device's probe is to go at `now`.
+    fn probe_goes(&mut self, now: Instant) {
+        self.for_call = self.cuts_for_call(now);
     }
 
     /// Since when the silent device's probe is to go, once it is.
@@ -317,9 +323,12 @@ impl Line {
         early.chain(self.until).min()
     }
 
-    /// The probe that was to go doesn't yet: it still is the next to.
+    /// The probe that was to go doesn't yet: it still is the next to. One for a
+    /// call had no turn of the hub's own.
     pub(super) fn probe_put_off(&mut self) {
-        self.cancel_turn = false;
+        if !std::mem::take(&mut self.for_call) {
+            self.cancel_turn = false;
+        }
     }
 
     /// When a silent device is next probed, for the scheduler to wake at.
@@ -741,12 +750,12 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.no_turn();
                 return None;
             }
+            self.line.probe_goes(now);
             let Some(its) = self.probe_turn(now) else {
                 self.line.probe_put_off();
                 return None;
             };
             turn = its;
-            self.line.probe_goes();
             let probes = self.silent_probe();
             self.line.whole = probes.in_full;
             probes
@@ -772,10 +781,14 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Whether a cancel goes in place of the silent device's next probe:
     /// the one before went first and wasn't answered, or there is nothing
-    /// to probe for.
+    /// to probe for. None does for a call: that asks for a probe, and a cancel
+    /// left unanswered starts the next, longer wait.
     pub(super) fn cancel_goes(&mut self) -> bool {
         let queued = self.ops.iter().any(|op| matches!(op, Op::Cancel { .. }));
         if !self.line.is_silent() || !queued || self.backing_off() {
+            return false;
+        }
+        if self.line.cuts_for_call(Instant::now()) {
             return false;
         }
         if !self.watches() {

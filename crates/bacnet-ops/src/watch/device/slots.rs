@@ -30,11 +30,11 @@
 //!
 //! While the device is silent its cancels wait, holding no other request
 //! up, and go once a probe was answered and the poll after it went, or as
-//! the next wait ends if the probe wasn't; once the device has no points
-//! left, they are dropped. A subscription whose cancel went
-//! unanswered, never went out, or was dropped, counts until
-//! its lifetime has passed, and a scheduler that ends leaves the ones still
-//! counting to the next one at its address.
+//! the next wait ends if the probe wasn't, but not as a call cuts into that
+//! ([`again`](super::again)); once the device has no points left, they are
+//! dropped. A subscription whose cancel went unanswered, never went out, or was
+//! dropped, counts until its lifetime has passed, and a scheduler that ends
+//! leaves the ones still counting to the next one at its address.
 //!
 //! [`WatchOptions::max_subscriptions`]: super::super::hub::WatchOptions::max_subscriptions
 //! [`PointOptions::priority`]: super::super::PointOptions::priority

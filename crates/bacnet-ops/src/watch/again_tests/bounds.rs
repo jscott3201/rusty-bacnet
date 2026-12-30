@@ -280,3 +280,62 @@ async fn an_ask_that_never_left_goes_again() {
     drop((watch, control));
     lab.stop().await;
 }
+
+/// When the hub probes a device that is away, and when it sends the cancels of
+/// the points dropped meanwhile, each after so many seconds; with a call every
+/// 11 s for a while, or none.
+async fn away(calls: bool) -> [Vec<u64>; 2] {
+    let options = WatchOptions {
+        poll_backoff: Backoff {
+            first: POLL,
+            longest: 60 * MINUTE,
+        },
+        ..only_subscribes()
+    };
+    let lab = Lab::start_holding((8, Place::Local), options, ClientOptions::default(), once());
+    let lab = lab.await;
+    let mut leases: Vec<_> = (1..=8)
+        .map(|n| lab.hub.watch(object(ai(n))).unwrap())
+        .collect();
+    let watch = lab.hub.stream([object(ai(1))]).unwrap();
+    let control = watch.control();
+    tokio::time::sleep(5 * SECOND).await;
+    lab.off_the_link(true);
+    control.read_again().unwrap();
+    // The next wait is on for some minutes.
+    tokio::time::sleep(200 * SECOND).await;
+    leases.truncate(4);
+    tokio::time::sleep(SECOND).await;
+    let from = Instant::now();
+    for _ in 0..8 {
+        if calls {
+            control.read_again().unwrap();
+        }
+        tokio::time::sleep(11 * SECOND).await;
+    }
+    tokio::time::sleep(120 * MINUTE).await;
+    let sent = [RP, SUBSCRIBE_COV].map(|service| {
+        let sent = lab.sent_at(service).into_iter();
+        let after = sent
+            .filter(|at| *at >= from)
+            .map(|at| (at - from).as_secs());
+        after.collect()
+    });
+    lab.off_the_link(false);
+    drop((watch, control, leases));
+    lab.stop().await;
+    sent
+}
+
+/// Each call is a probe, though cancels are queued, and neither the hub's own
+/// probes nor its cancels go at other times for it.
+#[tokio::test(start_paused = true)]
+async fn calls_leave_the_wait_of_a_silent_device_with_cancels_queued() {
+    let [own, cancels] = away(false).await;
+    assert!(own.len() >= 2 && cancels.len() >= 2, "{own:?} {cancels:?}");
+    let [mut probes, beside] = away(true).await;
+    assert_eq!(beside, cancels);
+    let for_calls: Vec<u64> = (0..8).map(|call| 11 * call).collect();
+    probes.retain(|at| !for_calls.contains(at));
+    assert_eq!(probes, own);
+}
