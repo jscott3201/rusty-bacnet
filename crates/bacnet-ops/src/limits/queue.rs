@@ -22,7 +22,9 @@
 //! comes and no other waits for it, and no place stays empty for a debt. Both
 //! rates count for themselves. A unit that a younger one went before has its
 //! turn at places that are owed too, or it could wait without an end (#3290).
-//! [`State::choose`] has the order.
+//! So could a request that takes no turn, on a network that units keep free
+//! of others: one that a new unit there went before goes before the next
+//! (#3297). [`State::choose`] has the order.
 //!
 //! **Renewals** of subscriptions have three of four of the others' places
 //! while more wait ([`renewals`](super::renewals), #3241).
@@ -255,6 +257,9 @@ struct Lane {
     /// are such did so but these, which came since.
     gives_way: bool,
     fresh: Vec<Key>,
+    /// The last number given out as a new unit went here, until one that takes
+    /// no turn goes: those of them with a lower one were there then.
+    passed: Option<u64>,
 }
 
 /// Those of `keys` that wait as `rank`, in order.

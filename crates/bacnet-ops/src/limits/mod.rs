@@ -430,7 +430,9 @@ impl RequestLimits {
     /// is, and so takes no turn: the caller's token, then the rate of the
     /// `network` it goes to, if that is a single one, and the global rate. It
     /// waits for no device and for no path, so a device that doesn't answer
-    /// holds up none of these. A request to a device takes a
+    /// holds up none of these. On a network behind a router or with a rate of
+    /// its own, new units go before it, but no second one while it is the
+    /// first of these that waits there. A request to a device takes a
     /// [`turn`](Self::turn), and a later one in the same turn takes it
     /// [`again`](Self::again).
     ///
@@ -580,6 +582,9 @@ mod overtaken_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod turnless_tests;
 
 #[cfg(test)]
 mod unit_circle_tests;

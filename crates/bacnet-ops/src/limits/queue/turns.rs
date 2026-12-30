@@ -409,6 +409,10 @@ impl State {
         let before = match choice {
             None => u64::MAX,
             Some(choice) if choice.at > now => return false,
+            Some(Choice {
+                for_unit: Some(number),
+                ..
+            }) => number,
             Some(choice) => match self.entries.get(&choice.id) {
                 Some(entry) if entry.key.rank == Rank::First => entry.key.number,
                 Some(entry) if entry.key.rank.is_units() => return false,
@@ -736,8 +740,14 @@ impl State {
         if let (Some(path), Some(gate)) = (lane.path.as_deref_mut(), &entry.gate) {
             path.takes(id, key.rank, gate, now);
         }
-        if key.rank == Rank::First {
-            self.overtakes(key);
+        match key.rank {
+            Rank::First => {
+                self.overtakes(key);
+                let last = self.last;
+                self.lane(network).passed = Some(last);
+            }
+            Rank::Free => self.lane(network).passed = None,
+            _ => {}
         }
         self.meter.went(now, entry.agent);
         let chosen = self.chosen.take();

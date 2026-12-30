@@ -26,6 +26,9 @@ pub(super) struct Choice {
     pub(super) before: Option<u64>,
     /// Units owe the place, and somebody may have it who is none's.
     pub(super) owed: bool,
+    /// The number of the new unit that would have it, but for one that takes
+    /// no turn and [goes before that](Lane::before_a_unit).
+    pub(super) for_unit: Option<u64>,
 }
 
 /// For a unit that is next on its network, who goes: itself, or one that is
@@ -130,6 +133,16 @@ impl Lane {
     /// Whether its next unit keeps it free of others.
     fn is_kept(&self) -> bool {
         self.path.is_some() || !self.rate.interval.is_zero()
+    }
+
+    /// The first that takes no turn, if it goes before the next new unit
+    /// there: one was before it already. It is never next on the path, and
+    /// the unit keeps the network free of it, so units that follow each other
+    /// could keep it out without an end (#3297). Not where all wait in one
+    /// line, at the global rate alone, as nobody is kept out there.
+    fn before_a_unit(&self) -> Option<Key> {
+        let passed = self.passed.filter(|_| self.is_kept())?;
+        self.head(Rank::Free).filter(|key| key.number <= passed)
     }
 
     /// The first that is no unit's and goes on the path, by the turns there:
@@ -344,6 +357,10 @@ impl State {
     /// The unit that is next keeps its network free, and so does each that a
     /// younger one went before: others there go only if nobody elsewhere
     /// can. And who holds a unit back on its network goes in its place.
+    ///
+    /// So does one that takes no turn, if a new unit went before it there: it
+    /// waits for one of them at the most, and of several one goes before each
+    /// (#3297).
     pub(super) fn choose(&self, now: Instant) -> Option<Choice> {
         let mut found: Vec<Found> = Vec::new();
         let all = self.all.due().unwrap_or(now).max(now);
@@ -408,13 +425,25 @@ impl State {
             let of_it = |found: &&Found| found.others.is_some_and(|others| others.first() == key);
             found.iter().find(of_it)?.lets
         };
-        who.map(instead).map(|key| Choice {
+        let who = who.map(instead)?;
+        let turnless = self.before_the_unit(who);
+        let key = turnless.unwrap_or(who);
+        Some(Choice {
             id: key.id,
             rank: key.rank,
             at: soonest,
             before: before(key),
             owed,
+            for_unit: turnless.map(|_| who.number),
         })
+    }
+
+    /// The one without a turn that goes in the place of `who`, if that is the
+    /// first of a new unit.
+    fn before_the_unit(&self, who: Key) -> Option<Key> {
+        let entry = self.entries.get(&who.id);
+        let entry = entry.filter(|_| who.rank == Rank::First)?;
+        self.lanes.get(&entry.network)?.before_a_unit()
     }
 
     /// Of `all` that are no unit's and could go, who does: a renewal or

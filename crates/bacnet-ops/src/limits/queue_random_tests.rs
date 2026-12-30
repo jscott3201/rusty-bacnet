@@ -19,7 +19,9 @@ use crate::watch::test_cases::by_case;
 
 mod judge;
 
-use self::judge::{judge_ends, judge_order, judge_places, judge_turns, judge_waits};
+use self::judge::{
+    judge_ends, judge_order, judge_places, judge_turnless, judge_turns, judge_waits,
+};
 
 /// How long the tasks of a seed run.
 const RUN: Duration = Duration::from_secs(120);
@@ -51,6 +53,8 @@ enum Kind {
     Own,
     /// A hub's, to a device that answered.
     Watch,
+    /// One to its network and to no device, as a Who-Is: it takes no turn.
+    Turnless,
     /// Of a subscription, by when it is urgent and when that ends.
     Renewal(Instant, Instant),
 }
@@ -123,7 +127,7 @@ async fn request(
         }
     }
     let device = at(asked.network, asked.device);
-    let kind = asked.kind;
+    let (kind, network) = (asked.kind, asked.network);
     let index = {
         let mut books = books.locked();
         books.push(asked);
@@ -135,7 +139,11 @@ async fn request(
         number: None,
     };
     let turn = match kind {
-        Kind::Watch => limits.hub_turn(&device, hub).await?,
+        Kind::Watch => Some(limits.hub_turn(&device, hub).await?),
+        Kind::Turnless => {
+            limits.without_turn(Some(network)).await?;
+            None
+        }
         Kind::Renewal(urgent, ends) => {
             let number = limits.number();
             let renewal = Renewal {
@@ -146,12 +154,15 @@ async fn request(
             let gate = limits.device_gate(&device);
             // As the client does, which has a timer of its own.
             let wait = tokio::time::timeout_at(ends, limits.renewal(renewal, &gate));
-            wait.await.ok().flatten().ok_or(TogetherError::TimeOver)?
+            Some(wait.await.ok().flatten().ok_or(TogetherError::TimeOver)?)
         }
-        _ => limits.turn(&device).await?,
+        _ => Some(limits.turn(&device).await?),
     };
     books.locked()[index].went = Some(Instant::now());
-    tokio::time::sleep(answer).await;
+    // Without a turn nothing is held until it is answered.
+    if turn.is_some() {
+        tokio::time::sleep(answer).await;
+    }
     drop(ends);
     drop(turn);
     Ok(())
@@ -468,6 +479,56 @@ async fn renewals_and_others_have_their_turns_on_any_network() {
         }
         judge_waits(&asked, end, &what);
     }
+}
+
+/// Requests without a turn beside all others, on networks that units keep free
+/// of them: behind routers, and at a rate of the network's own. One that a new
+/// unit there went before goes before the next (#3297), and nobody else waits
+/// for long.
+#[tokio::test(start_paused = true)]
+async fn one_without_a_turn_waits_for_one_unit_there() {
+    let mut judged = 0;
+    let runs = seeds(SEEDS);
+    for seed in runs.clone() {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 3);
+        let mut tasks = Vec::new();
+        for (network, kind, most) in [
+            (0, Kind::First, 4),
+            (0, Kind::Own, 6),
+            (0, Kind::Turnless, 3),
+            (5, Kind::First, 4),
+            (5, Kind::Own, 3),
+            (5, Kind::Watch, 6),
+            (5, Kind::Turnless, 4),
+            (6, Kind::First, 3),
+            (6, Kind::Own, 3),
+            (6, Kind::Turnless, 3),
+        ] {
+            tasks.extend(vec![(network, kind); rng.below(most) as usize]);
+        }
+        let plan = plan(&mut rng);
+        let subscriptions = subscriptions(&mut rng, plan, &[&[], &[(0, 10), (5, 10), (6, 3)]]);
+        let local = [0, 5][rng.below(2) as usize];
+        let limits = RequestLimits::new(10).with_network_rates(0, [(0, local), (6, 2)]);
+        let end = Instant::now() + RUN;
+        let asked = run_with(limits, &tasks, Some(subscriptions), plan, &mut rng, RUN).await;
+        let of = |network| match network {
+            0 if local > 0 => SECOND / local,
+            6 => ms(500),
+            _ => Duration::ZERO,
+        };
+        let what = format!("seed {seed}");
+        judge_places(&asked, ms(100), of, &what);
+        judge_ends(&asked, &what);
+        for network in [0, 5, 6].into_iter().filter(|n| *n != 0 || local > 0) {
+            judge_turns(&asked, network, &what);
+            judged += judge_turnless(&asked, network, &what);
+        }
+        judge_waits(&asked, end, &what);
+    }
+    // The judge had enough to say.
+    let runs = (runs.end - runs.start) as usize;
+    assert!(judged > 10 * runs, "{judged}");
 }
 
 /// One load on the local network, behind a router and behind one to a slow
