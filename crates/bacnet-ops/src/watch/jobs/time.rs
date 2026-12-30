@@ -69,10 +69,11 @@ pub(in crate::watch) enum InPoll {
 /// What came of the time in a poll, `None` if it wasn't asked: its row, taken
 /// from the `rows` read, or what became of its request, as the riders
 /// `refused` and what was `found` of an unanswered one say. It is of the device
-/// that the same answer names or proves.
+/// that the same answer names or proves. A device that turned out to take no
+/// ReadPropertyMultiple, by `rpm`, wasn't asked for it.
 pub(super) fn in_poll(
     rows: &mut Vec<(u32, Result<Vec<RawRow>, Missing>)>,
-    refused: &[Rider<u32>],
+    (refused, rpm): (&[Rider<u32>], bool),
     found: Option<&Found<u32>>,
 ) -> Option<InPoll> {
     if let Some(at) = rows.iter().position(|(key, _)| *key == TIME_ROW) {
@@ -83,10 +84,12 @@ pub(super) fn in_poll(
         });
     }
     if let Some(rider) = refused.iter().find(|rider| rider.key == TIME_ROW) {
-        return Some(match rider.blamed {
-            true => InPoll::Refused,
-            false => InPoll::Lost,
-        });
+        let lost = rpm.then_some(InPoll::Lost);
+        return if rider.blamed {
+            Some(InPoll::Refused)
+        } else {
+            lost
+        };
     }
     let lost = found.is_some_and(|found| found.asked_for(&TIME_ROW));
     lost.then_some(InPoll::Lost)

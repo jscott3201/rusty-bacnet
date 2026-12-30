@@ -788,7 +788,8 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         .as_ref()
         .and_then(|rows| rows.as_deref().ok())
         .and_then(named);
-    let time = time::in_poll(&mut read_rows, &refused, found.as_ref());
+    let takes = (&refused[..], !client.refused_rpm(address));
+    let time = time::in_poll(&mut read_rows, takes, found.as_ref());
     // Answered with no instance (an error, or left out), or its batch
     // failed with it and was asked again without it.
     let unnamed = match &identity {

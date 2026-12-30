@@ -15,7 +15,7 @@ const DAY: i64 = 24 * 60 * 60 * 100;
 
 /// A device's Time_Of_Device_Restart, as it was read.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Reading {
+pub(in crate::watch) enum Reading {
     /// In one of the property's three forms.
     At(BACnetTimeStamp),
     /// Its octets, which are none of them. Others tell of a restart all the

@@ -102,6 +102,7 @@ use crate::client::batch::proof::Proved;
 use crate::client::unreachable;
 use crate::device::DeviceAddress;
 use job::Job;
+pub(super) use restarts::Reading;
 
 /// How often the scheduler looks at renewals and what is due.
 const TICK: Duration = Duration::from_millis(250);
@@ -416,7 +417,12 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Take in points handed to the device.
     fn arrive(&mut self, arrivals: Vec<Arrival>) {
-        for Arrival { shared, running } in arrivals {
+        for arrival in arrivals {
+            let Arrival {
+                shared,
+                running,
+                restarted,
+            } = arrival;
             let process = shared.process;
             let row = Row {
                 shared,
@@ -435,6 +441,9 @@ impl<T: TransportPort + 'static> Device<T> {
             };
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
+            if let Some(restarted) = restarted {
+                self.came_with(process, restarted);
+            }
             self.arrived_silent(process);
         }
     }

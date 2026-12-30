@@ -51,13 +51,8 @@ pub(super) struct Answers {
 
 impl Answers {
     /// Whether the polls may ask for the time.
-    fn rides(&self) -> bool {
+    pub(super) fn rides(&self) -> bool {
         self.out.is_none()
-    }
-
-    /// Until when it isn't asked at all, `now` being before that.
-    pub(super) fn waits(&self, now: Instant) -> bool {
-        self.out.is_some_and(|until| until > now)
     }
 
     /// The device gave it, in a poll if `polled`.
@@ -110,39 +105,63 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// What came of the time in a poll, whose answer named or proved device
-    /// `instance`, or none, so that it is nobody's; `there` when the device answered since a request of it went
-    /// unanswered, or none did.
+    /// `instance`, or none, so that it is nobody's. After a request that went
+    /// unanswered, `there` says whether the device answered what followed, if
+    /// it was asked anything.
     pub(in crate::watch::device) fn time_polled(
         &mut self,
         time: Option<InPoll>,
         instance: Option<u32>,
-        there: bool,
+        there: Option<bool>,
     ) {
-        let answers = &mut self.restarts.answers;
         match (time, instance) {
             (Some(InPoll::At(raw)), Some(instance)) => {
-                answers.given(true);
+                self.restarts.cues.served();
+                self.restarts.answers.given(true);
                 self.took_time(instance, &raw, ToldBy::Poll);
             }
-            (Some(InPoll::Refused), _) => answers.refused(),
-            (Some(InPoll::Lost), _) if there => answers.lost_in_poll(),
-            _ => {}
+            (Some(InPoll::At(_)), None) => self.cue_lost(false),
+            // Alone the device may give it.
+            (Some(InPoll::Refused), _) => {
+                self.cue_lost(false);
+                self.restarts.answers.refused();
+            }
+            (Some(InPoll::Lost), _) => {
+                self.cue_lost(there == Some(false));
+                if there == Some(true) {
+                    self.restarts.answers.lost_in_poll();
+                }
+            }
+            (None, _) => {
+                self.restarts.cues.unasked();
+                if self.calls.called {
+                    self.restarts.cues.own();
+                }
+            }
         }
     }
 
-    /// When the time that the polls leave out is asked alone, if they would
-    /// ask for it otherwise.
-    pub(in crate::watch::device) fn time_due(&self) -> Option<Instant> {
+    /// Whether a poll says which device answers it, so that it may ask for
+    /// the time beside that.
+    pub(super) fn polls_name_device(&self) -> bool {
         let client = &self.inner.client;
         let named = || self.line.may_name() && !client.wildcard_refused(&self.address);
-        let polls = self.reads_any() && !client.refused_rpm(&self.address);
+        !client.refused_rpm(&self.address) && (self.exact.is_some() || named())
+    }
+
+    /// When the time that the polls leave out is asked alone, if they would
+    /// ask for it otherwise, or a cue waits for it.
+    pub(in crate::watch::device) fn time_due(&self) -> Option<Instant> {
         let due = self.restarts.answers.out?;
-        (polls && (self.exact.is_some() || named()) && self.watched().is_some()).then_some(due)
+        let polls = || self.reads_any() && self.polls_name_device();
+        let wanted = self.restarts.cues.any() || polls();
+        (wanted && self.watched().is_some()).then_some(due)
     }
 
     /// The job that reads the time alone in the gap after a poll.
     pub(in crate::watch::device) fn time_job(&mut self) -> Option<Job> {
         let instance = self.watched()?;
+        self.restarts.cues.asked();
         Some(self.read_time((instance, ToldBy::Poll), true))
     }
 
@@ -185,12 +204,14 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The time asked alone went unanswered, and the device answered
     /// something else since.
     pub(super) fn time_unheard(&mut self) {
+        self.cue_lost(false);
         self.restarts.answers.lost_alone();
     }
 
     /// The client failed the read of the time alone, or the probe after it:
     /// that says nothing of the device.
     pub(super) fn time_failed(&mut self) {
+        self.cue_lost(false);
         let first = self.inner.options.poll_backoff.first;
         self.restarts.answers.again(first);
     }

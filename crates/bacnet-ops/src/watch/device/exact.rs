@@ -810,7 +810,6 @@ impl<T: TransportPort + 'static> Device<T> {
             if !notes.announced.is_empty() || notes.missed || restarted {
                 self.cue();
             }
-            return;
         }
         if let Some(told_by) = says {
             self.restart_cue(instance, told_by);

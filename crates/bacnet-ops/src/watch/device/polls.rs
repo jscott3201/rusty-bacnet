@@ -217,6 +217,7 @@ impl<T: TransportPort + 'static> Device<T> {
             by: now,
         };
         self.calls.polled = due.iter().map(|row| row.key).collect();
+        self.restarts.polls();
         self.checking = (!processes.is_empty()).then_some(Checking { asked, processes });
         let poll = jobs::Poll {
             rows: due,
@@ -299,7 +300,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         // Before the values, so that a point has one update of both.
         let device = self.slot.exact.or(polled.answered);
-        let is_there = there == Some(true) && unproven.is_none();
+        let is_there = there.filter(|there| !there || unproven.is_none());
         self.time_polled(polled.time.take(), device, is_there);
         let seq = &self.inner.registry.seq;
         let Polled {

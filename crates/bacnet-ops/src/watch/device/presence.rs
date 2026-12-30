@@ -578,6 +578,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.starts_whole();
         self.line.hold();
         self.schedule.idle();
+        self.restarts.answers_again();
         for row in self.rows.values_mut() {
             row.alone.proven();
             row.alone.cut = row.cut_off();

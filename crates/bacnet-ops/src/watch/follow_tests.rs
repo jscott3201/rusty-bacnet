@@ -57,6 +57,45 @@ async fn a_device_that_comes_back_is_followed_back() {
     lab.stop().await;
 }
 
+/// The device restarted as it moved, or didn't. Its time goes along with the
+/// following point, so that is told of a restart once the device is asked at
+/// station 3 (#3233). So it is if another point was there before it, which
+/// taught the hub the time.
+#[tokio::test(start_paused = true)]
+async fn a_restart_on_the_way_is_told_at_the_new_address() {
+    for (time, count) in [(1, None), (2, Some(1))] {
+        for known in [false, true] {
+            let what = format!("{time}, known there: {known}");
+            let mut lab = Lab::timed(Handle::Follows, Some(1)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            lab.bus.restart_time(3, Some(time));
+            lab.servers.push(server(lab.bus.port(3), N, "moved").await);
+            let mut there = None;
+            if known {
+                let device = lab.client.device(at(3)).await.unwrap();
+                let watch = lab.client.watch([device.point("ai:1").unwrap()]);
+                let watch = there.insert(watch.unwrap());
+                until(watch, |u| u.state == State::Subscribed).await;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            lab.bus.i_am(3, N);
+            lab.bus.silence(2);
+            lab.tell(3);
+            let moved = |u: &Update| u.moved.is_some() && u.state == State::Subscribed;
+            let mut last = until(&mut lab.watch, moved).await;
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                last = ready(&mut lab.watch).unwrap_or(last);
+            }
+            let told = last.restarted.map(|restarted| restarted.count);
+            assert_eq!(told, count, "{what}");
+            lab.bus.unsilence(2);
+            drop(there);
+            lab.stop().await;
+        }
+    }
+}
+
 /// After its move the device goes quiet at station 3 too: the point is
 /// unreachable there, where it was followed to, and goes on there when the
 /// device answers again.
