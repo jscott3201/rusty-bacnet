@@ -11,6 +11,7 @@ use super::super::bare::{add, bare, lab, subscribed};
 use super::super::{Device, Done, Holder, Job, Mode, Op};
 use super::{Exact, Renewal, Renewals};
 use crate::client::contact::Contact;
+use crate::watch::hub::WatchOptions;
 use crate::watch::jobs::CancelEnd;
 use crate::watch::shared::{DeviceSlot, Running};
 use crate::watch::slot::Notes;
@@ -112,6 +113,54 @@ async fn the_next_poll_is_one_that_reads() {
     device.rows.remove(&2);
     device.went_silent("no answer");
     assert_eq!(device.next_poll(now), Some(now), "cut off");
+    drop(device);
+    lab.stop().await;
+}
+
+/// A check read that was due before the next poll goes with that poll and no
+/// sooner, so a proof is left to the poll's instant and not to one gone by.
+#[tokio::test(start_paused = true)]
+async fn a_check_that_is_overdue_counts_from_the_next_poll() {
+    let minute = Duration::from_secs(60);
+    let lab = Lab::start(WatchOptions {
+        check_every: Some(minute),
+        ..WatchOptions::default()
+    })
+    .await;
+    let mut device = bare(&lab);
+    subscribed(&lab, &mut device, 1).await;
+    let start = Instant::now();
+    device.rows.get_mut(&1).unwrap().checked = Some(start);
+    device.schedule.started(start, false);
+    device.schedule.ended(start, minute / 2);
+    assert_eq!(device.next_poll(start), Some(start + minute), "the check");
+    // The polls are further apart than the checks.
+    device.schedule.ended(start + minute / 2, minute);
+    assert_eq!(device.next_poll(start), Some(start + minute * 3 / 2));
+    drop(device);
+    lab.stop().await;
+}
+
+/// The proof that a refused renewal wants goes at once, also while the one for
+/// an accepted renewal is left to a poll.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_has_its_proof_while_another_is_left_to_a_poll() {
+    let lab = lab(None).await;
+    let mut device = bare(&lab);
+    device.exact = Exact::of(1);
+    add(&mut device, 1, 1, Mode::Polled);
+    let now = Instant::now();
+    let (since, late) = (now, now);
+    let accepted = Renewal {
+        since,
+        job: 0,
+        late,
+    };
+    let exact = device.exact.as_mut().unwrap();
+    exact.renewals.look(Some(accepted), now);
+    assert!(!device.proof_due(now), "left to the poll that is due");
+    assert!(!device.exact.as_mut().unwrap().refusal_counts(2));
+    assert!(device.proof_due(now), "the refusal's goes alone");
     drop(device);
     lab.stop().await;
 }

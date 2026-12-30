@@ -15982,7 +15982,10 @@ different times, so not each renewal has a proof of its own. Where nothing is
 polled, an exchange shows after a lifetime less the margin as a rule, about 4
 minutes by default, and later if the renewals wait for the request rate. A proof
 that is left to a poll or a check read shows it later by the time of that one
-request at the most.
+request at the most where the instance is alone at its address. Beside a silent
+instance there, that poll may wait for the silent one's probe as any request
+does, the hourly one with all attempts included: built by hand it was 46 s
+later, and about twice the time of one request is what to count on.
 
 What this costs, and what it doesn't catch:
 
