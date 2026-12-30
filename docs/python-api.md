@@ -624,7 +624,22 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   there, or from a handle made from its instance. Another device answering
   at the address is reported (`"gone"`, `"replaced"`, with `why.watched`
   and `why.found`), and nothing from it is ever taken for the point; the
-  point comes back if its device answers there again.
+  point comes back if its device answers there again. That goes by what the
+  device there names itself: one that was there before the watch started, or
+  that refuses to say which it is, is taken as the point's.
+- `ahu.watch(points, instance=1234)`, on a handle made from an address,
+  watches device 1234 at that address and no other (#3234). Every read asks
+  for the proof too, the Object_Identifier of that instance's own Device
+  object, and a value without it is dropped; a notification counts only if it
+  names the instance. While another device answers there every point is
+  `"unreachable"` (`why.kind == "replaced"`; `why.found` is None if that
+  device doesn't say which it is) with no value, never `"gone"`, and goes on by
+  itself once device 1234 is back: it is asked for after the poll interval,
+  then after twice as long each time, up to a minute, and sooner after an I-Am
+  there. The proof costs no request where the device
+  takes ReadPropertyMultiple, else two a poll; a watch with `instance` and one
+  without, of the same address, are polled apart and share no subscription.
+  Two exchanges within one poll by ReadProperty aren't noticed.
 - Cancelling a step loses no update: one on its way when the cancel
   landed comes first next time. Concurrent steps complete one at a time,
   each with the next update.
@@ -632,12 +647,15 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   no points, more than 4096, `ALL`, `REQUIRED` or `OPTIONAL`, a
   `lifetime_ms` that isn't 1000 to 28800000 in whole seconds, a
   `poll_interval_ms` outside 1000 to 3600000, anything but an int for
-  either, or a `subscribe` that isn't a bool. On await: what any call
+  either, a `subscribe` that isn't a bool, or an `instance` that isn't an int
+  from 0 to 4194302 (every device answers for 4194303) or is given for a handle
+  that follows its own. On await: what any call
   raises on a stopped client, `BacnetLookupError` for a following handle
   whose device can't be placed, and `RuntimeError` past 256 settings.
   Nothing is sent until the watch starts.
 - `.address` (where the device answered when the watch was made),
-  `.follows`, `.points` (`(object, property, array_index)` tuples, added
+  `.follows`, `.instance` (the one it was given or follows, or None),
+  `.points` (`(object, property, array_index)` tuples, added
   ones last), `.lifetime_ms`, `.poll_interval_ms`, `.subscribe`, `.folded`,
   `.closed`, `len()`.
 
@@ -673,10 +691,10 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `"full"` | `.error` | The device's subscription table was full; asked again after a backoff |
 | `"lapsed"` | `.error` (or None) | A renewal failed; asked again after a backoff |
 | `"missing"` | | No router to the device's remote network is known, nor ever was as the point was watched; a device that was reached before keeps its points' reasons |
-| `"foreign-sender"` | `.sender` | Its notifications name device `sender`, which can't be told from another device at the address; polled |
+| `"foreign-sender"` | `.sender` | Its notifications name device `sender`, which can't be told from another device at the address; polled, and by a watch given an `instance` subscribed again after a backoff |
 | `"moved"` | `.to` | The device answers at `to` now: a watch of one address gives the point up |
-| `"replaced"` | `.watched`, `.found` | Device `found` answers at the address now, not `watched`: a watch of one address gives the point up; a following watch is `"unreachable"` while it looks for its device |
-| `"unconfirmed"` | | A following watch's device doesn't name itself at its address when asked, so nothing it answers is taken. It is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another; watch a device that never does by its address |
+| `"replaced"` | `.watched`, `.found` (or None) | Device `found` answers at the address now, not `watched` (None for one that doesn't say which it is): a watch of one address gives the point up; a following watch is `"unreachable"` while it looks for its device, and one given an `instance` until that device is back |
+| `"unconfirmed"` | | A following watch's device doesn't name itself at its address when asked, so nothing it answers is taken. It is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another; watch a device that never does by its address. Or the device at the address of a watch given an `instance` didn't say whether it is that one: it is asked again with the next poll |
 
 #### `WatchMove`
 

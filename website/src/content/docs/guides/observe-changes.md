@@ -29,6 +29,12 @@ Use an explicit subscriber process identifier and keep the client alive while co
 
 A reply to a direct read and a later notification can exercise different address, lifetime, and firewall conditions. Recheck remote subscription state, the client's advertised/reachable endpoint, device support, and whether the process has restarted.
 
+## Where another device may take the address
+
+A watch of the high-level client (`device.watch(["ai:1"])` in Python, `Client::watch` in Rust) subscribes, renews and polls for you. Made for an address, it takes the device that is there when it starts, whichever that is. From the next release it can name the device as well: `device.watch(["ai:1"], instance=1234)` in Python, `device.point("ai:1")?.exactly(1234)?` in Rust.
+
+Such a watch takes values from device 1234 at that address only. Each read also asks the device to confirm its instance, and a value without that confirmation is dropped. While another device answers there, every point is unreachable and has no value; the points go on by themselves once device 1234 is back. Use it where a controller may be exchanged, or its address given to another, and a value of the wrong device would do harm. It also works for a device that refuses to say which instance it is.
+
 ## Before using COV for telemetry
 
 Define how your application represents missing data, detects stale values, handles reconnection, and re-establishes subscriptions. Qualify the selected device and network rather than assuming every implemented service works identically on every controller.

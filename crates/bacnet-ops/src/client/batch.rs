@@ -16,12 +16,16 @@
 //! #3188), to tell a silent device from one silent object or a request too
 //! large; the other reads end there.
 //!
+//! A read may carry the proof that the device is the one of an instance, and
+//! then gives no value without it ([`proof`], #3234).
+//!
 //! [`Device::read_many`]: crate::Device::read_many
 
 use std::collections::VecDeque;
 use std::future::Future;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use bacnet_client::client::outcome::Origin;
 use bacnet_client::client::{BACnetClient, Station};
@@ -32,6 +36,7 @@ use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
+use tokio::time::Instant;
 
 use super::contact::{self, in_turns};
 use super::tries::{Attempts, Tries};
@@ -42,7 +47,9 @@ use crate::limits::RequestLimits;
 
 pub(crate) mod isolate;
 mod matching;
+pub(crate) mod proof;
 pub(crate) use matching::is_element;
+use proof::{Open, Proof, Proved, Told, Unproven};
 
 /// Rows read by one ReadPropertyMultiple.
 pub(crate) const MAX_BATCH: usize = 16;
@@ -126,6 +133,14 @@ impl<K> BatchRow<K> {
     }
 }
 
+/// When an answer came, by the wall clock too.
+pub(crate) type When = (Instant, SystemTime);
+
+/// Now.
+pub(crate) fn when() -> When {
+    (Instant::now(), SystemTime::now())
+}
+
 /// A row the device's ReadPropertyMultiple answer left out: it holds
 /// nothing for any of the properties the row reads, or nothing that can be
 /// told to be theirs ([`matching`]).
@@ -176,14 +191,25 @@ pub(crate) struct Batched<K> {
     /// were asked again without them, whatever came of that (#2603), and the
     /// caller says when they may ride again (#2833).
     pub(crate) riders_refused: Option<Riders>,
+    /// The device answered, but the proof the read carries didn't hold
+    /// ([`proof`]), which ended the read: the rows after `rows` weren't
+    /// read, or not with a proof.
+    pub(crate) unproven: Option<Unproven>,
     /// The largest batch answered, in properties, its riders aside; 0 when
     /// none was.
     pub(crate) answered: usize,
     /// The rows of each ReadPropertyMultiple answered, by their places in
     /// the read: those asked for together.
     pub(crate) together: Vec<Range<usize>>,
+    /// When the last value came of a read that carries a proof, which may go
+    /// for longer: by ReadProperty the proof follows. `None` for any other,
+    /// which is over with its last answer.
+    pub(crate) came: Option<When>,
     /// The request that went unanswered, when that ended the read.
     unanswered: Option<Unanswered>,
+    /// The rows of `rows` that no proof came with or after yet, of a read
+    /// that carries one: none once the caller has it.
+    open: Option<Open>,
     /// Some rows were read by ReadPropertyMultiple.
     by_rpm: bool,
     /// Some rows were read by ReadProperty.
@@ -195,7 +221,8 @@ pub(crate) struct Batched<K> {
 struct Unanswered {
     /// The first row it asked for, its place in the read.
     from: usize,
-    /// How many rows it asked for, the riders included.
+    /// How many rows it asked for, the riders included; 0 when it asked for
+    /// the read's proof alone, for the rows from `from` on.
     rows: usize,
     /// A ReadPropertyMultiple; a ReadProperty of the row otherwise.
     rpm: bool,
@@ -215,9 +242,12 @@ impl<K> Batched<K> {
             too_large: false,
             cancelled: false,
             riders_refused: None,
+            unproven: None,
             answered: 0,
             together: Vec::new(),
+            came: None,
             unanswered: None,
+            open: None,
             by_rpm: false,
             by_rp: false,
         }
@@ -279,16 +309,12 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
     stop: &AtomicBool,
 ) -> Result<Batched<K>, Error> {
     let path = &path_to(client, device).await?;
-    read_within(
-        client,
-        (limits, None),
-        (device, path),
-        Room::default(),
-        rows,
-        rpm,
-        stop,
-    )
-    .await
+    let to = To {
+        device,
+        path,
+        proof: None,
+    };
+    read_within(client, (limits, None), to, Room::default(), rows, rpm, stop).await
 }
 
 /// How the requests of a read go: within these limits, and, for a watch
@@ -296,7 +322,19 @@ pub(crate) async fn read_until<K: Copy, T: TransportPort + 'static>(
 /// read of no hub's has the client's own, and nothing is learnt.
 type Sending<'a> = (&'a RequestLimits, Option<(&'a Tries, Attempts)>);
 
-/// [`read_until`] over `path`, in batches within the device's `room`.
+/// Where the requests of a read go.
+#[derive(Debug, Clone, Copy)]
+struct To<'a> {
+    device: &'a DeviceAddress,
+    path: &'a Station,
+    /// What proves that the device there is the one the rows are read of:
+    /// no row is given without it.
+    proof: Option<Proof>,
+}
+
+/// [`read_until`] over the path of `to` and with its proof, if it has one,
+/// in batches within the device's `room`. If the read ended with a request
+/// unanswered, its last rows may be open still ([`Batched::is_open`]).
 ///
 /// # Errors
 ///
@@ -304,13 +342,17 @@ type Sending<'a> = (&'a RequestLimits, Option<(&'a Tries, Attempts)>);
 async fn read_within<K: Copy, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     sending: Sending<'_>,
-    (device, path): (&DeviceAddress, &Station),
+    to: To<'_>,
     room: Room,
     rows: &[BatchRow<K>],
     mut rpm: bool,
     stop: &AtomicBool,
 ) -> Result<Batched<K>, Error> {
+    let device = to.device;
     let started_rpm = rpm;
+    let proves = to.proof.is_some();
+    // The proof held in this read already.
+    let mut held = !proves;
     let mut read = Batched::none();
     read.rows.reserve(rows.len());
     let mut batches: VecDeque<&[BatchRow<K>]> = batches(rows, room).collect();
@@ -327,8 +369,20 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
             .all(|row| row.one_by_one == 0 || row.is_whole(room.row));
         let again = std::mem::take(&mut stripped);
         if rpm && fits {
-            match rpm_batch(client, sending, (device, path), batch, origin_of(batch)).await {
-                Ok(rows) => {
+            let told = proof::batch(client, sending, to, batch, origin_of(batch)).await;
+            // It held in the answer, or alone after the device failed the
+            // batch as a whole.
+            let proven = match &told {
+                Ok(told) => matches!(told, Told::Rows(_)),
+                Err(error) => !unreachable(error) && !failed_locally(error),
+            };
+            if proven {
+                held = true;
+                read.holds();
+            }
+            match told {
+                Ok(Told::Rows(rows)) => {
+                    read.came = proves.then(when);
                     read.by_rpm = true;
                     if let Some(riders) = read.riders_refused.as_mut().filter(|_| again) {
                         riders.blamed = true;
@@ -337,6 +391,14 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                     read.together.push(from..from + batch.len());
                     read.rows.extend(rows);
                     continue;
+                }
+                Ok(Told::Unproven(unproven)) => {
+                    read.fails(unproven);
+                    break;
+                }
+                Ok(Told::ProofLost(error)) => {
+                    read.proof_lost(from, error);
+                    break;
                 }
                 Err(error) if unreachable(&error) => {
                     read.unanswered = Some(Unanswered {
@@ -351,10 +413,7 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                 // way. With nothing read the read fails; after that it ends
                 // with what it has, as for a device gone quiet.
                 Err(error) if failed_locally(&error) => {
-                    if read.rows.is_empty() {
-                        return Err(error);
-                    }
-                    read.stopped = Some(error);
+                    read.cut_off(error)?;
                     break;
                 }
                 // The riders may be why: asked again without them, so they
@@ -408,10 +467,19 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                 alone if fits || alone == 0 => alone,
                 _ => row.wanted.len(),
             };
-            let (rows, end) = one_by_one(client, sending, (device, path), (row, count), stop).await;
+            if !held && count > 0 {
+                let proved = proof::prove(client, sending, to, row.origin).await;
+                if !read.goes_on(proved, from + at)? {
+                    break 'batches;
+                }
+                held = true;
+            }
+            let came = &mut read.came;
+            let (rows, end) = one_by_one(client, sending, to, (row, count), stop, came).await;
             let some = !rows.is_empty();
             if some {
                 read.by_rp = true;
+                read.opens(from + at, proves);
                 read.rows.push((row.key, Ok(rows)));
             }
             match end {
@@ -428,11 +496,8 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
                     break 'batches;
                 }
                 Some(End::Failed(error)) => {
-                    if read.rows.is_empty() {
-                        return Err(error);
-                    }
                     read.partial = some;
-                    read.stopped = Some(error);
+                    read.cut_off(error)?;
                     break 'batches;
                 }
                 Some(End::Cancelled) => {
@@ -444,7 +509,12 @@ async fn read_within<K: Copy, T: TransportPort + 'static>(
         }
     }
     read.refused_rpm = started_rpm && !rpm;
-    Ok(read)
+    if read.stopped.is_none() && read.is_open() {
+        let origin = rows.last().and_then(|row| row.origin);
+        let proved = proof::prove(client, sending, to, origin).await;
+        read.goes_on(proved, rows.len())?;
+    }
+    Ok(read.settled())
 }
 
 /// `rows` in batches of at most [`MAX_BATCH`] rows and [`Room::batch`]
@@ -548,24 +618,31 @@ enum End {
 
 /// The first `count` properties of `row` by ReadProperty each: those read
 /// before the device stopped answering or `stop` was set, and which of the
-/// two ended it.
+/// two ended it. `came` is when the last did ([`Batched::came`]).
 async fn one_by_one<K, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     sending: Sending<'_>,
-    (device, path): (&DeviceAddress, &Station),
+    to: To<'_>,
     (row, count): (&BatchRow<K>, usize),
     stop: &AtomicBool,
+    came: &mut Option<When>,
 ) -> (Vec<RawRow>, Option<End>) {
     let mut rows = Vec::with_capacity(count);
     for &(property, index) in row.wanted.iter().take(count) {
         if stop.load(Ordering::Relaxed) {
             return (rows, Some(End::Cancelled));
         }
+        if let Some(value) = to.proof_value(row.object, (property, index)) {
+            // It came with the proof before.
+            *came = Some(when());
+            rows.push((property, Ok(value)));
+            continue;
+        }
         let request = || {
-            contact::goes_by(device, path);
-            client.read_property(path, row.object, property, index)
+            contact::goes_by(to.device, to.path);
+            client.read_property(to.path, row.object, property, index)
         };
-        let read = send(sending, device, row.origin, request).await;
+        let read = send(sending, to.device, row.origin, request).await;
         let value = match read {
             // The client's owned value becomes the row's without a copy.
             Ok(ack) => Ok(Bytes::from(ack.property_value)),
@@ -574,41 +651,58 @@ async fn one_by_one<K, T: TransportPort + 'static>(
             Err(error) => Err(PropertyError::from(error)),
         };
         rows.push((property, value));
+        if to.proof.is_some() {
+            *came = Some(when());
+        }
     }
     (rows, None)
 }
 
-/// One ReadPropertyMultiple for `batch`, one access specification per row,
-/// recorded as made by `origin`.
+/// One ReadPropertyMultiple for `batch`, one access specification per row
+/// after the proof's, if `to` has one, and recorded as made by `origin`: the
+/// rows, and whether the proof held in the same answer.
 async fn rpm_batch<K: Copy, T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     sending: Sending<'_>,
-    (device, path): (&DeviceAddress, &Station),
+    to: To<'_>,
     batch: &[BatchRow<K>],
     origin: Option<Origin>,
-) -> Result<Read<K>, Error> {
-    let specs = || {
-        let specs = batch.iter().map(|row| ReadAccessSpecification {
-            object_identifier: row.object,
-            list_of_property_references: row
-                .wanted
-                .iter()
-                .map(
-                    |&(property_identifier, property_array_index)| PropertyReference {
-                        property_identifier,
-                        property_array_index,
-                    },
-                )
-                .collect(),
-        });
-        specs.collect()
-    };
+) -> Result<(Proved, Read<K>), Error> {
     let request = || {
-        contact::goes_by(device, path);
-        client.read_property_multiple(path, specs())
+        contact::goes_by(to.device, to.path);
+        client.read_property_multiple(to.path, specifications(to.proof, batch))
     };
-    let ack = send(sending, device, origin, request).await?;
-    Ok(matching::matched(batch, ack.list_of_read_access_results))
+    let ack = send(sending, to.device, origin, request).await?;
+    let results = ack.list_of_read_access_results;
+    Ok(matching::matched(to.proof, batch, results))
+}
+
+/// What a ReadPropertyMultiple for `batch` asks for: `proof` first, which no
+/// row asks for again.
+fn specifications<K>(proof: Option<Proof>, batch: &[BatchRow<K>]) -> Vec<ReadAccessSpecification> {
+    let rows = batch.iter().filter_map(|row| {
+        let own = |asked: &&Asked| !proof.is_some_and(|proof| proof.reads(row.object, **asked));
+        let references: Vec<_> = row
+            .wanted
+            .iter()
+            .filter(own)
+            .map(
+                |&(property_identifier, property_array_index)| PropertyReference {
+                    property_identifier,
+                    property_array_index,
+                },
+            )
+            .collect();
+        (!references.is_empty()).then_some(ReadAccessSpecification {
+            object_identifier: row.object,
+            list_of_property_references: references,
+        })
+    });
+    proof
+        .map(Proof::specification)
+        .into_iter()
+        .chain(rows)
+        .collect()
 }
 
 #[cfg(test)]

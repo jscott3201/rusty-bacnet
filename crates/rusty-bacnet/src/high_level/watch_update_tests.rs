@@ -5,7 +5,7 @@
 
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{State, Why};
+use bacnet_ops::watch::{Binding, State, Why};
 
 use super::{PyWatchReason, state_name};
 
@@ -59,7 +59,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
     let error = "BACnet reject: unrecognized-service".to_owned();
     let mstp = DeviceAddress::local(&[9]).unwrap();
     let bip = DeviceAddress::local(&[192, 168, 1, 20, 0xBA, 0xC0]).unwrap();
-    let cases: [(Why, AddressStyle, Fields); 11] = [
+    let cases: [(Why, AddressStyle, Fields); 12] = [
         (
             Why::Refused(error.clone()),
             AddressStyle::Bip,
@@ -180,7 +180,7 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
         (
             Why::Replaced {
                 watched: 1234,
-                found: 1235,
+                found: Some(1235),
             },
             AddressStyle::Bip,
             (
@@ -191,6 +191,25 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
                 Some(1235),
                 None,
                 format!("device 1235 answers at {at} now, not device 1234"),
+            ),
+        ),
+        (
+            Why::Replaced {
+                watched: 1234,
+                found: None,
+            },
+            AddressStyle::Bip,
+            (
+                "replaced",
+                None,
+                None,
+                Some(1234),
+                None,
+                None,
+                format!(
+                    "another device answers at {at} now, not device 1234; it doesn't say which \
+                     it is"
+                ),
             ),
         ),
         (
@@ -210,11 +229,29 @@ fn every_reason_is_decoded_with_what_its_kind_carries() {
             ),
         ),
     ];
+    let alone = Binding::At(DeviceAddress::local(&[9]).unwrap());
     for (why, style, expected) in cases {
         assert_eq!(
-            fields(PyWatchReason::new(&why, at, style)),
+            fields(PyWatchReason::new(&why, &alone, at, style)),
             expected,
             "{why:?}"
         );
+    }
+    // What a device leaves open depends on what the point names.
+    let exactly = Binding::Exactly {
+        address: alone.address().unwrap().clone(),
+        instance: 1234,
+    };
+    let follows = Binding::Follows {
+        instance: 1234,
+        network: None,
+    };
+    for (device, says) in [
+        (follows, "doesn't name itself when asked"),
+        (exactly, "didn't say whether it is device 1234"),
+    ] {
+        let why = PyWatchReason::new(&Why::Unconfirmed, &device, at, AddressStyle::Bip);
+        assert_eq!(why.kind, "unconfirmed");
+        assert!(why.text.starts_with(&format!("the device at {at} {says}")));
     }
 }

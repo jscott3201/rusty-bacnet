@@ -136,7 +136,7 @@ fn a_snapshot_reads_as_the_row_source() {
                 poll,
                 Some(Why::Replaced {
                     watched: 1001,
-                    found: 1002,
+                    found: Some(1002),
                 }),
                 Some("device 1002 answers at mstp:9 now, not device 1001"),
             ),

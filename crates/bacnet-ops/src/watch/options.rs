@@ -181,9 +181,12 @@ pub struct WatchOptions {
     /// [`POLL_FLOOR`].
     pub poll_floor: Duration,
     /// How long a silent device waits for its next probe
-    /// ([`silent_after`](Self::silent_after)), and a point it doesn't answer
-    /// for before it is asked for alone again (#3188): by one request after a
-    /// poll, or, the first time, as soon as that ends before the next poll.
+    /// ([`silent_after`](Self::silent_after)), as does an address at which
+    /// another device answers than the one that points name there
+    /// ([`Binding::Exactly`](super::Binding::Exactly)); and a point a device
+    /// doesn't answer for before it is asked for alone again (#3188): by one
+    /// request after a poll, or, the first time, as soon as that ends before
+    /// the next poll.
     pub poll_backoff: Backoff,
     /// How many probes in a row a device must leave unanswered, each a small
     /// read of something else sent once after a request of the hub's went
@@ -224,13 +227,17 @@ pub struct WatchOptions {
     /// retries it is 12 s for each, more than that wait from the sixth on.
     pub silent_after: u8,
     /// After a subscription failed for want of an answer (rather than a
-    /// refusal), a renewal failed, or a check read found a subscription
-    /// silent, how long the point is polled before it is read and
-    /// subscribed again; never sooner than [`poll_floor`](Self::poll_floor).
+    /// refusal), a renewal failed, a check read found a subscription
+    /// silent, or the device of a point that names its instance with the
+    /// address named another sender, how long the point is polled before it
+    /// is read and subscribed again; never sooner than
+    /// [`poll_floor`](Self::poll_floor).
     /// A point found silent again, its device having sent nothing since but
     /// each subscription's first notification, waits the next wait: longer
     /// only if this backoff grows, which the default, a fixed 300 seconds,
-    /// doesn't.
+    /// doesn't. One whose device names another sender each time waits twice as
+    /// long each time, up to an hour, or up to `longest` if that is more. The
+    /// first wait is next once a notification has named the instance.
     pub retry_cov: Backoff,
     /// What a point does whose device no way was ever known to.
     pub missing: MissingDevice,
@@ -255,7 +262,9 @@ pub struct WatchOptions {
     /// and then by which the hub was asked to watch first. A subscription
     /// the device may still hold counts until a cancel of it is answered or
     /// its lifetime has passed: one asked for with no answer, one being
-    /// cancelled, one the hub stopped renewing. At least 1.
+    /// cancelled, one the hub stopped renewing. At least 1. An address may
+    /// hold more than that where its points name an instance: see
+    /// [`WatchSettings::max_subscriptions`](super::WatchSettings::max_subscriptions).
     pub max_subscriptions: Option<usize>,
     /// How often each subscribed point is read again beside its
     /// notifications (#3137), to see that its subscription still

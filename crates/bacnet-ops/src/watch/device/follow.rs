@@ -47,7 +47,7 @@ pub(super) fn follows_to(shared: &Shared, instance: u32, to: &DeviceAddress) -> 
             instance: followed,
             network,
         } => followed == instance && network.is_none_or(|network| network == to.network()),
-        Binding::At(_) => false,
+        Binding::At(_) | Binding::Exactly { .. } => false,
     }
 }
 
@@ -123,7 +123,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             if !going.is_empty() {
                 let contact = || Contact::of(inner.client.low_level(), to.clone());
-                let (slot, new) = table.device(to, contact);
+                let (slot, new) = table.device((to, None), contact);
                 slot.inbox().extend(going);
                 slot.wake.notify_one();
                 fresh = new.then_some(slot);

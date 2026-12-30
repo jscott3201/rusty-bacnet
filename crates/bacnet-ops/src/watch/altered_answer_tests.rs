@@ -490,7 +490,7 @@ async fn another_device_s_answer_is_not_the_watched_device_s() {
             let snapshot = lease.snapshot();
             let replaced = Why::Replaced {
                 watched: LAB,
-                found: 9,
+                found: Some(9),
             };
             assert_eq!(snapshot.why, Some(replaced), "{snapshot:?}");
             assert!(snapshot.rows.is_empty(), "{snapshot:?}");

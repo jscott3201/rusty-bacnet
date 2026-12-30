@@ -3677,7 +3677,8 @@ class Watch:
     address and its old one no longer answering as it, the points move
     there, each update saying so (``WatchUpdate.moved``) and where it is
     watched (``WatchUpdate.address``). An announcement alone moves nothing.
-    A watch of a handle made from an address stays there.
+    A watch of a handle made from an address stays there, and one given an
+    ``instance`` too takes nothing of another device there (#3234).
 
     It ends on ``close()``, when the object goes away, or on its client's
     ``stop()``, whichever comes first: ``__anext__`` raises
@@ -3708,6 +3709,13 @@ class Watch:
         """True when the watch follows its device's instance from address
         to address (a handle made from an instance), False when it watches
         one address."""
+        ...
+
+    @property
+    def instance(self) -> Optional[int]:
+        """The instance the watch takes values of only: the one it was
+        given for its address, or the one it follows. None for a watch of
+        an address alone."""
         ...
 
     @property
@@ -3997,14 +4005,18 @@ class WatchReason:
         at the address now, not ``watched``), either of which gives up a
         point of a watch of one address (a following watch is unreachable
         for ``"replaced"`` while it looks for its device, and follows a
-        move); ``"foreign-sender"`` (its notifications name device
+        move; one of an address and an ``instance`` is unreachable for it
+        until that device is back); ``"foreign-sender"`` (its notifications name device
         ``sender``, which can't be told from another device there, so it
-        is polled); ``"unconfirmed"`` (a following watch's device doesn't
+        is polled, and by a watch of an address and an ``instance``
+        subscribed again after a backoff); ``"unconfirmed"`` (a following watch's device doesn't
         name itself at its address when asked, so nothing it answers is
         taken; it is asked again later, no more than about an hour after
         its last answer, and the point starts once it does, at its new
         address if the device is found at another: watch a device that
-        never does by its address). ``"other"`` for a reason this version
+        never does by its address; or, for a watch of an address and an
+        ``instance``, the device there didn't say whether it is that one,
+        and is asked again with the next poll). ``"other"`` for a reason this version
         doesn't name."""
         ...
 
@@ -4023,14 +4035,15 @@ class WatchReason:
 
     @property
     def watched(self) -> Optional[int]:
-        """For ``"replaced"``: the instance an earlier answer named for the
-        point; else None."""
+        """For ``"replaced"``: the instance the watch names, or else an
+        earlier answer named for the point; else None."""
         ...
 
     @property
     def found(self) -> Optional[int]:
         """For ``"replaced"``: the instance the device at the address
-        answers for now; else None."""
+        names itself by now, or None if it doesn't say which it is; else
+        None."""
         ...
 
     @property
@@ -4607,6 +4620,7 @@ class Device:
             | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]
         ],
         *,
+        instance: Optional[int] = None,
         lifetime_ms: Optional[int] = None,
         poll_interval_ms: Optional[int] = None,
         subscribe: Optional[bool] = None,
@@ -4646,6 +4660,19 @@ class Device:
         reported (``"gone"``, ``why.kind == "moved"``), another device there
         too (``"replaced"``). An announcement alone moves nothing.
 
+        With ``instance`` (0 to 4194302; ``device.instance``, say), a watch
+        of a handle made from an address takes values from that device at
+        the address only (#3234): every read asks for the proof too, the
+        Object_Identifier of that instance's own Device object, and a value
+        without it is dropped. Without ``instance``, the device there when
+        the watch starts is the one watched, whichever it is. While another
+        device answers there every point is ``"unreachable"`` (``why.kind ==
+        "replaced"``) and has no value, and goes on by itself once the device
+        is back, asked for after the poll interval, then less often, up to a
+        minute apart; it is never ``"gone"``. The proof costs no request where
+        the device takes ReadPropertyMultiple, else two a poll. A watch of
+        the address with ``instance`` and one without share no subscription.
+
         The watch runs on its own until it ends: ``close()`` (or leaving
         ``async with``), the object going away, or the client's ``stop()``.
         Its iterator then raises ``StopAsyncIteration``, and its
@@ -4653,9 +4680,10 @@ class Device:
         answers. Raised: TypeError or ValueError for a bad argument when
         the call is made (one str, no points, more than 4096, ALL, REQUIRED
         or OPTIONAL, a ``lifetime_ms`` that isn't 1000 to 28800000 in
-        whole seconds, a ``poll_interval_ms`` outside 1000 to 3600000;
-        anything but an int for either, and anything but a bool for
-        ``subscribe``); on await what any call raises on a stopped client,
+        whole seconds, a ``poll_interval_ms`` outside 1000 to 3600000, an
+        ``instance`` that isn't 0 to 4194302 (every device answers for
+        4194303), or any for a handle that follows its own; anything but an int for
+        the three, and anything but a bool for ``subscribe``); on await what any call raises on a stopped client,
         and ``BacnetLookupError`` for a following handle whose device can't
         be placed, and ``RuntimeError`` when the client already runs
         watches of 256 different settings. Nothing is sent until the watch

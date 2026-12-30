@@ -20,7 +20,7 @@ fn station(n: u8) -> DeviceAddress {
 /// Device `n`'s contact on `hub`, which has no scheduler for it.
 fn contact<T: bacnet_transport::port::TransportPort>(hub: &Hub<T>, n: u8) -> Arc<Contact> {
     let new = || Contact::of(hub.inner.client.low_level(), station(n));
-    let (slot, _) = hub.inner.registry.table().device(&station(n), new);
+    let (slot, _) = hub.inner.registry.table().device((&station(n), None), new);
     Arc::clone(&slot.contact)
 }
 

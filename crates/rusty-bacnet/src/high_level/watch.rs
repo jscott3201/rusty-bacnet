@@ -43,6 +43,7 @@ use bacnet_ops::watch::{
 use bacnet_ops::{OpsError, PropertyRef};
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Lifecycle;
+use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -347,8 +348,44 @@ pub(super) fn points_arg(points: &Bound<'_, PyAny>) -> PyResult<Vec<PropertyRef>
     Ok(wanted)
 }
 
+/// An `instance` argument, of a handle that `follows` its own or not: the
+/// device that has to be at a pinned handle's address (#3234), an int from 0
+/// to 4194302. Every device answers for 4194303.
+pub(super) fn instance_arg(
+    instance: Option<&Bound<'_, PyAny>>,
+    follows: bool,
+) -> PyResult<Option<u32>> {
+    let Some(value) = given(instance) else {
+        return Ok(None);
+    };
+    if !value.is_instance_of::<PyInt>() || value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(format!(
+            "instance is an int, not {}",
+            value.get_type().name()?
+        )));
+    }
+    if follows {
+        return Err(PyValueError::new_err(
+            "instance is for a handle made from an address: this one follows its instance \
+             already, wherever it answers",
+        ));
+    }
+    let highest = ObjectIdentifier::MAX_ADDRESSABLE_INSTANCE;
+    let named = value
+        .extract::<u32>()
+        .ok()
+        .filter(|named| *named <= highest);
+    let refusal = || {
+        PyValueError::new_err(format!(
+            "instance is 0 to {highest}, not {value}: every device answers for {}",
+            ObjectIdentifier::WILDCARD_INSTANCE
+        ))
+    };
+    named.map(Some).ok_or_else(refusal)
+}
+
 /// `wanted` as the point the hub watches of the device `target` names (its
-/// address, or its instance followed): Present_Value by its object, as
+/// address, its instance followed, or both): Present_Value by its object, as
 /// `Device::point` names it.
 fn point_of(target: &Binding, wanted: &PropertyRef) -> Point {
     let watched = match (wanted.property, wanted.index) {
@@ -362,21 +399,27 @@ fn point_of(target: &Binding, wanted: &PropertyRef) -> Point {
     }
 }
 
-/// Watch `wanted` on the device `core` names, under the client's settings
-/// with `overrides` in their place: the handle, held with the client's
+/// Watch `wanted` on the device `core` names, only from device `instance` at
+/// its address if there is one, under the client's settings with `overrides`
+/// in their place: the handle, held with the client's
 /// lease while the watch is made and the client keeps it.
 pub(super) async fn open(
     core: Arc<Core>,
     wanted: Vec<PropertyRef>,
+    instance: Option<u32>,
     overrides: Overrides,
 ) -> PyResult<PyWatch> {
     let keeper = Arc::clone(&core);
     core.run(move |device, style| async move {
-        let points = wanted
-            .iter()
-            .map(|point| device.point(point))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| ops_err(error, style))?;
+        let target = match instance {
+            Some(instance) => Binding::Exactly {
+                address: device.address(),
+                instance,
+            },
+            None => device.binding(),
+        };
+        let points = wanted.iter().map(|point| point_of(&target, point));
+        let points: Vec<Point> = points.collect();
         let settings = overrides.over(device.client().watch_settings());
         // Inside the runtime, as the hub's tasks need; nothing awaited
         // from here until the client keeps the watch.
@@ -390,7 +433,7 @@ pub(super) async fn open(
             shared,
             tie,
             address: device.address().styled(style),
-            target: device.binding(),
+            target,
             points: Arc::new(Mutex::new(wanted)),
             settings,
             style,
@@ -503,8 +546,8 @@ pub(crate) struct PyWatch {
     shared: Arc<WatchShared>,
     tie: WatchTie,
     address: String,
-    /// What the points are bound to: the handle's address, or the instance
-    /// it follows (#2795).
+    /// What the points are bound to: the handle's address, alone or with an
+    /// instance (#3234), or the instance it follows (#2795).
     target: Binding,
     /// The points watched, in the order named, added ones last. Held
     /// across each change of the hub's, so the two agree.
@@ -545,6 +588,14 @@ impl PyWatch {
     #[getter]
     fn follows(&self) -> bool {
         matches!(self.target, Binding::Follows { .. })
+    }
+
+    /// The instance the watch takes values of only: the one it was given
+    /// for its address, or the one it follows. None for a watch of an
+    /// address alone.
+    #[getter]
+    fn instance(&self) -> Option<u32> {
+        self.target.instance()
     }
 
     /// The points watched, in the order named, added ones last, each once,

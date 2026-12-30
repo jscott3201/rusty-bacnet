@@ -67,7 +67,7 @@ use super::super::hub::Phase;
 use super::super::jobs::{self, Answer, Skipped};
 use super::super::{Binding, Why};
 use super::follow::follows_to;
-use super::identity::Pace;
+use super::pace::Pace;
 use super::slots::Lingering;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::device::DeviceAddress;
@@ -365,7 +365,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let Some(row) = self.rows.get_mut(&process) else {
             return;
         };
-        let Some(instance) = row.shared.point.device.instance() else {
+        let Some(instance) = row.shared.point.device.follows() else {
             return;
         };
         if row.removing || row.shared.is_stopped() {

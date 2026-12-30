@@ -137,6 +137,15 @@ pub struct WatchSettings {
     /// subscriptions goes by [`PointOptions::priority`](super::PointOptions::priority),
     /// then by which was watched first, and a slot let go passes to the next
     /// point in that order. At least 1.
+    ///
+    /// The number counts for each instance that points name with an address
+    /// ([`Binding::Exactly`](super::Binding::Exactly)), and apart for the
+    /// points that name the address alone. So one address may hold more than
+    /// that: if it is watched both with and without an instance; if several
+    /// instances are named there, as of a gateway that answers for each; and
+    /// for one lifetime after a device was exchanged for another, as the first
+    /// one's subscriptions may still be held there. A host that names several
+    /// at one address divides the number itself.
     pub max_subscriptions: Option<usize>,
     /// How often to read each subscribed point again, beside its
     /// notifications, to see that its subscription still notifies (#3137);

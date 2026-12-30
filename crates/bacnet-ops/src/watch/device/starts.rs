@@ -12,11 +12,12 @@ use super::super::Why;
 use super::super::hub::{Phase, Source};
 use super::super::jobs::{self, Asking, Outcome, Round, Skipped, Started};
 use super::super::notes::REFUSED_BEFORE;
-use super::super::shared::FirstSample;
+use super::super::shared::{FirstSample, Shared};
 use super::super::support::fills_table;
 use super::groups::Once;
 use super::presence::Silence;
 use super::{Device, Done, Job, Mode, Row};
+use crate::client::batch::when;
 use crate::client::{failed_locally, unreachable};
 use crate::format::PropertyError;
 use crate::limits::charged;
@@ -65,9 +66,9 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         row.starts(known);
         let shared = Arc::clone(&row.shared);
-        let address = self.address.clone();
+        let place = self.place();
         Some(self.job(async move {
-            let start = jobs::start(inner, shared, address, asking);
+            let start = jobs::start(inner, shared, place, asking);
             let started = charged(account, start).await;
             Done::Started(process, Box::new(started))
         }))
@@ -76,6 +77,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The start of `process` ended, as `started` says, having taken `took`
     /// from its first request.
     pub(super) fn started(&mut self, process: u32, mut started: Started, took: Duration) {
+        if let Some(why) = started.unproven {
+            return self.start_unproven(process, why, started);
+        }
         self.asked_along(started.naming, true);
         let size = started.size;
         self.search.answered(size);
@@ -119,6 +123,11 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         self.searched(process, answered && !mute);
         let retry_cov = self.inner.options.retry_cov;
+        let tries = match (&started.first, &started.outcome) {
+            (Some(Ok(_)), Outcome::Asked(Ok(_))) => self.tries(process, Instant::now() - took),
+            _ => None,
+        };
+        let is_shown = tries.is_none();
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
             return;
@@ -160,10 +169,13 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             return;
         }
-        let read_at = started
-            .read_at
-            .unwrap_or_else(|| (Instant::now(), std::time::SystemTime::now()));
+        let read_at = started.read_at.unwrap_or_else(when);
         let first_at = read_at.0;
+        // As of any read, but for one that proof and texts followed.
+        let came = match self.exact {
+            Some(_) => read_at,
+            None => when(),
+        };
         if read_first {
             row.alone.answered = Some(first_at);
         }
@@ -181,8 +193,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut lost = false;
         match first {
             Ok(rows) => {
-                *shared.lock().own_note() = None;
-                shared.read(seq, rows, false, Some(first_at));
+                *shared.lock().own_note() = tries;
+                shared.read(seq, rows, false, Some(first_at), came);
             }
             // Said below, with the others the poll finds so.
             Err(_) if silence == Some(Silence::Object) => lost = true,
@@ -214,10 +226,6 @@ impl<T: TransportPort + 'static> Device<T> {
             Outcome::Refused | Outcome::PollOnly | Outcome::Capped => false,
             Outcome::Asked(Ok(_)) | Outcome::NotAsked => true,
         };
-        let refused = match shared.increment {
-            Some(_) => Why::IncrementRefused,
-            None => Why::Refused,
-        };
         // `None` when nothing was asked: the first read had no answer.
         let refusal = match started.outcome {
             Outcome::Asked(Ok(managed)) => {
@@ -227,24 +235,19 @@ impl<T: TransportPort + 'static> Device<T> {
                 row.capped = false;
                 self.lingering.subscribed(process);
                 row.checked = Some(Instant::now());
-                {
-                    let mut entry = shared.lock();
-                    entry.snapshot.why = None;
-                    // Subscribed: a first read's error no longer stands.
-                    entry.failure = None;
+                if is_shown {
+                    shared.subscribed(seq);
                 }
-                shared.set_state(seq, Some(Source::Cov), Phase::Live, None);
                 self.subscribed();
                 if read_first {
                     self.answered_at(started.instance);
                 }
                 return;
             }
-            Outcome::Asked(Err(error)) if full => Some(Why::Full(error.to_string())),
             Outcome::Asked(Err(error)) if unanswered => Some(Why::NoAnswer(error.to_string())),
             // `Refused` only for the device's own no.
-            Outcome::Asked(Err(error)) => Some(refused(error.to_string())),
-            Outcome::Refused => Some(refused(REFUSED_BEFORE.to_string())),
+            Outcome::Asked(Err(error)) => Some(refusal(&shared, &error)),
+            Outcome::Refused => Some(refused(&shared, REFUSED_BEFORE.to_string())),
             Outcome::PollOnly => Some(Why::PollOnly),
             Outcome::Capped => Some(Why::Capped),
             Outcome::NotAsked => None,
@@ -286,6 +289,23 @@ impl<T: TransportPort + 'static> Device<T> {
         } else if read_first {
             self.answered_at(started.instance);
         }
+    }
+}
+
+/// Why the point of `shared` isn't subscribed: the device refused that, as
+/// `error` says.
+pub(super) fn refusal(shared: &Shared, error: &Error) -> Why {
+    match fills_table(error) {
+        true => Why::Full(error.to_string()),
+        false => refused(shared, error.to_string()),
+    }
+}
+
+/// The same, for a refusal that isn't for a full table.
+fn refused(shared: &Shared, error: String) -> Why {
+    match shared.increment {
+        Some(_) => Why::IncrementRefused(error),
+        None => Why::Refused(error),
     }
 }
 

@@ -853,7 +853,8 @@ device (#2795): once the watch's own reads find the device at another
 address and its old one no longer answering as it, the points move
 there, each update saying so (`WatchUpdate.moved`) and where it is
 watched (`WatchUpdate.address`). An announcement alone moves nothing.
-A watch of a handle made from an address stays there.
+A watch of a handle made from an address stays there, and one given an
+`instance` too takes nothing of another device there (#3234).
 
 It ends on `close()`, when the object goes away, or on its client's
 `stop()`, whichever comes first: `__anext__` raises
@@ -874,6 +875,7 @@ Properties:
 
 - `address: str`: Where the device answered when the watch was made, as text `BACnetClient.device` reads back. A watch of a handle made from an address keeps every point there; one of a handle made from an instance follows the device, and each update's `address` says where it answers now.
 - `follows: bool`: True when the watch follows its device's instance from address to address (a handle made from an instance), False when it watches one address.
+- `instance: Optional[int]`: The instance the watch takes values of only: the one it was given for its address, or the one it follows. None for a watch of an address alone.
 - `points: tuple[tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]], ...]`: The points watched, in the order named, added ones last, each once, as `(object, property, array_index)`: Present\_Value for a point named by its object alone.
 - `lifetime_ms: int`: Each subscription's lifetime, in milliseconds (whole seconds).
 - `poll_interval_ms: int`: The time from the start of one poll of the device to the start of the next, in milliseconds.
@@ -1011,11 +1013,11 @@ and `pickle`.
 
 Properties:
 
-- `kind: Literal['refused', 'poll-only', 'no-answer', 'unanswered', 'full', 'lapsed', 'missing', 'moved', 'replaced', 'foreign-sender', 'unconfirmed', 'other']`: The reason: `"refused"` (the device refused the subscription; not asked again), `"poll-only"` (the watch polls every point, `subscribe=False`), `"no-answer"` (the first read or the subscription went unanswered; for a point still subscribed, its device is silent), `"full"` (the device's subscription table was full) or `"lapsed"` (a renewal failed), each subscribed again after a backoff; `"unanswered"` (the device answers, but not for this point, which is unreachable and asked for alone, less often the longer it lasts, until it answers); `"missing"` (no router to a remote device's network is known, nor ever was as the point was watched); `"moved"` (the device answers at `to` now) or `"replaced"` (device `found` answers at the address now, not `watched`), either of which gives up a point of a watch of one address (a following watch is unreachable for `"replaced"` while it looks for its device, and follows a move); `"foreign-sender"` (its notifications name device `sender`, which can't be told from another device there, so it is polled); `"unconfirmed"` (a following watch's device doesn't name itself at its address when asked, so nothing it answers is taken; it is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another: watch a device that never does by its address). `"other"` for a reason this version doesn't name.
+- `kind: Literal['refused', 'poll-only', 'no-answer', 'unanswered', 'full', 'lapsed', 'missing', 'moved', 'replaced', 'foreign-sender', 'unconfirmed', 'other']`: The reason: `"refused"` (the device refused the subscription; not asked again), `"poll-only"` (the watch polls every point, `subscribe=False`), `"no-answer"` (the first read or the subscription went unanswered; for a point still subscribed, its device is silent), `"full"` (the device's subscription table was full) or `"lapsed"` (a renewal failed), each subscribed again after a backoff; `"unanswered"` (the device answers, but not for this point, which is unreachable and asked for alone, less often the longer it lasts, until it answers); `"missing"` (no router to a remote device's network is known, nor ever was as the point was watched); `"moved"` (the device answers at `to` now) or `"replaced"` (device `found` answers at the address now, not `watched`), either of which gives up a point of a watch of one address (a following watch is unreachable for `"replaced"` while it looks for its device, and follows a move; one of an address and an `instance` is unreachable for it until that device is back); `"foreign-sender"` (its notifications name device `sender`, which can't be told from another device there, so it is polled, and by a watch of an address and an `instance` subscribed again after a backoff); `"unconfirmed"` (a following watch's device doesn't name itself at its address when asked, so nothing it answers is taken; it is asked again later, no more than about an hour after its last answer, and the point starts once it does, at its new address if the device is found at another: watch a device that never does by its address; or, for a watch of an address and an `instance`, the device there didn't say whether it is that one, and is asked again with the next poll). `"other"` for a reason this version doesn't name.
 - `error: Optional[str]`: The device's error, or the client's, as text, for `"refused"`, `"no-answer"`, `"full"` and `"lapsed"`; else None.
 - `to: Optional[str]`: For `"moved"`: where the device answers now, as text `BACnetClient.device` reads back; else None.
-- `watched: Optional[int]`: For `"replaced"`: the instance an earlier answer named for the point; else None.
-- `found: Optional[int]`: For `"replaced"`: the instance the device at the address answers for now; else None.
+- `watched: Optional[int]`: For `"replaced"`: the instance the watch names, or else an earlier answer named for the point; else None.
+- `found: Optional[int]`: For `"replaced"`: the instance the device at the address names itself by now, or None if it doesn't say which it is; else None.
 - `sender: Optional[int]`: For `"foreign-sender"`: the instance the notifications name; else None.
 
 ## WatchMove
@@ -1439,6 +1441,7 @@ def watch(
     self,
     points: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
     *,
+    instance: Optional[int] = None,
     lifetime_ms: Optional[int] = None,
     poll_interval_ms: Optional[int] = None,
     subscribe: Optional[bool] = None,
@@ -1479,6 +1482,18 @@ an address watches that address: a device that moves away is
 reported (`"gone"`, `why.kind == "moved"`), another device there
 too (`"replaced"`). An announcement alone moves nothing.
 
+With `instance` (0 to 4194302; `device.instance`, say), a watch
+of a handle made from an address takes values from that device at
+the address only (#3234): every read asks for the proof too, the
+Object\_Identifier of that instance's own Device object, and a value
+without it is dropped. Without `instance`, the device there when
+the watch starts is the one watched, whichever it is. While another
+device answers there every point is `"unreachable"` (`why.kind == "replaced"`) and has no value, and goes on by itself once the device
+is back, asked for after the poll interval, then less often, up to a
+minute apart; it is never `"gone"`. The proof costs no request where
+the device takes ReadPropertyMultiple, else two a poll. A watch of
+the address with `instance` and one without share no subscription.
+
 The watch runs on its own until it ends: `close()` (or leaving
 `async with`), the object going away, or the client's `stop()`.
 Its iterator then raises `StopAsyncIteration`, and its
@@ -1486,9 +1501,10 @@ subscriptions are cancelled, waiting up to 5 s for the device's
 answers. Raised: TypeError or ValueError for a bad argument when
 the call is made (one str, no points, more than 4096, ALL, REQUIRED
 or OPTIONAL, a `lifetime_ms` that isn't 1000 to 28800000 in
-whole seconds, a `poll_interval_ms` outside 1000 to 3600000;
-anything but an int for either, and anything but a bool for
-`subscribe`); on await what any call raises on a stopped client,
+whole seconds, a `poll_interval_ms` outside 1000 to 3600000, an
+`instance` that isn't 0 to 4194302 (every device answers for
+4194303), or any for a handle that follows its own; anything but an int for
+the three, and anything but a bool for `subscribe`); on await what any call raises on a stopped client,
 and `BacnetLookupError` for a following handle whose device can't
 be placed, and `RuntimeError` when the client already runs
 watches of 256 different settings. Nothing is sent until the watch

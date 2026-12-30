@@ -64,7 +64,8 @@ use super::super::shared::Verdict;
 use super::{Device, Done, Job, Mode, Row};
 use crate::client::REMEMBERED_FOR;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
-use crate::client::batch::{BatchRow, Missing};
+use crate::client::batch::proof::Unproven;
+use crate::client::batch::{BatchRow, Missing, When, when};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
 
@@ -124,12 +125,25 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn next_reads(&self) -> bool {
         let now = Instant::now();
         let next = self.schedule.next(now).unwrap_or(now);
-        let check = |row: &Row| self.check_due(row).is_some_and(|due| due <= next);
-        let mut joining = self.rows.values().filter(|row| row.alone.joins());
-        joining.any(|row| match row.mode {
-            Mode::Polled => true,
-            Mode::Cov(..) => row.cut_off() || check(row),
-            _ => false,
+        self.reads_after(next).any(|reads| reads == next)
+    }
+
+    /// When the next poll is due that has any point to read or a check that is
+    /// due by then, if one is to come.
+    pub(super) fn next_poll(&self, now: Instant) -> Option<Instant> {
+        let next = self.schedule.next(now).unwrap_or(now);
+        self.reads_after(next).min()
+    }
+
+    /// When each point that polls read or check is due, `next` being the
+    /// instant of the next poll: no sooner than then.
+    fn reads_after(&self, next: Instant) -> impl Iterator<Item = Instant> {
+        let joining = self.rows.values().filter(|row| row.alone.joins());
+        joining.filter_map(move |row| match row.mode {
+            Mode::Polled => Some(next),
+            Mode::Cov(..) if row.cut_off() => Some(next),
+            Mode::Cov(..) => self.check_due(row).map(|due| due.max(next)),
+            _ => None,
         })
     }
 
@@ -187,9 +201,9 @@ impl<T: TransportPort + 'static> Device<T> {
             probes: self.probes(options.silent_after),
         };
         let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
+        let place = self.place();
         Some(self.job(async move {
-            let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, address, poll));
+            let poll = with_origin(Origin::WatchPoll, jobs::poll(inner, place, poll));
             Done::Polled(charged(account, poll).await)
         }))
     }
@@ -205,8 +219,13 @@ impl<T: TransportPort + 'static> Device<T> {
             let checked = checking.processes.contains(process);
             checked.then_some(checking.asked)
         };
-        self.asked_together(&polled);
         let now = Instant::now();
+        let came = polled.came.unwrap_or_else(when);
+        let unproven = polled.unproven;
+        if let Some(why @ Unproven::Refuted) = unproven {
+            return self.judged(why);
+        }
+        self.asked_together(&polled);
         self.asked_along(polled.unnamed, false);
         // Rows answered by another device than their points' are none of
         // theirs: given up, or left for the device there to say.
@@ -222,7 +241,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let every = self.inner.options.poll_every;
         self.schedule.ended(now, every);
         let unreachable = polled.unreachable();
-        if !polled.rows.is_empty() || polled.answered.is_some() {
+        if (!polled.rows.is_empty() || polled.answered.is_some()) && unproven.is_none() {
             self.answered();
         }
         let found = polled.found.take();
@@ -260,7 +279,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let stopped = stopped.map(|error| error.to_string());
         let failed = |row: &Row, error: String, failure: PropertyError| {
             let shared = &row.shared;
-            shared.lock().failure = Some(failure);
+            shared.fails(failure);
             shared.set_state(seq, Some(Source::Poll), Phase::Failed, Some(error.clone()));
             shared.sample(Err(error), Via::Poll);
         };
@@ -285,11 +304,18 @@ impl<T: TransportPort + 'static> Device<T> {
                 continue;
             }
             match rows {
-                Ok(rows) => row.shared.read(seq, rows, true, None),
+                Ok(rows) => row.shared.read(seq, rows, true, None, came),
                 Err(Missing) => failed(row, MISSING.to_string(), PropertyError::NoValue),
             }
         }
-        if let Some(error) = &stopped {
+        if unproven.is_some() {
+            for process in unread {
+                match checks(&process) {
+                    Some(asked) => answers.push((process, None, asked)),
+                    None => self.unconfirmed_exact(process, None),
+                }
+            }
+        } else if let Some(error) = &stopped {
             for process in unread {
                 if let Some(asked) = checks(&process) {
                     answers.push((process, None, asked));
@@ -319,7 +345,10 @@ impl<T: TransportPort + 'static> Device<T> {
             self.object_silent(process, UNANSWERED);
         }
         for (process, read, asked) in answers {
-            self.checked_read(process, read, asked);
+            self.checked_read(process, read, asked, came);
+        }
+        if let Some(why) = unproven {
+            return self.judged(why);
         }
         if unreachable
             && there == Some(false)
@@ -331,8 +360,14 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// A check read of `process`, `asked` with a poll, came back with `read`,
     /// `None` when it went unanswered; or, the point cut off, its first read
-    /// since.
-    pub(super) fn checked_read(&mut self, process: u32, read: Option<Vec<RawRow>>, asked: Asked) {
+    /// since. Its value `came` then.
+    pub(super) fn checked_read(
+        &mut self,
+        process: u32,
+        read: Option<Vec<RawRow>>,
+        asked: Asked,
+        came: When,
+    ) {
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;
         let Some(row) = self.rows.get_mut(&process) else {
@@ -350,9 +385,9 @@ impl<T: TransportPort + 'static> Device<T> {
         {
             row.alone.cut = false;
             row.suspected = None;
-            return row.shared.back(seq, rows, asked.at);
+            return row.shared.back(seq, rows, asked.at, came);
         }
-        let verdict = row.shared.check(seq, read, asked.at);
+        let verdict = row.shared.check(seq, read, asked.at, came);
         let now = Instant::now();
         row.suspected = (verdict == Verdict::Suspect).then_some(now);
         if verdict != Verdict::Silent {

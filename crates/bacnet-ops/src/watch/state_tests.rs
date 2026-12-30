@@ -412,7 +412,7 @@ async fn a_start_from_before_the_move_does_not_revive() {
     lab.quirks.slow_rpm_ack.store(false, Ordering::Relaxed);
     let replaced = Why::Replaced {
         watched: LAB,
-        found: LAB + 1,
+        found: Some(LAB + 1),
     };
     let update = until(&mut late, |u| matches!(u.state, State::Gone { .. })).await;
     assert_eq!(update.state, State::Gone { why: replaced });

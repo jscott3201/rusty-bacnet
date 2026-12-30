@@ -107,7 +107,8 @@ use super::presence::{Presence, in_full};
 use super::splits::Together;
 use super::{Device, Done, Job, Mode, Op, Row};
 use crate::client::batch::isolate::{Ask, Reply};
-use crate::client::batch::{Asked, BatchRow};
+use crate::client::batch::proof::Proved;
+use crate::client::batch::{Asked, BatchRow, when};
 use crate::client::tries::{Attempts, Before};
 use crate::client::{REMEMBERED_FOR, RpmFailure, failed_locally, rpm_failure, unreachable};
 use crate::format::{PropertyError, RawRow};
@@ -220,6 +221,11 @@ impl Alone {
                 });
             }
         }
+    }
+
+    /// `property`, which never answered, did.
+    pub(super) fn speaks(&mut self, property: Asked) {
+        self.mute.retain(|mute| mute.property != property);
     }
 
     /// What is known of `property`, if it never answers.
@@ -435,9 +441,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let probes = self.probes(self.inner.options.silent_after);
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
+        let place = self.place();
         let ask = async move {
-            let asked = asks::alone(inner, address, (asks, attempts, after), probes);
+            let asked = asks::alone(inner, place, (asks, attempts, after), probes);
             Done::Alone(purpose, charged(account, asked).await)
         };
         let quiet = match purpose {
@@ -521,10 +527,10 @@ impl<T: TransportPort + 'static> Device<T> {
         let attempts = self.fitting(at, tries.needed()..=NonZeroU8::MAX);
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
+        let place = self.place();
         let test = tested.clone();
         let mut job = self.quiet_job(async move {
-            let test = asks::large(inner, address, (rows, attempts), tries);
+            let test = asks::large(inner, place, (rows, attempts), tries);
             Done::Tested(tested, charged(account, test).await)
         });
         if let Some(quiet) = &mut job.quiet {
@@ -534,7 +540,7 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The test of `tested` came back.
-    pub(super) fn tested(&mut self, tested: Tested, came: Result<(), Error>) {
+    pub(super) fn tested(&mut self, tested: Tested, came: Result<Proved, Error>) {
         let refused = match &came {
             // Still too large, or lost: it stands until the next.
             Err(error) if unreachable(error) => {
@@ -546,7 +552,9 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             Err(error) if failed_locally(error) => return,
             Err(error) => rpm_failure(error) == RpmFailure::TooLarge,
-            Ok(()) => false,
+            // No word of this device's.
+            Ok(Err(why)) => return self.judged(*why),
+            Ok(Ok(())) => false,
         };
         self.answered();
         match tested {
@@ -562,6 +570,9 @@ impl<T: TransportPort + 'static> Device<T> {
         let mut unanswered = None;
         for (process, reply) in found.replies {
             match reply {
+                Reply::Answer(_) if self.exact.is_some() => {
+                    self.heard_alone(purpose, process, at);
+                }
                 Reply::Answer(value) => {
                     self.answered();
                     self.alone_answered(purpose, process, value, at);
@@ -581,6 +592,12 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         if matches!(purpose, Purpose::Proof | Purpose::Object) {
             self.missed(&[process], at);
+        }
+        let unproven = found.probed.as_ref();
+        if let Some(why) = unproven.and_then(|probed| probed.end.unproven()) {
+            // Nothing is known of the point's object by that.
+            self.ask_failed(purpose, process, at);
+            return self.judged(why);
         }
         let probed = found.probed.map(|probed| self.take_probes(probed));
         match probed.unwrap_or(Some(true)) {
@@ -643,7 +660,7 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let watched = row.shared.point.property().0;
         match purpose {
-            Purpose::Mute(property) => row.alone.mute.retain(|mute| mute.property != property),
+            Purpose::Mute(property) => row.alone.speaks(property),
             // Its start didn't get to ask which device this is.
             Purpose::Proof if row.lacks_name() => {
                 row.alone.standing = Standing::Together;
@@ -655,13 +672,14 @@ impl<T: TransportPort + 'static> Device<T> {
                     row.alone.standing = Standing::Together;
                     row.alone.answered = Some(now);
                     let seq = &self.inner.registry.seq;
-                    row.shared.read(seq, vec![(watched, value)], true, None);
+                    row.shared
+                        .read(seq, vec![(watched, value)], true, None, when());
                 }
             }
             Purpose::Object if matches!(row.mode, Mode::Cov(..)) => {
                 self.point_answered(process, now);
                 let read = Some(vec![(watched, value)]);
-                self.checked_read(process, read, polls::Asked { due: at, at });
+                self.checked_read(process, read, polls::Asked { due: at, at }, when());
             }
             Purpose::Object | Purpose::Name => {
                 row.alone.needed = Some(self.line.tries.needed());
@@ -743,7 +761,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if matches!(row.mode, Mode::Cov(..)) {
             let note = format!("the device answers, but not for this point: {UNANSWERED}");
             row.shared.still_cut_off(&self.inner.registry.seq, note);
-            self.checked_read(process, None, polls::Asked { due: at, at });
+            self.checked_read(process, None, polls::Asked { due: at, at }, when());
         } else {
             let error = Err(UNANSWERED.to_string());
             row.shared.sample(error, Via::Poll);

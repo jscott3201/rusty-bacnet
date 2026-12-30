@@ -36,7 +36,7 @@
 //! only counted.
 
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
@@ -44,6 +44,7 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::{Shared, release};
+use crate::client::batch::When;
 use crate::format::{RawRow, decode_all};
 use crate::watch::Point;
 use crate::watch::sample::Via;
@@ -197,13 +198,14 @@ impl Shared {
         renotified.is_some_and(|renotified| renotified > at)
     }
 
-    /// Fold a check read asked at `asked`: its rows, or `None` when it gave
-    /// none. What it found of the subscription.
+    /// Fold a check read asked at `asked`: its rows, which `came` then, or
+    /// `None` when it gave none. What it found of the subscription.
     pub(in crate::watch) fn check(
         &self,
         seq: &AtomicU64,
         read: Option<Vec<RawRow>>,
         asked: Instant,
+        came: When,
     ) -> Verdict {
         let watched = self.point.property().0;
         let mut guard = self.lock();
@@ -245,15 +247,14 @@ impl Shared {
         };
         state.reference.suspect = verdict == Verdict::Suspect;
         state.answered(&kept);
-        state.snapshot.updated = Some(Instant::now());
-        state.wall = Some(SystemTime::now());
+        state.updated(came);
         state.snapshot.via = Some(Via::Check);
         state.snapshot.checks += 1;
         state.snapshot.silences += u64::from(verdict == Verdict::Silent);
         state.failure = None;
         self.changed(state, seq, Duration::ZERO);
         release(guard);
-        self.sample(Ok(rows), Via::Check);
+        self.sample_of(Ok(rows), Via::Check, came);
         verdict
     }
 

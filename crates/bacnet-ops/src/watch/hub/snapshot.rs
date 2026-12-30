@@ -87,7 +87,8 @@ pub struct Snapshot {
     pub silences: u64,
     /// Why the point is polled, or was given up, as its start, a failed
     /// renewal or a move found; a poll's error, which goes to
-    /// [`note`](Self::note), leaves it. Or why a subscribed point is
+    /// [`note`](Self::note), leaves it, but for [`Why::Unconfirmed`]: the
+    /// reason from before that is back then, if there was one. Or why a subscribed point is
     /// [`Phase::Unreachable`], its device or its object silent. `None` while
     /// it is subscribed and live, and before the first start ends.
     pub why: Option<Why>,

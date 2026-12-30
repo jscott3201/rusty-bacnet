@@ -6,17 +6,22 @@ use std::fmt;
 use std::time::SystemTime;
 
 use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::error::Refusal;
 use bacnet_types::primitives::ObjectIdentifier;
 
+use super::WatchError;
+use crate::client::batch::proof::Proof;
 use crate::device::DeviceAddress;
 use crate::label::kebab;
 
-/// What a watched point's device is bound to (#2795): an address, or a
-/// device instance the hub follows from address to address.
+/// What a watched point's device is bound to (#2795): an address, a device
+/// instance the hub follows from address to address, or an instance at an
+/// address.
 ///
 /// [`Device::point`](crate::Device::point) picks by the handle: a pinned
 /// handle's points are [`At`](Self::At) its address, a following handle's
-/// [`Follows`](Self::Follows) its instance. Either way the point is its own
+/// [`Follows`](Self::Follows) its instance. [`Point::exactly`] makes a pinned
+/// point one of an instance at its address. Either way the point is its own
 /// identity: an [`Update`](super::Update) carries the point as watched, and
 /// says where its device answers now ([`Update::at`](super::Update::at)).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -37,22 +42,78 @@ pub enum Binding {
         /// The network it is looked for on; any for `None`.
         network: Option<u16>,
     },
+    /// The device of this instance at this address, and no other (#3234):
+    /// no value, name or state of another device that answers there is ever
+    /// taken for its. Each read carries a proof, the Object_Identifier of
+    /// that instance's own Device object, and gives nothing without it; a
+    /// notification counts only if it names the instance as its sender. So
+    /// it also holds for a device that refuses to be asked which instance it
+    /// is, and a gateway that answers for the instance is taken for it.
+    ///
+    /// While another device answers there the point is
+    /// [`State::Unreachable`](super::State::Unreachable) as
+    /// [`Why::Replaced`], and it goes on by itself once the proof holds
+    /// again. The hub looks for the device nowhere else. Instance 4194303 is
+    /// refused, as every device answers for it. [`Point::exactly`] makes such
+    /// a point.
+    ///
+    /// [`max_subscriptions`](super::WatchSettings::max_subscriptions) counts
+    /// for each instance named at an address. The address may hold more: with
+    /// points that name it alone, with several instances named there, and for
+    /// one lifetime after an exchange. A host that names several there divides
+    /// the number itself.
+    Exactly {
+        /// Where the device is.
+        address: DeviceAddress,
+        /// The instance that has to answer there.
+        instance: u32,
+    },
 }
 
 impl Binding {
-    /// The address a pinned point is at; `None` for a following one, whose
+    /// The address the point is at; `None` for a following one, whose
     /// address is state ([`Update::at`](super::Update::at)).
     pub fn address(&self) -> Option<&DeviceAddress> {
         match self {
-            Self::At(address) => Some(address),
+            Self::At(address) | Self::Exactly { address, .. } => Some(address),
             Self::Follows { .. } => None,
         }
     }
 
-    /// The instance a following point follows; `None` for a pinned one.
+    /// The instance the point names; `None` for one that names an address
+    /// alone.
     pub fn instance(&self) -> Option<u32> {
         match self {
             Self::At(_) => None,
+            Self::Follows { instance, .. } | Self::Exactly { instance, .. } => Some(*instance),
+        }
+    }
+
+    /// The instance that has to prove itself at the point's address.
+    pub(crate) fn exact(&self) -> Option<u32> {
+        match self {
+            Self::At(_) | Self::Follows { .. } => None,
+            Self::Exactly { instance, .. } => Some(*instance),
+        }
+    }
+
+    /// Refused for an instance no device can prove to be: 4194303, for which
+    /// every device answers, and anything past it.
+    pub(super) fn validate(&self) -> Result<(), WatchError> {
+        match self.exact() {
+            Some(named) if Proof::of(named).is_none() => Err(WatchError::Settings(Refusal::new(
+                "a point that names its device's instance needs one from 0 to 4194302: every \
+                     device answers for 4194303",
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The instance the hub follows from address to address: a point's of
+    /// any other binding stays at the address it is watched at.
+    pub(crate) fn follows(&self) -> Option<u32> {
+        match self {
+            Self::At(_) | Self::Exactly { .. } => None,
             Self::Follows { instance, .. } => Some(*instance),
         }
     }
@@ -66,7 +127,8 @@ impl From<DeviceAddress> for Binding {
 
 impl fmt::Display for Binding {
     /// In the target grammar: the address, or the instance (`1234`, or
-    /// `2:1234` on network 2).
+    /// `2:1234` on network 2). One with both has the instance before the
+    /// address (`1234@192.168.1.10:47808`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::At(address) => write!(f, "{address}"),
@@ -75,6 +137,7 @@ impl fmt::Display for Binding {
                 network: Some(network),
             } => write!(f, "{network}:{instance}"),
             Self::Follows { instance, .. } => write!(f, "{instance}"),
+            Self::Exactly { address, instance } => write!(f, "{instance}@{address}"),
         }
     }
 }
@@ -120,10 +183,11 @@ pub enum Watched {
 /// (`"ai:1"`, `"ao:2 priority-array[8]"`). [`Display`](fmt::Display) writes
 /// it back in that grammar after the target: `192.168.1.10:47808
 /// analog-input:1`, `2:0x05 analog-output:2 priority-array[8]`, `1234
-/// analog-input:1`.
+/// analog-input:1`, `1234@192.168.1.10:47808 analog-input:1`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Point {
-    /// What the device is bound to: an address, or an instance followed.
+    /// What the device is bound to: an address, an instance followed, or an
+    /// instance at an address.
     pub device: Binding,
     /// The object.
     pub object: ObjectIdentifier,
@@ -132,6 +196,30 @@ pub struct Point {
 }
 
 impl Point {
+    /// This point of a pinned handle, of device `instance` at its address
+    /// and no other ([`Binding::Exactly`], #3234):
+    /// `device.point("ai:1")?.exactly(1234)?`. Without it, a watch of the
+    /// address takes the device there when it starts, whichever it is.
+    ///
+    /// # Errors
+    ///
+    /// [`WatchError::Settings`] for an instance past 4194302, and for a
+    /// point that follows its device, which has no address to be at.
+    pub fn exactly(self, instance: u32) -> Result<Self, WatchError> {
+        let address = match self.device {
+            Binding::At(address) | Binding::Exactly { address, .. } => address,
+            Binding::Follows { .. } => {
+                return Err(WatchError::Settings(Refusal::new(
+                    "a point that follows its device has no address to name an instance at: make \
+                     it from a handle pinned to an address",
+                )));
+            }
+        };
+        let device = Binding::Exactly { address, instance };
+        device.validate()?;
+        Ok(Self { device, ..self })
+    }
+
     /// The property whose value an update carries: an object watch's
     /// Present_Value, or the watched property and its element.
     pub fn property(&self) -> (PropertyIdentifier, Option<u32>) {
@@ -250,11 +338,23 @@ pub enum Why {
     /// [`State::Unreachable`](super::State::Unreachable) for this reason
     /// while the hub looks for its device, and its watch moves where the
     /// hub's reads find it (#2795).
+    ///
+    /// A point that names its instance with the address
+    /// ([`Binding::Exactly`], #3234) is unreachable for this reason from the
+    /// first answer that shows it, whether or not its device ever answered
+    /// there, and so are all the points of that instance at the address. It
+    /// goes on by itself once its device is there again: one read asks for it
+    /// after each wait of
+    /// [`poll_backoff`](super::hub::WatchOptions::poll_backoff), sooner after
+    /// an announcement there.
     Replaced {
-        /// The instance an earlier answer named for the point.
+        /// The instance the point names, or else an earlier answer named for
+        /// it.
         watched: u32,
-        /// The instance the device there answers for now.
-        found: u32,
+        /// The instance the device there names itself by now; `None` for
+        /// one that is known not to be `watched` but doesn't say which it
+        /// is (#3234).
+        found: Option<u32>,
     },
     /// The device's COV notifications name device `sender` as their
     /// sender, and a read at its address couldn't tell that name from
@@ -262,7 +362,11 @@ pub enum Why {
     /// say), so they aren't taken (#2603): the point is polled instead, its
     /// subscription cancelled. Nothing is remembered of the device's COV
     /// service: the point is subscribed and the name read again when it
-    /// starts again, as is another watch of the device.
+    /// starts again, as is another watch of the device. A point that names
+    /// its device's instance with the address ([`Binding::Exactly`]) starts
+    /// again by itself, first after the wait a lapsed subscription has, as
+    /// another device may have sent that one and be gone, and then after ever
+    /// longer ones ([`WatchOptions::retry_cov`](super::hub::WatchOptions::retry_cov)).
     ForeignSender {
         /// The instance the notifications name.
         sender: u32,
@@ -279,6 +383,12 @@ pub enum Why {
     /// may pass (it was short of resources, say) or an hour after it refused
     /// the question, and the point starts once it names itself (#2833).
     /// Watch a device that never does by its address ([`Binding::At`]).
+    ///
+    /// Or the device at the address of a point that names the instance too
+    /// ([`Binding::Exactly`], #3234) answered, and neither proved to be that
+    /// instance nor showed that it is another: its answer to the proof was an
+    /// error that says nothing of it, or was missing. The point keeps the last
+    /// value that came with its proof, and each poll asks again.
     Unconfirmed,
     /// The watch subscribes at most
     /// [`max_subscriptions`](super::WatchSettings::max_subscriptions) points
@@ -355,13 +465,13 @@ impl PointOptions {
     }
 
     /// Refused unless the increment, if any, is finite and zero or more.
-    pub(super) fn validate(&self) -> Result<(), super::WatchError> {
+    pub(super) fn validate(&self) -> Result<(), WatchError> {
         match self.cov_increment {
-            Some(increment) if !increment.is_finite() || increment < 0.0 => Err(
-                super::WatchError::Settings(bacnet_types::error::Refusal::new(
+            Some(increment) if !increment.is_finite() || increment < 0.0 => {
+                Err(WatchError::Settings(Refusal::new(
                     "a point's COV increment is a finite value of zero or more",
-                )),
-            ),
+                )))
+            }
             _ => Ok(()),
         }
     }

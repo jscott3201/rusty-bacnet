@@ -7,6 +7,7 @@
 //! [`shared`]: super::shared
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use bacnet_types::sync::MutexExt;
 use tokio::sync::Notify;
@@ -64,6 +65,9 @@ struct Heard {
     /// The newest I-Am seen at the address, on the discovery table's
     /// clock: the slot's making at first.
     seen: std::time::Instant,
+    /// When a notification last named the instance of an exact point's
+    /// device as its sender.
+    named: Option<Instant>,
     alias: Option<Alias>,
 }
 
@@ -85,6 +89,9 @@ fn keep<V: PartialEq>(list: &mut Vec<V>, value: V) -> (bool, bool) {
 /// where a handle following its instance moved it to, what was announced
 /// at its address, and its wake-up.
 pub(super) struct DeviceSlot {
+    /// The instance its points name with the address; `None` for those that
+    /// name none ([`place`](super::place)).
+    pub(super) exact: Option<u32>,
     pub(super) inbox: Mutex<Vec<Arrival>>,
     /// Set by the notification receiver when a handle following an
     /// instance moved it from the device's address
@@ -97,20 +104,96 @@ pub(super) struct DeviceSlot {
     /// What is known of the device for the requests the hub sends there.
     pub(super) contact: Arc<Contact>,
     pub(super) wake: Notify,
+    /// Where its silent instance's probe is among those at the address
+    /// ([`Turn`]); `None` while none is to go.
+    probe: Mutex<Option<Probe>>,
+}
+
+/// A silent instance's probe that is to go.
+#[derive(Debug, Clone, Copy)]
+enum Probe {
+    /// It waits for its turn, behind all of a lesser place: since when it
+    /// waits, and its instance, for those that wait as long.
+    Waits((Instant, Option<u32>)),
+    /// It is out, or waits for the device's gate.
+    Out,
+}
+
+/// The place of a silent instance's probe among those at its address, until
+/// this is dropped. They go one at a time, the one that waits longest first
+/// (#3234).
+///
+/// Of two that wait as long the lesser instance goes first. That keeps the
+/// other waiting for one probe and no more: the next of the first waits since
+/// later.
+///
+/// The scheduler has this while its probe waits, and the probe's job while it
+/// is out. So a scheduler that ends, or a job that is dropped, holds up
+/// nobody. A scheduler whose probe isn't to go now, or that sends something
+/// else, has to drop it.
+pub(super) struct Turn(Arc<DeviceSlot>);
+
+impl Turn {
+    /// How much longer than it did a probe counts as having waited whose
+    /// device said that it is back. That is ahead of all the others, as a
+    /// hundred of them have their turn in that time at the default timeout. But
+    /// no device that says so again and again and answers nothing keeps them
+    /// from theirs for good.
+    const AHEAD: Duration = Duration::from_secs(600);
+
+    /// None yet, for the scheduler of `slot`.
+    pub(super) fn of(slot: &Arc<DeviceSlot>) -> Self {
+        Self(Arc::clone(slot))
+    }
+
+    /// Whether its turn has come among those `there`, the probe having waited
+    /// `since` then and its device being `back` as it said. If not, it waits
+    /// in its place. The caller has the table's lock, so no two come at a
+    /// time.
+    pub(super) fn comes<'a>(
+        &self,
+        mut there: impl Iterator<Item = &'a Arc<DeviceSlot>>,
+        since: Instant,
+        back: bool,
+    ) -> bool {
+        let own = self.0.exact;
+        let ahead = if back { Duration::ZERO } else { Self::AHEAD };
+        let place = (since + ahead, own);
+        let comes = !there.any(|slot| match *slot.probe.locked() {
+            _ if slot.exact == own => false,
+            Some(Probe::Waits(other)) => other < place,
+            Some(Probe::Out) => true,
+            None => false,
+        });
+        *self.0.probe.locked() = Some(match comes {
+            true => Probe::Out,
+            false => Probe::Waits(place),
+        });
+        comes
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.0.probe.locked() = None;
+    }
 }
 
 impl DeviceSlot {
-    pub(super) fn new(contact: Contact) -> Self {
+    pub(super) fn new(contact: Contact, exact: Option<u32>) -> Self {
         Self {
+            exact,
             contact: Arc::new(contact),
             inbox: Mutex::new(Vec::new()),
             moved: Mutex::new(None),
             heard: Mutex::new(Heard {
                 notes: Notes::default(),
                 seen: tokio::time::Instant::now().into_std(),
+                named: None,
                 alias: None,
             }),
             wake: Notify::new(),
+            probe: Mutex::new(None),
         }
     }
 
@@ -156,6 +239,16 @@ impl DeviceSlot {
     /// another than its point's: whether that is news for the scheduler.
     pub(super) fn sender(&self, sender: u32) -> bool {
         keep(&mut self.heard().notes.senders, sender).0
+    }
+
+    /// A notification named the instance the points name with the address.
+    pub(super) fn named(&self) {
+        self.heard().named = Some(Instant::now());
+    }
+
+    /// When one last did.
+    pub(super) fn last_named(&self) -> Option<Instant> {
+        self.heard().named
     }
 
     /// A device at the address, `instance`, said it restarted: whether

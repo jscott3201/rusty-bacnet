@@ -30,6 +30,10 @@
 //! take theirs first, from the results naming that instance and no other;
 //! those of the wildcard take from what is left of any Device object's,
 //! whatever the order of the results.
+//!
+//! The proof a read carries ([`proof`](super::proof), #3234) is a reference
+//! like any other, the batch's first. A row's reference to the same was not
+//! asked for: it takes no element, and has the proof's value.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -39,9 +43,10 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::Bytes;
 
-use super::{BatchRow, Missing};
+use super::proof::{Proof, Proved, Unproven};
+use super::{BatchRow, Missing, Read};
 use crate::client::read::element_value;
-use crate::format::{PropertyError, RawRow};
+use crate::format::PropertyError;
 
 /// What an element holds: its value, a slice of the answer, or the
 /// device's error.
@@ -134,21 +139,43 @@ impl Group {
     }
 }
 
-/// What each row of `batch` reads of `results`, the results of the answer
-/// to it: an entry for each of its references ([`BatchRow::wanted`]), in
+/// Whether `proof` holds in `results`, the results of the answer to it and
+/// to `batch`, and what each row of that read of them. The proof holds where
+/// there is none to give. It doesn't by an element that names another Device
+/// object, as another device may answer under its own identifier: that says
+/// so, if it gives that one's identifier and no row asked for it. For a
+/// row, an entry for each of its references ([`BatchRow::wanted`]), in
 /// order, one the answer holds nothing for being
 /// [`PropertyError::NoValue`]; or [`Missing`] when the answer holds nothing
 /// for any of them. An element no reference took is dropped.
 pub(super) fn matched<K: Copy>(
+    proof: Option<Proof>,
     batch: &[BatchRow<K>],
     results: Vec<ReadAccessResult>,
-) -> Vec<(K, Result<Vec<RawRow>, Missing>)> {
+) -> (Proved, Read<K>) {
     let mut references = Vec::new();
     // By object and property; the wildcard Device's by property alone.
     let mut named: HashMap<(ObjectIdentifier, PropertyIdentifier), Group> = HashMap::new();
     let mut wildcard: HashMap<PropertyIdentifier, Group> = HashMap::new();
+    if let Some(proof) = proof {
+        let (device, (property, index)) = proof.reference();
+        named.entry((device, property)).or_default().asked.push(0);
+        references.push(Reference {
+            property,
+            index,
+            takes: None,
+        });
+    }
     for row in batch {
         for &(property, index) in &row.wanted {
+            if let Some(proof) = proof.filter(|proof| proof.reads(row.object, (property, index))) {
+                references.push(Reference {
+                    property,
+                    index,
+                    takes: Some(Ok(proof.value())),
+                });
+                continue;
+            }
             let group = if is_wildcard(row.object) {
                 wildcard.entry(property).or_default()
             } else {
@@ -202,7 +229,19 @@ pub(super) fn matched<K: Copy>(
         group.pair(&mut references, &mut elements, alone);
     }
     let mut references = references.into_iter();
-    batch
+    let proved = proof.map_or(Ok(()), |proof| {
+        if let Some(held) = references.next().and_then(|own| own.takes) {
+            return proof.judge(&held);
+        }
+        // Another device may answer it under its own identifier.
+        let (_, (property, index)) = proof.reference();
+        let mut left = elements.iter().filter(|element| {
+            is_device(element.object) && (element.property, element.index) == (property, index)
+        });
+        left.find_map(|element| Some(proof.judge_of(element.object, element.holds.as_ref()?)))
+            .unwrap_or(Err(Unproven::Unclear))
+    });
+    let rows = batch
         .iter()
         .map(|row| {
             let mut answered = false;
@@ -217,7 +256,8 @@ pub(super) fn matched<K: Copy>(
                 .collect();
             (row.key, if answered { Ok(rows) } else { Err(Missing) })
         })
-        .collect()
+        .collect();
+    (proved, rows)
 }
 
 /// Whether `value`, which a device sent without an array index, can be

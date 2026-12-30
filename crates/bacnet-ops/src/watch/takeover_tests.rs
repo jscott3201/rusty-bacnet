@@ -361,7 +361,10 @@ fn device_event(instance: u32, mac: u8) -> DeviceEvent {
 #[tokio::test(start_paused = true)]
 async fn a_receiver_behind_on_the_table_still_drops_another_senders_notification() {
     let registry = Arc::new(Registry::new(0x100, Duration::ZERO, Vec::new(), false));
-    let slot = Arc::new(DeviceSlot::new(Contact::new(lab_at(), NonZeroU8::MIN)));
+    let slot = Arc::new(DeviceSlot::new(
+        Contact::new(lab_at(), NonZeroU8::MIN),
+        None,
+    ));
     let shared = Arc::new(Shared::new(
         (object(ai(1)), Default::default()),
         (0x100, 0),

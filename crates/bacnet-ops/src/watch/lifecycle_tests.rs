@@ -15,6 +15,7 @@ use super::hub::Phase;
 use super::hub::*;
 use super::test_lab::{Lab, RP, RPM, SUBSCRIBE_COV, ai, lab_at, nc, object, routed_at, settle};
 use super::*;
+use crate::client::batch::when;
 use crate::client::contact::Contact;
 
 /// The device notifies as soon as it takes a subscription, which can be
@@ -62,7 +63,7 @@ async fn no_scheduler_starts_after_the_shutdown() {
     let lab = Lab::start(WatchOptions::default()).await;
     assert!(lab.hub.shutdown(Duration::from_secs(1)).await);
     let contact = Contact::of(lab.client.low_level(), lab_at());
-    let slot = Arc::new(super::shared::DeviceSlot::new(contact));
+    let slot = Arc::new(super::shared::DeviceSlot::new(contact, None));
     lab.hub.inner.spawn_device(lab_at(), slot);
     let started = lab.hub.inner.tasks.lock().unwrap().close();
     assert!(started.is_empty(), "nothing started");
@@ -246,20 +247,20 @@ async fn a_first_read_skips_only_what_a_notification_set() {
     // A notification before the read ended is older.
     notify(50.0, Instant::now());
     tokio::time::sleep(Duration::from_millis(1)).await;
-    shared.read(&seq, read.clone(), false, Some(Instant::now()));
+    shared.read(&seq, read.clone(), false, Some(Instant::now()), when());
     assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
 
     // One at the instant the read ended is newer.
     let tied = Instant::now();
     notify(99.0, tied);
-    shared.read(&seq, read.clone(), false, Some(tied));
+    shared.read(&seq, read.clone(), false, Some(tied), when());
     let rows = shared.snapshot().rows;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0].1, Ok(real(99.0)), "a tie keeps the notification");
     assert_eq!(rows[1].0, units, "the other rows still fold");
 
     // That fold dropped the note: the next start's read folds.
-    shared.read(&seq, read, false, Some(tied));
+    shared.read(&seq, read, false, Some(tied), when());
     assert_eq!(shared.snapshot().rows[0].1, Ok(real(10.0)));
 }
 
@@ -292,7 +293,7 @@ async fn a_first_read_s_gap_replaces_only_an_older_notification() {
             state.mark_notified(pv, at);
         }
         let gap = |property| (property, Err(PropertyError::NoValue));
-        shared.read(&seq, vec![gap(pv), gap(flags)], false, Some(start));
+        shared.read(&seq, vec![gap(pv), gap(flags)], false, Some(start), when());
         let rows = shared.snapshot().rows;
         assert_eq!(rows, [(pv, value), gap(flags)], "notified {at:?}");
     }

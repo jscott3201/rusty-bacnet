@@ -199,7 +199,9 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.search.singly.contains(&process) || self.halves(process) {
             return None;
         }
-        let known = self.inner.client.cov_known(&self.address, &shared.sends());
+        let exact = shared.point.device.exact();
+        let client = &self.inner.client;
+        let known = client.cov_known_of(&self.address, exact, &shared.sends());
         let outcome = if !options.subscribe {
             Outcome::PollOnly
         } else if known == CovSupport::Refused {
@@ -262,7 +264,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let refuses = client.wildcard_refused(&self.address);
         // Lost with them, it would cost a request budget.
         let doubtful = self.search.unnamed || self.line.name_doubtful().is_some();
-        let rides = self.line.may_name() && !refuses && !doubtful;
+        let rides = self.line.may_name() && !refuses && !doubtful && self.exact.is_none();
         let known = self.known();
         let (mut answers, mut heard) = (true, None);
         for member in &members {
@@ -285,9 +287,9 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         let inner = Arc::clone(&self.inner);
         let account = Arc::clone(&inner.account);
-        let address = self.address.clone();
+        let place = self.place();
         Some(self.job(async move {
-            let grouped = charged(account, group::group(inner, address, asking)).await;
+            let grouped = charged(account, group::group(inner, place, asking)).await;
             Done::Grouped(Box::new(grouped))
         }))
     }
@@ -299,6 +301,7 @@ impl<T: TransportPort + 'static> Device<T> {
             answered,
             singly,
             unread,
+            unproven,
             lost,
             naming,
             named,
@@ -321,6 +324,9 @@ impl<T: TransportPort + 'static> Device<T> {
         for (process, started) in started {
             self.started(process, started, std::time::Duration::ZERO);
         }
+        if let Some(why) = unproven {
+            return self.starts_unproven(why, &unread);
+        }
         self.search.singly.extend(&singly);
         self.start_again(&singly, true);
         self.start_again(&unread, true);
@@ -336,6 +342,9 @@ impl<T: TransportPort + 'static> Device<T> {
         self.missed(&lost.asked, lost.at);
         if lost.rode {
             self.line.name.missed = Some(lost.at);
+        }
+        if let Some(why) = lost.probed.end.unproven() {
+            return self.starts_unproven(why, &lost.asked);
         }
         let there = self.take_probes(lost.probed);
         let left = self.start_again(&lost.asked, there != Some(true));
@@ -373,6 +382,7 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         self.inner.client.batch_lost(&self.address);
         self.search_begins();
+        self.proof_serves();
         self.line.start_lost(self.one_ask(), true);
     }
 

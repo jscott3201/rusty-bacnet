@@ -143,7 +143,14 @@ async fn an_answer_to_a_probe_is_the_start_s_own() {
         let why = lease.snapshot().why;
         let (watched, found) = (LAB, other);
         match named {
-            Some(_) => assert_eq!(why, Some(Why::Replaced { watched, found }), "{what}"),
+            Some(_) => assert_eq!(
+                why,
+                Some(Why::Replaced {
+                    watched,
+                    found: Some(found)
+                }),
+                "{what}"
+            ),
             None => assert_eq!(why, Some(Why::Unconfirmed), "{what}"),
         }
         drop(lease);
@@ -264,7 +271,14 @@ async fn a_name_told_to_a_start_gives_up_the_points_of_the_device_before() {
     assert!(is_live(&started), "{:?}", started.snapshot());
     assert_eq!(started.shared.confirmed(), Some(found));
     let gone = before.snapshot();
-    assert_eq!(gone.why, Some(Why::Replaced { watched, found }), "{gone:?}");
+    assert_eq!(
+        gone.why,
+        Some(Why::Replaced {
+            watched,
+            found: Some(found)
+        }),
+        "{gone:?}"
+    );
     assert!(present(&before).is_none());
     drop((before, started));
     lab.stop().await;
@@ -317,7 +331,10 @@ async fn a_pinned_point_isnt_subscribed_at_the_device_its_probe_found() {
         tokio::time::sleep(HOUR).await;
         for lease in &leases {
             let snapshot = lease.snapshot();
-            let why = Some(Why::Replaced { watched, found });
+            let why = Some(Why::Replaced {
+                watched,
+                found: Some(found),
+            });
             assert_eq!(snapshot.why, why, "{what}: {snapshot:?}");
             assert!(present(lease).is_none(), "{what}");
         }

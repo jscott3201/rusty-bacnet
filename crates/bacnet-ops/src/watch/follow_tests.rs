@@ -143,7 +143,7 @@ async fn a_taken_address_with_its_device_nowhere_leaves_the_point_unreachable() 
         State::Unreachable {
             why: Why::Replaced {
                 watched: N,
-                found: N + 1
+                found: Some(N + 1)
             }
         }
     );
@@ -383,7 +383,7 @@ async fn a_following_point_takes_nothing_from_another_device_at_its_start() {
             State::Unreachable {
                 why: Why::Replaced {
                     watched: N,
-                    found: N + 1
+                    found: Some(N + 1)
                 }
             }
         )

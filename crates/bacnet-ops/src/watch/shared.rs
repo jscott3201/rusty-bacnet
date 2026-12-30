@@ -27,11 +27,13 @@ use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
 pub(super) use super::slot::{Alias, DeviceSlot};
 use super::{Moved, Point, PointOptions, Watched, Why, dispatch};
+use crate::client::batch::{When, when};
 use crate::device::{DeviceAddress, FollowKey, Followed};
 use crate::format::{PropertyError, RawRow};
 
 mod check;
 mod outage;
+mod unproven;
 mod whose;
 pub(super) use check::{Verdict, by_increment, take_increment};
 
@@ -103,6 +105,10 @@ pub(super) struct EntryState {
     doubtful: bool,
     /// The point follows `identity`, its own instance (#2795).
     fixed: bool,
+    /// The device didn't say whether it is the point's when it was last
+    /// asked, which is why the point is unreachable; the reason it had
+    /// before, if it had one, for as long as it says so ([`unproven`]).
+    unproven: Option<Option<Why>>,
     /// The note the point had before a claim of another device at its
     /// address put its own: given back once the claim is settled.
     held: Option<Option<String>>,
@@ -141,14 +147,17 @@ impl EntryState {
 impl Shared {
     /// The entry of `point`, watched at `at` (its own address, or where its
     /// followed device is): a following point's device is its instance
-    /// from the start, unconfirmed until the device names itself so.
+    /// from the start, unconfirmed until the device names itself so. So is
+    /// that of a point that names it with its address, and nothing is taken
+    /// for its but what proves to be of that device (#3234).
     pub(super) fn new(
         (point, options): (Point, PointOptions),
         (process, order): (u32, u64),
         samples: usize,
         at: DeviceAddress,
     ) -> Self {
-        let follows = point.device.instance();
+        let named = point.device.instance();
+        let exact = point.device.exact().is_some();
         Self {
             point,
             process,
@@ -165,10 +174,11 @@ impl Shared {
                 pending: false,
                 failure: None,
                 wall: None,
-                identity: follows,
-                confirmed: false,
+                identity: named,
+                confirmed: exact,
                 doubtful: false,
-                fixed: follows.is_some(),
+                fixed: named.is_some(),
+                unproven: None,
                 held: None,
                 listeners: Vec::new(),
                 wakers: Vec::new(),
@@ -220,8 +230,13 @@ impl Shared {
 
     /// Hand a sample to the leases that asked for samples, if any.
     pub(super) fn sample(&self, values: Result<Vec<RawRow>, String>, via: Via) {
+        self.sample_of(values, via, when());
+    }
+
+    /// The same, of values that `came` then.
+    fn sample_of(&self, values: Result<Vec<RawRow>, String>, via: Via, (at, time): When) {
         if self.samples.receiver_count() > 0 {
-            let _ = self.samples.send(Sample::new(values, via));
+            let _ = self.samples.send(Sample::at(values, via, at, time));
         }
     }
 
@@ -339,7 +354,8 @@ impl Shared {
     /// point's now), and a point given up before takes the newer reason, or
     /// the newer `note` for the same one. A pinned point is [`Phase::Gone`];
     /// a following one [`Phase::Unreachable`] while the hub looks for its
-    /// device (#2795).
+    /// device (#2795), as is one that names its instance with its address,
+    /// which waits for the device there (#3234).
     pub(super) fn gone(&self, seq: &AtomicU64, why: Why, note: String) {
         let phase = match self.point.device.instance() {
             Some(_) => Phase::Unreachable,
@@ -369,6 +385,7 @@ impl Shared {
         snapshot.state = phase;
         snapshot.why = Some(why);
         snapshot.note = Some(note);
+        entry.unproven = None;
         self.changed(&mut entry, seq, Duration::ZERO);
         release(entry);
     }
@@ -420,6 +437,7 @@ impl Shared {
     /// its device's address answers for its instance again.
     pub(super) fn revive(&self, seq: &AtomicU64) {
         let mut entry = self.lock();
+        entry.unproven = None;
         let snapshot = &mut entry.snapshot;
         snapshot.state = Phase::Starting;
         snapshot.source = None;
@@ -450,12 +468,16 @@ impl Shared {
     /// start's read is newer than all of them. What it keeps of the watched
     /// property is what check reads are judged against from then
     /// ([`check::Reference`], #3137).
+    ///
+    /// The values `came` then, which is earlier than now if a proof of their
+    /// device had to follow (#3234).
     pub(super) fn read(
         &self,
         seq: &AtomicU64,
         rows: Vec<RawRow>,
         poll: bool,
         first_at: Option<Instant>,
+        came: When,
     ) {
         let mut guard = self.lock();
         if guard.ended() {
@@ -475,8 +497,7 @@ impl Shared {
             }
             None => state.answered(&rows),
         }
-        state.snapshot.updated = Some(Instant::now());
-        state.wall = Some(SystemTime::now());
+        state.updated(came);
         state.lives(poll);
         state.snapshot.via = Some(if poll { Via::Poll } else { Via::First });
         state.failure = None;
@@ -487,7 +508,7 @@ impl Shared {
         self.changed(state, seq, Duration::ZERO);
         release(guard);
         if poll {
-            self.sample(Ok(rows), Via::Poll);
+            self.sample_of(Ok(rows), Via::Poll, came);
         }
     }
 }
@@ -501,7 +522,7 @@ pub(super) struct FirstSample<'a> {
     pub(super) values: Option<Result<Vec<RawRow>, String>>,
     /// When the read ended: the sample keeps that time, so a notification
     /// that came in meanwhile still sorts after it.
-    pub(super) read_at: (Instant, SystemTime),
+    pub(super) read_at: When,
 }
 
 impl Drop for FirstSample<'_> {
@@ -584,6 +605,9 @@ pub(super) struct Table {
     pub(super) entries: HashMap<Point, Slot>,
     pub(super) by_process: HashMap<u32, Arc<Shared>>,
     pub(super) devices: HashMap<DeviceAddress, Arc<DeviceSlot>>,
+    /// The schedulers of the points that name an instance with their
+    /// address, by both ([`place`](super::place)).
+    pub(super) exact: BTreeMap<(DeviceAddress, u32), Arc<DeviceSlot>>,
     /// The router the last announcement from each network with a watched
     /// device came through ([`ways`](super::ways)).
     pub(super) routers: HashMap<u16, Option<MacAddr>>,
@@ -598,7 +622,7 @@ pub(super) struct Table {
     /// The subscriptions a scheduler that ended may have left on its
     /// device, by subscriber process, each until it lapses: the next
     /// scheduler there counts them against a cap (#3138).
-    pub(super) lapsing: HashMap<DeviceAddress, BTreeMap<u32, Instant>>,
+    pub(super) lapsing: HashMap<(DeviceAddress, Option<u32>), BTreeMap<u32, Instant>>,
     pub(super) next_process: u32,
     /// The next entry's [`Shared::order`].
     pub(super) next_order: u64,
@@ -697,6 +721,7 @@ impl Registry {
                 entries: HashMap::new(),
                 by_process: HashMap::new(),
                 devices: HashMap::new(),
+                exact: BTreeMap::new(),
                 routers: HashMap::new(),
                 strayed: Arc::default(),
                 follows: HashMap::new(),
@@ -752,7 +777,7 @@ impl Registry {
             // Where the point is watched now: its scheduler there takes it
             // or hands it on under this lock, so the address and the
             // scheduler agree.
-            let device = table.devices.get(&shared.at()).cloned();
+            let device = table.slot_of(shared);
             drop(table);
             shared.stop();
             if let Some(device) = device {
@@ -780,7 +805,7 @@ impl Registry {
         instance: u32,
         when: Option<std::time::Instant>,
     ) {
-        let (device, others) = {
+        let (here, others) = {
             let table = self.table();
             let others: Vec<Arc<DeviceSlot>> = table
                 .replaced
@@ -790,12 +815,13 @@ impl Registry {
                 .filter(|address| *address != at)
                 .filter_map(|address| table.devices.get(address).cloned())
                 .collect();
-            (table.devices.get(at).cloned(), others)
+            let here = table.devices.get(at).into_iter().chain(table.exact_at(at));
+            (here.cloned().collect::<Vec<_>>(), others)
         };
-        if let Some(device) = device
-            && device.hear(instance, when)
-        {
-            device.wake.notify_one();
+        for device in here {
+            if device.hear(instance, when) {
+                device.wake.notify_one();
+            }
         }
         for other in others {
             other.elsewhere(instance);
@@ -805,9 +831,11 @@ impl Registry {
 
     /// The device at `at`, `instance`, said it restarted.
     pub(super) fn restarted(&self, at: &DeviceAddress, instance: u32) {
-        let device = self.table().devices.get(at).cloned();
-        if let Some(device) = device.filter(|device| device.restarted(instance)) {
-            device.wake.notify_one();
+        let table = self.table();
+        for device in table.devices.get(at).into_iter().chain(table.exact_at(at)) {
+            if device.restarted(instance) {
+                device.wake.notify_one();
+            }
         }
     }
 
@@ -836,7 +864,7 @@ impl Registry {
     /// Announcements may have been missed (the receiver fell behind): every
     /// scheduler reads the discovery table at its address again.
     pub(super) fn missed(&self) {
-        let devices: Vec<Arc<DeviceSlot>> = self.table().devices.values().cloned().collect();
+        let devices: Vec<Arc<DeviceSlot>> = self.table().slots().cloned().collect();
         for device in devices {
             device.miss();
             device.wake.notify_one();
@@ -856,7 +884,7 @@ impl Registry {
         let (shared, device) = {
             let table = self.table();
             let shared = Arc::clone(table.by_process.get(&process)?);
-            let device = table.devices.get(&shared.at()).cloned();
+            let device = table.slot_of(&shared);
             (shared, device)
         };
         let identity = {
@@ -887,6 +915,9 @@ impl Registry {
                 device.wake.notify_one();
             }
             return None;
+        }
+        if let Some(device) = device.filter(|device| device.exact.is_some()) {
+            device.named();
         }
         let mut state = shared.lock();
         if state.identity != identity

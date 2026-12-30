@@ -61,7 +61,11 @@
 //! device's, and isn't repeated: the router would refuse the next one too.
 //!
 //! On the local network, where no request waits for another device's, one
-//! goes in one turn, and the client repeats it.
+//! goes in one turn, and the client repeats it. But an address may have more
+//! than one scheduler, for points that name an instance with it (#3234), and
+//! theirs do wait for each other. So a silent instance there is probed with
+//! all attempts once an hour, and not every fourth time as one that is alone
+//! at its address (`watch/device/exact.rs`).
 
 use std::future::Future;
 use std::num::NonZeroU8;

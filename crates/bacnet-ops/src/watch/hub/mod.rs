@@ -478,8 +478,9 @@ impl<T: TransportPort + 'static> Hub<T> {
     ) -> Result<Vec<Lease>, WatchError> {
         let registry = &self.inner.registry;
         let client = &self.inner.client;
-        for (_, options) in &points {
+        for (point, options) in &points {
             options.validate()?;
+            point.device.validate()?;
         }
         // Where each followed instance is, before the table's lock: the
         // client's own locks are never taken under it.
@@ -562,7 +563,7 @@ impl<T: TransportPort + 'static> Hub<T> {
             // A higher priority may take a capped device's slot: its
             // scheduler ranks the points again.
             if shared.raise(options.priority)
-                && let Some(device) = table.devices.get(&shared.at())
+                && let Some(device) = table.slot_of(&shared)
             {
                 device.wake.notify_one();
             }
@@ -570,7 +571,7 @@ impl<T: TransportPort + 'static> Hub<T> {
         }
         let follows = self.follow_key(&point);
         let at = match (&point.device, follows) {
-            (Binding::At(address), _) => address.clone(),
+            (Binding::At(address) | Binding::Exactly { address, .. }, _) => address.clone(),
             (Binding::Follows { .. }, key) => {
                 let key = key.expect("a following point has a key");
                 table.follow(key, || place.expect("placed before the table's lock"))
@@ -591,6 +592,7 @@ impl<T: TransportPort + 'static> Hub<T> {
             self.inner.options.samples,
             at.clone(),
         ));
+        let exact = point.device.exact();
         table.entries.insert(
             point,
             shared::Slot {
@@ -601,7 +603,7 @@ impl<T: TransportPort + 'static> Hub<T> {
         );
         table.by_process.insert(process, Arc::clone(&shared));
         let contact = || Contact::of(self.inner.client.low_level(), at.clone());
-        let (device, started) = table.device(&at, contact);
+        let (device, started) = table.device((&at, exact), contact);
         device.inbox().push(Arrival {
             shared: Arc::clone(&shared),
             running: Running::new(registry),
@@ -617,7 +619,7 @@ impl<T: TransportPort + 'static> Hub<T> {
     /// handles' (its network named, or any); `None` for a pinned point.
     pub(in crate::watch) fn follow_key(&self, point: &Point) -> Option<FollowKey> {
         match point.device {
-            Binding::At(_) => None,
+            Binding::At(_) | Binding::Exactly { .. } => None,
             Binding::Follows { instance, network } => {
                 Some(self.inner.client.key(network, instance))
             }
@@ -639,6 +641,11 @@ impl<T: TransportPort + 'static> Hub<T> {
             Binding::At(address) => {
                 let own = self.inner.client.low_level().network_number();
                 Binding::At(address.localized(own))
+            }
+            Binding::Exactly { address, instance } => {
+                let own = self.inner.client.low_level().network_number();
+                let address = address.localized(own);
+                Binding::Exactly { address, instance }
             }
             Binding::Follows { instance, network } => {
                 let (network, _) = self.inner.client.key(network, instance);
@@ -698,7 +705,7 @@ impl<T: TransportPort + 'static> Hub<T> {
             table.by_process.clear();
             table.follows.clear();
             let entries = table.entries.drain().map(|(_, slot)| slot.shared).collect();
-            (entries, table.devices.values().cloned().collect())
+            (entries, table.slots().cloned().collect())
         };
         let watches = std::mem::take(&mut *self.inner.registry.watches.locked());
         super::stream::end_all(watches);
@@ -722,14 +729,13 @@ impl<T: TransportPort + 'static> Hub<T> {
         // lifetime.
         abort_and_join(handles).await;
         // Points an aborted scheduler never took are counted out.
-        let devices: Vec<Arc<DeviceSlot>> = self
-            .inner
-            .registry
-            .table()
-            .devices
-            .drain()
-            .map(|(_, d)| d)
-            .collect();
+        let devices: Vec<Arc<DeviceSlot>> = {
+            let mut table = self.inner.registry.table();
+            let devices = table.slots().cloned().collect();
+            table.devices.clear();
+            table.exact.clear();
+            devices
+        };
         for device in devices {
             drop(std::mem::take(&mut *device.inbox()));
         }

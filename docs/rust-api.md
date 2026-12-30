@@ -15196,7 +15196,10 @@ takes, and `device.watch(["ai:1", "bv:3 pv"])` is shorthand for a watch of
 those. A point names its device by a `watch::Binding`: a pinned handle's
 `Binding::At(address)`, or a following handle's `Binding::Follows { instance,
 network }` (#2795), which the hub follows from address to address
-(`device.binding()` gives a handle's). Two
+(`device.binding()` gives a handle's). A pinned handle's point may name the
+instance too: `device.point("ai:1")?.exactly(1234)?` is a `Binding::Exactly {
+address, instance }` and takes nothing of another device at that address (see
+"One device at one address"). Two
 devices sharing an instance, each named by its address, are two points,
 and one station named two ways is one. A Present_Value is watched by
 SubscribeCOV on its object; any other property, or an element, by
@@ -15218,7 +15221,8 @@ while let Some(u) = watch.next().await {
     match &u.state {
         State::Gone { why: Why::Moved { to } } => println!("moved to {to}"),
         State::Gone { why: Why::Replaced { watched, found } } => {
-            println!("device {found} answers at {} now, not {watched}", u.at)
+            let found = found.map_or("another device".into(), |n| format!("device {n}"));
+            println!("{found} answers at {} now, not {watched}", u.at)
         }
         state => println!("{} {text} {:?} via {:?}", u.point, state, u.via),
     }
@@ -15254,8 +15258,12 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Missing` for a remote address no router was ever known for,
   `Moved { to }` (a pinned point's device answers there now),
   `Replaced { watched, found }`
-  (another device answers at the point's address now; a following point is
-  `Unreachable` for it while the hub looks for its device), `Capped` (the
+  (another device answers at the point's address now: `found` is the instance
+  it names itself by, `None` if it doesn't say; a following point is
+  `Unreachable` for it while the hub looks for its device, and one that names
+  its instance with the address until that device is back), `Unconfirmed` (the
+  device there doesn't say which it is, or whether it is the one named),
+  `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's
   own increment) or `Silent` (a check read found the subscription silent);
@@ -15317,9 +15325,11 @@ once it is full (`Why::Full`). A watch that shares a device with another
 client sets `WatchSettings::with_max_subscriptions(n)`, `n` below the table's
 size, so the other client keeps room: the hub subscribes at most `n` points of
 each device, every watch on it together, and polls the rest with
-`Why::Capped`. Which points hold the subscriptions goes by the priority each
-point is given (`watch::PointOptions::with_priority`, higher first; 0 by
-default), then by which point the hub was asked to watch first; when a
+`Why::Capped`. (For points that name an instance with the address, `n` counts
+for each instance there: see "What this costs" below.) Which points hold the
+subscriptions goes by the priority each point is given
+(`watch::PointOptions::with_priority`, higher first; 0 by default), then by
+which point the hub was asked to watch first; when a
 subscribed point is unwatched, or a point of higher priority comes, the slot
 passes to the next point in that order (the point ranked out is cancelled
 first, and polled). A subscription the device may still hold counts against
@@ -15912,8 +15922,145 @@ find its device elsewhere, and goes there. Not
 caught: a device taking the address before the watched device named
 itself, or at all for a device that refuses the wildcard read (it is
 taken as the point's device), and a device that never announces itself
-taking the address of a point polled by ReadProperty alone. A forged
+taking the address of a point polled by ReadProperty alone. A point that names
+the instance with the address is for those (below). A forged
 answer needs the request's invoke id.
+
+**One device at one address (#3234).** Where another device may take an
+address, and its values must never be taken for the first one's, name both:
+
+```rust
+let ahu = client.device("192.168.1.10").await?;
+let point = ahu.point("ai:1")?.exactly(1234)?;
+let mut watch = client.watch([point])?;
+```
+
+`exactly` refuses, with `WatchError::Settings`, an instance past 4194302 (every
+device answers for 4194303) and a point of a following handle, which has no
+address of its own. The point is another than `ahu.point("ai:1")?`, with a
+subscription and requests of its own.
+
+What shows which device is there is one read, the proof: the Object_Identifier
+of that instance's own Device object. No value, name or state text is taken
+without it. It goes in front of the rows of every ReadPropertyMultiple, so it
+costs no request, and before the first and after the last read of a poll by
+ReadProperty, two requests more. Nothing else counts: not an I-Am, not the
+discovery table, not what a device answers to the wildcard instance. So it works
+for a device that refuses that question, and a gateway that answers for the
+instance is taken for it. What the device answers decides for its points:
+
+| The device at the address | The points of that instance |
+|---|---|
+| answers as the instance | go on, or start again |
+| has no such Device object, or names another | all are `Unreachable` with `Why::Replaced { watched, found }` at once, their values dropped. One proof for all of them goes after each wait of `poll_backoff` (for a watch, the poll interval at first, doubling to a minute), sooner after an I-Am there, and they start again by themselves once it holds. `found` is what the other device names itself, asked once |
+| answers with another error, or without the proof | those of the request are `Unreachable` with `Why::Unconfirmed`, keep the last value that had its proof, and are asked for with the next poll. A subscribed point stays so |
+| doesn't answer | the instance is silent, as in "When a device stops answering"; each probe is the proof |
+
+They are never `Gone` or `Why::Moved`: the hub looks for the device nowhere
+else. A notification is a value only if it names the instance as its sender.
+After one that names another sender, from a device that proves to be the
+instance, the subscribed points are polled (`Why::ForeignSender`). They
+subscribe again after 5 minutes (`retry_cov`), as another device may have sent
+it and be gone. For a device that does name another sender, the wait doubles each
+time, up to an hour, or up to `retry_cov` if that is longer. The points stay
+`Polled` until a notification names the instance, and that starts the wait anew:
+a gateway that names itself costs one subscription and one cancel for each point
+and wait, and its points don't change state for it. If a device sends no
+notification at all, its points are `Subscribed` one APDU timeout after the
+subscription.
+
+A refused subscription or renewal counts once the proof holds. An accepted
+renewal doesn't say which device accepted it, but a device sends a notification
+after it. If one APDU timeout later neither a notification that names the
+instance nor a proof that held has come, the proof is owed. It is left to the
+instance's next poll or check read, which has it anyway, if that is due within
+the time of one request with all of the client's attempts: 24 s at the default
+6 s and three retries. Otherwise it goes alone, and so it does if that poll falls
+away or can't go in that time: at most one for an instance in a lifetime less the
+renewal margin, and none for a device that notifies. The points are renewed at
+different times, so not each renewal has a proof of its own. Where nothing is
+polled, an exchange shows after a lifetime less the margin as a rule, about 4
+minutes by default, and later if the renewals wait for the request rate. A proof
+that is left to a poll or a check read shows it later by the time of that one
+request at the most where the instance is alone at its address. Beside a silent
+instance there, that poll may wait for the silent one's probe as any request
+does, the hourly one with all attempts included: built by hand it was 46 s
+later, and about twice the time of one request is what to count on.
+
+What this costs, and what it doesn't catch:
+
+- Points with and without the instance, or with two instances, at one address
+  are polled apart: at least two requests a poll there.
+- While others are watched at the address (another instance, or points without
+  one), their requests wait for the probe of a silent instance: for one APDU
+  timeout as a rule. A probe with all of the client's attempts, by which a
+  device that got slower in its silence is found, goes there once an hour for
+  each silent instance and not every fourth time: a poll of the others is up to
+  24 s late for it at the default 6 s and three retries. So with polls every 10 s
+  two of them were up to 34 s apart beside 1 to 19 silent instances, once an hour
+  for each of those, also where the points have subscriptions. A request rate
+  adds the places of the renewals that go before the poll: at one request a
+  second it was up to 36 s. These are measurements, not limits.
+- On the local link the probes of several silent instances at one address go one
+  at a time, the one that has waited longest first. From about ten on that is
+  longer than the wait of a minute: at the defaults, twelve were each probed
+  every 77 s and nineteen every two minutes, and one that answers again is found
+  by its next probe. Once an hour that round has their probes with all attempts
+  and takes longer, about 5 and 8 minutes. A device that announced itself or
+  sent a notification counts as having waited ten minutes longer, so as a rule
+  it is next. It isn't always, so that no other goes without its turn: with 13
+  or 18 that announced themselves without end, a quiet one waited about 810 s at
+  the longest.
+- An instance that falls silent holds the others at its address on the local
+  link up for longer. That happens once for each outage. No value is wrong for
+  it, and it ends by itself, within a quarter of an hour in what was measured;
+  #3314 is to cure it. The last request that goes to the instance has all of the
+  client's attempts, 24 s at the defaults, and so has each renewal and cancel of
+  its points. The others' next poll waits for those that are due by then. With
+  polls every 10 s, two polls of an instance that answers were 96 s apart as 4
+  others fell silent together, 288 s as 12 did and 456 s as 19 did (120 s
+  without retries). The renewals of a silent instance go once each at the end of
+  their wait, so with subscribed points there are several such gaps, and the
+  first isn't the longest as a rule:
+
+  | Subscribed points that fall silent | The first gap | The longest of the later ones |
+  |---|---|---|
+  | 8, of one instance | 24 to 56 s | 57 s |
+  | the same, 7 of them let go just then | 34 to 58 s | 54 s, and about 30 s up to six times for the cancels |
+  | 16, of one instance | 24 to 32 s | 151 s |
+  | 40, of one instance | 24 to 30 s | 168 s |
+  | 5 for each of 4 instances | 24 to 33 s | 252 s |
+  | 5 for each of 12 | 24 to 102 s | 360 s |
+  | 5 for each of 19 | 24 to 186 s | 528 s |
+
+  These are measurements as well.
+- What the hub learns of a device's silence and of its COV service is for each
+  instance named at the address on its own. What it learns of request sizes and
+  of ReadPropertyMultiple is the address's.
+- The number given with `with_max_subscriptions` counts for each instance named
+  at an address, and apart for the points that name the address alone. So the
+  address can hold more subscriptions than that in three ways: it is watched both
+  with and without an instance; several instances are named there, as of a gateway
+  that answers for each; or a device was exchanged for another, and the first
+  one's subscriptions may be held there for one lifetime more. A host that names
+  several at one address divides the number itself.
+- By ReadProperty, a device that is exchanged and exchanged back within one poll
+  isn't noticed.
+- If another device accepted the renewals just before the right one is back, the
+  right one holds no subscription until the next renewal, though its points are
+  `Subscribed`: for a lifetime less the renewal margin as a rule, about 4 minutes
+  by default, and for a whole lifetime at the most, if that renewal has to wait. A
+  value that changes in that time comes with the next check read, if `check_every`
+  is set.
+- If another device refused the first subscription of a point and the right one
+  was back for the proof after that, two exchanges within one start, the point is
+  polled as `Why::Refused` from then on, and so are the points of that instance
+  watched later with the same `Client`; a watch with a new `Client` subscribes
+  again.
+- A point that answers ReadProperty but never ReadPropertyMultiple, at a device
+  that takes ReadPropertyMultiple for others, may get no value: its answer to a
+  request for it alone comes without the proof, and only sends it back into the
+  batches.
 
 A watched device announcing itself again at its address, for its own
 instance, or sending a restart notification (process identifier 0, about
@@ -16300,7 +16447,8 @@ For managed subscriptions of your own, give
 One rule of a watch's is not among them. Once one of its renewals goes
 unanswered, those of the device's other points wait for the device to answer,
 for up to three quarters of their margin. Yours don't, so each finds a silent
-device by itself.
+device by itself. Of several instances that a watch names at one address (see
+"One device at one address"), each waits for its own answers alone.
 
 - **When one is due.** `WatchOptions::renewal_margin` before the lifetime ends.
   The first renewal of each subscription is due at a time of its own within the
