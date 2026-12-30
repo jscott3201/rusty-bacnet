@@ -426,7 +426,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     }
 
     /// Whether discovery and dials run now; `None` without discovery.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sc-tls"))]
     pub(crate) fn direct_initiates_for_test(&self) -> Option<bool> {
         self.direct.as_ref().map(|shared| shared.initiates())
     }
