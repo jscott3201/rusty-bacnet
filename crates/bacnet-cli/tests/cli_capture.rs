@@ -261,6 +261,10 @@ mod running {
             }
         })
         .await;
+        // A write that failed ended the loop without a read: nothing may
+        // be left on stdout, so every line the capture printed was judged.
+        let left = lines.rest().await;
+        assert!(left.is_empty(), "lines after the last one read: {left:?}");
         let status = child.exited().await;
         assert!(status.success(), "{status:?}");
         assert_eq!(child.stderr(), format!("\nCaptured {printed} packets\n"));
