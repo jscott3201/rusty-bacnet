@@ -574,6 +574,9 @@ mod queue_random_tests;
 mod renewal_tests;
 
 #[cfg(test)]
+mod renewal_row_tests;
+
+#[cfg(test)]
 mod renewal_turns_tests;
 
 #[cfg(test)]
