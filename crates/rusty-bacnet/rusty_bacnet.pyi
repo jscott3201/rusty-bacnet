@@ -3900,8 +3900,11 @@ class WatchUpdate:
         (#3233): what was commanded there may be lost. Each point of the
         device has an update that brings it, and it stays set in every later
         one: a ``count`` that differs from the last one seen for the point
-        tells a new restart. None before any, and always from a device whose
-        restarts can't be told."""
+        tells a new restart. A point that another watch with the same
+        settings already holds has its last restart in the first update: the
+        ``count`` to compare with, and news only for what was commanded
+        before its ``timestamp``. None before any, and always from a device
+        whose restarts can't be told."""
         ...
 
     @property

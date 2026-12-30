@@ -15402,16 +15402,20 @@ it was last asked; the next asks for one of its points, and so on by turns.
 - **Every point answered alone, and the size wasn't the fault.** A device may
   answer other requests as large and still never these points together, for
   example because their answer is too long for it. Left unanswered together
-  twice, and not answered so in between, they are asked in two halves from
-  then on, and a half in two again as soon as it is left unanswered once, down
-  to the single properties of one point. A request that is lost only with the
+  twice, and not answered so in between, they are asked in two halves from then
+  on, and a half in two again as soon as it is left unanswered once, down to
+  the single properties of one point. A request that is lost only with the
   check reads of some polls is found so too. The first of the two losses counts
-  for an hour, or for `check_every`, two poll intervals and one request with its
-  retries, if that is longer. This holds for the points of one hub. It costs one
-  request more in a poll for each time they were halved, or two where the check
-  reads of two such groups fall into one poll, and ends when one of these points
-  goes, falls silent or is read for other properties. Once an hour they are asked
-  together again, after a poll and with as much time as the test of a size has:
+  for an hour, or for `check_every`, two poll intervals and one request with
+  its retries, if that is longer. A request that asked for the device's restart
+  time as well counts for neither this nor the size, as the time may be why it
+  was lost. So a device that comes to need a smaller size or a split has one
+  late poll more before that is found, or two if it gave the time in a poll
+  before. This holds for the points of one hub. It costs one request more in a
+  poll for each time they were halved, or two where the check reads of two such
+  groups fall into one poll, and ends when one of these points goes, falls
+  silent or is read for other properties. Once an hour they are asked together
+  again, after a poll and with as much time as the test of a size has:
   answered, they stay together.
 
 One poll sends at most four such requests that go unanswered, so an object
@@ -15731,11 +15735,13 @@ with a new `updated` time, though its value be the same:
 - The time of the device's last restart is read too, in the same request if the
   device gives it there. If not, the call is a cue as an announcement is: the
   time is read alone once the wait since the last such read is over, 60 s at
-  first and longer while the time stays the same, up to the lifetime. If it
-  changed, the points are told (`Update::restarted`) and subscribed again; if
-  not, their subscriptions stay. One hub doesn't know what another of the same client
-  found, so call this for a hub that only subscribes when a second one, or
-  anything else, saw the device restart (see "When a device restarts").
+  first and longer while the time stays the same, up to the lifetime. So it is
+  if the device gave no answer to that request or failed it, but then it may
+  take an hour (see "When a device restarts"). If it changed, the points are
+  told (`Update::restarted`) and subscribed again; if not, their subscriptions
+  stay. One hub doesn't know what another of the same client found, so call
+  this for a hub that only subscribes when a second one, or anything else, saw
+  the device restart (see "When a device restarts").
 
 A front end that picks its own hub settings makes a `watch::hub::Hub` with
 its `WatchOptions` (`subscribe` included) and takes a `Watch` from it with
@@ -16118,11 +16124,15 @@ point of the device has an update whose `restarted` is a
 `watch::Restarted { count, when, told_by, at }`. It stays set in every later
 update, so what tells a new restart, also to a consumer that fell behind, is a
 `count` that differs from the last one seen for the point: keep that, and don't
-act on `restarted` being set. `when` is when the hub learnt of it. `at` is the
-`BACnetTimeStamp` that the device itself gives: by its own clock, which may be
-wrong, or a sequence number. `told_by` is what made the hub look: `ToldBy::Poll`
-(nothing but the hub itself: a poll, the read for a call of `read_again`, or one
-that the hub makes by itself later), `IAm` or `RestartNotification`.
+act on `restarted` being set. A watch that joins a point which another with the
+same settings already holds has the last restart in its first update: take that
+count as the first to compare with, and act on it only if something was
+commanded there before its `when`. `when` is when the hub learnt of it. `at` is
+the `BACnetTimeStamp` that the device itself gives: by its own clock, which may
+be wrong, or a sequence number. `told_by` is what made the hub look:
+`ToldBy::Poll` (nothing but the hub itself: a poll, the read for a call of
+`read_again`, or one that the hub makes by itself later), `IAm` or
+`RestartNotification`.
 
 Only another Time_Of_Device_Restart than the one before counts, read by the hub
 itself. An I-Am or a restart notification alone tells nothing, as any station
@@ -16135,7 +16145,10 @@ reading only teaches the time.
   that a call asked for. A device that answers with an error, or that fails a
   request with it or finds it too large but takes the same without it, keeps its
   polls: it is asked for the time alone, once an hour. So is one that leaves a
-  request with it unanswered, if it never answered one, or two in a row.
+  request with it unanswered, if it never answered one, or two in a row. Where
+  the same request fails without the time too, as for a point that the device no
+  longer has, the time isn't why: the polls go without it until the first request
+  of one is answered whole, and it is read alone after a cue meanwhile.
 - **Not without a cue.** Where every point of a device is subscribed and
   `check_every` isn't set, no such poll goes. If the device restarts and sends
   neither an I-Am nor a restart notification, the hub tells nothing until one of
@@ -16144,16 +16157,17 @@ reading only teaches the time.
   their renewal in any case.
 - **Alone.** The time is read once by ReadProperty as the first point is
   subscribed. It is read alone again after an I-Am for the points' instance at
-  their address, a restart notification from there or a call of `read_again`, if
-  no poll that asks for it is due within a minute: where every point is
-  subscribed, polls or checks are far apart, or the device takes ReadProperty
-  only. An announcement's read waits up to 10 s, a part set by the device's
-  address and the hub, so devices answering one Who-Is are asked one after
-  another. A minute after a restart the time is read once more, by a poll or
-  alone. Two reads for such cues are a minute apart at the least, then two, up
-  to a lifetime, and a minute again after a restart; what comes in between
-  shares the next. So forged announcements cost a read at that pace and tell
-  nothing. A read whose answer is lost goes again after the wait.
+  their address, a restart notification from there or a call of `read_again`,
+  if no poll that asks for it is due within a minute: where every point is
+  subscribed, polls or checks are far apart, the device takes ReadProperty
+  only, or its polls have no room for the time. An announcement's read waits up
+  to 10 s, a part set by the device's address and the hub, so devices answering
+  one Who-Is are asked one after another. A minute after a restart the time is
+  read once more, by a poll or alone. Two reads for such cues are a minute
+  apart at the least, then two, up to a lifetime, and a minute again after a
+  restart; what comes in between shares the next. So forged announcements cost
+  a read at that pace and tell nothing. A read whose answer is lost goes again
+  after the wait.
 - **The subscriptions.** The device's subscribed points are read and subscribed
   again at once, and those polled after a failure (`NoAnswer`, `Full`, `Lapsed`,
   `Missing`) tried again, rather than at their next renewal or retry. Within

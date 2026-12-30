@@ -55,6 +55,8 @@ async for update in watch:
 
 `restarted.at` is when the device says it restarted: a time by its own clock, or a sequence number.
 
+A point that another watch with the same settings already holds comes with its last restart in the first update. That one may be long past, so act on it only if you commanded something there before the watch learned of it: `restarted.timestamp` in Python, `restarted.when` in Rust.
+
 The watch goes by the device's own Time\_Of\_Device\_Restart property, which it reads with its polls, and after the device announced itself or sent a restart notification. An announcement alone is not taken for a restart, because any station on the network can send one.
 
 A device whose points are all subscribed is not polled. If it restarts without announcing that, the watch does not notice, and tells you nothing. Where that matters, have the watch ask at an interval: with `check_every` in the settings of a Rust watch, which reads the subscribed points again, or with `subscribe=False` in Python, which polls them. Or call `read_again()` when you have your own reason to doubt the device. In any case its points are subscribed again when their subscriptions are renewed.

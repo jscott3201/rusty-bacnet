@@ -613,7 +613,9 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   again. `.restarted` stays set in every later update, so don't act on its being
   set: act on a `.count` that differs from the last one seen for the point, and
   keep that. A point that another watch with the same settings holds already
-  comes with the last restart found for it, if there was one.
+  comes with the last restart found for it, if there was one: take that count as
+  the first to compare with, and act on it only if you commanded something there
+  before its `.timestamp`.
 - To find a restart the watch has to ask: it goes by the device's
   Time_Of_Device_Restart alone, and reads that with its polls, after the device
   announced itself or sent a restart notification, after `read_again`, and a

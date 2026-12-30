@@ -196,9 +196,11 @@ pub struct Update {
     /// The latest restart of the point's device the hub took (#3233), told
     /// to each of the device's points: what was commanded there may be
     /// lost. It stays in every later update, so a `count` that differs from
-    /// the last one seen for the point is what tells a new restart. `None`
-    /// before any, and from a device whose restarts can't be told
-    /// ([`Restarted`]).
+    /// the last one seen for the point is what tells a new restart. A watch
+    /// that joins a point another with the same settings already holds has
+    /// the last one in its first update: the count to compare with, and news
+    /// only for what was commanded before its `when`. `None` before any, and
+    /// from a device whose restarts can't be told ([`Restarted`]).
     pub restarted: Option<Restarted>,
     /// How its watch goes.
     pub state: State,
