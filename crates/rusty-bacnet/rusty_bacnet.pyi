@@ -3785,6 +3785,32 @@ class Watch:
         ``RuntimeError``) once the watch has ended."""
         ...
 
+    def read_again(
+        self,
+        points: Optional[
+            Iterable[
+                str
+                | ObjectIdentifier
+                | tuple[ObjectIdentifier | str, PropertyIdentifier | str]
+                | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]
+            ]
+        ] = None,
+    ) -> Awaitable[int]:
+        """Read ``points`` (every point when None) again now, each in what
+        ``read_many`` takes; one the watch doesn't hold is passed over.
+        Asked for before this returns. Resolves to the count of points to
+        be read, without waiting for the reads. Each has an update when its
+        read is answered, its value changed or not: a subscribed one with
+        ``via`` ``"check"``, its subscription kept. The reads go as the
+        watch's own do, in the device's turn and at the client's request
+        rate, and calls made before a read goes share it. A silent device
+        is probed at most every 10 s for calls, and its points are read
+        once it answers; nothing is sent for a point given up, or while
+        another device answers at its address. Raised: ``TypeError`` or
+        ``ValueError`` for a bad argument, ``BacnetStateError`` (``state``
+        ``"closed"``, also a ``RuntimeError``) once the watch has ended."""
+        ...
+
     @property
     def folded(self) -> int:
         """Changes folded into a later update of the same point because
@@ -3945,9 +3971,9 @@ class WatchUpdate:
         """How the value came: ``"read"`` (the watch's first read, or the
         read before a retried subscription), ``"cov"`` (a COV
         notification), ``"poll"`` or ``"check"`` (a read of a
-        subscribed point: the first after its device was silent, or a check
-        read, which the Rust watch settings can ask for); None before any
-        value."""
+        subscribed point: the first after its device was silent, one
+        ``Watch.read_again`` asked for, or a check read, which the Rust
+        watch settings can ask for); None before any value."""
         ...
 
     @property
@@ -3961,6 +3987,14 @@ class WatchUpdate:
         """What is known of the point's COV subscription: ``"unknown"``,
         ``"not-offered"`` or ``"offered"`` (from the device's services,
         before it was asked), ``"accepted"`` or ``"refused"``."""
+        ...
+
+    @property
+    def check_failures(self) -> int:
+        """Reads of the subscribed point, ``Watch.read_again``'s or check
+        reads, that gave no value, though the device is there: an update
+        comes with each, and the point stays as it was. A silent device's
+        points are ``"unreachable"`` instead."""
         ...
 
     def __repr__(self) -> str: ...

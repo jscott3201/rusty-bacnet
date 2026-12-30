@@ -733,6 +733,37 @@ impl PyWatch {
         future_into_py(py, async move { Ok(count) })
     }
 
+    /// Read `points` (every point when None) again now, each in what
+    /// `read_many` takes; one the watch doesn't hold is passed over. Asked
+    /// for before this returns. Awaitable: the count of points to be read,
+    /// without waiting for the reads. Each has an update when its read is
+    /// answered, its value changed or not, a subscribed one with `via`
+    /// `"check"` and its subscription kept. The reads go as the watch's own
+    /// do, in the device's turn and at the client's request rate, and calls
+    /// before a read goes share it. A silent device is probed at most every
+    /// 10 s for calls, and its points are read once it answers; nothing is
+    /// sent for a point given up, or while another device answers at its
+    /// address. Raised when the call is made: TypeError or ValueError for a
+    /// bad argument, RuntimeError once the watch has ended.
+    #[pyo3(signature = (points=None))]
+    fn read_again<'py>(
+        &self,
+        py: Python<'py>,
+        points: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let control = &self.shared.control;
+        let count = match given(points) {
+            None => control.read_again(),
+            Some(points) => {
+                let wanted = points_arg(points)?;
+                let named: Vec<Point> = wanted.iter().map(|p| point_of(&self.target, p)).collect();
+                control.read_again_of(&named)
+            }
+        }
+        .map_err(|error| Self::changed_err(self.shared.ended_why(), error, self.style))?;
+        future_into_py(py, async move { Ok(count) })
+    }
+
     /// End the watch: the iterator ends at once, then its points go, the
     /// subscriptions no other watch holds cancelled. The await waits up to
     /// 5 s for the cancels; any the device hasn't answered by then lapse

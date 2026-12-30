@@ -924,6 +924,29 @@ this. Raised: `TypeError` or `ValueError` for a bad argument,
 `BacnetStateError` (`state` `"closed"`, also a
 `RuntimeError`) once the watch has ended.
 
+### Watch.read_again
+
+```python
+def read_again(
+    self,
+    points: Optional[Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]]] = None,
+) -> Awaitable[int]
+```
+
+Read `points` (every point when None) again now, each in what
+`read_many` takes; one the watch doesn't hold is passed over.
+Asked for before this returns. Resolves to the count of points to
+be read, without waiting for the reads. Each has an update when its
+read is answered, its value changed or not: a subscribed one with
+`via` `"check"`, its subscription kept. The reads go as the
+watch's own do, in the device's turn and at the client's request
+rate, and calls made before a read goes share it. A silent device
+is probed at most every 10 s for calls, and its points are read
+once it answers; nothing is sent for a point given up, or while
+another device answers at its address. Raised: `TypeError` or
+`ValueError` for a bad argument, `BacnetStateError` (`state`
+`"closed"`, also a `RuntimeError`) once the watch has ended.
+
 ### Watch.close
 
 ```python
@@ -1000,9 +1023,10 @@ Properties:
 - `value: Optional[Value]`: The value as last read or notified, its text naming the object's units or state; None before any. With `error` set too, it is a value read earlier while the latest read failed.
 - `error: Optional[BacnetError]`: Why the latest read gave no value, as the exception a typed read of the property would raise, never raised here: the device's error for the property or the object, or a `BacnetError` for an answer that left it out. None once a value was read or notified since.
 - `status_flags: Optional[Value]`: The object's Status\_Flags as last read or notified with the value, a `Value` as an inventory's `Point.status_flags` is: its `value` a `PropertyValue` whose bit string names the set flags (`"IN_ALARM"`, `"FAULT"`, `"OVERRIDDEN"`, `"OUT_OF_SERVICE"`); None before any.
-- `via: Optional[Literal["read", "cov", "poll", "check"]]`: How the value came: `"read"` (the watch's first read, or the read before a retried subscription), `"cov"` (a COV notification), `"poll"` or `"check"` (a read of a subscribed point: the first after its device was silent, or a check read, which the Rust watch settings can ask for); None before any value.
+- `via: Optional[Literal["read", "cov", "poll", "check"]]`: How the value came: `"read"` (the watch's first read, or the read before a retried subscription), `"cov"` (a COV notification), `"poll"` or `"check"` (a read of a subscribed point: the first after its device was silent, one `Watch.read_again` asked for, or a check read, which the Rust watch settings can ask for); None before any value.
 - `timestamp: Optional[float]`: When the value came, as POSIX seconds by the wall clock, as `time.time()`; None before any.
 - `cov_support: Literal["unknown", "not-offered", "offered", "accepted", "refused"]`: What is known of the point's COV subscription: `"unknown"`, `"not-offered"` or `"offered"` (from the device's services, before it was asked), `"accepted"` or `"refused"`.
+- `check_failures: int`: Reads of the subscribed point, `Watch.read_again`'s or check reads, that gave no value, though the device is there: an update comes with each, and the point stays as it was. A silent device's points are `"unreachable"` instead.
 
 ## WatchReason
 
