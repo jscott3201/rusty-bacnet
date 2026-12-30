@@ -119,12 +119,15 @@ fn output() -> Value {
                     },
                     "restarted": {
                         "type": ["object", "null"],
-                        "description": "The device restarted while it was watched, so what \
-                                        was commanded there may be lost: count (a new one \
-                                        has another), age_ms (since the server found it), \
-                                        told_by (poll, i-am, restart-notification, other: \
-                                        what made the server look) and device_time (when it \
-                                        was, by the device's own clock)",
+                        "description": "The latest restart of the device while it was \
+                                        watched, so what was commanded there may be lost; \
+                                        it stays in every later answer: count (a new \
+                                        restart has another; from 1 again when the watch \
+                                        was made again, which age_ms tells), age_ms (since \
+                                        the server found it), told_by (poll, i-am, \
+                                        restart-notification, other: what made the server \
+                                        look) and device_time (when it was, as the device \
+                                        says: a time by its own clock, or seq and a number)",
                     },
                     "seq": { "type": "integer" },
                     "age_ms": { "type": ["integer", "null"] },
