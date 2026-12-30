@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 use bacnet_ops::format::RawRow;
 use bacnet_ops::watch::Via;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
-use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
+use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use super::*;
 use crate::tui::watched::Sample;
@@ -433,30 +433,4 @@ async fn what_waits_for_the_first_read_is_bounded() {
     writer.take(first_read(), false, &mut taken);
     assert_eq!(taken.written.len(), PENDING_PER_ROW + 1);
     assert_eq!(taken.written[1].shown.value.as_deref(), Ok("62 °F"));
-}
-
-/// A restart of a watched device is said with the time as the device gives it,
-/// or with its number.
-#[test]
-fn a_restart_is_said_with_what_the_device_gives() {
-    let date = Date {
-        year: 126,
-        month: 12,
-        day: 30,
-        day_of_week: 3,
-    };
-    let time = Time {
-        hour: 8,
-        minute: 1,
-        second: 2,
-        hundredths: 0,
-    };
-    let said = restart_notice("2:2001", &BACnetTimeStamp::DateTime { date, time });
-    assert!(
-        said.starts_with("Device 2:2001 restarted (2026-12-30 "),
-        "{said}"
-    );
-    assert!(said.contains("08:01:02"), "{said}");
-    let said = restart_notice("700", &BACnetTimeStamp::SequenceNumber(3));
-    assert!(said.starts_with("Device 700 restarted (seq 3, "), "{said}");
 }

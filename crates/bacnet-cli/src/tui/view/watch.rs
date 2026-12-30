@@ -203,18 +203,17 @@ impl Column {
     }
 }
 
-/// Status_Flags as text badges without brackets, to fit the column:
-/// `ALM FLT OVR OOS`.
-fn flags_text(flags: Option<crate::tui::point::Health>) -> String {
-    flags
-        .map(|f| {
-            f.badges()
-                .iter()
-                .map(|badge| badge.trim_matches(['[', ']']))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default()
+/// `RST` once the row's device restarted (#3233), then its Status_Flags as
+/// text badges without brackets, to fit the column: `ALM FLT OVR OOS`.
+fn flags_text(row: &WatchRow) -> String {
+    let flags = row.flags.map(|flags| flags.badges()).unwrap_or_default();
+    let flags = flags.iter().map(|badge| badge.trim_matches(['[', ']']));
+    let restarted = row.restarted.map(|_| "RST");
+    restarted
+        .into_iter()
+        .chain(flags)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A row's text in `column`, before fitting.
@@ -231,7 +230,7 @@ fn cell(row: &WatchRow, app: &App, column: Column) -> String {
             None => "-".into(),
         },
         Column::Units => row.units.clone().unwrap_or_default(),
-        Column::Flags => flags_text(row.flags),
+        Column::Flags => flags_text(row),
         Column::Source => source_label(&row.source).to_string(),
         Column::Age => row
             .updated
@@ -415,6 +414,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
             }
             Source::Polled(reason) => format!("polled: {reason}"),
             Source::Failed(error) => error.clone(),
+        };
+        let text = match row.restarted {
+            Some(at) => format!("device restarted {} ago; {text}", age_label(app.now, at)),
+            None => text,
         };
         let line = Line::from(detail_line(row, text, usize::from(detail.width), theme));
         frame.render_widget(Paragraph::new(line), detail);

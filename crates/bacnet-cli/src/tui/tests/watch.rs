@@ -550,3 +550,6 @@ mod initial_retry;
 
 #[path = "watch_flags.rs"]
 mod flags;
+
+#[path = "watch_restarts.rs"]
+mod restarts;
