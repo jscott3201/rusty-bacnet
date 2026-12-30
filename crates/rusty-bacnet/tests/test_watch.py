@@ -913,6 +913,43 @@ class ChangeTests(Lab):
             self.assertEqual(await active(self.server), 1)
             await watch.close()
 
+    async def test_read_again_updates_every_point_or_those_named(self) -> None:
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            await until(self._both_active, 10, "both subscribed")
+            await drain(watch)
+            # Asked for when called, awaited or not.
+            asked = watch.read_again()
+            both = [await asyncio.wait_for(anext(watch), 10) for _ in range(2)]
+            self.assertEqual(await asked, 2)
+            self.assertEqual({update.object_id for update in both}, {AI, AI2})
+            for update in both:
+                self.assertEqual((update.state, update.via), ("subscribed", "check"))
+                self.assertEqual(update.check_failures, 0)
+            # One named twice counts once, one the watch doesn't hold not at all.
+            self.assertEqual(await watch.read_again(["ai:2", AI2, "ai:3"]), 1)
+            again = await asyncio.wait_for(anext(watch), 10)
+            self.assertEqual((again.object_id, again.via), (AI2, "check"))
+            self.assertGreater(again.timestamp, max(update.timestamp for update in both))
+            self.assertEqual(self.relay.count(SUBSCRIBE_COV), 2, "no new subscription")
+            # The object gone, the device there: counted, the point as it was.
+            await c.delete_object(self.address, AI)
+            await watch.read_again(points=["ai:1"])
+            failed = await next_where(watch, lambda update: update.check_failures == 1)
+            self.assertEqual((failed.object_id, failed.state), (AI, "subscribed"))
+            for points, error in (("ai:1", TypeError), ([], ValueError)):
+                with self.subTest(points=points), self.assertRaises(error):
+                    watch.read_again(points)
+            await watch.close()
+            for points in (None, ["ai:2"]):
+                with self.subTest(points=points):
+                    with self.assertRaisesRegex(BacnetStateError, "it was closed"):
+                        watch.read_again(points)
+
+    async def _both_active(self) -> bool:
+        return await active(self.server) == 2
+
     async def _none_active(self) -> bool:
         return await active(self.server) == 0
 

@@ -22,7 +22,7 @@ const SUBSCRIBE: ConfirmedServiceChoice = ConfirmedServiceChoice::SUBSCRIBE_COV;
 
 /// Device N moves to station 3 (station 2 silent, station 3 claiming it):
 /// the lab's following point is followed there.
-async fn move_to_three(lab: &mut Lab) -> Update {
+pub(super) async fn move_to_three(lab: &mut Lab) -> Update {
     lab.servers.push(server(lab.bus.port(3), N, "moved").await);
     lab.bus.i_am(3, N);
     lab.bus.silence(2);

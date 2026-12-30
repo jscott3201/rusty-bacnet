@@ -30,6 +30,15 @@
 //! clears the suspicion, as does a confirming read that agrees or gives no
 //! value.
 //!
+//! A read that a call asked for ([`Checks::Called`], #3232) and not a check
+//! that is due may come soon after the last, or before anything asked for the
+//! object's COV_Increment. So it finds no subscription silent: disagreeing
+//! while the point is suspect it leaves it so, as one that gives no value
+//! does, and the read that confirms goes when it was to. While the increment
+//! that weighs it isn't known, it says nothing of the subscription at all
+//! ([`Verdict::Unjudged`]): it makes no point suspect, clears no suspicion, and
+//! stands for no check that is due later.
+//!
 //! A notification of the watched property that came while a read was out
 //! is newer than the read: the read says nothing then, and leaves the rows
 //! it set alone. A read that gives no value of the watched property is
@@ -157,6 +166,16 @@ impl Reference {
         self.increment = increment;
     }
 
+    /// Whether the object's COV_Increment isn't known.
+    pub(in crate::watch) fn is_unmeasured(&self) -> bool {
+        self.increment.is_none()
+    }
+
+    /// A read since the start had it, if any, for want of that.
+    pub(in crate::watch) fn measures(&mut self, increment: Option<f64>) {
+        self.increment = self.increment.or(increment);
+    }
+
     /// A notification of the point was processed, its values `merged`: the
     /// subscription notifies.
     pub(super) fn notified(&mut self, watched: PropertyIdentifier, merged: &[RawRow]) {
@@ -172,6 +191,15 @@ impl Reference {
     }
 }
 
+/// Why a check read went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::watch) enum Checks {
+    /// It was due.
+    Due,
+    /// A call asked for it, and none was due.
+    Called,
+}
+
 /// What a check read found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::watch) enum Verdict {
@@ -180,6 +208,12 @@ pub(in crate::watch) enum Verdict {
     Agrees,
     /// The read disagreed, the first to: read again a poll interval later.
     Suspect,
+    /// The read, which a call asked for, says nothing of the subscription, a
+    /// value or none: what weighs one isn't known. All stays as it was.
+    Unjudged,
+    /// The point was suspect, and the read, which a call asked for, didn't
+    /// clear it: read again when it was to be.
+    Still,
     /// The read that followed a disagreeing one disagreed too, with no
     /// notification processed since the first was asked.
     Silent,
@@ -198,13 +232,13 @@ impl Shared {
         renotified.is_some_and(|renotified| renotified > at)
     }
 
-    /// Fold a check read asked at `asked`: its rows, which `came` then, or
-    /// `None` when it gave none. What it found of the subscription.
+    /// Fold a check read asked at `asked`, as `checks` says: its rows, which
+    /// `came` then, or `None` when it gave none. What it found of the subscription.
     pub(in crate::watch) fn check(
         &self,
         seq: &AtomicU64,
         read: Option<Vec<RawRow>>,
-        asked: Instant,
+        (checks, asked): (Checks, Instant),
         came: When,
     ) -> Verdict {
         let watched = self.point.property().0;
@@ -213,6 +247,10 @@ impl Shared {
             return Verdict::Agrees;
         }
         let state = &mut *guard;
+        let weighed = self.increment.is_some()
+            || !by_increment(&self.point)
+            || !state.reference.is_unmeasured();
+        let unjudged = checks == Checks::Called && !weighed;
         let value = read
             .as_deref()
             .and_then(|rows| rows.iter().find(|(p, _)| *p == watched))
@@ -220,16 +258,24 @@ impl Shared {
             .cloned();
         let (Some(rows), Some(value)) = (read, value) else {
             state.snapshot.check_failures += 1;
-            state.reference.suspect = false;
+            let still = state.reference.suspect && checks == Checks::Called;
+            state.reference.suspect = still;
             self.changed(state, seq, Duration::ZERO);
             release(guard);
-            return Verdict::Agrees;
+            return match still {
+                _ if unjudged => Verdict::Unjudged,
+                true => Verdict::Still,
+                false => Verdict::Agrees,
+            };
         };
         let newer = |property: &PropertyIdentifier| {
             state.notified.get(property).is_some_and(|at| *at >= asked)
         };
         if newer(&watched) {
-            return Verdict::Agrees;
+            return match unjudged {
+                true => Verdict::Unjudged,
+                false => Verdict::Agrees,
+            };
         }
         let kept: Vec<RawRow> = rows.iter().filter(|(p, _)| !newer(p)).cloned().collect();
         let reference = &state.reference;
@@ -241,11 +287,17 @@ impl Shared {
                 .as_deref()
                 .is_some_and(|held| self.differs(held, &value, reference.increment));
         let verdict = match (differs, reference.suspect) {
+            _ if unjudged => Verdict::Unjudged,
             (false, _) => Verdict::Agrees,
-            (true, false) => Verdict::Suspect,
+            (true, true) if checks == Checks::Called => Verdict::Still,
             (true, true) => Verdict::Silent,
+            (true, false) => Verdict::Suspect,
         };
-        state.reference.suspect = verdict == Verdict::Suspect;
+        state.reference.suspect = match verdict {
+            Verdict::Unjudged => reference.suspect,
+            Verdict::Suspect | Verdict::Still => true,
+            Verdict::Agrees | Verdict::Silent => false,
+        };
         state.answered(&kept);
         state.updated(came);
         state.snapshot.via = Some(Via::Check);

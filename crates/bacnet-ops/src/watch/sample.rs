@@ -24,7 +24,8 @@ pub enum Via {
     /// value the device holds, read beside its notifications. Its update
     /// moves [`Update::updated`](super::Update::updated) on even when the
     /// value is unchanged, as word that the point was current then. Or the
-    /// first read of one after its device was silent (#3188).
+    /// first read of one after its device was silent (#3188), or one that
+    /// [`read_again`](super::WatchControl::read_again) asked for (#3232).
     Check,
 }
 

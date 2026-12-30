@@ -584,6 +584,21 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   `"closed"`, also a `RuntimeError`) once the watch has ended (#2819);
   `add` raises `RuntimeError` when the points would take the watch's hub
   past 4096.
+- `await watch.read_again()` reads every point again now, and
+  `await watch.read_again(points)` those named that the watch holds (#3232).
+  It resolves to how many, without waiting for the reads. Each point then has
+  an update with a new `.timestamp`, its value changed or not: a subscribed
+  one with `.via` `"check"`, and it stays subscribed. A read that gets no value
+  is counted in `.check_failures`. For an analog point of a device that doesn't
+  give its COV increment, which the read asks for at most once an hour if the
+  device leaves that unanswered, the update tells nothing of whether the
+  subscription still works. The reads wait for the device and the
+  client's request rate as polls do; calls made before a read goes share it, and
+  the next polls are counted from it. A silent device is probed at most every
+  10 s for calls, and so is a device that answers for another `instance` than
+  the watch's, whose points start again once the right one is back. An
+  application that never stops calling has its devices polled without a pause
+  between, so call when a person asks and not in a loop.
 - The watch never ends on its own, not even with every point removed. It
   ends on `close()` (or leaving `async with`), when the object goes away,
   or on the client's `stop()`, whichever comes first: a step then raises
@@ -674,9 +689,10 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `.value` | `Value \| None` | The value as last read or notified; its text names the units or the state |
 | `.error` | `BacnetError \| None` | Why the latest read gave no value, unraised; with `.value` set too, that value is an earlier one |
 | `.status_flags` | `Value \| None` | Status_Flags as last read or notified, as `Point.status_flags` has them |
-| `.via` | `str \| None` | `"read"` (the first read), `"cov"`, `"poll"` or `"check"` (a subscribed point read again: the first read after its device was silent, or a check read, which only the Rust watch settings ask for) |
+| `.via` | `str \| None` | `"read"` (the first read), `"cov"`, `"poll"` or `"check"` (a subscribed point read again: the first read after its device was silent, one `watch.read_again()` asked for, or a check read, which only the Rust watch settings ask for) |
 | `.timestamp` | `float \| None` | When the value came, POSIX seconds, as `time.time()` |
 | `.cov_support` | `str` | `"unknown"`, `"not-offered"`, `"offered"`, `"accepted"` or `"refused"` |
+| `.check_failures` | `int` | Reads of the subscribed point, asked for by `watch.read_again()` or check reads, that gave no value though the device is there |
 
 #### `WatchReason`
 

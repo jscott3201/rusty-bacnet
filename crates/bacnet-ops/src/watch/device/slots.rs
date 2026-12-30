@@ -30,11 +30,13 @@
 //!
 //! While the device is silent its cancels wait, holding no other request
 //! up, and go once a probe was answered and the poll after it went, or as
-//! the next wait ends if the probe wasn't; once the device has no points
-//! left, they are dropped. A subscription whose cancel went
-//! unanswered, never went out, or was dropped, counts until
-//! its lifetime has passed, and a scheduler that ends leaves the ones still
-//! counting to the next one at its address.
+//! the next wait ends if the probe wasn't. A call that cuts into that wait
+//! brings none forward ([`again`](super::again)), and one whose probe is out as
+//! the wait ends puts it off until that probe is over. Once the device has no
+//! points left, they are dropped. A subscription whose cancel went unanswered,
+//! never went out, or was dropped, counts until its lifetime has passed, and a
+//! scheduler that ends leaves the ones still counting to the next one at its
+//! address.
 //!
 //! [`WatchOptions::max_subscriptions`]: super::super::hub::WatchOptions::max_subscriptions
 //! [`PointOptions::priority`]: super::super::PointOptions::priority
@@ -391,6 +393,42 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.ops.push_back(Op::Start(process));
             }
         }
+    }
+
+    fn has_cancels(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Cancel { .. }))
+    }
+
+    /// Whether a cancel goes `now` in place of the silent device's next probe:
+    /// the one before went first and wasn't answered, or there is nothing
+    /// to probe for. None does for a call: that asks for a probe, and a cancel
+    /// left unanswered starts the next, longer wait.
+    pub(super) fn cancel_goes(&mut self, now: Instant) -> bool {
+        let waits = self.line.waits(now) || self.line.cuts_for_call(now);
+        if !self.line.is_silent() || !self.has_cancels() || waits {
+            return false;
+        }
+        if !self.watches() {
+            return true;
+        }
+        let turn = self.line.cancel_turn;
+        self.line.cancel_turn = !turn;
+        turn
+    }
+
+    /// A probe ended `now`. Was it for a call, and out as the hub's own wait
+    /// ended, a cancel queued has its turn as without the call: next if that
+    /// turn was its, and after one more wait if it was a probe's, which this
+    /// one was then.
+    pub(super) fn keep_cancels_turn(&mut self, now: Instant) {
+        if !self.has_cancels() || !self.line.stands_for_own(now) {
+            return;
+        }
+        if self.line.cancel_turn {
+            // No new wait starts, and `cancel_goes` finds the turn as it is.
+            self.line.probe_now();
+        }
+        self.line.cancel_turn = true;
     }
 }
 

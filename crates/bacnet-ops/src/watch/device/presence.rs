@@ -228,10 +228,14 @@ pub(super) struct Line {
     /// Since when the next probe is to go without the wait: a point arrived
     /// while the device is silent, say.
     early: Option<Instant>,
+    /// The same for a call ([`again`](super::again)).
+    called: Option<Instant>,
+    /// The probe that is out cut into the wait for that alone.
+    for_call: bool,
     /// A probe went first once a wait ended with a cancel queued, and
     /// wasn't answered: the cancel's turn is next, so a device that answers
     /// no read still sees it.
-    cancel_turn: bool,
+    pub(super) cancel_turn: bool,
     /// No start or cancel goes before the next poll.
     held: bool,
     /// How long the next start may take, by the last if that went
@@ -273,8 +277,11 @@ impl Line {
     }
 
     /// Whether the silent device's wait is still on.
-    fn waits(&self, now: Instant) -> bool {
-        self.is_silent() && self.early.is_none() && self.until.is_some_and(|until| until > now)
+    pub(super) fn waits(&self, now: Instant) -> bool {
+        self.is_silent()
+            && self.early.is_none()
+            && self.called.is_none()
+            && self.until.is_some_and(|until| until > now)
     }
 
     /// How many asks in a row went unanswered, now that one more did after
@@ -293,14 +300,42 @@ impl Line {
         self.early.get_or_insert_with(Instant::now);
     }
 
-    /// Since when the silent device's probe is to go, once it is.
-    pub(super) fn waited(&self) -> Option<Instant> {
-        self.early.into_iter().chain(self.until).min()
+    /// The same for a call.
+    pub(super) fn probe_for_call(&mut self) {
+        self.called.get_or_insert_with(Instant::now);
     }
 
-    /// The probe that was to go doesn't yet: it still is the next to.
+    /// Whether only a call has the silent device's next request go at `now`:
+    /// the hub's own waits still.
+    pub(super) fn cuts_for_call(&self, now: Instant) -> bool {
+        let waits = self.until.is_some_and(|until| until > now);
+        self.called.is_some() && self.early.is_none() && waits
+    }
+
+    /// The silent device's probe is to go at `now`.
+    fn probe_goes(&mut self, now: Instant) {
+        self.for_call = self.cuts_for_call(now);
+    }
+
+    /// Whether the probe that ended by `now` went for a call, and the hub's own
+    /// wait ended while it was out: it stands for the hub's own probe then.
+    pub(super) fn stands_for_own(&self, now: Instant) -> bool {
+        let over = self.until.is_some_and(|until| until <= now);
+        self.for_call && self.early.is_none() && over
+    }
+
+    /// Since when the silent device's probe is to go, once it is.
+    pub(super) fn waited(&self) -> Option<Instant> {
+        let early = self.early.into_iter().chain(self.called);
+        early.chain(self.until).min()
+    }
+
+    /// The probe that was to go doesn't yet: it still is the next to. One for a
+    /// call had no turn of the hub's own.
     pub(super) fn probe_put_off(&mut self) {
-        self.cancel_turn = false;
+        if !std::mem::take(&mut self.for_call) {
+            self.cancel_turn = false;
+        }
     }
 
     /// When a silent device is next probed, for the scheduler to wake at.
@@ -369,14 +404,31 @@ impl Line {
     /// Another device answers in place of the points', which are probed for as
     /// those of a silent device are: from the first wait on if that is news.
     /// It said so to a probe sent early as well as to any, so the next is a
-    /// whole wait away.
-    pub(super) fn replaced(&mut self, backoff: Backoff, now: Instant, first: bool) {
-        (self.unanswered, self.cut_short, self.early) = (0, 0, None);
+    /// whole wait away. But one that went for a call ([`probe_for_call`]) is
+    /// as if it hadn't: `true`, and the wait it cut into goes on, or what
+    /// brought the next forward since stands.
+    ///
+    /// [`probe_for_call`]: Self::probe_for_call
+    pub(super) fn replaced(&mut self, backoff: Backoff, now: Instant, first: bool) -> bool {
+        (self.unanswered, self.cut_short) = (0, 0);
+        if !first && self.leaves_wait(now) {
+            return true;
+        }
+        self.early = None;
         if first {
             (self.wait, self.until) = (Duration::ZERO, None);
             self.cancel_turn = false;
         }
         self.silence(backoff, now);
+        false
+    }
+
+    /// Whether the probe that ended by `now` went for a call alone, and so
+    /// leaves the wait it cut into, or what brought the next forward since.
+    fn leaves_wait(&mut self, now: Instant) -> bool {
+        self.called = None;
+        let waits = self.early.is_some() || self.until.is_some_and(|until| until > now);
+        std::mem::take(&mut self.for_call) && waits
     }
 
     /// The wait that begins `now` ends no later than the hour does.
@@ -393,6 +445,9 @@ impl Line {
         }
         self.presence = Presence::Silent;
         self.owed = false;
+        if self.leaves_wait(now) {
+            return;
+        }
         if self.early.take().is_some() && self.until.is_some_and(|until| until > now) {
             return;
         }
@@ -447,11 +502,6 @@ fn answered_by(done: &Done) -> bool {
 }
 
 impl<T: TransportPort + 'static> Device<T> {
-    /// Whether the device is silent and isn't due its next probe yet.
-    pub(super) fn backing_off(&self) -> bool {
-        self.line.waits(Instant::now())
-    }
-
     /// Take in whether `done` shows the device answering.
     pub(super) fn heard_from(&mut self, done: &Done) {
         match done {
@@ -520,7 +570,8 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.wait = Duration::ZERO;
         self.line.until = None;
         (self.line.unanswered, self.line.cut_short) = (0, 0);
-        self.line.early = None;
+        (self.line.early, self.line.called) = (None, None);
+        self.line.for_call = false;
         self.line.cancel_turn = false;
         self.line.starts_whole();
         self.line.hold();
@@ -644,7 +695,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// next poll is due. With nothing to poll, none is.
     pub(super) fn in_time(&self, takes: Duration) -> bool {
         let now = Instant::now();
-        let next = self.schedule.next(now);
+        let next = self.poll_next(now);
         !self.reads_any() || next.is_some_and(|due| now + takes <= due)
     }
 
@@ -691,9 +742,8 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The job for a silent device's next request, or the probes that settle
-    /// a doubt, if either is to go now.
-    pub(super) fn probe_job(&mut self) -> Option<Job> {
-        let now = Instant::now();
+    /// a doubt, if either is to go `now`.
+    pub(super) fn probe_job(&mut self, now: Instant) -> Option<Job> {
         let silent = self.line.is_silent();
         let mut turn = None;
         let probes = if silent {
@@ -701,6 +751,7 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.no_turn();
                 return None;
             }
+            self.line.probe_goes(now);
             let Some(its) = self.probe_turn(now) else {
                 self.line.probe_put_off();
                 return None;
@@ -727,22 +778,6 @@ impl<T: TransportPort + 'static> Device<T> {
             true => self.quiet_job(probe),
             false => self.job(probe),
         })
-    }
-
-    /// Whether a cancel goes in place of the silent device's next probe:
-    /// the one before went first and wasn't answered, or there is nothing
-    /// to probe for.
-    pub(super) fn cancel_goes(&mut self) -> bool {
-        let queued = self.ops.iter().any(|op| matches!(op, Op::Cancel { .. }));
-        if !self.line.is_silent() || !queued || self.backing_off() {
-            return false;
-        }
-        if !self.watches() {
-            return true;
-        }
-        let turn = self.line.cancel_turn;
-        self.line.cancel_turn = !turn;
-        turn
     }
 
     /// The question which instance the device is, and when it goes.
@@ -944,6 +979,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// The probes of a job of their own came back, whose first `went` then.
     pub(super) fn probes_done(&mut self, probed: Probed<u32>, went: Instant) {
+        self.keep_cancels_turn(Instant::now());
         if let Some(why) = probed.end.unproven() {
             return self.judged(why);
         }
@@ -994,7 +1030,7 @@ impl Row {
     }
 
     /// Whether the point is read or subscribed, or is to start.
-    fn watched(&self) -> bool {
+    pub(super) fn watched(&self) -> bool {
         let read = matches!(
             self.mode,
             Mode::Queued | Mode::Starting | Mode::Polled | Mode::Cov(..)

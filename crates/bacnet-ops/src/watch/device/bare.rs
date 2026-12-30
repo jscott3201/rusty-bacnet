@@ -41,6 +41,7 @@ pub(super) fn bare(lab: &Lab) -> Device<TestTransport> {
         moves: Default::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
+        calls: Default::default(),
         schedule: Default::default(),
         checking: None,
         lingering: Lingering::new(Duration::from_secs(300), BTreeMap::new()),
@@ -87,6 +88,7 @@ pub(super) fn add_point(
         suspected: None,
         silenced: None,
         alone: Default::default(),
+        again: Default::default(),
     };
     device.rows.insert(process, row);
     device.rows.get_mut(&process).unwrap()

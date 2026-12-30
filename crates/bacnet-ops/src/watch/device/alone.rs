@@ -30,13 +30,14 @@
 //! **The gap.** All of these asks go one job at a time after a poll, or at the
 //! instant of one with nothing to read, once nothing else is queued. Behind a
 //! router one may wait there for its turn, until the next poll has to go
-//! before it ([`job`](super::job)). The unproven points go first, all in one
-//! job. Then there are two turns, so that many of one kind don't keep the
-//! other waiting. One turn is the silent points'. The other is that of what
-//! the polls leave out, ask in two or in smaller requests: the properties, the
-//! question, the test of the request size ([`Client::take_size_test`]) and
-//! those of points asked in two ([`splits`]). Whatever comes of the ask, the
-//! next goes an interval later at the earliest.
+//! before it ([`job`](super::job)). A poll that goes early for a call comes
+//! after the gap of the last ([`again`](super::again)). The unproven points go
+//! first, all in one job. Then there are two turns, so that many of one kind
+//! don't keep the other waiting. One turn is the silent points'. The other is
+//! that of what the polls leave out, ask in two or in smaller requests: the
+//! properties, the question, the test of the request size
+//! ([`Client::take_size_test`]) and those of points asked in two ([`splits`]).
+//! Whatever comes of the ask, the next goes an interval later at the earliest.
 //!
 //! **The longest wait.** Within a turn the one that has waited longest goes,
 //! and once it went it is due again only later than those waiting. So each
@@ -209,6 +210,11 @@ impl Alone {
         self.mute.iter().map(|mute| mute.property).collect()
     }
 
+    /// Whether `property` never answers.
+    pub(super) fn is_mute(&self, property: Asked) -> bool {
+        self.mute.iter().any(|mute| mute.property == property)
+    }
+
     /// The properties of `mute`, found so, never answer: they aren't asked
     /// for until then.
     pub(super) fn silence(&mut self, mute: impl IntoIterator<Item = Asked>, until: Instant) {
@@ -236,8 +242,7 @@ impl Alone {
     /// `row` without the properties that never answer.
     pub(super) fn heard(&self, mut row: BatchRow<u32>) -> BatchRow<u32> {
         if !self.mute.is_empty() {
-            let mute = |asked: &Asked| self.mute.iter().any(|mute| mute.property == *asked);
-            row.wanted.retain(|asked| !mute(asked));
+            row.wanted.retain(|asked| !self.is_mute(*asked));
             row.one_by_one = row.one_by_one.min(row.wanted.len());
         }
         row
@@ -418,6 +423,8 @@ impl<T: TransportPort + 'static> Device<T> {
                 return None;
             };
             let due = match row.mode {
+                // A call ends its wait.
+                Mode::Polled | Mode::Cov(..) if row.is_owed() => asked,
                 Mode::Polled => asked + wait,
                 Mode::Cov(..) if row.cut_off() => asked + wait,
                 Mode::Cov(..) => (asked + wait).max(row.checked? + check_every?),
@@ -493,7 +500,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let checks = self.inner.options.check_every.is_some();
         self.rows.values().any(|row| match row.mode {
             Mode::Polled => row.alone.joins(),
-            Mode::Cov(..) => (checks || row.cut_off()) && row.alone.joins(),
+            Mode::Cov(..) => (checks || row.cut_off() || row.is_owed()) && row.alone.joins(),
             _ => false,
         })
     }
@@ -509,7 +516,7 @@ impl<T: TransportPort + 'static> Device<T> {
             return Attempts::Most(*bounds.end());
         }
         Attempts::Before(Before {
-            next: self.schedule.next(at).unwrap_or(at),
+            next: self.poll_next(at).unwrap_or(at),
             timeout: self.inner.client.low_level().apdu_timeout(),
             least: *bounds.start(),
             most: *bounds.end(),
@@ -679,7 +686,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Purpose::Object if matches!(row.mode, Mode::Cov(..)) => {
                 self.point_answered(process, now);
                 let read = Some(vec![(watched, value)]);
-                self.checked_read(process, read, polls::Asked { due: at, at }, when());
+                self.checked_read(process, read, polls::Asked::alone(at), when());
             }
             Purpose::Object | Purpose::Name => {
                 row.alone.needed = Some(self.line.tries.needed());
@@ -761,7 +768,7 @@ impl<T: TransportPort + 'static> Device<T> {
         if matches!(row.mode, Mode::Cov(..)) {
             let note = format!("the device answers, but not for this point: {UNANSWERED}");
             row.shared.still_cut_off(&self.inner.registry.seq, note);
-            self.checked_read(process, None, polls::Asked { due: at, at }, when());
+            self.checked_read(process, None, polls::Asked::alone(at), when());
         } else {
             let error = Err(UNANSWERED.to_string());
             row.shared.sample(error, Via::Poll);

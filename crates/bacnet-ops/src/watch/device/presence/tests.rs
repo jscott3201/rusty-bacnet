@@ -9,11 +9,11 @@ use bacnet_types::MacAddr;
 use tokio::time::Instant;
 
 use super::super::bare::{add, bare, lab, subscribed};
-use super::{IDENTITY_ROW, Mode, Presence, Probed};
+use super::{IDENTITY_ROW, Line, Mode, Presence, Probed};
 use crate::client::batch::isolate::ProbeEnd;
 use crate::client::contact::Kind;
 use crate::watch::Why;
-use crate::watch::hub::{Phase, Source};
+use crate::watch::hub::{Backoff, Phase, Source};
 
 /// A subscribed point cut off says what the device did last: also where the
 /// device was heard in between and silent again before the point was read.
@@ -177,4 +177,119 @@ async fn each_point_has_a_longer_probe_each_way() {
         }
     }
     lab.stop().await;
+}
+
+/// While another device answers, a probe that went for a call alone leaves the
+/// wait it cut into. One that an announcement brought forward too starts the
+/// next, longer wait, as does the hub's own.
+#[tokio::test(start_paused = true)]
+async fn only_a_probe_for_a_call_alone_leaves_the_wait() {
+    let second = Duration::from_secs(1);
+    let backoff = Backoff {
+        first: 10 * second,
+        longest: 1000 * second,
+    };
+    let mut line = Line::default();
+    let start = Instant::now();
+    line.replaced(backoff, start, true);
+    assert_eq!(line.next(start), Some(start + 10 * second));
+    // For what it goes, when, and the end of the wait after that.
+    let probes = [
+        ((true, false), 3, 10),
+        ((true, false), 5, 10),
+        ((true, true), 6, 26),
+        ((false, true), 7, 47),
+        ((true, false), 46, 47),
+        ((false, false), 47, 127),
+        ((true, false), 127, 287),
+    ];
+    for ((called, announced), at, until) in probes {
+        if called {
+            line.probe_for_call();
+        }
+        if announced {
+            line.probe_now();
+        }
+        let now = start + at * second;
+        assert!(!line.waits(now));
+        line.probe_goes(now);
+        line.replaced(backoff, now, false);
+        assert_eq!(line.next(now), Some(start + until * second), "at {at}");
+        assert!(line.waits(now), "at {at}");
+    }
+}
+
+/// A question sent while the device is silent goes whatever a call wants, and
+/// left unanswered it starts the next wait as it does without: also with the
+/// call's probe put off for it. That goes after it, and leaves the new wait.
+#[tokio::test(start_paused = true)]
+async fn a_call_changes_nothing_of_the_wait_after_a_question() {
+    let first = Duration::from_secs(10);
+    let backoff = Backoff {
+        first,
+        longest: 1000 * first,
+    };
+    for (called, put_off) in [(false, false), (true, false), (true, true)] {
+        let mut line = Line::default();
+        let start = Instant::now();
+        line.silence(backoff, start);
+        let now = start + first / 2;
+        if called {
+            line.probe_for_call();
+        }
+        if put_off {
+            line.probe_goes(now);
+            line.probe_put_off();
+        }
+        line.silence(backoff, now);
+        let until = Some(now + 2 * first);
+        assert_eq!(line.next(now), until, "{called}, {put_off}");
+        if called {
+            line.probe_for_call();
+            line.probe_goes(now);
+            line.silence(backoff, now);
+            assert_eq!(line.next(now), until);
+        }
+    }
+}
+
+/// A probe that is put off keeps its turn before a cancel if the hub's own wait
+/// is over, whatever a call wants. One that only a call has go takes no turn.
+#[tokio::test(start_paused = true)]
+async fn only_the_hubs_own_probe_takes_the_turn_of_a_cancel() {
+    let first = Duration::from_secs(10);
+    let backoff = Backoff::fixed(first);
+    for (after, keeps) in [(first / 2, true), (first, false)] {
+        let mut line = Line::default();
+        let start = Instant::now();
+        line.silence(backoff, start);
+        line.cancel_turn = true;
+        line.probe_for_call();
+        line.probe_goes(start + after);
+        line.probe_put_off();
+        assert_eq!(line.cancel_turn, keeps, "after {after:?}");
+    }
+}
+
+/// A probe for a call that is out as the hub's own wait ends stands for the
+/// hub's. It doesn't before that, nor once something else has the next go, as
+/// that is the hub's own turn then.
+#[tokio::test(start_paused = true)]
+async fn a_probe_for_a_call_stands_for_the_hubs_own_as_its_wait_ends() {
+    let first = Duration::from_secs(10);
+    let start = Instant::now();
+    let (before, end) = (start + first / 2, start + first);
+    for (called, forward) in [(true, false), (true, true), (false, false)] {
+        let mut line = Line::default();
+        line.silence(Backoff::fixed(first), start);
+        if called {
+            line.probe_for_call();
+        }
+        line.probe_goes(before);
+        if forward {
+            line.probe_now();
+        }
+        assert!(!line.stands_for_own(before));
+        assert_eq!(line.stands_for_own(end), called && !forward);
+    }
 }

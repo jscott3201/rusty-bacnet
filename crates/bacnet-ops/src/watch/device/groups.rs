@@ -508,7 +508,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// its points are asked for one by one, so a slow device's would hold the
     /// poll up for long, though each was answered.
     pub(super) fn search_waits(&self) -> bool {
-        !self.search.is_over() && self.reads_any() && self.schedule.is_due(Instant::now())
+        !self.search.is_over() && self.poll_waits()
     }
 
     /// Whether `op` may go now, for the search: two groups in a row having

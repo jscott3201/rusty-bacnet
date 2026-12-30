@@ -35,6 +35,12 @@ A watch of the high-level client (`device.watch(["ai:1"])` in Python, `Client::w
 
 Such a watch takes values from device 1234 at that address only. Each read also asks the device to confirm its instance, and a value without that confirmation is dropped. While another device answers there, every point is unreachable and has no value; the points go on by themselves once device 1234 is back. Use it where a controller may be exchanged, or its address given to another, and a value of the wrong device would do harm. It also works for a device that refuses to say which instance it is.
 
+## Read a watch again on request
+
+From the next release a watch can be asked to read its points now, for example when a person opens a page or presses a refresh button: `await watch.read_again()` in Python, `watch.control().read_again()` in Rust. Every point then gets an update with a new time, even if its value is the same, and subscriptions stay as they are. Points can be named to read only those.
+
+The reads keep to the device's turn and the client's request rate, and several requests in a row share one read. A device that is silent is probed at most every 10 seconds because of them, and its points are read when it answers. A watch that names its device's instance, while another device answers at the address, asks at the same pace whether the right one is back: request a read after you put it back, and the points start again. Use it for a request, not in a loop: an application that never stops asking polls its devices without a pause.
+
 ## Before using COV for telemetry
 
 Define how your application represents missing data, detects stale values, handles reconnection, and re-establishes subscriptions. Qualify the selected device and network rather than assuming every implemented service works identically on every controller.

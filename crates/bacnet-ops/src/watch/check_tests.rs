@@ -54,7 +54,7 @@ async fn subscribed(lab: &Lab, options: PointOptions, object: ObjectIdentifier) 
 
 /// Change the lab device's `object` to `value` with its notifications lost
 /// on the way: a device whose subscription stopped notifying.
-async fn silently(lab: &Lab, object: ObjectIdentifier, value: PropertyValue) {
+pub(super) async fn silently(lab: &Lab, object: ObjectIdentifier, value: PropertyValue) {
     lab.quirks.drop_cov.store(true, Ordering::Relaxed);
     match value {
         PropertyValue::Real(_) => lab.server.set_present_value_local(&object, value).await,
@@ -75,7 +75,7 @@ fn is_silent(update: &Update) -> bool {
     matches!(update.state, State::Polled { why: Why::Silent })
 }
 
-fn is_check(update: &Update) -> bool {
+pub(super) fn is_check(update: &Update) -> bool {
     update.via == Some(Via::Check)
 }
 
@@ -99,7 +99,7 @@ async fn watching(lease: &Lease, test: fn(&Snapshot) -> bool) {
 
 /// Give the lab device's AI 1 a COV_Increment of `increment`, written as a
 /// client would.
-async fn increment(lab: &Lab, increment: f32) {
+pub(super) async fn increment(lab: &Lab, increment: f32) {
     let mut buf = BytesMut::new();
     bacnet_encoding::primitives::encode_app_real(&mut buf, increment);
     let property = PropertyIdentifier::COV_INCREMENT;

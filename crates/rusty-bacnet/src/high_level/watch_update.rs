@@ -76,6 +76,7 @@ pub(crate) struct PyWatchUpdate {
     via: Option<&'static str>,
     timestamp: Option<f64>,
     cov_support: &'static str,
+    check_failures: u64,
     /// Which of its watch's points it was taken for, so one put back after
     /// its point's removal is dropped.
     mark: Mark,
@@ -138,6 +139,7 @@ impl PyWatchUpdate {
             via: update.via.map(via_name),
             timestamp: update.updated.map(crate::frames::posix_seconds),
             cov_support: cov_label(update.cov),
+            check_failures: update.check_failures,
             mark: update.mark(),
         })
     }
@@ -260,8 +262,9 @@ impl PyWatchUpdate {
     /// How the value came: `"read"` (the watch's first read, or the read
     /// before a retried subscription), `"cov"` (a COV notification),
     /// `"poll"` or `"check"` (a read of a subscribed point: the first
-    /// after its device was silent, or a check read, which the Rust watch
-    /// settings can ask for); None before any value.
+    /// after its device was silent, one `Watch.read_again` asked for, or a
+    /// check read, which the Rust watch settings can ask for); None before
+    /// any value.
     #[getter]
     fn via(&self) -> Option<&'static str> {
         self.via
@@ -280,6 +283,15 @@ impl PyWatchUpdate {
     #[getter]
     fn cov_support(&self) -> &'static str {
         self.cov_support
+    }
+
+    /// Reads of the subscribed point, `Watch.read_again`'s or check reads,
+    /// that gave no value, though the device is there: an update comes with
+    /// each, and the point stays as it was. A silent device's points are
+    /// `"unreachable"` instead.
+    #[getter]
+    fn check_failures(&self) -> u64 {
+        self.check_failures
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {

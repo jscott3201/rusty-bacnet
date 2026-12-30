@@ -300,13 +300,16 @@ impl<T: TransportPort + 'static> Device<T> {
         exact.is_some_and(|exact| exact.replaced.is_some())
     }
 
-    /// Whether any point was given up for that, and waits for its device.
-    pub(super) fn waits_for_device(&self) -> bool {
+    /// Whether the point of `row` was given up for that, and waits for its
+    /// device.
+    pub(super) fn is_awaited(&self, row: &Row) -> bool {
         let exact = self.exact.as_ref().filter(|exact| exact.replaced.is_some());
-        exact.is_some_and(|exact| {
-            let mut rows = self.rows.values();
-            rows.any(|row| given_up_for(row, exact.instance))
-        })
+        exact.is_some_and(|exact| given_up_for(row, exact.instance))
+    }
+
+    /// Whether any point was, and does.
+    pub(super) fn waits_for_device(&self) -> bool {
+        self.rows.values().any(|row| self.is_awaited(row))
     }
 
     /// What tells whether the device is there, for one whose points name it:
@@ -554,9 +557,12 @@ impl<T: TransportPort + 'static> Device<T> {
         // Whatever announced itself before, and also while this proof was out:
         // that may be older than the answer or newer, and nothing says which.
         // If it was the points' device, the next proof finds it, one wait
-        // later at the most.
-        exact.cued = false;
-        self.line.replaced(backoff, Instant::now(), first);
+        // later at the most. A proof for a call leaves that as it was.
+        let cued = std::mem::take(&mut exact.cued);
+        if self.line.replaced(backoff, Instant::now(), first) {
+            exact.cued = cued;
+            return;
+        }
         if !first {
             return;
         }
@@ -633,7 +639,8 @@ impl<T: TransportPort + 'static> Device<T> {
     fn unclear(&mut self) {
         if self.is_replaced() {
             let backoff = self.inner.options.poll_backoff;
-            return self.line.replaced(backoff, Instant::now(), false);
+            self.line.replaced(backoff, Instant::now(), false);
+            return;
         }
         self.there();
         let wait = self.inner.options.retry_cov.first;

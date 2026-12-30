@@ -19,7 +19,7 @@
 //! update, which may be after `remove` returned: that update was handed
 //! out before the removal took effect.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Waker;
 use std::time::Duration;
@@ -38,6 +38,8 @@ pub(super) trait Port: Send + Sync {
     fn keyed(&self, point: Point) -> Point;
     /// A lease on each of `points`, keyed and distinct, or none.
     fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError>;
+    /// Have the device of each of `points` read it again.
+    fn read_again(&self, points: &[Arc<Shared>]);
 }
 
 /// A watch's points and mailbox, shared with its controls.
@@ -157,6 +159,23 @@ impl Core {
             (Some(hub), false) => Ok(Arc::clone(hub)),
             _ => Err(WatchError::Closed),
         }
+    }
+
+    /// Have the points `of` which this says so read again: how many.
+    fn read_again(&self, of: impl Fn(&Point) -> bool) -> Result<usize, WatchError> {
+        let hub = self.hub()?;
+        let points: Vec<Arc<Shared>> = {
+            let state = self.lock();
+            if state.ended {
+                return Err(WatchError::Closed);
+            }
+            let leases = state.items.iter().filter_map(|item| item.lease.as_ref());
+            let asked = leases.filter(|lease| of(&lease.shared.point));
+            asked.map(|lease| Arc::clone(&lease.shared)).collect()
+        };
+        // The mailbox's lock is let go: the hub takes its table's.
+        hub.read_again(&points);
+        Ok(points.len())
     }
 
     /// Whether the watch holds `point`, keyed.
@@ -386,7 +405,7 @@ impl WatchControl {
             return Err(WatchError::NoRuntime);
         }
         let hub = self.core.hub()?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let new: Vec<(Point, PointOptions)> = points
             .into_iter()
             .map(|(point, options)| (hub.keyed(point), options))
@@ -453,6 +472,92 @@ impl WatchControl {
         // Dropped once the lock is let go: the last lease on a point stops
         // its entry under the hub's table lock.
         Ok(gone.len())
+    }
+
+    /// Read every point of the watch again, soon, whichever way it is watched:
+    /// for a cue of the application's own that values may have changed or been
+    /// missed, as a network that is back or a view that opens. Returns at
+    /// once, with the count of the points asked for; the values come as
+    /// updates.
+    ///
+    /// Each device's next poll goes for it as soon as the requests before it
+    /// at the device and the client's rate allow, with all that is in it: the
+    /// device's polled points are read together, also those not asked for. A
+    /// subscribed point is read in it as by a check read
+    /// ([`check_every`](super::WatchSettings::check_every)), also where the
+    /// watch makes none, and stays subscribed. The device's next polls, and
+    /// the point's next check read, are counted from this one.
+    ///
+    /// **What comes of it.** Each point has one update, with a new
+    /// [`updated`](super::Update::updated) time though its value be the same.
+    /// Only a notification of a subscribed point that comes while the read is
+    /// out stands in for that. A read of a subscribed point that fails is
+    /// counted ([`check_failures`](super::Update::check_failures)), and a
+    /// polled one shows it in its state, as after any poll. A value the
+    /// subscription should have notified is delivered, and read again one poll
+    /// interval later, as after a check read: only that read may find the
+    /// subscription silent.
+    ///
+    /// **An unknown COV_Increment.** How far an analog value may move with no
+    /// notification is told by the point's own increment, or by the object's
+    /// COV_Increment. The read asks for the latter if the hub doesn't know it.
+    /// Once an object of the device leaves that unanswered, no such read asks
+    /// the device for any for an hour. While it stays unknown, as for a device
+    /// that has none or refuses ReadPropertyMultiple, the value is delivered as
+    /// any other, but a call tells nothing of the subscription: it neither
+    /// starts nor clears a doubt of it, and the next check read goes when it
+    /// was due. So it is with a read that fails, but the failure is counted.
+    /// [`check_every`](super::WatchSettings::check_every) is what finds such a
+    /// subscription silent.
+    ///
+    /// **Many calls.** A call while the read for an earlier one waits to go
+    /// joins it, and one while the read is out makes one more. So a hundred
+    /// calls in a row read each point twice at the most. But an application
+    /// that never stops calling has its devices polled one time after another,
+    /// as fast as they answer and the client's rate allows, whatever
+    /// [`poll_every`](super::WatchSettings::poll_every) says.
+    ///
+    /// **A device that doesn't answer** isn't read: the small request that
+    /// finds out whether it is back goes at once, and because of such calls no
+    /// more often than every 10 s for a device, whichever points they name.
+    /// Its points are read as soon as it answers. Where several silent
+    /// instances share an address, each waits for its turn there. A point that
+    /// alone gets no answer from a device that does is asked in its next turn
+    /// after a poll, with no more wait, also while calls never stop. One given
+    /// up for good ([`State::Gone`](super::State::Gone)) stays so, and nothing
+    /// is sent for it.
+    ///
+    /// **While another device answers for the instance** that points name with
+    /// their address ([`Why::Replaced`](super::Why::Replaced)), the hub's next
+    /// question whether that is back goes at once, under the same limit of
+    /// once in 10 s. If it is, the points start again. If not, they have no
+    /// update, and the hub asks again when it would have without the call.
+    ///
+    /// A point that other watches hold too is read once for all of them, and
+    /// each has the update.
+    ///
+    /// # Errors
+    ///
+    /// [`WatchError::Closed`] once the watch has ended.
+    pub fn read_again(&self) -> Result<usize, WatchError> {
+        self.core.read_again(|_| true)
+    }
+
+    /// Read those of `points` that the watch holds again, as
+    /// [`read_again`](Self::read_again) does all of them: the count it holds.
+    /// One named twice counts once, and one not held not at all.
+    ///
+    /// # Errors
+    ///
+    /// [`WatchError::Closed`] once the watch has ended.
+    pub fn read_again_of<'a>(
+        &self,
+        points: impl IntoIterator<Item = &'a Point>,
+    ) -> Result<usize, WatchError> {
+        let hub = self.core.hub()?;
+        let points = points.into_iter().map(|point| hub.keyed(point.clone()));
+        let points: HashSet<Point> = points.collect();
+        self.core.read_again(|point| points.contains(point))
     }
 
     /// Whether the watch still holds the point `mark` names in the place it

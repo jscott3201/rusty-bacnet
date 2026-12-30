@@ -230,8 +230,9 @@ pub struct Update {
     /// What is known of this point's COV subscription.
     pub cov: CovSupport,
     /// Check reads that gave no value of the watched property (#3137,
-    /// [`WatchSettings::check_every`](super::WatchSettings::check_every)):
-    /// counted, and an update comes with each, but the point stays as it
+    /// [`WatchSettings::check_every`](super::WatchSettings::check_every)),
+    /// those that [`read_again`](super::WatchControl::read_again) asked for
+    /// too: counted, and an update comes with each, but the point stays as it
     /// was while its notifications are current. None goes to a silent
     /// device, so none counts then.
     pub check_failures: u64,
@@ -461,6 +462,10 @@ impl<T: TransportPort + 'static> Port for Hub<T> {
 
     fn watch_all(&self, points: Vec<(Point, PointOptions)>) -> Result<Vec<Lease>, WatchError> {
         Hub::watch_all(self, points)
+    }
+
+    fn read_again(&self, points: &[Arc<Shared>]) {
+        self.inner.registry.read_again(points);
     }
 }
 

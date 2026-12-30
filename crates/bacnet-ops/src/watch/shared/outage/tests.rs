@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
 use super::super::Shared;
-use super::super::check::Verdict;
+use super::super::check::{Checks, Verdict};
 use crate::client::batch::when;
 use crate::format::RawRow;
 use crate::watch::hub::{Phase, Source};
@@ -72,11 +72,11 @@ async fn a_change_missed_while_cut_off_is_not_held_against_the_subscription() {
     assert_eq!(snapshot.rows, value(42.0));
     let asked = later().await;
     assert_eq!(
-        shared.check(&SEQ, Some(value(42.0)), asked, when()),
+        shared.check(&SEQ, Some(value(42.0)), (Checks::Due, asked), when()),
         Verdict::Agrees
     );
     assert_eq!(
-        shared.check(&SEQ, Some(value(50.0)), asked, when()),
+        shared.check(&SEQ, Some(value(50.0)), (Checks::Due, asked), when()),
         Verdict::Suspect
     );
 }

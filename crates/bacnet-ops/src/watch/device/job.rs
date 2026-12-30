@@ -26,7 +26,8 @@
 //! for it. So once those of the gaps were put off for a minute, the next has
 //! no such limit, and a poll that comes due doesn't put it off any more if it
 //! waits for no other silent one's time. That poll is late by the ask and
-//! what goes before it.
+//! what goes before it. One put off for a poll that is to go now comes after
+//! that, whether it is due or goes early for a call.
 //!
 //! On the local network nothing but the device's own requests holds a job
 //! up, so none is put off.
@@ -40,6 +41,7 @@ use std::time::Duration;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
+use super::super::shared::Registry;
 use super::alone::Tested;
 use super::{Device, Done, Op};
 use crate::client::contact::{self, Kind};
@@ -55,6 +57,10 @@ pub(super) struct Job {
     run: Pin<Box<dyn Future<Output = Done> + Send>>,
     /// What a quiet one stands for; `None` for any other.
     pub(super) quiet: Option<Quiet>,
+    registry: Arc<Registry>,
+    /// The last call for reads before its first request went
+    /// ([`again`](super::again)).
+    joined: u64,
 }
 
 /// What a quiet job stands for, beside the request itself.
@@ -83,6 +89,11 @@ impl Future for Job {
     type Output = Done;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Done> {
+        // Looked at before the request may go, so one that comes just then
+        // counts as later and has a read of its own.
+        if self.went().is_none() {
+            self.joined = self.registry.calls();
+        }
         self.run.as_mut().poll(cx)
     }
 }
@@ -118,6 +129,8 @@ impl<T: TransportPort + 'static> Device<T> {
             run: Box::pin(of.run(run)),
             of,
             quiet,
+            registry: Arc::clone(&self.inner.registry),
+            joined: 0,
         }
     }
 
@@ -132,7 +145,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn leaves_room(&self) -> Option<Instant> {
         let now = Instant::now();
         let polls = !self.line.is_silent() && self.reads_any() && !self.address.is_local();
-        let next = self.schedule.next(now).filter(|_| polls)?;
+        let next = self.poll_next(now).filter(|_| polls)?;
         next.checked_sub(self.one_ask()).filter(|by| *by > now)
     }
 
@@ -168,8 +181,12 @@ impl<T: TransportPort + 'static> Device<T> {
         let limits = self.inner.client.limits();
         let network = self.address.network();
         let next = of_a_gap && (job.of.is_due() || limits.asks_silent(network));
-        let polls = self.schedule.is_due(Instant::now()) && self.reads_any();
-        (polls && !next) || self.ops.iter().any(goes)
+        (self.poll_waits() && !next) || self.ops.iter().any(goes)
+    }
+
+    /// Whether a poll that has something to read is to go now.
+    pub(super) fn poll_waits(&self) -> bool {
+        self.reads_any() && self.poll_next(Instant::now()).is_none()
     }
 
     /// When the first request of `job`, which is over, went. Whether its ask
@@ -177,6 +194,7 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn went(&mut self, job: &Job) -> Option<Instant> {
         let went = job.went();
         self.line.short = job.of.cut_short();
+        self.calls.joined = job.joined;
         if job.quiet.as_ref().is_some_and(|quiet| quiet.gap.is_some()) && went.is_some() {
             self.line.made_room = None;
         }
@@ -190,10 +208,11 @@ impl<T: TransportPort + 'static> Device<T> {
         };
         self.line.probe_put_off();
         if let Some(asked_left_out) = quiet.gap {
-            // One too late for this gap goes in the next poll's.
+            // One too late for this gap goes in the next poll's, and so does
+            // one that a poll waits for: or it would be before that again.
             let now = Instant::now();
             self.line.made_room.get_or_insert(now);
-            self.line.gap = quiet.by.is_none_or(|by| by > now);
+            self.line.gap = !self.poll_waits() && quiet.by.is_none_or(|by| by > now);
             self.line.asked_left_out = asked_left_out;
         }
         if let Some(test) = quiet.test {

@@ -14,7 +14,7 @@ use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
 use super::super::Shared;
-use super::{Verdict, take_increment};
+use super::{Checks, Verdict, take_increment};
 use crate::client::batch::when;
 use crate::format::RawRow;
 use crate::watch::test_lab::{ai, lab_at, object, oid};
@@ -68,9 +68,20 @@ fn flags() -> RawRow {
 
 /// A check read of `property` giving `value`, asked now.
 async fn check(shared: &Shared, property: PropertyIdentifier, value: Option<Bytes>) -> Verdict {
+    let read = value.map(|value| vec![(property, Ok(value))]);
+    checked(shared, Checks::Due, read).await
+}
+
+/// A read of AI 1's Present_Value for a call, giving `value`, asked now.
+async fn called(shared: &Shared, value: Option<f32>) -> Verdict {
+    let read = value.map(|value| vec![(PV, Ok(real(value)))]);
+    checked(shared, Checks::Called, read).await
+}
+
+async fn checked(shared: &Shared, checks: Checks, read: Option<Vec<RawRow>>) -> Verdict {
     tokio::time::sleep(Duration::from_millis(1)).await;
-    let read: Option<Vec<RawRow>> = value.map(|value| vec![(property, Ok(value))]);
-    shared.check(&AtomicU64::new(0), read, Instant::now(), when())
+    let asked = (checks, Instant::now());
+    shared.check(&AtomicU64::new(0), read, asked, when())
 }
 
 /// Checks of values that wander within the increment of the value the
@@ -102,6 +113,64 @@ async fn two_disagreeing_reads_are_a_silence() {
     assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Silent);
     assert!(!shared.suspect());
     assert_eq!(shared.snapshot().silences, 1);
+}
+
+/// Reads for calls never find a silence, however many disagree: the point
+/// stays suspect, also after one with no value, for the check that is due.
+/// One that agrees clears it.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_a_call_finds_no_silence() {
+    let shared = analog(Some(1.0));
+    assert_eq!(called(&shared, Some(12.0)).await, Verdict::Suspect);
+    for value in [Some(12.0), None, Some(13.0)] {
+        assert_eq!(called(&shared, value).await, Verdict::Still, "{value:?}");
+        assert!(shared.suspect());
+    }
+    assert_eq!(shared.snapshot().check_failures, 1);
+    assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Silent);
+    assert_eq!(called(&shared, Some(12.0)).await, Verdict::Suspect);
+    assert_eq!(called(&shared, Some(10.5)).await, Verdict::Agrees);
+    assert!(!shared.suspect());
+}
+
+/// Without the increment that weighs the value a read for a call says
+/// nothing: it starts no suspicion, and clears none that a check started, with
+/// whichever value or none; and later checks aren't compared with it.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_a_call_says_nothing_while_the_increment_is_unknown() {
+    let shared = analog(None);
+    for value in [Some(50.0), None] {
+        assert_eq!(called(&shared, value).await, Verdict::Unjudged);
+        assert!(!shared.suspect(), "{value:?}");
+    }
+    let first = check(&shared, PV, Some(real(50.0))).await;
+    assert_eq!(first, Verdict::Suspect, "against the 10.0 reported");
+    for value in [Some(10.0), None, Some(50.0)] {
+        assert_eq!(called(&shared, value).await, Verdict::Unjudged);
+        assert!(shared.suspect(), "{value:?}");
+    }
+    assert_eq!(check(&shared, PV, Some(real(50.0))).await, Verdict::Silent);
+    let snapshot = shared.snapshot();
+    assert_eq!(snapshot.checks, 5, "each value is delivered");
+    assert_eq!(snapshot.check_failures, 2, "and each failure counted");
+    // The value notified while the read is out is newer.
+    let later = Instant::now() + Duration::from_secs(1);
+    shared.lock().notified.insert(PV, later);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Unjudged);
+}
+
+/// Its own increment weighs a point's value too, and the object's once a read
+/// has it.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_a_call_is_judged_by_a_known_increment() {
+    let shared = analog(None);
+    shared.lock().reference.measures(Some(1.0));
+    shared.lock().reference.measures(None);
+    assert_eq!(called(&shared, Some(10.5)).await, Verdict::Agrees);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Suspect);
+    let own = PointOptions::default().with_cov_increment(2.0);
+    let shared = first_read((object(ai(1)), own), PV, real(10.0), None);
+    assert_eq!(called(&shared, Some(50.0)).await, Verdict::Suspect);
 }
 
 /// A notification of the point between the two reads clears the suspicion,
@@ -250,14 +319,20 @@ async fn a_notification_of_any_property_while_a_read_is_out_counts() {
     let asked = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
     shared.lock().reference.notified(PV, &[flags()]);
-    assert_eq!(shared.check(&seq, far(), asked, when()), Verdict::Agrees);
+    assert_eq!(
+        shared.check(&seq, far(), (Checks::Due, asked), when()),
+        Verdict::Agrees
+    );
     assert!(!shared.suspect());
 
     assert_eq!(check(&shared, PV, Some(real(12.0))).await, Verdict::Suspect);
     let asked = Instant::now();
     tokio::time::sleep(Duration::from_millis(1)).await;
     shared.lock().reference.notified(PV, &[flags()]);
-    assert_eq!(shared.check(&seq, far(), asked, when()), Verdict::Agrees);
+    assert_eq!(
+        shared.check(&seq, far(), (Checks::Due, asked), when()),
+        Verdict::Agrees
+    );
     assert!(!shared.suspect());
     assert_eq!(shared.snapshot().silences, 0);
 }
