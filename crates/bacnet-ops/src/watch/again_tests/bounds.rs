@@ -168,7 +168,12 @@ async fn calls_without_a_pause(device: u8) {
         assert!(read.elapsed() <= 6 * SECOND, "at {:?}", from.elapsed());
     }
     let asks = site.sent(from).iter().filter(|sent| sent.lost).count();
-    assert!(asks >= 20, "asked {asks} times");
+    // The longest round is that behind a router. An ask is out for 3 s, the
+    // path is the others' for three times that, and then a poll that is out,
+    // of 1.5 s, and the next with the call it waits for, of 2.5 s, may go
+    // before the next ask: 16 s.
+    let rounds = usize::try_from(from.elapsed().as_secs() / 16).unwrap();
+    assert!(asks >= rounds, "asked {asks} times, not {rounds}");
     site.device(device, |one| one.loses.objects.clear());
     let from = Instant::now();
     let mut back = false;
