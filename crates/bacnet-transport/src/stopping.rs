@@ -79,6 +79,26 @@ enum Gate {
     Stopped,
 }
 
+// The record of a link closed on purpose costs the gate no room (#3160): a
+// larger gate grows every transport, and the futures that hold a node by
+// value until it starts.
+const _: () = {
+    #[allow(dead_code)]
+    enum Before {
+        Open,
+        Aborted,
+        Stopping {
+            running: watch::Receiver<bool>,
+            aborted: bool,
+        },
+        Stopped,
+    }
+    assert!(
+        size_of::<StopGate>() == size_of::<Mutex<Before>>(),
+        "the closed-on-purpose record must not grow the stop gate"
+    );
+};
+
 impl Default for Gate {
     fn default() -> Self {
         Self::Open { closed: false }
@@ -255,6 +275,9 @@ impl Drop for Stopping<'_> {
             Gate::Stopping {
                 aborted, closed, ..
             } => (aborted, closed),
+            // Not reached: only `open` moves the gate out of `Stopping` while
+            // this is alive. Each caller of it is a transport's `start`,
+            // which has `&mut` to the transport that this stop borrows.
             _ => (false, false),
         };
         *gate = if self.finished {
