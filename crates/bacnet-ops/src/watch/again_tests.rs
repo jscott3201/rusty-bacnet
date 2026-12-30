@@ -140,8 +140,8 @@ async fn the_reads_of_many_devices_keep_to_the_rate() {
     site.stop().await;
 }
 
-/// A hundred calls while the read waits at the device's gate are one read,
-/// and a hundred while that is out are one more.
+/// A hundred calls while the read waits at the device's gate are that one
+/// read, and a hundred while one is out are one more.
 #[tokio::test(start_paused = true)]
 async fn a_hundred_calls_make_two_reads_at_most() {
     let lab = Lab::start(only_subscribes()).await;
@@ -155,15 +155,15 @@ async fn a_hundred_calls_make_two_reads_at_most() {
     }
     assert_eq!(lab.sent(RPM, from), 0, "it waits for the gate");
     drop(held);
-    settle().await;
-    let goes = Instant::now();
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(lab.sent(RPM, from), 1);
+    let from = Instant::now();
     for _ in 0..100 {
         control.read_again().unwrap();
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!((lab.sent(RPM, from), lab.sent(RPM, goes)), (2, 1));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(lab.sent(RPM, from), 2);
     let all = updates(&mut watch).await;
     assert!(all.iter().any(is_check), "{all:?}");
     drop((watch, control));

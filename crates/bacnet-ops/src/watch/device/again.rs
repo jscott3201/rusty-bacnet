@@ -145,10 +145,10 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// The silent device's next probe goes now if a call waits for one, and
-    /// the last that went for a call is long enough ago. One that another
-    /// device answers for has its probes at their time.
+    /// the last that went for a call is long enough ago. A point given up,
+    /// also as another device answers for its instance, counts for none.
     pub(super) fn probe_for_calls(&mut self) {
-        if !self.line.is_silent() || self.is_replaced() {
+        if !self.line.is_silent() {
             self.calls.cued = false;
             return;
         }

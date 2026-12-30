@@ -87,6 +87,26 @@ async fn an_owed_proof_goes_with_the_read() {
     }
 }
 
+/// A point that alone was silent is asked alone for a call, with no proof. The
+/// answer is no value, so the next poll reads the point for that call.
+#[tokio::test(start_paused = true)]
+async fn an_answer_without_the_proof_is_read_again() {
+    let (bench, mut seen) = live(vec![quiet()], 2, options()).await;
+    let watch = called(&bench, &seen.leases);
+    let checks = |seen: &Seen| seen.leases[1].snapshot().checks;
+    bench.world(|world| world.unit(N).silent = [2].into());
+    watch.control().read_again().unwrap();
+    seen.after(15).await;
+    bench.world(|world| world.unit(N).silent.clear());
+    assert_eq!(checks(&seen), 0);
+    watch.control().read_again().unwrap();
+    seen.after(30).await;
+    assert_eq!(checks(&seen), 1);
+    assert!(subscribed(&seen));
+    drop((watch, seen));
+    bench.stop().await;
+}
+
 /// Five silent instances at an address, and a call for all of them every
 /// second: their probes go one at a time, each no sooner than ten seconds
 /// after its last. The one that answers is read all the while.

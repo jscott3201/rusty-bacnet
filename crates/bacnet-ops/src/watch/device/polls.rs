@@ -161,8 +161,9 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 
     /// A poll of the polled points, the checks due and those that a call asks
-    /// for, if the device is due a poll, or one for a call, and any is. An instant with none still counts as a poll for
-    /// what waits for one ([`presence`](super::presence), [`alone`](super::alone)).
+    /// for, if the device is due a poll, or one for a call, and any is. An
+    /// instant with none still counts as a poll for what waits for one
+    /// ([`presence`](super::presence), [`alone`](super::alone)).
     pub(super) fn poll_job(&mut self) -> Option<Job> {
         let inner = Arc::clone(&self.inner);
         let now = Instant::now();
