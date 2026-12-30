@@ -11,6 +11,7 @@ use super::beside::{
     HOUR, LONGEST, ORDINARY, SILENT, TIMEOUT, gaps, gateway, is_for_another, longest, probes, site,
 };
 use super::*;
+use crate::watch::test_cases::by_case;
 
 /// How long a probe has the turn: one timeout, and then the next one's
 /// scheduler looks at its next tick.
@@ -43,44 +44,45 @@ pub(super) fn answer(bench: &Bench, answer: BTreeSet<u32>) {
 
 /// Every one has as many probes as any other, and one of them an hour with
 /// all attempts. The one that answers is polled between them.
-#[tokio::test(start_paused = true)]
-async fn each_silent_instance_has_its_turn() {
-    for silent in [12, 19] {
-        let (bench, mut seen, others) = row(silent).await;
-        let from = Instant::now();
-        seen.after(2 * HOUR).await;
-        assert!(seen.all_live() && seen.is_clean());
-        let sent = bench.sent(from);
-        let mut counts = Vec::new();
-        let mut apart = Vec::new();
-        for one in SILENT..SILENT + silent {
-            let probes = probes(&sent, one);
-            counts.push(probes.len());
-            let two = probes.windows(2).map(|two| two[1].0 - two[0].0);
-            apart.push(two.max().unwrap_or_else(|| panic!("{one}: {probes:?}")));
-            let long = longest(&probes, from);
-            assert_eq!(long.len(), 2, "{one}: {long:?}");
-            assert!(long[1] - long[0] >= HOUR, "{one}: {long:?}");
-        }
-        // One is always out. So each has a turn in every round of them all,
-        // but for the time the two long ones of each take more.
-        let longer = (LONG_TURN - TURN) * 2 * silent;
-        let rounds =
-            (Duration::from_secs(2 * HOUR) - longer).as_millis() / (TURN * silent).as_millis();
-        let (least, most) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
-        assert!(*least as u128 >= rounds, "{silent}: {counts:?}");
-        assert!(most - least <= 1, "{silent}: {counts:?}");
-        // At the longest it is the round in which each has its long one.
-        let longest = LONG_TURN * silent;
-        assert!(apart.iter().all(|apart| *apart <= longest), "{apart:?}");
-        let gaps = gaps(&sent);
-        assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{gaps:?}");
-        let long = gaps.iter().filter(|gap| **gap > ORDINARY).count();
-        assert!(long <= 2 * others.len(), "{gaps:?}");
-        drop((seen, others));
-        bench.stop().await;
+async fn each_silent_instance_has_its_turn(silent: u32) {
+    let (bench, mut seen, others) = row(silent).await;
+    let from = Instant::now();
+    seen.after(2 * HOUR).await;
+    assert!(seen.all_live() && seen.is_clean());
+    let sent = bench.sent(from);
+    let mut counts = Vec::new();
+    let mut apart = Vec::new();
+    for one in SILENT..SILENT + silent {
+        let probes = probes(&sent, one);
+        counts.push(probes.len());
+        let two = probes.windows(2).map(|two| two[1].0 - two[0].0);
+        apart.push(two.max().unwrap_or_else(|| panic!("{one}: {probes:?}")));
+        let long = longest(&probes, from);
+        assert_eq!(long.len(), 2, "{one}: {long:?}");
+        assert!(long[1] - long[0] >= HOUR, "{one}: {long:?}");
     }
+    // One is always out. So each has a turn in every round of them all,
+    // but for the time the two long ones of each take more.
+    let longer = (LONG_TURN - TURN) * 2 * silent;
+    let rounds = (Duration::from_secs(2 * HOUR) - longer).as_millis() / (TURN * silent).as_millis();
+    let (least, most) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+    assert!(*least as u128 >= rounds, "{silent}: {counts:?}");
+    assert!(most - least <= 1, "{silent}: {counts:?}");
+    // At the longest it is the round in which each has its long one.
+    let longest = LONG_TURN * silent;
+    assert!(apart.iter().all(|apart| *apart <= longest), "{apart:?}");
+    let gaps = gaps(&sent);
+    assert!(gaps.iter().all(|gap| *gap <= LONGEST), "{gaps:?}");
+    let long = gaps.iter().filter(|gap| **gap > ORDINARY).count();
+    assert!(long <= 2 * others.len(), "{gaps:?}");
+    drop((seen, others));
+    bench.stop().await;
 }
+
+/// How many are silent.
+const ROWS: [u32; 2] = [12, 19];
+
+by_case!(each_silent_instance_has_its_turn in ROWS: twelve, nineteen);
 
 /// One that answers again is found in its next turn: that is after each of
 /// the others has had one, and the probe of its own that was out already.

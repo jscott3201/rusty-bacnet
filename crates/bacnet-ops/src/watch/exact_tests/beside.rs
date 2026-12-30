@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::super::hub::Source;
 use super::bench::{Site, World};
 use super::*;
+use crate::watch::test_cases::by_case;
 
 /// The client's APDU timeout, with three retries.
 pub(super) const TIMEOUT: Duration = Duration::from_secs(6);
@@ -139,12 +140,14 @@ async fn one_probe_an_hour_is_longer_on_the_local_link() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn one_probe_an_hour_is_longer_behind_a_router() {
-    for silent in [1, 4] {
-        an_hourly_one_is_longer(site(true), silent).await;
-    }
+async fn one_probe_an_hour_is_longer_behind_a_router(silent: u32) {
+    an_hourly_one_is_longer(site(true), silent).await;
 }
+
+/// How many are silent.
+const SOME: [u32; 2] = [1, 4];
+
+by_case!(one_probe_an_hour_is_longer_behind_a_router in SOME: one, four);
 
 /// The same where the one that answers has subscriptions beside points that
 /// are polled, and so do `silent` others, with `inputs` points each, that fall
@@ -236,16 +239,17 @@ async fn nor_do_they_without_notifications_with_a_fall_at_190() {
     subscriptions_cost_no_more(12, 1, false, 190, HOUR / 4).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn without_retries_no_probe_is_longer() {
-    for routed in [false, true] {
-        let site = Site {
-            retries: 0,
-            ..site(routed)
-        };
-        an_hourly_one_is_longer(site, 4).await;
-    }
+async fn without_retries_no_probe_is_longer(routed: bool) {
+    let site = Site {
+        retries: 0,
+        ..site(routed)
+    };
+    an_hourly_one_is_longer(site, 4).await;
 }
+
+const ROUTED: [bool; 2] = [false, true];
+
+by_case!(without_retries_no_probe_is_longer in ROUTED: on_the_local_link, behind_a_router);
 
 /// An instance that never answered has a probe with all attempts at the start,
 /// after the first request for its points, and then one an hour.
