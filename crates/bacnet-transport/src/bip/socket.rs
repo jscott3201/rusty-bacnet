@@ -18,9 +18,11 @@
 //!   set it can bind the port too, and each unicast reaches only one of them.
 //! - **Per address**, opted into with
 //!   [`set_share_port_by_address`](super::BipTransport::set_share_port_by_address)
-//!   and needing an explicit interface and a nonzero port: the socket binds
+//!   and needing an explicit interface: the socket binds
 //!   `interface:port`, so transports on different addresses of one host can
-//!   share one port, each getting only its own unicast (#1538). Every send
+//!   share one port, each getting only its own unicast (#1538). On port 0
+//!   the OS picks the port, one free on the interface address
+//!   ([`bind_picked_port`], #3153). Every send
 //!   leaves from that socket, so its source is the interface address. The
 //!   configured broadcast address must be the interface's subnet broadcast
 //!   or 255.255.255.255 (or, on a loopback interface, the interface itself,
@@ -108,8 +110,16 @@ pub(super) enum SocketRole {
     /// sits beside a wildcard listener on macOS and the BSDs, and claims the
     /// address on Windows.
     Address,
+    /// `interface:0` in per-address mode (#3153), on a port the OS picks: no
+    /// `SO_REUSEADDR` on any OS, with which FreeBSD would pick a port that
+    /// another socket holds on the wildcard address (its search then looks
+    /// for the exact address only; macOS ignores the option when it picks).
+    /// The listeners still bind beside it on macOS and the BSDs: what counts
+    /// there is what the later socket sets. A restart rebinds the port as an
+    /// [`Address`](Self::Address).
+    PickedAddress,
     /// A receive-only broadcast listener beside an [`Address`](Self::Address)
-    /// socket. Not used on Windows.
+    /// or [`PickedAddress`](Self::PickedAddress) socket. Not used on Windows.
     BroadcastListener,
     /// A receive-only B/IP-M listener on its multicast group's address and
     /// port (multicast.rs, #941), which every member on the host binds too.
@@ -126,7 +136,9 @@ pub(super) fn udp_socket(role: SocketRole) -> io::Result<socket2::Socket> {
         Some(socket2::Protocol::UDP),
     )?;
     match role {
-        SocketRole::ClaimedWildcard => crate::port_ownership::claim_exclusive(&socket)?,
+        SocketRole::ClaimedWildcard | SocketRole::PickedAddress => {
+            crate::port_ownership::claim_exclusive(&socket)?;
+        }
         SocketRole::SharedWildcard => socket.set_reuse_address(true)?,
         #[cfg(windows)]
         SocketRole::Address => crate::port_ownership::claim_exclusive(&socket)?,
@@ -237,8 +249,16 @@ impl super::BipTransport {
     /// Bind the interface address itself, so transports on other addresses
     /// of this host can share the port, each getting only its own unicast
     /// (#1538). Off by default: the transport binds `0.0.0.0`. Call it before
-    /// `start()`, which fails unless the interface is an explicit address and
-    /// the port is nonzero.
+    /// `start()`, which fails unless the interface is an explicit address.
+    ///
+    /// With port 0 the OS picks the port, and the transport takes unicast on
+    /// the interface address only (#3153): its
+    /// [`local_mac`](crate::port::TransportPort::local_mac) has the port once
+    /// it has started. On macOS and the BSDs the port is still open on every
+    /// interface: the receive-only broadcast listener binds `0.0.0.0` on it,
+    /// and the transport drops a unicast that reaches it. When another socket
+    /// holds that port where a broadcast listener binds, the start tries
+    /// other ports, 8 at most. A restart binds the same port again.
     ///
     /// In this mode every send leaves from the interface address. On Linux,
     /// macOS and the BSDs, broadcasts arrive on separate receive-only
@@ -426,16 +446,46 @@ pub(super) fn probe_interface(interface: Ipv4Addr) -> Result<(), Error> {
     Ok(())
 }
 
+/// How many ports a per-address start on port 0 tries (#3153). Each port is
+/// one the OS says is free on the interface address, so a try fails only when
+/// another socket holds that port where a listener binds, which is rare. Even
+/// if every second port were held there, 8 tries would all fail once in 256
+/// starts; and a host where they do fail has a problem that more tries, each
+/// keeping a socket open, would only hide.
+pub(super) const PORT_TRIES: usize = 8;
+
+/// What a test runs before a listener's bind, with the listener's address.
+#[cfg(test)]
+type BeforeListener = Box<dyn FnMut(SocketAddrV4)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Runs before each broadcast listener's bind on this thread, with the
+    /// address it is about to bind, so a test can have another socket take
+    /// that address first. A transport on a current-thread runtime, the
+    /// `#[tokio::test]` default, binds on the test's thread.
+    pub(super) static BEFORE_LISTENER: std::cell::RefCell<Option<BeforeListener>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A socket for `role`, bound to `ip:port`.
+fn bound(role: SocketRole, ip: Ipv4Addr, port: u16) -> io::Result<socket2::Socket> {
+    let address = SocketAddrV4::new(ip, port);
+    #[cfg(test)]
+    if role == SocketRole::BroadcastListener {
+        BEFORE_LISTENER.with_borrow_mut(|hook| hook.iter_mut().for_each(|run| run(address)));
+    }
+    let socket = udp_socket(role)?;
+    socket.bind(&address.into())?;
+    Ok(socket)
+}
+
 /// Bind the sockets `plan` asks for, as the module docs describe.
 pub(super) fn bind(plan: BindPlan) -> io::Result<BoundSockets> {
-    let bound = |role: SocketRole, ip: Ipv4Addr| -> io::Result<socket2::Socket> {
-        let socket = udp_socket(role)?;
-        socket.bind(&SocketAddrV4::new(ip, plan.port).into())?;
-        Ok(socket)
-    };
     if !plan.per_address() {
         let role = wildcard_role(&plan);
-        let primary = bound(role, Ipv4Addr::UNSPECIFIED).map_err(|e| held(&plan, role, e))?;
+        let primary =
+            bound(role, Ipv4Addr::UNSPECIFIED, plan.port).map_err(|e| held(&plan, role, e))?;
         let group = join_group(&plan, &primary)?;
         return Ok(BoundSockets {
             primary,
@@ -452,42 +502,104 @@ pub(super) fn bind(plan: BindPlan) -> io::Result<BoundSockets> {
              the host its own port and the group a shared one",
         ));
     }
-    if plan.interface.is_unspecified() || !plan.requested_port {
+    if plan.interface.is_unspecified() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a B/IP transport shares its port by address only with an explicit interface \
-             address and a nonzero port",
+             address",
         ));
     }
     if plan.by_address {
         check_broadcast(&plan)?;
     }
-    let primary = bound(SocketRole::Address, plan.interface)
+    if plan.port == 0 {
+        // Asked for by address: a group takes this shape only on a requested
+        // port.
+        return bind_picked_port(plan);
+    }
+    let primary = bound(SocketRole::Address, plan.interface, plan.port)
         .map_err(|e| held(&plan, SocketRole::Address, e))?;
-    let mut listeners = Vec::new();
-    if plan.by_address {
-        for ip in listener_addresses(plan.interface, plan.broadcast) {
-            let listener = bound(SocketRole::BroadcastListener, ip).map_err(|e| {
-                let port = plan.port;
-                let context = format!("could not bind the B/IP broadcast listener to {ip}:{port}");
-                super::listener_error::listener_error(context, e)
-            })?;
-            listeners.push(listener);
-        }
+    let listeners = if plan.by_address {
+        broadcast_listeners(&plan)?
     } else {
+        let mut listeners = Vec::new();
         for ip in group_shape_listener_addresses(&plan) {
-            match bound(SocketRole::BroadcastListener, ip) {
+            match bound(SocketRole::BroadcastListener, ip, plan.port) {
                 Ok(listener) => listeners.push(listener),
                 Err(error) => group_shape_listener_failed(ip, plan.port, error)?,
             }
         }
-    }
+        listeners
+    };
     let group = join_group(&plan, &primary)?;
     Ok(BoundSockets {
         primary,
         listeners,
         group,
     })
+}
+
+/// The per-address shape on a port the OS picks (#3153): the address socket
+/// first, on port 0, then the listeners on the port it was given. The OS
+/// looks for a port free on the interface address, so another socket can
+/// still hold it where a listener binds; then the next port is tried, up to
+/// [`PORT_TRIES`]. Any other failure is the start's.
+///
+/// On Linux a listener shares its address with any socket that also set
+/// `SO_REUSEADDR` there, so the port can be one that a transport sharing by
+/// address already has on another address. When both addresses are on one
+/// interface, both transports then hear the broadcasts to it, as two that
+/// asked for one port do; on different interfaces each keeps only what
+/// arrived on its own.
+fn bind_picked_port(mut plan: BindPlan) -> io::Result<BoundSockets> {
+    // The address sockets of the ports that failed, open until the start is
+    // over, so the OS can't pick one of those ports again.
+    let mut refused = Vec::new();
+    loop {
+        let primary = bound(SocketRole::PickedAddress, plan.interface, 0)?;
+        plan.port = primary
+            .local_addr()?
+            .as_socket_ipv4()
+            .ok_or_else(|| io::Error::other("a B/IP socket has no IPv4 address"))?
+            .port();
+        let error = match broadcast_listeners(&plan) {
+            Ok(listeners) => {
+                return Ok(BoundSockets {
+                    primary,
+                    listeners,
+                    group: None,
+                });
+            }
+            Err(error) => error,
+        };
+        if !super::listener_error::port_held(&error) {
+            return Err(error);
+        }
+        refused.push(primary);
+        if refused.len() == PORT_TRIES {
+            let context = format!(
+                "found no free UDP port for a B/IP transport on {} and its broadcast listeners \
+                 in {PORT_TRIES} tries",
+                plan.interface
+            );
+            return Err(super::listener_error::listener_error(context, error));
+        }
+    }
+}
+
+/// The listeners broadcasts arrive on beside the address socket in
+/// per-address mode, on the plan's port.
+fn broadcast_listeners(plan: &BindPlan) -> io::Result<Vec<socket2::Socket>> {
+    let port = plan.port;
+    listener_addresses(plan.interface, plan.broadcast)
+        .into_iter()
+        .map(|ip| {
+            bound(SocketRole::BroadcastListener, ip, port).map_err(|e| {
+                let context = format!("could not bind the B/IP broadcast listener to {ip}:{port}");
+                super::listener_error::listener_error(context, e)
+            })
+        })
+        .collect()
 }
 
 /// A group-driven broadcast listener that couldn't bind (#2366). An address

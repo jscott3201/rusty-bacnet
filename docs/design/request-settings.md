@@ -1009,15 +1009,16 @@ arrive with 14a.
 
 **#3153: any free port when binding by address.** No API is added: it is
 what `share_port_by_address(true)` with port 0 means, in
-`crates/bacnet-transport/src/bip/socket.rs`, where the start refuses it
-today.
+`crates/bacnet-transport/src/bip/socket.rs`. Built before 14a.
 
 - Accepted with an explicit interface address, any of them, not only
-  loopback. An unspecified interface with port 0 is refused as today.
+  loopback. An unspecified interface with port 0 is refused.
 - Bind the address socket to port 0, read the port it was given, bind the
   broadcast listeners to that port. When a listener finds the port taken,
-  drop all of them and start over, 8 times at most, then fail with the last
-  error. Only a held port (`listener_error::port_held`) is tried again.
+  start over on another port, 8 ports at most, then fail with an error that
+  says so and has the last one as its source. The address sockets of the
+  ports that failed stay open until then, so none is picked twice. Only a
+  held port (`listener_error::port_held`) is tried again.
 - A multicast group's own listeners still need a port that is named.
 - `check_bind` follows the same rule. `BipLink`, `ClientConfig` (until 14a)
   and `BipTransport::set_share_port_by_address` need no change.
