@@ -1478,7 +1478,18 @@ host at one unicast port need `share_wildcard_port` on both.
 itself instead (#1538). Several devices on one host, each on its own address,
 can then share one port such as 47808, and each receives only the unicast
 sent to its own address. `start()` fails unless the interface is an explicit
-address and the port nonzero.
+address.
+
+With port 0 the OS picks a free port and the transport holds it on its
+interface address only (#3153), where port 0 on its own opens the port on
+every interface. That suits a simulated device in a test: on 127.0.0.1 it
+is out of the network's reach, and tests run side by side without choosing
+ports. After `start()` the port is in `local_mac()`, and a restart binds it
+again. The OS looks for a port free on the interface address, so another
+socket can still hold it where a broadcast listener binds; the start then
+tries another port, 8 in all, before it fails. On Linux the picked port can
+be one that a transport sharing by address already has on another address of
+the host, and the two then hear the same broadcasts.
 
 What changes in this mode:
 

@@ -7493,9 +7493,9 @@ class BACnetClient:
 
         ``share_port_by_address`` (B/IP only, default False): bind the
         interface address itself, so clients and devices on other addresses
-        of this host can share the port. Needs an explicit interface and a
-        nonzero port; broadcasts and unicast are still handled in the order
-        they arrived.
+        of this host can share the port. Needs an explicit interface. With
+        ``port=0`` the client opens a free port on that interface alone.
+        Broadcasts and unicast are still handled in the order they arrived.
 
         ``share_wildcard_port`` (B/IP and B/IPv6 only, default False): share
         an explicitly requested port with other sockets on this host that
@@ -9784,8 +9784,10 @@ class BACnetServer:
 
         ``share_port_by_address`` (B/IP only, default False): bind the
         interface address itself, so devices on other addresses of this host
-        can share the port. Needs an explicit interface and a nonzero port;
-        broadcasts and unicast are still handled in the order they arrived.
+        can share the port. Needs an explicit interface. With ``port=0`` the
+        server opens a free port on that interface alone, which
+        ``local_address()`` reports. Broadcasts and unicast are still handled
+        in the order they arrived.
 
         ``share_wildcard_port`` (B/IP and B/IPv6 only, default False): share
         an explicitly requested port with other sockets on this host that
@@ -13654,8 +13656,10 @@ class BipEndpoint:
         OUT_OF_RESOURCES. Zero raises ValueError.
         ``share_port_by_address`` (default False): bind the interface address
         itself, so endpoints on other addresses of this host can share the
-        port. Needs an explicit interface and a nonzero port; broadcasts and
-        unicast are still handled in the order they arrived.
+        port. Needs an explicit interface. With ``port=0`` the endpoint opens
+        a free port on that interface alone, which ``local_address()``
+        reports. Broadcasts and unicast are still handled in the order they
+        arrived.
         ``share_wildcard_port`` (default False): share an explicitly
         requested port with other sockets on this host that bind it the
         same way. By default the endpoint claims its port, and ``start()``

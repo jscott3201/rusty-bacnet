@@ -712,6 +712,30 @@ async fn bip_builder_hands_its_wildcard_sharing_choice_to_the_transport() {
     server.stop().await.unwrap();
 }
 
+/// With port 0 the builder opens a port on its interface alone, and the
+/// server reports it (#3153).
+#[tokio::test]
+async fn bip_builder_shares_a_port_the_system_picks_by_address() {
+    let local = Ipv4Addr::LOCALHOST;
+    let mut server = BACnetServer::<BipTransport>::bip_builder()
+        .interface(local)
+        .port(0)
+        .broadcast_address(local)
+        .share_port_by_address(true)
+        .build()
+        .await
+        .unwrap();
+    let (ip, port) = bacnet_transport::bvll::decode_bip_mac(server.local_mac()).unwrap();
+    assert_eq!(Ipv4Addr::from(ip), local);
+    // A plain bind of the address is refused, so the server holds that port.
+    let taken = std::net::UdpSocket::bind((local, port)).unwrap_err();
+    assert!(
+        port != 0 && taken.raw_os_error().is_some(),
+        "{port}: {taken}"
+    );
+    server.stop().await.unwrap();
+}
+
 /// The B/IP builder hands `share_port_by_address` to its transport, which
 /// refuses it without an explicit interface (#1538).
 #[tokio::test]

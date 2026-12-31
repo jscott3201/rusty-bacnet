@@ -39,6 +39,28 @@ async fn the_builder_shares_the_port_by_address_only_with_an_address() {
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+/// With port 0 the node opens a port on its interface alone, and reports it
+/// (#3153).
+#[tokio::test]
+async fn the_builder_shares_a_port_the_system_picks_by_address() {
+    let local = Ipv4Addr::LOCALHOST;
+    let mut endpoint = Node::builder(BipLink::new(local, 0, local).share_port_by_address(true))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    endpoint.start().await.unwrap();
+    let address = endpoint.bip_local_address().unwrap();
+    assert_eq!(*address.ip(), local);
+    // A plain bind of the address is refused, so the node holds that port.
+    let taken = std::net::UdpSocket::bind(address).unwrap_err();
+    assert!(
+        address.port() != 0 && taken.raw_os_error().is_some(),
+        "{address}: {taken}"
+    );
+    endpoint.stop().await.unwrap();
+}
+
 /// The link hands `share_wildcard_port` to its transport (#2366): on
 /// a port another socket holds, a claiming transport's error names the
 /// opt-in, and a sharing one's says the port can't be shared. Windows

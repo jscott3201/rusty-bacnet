@@ -237,9 +237,10 @@ impl PyBipEndpoint {
     ///         is aborted with OUT_OF_RESOURCES.
     ///     share_port_by_address: Keyword-only (default False). Bind the
     ///         interface address itself, so endpoints on other addresses of
-    ///         this host can share the port; needs an explicit interface and
-    ///         a nonzero port. Broadcasts and unicast are still handled in
-    ///         the order they arrived.
+    ///         this host can share the port; needs an explicit interface.
+    ///         With port 0 the endpoint opens a free port on that interface
+    ///         alone, which local_address() reports. Broadcasts and unicast
+    ///         are still handled in the order they arrived.
     ///     share_wildcard_port: Keyword-only (default False). Share an
     ///         explicitly requested port with other sockets on this host
     ///         that bind it the same way. By default the endpoint claims

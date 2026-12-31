@@ -9,6 +9,9 @@ use crate::port_ownership::{ATTEMPTS, lost_port};
 use socket::udp_socket;
 use tokio::time::timeout;
 
+#[path = "picked_port_tests.rs"]
+mod picked_port_tests;
+
 /// Two local addresses a test can bind and reach from this host, or why
 /// there aren't two. Linux answers for all of 127.0.0.0/8 on loopback.
 /// macOS assigns only 127.0.0.1 there unless an alias is added, so macOS

@@ -922,8 +922,10 @@ ReadPropertyMultiple every result, and one past it is aborted with
 OUT\_OF\_RESOURCES. Zero raises ValueError.
 `share_port_by_address` (default False): bind the interface address
 itself, so endpoints on other addresses of this host can share the
-port. Needs an explicit interface and a nonzero port; broadcasts and
-unicast are still handled in the order they arrived.
+port. Needs an explicit interface. With `port=0` the endpoint opens
+a free port on that interface alone, which `local_address()`
+reports. Broadcasts and unicast are still handled in the order they
+arrived.
 `share_wildcard_port` (default False): share an explicitly
 requested port with other sockets on this host that bind it the
 same way. By default the endpoint claims its port, and `start()`

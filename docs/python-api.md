@@ -2369,8 +2369,21 @@ whatever `interface` says, so two devices on two addresses of one host can't
 both use 47808. With the keyword-only `share_port_by_address=True`, each binds
 its own `interface` address instead and gets only the unicast sent there, so
 several devices on one host share the port (#1538). It needs an explicit
-`interface` and a nonzero `port`; `start()` fails otherwise, and another
-transport raises `ValueError`.
+`interface`; `start()` fails otherwise, and another transport raises
+`ValueError`.
+
+With `port=0` the system picks a free port, and only the `interface` address
+holds it (#3153). So a simulated device in a test can listen on 127.0.0.1
+alone, and tests can run side by side without choosing ports:
+
+```python
+server = BACnetServer(
+    1001, interface="127.0.0.1", port=0,
+    broadcast_address="127.255.255.255", share_port_by_address=True,
+)
+await server.start()
+address = await server.local_address()  # "127.0.0.1:" and the port it got
+```
 
 In this mode every send leaves from the interface address. On Linux and
 macOS broadcasts arrive on separate receive-only sockets, and datagrams are
