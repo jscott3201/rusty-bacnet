@@ -139,6 +139,7 @@ impl BACnetRouter {
             .map(|_| send_queue::channel(send_queue::CAPACITY))
             .unzip();
         let replies = Arc::new(replies::ReplyLifetime::default());
+        let (stop_senders, sender_stop) = tokio::sync::watch::channel(false);
         let outputs = Arc::new(Outputs {
             replies: Arc::clone(&replies),
             send_txs,
@@ -147,10 +148,10 @@ impl BACnetRouter {
                 network_control,
                 Arc::clone(&network_control_ingress_sequence),
             ),
+            stop_signal: sender_stop.clone(),
         });
         // Senders may return a late rejection through these queues, but
         // must not keep them or the local consumers alive after dispatch.
-        let (stop_senders, sender_stop) = tokio::sync::watch::channel(false);
         let sender_tasks = ports
             .into_iter()
             .zip(send_rxs)

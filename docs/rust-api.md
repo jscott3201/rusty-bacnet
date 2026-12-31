@@ -5240,10 +5240,19 @@ let ack = client
   recipient or call that names one network's number reaches that network
   alone.
 - A refusal from `originate` fails the send. Too long for the egress port is
-  `Error::SendTooLong`. Anything else is an `Error::Transport` carrying the
-  `OriginateFailure`, which `OriginateFailure::from_error` returns. A network
-  the table lacks is `Refused(NoRoute)`, and the router starts a search for
-  it, as `originate` does.
+  `Error::SendTooLong`, and a router that has stopped or is stopping is
+  `Error::State` with `Lifecycle::Closed`. Anything else is an
+  `Error::Transport` carrying the `OriginateFailure`, which
+  `OriginateFailure::from_error` returns. A network the table lacks is
+  `Refused(NoRoute)`, and the router starts a search for it, as `originate`
+  does.
+- A port of the running router whose sender ended, after a panic in its
+  transport, is down for good: every send to it fails with
+  `PortDown { network }`, an `Error::Transport` of kind `NetworkDown`, while
+  the other ports work (#2875). Only a new router brings it back. When the
+  ports of one broadcast fail for different reasons, a stopped router is
+  reported before a port that is down, and that before a full queue; of two
+  ports that are down, the first in port order.
 - The port reports the smallest NPDU limits among the router's ports as they
   are now, and the longest of the router's MACs as its own. When a port's
   transport publishes a new limit, such as BACnet/SC on hub failover, the

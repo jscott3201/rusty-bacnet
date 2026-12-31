@@ -7,7 +7,7 @@ use bacnet_types::{MacAddr, error::Error};
 use bytes::Bytes;
 use std::sync::{
     Arc,
-    atomic::{AtomicU16, Ordering},
+    atomic::{AtomicBool, AtomicU16, Ordering},
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Duration, timeout};
@@ -27,22 +27,43 @@ pub(super) struct Peer {
     pub(super) frames: mpsc::Sender<ReceivedNpdu>,
     pub(super) limit: Arc<AtomicU16>,
     pub(super) sent: mpsc::UnboundedReceiver<Sending>,
+    /// Whether the port's next send panics, which ends its sender.
+    pub(super) panics: Arc<AtomicBool>,
+}
+
+impl Peer {
+    /// End the port's sender: `router`'s next send on it, to `network`,
+    /// panics in its transport. Returns once the transport is gone, which
+    /// is after the port's queue closed. The port must have no send in
+    /// progress.
+    pub(super) async fn kill(&mut self, router: &BACnetRouter, network: u16) {
+        self.panics.store(true, Ordering::SeqCst);
+        let to = bacnet_npdu::Address { network, mac: &[5] };
+        router
+            .originate(&super::Request::new(to, &[0x10, 0x08]))
+            .expect("the port still takes sends");
+        let gone = async { while self.sent.recv().await.is_some() {} };
+        bacnet_test_support::bounded(gone).await;
+    }
 }
 
 /// A port at `mac` whose every send waits on the test: the hook hands it a
-/// [`Sending`] and finishes with whatever the test completes it with. The
-/// link carries `limit` octets each way, as the test changes it.
+/// [`Sending`] and finishes with whatever the test completes it with, or
+/// panics once `panics` is set. The link carries `limit` octets each way, as
+/// the test changes it.
 fn port(
     mac: u8,
     incoming: mpsc::Receiver<ReceivedNpdu>,
     sent: mpsc::UnboundedSender<Sending>,
     limit: Arc<AtomicU16>,
+    panics: Arc<AtomicBool>,
 ) -> TestTransport {
     TestTransport::builder()
         .local_mac(&[mac])
         .inbound(incoming)
         .on_max_npdu(move || NpduLimits::both(limit.load(Ordering::SeqCst)))
         .on_send(move |frame| {
+            assert!(!panics.load(Ordering::SeqCst), "the test's link panics");
             let (complete, completion) = oneshot::channel();
             let queued = sent
                 .send(Sending {
@@ -84,15 +105,23 @@ pub(super) async fn start_any<A: super::LocalApduReceiver>(
             let (frames, incoming) = mpsc::channel(64);
             let (sent, wire) = mpsc::unbounded_channel();
             let limit = Arc::new(AtomicU16::new(1497));
+            let panics = Arc::new(AtomicBool::new(false));
             (
                 RouterPort::new(
-                    port(index as u8 + 1, incoming, sent, limit.clone()),
+                    port(
+                        index as u8 + 1,
+                        incoming,
+                        sent,
+                        limit.clone(),
+                        panics.clone(),
+                    ),
                     (index as u16 + 1) * 1000,
                 ),
                 Peer {
                     frames,
                     sent: wire,
                     limit,
+                    panics,
                 },
             )
         })

@@ -11,8 +11,13 @@ use super::actions::{Drained, drain};
 use super::dispatch::{Outputs, Shared};
 
 /// Why [`BACnetRouter::originate`] failed: it queued nothing, but for a
-/// global broadcast's [`QueueFull`](Self::QueueFull) or
-/// [`Stopped`](Self::Stopped).
+/// global broadcast's [`QueueFull`](Self::QueueFull),
+/// [`PortDown`](Self::PortDown) or [`Stopped`](Self::Stopped).
+///
+/// When the ports of a global broadcast fail for different reasons, the
+/// call says `Stopped` before `PortDown` and `PortDown` before `QueueFull`:
+/// a stop makes the rest moot, and a port that is down stays down, while a
+/// full queue drains and is counted in any case.
 ///
 /// It is `#[non_exhaustive]`, so a new reason isn't a breaking change: a
 /// `match` needs a wildcard arm.
@@ -29,13 +34,23 @@ pub enum OriginateFailure {
     /// were queued and are sent. Retrying the whole request sends those
     /// ports a second copy, so don't retry a global broadcast blindly.
     QueueFull,
-    /// The router has stopped, or an egress port's queue had closed. A stop
-    /// closes every port's queue before its dispatch ends (#2865). While the
-    /// router runs, one port's queue closes for good if that port's sender
-    /// ends early, after a panic in its send loop (its transport's, say):
-    /// every later send to that port fails this way too, though the other
-    /// ports still work. A global broadcast may have left by the ports whose
-    /// queues were still open.
+    /// The egress port on `network` is down for good, while the router and
+    /// its other ports still run (#2875): the port's sender ended after a
+    /// panic in its send loop (its transport's, say), and its transport was
+    /// stopped. Every later send to that port fails this way, so a retry
+    /// never helps: only a new router brings the port back. The refusal is
+    /// counted in [`Counters::refused`](super::Counters::refused).
+    ///
+    /// For a global broadcast this means at least one port is down, the
+    /// first in port order being named: the copies of the ports whose queues
+    /// had room were queued and are sent.
+    PortDown {
+        /// The port's network number.
+        network: u16,
+    },
+    /// The router has stopped, or is stopping: a stop closes every port's
+    /// queue before its dispatch ends (#2865). A global broadcast may have
+    /// left by the ports whose queues were still open.
     Stopped,
 }
 
@@ -44,6 +59,10 @@ impl fmt::Display for OriginateFailure {
         match self {
             Self::Refused(error) => error.fmt(f),
             Self::QueueFull => f.write_str("the egress port's queue refused the request"),
+            Self::PortDown { network } => write!(
+                f,
+                "the router's port on network {network} is down: its sender has ended"
+            ),
             Self::Stopped => f.write_str("the router has stopped"),
         }
     }
@@ -83,7 +102,8 @@ impl BACnetRouter {
     /// table lacks is refused with [`OriginateError::NoRoute`], and a
     /// Who-Is-Router for it goes out on every port, once per cooldown;
     /// retry once it is learned. After [`Self::stop`] every call fails with
-    /// [`OriginateFailure::Stopped`].
+    /// [`OriginateFailure::Stopped`]. A port whose sender ended while the
+    /// router runs fails the sends to it with [`OriginateFailure::PortDown`].
     ///
     /// A global broadcast (DNET 0xFFFF with an empty DADR, such as a
     /// Who-Is for every network; #1809) goes on every port's queue as that
@@ -123,20 +143,44 @@ pub(super) fn originate(
     let drained = drain(&mut router, &[], &outputs.send_txs, now);
     drop(router);
     result?;
-    refusal(drained).map_or(Ok(()), Err)
+    refusal(drained, &outputs, shared).map_or(Ok(()), Err)
 }
 
-/// How a drain's refusal of the router's own request fails it: a closed
-/// queue says the router is stopping, or that port's sender has ended (see
-/// [`OriginateFailure::Stopped`]), so the request fails as stopped, not as a
-/// full queue to try again (#2865).
-fn refusal(drained: Drained) -> Option<OriginateFailure> {
-    if drained.originate_closed {
-        Some(OriginateFailure::Stopped)
+/// How a drain's refusal of the router's own request fails it. A closed
+/// queue says the router is stopping (#2865) or, if it isn't, that the
+/// port's own sender has ended (#2875): neither is a full queue to try
+/// again.
+fn refusal(drained: Drained, outputs: &Outputs, shared: &Shared) -> Option<OriginateFailure> {
+    if !drained.originate_refused {
+        return None;
+    }
+    let Some(port) = drained.originate_closed else {
+        return Some(OriginateFailure::QueueFull);
+    };
+    if outputs.stopping() {
+        return Some(OriginateFailure::Stopped);
+    }
+    // Every port has a queue and a network number, by the same index, so
+    // the other arm never runs.
+    Some(match shared.networks.get(usize::from(port.0)) {
+        Some(&network) => OriginateFailure::PortDown { network },
+        None => OriginateFailure::Stopped,
+    })
+}
+
+/// Which of two ports' failures a broadcast to all of them reports, `first`
+/// being the earlier port's: see [`OriginateFailure`]. The engine's refusal
+/// of one copy ranks with a full queue.
+pub(super) fn worse(first: OriginateFailure, later: OriginateFailure) -> OriginateFailure {
+    let rank = |failure: &OriginateFailure| match failure {
+        OriginateFailure::Stopped => 2,
+        OriginateFailure::PortDown { .. } => 1,
+        OriginateFailure::Refused(_) | OriginateFailure::QueueFull => 0,
+    };
+    if rank(&later) > rank(&first) {
+        later
     } else {
-        drained
-            .originate_refused
-            .then_some(OriginateFailure::QueueFull)
+        first
     }
 }
 
@@ -151,8 +195,8 @@ fn refusal(drained: Drained) -> Option<OriginateFailure> {
 ///
 /// The networks are the router's own list, read here, at the send. Like a
 /// global broadcast, it is not all or nothing: a port that refuses its copy
-/// fails the call with the first refusal, or as stopped once any queue had
-/// closed, and the other ports' copies still go out.
+/// fails the call, with the first of the worst refusals ([`worse`]), and the
+/// other ports' copies still go out.
 pub(super) fn originate_attached(
     outputs: &Weak<Outputs>,
     shared: &Shared,
@@ -172,11 +216,11 @@ pub(super) fn originate_attached(
         let drained = drain(&mut router, &[], &outputs.send_txs, now);
         let refused = match result {
             Err(error) => Some(OriginateFailure::Refused(error)),
-            Ok(()) => refusal(drained),
+            Ok(()) => refusal(drained, &outputs, shared),
         };
-        failure = match refused {
-            Some(OriginateFailure::Stopped) => refused,
-            _ => failure.or(refused),
+        failure = match (failure, refused) {
+            (Some(first), Some(later)) => Some(worse(first, later)),
+            (first, later) => first.or(later),
         };
     }
     drop(router);

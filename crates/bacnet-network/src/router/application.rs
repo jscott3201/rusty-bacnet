@@ -107,6 +107,10 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 /// [`OriginateFailure::from_error`] gets back. A network the table lacks
 /// fails with [`OriginateError::NoRoute`] and starts a search for it, as
 /// `originate` does; once the router has learned the route, a retry goes.
+/// A router port that is down while the router runs fails the sends to it
+/// with [`OriginateFailure::PortDown`], of kind
+/// [`io::ErrorKind::NetworkDown`] (#2875): the link failed, not this side,
+/// so a client counts such a send as attempted.
 ///
 /// [`TransportPort::max_npdu`] reports the smallest NPDU limits among the
 /// router's ports as they are now, and [`TransportPort::max_npdu_changes`]
@@ -473,6 +477,8 @@ fn failure_error(failure: OriginateFailure) -> Error {
         OriginateFailure::Refused(OriginateError::Busy) | OriginateFailure::QueueFull => {
             io::ErrorKind::WouldBlock
         }
+        // One link of the router's failed; the router runs on (#2875).
+        OriginateFailure::PortDown { .. } => io::ErrorKind::NetworkDown,
         // This side's state, not a failure of a link (#1833).
         OriginateFailure::Stopped => return router_stopped(),
         _ => io::ErrorKind::InvalidInput,

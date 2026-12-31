@@ -59,7 +59,11 @@ pub struct Counters {
     /// router's own check, or refused by the port's transport as too long,
     /// at once or later.
     pub egress_too_long: u64,
-    /// Sends a port reported refused, at once or later.
+    /// Sends a port reported refused, at once or later: its queue was full,
+    /// or closed because the port is down
+    /// ([`OriginateFailure::PortDown`](super::OriginateFailure::PortDown),
+    /// #2875) or the router is stopping, or its transport refused the send as
+    /// too long.
     pub refused: u64,
     /// Actions dropped because a call came before they were polled.
     pub undrained: u64,
