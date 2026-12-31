@@ -4,7 +4,7 @@
 use bacnet_types::enums::{AbortReason, ErrorClass, ErrorCode, PropertyIdentifier};
 
 use super::super::bench::{Site, Timed, here};
-use super::cues::{alone, are_about};
+use super::cues::{alone, are_about, three_of_each};
 use super::*;
 use crate::device::test_bus::failure::Failure;
 
@@ -254,6 +254,46 @@ async fn a_restart_while_the_time_is_left_out_is_told_by_the_hourly_read() {
             let mut after = sent[alone + 1..].iter();
             let first = after.find(|went| by.is_poll(went)).unwrap();
             assert!(first.timed, "{what}: {first:?}");
+            drop(told);
+            bench.stop().await;
+        }
+    }
+}
+
+/// The device takes four properties at once, and a poll's first request has
+/// three and the time: that fits only without it. So the time is left out, by
+/// the address and by the instance, whether the device leaves the larger one
+/// unanswered or finds it too large (`drops`), with a point `subscribed` or
+/// none. An I-Am has nothing read then, and two restarts that are announced
+/// within the hour are told as one, by the hourly read.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_fits_only_without_the_time_has_a_cue_wait_for_the_hourly_read() {
+    for by in By::BOTH {
+        for (drops, subscribed) in [(true, false), (true, true), (false, true)] {
+            let what = format!("{by:?}, drops: {drops}, subscribed: {subscribed}");
+            let unit =
+                booted(1).with(|unit| (unit.most, unit.drops, unit.steady) = (4, drops, true));
+            let bench = Bench::start(vec![unit], Some(N), three_of_each(subscribed)).await;
+            bench.renews_together();
+            let mut told = Told::new(&bench, by, 2);
+            // The first hourly read teaches the time, if nothing did before.
+            told.after(HOUR + 120).await;
+            assert_eq!(told.all_told(2, 0), None, "{what}");
+            let from = Instant::now();
+            for _ in 0..2 {
+                bench.world(restart);
+                bench.announce(N);
+                told.after(1200).await;
+                assert_eq!(told.all_told(2, 0), None, "{what}");
+            }
+            assert!(alone(&bench, from).is_empty(), "{what}");
+            assert!(bench.sent(from).iter().all(|went| !went.timed), "{what}");
+            told.after(1200).await;
+            let restarted = told.all_told(2, 1).unwrap();
+            assert_eq!(restarted.told_by, ToldBy::Poll, "{what}");
+            assert_eq!(alone(&bench, from).len(), 1, "{what}");
+            let live = |state: &State| is_polled(state) || is_subscribed(state);
+            assert!(told.all_are(live), "{what}: {:?}", told.last());
             drop(told);
             bench.stop().await;
         }

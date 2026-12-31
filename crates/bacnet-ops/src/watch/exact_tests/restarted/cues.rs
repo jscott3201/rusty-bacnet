@@ -535,21 +535,17 @@ async fn a_point_let_go_in_the_pause_is_not_subscribed_again() {
     }
 }
 
-/// The device takes three properties at once, and its points are read for that
-/// many: by requests that nothing else fits in, or by ReadProperty. No poll
-/// asks for the time, however soon it is due, so an I-Am has it read alone.
-/// Points are polled, but for the first if one is `subscribed`: that one has
-/// taught the hub the time, and is subscribed again. Not here: requests that
-/// go unanswered with the question which device answers in them, as the time is
-/// left out for an hour after the first.
-async fn is_read_alone_where_no_poll_has_room((by, drops, subscribed): (By, bool, bool)) {
-    let options = WatchOptions {
+/// Points read for three properties each, all of them polled, but for the first
+/// if one is `subscribed`.
+pub(super) fn three_of_each(subscribed: bool) -> WatchOptions {
+    let object = vec![
+        PropertyIdentifier::PRESENT_VALUE,
+        PropertyIdentifier::STATUS_FLAGS,
+        PropertyIdentifier::UNITS,
+    ];
+    WatchOptions {
         reads: Reads {
-            object: vec![
-                PropertyIdentifier::PRESENT_VALUE,
-                PropertyIdentifier::STATUS_FLAGS,
-                PropertyIdentifier::UNITS,
-            ],
+            object,
             first: Vec::new(),
             name: false,
             ..polls().reads
@@ -557,9 +553,21 @@ async fn is_read_alone_where_no_poll_has_room((by, drops, subscribed): (By, bool
         subscribe: subscribed,
         max_subscriptions: subscribed.then_some(1),
         ..options()
-    };
+    }
+}
+
+/// The device takes three properties at once, and its points are read for that
+/// many: by requests that nothing else fits in, or by ReadProperty. No poll
+/// asks for the time, however soon it is due, so an I-Am has it read alone.
+/// Points are polled, but for the first if one is `subscribed`: that one has
+/// taught the hub the time, and is subscribed again. Not here: a device that is
+/// known by its address and leaves what is too large unanswered. As the question
+/// which device it is goes alone after that, its request fits without the time,
+/// and so that waits for the hourly read, as for any other whose request fits
+/// only without it (in [`refused`](super::refused)).
+async fn is_read_alone_where_no_poll_has_room((by, drops, subscribed): (By, bool, bool)) {
     let unit = booted(1).with(|unit| (unit.most, unit.drops, unit.steady) = (3, drops, true));
-    let bench = Bench::start(vec![unit], Some(N), options).await;
+    let bench = Bench::start(vec![unit], Some(N), three_of_each(subscribed)).await;
     bench.renews_together();
     let mut told = Told::new(&bench, by, 2);
     told.after(600).await;

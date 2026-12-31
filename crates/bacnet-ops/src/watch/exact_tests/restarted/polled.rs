@@ -5,8 +5,12 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use super::super::super::hub::Reads;
 use super::super::bench::{Cov, Site};
 use super::calls::read_again;
+use super::cues::alone;
 use super::*;
 use crate::watch::{Point, Watched};
+
+/// How long two polls are apart.
+const EVERY: Duration = Duration::from_secs(10);
 
 /// Acceptance: a device whose points are all polled restarts between two polls
 /// and announces nothing. Each of its points has one update that tells of it,
@@ -76,6 +80,45 @@ async fn polls_and_checks_by_read_property_find_no_restart() {
             drop(told);
             bench.stop().await;
         }
+    }
+}
+
+/// Every point is subscribed and checked each 40 s, by polls 10 s apart: an I-Am
+/// has nothing read alone, as a check within the minute asks for the time. No
+/// point is read by the next poll, nor due to be checked yet as the I-Am comes.
+#[tokio::test(start_paused = true)]
+async fn a_check_soon_serves_a_cue() {
+    const CHECKS: Duration = Duration::from_secs(40);
+    let checked = WatchOptions {
+        check_every: Some(CHECKS),
+        ..options()
+    };
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| unit.steady = true);
+        let bench = Bench::start(vec![unit], Some(N), checked.clone()).await;
+        let mut told = live(&bench, by, 2).await;
+        told.after(200).await;
+        for (count, wait) in [(1, 0), (2, 7), (3, 13)] {
+            let what = format!("{by:?}, the {count}. restart");
+            told.after(wait).await;
+            let from = Instant::now();
+            bench.world(restart);
+            bench.announce(N);
+            told.after(200).await;
+            let restarted = told.all_told(2, count).unwrap();
+            let read = alone(&bench, from);
+            assert!(read.is_empty(), "{what}: read alone at {read:?}");
+            assert_eq!(restarted.told_by, ToldBy::Poll, "{what}");
+            let sent = bench.sent(from);
+            let check = sent.iter().find(|went| went.asks.reads()).unwrap();
+            assert!(check.timed && by.is_poll(check), "{what}: {check:?}");
+            let after = check.at - from;
+            assert!(after > EVERY && after <= CHECKS, "{what}: {after:?}");
+            let found = told.restarts()[&1].last().unwrap().0;
+            assert!(found - check.at < Duration::from_secs(1), "{what}");
+        }
+        drop(told);
+        bench.stop().await;
     }
 }
 
