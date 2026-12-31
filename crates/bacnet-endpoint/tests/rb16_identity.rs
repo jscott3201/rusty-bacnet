@@ -24,6 +24,7 @@ use bacnet_types::enums::{
     EngineeringUnits, NetworkType, ObjectType, PropertyIdentifier, Segmentation, ServiceSupported,
     UnconfirmedServiceChoice,
 };
+use bacnet_types::host::segment_timeout_is_set;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::primitives::PropertyValue;
 use std::net::Ipv4Addr;
@@ -675,7 +676,7 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     assert_eq!(client.requests.apdu_timeout(), ms(1234));
     assert_eq!(client.segmentation, Segmentation::NO_SEGMENTATION);
     assert_eq!(client.max_segments, None);
-    assert!(!client.requests.segment_timeout_is_set());
+    assert!(!segment_timeout_is_set(&client.requests));
     let segmented = DeviceIdentity::new(42, 7)
         .unwrap()
         .with_apdu_segment_timeout_ms(7300);

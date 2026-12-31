@@ -567,7 +567,7 @@ mod file {
         #[cfg(not(unix))]
         fn open(&self) -> Result<Option<File>, Error> {
             let mut options = fs::OpenOptions::new();
-            match durable::open_as_itself(options.read(true), &self.path) {
+            match bacnet_types::host::open_as_itself(options.read(true), &self.path) {
                 Ok(file) => Ok(Some(file)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error.into()),
@@ -628,7 +628,7 @@ mod file {
 
             /// `name` in `directory`, opened as itself: no link followed,
             /// and no waiting on a FIFO or a terminal put at the name, as
-            /// `durable::open_as_itself`. `None` when nothing is there.
+            /// `host::open_as_itself`. `None` when nothing is there.
             pub(in super::super) fn open_in(
                 directory: &File,
                 name: &OsStr,

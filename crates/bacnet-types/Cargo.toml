@@ -29,6 +29,9 @@ serde = ["alloc", "dep:serde", "serde/alloc"]
 # The BACnet engineering units as QUDT unit and quantity-kind local names, with
 # lookups both ways (`qudt`): const data, no allocation, no dependency (#2448).
 qudt = []
+# Not a stable API: `durable::publish_synced_by`, for the test of a caller that
+# loses a publish's last sync (bacnet-objects'). Dev-dependencies only.
+test-support = []
 
 [dependencies]
 bacnet-npdu = { workspace = true }

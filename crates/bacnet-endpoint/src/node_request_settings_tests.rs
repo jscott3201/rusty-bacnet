@@ -7,6 +7,7 @@ use crate::node::RequestSettings;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::Segmentation;
+use bacnet_types::host::segment_timeout_is_set;
 
 /// A node over a loopback link with `requests`: a silent client, or one
 /// with `identity` as its Device.
@@ -108,7 +109,7 @@ async fn a_nodes_segment_timeout_is_its_identitys() {
     // timeout.
     let unsegmented = identity().with_segmentation(Segmentation::NO_SEGMENTATION);
     let node = self::built(requests, Some(unsegmented)).await;
-    assert!(!node.client_config.requests.segment_timeout_is_set());
+    assert!(!segment_timeout_is_set(&node.client_config.requests));
 }
 
 /// A segment timeout set in the settings must be the identity's: the build

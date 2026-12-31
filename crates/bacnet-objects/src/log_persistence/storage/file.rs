@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bacnet_types::durable::{self, Durability};
 use bacnet_types::error::Error;
+use bacnet_types::host;
 
 use super::engine::Engine;
 use super::lock::{self, HeldLock, OsLock};
@@ -222,7 +223,7 @@ fn not_a_file() -> io::Error {
 /// The file at `path`, opened as `options` say and as itself: never
 /// through a link, and only if it is a regular file.
 pub(super) fn open_regular(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    let file = match durable::open_as_itself(options, path) {
+    let file = match host::open_as_itself(options, path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Err(error),
         // Refused as a link (or a FIFO nobody reads, a directory): say so
@@ -534,7 +535,7 @@ impl Medium for FileMedium {
                 let error = error.into_io_error();
                 // On Unix, FAT, exFAT and their like have no hard links;
                 // a creation on Windows needs none, so never comes here.
-                if durable::link_unsupported(&error) {
+                if host::link_unsupported(&error) {
                     return self.keep_without_links(number, &octets);
                 }
                 return Err(failed("keeping a copy as", &path, error));

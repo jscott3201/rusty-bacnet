@@ -118,6 +118,8 @@ tracing = { workspace = true, optional = true }
 nix = { workspace = true, optional = true, features = ["fs", "user"] }
 
 [dev-dependencies]
+# `durable::publish_synced_by`, for the BACnet/SC port's storage tests.
+bacnet-types = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 
 # Its sweep drives event transitions through the objects' event reporting

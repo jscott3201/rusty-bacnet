@@ -15,8 +15,8 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 
-use bacnet_types::durable;
 use bacnet_types::error::{Error, Refusal};
+use bacnet_types::host::lock_unsupported;
 
 use super::file::{failed, open_regular};
 use super::{LockPolicy, WriterExclusion};
@@ -120,7 +120,7 @@ pub(super) fn take(
     match locked {
         Ok(()) => Ok((held, WriterExclusion::Locked)),
         Err(TryLockError::WouldBlock) => Err(Error::InvalidConfig(Refusal::text(ALREADY_OPEN))),
-        Err(TryLockError::Error(error)) if durable::lock_unsupported(&error) => match policy {
+        Err(TryLockError::Error(error)) if lock_unsupported(&error) => match policy {
             LockPolicy::Require => Err(Error::InvalidConfig(Refusal::text(NO_LOCKS))),
             LockPolicy::WarnIfUnsupported => {
                 log_debug!(
