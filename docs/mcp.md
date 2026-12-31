@@ -1003,6 +1003,17 @@ waits. A call that pages stops at its budget (30 s) and returns a cursor;
 one still waiting `budget + 15 s` later returns `refused: rate-limited` if
 it sent nothing, else `timeout`.
 
+So every network has a rate of its own, by default as high as the global one.
+One busy network can then fill the global rate, and requests to the others can
+wait without an end: beside renewals of watches, when requests that take no
+turn, as a Who-Is, go to the same network behind a router
+([how renewals wait](rust-api.md#the-renewals-of-subscriptions)). With two tasks
+that renewed and four that asked so, a reader of a local device had no place in
+five minutes. What helps is a `network_rate` so far below `max_rate` that the
+networks that are busy at once stay below it together: at 15 of 20 the same
+reader had ten places a second. In the TUI this holds while an agent is
+attached; without one no network has a rate of its own there.
+
 ## Operation
 
 - Stdout carries only JSON-RPC. `mcp.rs` denies `print_stdout` and

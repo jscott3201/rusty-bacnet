@@ -16667,7 +16667,9 @@ device by itself. Of several instances that a watch names at one address (see
   of the networks' own rates below the global rate (#3318). A read there that
   goes in a unit's place, as what the last unit owes is paid, starts that count
   again too. So a request without a turn on another network can wait the longer,
-  the longer that unit was.
+  the longer that unit was. Keeping the sum of the rates low doesn't bound that
+  wait. Short units do, and it is shorter if the unit's network has no rate of
+  its own.
 - **Too late.** A renewal whose turn doesn't come before its subscription ends
   sends nothing. The point is polled, for `Lapsed`, and subscribed again later.
 
