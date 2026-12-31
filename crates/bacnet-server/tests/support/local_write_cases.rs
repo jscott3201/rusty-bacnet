@@ -303,19 +303,14 @@ fn signed(value: i32) -> PropertyValue {
     PropertyValue::Signed(value)
 }
 
-/// An input is taken in service and refused out of it, where a command
-/// simulates the value instead; back in service, the input is taken again.
+/// An input is served in service and kept out of it, where a command
+/// simulates the value instead; back in service the kept input is served
+/// and reported (#3156), and the next is taken again.
 pub(crate) fn input_in_and_out_of_service() -> Vec<Step> {
     vec![
         step("in service", ai(), input(real(22.0)), 1, OK),
         step("out of service", ai(), oos(true), 1, OK),
-        step(
-            "input, out of service",
-            ai(),
-            input(real(23.0)),
-            0,
-            denied(),
-        ),
+        step("input, out of service", ai(), input(real(23.0)), 0, OK),
         step("simulated", ai(), at(real(30.0), 8), 1, OK),
         step("back in service", ai(), oos(false), 1, OK),
         step("input, back in service", ai(), input(real(24.0)), 1, OK),
@@ -566,10 +561,10 @@ pub(crate) fn an_output() -> Vec<Step> {
 }
 
 /// A Binary and a Multi-state Input, as the Analog Input's rows: the
-/// application's value and Reliability in service, neither out of
-/// service, where a command simulates the value; a command refused in
-/// service; a state out of range. A binary state is an Enumerated, a
-/// multi-state one an Unsigned.
+/// application's value and Reliability in service; out of service, where a
+/// command simulates the value, the application's is kept unreported and
+/// its Reliability refused; a command refused in service; a state out of
+/// range. A binary state is an Enumerated, a multi-state one an Unsigned.
 pub(crate) fn the_other_inputs() -> Vec<Step> {
     type Kind = fn(u32) -> PropertyValue;
     let inputs: [(ObjectIdentifier, Kind, u32, u32); 2] =
@@ -589,7 +584,7 @@ pub(crate) fn the_other_inputs() -> Vec<Step> {
             step("an input", object, input(value), 1, OK),
             step("a fault", object, fault(Reliability::NO_SENSOR), 1, OK),
             step("out of service", object, oos(true), 1, OK),
-            step("an input, OOS", object, input(other.clone()), 0, denied()),
+            step("an input, OOS", object, input(other.clone()), 0, OK),
             step(
                 "a fault, OOS",
                 object,

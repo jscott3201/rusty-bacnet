@@ -5915,8 +5915,9 @@ set.
 State_Text written whole, by WriteProperty, WritePropertyMultiple or a
 CreateObject initial value, sets Number_Of_States to its number of labels
 (#1443), with the same checks: 1 to 1024 labels, and a shrink that would
-leave Present_Value, Relinquish_Default, a Priority_Array command or an
-Alarm_Values entry past the new count is `PROPERTY/VALUE_OUT_OF_RANGE` and
+leave Present_Value, the latest state a Multi-state Input's application gave
+it (kept while out of service, #3156), Relinquish_Default, a Priority_Array
+command or an Alarm_Values entry past the new count is `PROPERTY/VALUE_OUT_OF_RANGE` and
 changes nothing. A Multi-state Output's Feedback_Value doesn't block a
 shrink; past the count it shows as CONFIGURATION_ERROR. Since a whole
 write can resize State_Text, its size at index 0 takes a write as well
@@ -7435,11 +7436,19 @@ Analog/Binary/Multi-state Inputs, noncommandable Values, Loop (the control
 algorithm's output) and Life Safety Point and Zone, then runs the existing event
 and COV path after releasing the database lock. The object's own
 `LocalInput` capability (`BACnetObject::local_input`, a
-`LocalInputValue::PresentValue`) bypasses those server notifications. For the
-Inputs, Values and Loop both deny updates while Out_Of_Service to preserve
-simulation ownership: this is local policy for Inputs and the object-clause rule
-for these Values and Loop, whose Present_Value peers may write only while
-Out_Of_Service is TRUE. Peers never write a Life Safety Present_Value, so those
+`LocalInputValue::PresentValue`) bypasses those server notifications. While
+Out_Of_Service is TRUE neither moves the Present_Value of an Input, Value or
+Loop, which a client may be simulating. An Input takes the update and keeps the
+latest one, and the write that returns it to service makes Present_Value that
+value, whether it came before or during the time out of service, with the event
+and COV processing any write gets (#3156). An Input the application never gave a
+value returns with the one the client left. The clauses (12.2.10, 12.6.10 and
+12.18.10) leave what an Input keeps to the device. For a
+Value the clause bars the device's own software from changing Present_Value then
+(Clause 12.4.9 for an Analog Value), and for the Loop it separates Present_Value
+from the algorithm (Clause 12.17.9). Neither names an answer to the application:
+that the noncommandable Values and the Loop refuse the update, with PROPERTY /
+WRITE_ACCESS_DENIED, is this stack's choice. Peers never write a Life Safety Present_Value, so those
 objects take the update in either state (see
 [Life Safety execution and COV](#life-safety-execution-and-cov)). Application NULL
 is an invalid datatype, not a relinquishment. For network-equivalent writes use
@@ -7478,7 +7487,7 @@ are:
 | Route | Object | What it does |
 | --- | --- | --- |
 | `set_physical_input_local(&oid, on)` | Binary Input | Takes the state the hardware reads, `true` for ON. In service Present_Value becomes it through Polarity (Table 12-7); out of service the state is kept and Present_Value stays the client's. |
-| `set_present_value_local(&oid, value)` | Binary Input | Takes a logical value, as before, and records the physical state it implies under the current Polarity. Refused out of service. |
+| `set_present_value_local(&oid, value)` | Binary Input | Takes a logical value, as before, and records the physical state it implies under the current Polarity. Out of service that state is kept and Present_Value stays the client's. |
 | `physical_output_local(&oid)` | Binary Output | The state to drive the hardware to, `true` for ON: the commanded Present_Value through Polarity (Table 12-9), held where it was while Out_Of_Service is TRUE. |
 | `set_polarity_local(&oid, polarity)` | both | Changes Polarity. |
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::latest_input::LatestInput;
 use crate::object_profile::TagsPersistence;
 use crate::property_metadata::PropertyMetadata;
 use alloc::sync::Arc;
@@ -20,7 +21,11 @@ use bacnet_types::enums::PropertyIdentifier as P;
 /// or [`LocalInputValue::PhysicalInput`](crate::traits::LocalInputValue::PhysicalInput)),
 /// which the object turns into Present_Value through Polarity. Either way
 /// the object keeps the physical state, so a later Polarity change or a
-/// return to service derives Present_Value from it again.
+/// return to service derives Present_Value from it again. While
+/// Out_Of_Service is TRUE Present_Value is a client's to simulate (Clause
+/// 12.6.10), and an input from either side is kept for the return (#3156);
+/// if the application never gave one, Present_Value stays as the client
+/// left it.
 pub struct BinaryInputObject {
     pub(super) core: IoCore,
     /// CHANGE_OF_STATE event detector.
@@ -30,7 +35,7 @@ pub struct BinaryInputObject {
     /// The physical input's state, ON as `true`, once the application has
     /// supplied one, directly or as the logical value it implies; `None`
     /// before that.
-    physical_input: Option<bool>,
+    latest_input: LatestInput<bool>,
     polarity: Polarity,
 }
 
@@ -45,7 +50,7 @@ impl BinaryInputObject {
             event_detector: alarm_value_detector(),
             binary: BinaryProperties::new(),
             present_value: 0,
-            physical_input: None,
+            latest_input: LatestInput::none(),
             polarity: Polarity::NORMAL,
         })
     }
@@ -78,7 +83,8 @@ impl BinaryInputObject {
     pub fn set_present_value(&mut self, value: u32) {
         self.present_value = value;
         if !self.core.out_of_service {
-            self.physical_input = Some(across_polarity(is_active(value), self.polarity));
+            self.latest_input
+                .keep(across_polarity(is_active(value), self.polarity));
         }
     }
 
@@ -94,8 +100,8 @@ impl BinaryInputObject {
     /// this runs no event or COV processing; on a running server use
     /// `BACnetServer::set_physical_input_local`.
     pub fn set_physical_input(&mut self, on: bool) {
-        self.physical_input = Some(on);
-        self.follow_physical_input();
+        self.latest_input.keep(on);
+        self.follow_latest_input();
     }
 
     /// Set Polarity, NORMAL or REVERSE (#2580); any other value fails with
@@ -112,33 +118,28 @@ impl BinaryInputObject {
     /// `BACnetServer::set_polarity_local`.
     pub fn set_polarity(&mut self, polarity: Polarity) -> Result<(), Error> {
         self.polarity = checked_polarity(polarity)?;
-        self.follow_physical_input();
+        self.follow_latest_input();
         Ok(())
     }
 
     /// In service, and once the application has supplied a physical input
     /// state, make Present_Value that state through Polarity.
-    fn follow_physical_input(&mut self) {
-        if let Some(on) = self.physical_input
-            && !self.core.out_of_service
-        {
+    fn follow_latest_input(&mut self) {
+        if let Some(on) = self.latest_input.followed(self.core.out_of_service) {
             self.present_value = u32::from(across_polarity(on, self.polarity));
         }
     }
 
-    /// Validate and store a `Present_Value` write, without any access check.
-    ///
-    /// Shared by the network and internal routes, which differ only in the
-    /// `Out_Of_Service` condition each requires.
-    fn apply_present_value(&mut self, value: PropertyValue) -> Result<(), Error> {
+    /// Check a `Present_Value` a client writes or the application gives:
+    /// INACTIVE or ACTIVE.
+    fn checked_present_value(value: PropertyValue) -> Result<u32, Error> {
         let PropertyValue::Enumerated(v) = value else {
             return Err(common::invalid_data_type_error());
         };
         if v > 1 {
             return Err(common::value_out_of_range_error());
         }
-        self.present_value = v;
-        Ok(())
+        Ok(v)
     }
 }
 
@@ -209,7 +210,8 @@ impl BACnetObject for BinaryInputObject {
             if !self.core.out_of_service {
                 return Err(common::write_access_denied_error());
             }
-            return self.apply_present_value(value);
+            self.present_value = Self::checked_present_value(value)?;
+            return Ok(());
         }
         if let Some(result) =
             self.core
@@ -217,7 +219,7 @@ impl BACnetObject for BinaryInputObject {
         {
             if result? == crate::io_core::CoreWrite::OutOfService {
                 // Back in service, Present_Value follows the input again.
-                self.follow_physical_input();
+                self.follow_latest_input();
             }
             return Ok(());
         }
@@ -251,26 +253,18 @@ crate::event::impl_builtin_intrinsic_reporting!(
 );
 
 /// The logical Present_Value the application supplies, the physical input
-/// state it read, and Polarity.
+/// state it read, and Polarity, each taken in or out of service: only the
+/// Present_Value served is the client's out of it.
 impl crate::traits::LocalInput for BinaryInputObject {
     fn apply_local_input(&mut self, input: crate::traits::LocalInputValue) -> Result<(), Error> {
         use crate::traits::LocalInputValue as Input;
         match input {
             Input::PresentValue { value, .. } => {
-                // Local safe-ownership policy: preserve the client's OOS simulation.
-                if self.core.out_of_service {
-                    return Err(common::write_access_denied_error());
-                }
-                self.apply_present_value(value)?;
-                // The physical state this logical value implies.
-                self.physical_input = Some(across_polarity(
-                    is_active(self.present_value),
-                    self.polarity,
-                ));
+                let active = is_active(Self::checked_present_value(value)?);
+                // The physical state this logical value implies now.
+                self.set_physical_input(across_polarity(active, self.polarity));
                 Ok(())
             }
-            // The hardware's state is taken out of service too: only
-            // Present_Value is the client's then.
             Input::PhysicalInput(on) => {
                 self.set_physical_input(on);
                 Ok(())
