@@ -96,8 +96,10 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 /// The stack's answers to confirmed requests it receives, such as the
 /// acknowledgement of a confirmed COV notification, go back through the
 /// reply plan the router saved with each request, for up to 30 seconds and
-/// 128 requests at a time, as a server's replies do. A send the router
-/// refuses there fails with the transport error the plan reports.
+/// 128 requests at a time, as a server's replies do. An answer whose
+/// return port has a full queue fails with an [`Error::Transport`], and one
+/// whose saved route has closed, by a stop or because that port is down,
+/// with an [`Error::State`] of [`Lifecycle::Closed`].
 ///
 /// A refusal from [`BACnetRouter::originate`] fails the send:
 /// [`OriginateError::TooLong`] as [`Error::SendTooLong`],
@@ -107,6 +109,12 @@ const NPCI_ROOM: u16 = (MAX_NPDU - 1476) as u16;
 /// [`OriginateFailure::from_error`] gets back. A network the table lacks
 /// fails with [`OriginateError::NoRoute`] and starts a search for it, as
 /// `originate` does; once the router has learned the route, a retry goes.
+/// A router port that is down while the router runs fails the sends to it
+/// with [`OriginateFailure::PortDown`], of kind
+/// [`io::ErrorKind::NetworkDown`] (#2875): the link failed, not this side,
+/// so a client's source audit counts such a send as attempted. Once none of
+/// the router's ports is left, every send fails as
+/// [`OriginateFailure::Stopped`].
 ///
 /// [`TransportPort::max_npdu`] reports the smallest NPDU limits among the
 /// router's ports as they are now, and [`TransportPort::max_npdu_changes`]
@@ -473,6 +481,8 @@ fn failure_error(failure: OriginateFailure) -> Error {
         OriginateFailure::Refused(OriginateError::Busy) | OriginateFailure::QueueFull => {
             io::ErrorKind::WouldBlock
         }
+        // One link of the router's failed; the router runs on (#2875).
+        OriginateFailure::PortDown { .. } => io::ErrorKind::NetworkDown,
         // This side's state, not a failure of a link (#1833).
         OriginateFailure::Stopped => return router_stopped(),
         _ => io::ErrorKind::InvalidInput,

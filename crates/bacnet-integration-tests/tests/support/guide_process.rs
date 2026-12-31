@@ -91,7 +91,10 @@ impl Process {
 
     pub async fn finish(mut self) -> Output {
         // Finishing without supplied input means EOF, as from redirected stdin.
-        self.input.take();
+        // Say so: a sender only dropped leaves the child's stdin open.
+        if let Some(input) = self.input.take() {
+            let _ = input.send(Vec::new());
+        }
         let completion = retired(&mut self.retired).await;
         self.cancel.take();
         assert!(!completion.cancelled, "ordinary completion was cancelled");
@@ -174,12 +177,14 @@ async fn run_child(
     };
     let write = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            // A sender dropped without sending is an owner going away. That
+            // disables the second branch, so stdin stays open until the child
+            // is reaped: at its end the child would stop by itself, and could
+            // exit with success before the kill reaches it (#3328).
             tokio::select! {
                 _ = input_stopped => {},
-                received = input => {
-                    if let Ok(bytes) = received {
-                        stdin.write_all(&bytes).await?;
-                    }
+                Ok(bytes) = input => {
+                    stdin.write_all(&bytes).await?;
                     stdin.shutdown().await?;
                 }
             }

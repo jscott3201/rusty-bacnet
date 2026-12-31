@@ -610,6 +610,8 @@ mod owned_lifecycle_tests;
 #[cfg(test)]
 mod owned_startup_tests;
 #[cfg(test)]
+mod port_down_tests;
+#[cfg(test)]
 mod priority_harness;
 #[cfg(test)]
 mod priority_tests;
