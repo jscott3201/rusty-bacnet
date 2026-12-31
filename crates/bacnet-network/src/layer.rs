@@ -52,7 +52,8 @@
 //!
 //! Tracked APDU queues cap each key at **16 queued, unconsumed APDUs**:
 //! - NetworkLayer: the complete transport-native [`ReceivedApdu::source_mac`]
-//!   byte value. Its single transport needs no separate port key.
+//!   byte value. Its single transport needs no separate port key, unless it
+//!   is a router's application port: there the key is as for local delivery.
 //! - Router local delivery: ([ingress port network number](ReceivedApdu::ingress_network),
 //!   [`source_mac`](ReceivedApdu::source_mac)). Identical MAC bytes on different
 //!   ports have separate quotas. Neither key uses routed NPDU SNET/SADR
@@ -150,8 +151,10 @@ pub struct ReceivedApdu {
     /// BACnet network number of the router ingress port at admission time.
     ///
     /// Router deliveries set this to `Some`, independently of the routed source
-    /// address. Non-router [`NetworkLayer`] deliveries use `None` because the
-    /// layer owns one transport without an assigned ingress network number.
+    /// address, and so do a [`NetworkLayer`]'s on a router's application port
+    /// ([`RouterApplicationPort`](crate::router::RouterApplicationPort)). On
+    /// any other transport a layer's deliveries use `None`: it owns one link,
+    /// which has no router port.
     /// Both raw and tracked deliveries carry this metadata. For
     /// [`RouterOptions::track_admission`](crate::router::RouterOptions::track_admission),
     /// it scopes [`source_mac`](Self::source_mac) to the ingress port for the

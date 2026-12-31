@@ -22,6 +22,33 @@ use std::net::Ipv4Addr;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
+/// The router port an NPDU came in on (#3379) is no part of who sent it:
+/// provenance that differs in it alone is equal and hashes alike, and what it
+/// says of the sender stays.
+#[test]
+fn the_ingress_network_is_carried_and_not_compared() {
+    use std::hash::BuildHasher;
+    let hash = |of: &TransportProvenance| {
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new()
+            .hash_one(of)
+    };
+    let direct = TransportProvenance::verified_direct_peer(
+        crate::port::DirectScIdentity::verified([1; 32], 1),
+        Default::default(),
+    );
+    for sender in [TransportProvenance::unverified(), direct] {
+        assert_eq!(sender.ingress_network(), None);
+        let on_10 = sender.clone().with_ingress_network(Some(10));
+        assert_eq!(on_10.clone().ingress_network(), Some(10));
+        assert_eq!(on_10, sender);
+        assert_eq!(on_10, sender.clone().with_ingress_network(Some(20)));
+        assert_eq!(hash(&on_10), hash(&sender));
+        assert_eq!(on_10.direct_sc_identity(), sender.direct_sc_identity());
+        assert_eq!(on_10.scope(), sender.scope());
+        assert_eq!(on_10.with_ingress_network(None).ingress_network(), None);
+    }
+}
+
 #[test]
 fn provenance_variants_and_scope() {
     let unverified = TransportProvenance::unverified();

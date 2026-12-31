@@ -11,7 +11,7 @@ use tokio::time::{Duration, advance, timeout};
 use super::super::RouterOptions;
 use super::super::priority_harness::*;
 use super::QUEUE;
-use crate::layer::{AdmissionReceiver, ReceivedApdu};
+use crate::layer::{AdmissionReceiver, NetworkLayer, ReceivedApdu};
 
 /// With a stack that takes nothing, the feed stops taking from the
 /// router's queue, which keeps its accounting and fills. Once the stack
@@ -77,6 +77,34 @@ async fn a_stopped_port_lets_the_routers_queue_go() {
         assert_eq!(counters.snapshot().current_depth, 0);
         router.stop().await.unwrap();
     }
+}
+
+/// A stack on the port gets, with each APDU, the network of the router port
+/// it came in on (#3379), beside its source: the sender's own network, which
+/// can lie behind another router.
+#[tokio::test(start_paused = true)]
+async fn each_apdu_comes_up_with_the_network_it_came_in_on() {
+    let (mut router, apdus, peers): (_, AdmissionReceiver<ReceivedApdu>, _) =
+        start_any(2, RouterOptions::new().track_admission()).await;
+    let port = router.application_port(apdus);
+    let networks = port.attached_networks().to_vec();
+    let mut layer = NetworkLayer::new(port);
+    let mut stack = layer.start().await.unwrap();
+    // A Who-Is, and one of station 0x33 on network 5, which a router relayed.
+    let local = vec![1, 0, 0x10, 0x08];
+    let relayed = vec![1, 0x08, 0, 5, 1, 0x33, 0x10, 0x08];
+    for (peer, network) in peers.iter().zip(&networks) {
+        for (npdu, source) in [(&local, *network), (&relayed, 5)] {
+            receive(peer, npdu.clone(), 0).await;
+            let up = timeout(Duration::from_secs(1), stack.recv()).await;
+            let up = up.expect("an APDU").expect("open");
+            assert_eq!(up.ingress_network, Some(*network));
+            assert_eq!(up.source_network.unwrap().network, source);
+            assert_eq!(up.provenance.ingress_network(), Some(*network));
+        }
+    }
+    layer.stop().await.unwrap();
+    router.stop().await.unwrap();
 }
 
 /// The port follows the router ports' limits, capped when it is given a

@@ -15,8 +15,9 @@ fn already_started() -> Error {
     Error::state(Lifecycle::AlreadyStarted, "NetworkLayer is already started")
 }
 
-// NetworkLayer has one unnamed transport; router MACs are scoped to the
-// ingress port's network number, never the routed NPDU SNET/SADR.
+// NetworkLayer has one unnamed transport, a router's application port apart;
+// router MACs are scoped to the ingress port's network number, never the
+// routed NPDU SNET/SADR.
 type AdmissionSource = (Option<u16>, MacAddr);
 
 fn apdu_source(apdu: &ReceivedApdu) -> AdmissionSource {
