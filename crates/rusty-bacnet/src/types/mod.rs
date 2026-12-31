@@ -66,8 +66,10 @@ pub(crate) use access_rule::{access_rules_from_py, device_object_reference};
 pub(crate) use action_list::action_lists_from_py;
 pub use address::parse_address;
 pub(crate) use address::{PeerAddresses, parse_bip6_address};
-pub(crate) use audit::recipient as audit_recipient_from_py;
-pub(crate) use audit::{audit_log_query_request_from_py, audit_notification_request_from_py};
+pub(crate) use audit::{
+    audit_log_query_request_from_py, audit_notification_request_from_py,
+    operation_flags as audit_operation_flags, recipient as audit_recipient_from_py,
+};
 pub(crate) use audit_projection::{audit_log_query_ack_to_py, audit_log_record_to_py};
 pub(crate) use authentication_policy::authentication_policies_from_py;
 pub use bit_string::PyBitString;

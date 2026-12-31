@@ -62,9 +62,7 @@ mod reporter_settings;
 mod settings;
 mod start_claim;
 mod start_plan;
-pub(crate) use audit_configuration::{
-    reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
-};
+pub(crate) use audit_configuration::{reporter_audit_level, validate_audit_recipient};
 pub(crate) use host::ServerHost;
 pub(crate) use server_methods::constructor_budgets::BudgetKeywords;
 pub(crate) use server_methods::refused_object;

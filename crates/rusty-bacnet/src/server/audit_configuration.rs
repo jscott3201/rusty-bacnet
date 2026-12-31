@@ -473,22 +473,6 @@ pub(crate) fn reporter_audit_level(value: &str) -> PyResult<AuditLevel> {
     }
 }
 
-/// A Reporter's `auditable_operations` keyword: an unsigned64 bit mask, bit
-/// n for AuditOperation n.
-pub(crate) fn reporter_auditable_operations(
-    operations: &Bound<'_, PyAny>,
-) -> PyResult<AuditOperationFlags> {
-    if operations.is_instance_of::<PyBool>() || !operations.is_instance_of::<PyInt>() {
-        return Err(PyTypeError::new_err(
-            "auditable_operations must be an integer (not bool)",
-        ));
-    }
-    let bits = operations.extract::<u64>().map_err(|_| {
-        PyOverflowError::new_err("auditable_operations must be in 0..=18446744073709551615")
-    })?;
-    AuditOperationFlags::from_bits(bits).map_err(|error| PyValueError::new_err(error.to_string()))
-}
-
 /// One Reporter's settings, as `configure_audit_reporters` takes them.
 #[derive(Clone)]
 pub(super) struct ReporterConfiguration {
@@ -547,7 +531,10 @@ fn parse_reporters(value: &Bound<'_, PyAny>) -> PyResult<Vec<ReporterConfigurati
             ));
         }
         let level = reporter_audit_level(required("audit_level")?.extract::<&str>()?)?;
-        let operations = reporter_auditable_operations(&required("auditable_operations")?)?;
+        let operations = crate::types::audit_operation_flags(
+            &required("auditable_operations")?,
+            "auditable_operations",
+        )?;
         let confirmed = required("issue_confirmed_notifications")?;
         if !confirmed.is_instance_of::<PyBool>() {
             return Err(PyTypeError::new_err(

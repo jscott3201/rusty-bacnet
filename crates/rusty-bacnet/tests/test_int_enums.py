@@ -131,6 +131,11 @@ class MigrationTests(unittest.TestCase):
         for wrong in (-1, 2**32, "DEVICE", None):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 ObjectType.from_raw(wrong)
+        # A float is looked up by equality, so one that equals a member is taken.
+        self.assertIs(ObjectType.from_raw(8.0), ObjectType.DEVICE)
+        for wrong in (200.0, 8.5):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                ObjectType.from_raw(wrong)
 
     def test_the_repr_of_an_unnamed_value(self) -> None:
         self.assertEqual(repr(ObjectType(200)), "ObjectType(200)")

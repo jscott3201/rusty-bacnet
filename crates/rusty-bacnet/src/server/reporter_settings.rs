@@ -118,7 +118,10 @@ impl BACnetServer {
         let reporter = match (audit_level, auditable_operations) {
             (Some(level), Some(operations)) if source == Some(instance) => ReporterSettings {
                 level: reporter_audit_level(level)?,
-                operations: reporter_auditable_operations(operations)?,
+                operations: crate::types::audit_operation_flags(
+                    operations,
+                    "auditable_operations",
+                )?,
                 confirmed: issue_confirmed_notifications,
             }
             .reporter(instance, name)?,

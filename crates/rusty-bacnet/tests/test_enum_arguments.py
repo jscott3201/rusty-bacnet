@@ -11,8 +11,10 @@ site that stops checking fails on its own.
 from __future__ import annotations
 
 import contextlib
+import enum
 import inspect
 import unittest
+from unittest import mock
 
 from rusty_bacnet import (
     AcknowledgmentFilter, AuditOperation, BACnetClient, BACnetNode, BACnetServer,
@@ -68,15 +70,20 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
     """Rule 2: only a member of the argument's own class."""
 
     def check(self, sites, refusal=TypeError) -> None:
-        for name, enum, call in sites:
-            member = next(iter(enum))
+        for name, cls, call in sites:
+            member = next(iter(cls))
             number = int(member)
             # Both have the member's number, so only the class tells them apart.
-            other = (EngineeringUnits if enum is not EngineeringUnits else ErrorCode)(number)
-            for wrong in (number, other, ErrorCode(number), True):
+            other = (EngineeringUnits if cls is not EngineeringUnits else ErrorCode)(number)
+            # A caller's own enum of the same name, and an object that only says
+            # it is a member: isinstance believes its __class__.
+            own = enum.IntEnum(cls.__name__, {member.name: number})(number)
+            faked = mock.MagicMock(spec=cls)
+            self.assertIsInstance(faked, cls)
+            for wrong in (number, other, ErrorCode(number), True, own, faked):
                 # The message names the enum, so no other mistake passes for it.
                 with self.subTest(site=name, wrong=repr(wrong)), \
-                        self.assertRaisesRegex(refusal, enum.__name__):
+                        self.assertRaisesRegex(refusal, cls.__name__):
                     made = call(wrong)
                     # The refusal comes with the call. One that was taken goes
                     # nowhere: its peer never answers.
@@ -203,6 +210,12 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
                                  [ObjectType.TREND_LOG])
 
 
+class OwnUnits(enum.IntEnum):
+    """A caller's own enum: a rule 3 argument reads its members as ints."""
+
+    C = 62
+
+
 UNITS_SITES = {
     "add_analog_input": lambda s, v: s.add_analog_input(1, "O", units=v),
     "add_analog_output": lambda s, v: s.add_analog_output(1, "O", units=v),
@@ -236,7 +249,7 @@ class MemberOrIntTests(unittest.IsolatedAsyncioTestCase):
                         TypeError, f"expected EngineeringUnits or int, not {type(wrong).__name__}"
                     ):
                         add(server(), wrong)
-            for right in (EngineeringUnits.DEGREES_CELSIUS, EngineeringUnits(1000), 62):
+            for right in (EngineeringUnits.DEGREES_CELSIUS, EngineeringUnits(1000), 62, OwnUnits.C):
                 with self.subTest(site=site, right=repr(right)):
                     add(server(), right)
             with self.subTest(site=site, wrong="out of range"), self.assertRaises(OverflowError):
@@ -282,7 +295,7 @@ class MemberOrIntTests(unittest.IsolatedAsyncioTestCase):
                     send(right).cancel()
 
 
-class PlainNumberTests(unittest.TestCase):
+class PlainNumberTests(unittest.IsolatedAsyncioTestCase):
     """Rule 4: a number is any int, so a member counts as its number."""
 
     def test_a_member_is_its_number(self) -> None:
@@ -291,6 +304,76 @@ class PlainNumberTests(unittest.TestCase):
                          PropertyValue.enumerated(3))
         self.assertEqual(1 << AuditOperation.WRITE, 2)
         server().add_analog_value(1, "AV", auditable_operations=1 << AuditOperation.WRITE)
+
+    async def test_a_member_as_a_value_to_write(self) -> None:
+        """The number is written, whatever the member's class. Whether a member
+        of a class the property doesn't take is refused is an open question."""
+        writing = server()
+        writing.add_analog_value(1, "AV", units=OwnUnits.C)
+        async with running(writing) as address:
+            async with BACnetClient(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
+                device = await client.device(address)
+                read = await device.read("av:1", P.UNITS)
+                self.assertEqual(read.value.value, EngineeringUnits.DEGREES_CELSIUS)
+                preview = await device.preview_write("av:1", "units", EngineeringUnits.VOLTS)
+                self.assertEqual(preview.value.value.value, EngineeringUnits.VOLTS)
+                by_text = await device.preview_write("av:1", "units", "volts")
+                self.assertEqual(preview.value.text, by_text.value.text)
+
+
+class AuditMaskTests(unittest.IsolatedAsyncioTestCase):
+    """An audit operation mask takes ``1 << member``, not the member itself."""
+
+    async def test_a_lone_operation_is_no_mask(self) -> None:
+        AV1 = ObjectIdentifier(ObjectType.ANALOG_VALUE, 1)
+        recipient = {"kind": "device", "object_identifier": DEVICE}
+
+        def node():
+            return BACnetNode.bip(
+                2, interface="127.0.0.1", port=0, mutation_policy="deny_all",
+                audit_recipient=recipient,
+                source_audit_reporter=ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1))
+
+        def reporters(v):
+            reporting = server()
+            reporting.add_audit_reporter(1, "R")
+            return reporting.configure_audit_reporters(
+                [{**reporter(AV1)[0], "auditable_operations": v}])
+
+        async with BACnetClient(interface="127.0.0.1", port=0,
+                                broadcast_address="127.0.0.1") as client:
+            sites = {
+                "add_analog_value": lambda v: server().add_analog_value(
+                    1, "AV", auditable_operations=v),
+                "add_binary_value": lambda v: server().add_binary_value(
+                    1, "BV", auditable_operations=v),
+                "configure_audit_recipient": lambda v: server().configure_audit_recipient(
+                    recipient, auditable_operations=v),
+                "configure_audit_reporters": reporters,
+                "a node's add_audit_reporter": lambda v: node().server.add_audit_reporter(
+                    1, "R", audit_level="audit_all", auditable_operations=v),
+                "audit_log_query_typed by target": lambda v: client.audit_log_query_typed(
+                    PEER, query(operations=v)),
+                "audit_log_query_typed by source": lambda v: client.audit_log_query_typed(
+                    PEER, {**query(), "query_parameters": {
+                        "kind": "by_source", "source_device_identifier": DEVICE,
+                        "successful_actions_only": 0, "operations": v}}),
+            }
+            for site, call in sites.items():
+                for operation in (AuditOperation.READ, AuditOperation.WRITE, AuditOperation(40)):
+                    with self.subTest(site=site, wrong=repr(operation)):
+                        with self.assertRaises(TypeError) as refused:
+                            made = call(operation)
+                            if inspect.isawaitable(made):
+                                made.cancel()
+                        self.assertRegex(str(refused.exception), "operations is a bit mask")
+                        self.assertTrue(str(refused.exception).endswith(f"1 << {operation!r}"))
+                for right in (1 << AuditOperation.WRITE, 2):
+                    with self.subTest(site=site, right=right):
+                        made = call(right)
+                        if inspect.isawaitable(made):
+                            made.cancel()
 
 
 if __name__ == "__main__":

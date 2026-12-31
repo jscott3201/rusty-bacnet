@@ -220,10 +220,17 @@ fn type_name(value: &Bound<'_, PyAny>) -> String {
         .map_or_else(|_| "object".to_owned(), |name| name.to_string())
 }
 
+/// Whether `value` is a member of `T`'s own class, named or not. The type is
+/// compared, since `isinstance` believes an object's own `__class__`
+/// (`MagicMock(spec=ObjectType)`), and a class with members has no subclasses.
+pub(crate) fn is_member<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(value.get_type().is(class::<T>(value.py())?))
+}
+
 /// A member of `T`'s own class as the value. Anything else is a TypeError: a
 /// plain int, and a member of another BACnet enum, though both are ints.
 pub(crate) fn member_from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<T> {
-    if !value.is_instance(class::<T>(value.py())?)? {
+    if !is_member::<T>(value)? {
         return Err(PyTypeError::new_err(format!(
             "expected {}, not {}",
             T::NAME,
@@ -238,8 +245,7 @@ pub(crate) fn member_from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult
 /// taken: without this, `units=ObjectType.DEVICE` is unit 8 (#2930). Any
 /// other value passes, for the caller to read.
 fn refuse_other_enum<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<()> {
-    let py = value.py();
-    if value.is_instance(base_class(py)?)? && !value.is_instance(class::<T>(py)?)? {
+    if value.get_type().is_subclass(base_class(value.py())?)? && !is_member::<T>(value)? {
         return Err(PyTypeError::new_err(format!(
             "expected {} or int, not {}",
             T::NAME,
