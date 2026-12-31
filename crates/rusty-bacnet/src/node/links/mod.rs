@@ -5,7 +5,9 @@
 //! shares (§8.2): the Device's, `BACnetServer`'s server keywords and
 //! `BACnetClient`'s high-level ones. One macro writes the shared groups
 //! into each constructor ([`constructors`]), so they keep one list of names
-//! and defaults. Each link's settings and their reader have a file here.
+//! and defaults. Each link's settings and their reader have a file here, and
+//! its keywords are listed in [`link_keywords`], which `BACnetClient`'s and
+//! `BACnetServer`'s constructors use too (#2930).
 
 use std::net::Ipv4Addr;
 
@@ -28,6 +30,7 @@ use crate::client::ClientInner;
 mod bip;
 mod constructors;
 mod ipv6;
+pub(crate) mod link_keywords;
 pub(crate) mod mstp;
 #[cfg(test)]
 mod mstp_options_tests;
@@ -37,6 +40,11 @@ mod router;
 pub(crate) mod sc;
 #[cfg(test)]
 pub(crate) mod test_serial;
+
+pub(crate) use bip::bip_link;
+pub(crate) use ipv6::ipv6_link;
+pub(crate) use mstp::mstp_link;
+pub(crate) use sc::sc_link;
 
 /// The largest APDU any link carries, which a node accepts unless told.
 const MAX_APDU: u16 = 1476;

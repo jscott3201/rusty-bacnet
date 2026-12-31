@@ -1,4 +1,4 @@
-//! The B/IP link of `BACnetNode.bip(...)` (#2617).
+//! The B/IP link of the `.bip(...)` constructors (#2617, #2930).
 
 use std::net::Ipv4Addr;
 
@@ -41,7 +41,7 @@ impl BipNode {
 
 /// The B/IP link keywords, checked without I/O.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn bip_link(
+pub(crate) fn bip_link(
     py: Python<'_>,
     interface: &str,
     port: u16,

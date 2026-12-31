@@ -4,16 +4,15 @@
 use pyo3::prelude::*;
 
 use super::NodeLink;
-use super::bip::bip_link;
-use super::ipv6::ipv6_link;
-use super::mstp::MstpLinkKeywords;
-use super::router::router_link;
-use super::sc::{ScLinkKeywords, sc_link};
+use super::link_keywords::link_keywords;
+use super::router::{no_keywords, router_link};
+use super::sc::ScNode;
 use crate::node::class::{NodeConfig, PyBACnetNode};
 use crate::node::keywords::{
     ClientKeywords, DeviceKeywords, Given, RequestKeywords, ServerKeywords, refuse_on_silent,
 };
 use crate::node::source_audit::BindingAddress;
+use crate::sc_port::{NODE_KEYWORDS, ScPortKeywords};
 use crate::types::{PyObjectIdentifier, PySegmentation};
 
 /// The node every constructor makes from its link and the shared groups.
@@ -67,30 +66,25 @@ fn construct(
     )
 }
 
-/// One `BACnetNode` constructor: `$method`, documented by `$doc`, taking
-/// the link keywords `$lk` (a type, and a default unless the keyword is
-/// required) that `$link` reads into a [`NodeLink`], then the shared
-/// groups. `device_uuid` is a shared Device keyword; a link that has one of
-/// its own (BACnet/SC) says so with `own device_uuid`, lists it among its
-/// link keywords and answers for it ([`NodeLink::device_uuid`]). A link that
-/// is an object the program has already made, a router, is no keyword but
-/// the first argument: `first (name: type)`, in the keywords' place.
+/// One `BACnetNode` constructor: `$method`, documented by `$doc`. It takes
+/// the link's keywords `$lk`, which `$read` checks ([`link_keywords`] gives
+/// both), the keywords `$xk` that only a node on this link has, then the
+/// shared groups; `$link` makes the [`NodeLink`] of what `$read` returned
+/// and of the node's own keywords.
+///
+/// `[device_uuid]` is the shared Device keyword of that name; a link that
+/// has one of its own (BACnet/SC) leaves the brackets empty and answers for
+/// it ([`NodeLink::device_uuid`]). A link that is an object the program has
+/// already made, a router, is no keyword but the first argument, `(name:
+/// type)`, which `$link` takes first.
 macro_rules! node_constructor {
-    ($method:ident, $doc:literal, own device_uuid $link_keywords:tt, $link:expr) => {
-        node_constructor!(@build [] () $method, $doc, $link_keywords, $link);
-    };
-    ($method:ident, $doc:literal, first ( $first:ident : $ft:ty ), $link:expr) => {
-        node_constructor!(@build [device_uuid] ($first: $ft) $method, $doc, {}, $link);
-    };
-    ($method:ident, $doc:literal, $link_keywords:tt, $link:expr) => {
-        node_constructor!(@build [device_uuid] () $method, $doc, $link_keywords, $link);
-    };
     (
-        @build [$( $uuid:ident )?] ( $( $first:ident : $ft:ty )? )
+        [$( $uuid:ident )?] ( $( $first:ident : $ft:ty )? )
         $method:ident,
         $doc:literal,
-        { $( $lk:ident : $lt:ty $( = $ld:tt )? ),* $(,)? },
-        $link:expr
+        { $( $xk:ident : $xt:ty $( = $xd:tt )? ),* $(,)? },
+        $link:expr,
+        $read:path { $( $lk:ident : $lt:ty $( = $ld:tt )? ),* $(,)? }
     ) => {
         #[pymethods]
         impl PyBACnetNode {
@@ -101,6 +95,7 @@ macro_rules! node_constructor {
                 device_instance=None,
                 *,
                 $( $lk $( = $ld )?, )*
+                $( $xk $( = $xd )?, )*
                 silent=false,
                 device_name=Given::unset("BACnet Device".to_string()),
                 vendor_id=Given::unset(555),
@@ -174,6 +169,7 @@ macro_rules! node_constructor {
                 $( $first: $ft, )?
                 device_instance: Option<u32>,
                 $( $lk: $lt, )*
+                $( $xk: $xt, )*
                 silent: bool,
                 device_name: Given<String>,
                 vendor_id: Given<u16>,
@@ -242,7 +238,7 @@ macro_rules! node_constructor {
                 #[pyo3(from_py_with = crate::high_level::watch_subscribe_arg)]
                 watch_subscribe: bool,
             ) -> PyResult<PyBACnetNode> {
-                let link = ($link)(py, $( $first, )? $( $lk ),*)?;
+                let link = ($link)($( $first, )? $read(py, $( $lk ),*)?, $( $xk ),*)?;
                 let max_apdu = link.max_apdu(max_apdu)?;
                 construct(
                     py,
@@ -324,185 +320,76 @@ macro_rules! node_constructor {
     };
 }
 
-node_constructor!(
+link_keywords!(
     bip,
-    "A node on one B/IP UDP socket. See the class docs for the keywords \
-     every link shares.",
-    {
-        interface: &str = "0.0.0.0",
-        port: u16 = 0xBAC0,
-        broadcast_address: &str = "255.255.255.255",
-        share_port_by_address: bool = false,
-        share_wildcard_port: bool = false,
-        bbmd: Option<PyRef<'_, crate::bip_options::PyBbmd>> = None,
-        foreign_device: Option<PyRef<'_, crate::bip_options::PyForeignDevice>> = None,
-        multicast: Option<PyRef<'_, crate::bip_options::PyMulticast>> = None,
-    },
-    bip_link
+    node_constructor! {
+        [device_uuid] () bip,
+        "A node on one B/IP UDP socket. See the class docs for the keywords \
+         every link shares.",
+        {},
+        PyResult::Ok,
+    }
 );
 
-node_constructor!(
+link_keywords!(
     ipv6,
-    "A node on one B/IPv6 UDP socket. See the class docs for the keywords \
-     every link shares.",
-    {
-        interface: &str,
-        port: u16 = 0xBAC0,
-        share_wildcard_port: bool = false,
-        foreign_device: Option<PyRef<'_, crate::bip_options::PyForeignDevice>> = None,
-    },
-    |_py, interface, port, share_wildcard_port, foreign_device| ipv6_link(
-        interface,
-        port,
-        share_wildcard_port,
-        foreign_device
-    )
+    node_constructor! {
+        [device_uuid] () ipv6,
+        "A node on one B/IPv6 UDP socket. See the class docs for the keywords \
+         every link shares.",
+        {},
+        |link| PyResult::Ok(NodeLink::Ipv6(link)),
+    }
 );
 
-node_constructor!(
+link_keywords!(
     sc,
-    "A node on one BACnet/SC hub connection. See the class docs for the \
-     keywords every link shares.",
-    own device_uuid {
-        hub: &str,
-        vmac: Vec<u8>,
-        device_uuid: Vec<u8>,
-        ca_cert: &str,
-        client_cert: &str,
-        client_key: &str,
-        heartbeat_interval_ms: u64 = 30000,
-        heartbeat_timeout_ms: u64 = 60000,
-        reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>> = None,
-        failover_hub: Option<String> = None,
-        connect_timeout_ms: Option<u64> = None,
-        key_exchange: &str = "prefer-hybrid",
-        peer_chain_limit: usize = 4,
-        hub_name_check: &str = "required",
-        hub_key_pins: Option<Vec<String>> = None,
-        authentication: &str = "any-supported",
-        npdu_per_origin_limit: Option<usize> = None,
-        control_rate_limit: Option<(u32, u32)> = None,
-        operational_certificate_file: Option<u32> = None,
-        issuer_certificate_files: Option<(u32, u32)> = None,
-        certificate_signing_request_file: Option<u32> = None,
-        port_change_policy: Option<&Bound<'_, PyAny>> = None,
-        certificate_storage: Option<String> = None,
-    },
-    |_py,
-     hub: &str,
-     vmac: Vec<u8>,
-     device_uuid,
-     ca_cert,
-     client_cert,
-     client_key,
-     heartbeat_interval_ms,
-     heartbeat_timeout_ms,
-     reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
-     failover_hub,
-     connect_timeout_ms,
-     key_exchange,
-     peer_chain_limit,
-     hub_name_check,
-     hub_key_pins,
-     authentication,
-     npdu_per_origin_limit,
-     control_rate_limit,
-     operational_certificate_file,
-     issuer_certificate_files,
-     certificate_signing_request_file,
-     port_change_policy: Option<&Bound<'_, PyAny>>,
-     certificate_storage| {
-        sc_link(
-            ScLinkKeywords {
-                hub,
-                vmac: &vmac,
-                device_uuid,
-                ca_cert,
-                client_cert,
-                client_key,
-                heartbeat_interval_ms,
-                heartbeat_timeout_ms,
-                reconnect: reconnect.map(|options| options.config.clone()),
-                failover_hub,
-                connect_timeout_ms,
-                key_exchange,
-                peer_chain_limit,
-                hub_name_check,
-                hub_key_pins,
-                authentication,
-                npdu_admission_policy: crate::sc_npdu::policy(
-                    "sc",
-                    npdu_per_origin_limit,
-                    control_rate_limit,
-                )?,
-            },
-            operational_certificate_file,
-            issuer_certificate_files,
-            certificate_signing_request_file,
-            crate::sc_port::ScPortKeywords::parse(
-                crate::sc_port::NODE_KEYWORDS,
-                port_change_policy,
-                certificate_storage,
-            )?,
-        )
+    node_constructor! {
+        [] () sc,
+        "A node on one BACnet/SC hub connection. See the class docs for the \
+         keywords every link shares.",
+        {
+            operational_certificate_file: Option<u32> = None,
+            issuer_certificate_files: Option<(u32, u32)> = None,
+            certificate_signing_request_file: Option<u32> = None,
+            port_change_policy: Option<&Bound<'_, PyAny>> = None,
+            certificate_storage: Option<String> = None,
+        },
+        |settings,
+         operational_certificate_file,
+         issuer_certificate_files,
+         certificate_signing_request_file,
+         port_change_policy: Option<&Bound<'_, PyAny>>,
+         certificate_storage| {
+            ScNode::with_port(
+                settings,
+                operational_certificate_file,
+                issuer_certificate_files,
+                certificate_signing_request_file,
+                ScPortKeywords::parse(NODE_KEYWORDS, port_change_policy, certificate_storage)?,
+            )
+        },
     }
 );
 
-node_constructor!(
+link_keywords!(
     mstp,
-    "A node on one MS/TP serial port, as one master station. See the class \
-     docs for the keywords every link shares.",
-    {
-        serial_port: &str,
-        mac: u8 = 1,
-        baud: u32 = 38400,
-        max_master: u8 = 127,
-        max_info_frames: u8 = 1,
-        extended_frames: bool = false,
-        echo: bool = false,
-        echo_grace_ms: Option<u32> = None,
-        transmit_latency_pad_ms: Option<u32> = None,
-        usage_timeout_ms: Option<u32> = None,
-        reply_timeout_ms: Option<u32> = None,
-    },
-    |_py,
-     serial_port: &str,
-     mac,
-     baud,
-     max_master,
-     max_info_frames,
-     extended_frames,
-     echo,
-     echo_grace_ms,
-     transmit_latency_pad_ms,
-     usage_timeout_ms,
-     reply_timeout_ms| {
-        MstpLinkKeywords {
-            serial_port,
-            mac,
-            baud,
-            max_master,
-            max_info_frames,
-            extended_frames,
-            echo,
-            echo_grace_ms,
-            timing: crate::mstp_py::MstpTiming {
-                transmit_latency_pad_ms,
-                usage_timeout_ms,
-                reply_timeout_ms,
-            },
-        }
-        .parse()
-        .map(|link| NodeLink::Mstp(Box::new(link)))
+    node_constructor! {
+        [device_uuid] () mstp,
+        "A node on one MS/TP serial port, as one master station. See the class \
+         docs for the keywords every link shares.",
+        {},
+        PyResult::Ok,
     }
 );
 
-node_constructor!(
-    router,
+node_constructor! {
+    [device_uuid] (router: PyRef<'_, crate::router::PyBACnetRouter>) router,
     "A node on `router`, a `BACnetRouter` made with `application=True`: the \
      router's own Device, with a client beside it. The router starts first, \
      and one node or client runs on it per router start. See the class docs \
      for the keywords every link shares.",
-    first(router: PyRef<'_, crate::router::PyBACnetRouter>),
-    |_py, router: PyRef<'_, crate::router::PyBACnetRouter>| router_link(&router)
-);
+    {},
+    |router: PyRef<'_, crate::router::PyBACnetRouter>, ()| router_link(&router, "node"),
+    no_keywords {}
+}

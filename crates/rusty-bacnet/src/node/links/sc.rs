@@ -1,5 +1,5 @@
-//! The BACnet/SC link of `BACnetNode.sc(...)` (#2617), and its keywords'
-//! reader.
+//! The BACnet/SC link of the `.sc(...)` constructors (#2617, #2930), and its
+//! keywords' reader.
 
 use std::time::Duration;
 
@@ -137,6 +137,55 @@ impl ScLinkKeywords<'_> {
     }
 }
 
+/// The BACnet/SC link keywords, checked without I/O.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sc_link(
+    _py: Python<'_>,
+    hub: &str,
+    vmac: Vec<u8>,
+    device_uuid: Vec<u8>,
+    ca_cert: &str,
+    client_cert: &str,
+    client_key: &str,
+    heartbeat_interval_ms: u64,
+    heartbeat_timeout_ms: u64,
+    reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
+    failover_hub: Option<String>,
+    connect_timeout_ms: Option<u64>,
+    key_exchange: &str,
+    peer_chain_limit: usize,
+    hub_name_check: &str,
+    hub_key_pins: Option<Vec<String>>,
+    authentication: &str,
+    npdu_per_origin_limit: Option<usize>,
+    control_rate_limit: Option<(u32, u32)>,
+) -> PyResult<ScLinkSettings> {
+    ScLinkKeywords {
+        hub,
+        vmac: &vmac,
+        device_uuid,
+        ca_cert,
+        client_cert,
+        client_key,
+        heartbeat_interval_ms,
+        heartbeat_timeout_ms,
+        reconnect: reconnect.map(|options| options.config.clone()),
+        failover_hub,
+        connect_timeout_ms,
+        key_exchange,
+        peer_chain_limit,
+        hub_name_check,
+        hub_key_pins,
+        authentication,
+        npdu_admission_policy: crate::sc_npdu::policy(
+            "sc",
+            npdu_per_origin_limit,
+            control_rate_limit,
+        )?,
+    }
+    .parse()
+}
+
 impl ScLinkSettings {
     /// The VMAC the link is configured with. A hub's refusal of it as a
     /// duplicate can change the one the link connects with.
@@ -191,6 +240,42 @@ pub(crate) struct ScNode {
 }
 
 impl ScNode {
+    /// The link of a node, whose Device's Network Port has the certificate
+    /// Files named here and whose server lets peers change it as `port`
+    /// says.
+    pub(super) fn with_port(
+        settings: ScLinkSettings,
+        operational_certificate_file: Option<u32>,
+        issuer_certificate_files: Option<(u32, u32)>,
+        certificate_signing_request_file: Option<u32>,
+        port: ScPortKeywords,
+    ) -> PyResult<NodeLink> {
+        let profile = crate::sc_identity::port_profile(
+            operational_certificate_file,
+            issuer_certificate_files,
+            certificate_signing_request_file,
+        )?;
+        Ok(NodeLink::Sc(Box::new(Self {
+            settings,
+            profile,
+            port,
+            certificate_files: [
+                (
+                    "operational_certificate_file",
+                    operational_certificate_file.is_some(),
+                ),
+                (
+                    "issuer_certificate_files",
+                    issuer_certificate_files.is_some(),
+                ),
+                (
+                    "certificate_signing_request_file",
+                    certificate_signing_request_file.is_some(),
+                ),
+            ],
+        })))
+    }
+
     /// Read the TLS files, then dial the hub, for the Device `instance` and
     /// its `server` or for none: the unstarted transport and its handles.
     pub(super) async fn open(
@@ -207,41 +292,4 @@ impl ScNode {
         };
         crate::sc_port::open(self.settings.link()?, node, server).await
     }
-}
-
-/// The BACnet/SC link keywords of `BACnetNode.sc`: the link's own, the
-/// Device's certificate Files, and `port`, what
-/// its server lets peers change of them.
-pub(super) fn sc_link(
-    keywords: ScLinkKeywords<'_>,
-    operational_certificate_file: Option<u32>,
-    issuer_certificate_files: Option<(u32, u32)>,
-    certificate_signing_request_file: Option<u32>,
-    port: ScPortKeywords,
-) -> PyResult<NodeLink> {
-    let settings = keywords.parse()?;
-    let profile = crate::sc_identity::port_profile(
-        operational_certificate_file,
-        issuer_certificate_files,
-        certificate_signing_request_file,
-    )?;
-    Ok(NodeLink::Sc(Box::new(ScNode {
-        settings,
-        profile,
-        port,
-        certificate_files: [
-            (
-                "operational_certificate_file",
-                operational_certificate_file.is_some(),
-            ),
-            (
-                "issuer_certificate_files",
-                issuer_certificate_files.is_some(),
-            ),
-            (
-                "certificate_signing_request_file",
-                certificate_signing_request_file.is_some(),
-            ),
-        ],
-    })))
 }
