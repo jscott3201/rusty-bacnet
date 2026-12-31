@@ -60,9 +60,9 @@ pub const FILE: &str = "ledger.json";
 /// entry already covers: no entry, so settling it changes nothing.
 pub(crate) const COVERED: u64 = 0;
 
-/// How [`Ledger::begin`] and the ledger's slot check place a write's
+/// How recording a write and the ledger's slot check place a write's
 /// device among the entries (#2560). The desk makes one for each preview it
-/// records; outside this crate only [`testing`]'s functions take one.
+/// records; outside this crate only `testing`'s functions take one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Place {
     /// The client's own network's number, once known: an address kept in
