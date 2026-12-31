@@ -16,7 +16,7 @@ import asyncio
 import unittest
 
 import rusty_bacnet as rb
-from bvll_peer import RawPeer, bvll
+from bvll_peer import RawPeer, bvll, recorded
 from test_bip_modes import accepted_registration
 from test_node_routed import finish, i_am, request_of
 
@@ -200,6 +200,7 @@ class RoutedFileWireTests(unittest.IsolatedAsyncioTestCase):
             # first octet is "segmented response accepted"), and the client's
             # SegmentACK went back through the router to the station.
             self.assertEqual(self.wire.requests[0]["apdu"][0] & 0x02, 0x02)
+            await recorded(lambda: self.wire.segment_acks)
             self.assertTrue(self.wire.segment_acks)
             for ack in self.wire.segment_acks:
                 self.assertEqual((ack["dnet"], ack["dadr"]), (5, STATION))
