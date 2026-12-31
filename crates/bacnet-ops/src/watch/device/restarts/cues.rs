@@ -8,13 +8,15 @@
 //! | another time than the last, whatever found it | a wait later: that reading says whether the time stands |
 //! | a call for a read of points, where the poll that served it couldn't ask for the time | at once |
 //! | the same, where the poll did and nothing came of that | a wait later |
-//! | the read at the first subscription, lost | a wait later |
+//! | the read at the first subscription, or after the first poll, lost | a wait later |
+//! | the device named itself another than the one just read | at once |
 //!
 //! **One cue waits**, and what comes meanwhile shares its read. It goes at the
 //! pace of [`Pace`]: a minute after the last, and twice as long each time, up
 //! to a lifetime. The wait starts from the first again after another time, and
 //! as the device answers again after a silence. The read at the first
-//! subscription goes at once and starts no wait.
+//! subscription goes at once and starts no wait, nor does the one after the
+//! first poll.
 //!
 //! **A poll does as well** if it is due within [`SOON`] and will ask for the
 //! time, as far as the hub knows by then: then none goes alone. No poll asks
@@ -23,7 +25,9 @@
 //! that went after it came. Lost or unclear, the cue stays for the next.
 //!
 //! **While the time is left out** ([`asked`](super::asked)) no cue has it read,
-//! and the hourly read serves it. Set aside, it is read for one.
+//! and the hourly read serves it. Set aside, or lost in a poll that counts as a
+//! read alone, it is read for one. An instance that no answer named, and that
+//! has no such property, is read for none for an hour.
 //!
 //! **A silent device** is read for a cue all the same, as its answer ends the
 //! silence. A point's instance has its proof for that
@@ -39,7 +43,7 @@ use tokio::time::Instant;
 use super::super::super::ToldBy;
 use super::super::identity::Check;
 use super::super::pace::Pace;
-use super::super::{Device, Op};
+use super::super::{Device, Mode, Op, Row};
 use crate::device::DeviceAddress;
 
 /// The longest a restart check waits after an announcement: a part of it
@@ -219,7 +223,8 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn cue_due(&mut self, now: Instant) {
         let restarts = &self.restarts;
         let goes = restarts.cues.may_go(now) && restarts.answers.serve_cues();
-        if goes && self.watched().is_some() && !self.asks_time_soon(now) {
+        let has = |instance| restarts.answers.may_have(instance);
+        if goes && self.watched().is_some_and(has) && !self.asks_time_soon(now) {
             let cap = self.lifetime();
             self.restarts.cues.pace.spend(now, cap);
             self.read_time_alone();
@@ -234,6 +239,19 @@ impl<T: TransportPort + 'static> Device<T> {
             && self.asks_time()
             && self.polls_name_device()
             && next().is_some_and(|next| self.takes_riders(next))
+    }
+
+    /// Whether a poll is due within [`SOON`] of `now` that goes without a
+    /// call.
+    pub(super) fn polls_soon(&self, now: Instant) -> bool {
+        let by = now + SOON;
+        let own = |row: &Row| match row.mode {
+            Mode::Polled => true,
+            Mode::Cov(..) => row.cut_off() || self.check_due(row).is_some_and(|due| due <= by),
+            _ => false,
+        };
+        let mut joining = self.rows.values().filter(|row| row.alone.joins());
+        joining.any(own) && self.poll_next(now).is_none_or(|next| next <= by)
     }
 
     /// Queue a read of the points' device's time for the cue that waits,

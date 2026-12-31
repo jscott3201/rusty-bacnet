@@ -804,6 +804,10 @@ pub(super) async fn poll<T: TransportPort + 'static>(
         .and_then(named);
     let takes = (&refused[..], !client.refused_rpm(address));
     let time = time::in_poll(&mut read_rows, takes, found.as_ref(), whole);
+    let time = match ask && answered.is_none() {
+        true => time.of_no_name(),
+        false => time,
+    };
     // Answered with no instance (an error, or left out), or its batch
     // failed with it and was asked again without it.
     let unnamed = match &identity {

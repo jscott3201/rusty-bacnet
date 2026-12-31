@@ -64,13 +64,27 @@ pub(in crate::watch) enum InPoll {
     Whole,
     /// Its encoded value.
     At(Vec<u8>),
-    /// The device gave none, or failed the request with it and answered the
-    /// same without.
+    /// The device answered it with an error, or not at all.
     Refused,
+    /// The device failed the request with it, or found that too large, and
+    /// answered the same without.
+    Unfit,
     /// The device failed the request with it, and the same without.
     Failed,
     /// Its request went unanswered.
     Lost,
+}
+
+impl InPoll {
+    /// The same of a poll that asked which device answers too, and was given
+    /// no name: that the device doesn't give the time of the wildcard instance
+    /// says nothing of its own (#3343).
+    pub(super) fn of_no_name(self) -> Self {
+        match self {
+            Self::Refused | Self::Unfit => Self::Unasked,
+            time => time,
+        }
+    }
 }
 
 /// What came of the time in a poll: its row, taken from the `rows` read, or
@@ -93,7 +107,7 @@ pub(super) fn in_poll(
         };
     }
     match refused.iter().find(|rider| rider.key == TIME_ROW) {
-        Some(rider) if rider.blamed => InPoll::Refused,
+        Some(rider) if rider.blamed => InPoll::Unfit,
         Some(_) if rpm => InPoll::Failed,
         Some(_) => InPoll::Unasked,
         None if found.is_some_and(|found| found.asked_for(&TIME_ROW)) => InPoll::Lost,

@@ -74,7 +74,8 @@ async fn a_batch_too_large_is_asked_a_row_at_a_time() {
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
     assert_eq!(lab.sent(RPM, from), 2 + 3, "{:?}", lab.services());
-    assert_eq!(lab.sent(RP, from), 0);
+    // The time of restart, alone, as the first poll didn't have it.
+    assert_eq!(lab.sent(RP, from), 1);
     for lease in &leases {
         assert_eq!(lease.snapshot().polls, 1);
         assert_eq!(lease.snapshot().state, Phase::Live);
@@ -101,8 +102,8 @@ async fn a_device_refusing_rpm_is_polled_by_readproperty() {
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(lab.sent(RPM, from), 0, "{:?}", lab.services());
     // One property a point, and once the device's name by the wildcard
-    // instance, as these polls can't ask which device answers.
-    assert_eq!(lab.sent(RP, from), 3, "one property a point");
+    // instance and its time of restart, as these polls can't ask for either.
+    assert_eq!(lab.sent(RP, from), 2 + 2, "one property a point");
     lab.stop().await;
 }
 
@@ -123,8 +124,9 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     // one property at a time.
     assert_eq!(lab.sent(RPM, from), 3);
     // Failing without the question too, it refused nothing by that, and is
-    // asked its name alone after the first wait.
-    assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len());
+    // asked its name alone after the first wait. The time of restart goes alone
+    // at once.
+    assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len() + 1);
     assert!(!lab.client.refused_rpm(&lab_at()));
     for lease in &leases {
         let snapshot = lease.snapshot();
@@ -133,7 +135,7 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     assert!(!lab.client.wildcard_refused(&lab_at()));
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(lab.sent(RPM, from), 4, "RPM again at the next poll");
-    assert_eq!(lab.sent(RP, from), 2 * 3 * POINT_PROPERTIES.len() + 1);
+    assert_eq!(lab.sent(RP, from), 2 * 3 * POINT_PROPERTIES.len() + 2);
     assert_eq!(lab.client.said(&lab_at()), Some(LAB));
     lab.stop().await;
 }

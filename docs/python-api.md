@@ -603,15 +603,16 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   since the last such read is over, 60 s at first and longer while the time
   stays the same, up to the lifetime. So a restart may be told that much after
   the values. But a device is asked once an hour, and no call has it asked
-  sooner, if it answered the time with an error, if it fails a request that has
-  the time in it or finds it too large, but answers the same without it, or if
-  it left two requests for the time in a row unanswered, whether they had other
-  values in them or not. One that had is enough if the device never gave the
-  time with other values. Watches with different settings share nothing of what
-  they find, so call this on one that only subscribes when another, or anything
-  else, saw the device restart. An application that never stops calling has its
-  devices polled without a pause between, so call when a person asks and not in
-  a loop.
+  sooner, if it answered the time of its own Device object with an error, if it
+  fails a request that has the time in it or finds it too large, but answers the
+  same without it, or if it left two requests for the time in a row unanswered,
+  whether they had other values in them or not. One poll that no call asked for
+  is enough if the device never gave the time with other values, unless it
+  refuses to say which device it is and the watch has no `instance`. Watches with
+  different settings share nothing of what they find, so call this on one that
+  only subscribes when another, or anything else, saw the device restart. An
+  application that never stops calling has its devices polled without a pause
+  between, so call when a person asks and not in a loop.
 - A device that restarted may have lost what was commanded, and its
   subscriptions (#3233). Once the watch finds the restart, each point of the
   device has an update with `.restarted` set, a `WatchRestart` with `.count`,
@@ -624,36 +625,38 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   before its `.timestamp`.
 - To find a restart the watch has to ask: it goes by the device's
   Time_Of_Device_Restart alone. It reads that as the first point is subscribed,
+  or after the first poll that is answered if none is and the polls don't ask,
   after the device announced itself or sent a restart notification, after
   `read_again`, and a minute after a restart. An announcement alone tells
   nothing, as any station can send one, and has the time read at most once a
   minute, then less often. Each poll asks too, if the device takes
-  ReadPropertyMultiple and gives the time in it, and says which device it is
-  when it is asked, or the watch names its `instance`. The polls of any other
-  device never ask. The restarts of a device that is asked once an hour (see
+  ReadPropertyMultiple, gives the time in it and says which device it is when it
+  is asked, or the watch names its `instance`. The polls of any other device
+  never bring the time. The restarts of a device that is asked once an hour (see
   `read_again` above) are told up to an hour late, and two in that hour as one.
   **A device whose points are all subscribed isn't polled. If it restarts and
   doesn't announce that, the watch tells nothing** until one of those has it
   ask. Call `read_again` when the application has its own reason to doubt the
   device. If the device's polls ask, a watch with `subscribe=False` finds the
-  restart with its next poll. Don't use that for any other device: as nothing is
-  subscribed the time isn't read at the start either, so the first announcement
-  or call only teaches it, and a restart before that is never told. The points
-  are subscribed again at their renewal in any case.
-- A device that takes ReadPropertyMultiple may refuse to say which device it is.
-  In a watch without its `instance` that refusal counts for the restart time
-  too, as a poll or a call asks for both together: for an hour after it no
-  announcement and no call has the time read. So give the watch the `instance`,
-  and its polls ask. Or leave all of the device's points subscribed: the
-  restarts that it announces are told then, unless you called `read_again`
-  within the hour before.
+  restart with its next poll. Of any other device it finds only what is
+  announced, or asked for by `read_again`. The points are subscribed again at
+  their renewal in any case.
+- A device that takes ReadPropertyMultiple may refuse to say which device it is
+  (#3343). In a watch without its `instance` its polls don't bring the time
+  then. The restarts that it announces are told all the same, but one that
+  nothing announces is found by no poll, only by `read_again`. So give the watch
+  the `instance`: its polls ask then. With `subscribe=False`, and if the client
+  had not heard from the device before its points were added, the watch finds
+  none of its restarts without the `instance`, not even an announced one.
 - Some restarts can't be told, and the points are subscribed again at their
   renewal: those of a device without that property, or without a clock that
   moves. A device whose restart time moves by itself, as it works it out anew for
   each answer, is taken to have restarted at the first four such changes. Then
   the watch reads the time once an hour and tells nothing until two of those
   readings agree. A device that corrects its restart time once its clock was set
-  tells of one restart too many.
+  tells of one restart too many. Two units with the same instance at one address,
+  a fault of the installation, can't be told apart: each change between them is a
+  restart to the watch, without end if each answers for more than 10 s at a time.
 - The watch never ends on its own, not even with every point removed. It
   ends on `close()` (or leaving `async with`), when the object goes away,
   or on the client's `stop()`, whichever comes first: a step then raises

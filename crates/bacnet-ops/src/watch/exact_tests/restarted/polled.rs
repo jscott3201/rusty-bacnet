@@ -45,9 +45,8 @@ async fn a_restart_between_two_polls_is_told_once_to_each_point() {
 
 /// What the documentation says of a device that takes no ReadPropertyMultiple:
 /// neither its polls nor its check reads ask for the time, so they find no
-/// restart. An I-Am or a call finds it if the points are `subscribed`, as the
-/// time was read with the first subscription. If they are polled, the first of
-/// these only teaches it.
+/// restart. An I-Am or a call finds it, also the first, whether the points are
+/// `subscribed` or polled.
 #[tokio::test(start_paused = true)]
 async fn polls_and_checks_by_read_property_find_no_restart() {
     for (subscribed, calls) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -76,7 +75,7 @@ async fn polls_and_checks_by_read_property_find_no_restart() {
             }
             told.after(12).await;
             assert_eq!(bench.count(from, |asks| asks.is_time()), 1, "{what}");
-            told.all_told(2, u64::from(subscribed));
+            told.all_told(2, 1);
             drop(told);
             bench.stop().await;
         }
@@ -85,10 +84,8 @@ async fn polls_and_checks_by_read_property_find_no_restart() {
 
 /// What the documentation says of a device that takes ReadPropertyMultiple and
 /// doesn't say which device it is. Its polls and check reads find a restart if
-/// the points name its instance. By its address alone they never do, and one
-/// that it announces is told within the hour, or at once where every point is
-/// subscribed and nothing is polled. With every point polled the first I-Am
-/// only teaches the time.
+/// the points name its instance. By its address alone they never do, but one
+/// that it announces is told at once, also the first.
 #[tokio::test(start_paused = true)]
 async fn polls_and_checks_find_no_restart_of_a_device_that_does_not_say_which_it_is() {
     const HOUR: u64 = 3600;
@@ -116,19 +113,13 @@ async fn polls_and_checks_find_no_restart_of_a_device_that_does_not_say_which_it
             told.all_told(2, count);
             let reads = bench.count(silent, |asks| asks.reads());
             assert_eq!(reads >= 200, asks, "{what}: {reads}");
-            // Of two that are announced each is told, or the first teaches.
-            for taught in [watch != "polled", true] {
+            for _ in 0..2 {
                 let from = Instant::now();
                 bench.world(restart);
                 bench.announce(N);
                 // By a poll that asks, or else by a read alone.
-                let late = match (watch, by) {
-                    ("subscribed", _) | (_, By::Instance) => 40,
-                    _ => HOUR + 40,
-                };
-                told.after(late).await;
-                count += u64::from(taught || by == By::Instance);
-                assert_eq!(told.restarts()[&1].len() as u64, count, "{what}");
+                told.after(if by == By::Address { 12 } else { 40 }).await;
+                count += 1;
                 told.all_told(2, count);
                 assert!(alone(&bench, from).len() <= 2, "{what}");
                 told.after(600).await;

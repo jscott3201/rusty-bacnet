@@ -4,7 +4,8 @@
 //! A **quiet** job is for what is known not to answer: a silent device's
 //! probe, an ask of a silent object or property, the question which instance
 //! the device is if it left that unanswered the last time, the test of a size
-//! or a split. Behind a router its first request waits until the path had
+//! or a split. So is a read of the device's restart time in a gap, which can
+//! wait. Behind a router its first request waits until the path had
 //! three times as long for the others as the last such one of any device
 //! there took ([`path`](crate::limits)), and for those before it, which may
 //! take minutes. So until that goes the scheduler **puts it off** for whatever
