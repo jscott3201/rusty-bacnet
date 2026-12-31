@@ -240,11 +240,11 @@ async fn run((seed, last): Run) {
     bench.stop().await;
 }
 
-/// Each twelfth run from the one of number `twelfth`, to share the time: on a
+/// Each twentieth run from the one of number `first`, to share the time: on a
 /// slow Windows runner of CI a fourth of them took over the two minutes that a
 /// test has there.
-fn both_are_watched(twelfth: usize) {
-    passes(runs(&[], SEEDS, PHASES).skip(twelfth).step_by(12), run);
+fn both_are_watched(first: usize) {
+    passes(runs(&[], SEEDS, PHASES).skip(first).step_by(20), run);
 }
 
 #[test]
@@ -305,4 +305,44 @@ fn both_instances_are_watched_at_random_11() {
 #[test]
 fn both_instances_are_watched_at_random_12() {
     both_are_watched(11);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_13() {
+    both_are_watched(12);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_14() {
+    both_are_watched(13);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_15() {
+    both_are_watched(14);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_16() {
+    both_are_watched(15);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_17() {
+    both_are_watched(16);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_18() {
+    both_are_watched(17);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_19() {
+    both_are_watched(18);
+}
+
+#[test]
+fn both_instances_are_watched_at_random_20() {
+    both_are_watched(19);
 }

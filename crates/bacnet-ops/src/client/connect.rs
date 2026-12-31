@@ -212,6 +212,10 @@ impl BipConnect {
     /// The directed broadcast address local broadcasts go to
     /// (255.255.255.255 by default; the subnet's, such as 192.168.1.255,
     /// on a host with several interfaces).
+    ///
+    /// If this is the interface's own address, no broadcast sent to it is
+    /// heard on Windows: see
+    /// [`BipTransport::new`](bacnet_transport::bip::BipTransport::new).
     #[must_use]
     pub fn broadcast_address(mut self, address: Ipv4Addr) -> Self {
         self.builder = self.builder.broadcast_address(address);

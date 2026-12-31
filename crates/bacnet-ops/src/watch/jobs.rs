@@ -217,6 +217,16 @@ pub(super) fn wanted(reads: &Reads, point: &Point) -> Vec<Asked> {
     }
 }
 
+/// Whether the application reads `asked` of `point` by `reads`, in its polls
+/// or its first read. What the hub asks for by itself is none of it, and
+/// stays out of the point's rows (#3320).
+pub(super) fn shows(reads: &Reads, point: &Point, asked: Asked) -> bool {
+    let (property, index) = asked;
+    let first = reads.first.contains(&property)
+        || (reads.name && property == PropertyIdentifier::OBJECT_NAME);
+    wanted(reads, point).contains(&asked) || (index.is_none() && first)
+}
+
 /// `point` as a row of a poll, its requests recorded as made by `origin`
 /// when every row they read names it ([`BatchRow::origin`]).
 pub(super) fn poll_row(
@@ -502,11 +512,11 @@ impl First {
             wanted.truncate(1);
         } else {
             wanted.extend(reads.first.iter().map(|p| (*p, None)));
-            let cov_increment = PropertyIdentifier::COV_INCREMENT;
+            let cov_increment = (PropertyIdentifier::COV_INCREMENT, None);
             first.increment = increment;
-            first.hidden = increment && !wanted.iter().any(|(p, _)| *p == cov_increment);
+            first.hidden = increment && !shows(reads, point, cov_increment);
             if first.hidden {
-                wanted.push((cov_increment, None));
+                wanted.push(cov_increment);
             }
             first.name = reads.name;
             wanted.retain(|asked| !mute.contains(asked));
