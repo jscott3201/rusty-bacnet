@@ -115,7 +115,7 @@ discussion.
   capability.
 - Pages cite clause numbers only, write no spec prose and hold no history.
 - New tests close the two gaps: the representative list becomes a public,
-  documented function (or a `#[doc(hidden)]` one behind a feature), and a test
+  documented function (or one behind the test feature), and a test
   ties `INITIATED_SERVICES` and a client-sent list to the client's methods.
 - **A sample PICS can be copied as a device's claim.** It carries a banner
   and a title naming the reference configuration, says it is generated

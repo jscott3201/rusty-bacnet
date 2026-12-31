@@ -3840,7 +3840,7 @@ octets come only from `on_transmit_started(id, now)`, which returns them
 when it confirms the start (decision D10, #1769). A refused start has no
 octets, so the line is never driven for one, and an adapter that can send
 from the core's frame buffer copies nothing. The `inspect` feature adds a
-hidden view of the frame before its start, a test and fuzz hook outside
+view of the frame before its start, a test and fuzz hook outside
 the crate's semver.
 
 `EchoFilter<FRAME>` (#2933) strips the station's own echo for an adapter
