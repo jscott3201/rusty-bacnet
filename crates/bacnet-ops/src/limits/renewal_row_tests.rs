@@ -348,3 +348,47 @@ async fn renewals_have_three_fifths_beside_many_without_a_turn() {
     let late = tokio::time::timeout(2 * RUN, tasks.join_next()).await;
     assert!(late.is_err(), "{late:?}");
 }
+
+/// What this changes stops at a network with a rate of its own. There renewals
+/// and one without a turn wait for what a unit owes elsewhere, for longer the
+/// longer that is (#3297). The next unit waits a quarter of a second at the most
+/// for each request of the last one, little more than the 200 ms that each took:
+/// what lets the others go sooner (#3318) must not cost it more.
+async fn a_unit_waits_no_longer_than_for_what_is_owed(size: u64) {
+    let mut lab = lab(&[(5, 5)]);
+    let units = lab.add(1, Asks::Units(size), (5, 1..2), 20);
+    lab.add(2, Asks::Renewals, (5, 2..4), 130);
+    lab.add(1, OFTEN, (5, 1..2), 0);
+    lab.add(2, Asks::Renewals, (0, 1..3), 130);
+    lab.add(1, Asks::Own, (0, 3..4), 130);
+    tokio::time::sleep(6 * SECOND * size as u32).await;
+    let (longest, went) = of(&units);
+    assert!(longest <= size as u32 * ms(250), "{longest:?}, {went}");
+}
+
+by_case!(
+    a_unit_waits_no_longer_than_for_what_is_owed in UNITS:
+    after_a_hundred,
+    after_four_hundred,
+);
+
+/// Nor may it cost that unit its turn beside units elsewhere. When one without a
+/// turn had the place after three renewals there while places were owed at both
+/// rates, the unit waited three times as long.
+async fn a_unit_has_its_turn_beside_units_elsewhere(size: u64) {
+    let mut lab = lab(&[(7, 4)]);
+    lab.add(1, Asks::Units(size), (0, 1..2), 20);
+    let units = lab.add(1, Asks::Units(size), (7, 1..2), 20);
+    lab.add(2, Asks::Renewals, (7, 2..4), 20);
+    lab.add(1, Asks::ToNone(SECOND), (7, 1..2), 0);
+    lab.add(1, Asks::Own, (0, 2..3), 50);
+    tokio::time::sleep(12 * SECOND * size as u32).await;
+    let (longest, went) = of(&units);
+    assert!(longest <= size as u32 * ms(600), "{longest:?}, {went}");
+}
+
+by_case!(
+    a_unit_has_its_turn_beside_units_elsewhere in UNITS:
+    of_a_hundred,
+    of_four_hundred,
+);
