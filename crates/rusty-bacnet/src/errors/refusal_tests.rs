@@ -220,3 +220,41 @@ fn a_routing_table_query_the_receive_end_cut_off_raises_the_base_exception() {
         assert!(text.contains("receive side ended"), "{text}");
     });
 }
+
+/// What a router's application port refuses a client's send with, while the
+/// router runs, is a `BacnetTransportError` and no `BacnetStateError`: a
+/// port that is down names its network, with errno `ENETDOWN` (#2875), and
+/// a network the router doesn't know has errno `ENETUNREACH`.
+#[test]
+fn a_running_routers_refusals_raise_a_transport_error_with_their_errno() {
+    use bacnet_network::router::{OriginateError, OriginateFailure};
+    use std::io::ErrorKind;
+    Python::initialize();
+    Python::attach(|py| {
+        for (kind, failure, errno, text) in [
+            (
+                ErrorKind::NetworkDown,
+                OriginateFailure::PortDown { network: 2 },
+                "ENETDOWN",
+                "network 2 is down",
+            ),
+            (
+                ErrorKind::NetworkUnreachable,
+                OriginateFailure::Refused(OriginateError::NoRoute),
+                "ENETUNREACH",
+                "",
+            ),
+        ] {
+            let raised = to_py_err(Error::Transport(std::io::Error::new(kind, failure)));
+            assert!(raised.is_instance(py, transport_error_type(py).unwrap().bind(py)));
+            assert!(!raised.is_instance(py, state_error_type(py).unwrap().bind(py)));
+            let value = raised.value(py);
+            let expected = py.import("errno").unwrap().getattr(errno).unwrap();
+            assert!(
+                value.getattr("errno").unwrap().eq(expected).unwrap(),
+                "{errno}"
+            );
+            assert!(value.to_string().contains(text), "{value}");
+        }
+    });
+}
