@@ -1402,6 +1402,13 @@ other systems). A BBMD on such an interface still forwards its own
 broadcasts and those it receives to its BDT peers and foreign devices; only
 the local rebroadcast is refused, counted the same way.
 
+On Windows a node whose broadcast address is its own address, as on
+loopback, hears no broadcast sent there, whatever its port or socket:
+Windows reports that the datagram arrived as unicast, and the transport
+drops a broadcast that came by unicast. Linux and macOS report only the
+destination, so there it is handed up. Reach such a node by unicast, with a
+known address or `who_is_directed` (#3153).
+
 #### Claiming the port
 
 The wildcard socket claims its port, whether requested or picked by the OS
@@ -1519,7 +1526,8 @@ What changes in this mode:
 - **Broadcast address:** it must be the interface's subnet broadcast,
   judged by the netmask the host reports, or 255.255.255.255; anything else
   would lose this subnet's broadcasts, so `start()` fails. A loopback
-  interface may also name itself, as loopback tests do; no other interface
+  interface may also name itself, as loopback tests do, though on Windows
+  it hears no broadcast sent there ([above](#bip-ipv4)); no other interface
   may. Where the host reports no netmask, the bind decides.
 - **Arrival interface:** a listener on 255.255.255.255 (Linux) or `0.0.0.0`
   (macOS and the BSDs) hears every interface, so it keeps only broadcasts

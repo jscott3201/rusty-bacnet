@@ -28,10 +28,11 @@ final-status-level = "leak"
 # and need no core meanwhile. The crates full of those take fewer threads, so
 # more of them run at once. In December 2026, on Linux, the first group below
 # used a twelfth of a core each on average, and the second a quarter to a
-# half. Don't add tests that compute: too many at once push the heaviest past
-# the two-minute limit. The watch hub's long tests do, for hours on a paused
-# clock, which never waits: with two threads each, eight run at once on four
-# cores and wait for a core most of all. So their modules, which the second
+# half. Don't add tests that compute: too many at once slow each other down,
+# and the heaviest went past the two-minute limit so. The watch hub's long
+# tests do compute, for hours on a paused clock, which never waits. They are
+# built optimized (`profile.test` in Cargo.toml), but with two threads each,
+# eight would still share four cores. So their modules, which the second
 # group leaves out, take four: of busy devices, of names, of renewals, of
 # silence, and of watches that name an instance (all of `exact_tests`).
 test-threads = 16
