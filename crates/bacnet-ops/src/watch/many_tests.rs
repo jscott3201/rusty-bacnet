@@ -9,6 +9,7 @@ use tokio::time::Instant;
 
 use super::hub::{Lease, Phase, WatchOptions};
 use super::options::Reads;
+use super::test_cases::by_case;
 use super::test_lab::ai;
 use super::test_site::{Site, station};
 use crate::limits::RequestLimits;
@@ -229,36 +230,39 @@ async fn one_that_is_back_has_the_others_asked_at_once() {
 /// The asks of silent devices never take more than a quarter of the path's
 /// time, however many there are, and each device is asked in turn. A silent
 /// point of a device that answers has its turn among them.
-#[tokio::test(start_paused = true)]
-async fn silent_devices_take_a_quarter_of_the_path_at_most() {
-    for (settings, others) in [(DEFAULTS, 1), (DEFAULTS, 12), (QUICK, 3), (QUICK, 12)] {
-        let what = format!("{settings:?}, {others} silent");
-        let site = settings.site(others + 1).await;
-        let healthy = site.watch(others + 1, 2);
-        let leases: Vec<_> = (1..=others).map(|n| site.lease(n, 1)).collect();
-        tokio::time::sleep(3 * settings.every).await;
-        silent(&site, 1..=others, true);
-        site.device(others + 1, |device| device.loses.objects.push(ai(2)));
-        tokio::time::sleep(900 * SECOND).await;
-        assert!(all(&leases, Phase::Unreachable), "{what}");
-        let from = Instant::now();
-        let hour = 3_600 * SECOND;
-        tokio::time::sleep(hour).await;
-        let sent = site.sent(from);
-        let lost: Vec<_> = sent.iter().filter(|sent| sent.lost).collect();
-        let share = settings.one * u32::try_from(lost.len()).unwrap();
-        assert!(share <= hour / 4 + settings.budget(), "{what}: {share:?}");
-        // By how often each was asked: every request's first attempt.
-        let asks = |n: u8| lost.iter().filter(|sent| sent.to == n).count();
-        let asked: Vec<_> = (1..=others + 1).map(asks).collect();
-        let (least, most) = (asked.iter().min().unwrap(), asked.iter().max().unwrap());
-        assert!(*least > 0, "{what}: {asked:?}");
-        let fair = 2 * (usize::from(settings.retries) + 1);
-        assert!(others < 12 || most - least <= fair, "{what}: {asked:?}");
-        drop((leases, healthy));
-        site.stop().await;
-    }
+async fn silent_devices_take_a_quarter_of_the_path_at_most((settings, others): (Settings, u8)) {
+    let what = format!("{settings:?}, {others} silent");
+    let site = settings.site(others + 1).await;
+    let healthy = site.watch(others + 1, 2);
+    let leases: Vec<_> = (1..=others).map(|n| site.lease(n, 1)).collect();
+    tokio::time::sleep(3 * settings.every).await;
+    silent(&site, 1..=others, true);
+    site.device(others + 1, |device| device.loses.objects.push(ai(2)));
+    tokio::time::sleep(900 * SECOND).await;
+    assert!(all(&leases, Phase::Unreachable), "{what}");
+    let from = Instant::now();
+    let hour = 3_600 * SECOND;
+    tokio::time::sleep(hour).await;
+    let sent = site.sent(from);
+    let lost: Vec<_> = sent.iter().filter(|sent| sent.lost).collect();
+    let share = settings.one * u32::try_from(lost.len()).unwrap();
+    assert!(share <= hour / 4 + settings.budget(), "{what}: {share:?}");
+    // By how often each was asked: every request's first attempt.
+    let asks = |n: u8| lost.iter().filter(|sent| sent.to == n).count();
+    let asked: Vec<_> = (1..=others + 1).map(asks).collect();
+    let (least, most) = (asked.iter().min().unwrap(), asked.iter().max().unwrap());
+    assert!(*least > 0, "{what}: {asked:?}");
+    let fair = 2 * (usize::from(settings.retries) + 1);
+    assert!(others < 12 || most - least <= fair, "{what}: {asked:?}");
+    drop((leases, healthy));
+    site.stop().await;
 }
+
+/// The settings, and how many are silent.
+const SILENT: [(Settings, u8); 4] = [(DEFAULTS, 1), (DEFAULTS, 12), (QUICK, 3), (QUICK, 12)];
+
+by_case!(silent_devices_take_a_quarter_of_the_path_at_most in SILENT:
+    defaults_one, defaults_twelve, quick_three, quick_twelve);
 
 /// Twenty devices are polled at the same moment as one that leaves its poll
 /// unanswered, with at most ten requests a second: each poll takes its place

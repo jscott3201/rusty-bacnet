@@ -408,9 +408,9 @@ async fn run((seed, last): Run) {
     bench.stop().await;
 }
 
-/// Each tenth run from the one of number `tenth`, to share the time.
-fn two_devices_take_turns(tenth: usize) {
-    passes(runs(&[], SEEDS, PHASES).skip(tenth).step_by(10), run);
+/// Each fifteenth run from the one of number `first`, to share the time.
+fn two_devices_take_turns(first: usize) {
+    passes(runs(&[], SEEDS, PHASES).skip(first).step_by(15), run);
 }
 
 #[test]
@@ -461,4 +461,29 @@ fn no_device_is_taken_for_another_at_random_9() {
 #[test]
 fn no_device_is_taken_for_another_at_random_10() {
     two_devices_take_turns(9);
+}
+
+#[test]
+fn no_device_is_taken_for_another_at_random_11() {
+    two_devices_take_turns(10);
+}
+
+#[test]
+fn no_device_is_taken_for_another_at_random_12() {
+    two_devices_take_turns(11);
+}
+
+#[test]
+fn no_device_is_taken_for_another_at_random_13() {
+    two_devices_take_turns(12);
+}
+
+#[test]
+fn no_device_is_taken_for_another_at_random_14() {
+    two_devices_take_turns(13);
+}
+
+#[test]
+fn no_device_is_taken_for_another_at_random_15() {
+    two_devices_take_turns(14);
 }
