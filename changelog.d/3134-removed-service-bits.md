@@ -1,7 +1,7 @@
 ---
 section: Added
 ---
-- `bacnet-types` names the Protocol_Services_Supported bits of the removed
-  ReadPropertyConditional, Authenticate and RequestKey services, so an older
-  device's services read by name. What this stack's devices advertise is
-  unchanged (#3134).
+- The removed services ReadPropertyConditional, Authenticate and RequestKey
+  show by name, in an older device's services bits and in old captures, and
+  `bacnet-types` looks up a service's name by class and choice (#3134). Lookup
+  by Andrew Rodgers, ACE IoT Solutions.
