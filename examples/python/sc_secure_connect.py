@@ -128,7 +128,7 @@ async def main():
         for obj in results:
             for prop in obj["results"]:
                 if prop["value"]:
-                    print(f"  {prop['property_id']}: {prop['value'].value}")
+                    print(f"  {prop['property_id']!r}: {prop['value'].value}")
 
     await server.stop()
     print(await hub.status())

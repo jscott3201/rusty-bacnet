@@ -29,7 +29,7 @@ pub struct PyObjectIdentifier {
 #[pymethods]
 impl PyObjectIdentifier {
     #[new]
-    fn new(object_type: &PyObjectType, instance: u32) -> PyResult<Self> {
+    fn new(object_type: PyObjectType, instance: u32) -> PyResult<Self> {
         let oid = primitives::ObjectIdentifier::new(object_type.to_rust(), instance)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(Self { inner: oid })

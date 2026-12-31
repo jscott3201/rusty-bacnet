@@ -589,7 +589,7 @@ impl BACnetServer {
         &self,
         instance: u32,
         name: &str,
-        units: u32,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] units: u32,
         scale: Option<&Bound<'_, PyAny>>,
         prescale: Option<(u32, u32)>,
     ) -> PyResult<()> {
@@ -615,7 +615,12 @@ impl BACnetServer {
 
     /// Add a Pulse Converter object to the server (before starting).
     #[pyo3(signature = (instance, name, units=62))]
-    fn add_pulse_converter(&self, instance: u32, name: &str, units: u32) -> PyResult<()> {
+    fn add_pulse_converter(
+        &self,
+        instance: u32,
+        name: &str,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] units: u32,
+    ) -> PyResult<()> {
         let obj = PulseConverterObject::new(instance, name, EngineeringUnits::from_raw(units))
             .map_err(to_py_err)?;
         self.push_pending(Box::new(obj))
@@ -747,7 +752,7 @@ impl BACnetServer {
         name: &str,
         present_value: f32,
         min_present_value: f32,
-        units: u32,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] units: u32,
         priority_for_writing: u8,
         stages: Vec<(f32, Vec<bool>, f32)>,
         target_references: Vec<PyObjectIdentifier>,

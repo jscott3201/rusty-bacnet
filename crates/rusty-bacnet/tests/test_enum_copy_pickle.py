@@ -1,9 +1,8 @@
-"""Every generated enum class copies and pickles (#1456).
+"""Every enum class copies and pickles (#1456).
 
-The classes py_bacnet_enum! generates live in the rusty_bacnet module and
-rebuild a value through from_raw(to_raw()), so copy.copy, copy.deepcopy and
-pickle give back an equal value of the same class, for named constants and
-raw values with no name alike.
+The classes live in the rusty_bacnet module, so copy.copy, copy.deepcopy and
+pickle give back an equal value of the same class, for named members and
+values with no name alike.
 """
 
 from __future__ import annotations
@@ -13,11 +12,11 @@ import pickle
 import unittest
 
 import rusty_bacnet
-from rusty_bacnet import EnableDisable
+from rusty_bacnet import EnableDisable, ObjectType
 
 
 def enum_classes() -> dict[str, type]:
-    """Every generated enum class, found at runtime as the stub parity test
+    """Every enum class, found at runtime as the stub parity test
     finds them, so a new one is covered without listing it here."""
     return {
         name: cls
@@ -31,13 +30,13 @@ def enum_classes() -> dict[str, type]:
 class EnumCopyPickleTests(unittest.TestCase):
     def test_every_enum_class_copies_and_pickles(self) -> None:
         classes = enum_classes()
-        self.assertGreaterEqual(len(classes), 15)
+        self.assertEqual(len(classes), 21)
         for name, cls in classes.items():
             with self.subTest(enum=name):
                 self.assertEqual(cls.__module__, "rusty_bacnet")
                 registered = [value for value in vars(cls).values() if isinstance(value, cls)]
                 self.assertTrue(registered)
-                # Every named constant, and a raw value no constant names.
+                # Every named member, and a value no member names.
                 for value in [*registered, cls.from_raw(200)]:
                     copies = [copy.copy(value), copy.deepcopy(value)]
                     copies += [
@@ -51,10 +50,11 @@ class EnumCopyPickleTests(unittest.TestCase):
                         self.assertEqual(hash(copied), hash(value))
                         self.assertEqual(repr(copied), repr(value))
 
-    def test_a_pickle_names_the_module_and_from_raw(self) -> None:
-        dumped = pickle.dumps(EnableDisable.DISABLE_INITIATION)
-        self.assertIn(b"rusty_bacnet", dumped)
-        self.assertIn(b"from_raw", dumped)
+    def test_a_pickle_names_the_module(self) -> None:
+        self.assertIn(b"rusty_bacnet", pickle.dumps(EnableDisable.DISABLE_INITIATION))
+        # A pickle from before the members were ints (0.16) names from_raw.
+        old = b"c__builtin__\ngetattr\n(crusty_bacnet\nObjectType\nVfrom_raw\ntR(I8\ntR."
+        self.assertIs(pickle.loads(old), ObjectType.DEVICE)
         # Containers holding enums deep-copy and pickle too.
         state = {"comm": [EnableDisable.ENABLE, EnableDisable.DISABLE_INITIATION]}
         self.assertEqual(copy.deepcopy(state), state)

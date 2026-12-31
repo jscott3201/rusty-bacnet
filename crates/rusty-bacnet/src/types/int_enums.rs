@@ -1,12 +1,23 @@
-//! `EngineeringUnits`, `ErrorClass`, `ErrorCode`, `RejectReason`,
-//! `AbortReason` and `Polarity` as Python `enum.IntEnum` classes (#1816,
-//! #2580).
+//! The BACnet enumerations as Python `enum.IntEnum` classes (#1816, #2580,
+//! #2930): all 21 are built here, on one base.
 //!
-//! These six travel as plain integers in much of the API (the `units=` and
-//! `polarity=` arguments, a raised error's `error_class`, `error_code` and
-//! `reason`), so their members must be `int`s: a member compares equal to its
-//! number, hashes like it and passes wherever an `int` does. The other
-//! enumerations stay frozen classes (see `enums.rs`).
+//! Many values travel as plain integers in the API (an enumerated value read
+//! from a device, the `units=` and `polarity=` arguments, an event's
+//! `new_state`), so the members are `int`s: a member compares equal to its
+//! number, hashes like it and passes wherever an `int` does.
+//!
+//! That makes a member of one class look like a number for another, so the
+//! arguments that name an enum check the class:
+//!
+//! - one that takes only a member (an object type, a property) extracts an
+//!   [`EnumMember`](super::EnumMember), which refuses a plain int and any
+//!   other class's member;
+//! - one that takes a member or an int (`units`, `polarity`, an error class
+//!   and code pair) goes through [`from_py`], [`units_arg`] or
+//!   [`polarity_arg`], which refuse any other class's member.
+//!
+//! An argument that is a plain number (an instance, a priority) takes any
+//! int, a member included.
 //!
 //! A value without a name (a proprietary code, or one the stack doesn't know)
 //! is a pseudo-member of its class: `ErrorCode(300)` or `ErrorCode.from_raw(300)`
@@ -27,7 +38,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyType};
 
 /// The shared base class: the pseudo-members, `from_raw`, `to_raw` and the
-/// repr the frozen enum classes use (`ErrorClass.PROPERTY`).
+/// repr, which names the member (`ErrorClass.PROPERTY`).
 const BASE: &str = r#"
 import enum
 
@@ -82,67 +93,79 @@ pub(crate) trait PyIntEnum: Copy {
     fn from_raw_checked(raw: u32) -> Self;
 }
 
-macro_rules! py_int_enum {
-    ($Rust:ident, $raw:ty, $doc:literal) => {
-        impl PyIntEnum for bacnet_enums::$Rust {
-            const NAME: &'static str = stringify!($Rust);
-            const DOC: &'static str = $doc;
-            const RAW_MAX: u32 = <$raw>::MAX as u32;
+/// Implements [`PyIntEnum`] for each enumeration of the table, and
+/// [`register`], which adds their classes to the module.
+macro_rules! py_int_enums {
+    ($($Rust:ident, $raw:ty, $doc:literal;)*) => {
+        $(
+            impl PyIntEnum for bacnet_enums::$Rust {
+                const NAME: &'static str = stringify!($Rust);
+                const DOC: &'static str = $doc;
+                const RAW_MAX: u32 = <$raw>::MAX as u32;
 
-            fn cell() -> &'static PyOnceLock<Py<PyType>> {
-                static CELL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-                &CELL
-            }
+                fn cell() -> &'static PyOnceLock<Py<PyType>> {
+                    static CELL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+                    &CELL
+                }
 
-            fn named() -> Vec<(&'static str, u32)> {
-                Self::ALL_NAMED
-                    .iter()
-                    .map(|(name, value)| (*name, u32::from(value.to_raw())))
-                    .collect()
-            }
+                fn named() -> Vec<(&'static str, u32)> {
+                    Self::ALL_NAMED
+                        .iter()
+                        .map(|(name, value)| (*name, u32::from(value.to_raw())))
+                        .collect()
+                }
 
-            fn raw(self) -> u32 {
-                u32::from(self.to_raw())
-            }
+                fn raw(self) -> u32 {
+                    u32::from(self.to_raw())
+                }
 
-            fn from_raw_checked(raw: u32) -> Self {
-                // RAW_MAX bounds `raw`, so the cast keeps every bit.
-                Self::from_raw(raw as $raw)
+                fn from_raw_checked(raw: u32) -> Self {
+                    // RAW_MAX bounds `raw`, so the cast keeps every bit.
+                    Self::from_raw(raw as $raw)
+                }
             }
+        )*
+
+        /// Add the classes to the module.
+        pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+            let py = m.py();
+            $(m.add(stringify!($Rust), class::<bacnet_enums::$Rust>(py)?)?;)*
+            Ok(())
         }
     };
 }
 
-py_int_enum!(
-    EngineeringUnits,
-    u32,
-    "BACnet engineering units (Clause 21, BACnetEngineeringUnits). Members are ints."
-);
-py_int_enum!(
-    ErrorClass,
-    u16,
-    "BACnet error class (Clause 18). Members are ints."
-);
-py_int_enum!(
-    ErrorCode,
-    u16,
-    "BACnet error code (Clause 18). Members are ints."
-);
-py_int_enum!(
-    RejectReason,
-    u8,
-    "BACnet reject reason (Clause 18.9). Members are ints."
-);
-py_int_enum!(
-    AbortReason,
-    u8,
-    "BACnet abort reason (Clause 18.10). Members are ints."
-);
-py_int_enum!(
-    Polarity,
-    u32,
-    "BACnet polarity of a Binary Input or Output (Clause 12, BACnetPolarity). Members are ints."
-);
+py_int_enums! {
+    ObjectType, u32, "BACnet object type (Clause 12). Members are ints.";
+    PropertyIdentifier, u32, "BACnet property identifier (Clause 12). Members are ints.";
+    EngineeringUnits, u32,
+        "BACnet engineering units (Clause 21, BACnetEngineeringUnits). Members are ints.";
+    ErrorClass, u16, "BACnet error class (Clause 18). Members are ints.";
+    ErrorCode, u16, "BACnet error code (Clause 18). Members are ints.";
+    RejectReason, u8, "BACnet reject reason (Clause 18.9). Members are ints.";
+    AbortReason, u8, "BACnet abort reason (Clause 18.10). Members are ints.";
+    Polarity, u32,
+        "BACnet polarity of a Binary Input or Output (Clause 12, BACnetPolarity). Members are ints.";
+    AuditOperation, u32,
+        "BACnet audited operation (Clause 21, BACnetAuditOperation). Members are ints.";
+    EnableDisable, u32,
+        "What DeviceCommunicationControl asks for (Clause 16.1). Members are ints.";
+    ReinitializedState, u32,
+        "What ReinitializeDevice asks for (Clause 16.4). Members are ints.";
+    Segmentation, u8, "BACnet segmentation support (Clause 20.1.2.4). Members are ints.";
+    LifeSafetyOperation, u32,
+        "BACnet life safety operation (Clause 12.15.13). Members are ints.";
+    Reliability, u32, "BACnet reliability (Clause 12). Members are ints.";
+    EventState, u32, "BACnet event state (Clause 12). Members are ints.";
+    AcknowledgmentFilter, u32,
+        "GetEnrollmentSummary's acknowledgment filter (Clause 13.11.1.1). Members are ints.";
+    EnrollmentSummaryEventStateFilter, u32,
+        "GetEnrollmentSummary's event state filter (Clause 13.11.1.1). Members are ints.";
+    EventType, u32, "BACnet event type (Clause 12.12.6). Members are ints.";
+    NotifyType, u32, "BACnet notify type (Clause 21, BACnetNotifyType). Members are ints.";
+    MessagePriority, u32, "BACnet text message priority (Clause 16.5). Members are ints.";
+    VTClass, u32, "BACnet virtual terminal class (Clause 17.2). Members are ints.";
+}
 
 fn base_class(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
     BASE_CLASS
@@ -189,8 +212,55 @@ pub(crate) fn to_py<'py, T: PyIntEnum>(py: Python<'py>, value: T) -> PyResult<Bo
     class::<T>(py)?.call1((value.raw(),))
 }
 
+/// A value's class name, for the refusals.
+fn type_name(value: &Bound<'_, PyAny>) -> String {
+    value
+        .get_type()
+        .name()
+        .map_or_else(|_| "object".to_owned(), |name| name.to_string())
+}
+
+/// Whether `value` is a member of `T`'s own class, named or not. The type is
+/// compared, since `isinstance` believes an object's own `__class__`
+/// (`MagicMock(spec=ObjectType)`), and a class with members has no subclasses.
+pub(crate) fn is_member<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(value.get_type().is(class::<T>(value.py())?))
+}
+
+/// A member of `T`'s own class as the value. Anything else is a TypeError: a
+/// plain int, and a member of another BACnet enum, though both are ints.
+pub(crate) fn member_from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<T> {
+    if !is_member::<T>(value)? {
+        return Err(PyTypeError::new_err(format!(
+            "expected {}, not {}",
+            T::NAME,
+            type_name(value)
+        )));
+    }
+    // `_missing_` holds a pseudo-member to RAW_MAX, as the table does a member.
+    Ok(T::from_raw_checked(value.extract()?))
+}
+
+/// Refuse a member of a BACnet enum other than `T` where `T` or an int is
+/// taken: without this, `units=ObjectType.DEVICE` is unit 8 (#2930). Any
+/// other value passes, for the caller to read. `isinstance` decides here, not
+/// the exact type as in [`is_member`]: a proxy of a member of another enum
+/// claims its class, and is refused too.
+fn refuse_other_enum<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = value.py();
+    if value.is_instance(base_class(py)?)? && !value.is_instance(class::<T>(py)?)? {
+        return Err(PyTypeError::new_err(format!(
+            "expected {} or int, not {}",
+            T::NAME,
+            type_name(value)
+        )));
+    }
+    Ok(())
+}
+
 /// A member of `T`'s class or a plain int in its range, as the value. A
-/// bool is refused, though Python counts it as an int.
+/// bool is refused, though Python counts it as an int, and so is a member of
+/// another BACnet enum.
 pub(crate) fn from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<T> {
     if value.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err(format!(
@@ -198,6 +268,7 @@ pub(crate) fn from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<T> {
             T::NAME
         )));
     }
+    refuse_other_enum::<T>(value)?;
     let raw: i128 = value
         .extract()
         .map_err(|_| PyTypeError::new_err(format!("expected {} or int", T::NAME)))?;
@@ -211,17 +282,31 @@ pub(crate) fn from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<T> {
     }
 }
 
+/// A `units` argument: an `EngineeringUnits` member or an int, as its raw
+/// value. A member of another BACnet enum is a TypeError; an int is read as
+/// any unsigned 32-bit argument is.
+pub(crate) fn units_arg(value: &Bound<'_, PyAny>) -> PyResult<u32> {
+    refuse_other_enum::<bacnet_enums::EngineeringUnits>(value)?;
+    value.extract()
+}
+
+/// [`units_arg`] for an argument that may be None.
+pub(crate) fn optional_units_arg(value: &Bound<'_, PyAny>) -> PyResult<Option<u32>> {
+    (!value.is_none()).then(|| units_arg(value)).transpose()
+}
+
 /// A `polarity` argument (#2580): a `Polarity` member or an int, as its raw
 /// value. Anything but NORMAL (0) or REVERSE (1), however large or negative,
 /// raises the BacnetProtocolError PROPERTY / VALUE_OUT_OF_RANGE that the
-/// objects' `set_polarity` raises; a bool or anything that isn't an int is a
-/// TypeError.
+/// objects' `set_polarity` raises; a bool, a member of another BACnet enum or
+/// anything that isn't an int is a TypeError.
 pub(crate) fn polarity_arg(value: &Bound<'_, PyAny>) -> PyResult<u32> {
     if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
         return Err(PyTypeError::new_err(
             "polarity must be a Polarity or an int",
         ));
     }
+    refuse_other_enum::<bacnet_enums::Polarity>(value)?;
     value
         .extract::<i64>()
         .ok()
@@ -247,34 +332,4 @@ impl<'py, T: PyIntEnum> IntoPyObject<'py> for IntEnumValue<T> {
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
         to_py(py, self.0)
     }
-}
-
-/// Add the six classes to the module.
-pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let py = m.py();
-    m.add(
-        bacnet_enums::EngineeringUnits::NAME,
-        class::<bacnet_enums::EngineeringUnits>(py)?,
-    )?;
-    m.add(
-        bacnet_enums::ErrorClass::NAME,
-        class::<bacnet_enums::ErrorClass>(py)?,
-    )?;
-    m.add(
-        bacnet_enums::ErrorCode::NAME,
-        class::<bacnet_enums::ErrorCode>(py)?,
-    )?;
-    m.add(
-        bacnet_enums::RejectReason::NAME,
-        class::<bacnet_enums::RejectReason>(py)?,
-    )?;
-    m.add(
-        bacnet_enums::AbortReason::NAME,
-        class::<bacnet_enums::AbortReason>(py)?,
-    )?;
-    m.add(
-        bacnet_enums::Polarity::NAME,
-        class::<bacnet_enums::Polarity>(py)?,
-    )?;
-    Ok(())
 }

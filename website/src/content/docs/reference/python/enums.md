@@ -13,25 +13,32 @@ Named BACnet constants. Each also takes vendor or unknown values from their numb
 
 ## ObjectType
 
+`class ObjectType(enum.IntEnum)`
+
 BACnet object type enumeration (Clause 12).
 
-Standard types 0-64; vendor-proprietary 128-1023.
-Use `ObjectType.from_raw(n)` for values not listed here.
+Standard types run from 0 to 64 and vendors' own from 128 to 1023.
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `ObjectType` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `ObjectType(1000)` and
+`ObjectType.from_raw(1000)` both give one, equal to 1000, with `name`
+None and repr `ObjectType(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 65 constants:
 
 `ANALOG_INPUT`, `ANALOG_OUTPUT`, `ANALOG_VALUE`, `BINARY_INPUT`, `BINARY_OUTPUT`, `BINARY_VALUE`, `CALENDAR`, `COMMAND`, `DEVICE`, `EVENT_ENROLLMENT`, `FILE`, `GROUP`, `LOOP`, `MULTI_STATE_INPUT`, `MULTI_STATE_OUTPUT`, `NOTIFICATION_CLASS`, `PROGRAM`, `SCHEDULE`, `AVERAGING`, `MULTI_STATE_VALUE`, `TREND_LOG`, `LIFE_SAFETY_POINT`, `LIFE_SAFETY_ZONE`, `ACCUMULATOR`, `PULSE_CONVERTER`, `EVENT_LOG`, `GLOBAL_GROUP`, `TREND_LOG_MULTIPLE`, `LOAD_CONTROL`, `STRUCTURED_VIEW`, `ACCESS_DOOR`, `TIMER`, `ACCESS_CREDENTIAL`, `ACCESS_POINT`, `ACCESS_RIGHTS`, `ACCESS_USER`, `ACCESS_ZONE`, `CREDENTIAL_DATA_INPUT`, `NETWORK_SECURITY`, `BITSTRING_VALUE`, `CHARACTERSTRING_VALUE`, `DATEPATTERN_VALUE`, `DATE_VALUE`, `DATETIMEPATTERN_VALUE`, `DATETIME_VALUE`, `INTEGER_VALUE`, `LARGE_ANALOG_VALUE`, `OCTETSTRING_VALUE`, `POSITIVE_INTEGER_VALUE`, `TIMEPATTERN_VALUE`, `TIME_VALUE`, `NOTIFICATION_FORWARDER`, `ALERT_ENROLLMENT`, `CHANNEL`, `LIGHTING_OUTPUT`, `BINARY_LIGHTING_OUTPUT`, `NETWORK_PORT`, `ELEVATOR_GROUP`, `ESCALATOR`, `LIFT`, `STAGING`, `AUDIT_REPORTER`, `AUDIT_LOG`, `COLOR`, `COLOR_TEMPERATURE`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"ANALOG_INPUT"`), or None for a value without one.
-
 ### ObjectType.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> ObjectType
+@classmethod
+def from_raw(cls, value: int) -> ObjectType
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### ObjectType.to_raw
 
@@ -39,34 +46,45 @@ def from_raw(value: int) -> ObjectType
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## PropertyIdentifier
+
+`class PropertyIdentifier(enum.IntEnum)`
 
 BACnet property identifier enumeration (Clause 12).
 
-All named properties registered at runtime are listed below as class attributes
-matching the BACnet constant names.
-Use `PropertyIdentifier.from_raw(n)` for vendor-proprietary values.
+Every property the stack names is listed below.
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `PropertyIdentifier` takes
+only a member: a plain int raises TypeError, and so does a member of
+another enum. A value without a name is a pseudo-member:
+`PropertyIdentifier(1000)` and `PropertyIdentifier.from_raw(1000)` both
+give one, equal to 1000, with `name` None and repr
+`PropertyIdentifier(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 523 constants:
 
 `ACKED_TRANSITIONS`, `ACK_REQUIRED`, `ACTION`, `ACTION_TEXT`, `ACTIVE_TEXT`, `ACTIVE_VT_SESSIONS`, `ALARM_VALUE`, `ALARM_VALUES`, `ALL`, `ALL_WRITES_SUCCESSFUL`, `APDU_SEGMENT_TIMEOUT`, `APDU_TIMEOUT`, `APPLICATION_SOFTWARE_VERSION`, `CHANGE_OF_STATE_COUNT`, `CHANGE_OF_STATE_TIME`, `NOTIFICATION_CLASS`, `CONTROLLED_VARIABLE_REFERENCE`, `COV_INCREMENT`, `DATE_LIST`, `DEADBAND`, `DESCRIPTION`, `DEVICE_ADDRESS_BINDING`, `DEVICE_TYPE`, `EFFECTIVE_PERIOD`, `EVENT_ENABLE`, `EVENT_STATE`, `EVENT_TYPE`, `EXCEPTION_SCHEDULE`, `FEEDBACK_VALUE`, `FILE_ACCESS_METHOD`, `FILE_SIZE`, `FILE_TYPE`, `FIRMWARE_REVISION`, `HIGH_LIMIT`, `INACTIVE_TEXT`, `IN_PROCESS`, `LIMIT_ENABLE`, `LIST_OF_GROUP_MEMBERS`, `LIST_OF_OBJECT_PROPERTY_REFERENCES`, `LOCAL_DATE`, `LOCAL_TIME`, `LOCATION`, `LOW_LIMIT`, `MAX_APDU_LENGTH_ACCEPTED`, `MAX_INFO_FRAMES`, `MAX_MANAGER`, `MAX_PRES_VALUE`, `MIN_PRES_VALUE`, `MODEL_NAME`, `NOTIFY_TYPE`, `NUMBER_OF_APDU_RETRIES`, `NUMBER_OF_STATES`, `OBJECT_IDENTIFIER`, `OBJECT_LIST`, `OBJECT_NAME`, `OBJECT_PROPERTY_REFERENCE`, `OBJECT_TYPE`, `OUT_OF_SERVICE`, `OUTPUT_UNITS`, `EVENT_PARAMETERS`, `POLARITY`, `PRESENT_VALUE`, `PRIORITY`, `PRIORITY_ARRAY`, `PRIORITY_FOR_WRITING`, `PROCESS_IDENTIFIER`, `PROGRAM_CHANGE`, `PROGRAM_STATE`, `PROTOCOL_OBJECT_TYPES_SUPPORTED`, `PROTOCOL_SERVICES_SUPPORTED`, `PROTOCOL_VERSION`, `RECIPIENT_LIST`, `RELIABILITY`, `RELINQUISH_DEFAULT`, `RESOLUTION`, `SEGMENTATION_SUPPORTED`, `SETPOINT`, `STATE_TEXT`, `STATUS_FLAGS`, `SYSTEM_STATUS`, `TIME_DELAY`, `UNITS`, `UPDATE_INTERVAL`, `UTC_OFFSET`, `VENDOR_IDENTIFIER`, `VENDOR_NAME`, `WEEKLY_SCHEDULE`, `BUFFER_SIZE`, `COV_RESUBSCRIPTION_INTERVAL`, `EVENT_TIME_STAMPS`, `EVENT_MESSAGE_TEXTS`, `EVENT_MESSAGE_TEXTS_CONFIG`, `LOG_BUFFER`, `LOG_DEVICE_OBJECT_PROPERTY`, `ENABLE`, `LOG_INTERVAL`, `PROTOCOL_REVISION`, `RECORD_COUNT`, `START_TIME`, `STOP_TIME`, `STOP_WHEN_FULL`, `TOTAL_RECORD_COUNT`, `ACTIVE_COV_SUBSCRIPTIONS`, `DATABASE_REVISION`, `MAINTENANCE_REQUIRED`, `MEMBER_OF`, `MODE`, `SILENCED`, `TRACKING_VALUE`, `ZONE_MEMBERS`, `LIFE_SAFETY_ALARM_VALUES`, `MAX_SEGMENTS_ACCEPTED`, `PROFILE_NAME`, `SCHEDULE_DEFAULT`, `LOGGING_OBJECT`, `LOGGING_TYPE`, `ALIGN_INTERVALS`, `INTERVAL_OFFSET`, `LAST_RESTART_REASON`, `TIME_OF_DEVICE_RESTART`, `TIME_SYNCHRONIZATION_INTERVAL`, `UTC_TIME_SYNCHRONIZATION_RECIPIENTS`, `NODE_SUBTYPE`, `NODE_TYPE`, `STRUCTURED_OBJECT_LIST`, `SUBORDINATE_LIST`, `ACTUAL_SHED_LEVEL`, `REQUESTED_SHED_LEVEL`, `PROPERTY_LIST`, `EVENT_DETECTION_ENABLE`, `EVENT_ALGORITHM_INHIBIT`, `EVENT_ALGORITHM_INHIBIT_REF`, `TIME_DELAY_NORMAL`, `RELIABILITY_EVALUATION_INHIBIT`, `FAULT_TYPE`, `CHANNEL_NUMBER`, `CONTROL_GROUPS`, `EXECUTION_DELAY`, `NETWORK_NUMBER`, `NETWORK_TYPE`, `MAC_ADDRESS`, `COMMAND_TIME_ARRAY`, `CURRENT_COMMAND_PRIORITY`, `LAST_COMMAND_TIME`, `VALUE_SOURCE`, `VALUE_SOURCE_ARRAY`, `BACNET_IPV6_MODE`, `TAGS`, `PRESENT_STAGE`, `STAGES`, `STAGE_NAMES`, `AUDIT_LEVEL`, `DEVICE_UUID`, `ARCHIVE`, `BIAS`, `CONTROLLED_VARIABLE_UNITS`, `CONTROLLED_VARIABLE_VALUE`, `DAYLIGHT_SAVINGS_STATUS`, `DERIVATIVE_CONSTANT`, `DERIVATIVE_CONSTANT_UNITS`, `DESCRIPTION_OF_HALT`, `ELAPSED_ACTIVE_TIME`, `ERROR_LIMIT`, `FAULT_VALUES`, `INSTANCE_OF`, `INTEGRAL_CONSTANT`, `INTEGRAL_CONSTANT_UNITS`, `ISSUE_CONFIRMED_NOTIFICATIONS`, `MANIPULATED_VARIABLE_REFERENCE`, `MAXIMUM_OUTPUT`, `MINIMUM_OFF_TIME`, `MINIMUM_ON_TIME`, `MINIMUM_OUTPUT`, `MODIFICATION_DATE`, `OPTIONAL`, `PROGRAM_LOCATION`, `PROPORTIONAL_CONSTANT`, `PROPORTIONAL_CONSTANT_UNITS`, `READ_ONLY`, `REASON_FOR_HALT`, `REQUIRED`, `SETPOINT_REFERENCE`, `TIME_OF_ACTIVE_TIME_RESET`, `TIME_OF_STATE_COUNT_RESET`, `TIME_SYNCHRONIZATION_RECIPIENTS`, `VT_CLASSES_SUPPORTED`, `ATTEMPTED_SAMPLES`, `AVERAGE_VALUE`, `CLIENT_COV_INCREMENT`, `MAXIMUM_VALUE`, `MINIMUM_VALUE`, `NOTIFICATION_THRESHOLD`, `RECORDS_SINCE_NOTIFICATION`, `VALID_SAMPLES`, `WINDOW_INTERVAL`, `WINDOW_SAMPLES`, `MAXIMUM_VALUE_TIMESTAMP`, `MINIMUM_VALUE_TIMESTAMP`, `VARIANCE_VALUE`, `BACKUP_FAILURE_TIMEOUT`, `CONFIGURATION_FILES`, `DIRECT_READING`, `LAST_RESTORE_TIME`, `OPERATION_EXPECTED`, `SETTING`, `AUTO_SUBORDINATE_DISCOVERY`, `MANUAL_SUBORDINATE_ADDRESS_BINDING`, `SUBORDINATE_ADDRESS_BINDING`, `SUBORDINATE_PROXY_ENABLE`, `LAST_NOTIFY_RECORD`, `ACCEPTED_MODES`, `ADJUST_VALUE`, `COUNT`, `COUNT_BEFORE_CHANGE`, `COUNT_CHANGE_TIME`, `COV_PERIOD`, `INPUT_REFERENCE`, `LIMIT_MONITORING_INTERVAL`, `LOGGING_RECORD`, `PRESCALE`, `PULSE_RATE`, `SCALE`, `SCALE_FACTOR`, `UPDATE_TIME`, `VALUE_BEFORE_CHANGE`, `VALUE_SET`, `VALUE_CHANGE_TIME`, `RESTART_NOTIFICATION_RECIPIENTS`, `TRIGGER`, `SUBORDINATE_ANNOTATIONS`, `DUTY_WINDOW`, `EXPECTED_SHED_LEVEL`, `FULL_DUTY_BASELINE`, `SHED_DURATION`, `SHED_LEVEL_DESCRIPTIONS`, `SHED_LEVELS`, `STATE_DESCRIPTION`, `DOOR_ALARM_STATE`, `DOOR_EXTENDED_PULSE_TIME`, `DOOR_MEMBERS`, `DOOR_OPEN_TOO_LONG_TIME`, `DOOR_PULSE_TIME`, `DOOR_STATUS`, `DOOR_UNLOCK_DELAY_TIME`, `LOCK_STATUS`, `MASKED_ALARM_VALUES`, `SECURED_STATUS`, `ABSENTEE_LIMIT`, `ACCESS_ALARM_EVENTS`, `ACCESS_DOORS`, `ACCESS_EVENT`, `ACCESS_EVENT_AUTHENTICATION_FACTOR`, `ACCESS_EVENT_CREDENTIAL`, `ACCESS_EVENT_TIME`, `ACCESS_TRANSACTION_EVENTS`, `ACCOMPANIMENT`, `ACCOMPANIMENT_TIME`, `ACTIVATION_TIME`, `ACTIVE_AUTHENTICATION_POLICY`, `ASSIGNED_ACCESS_RIGHTS`, `AUTHENTICATION_FACTORS`, `AUTHENTICATION_POLICY_LIST`, `AUTHENTICATION_POLICY_NAMES`, `AUTHENTICATION_STATUS`, `AUTHORIZATION_MODE`, `BELONGS_TO`, `CREDENTIAL_DISABLE`, `CREDENTIAL_STATUS`, `CREDENTIALS`, `CREDENTIALS_IN_ZONE`, `DAYS_REMAINING`, `ENTRY_POINTS`, `EXIT_POINTS`, `EXPIRATION_TIME`, `EXTENDED_TIME_ENABLE`, `FAILED_ATTEMPT_EVENTS`, `FAILED_ATTEMPTS`, `FAILED_ATTEMPTS_TIME`, `LAST_ACCESS_EVENT`, `LAST_ACCESS_POINT`, `LAST_CREDENTIAL_ADDED`, `LAST_CREDENTIAL_ADDED_TIME`, `LAST_CREDENTIAL_REMOVED`, `LAST_CREDENTIAL_REMOVED_TIME`, `LAST_USE_TIME`, `LOCKOUT`, `LOCKOUT_RELINQUISH_TIME`, `MAX_FAILED_ATTEMPTS`, `MEMBERS`, `MUSTER_POINT`, `NEGATIVE_ACCESS_RULES`, `NUMBER_OF_AUTHENTICATION_POLICIES`, `OCCUPANCY_COUNT`, `OCCUPANCY_COUNT_ADJUST`, `OCCUPANCY_COUNT_ENABLE`, `OCCUPANCY_LOWER_LIMIT`, `OCCUPANCY_LOWER_LIMIT_ENFORCED`, `OCCUPANCY_STATE`, `OCCUPANCY_UPPER_LIMIT`, `OCCUPANCY_UPPER_LIMIT_ENFORCED`, `PASSBACK_MODE`, `PASSBACK_TIMEOUT`, `POSITIVE_ACCESS_RULES`, `REASON_FOR_DISABLE`, `SUPPORTED_FORMATS`, `SUPPORTED_FORMAT_CLASSES`, `THREAT_AUTHORITY`, `THREAT_LEVEL`, `TRACE_FLAG`, `TRANSACTION_NOTIFICATION_CLASS`, `USER_EXTERNAL_IDENTIFIER`, `USER_INFORMATION_REFERENCE`, `USER_NAME`, `USER_TYPE`, `USES_REMAINING`, `ZONE_FROM`, `ZONE_TO`, `ACCESS_EVENT_TAG`, `GLOBAL_IDENTIFIER`, `VERIFICATION_TIME`, `BASE_DEVICE_SECURITY_POLICY`, `DISTRIBUTION_KEY_REVISION`, `DO_NOT_HIDE`, `KEY_SETS`, `LAST_KEY_SERVER`, `NETWORK_ACCESS_SECURITY_POLICIES`, `PACKET_REORDER_TIME`, `SECURITY_PDU_TIMEOUT`, `SECURITY_TIME_WINDOW`, `SUPPORTED_SECURITY_ALGORITHMS`, `UPDATE_KEY_SET_TIMEOUT`, `BACKUP_AND_RESTORE_STATE`, `BACKUP_PREPARATION_TIME`, `RESTORE_COMPLETION_TIME`, `RESTORE_PREPARATION_TIME`, `BIT_MASK`, `BIT_TEXT`, `IS_UTC`, `GROUP_MEMBERS`, `GROUP_MEMBER_NAMES`, `MEMBER_STATUS_FLAGS`, `REQUESTED_UPDATE_INTERVAL`, `COVU_PERIOD`, `COVU_RECIPIENTS`, `FAULT_PARAMETERS`, `LOCAL_FORWARDING_ONLY`, `PROCESS_IDENTIFIER_FILTER`, `SUBSCRIBED_RECIPIENTS`, `PORT_FILTER`, `AUTHORIZATION_EXEMPTIONS`, `ALLOW_GROUP_DELAY_INHIBIT`, `LAST_PRIORITY`, `WRITE_STATUS`, `SERIAL_NUMBER`, `BLINK_WARN_ENABLE`, `DEFAULT_FADE_TIME`, `DEFAULT_RAMP_RATE`, `DEFAULT_STEP_INCREMENT`, `EGRESS_TIME`, `IN_PROGRESS`, `INSTANTANEOUS_POWER`, `LIGHTING_COMMAND`, `LIGHTING_COMMAND_DEFAULT_PRIORITY`, `MAX_ACTUAL_VALUE`, `MIN_ACTUAL_VALUE`, `POWER`, `TRANSITION`, `EGRESS_ACTIVE`, `INTERFACE_VALUE`, `FAULT_HIGH_LIMIT`, `FAULT_LOW_LIMIT`, `LOW_DIFF_LIMIT`, `STRIKE_COUNT`, `TIME_OF_STRIKE_COUNT_RESET`, `DEFAULT_TIMEOUT`, `INITIAL_TIMEOUT`, `LAST_STATE_CHANGE`, `STATE_CHANGE_VALUES`, `TIMER_RUNNING`, `TIMER_STATE`, `APDU_LENGTH`, `IP_ADDRESS`, `IP_DEFAULT_GATEWAY`, `IP_DHCP_ENABLE`, `IP_DHCP_LEASE_TIME`, `IP_DHCP_LEASE_TIME_REMAINING`, `IP_DHCP_SERVER`, `IP_DNS_SERVER`, `BACNET_IP_GLOBAL_ADDRESS`, `BACNET_IP_MODE`, `BACNET_IP_MULTICAST_ADDRESS`, `BACNET_IP_NAT_TRAVERSAL`, `IP_SUBNET_MASK`, `BACNET_IP_UDP_PORT`, `BBMD_ACCEPT_FD_REGISTRATIONS`, `BBMD_BROADCAST_DISTRIBUTION_TABLE`, `BBMD_FOREIGN_DEVICE_TABLE`, `CHANGES_PENDING`, `COMMAND`, `FD_BBMD_ADDRESS`, `FD_SUBSCRIPTION_LIFETIME`, `LINK_SPEED`, `LINK_SPEEDS`, `LINK_SPEED_AUTONEGOTIATE`, `NETWORK_INTERFACE_NAME`, `NETWORK_NUMBER_QUALITY`, `ROUTING_TABLE`, `VIRTUAL_MAC_ADDRESS_TABLE`, `IPV6_ADDRESS`, `IPV6_PREFIX_LENGTH`, `BACNET_IPV6_UDP_PORT`, `IPV6_DEFAULT_GATEWAY`, `BACNET_IPV6_MULTICAST_ADDRESS`, `IPV6_DNS_SERVER`, `IPV6_AUTO_ADDRESSING_ENABLE`, `IPV6_DHCP_LEASE_TIME`, `IPV6_DHCP_LEASE_TIME_REMAINING`, `IPV6_DHCP_SERVER`, `IPV6_ZONE_INDEX`, `ASSIGNED_LANDING_CALLS`, `CAR_ASSIGNED_DIRECTION`, `CAR_DOOR_COMMAND`, `CAR_DOOR_STATUS`, `CAR_DOOR_TEXT`, `CAR_DOOR_ZONE`, `CAR_DRIVE_STATUS`, `CAR_LOAD`, `CAR_LOAD_UNITS`, `CAR_MODE`, `CAR_MOVING_DIRECTION`, `CAR_POSITION`, `ELEVATOR_GROUP`, `ENERGY_METER`, `ENERGY_METER_REF`, `ESCALATOR_MODE`, `FAULT_SIGNALS`, `FLOOR_TEXT`, `GROUP_ID`, `GROUP_MODE`, `HIGHER_DECK`, `INSTALLATION_ID`, `LANDING_CALLS`, `LANDING_CALL_CONTROL`, `LANDING_DOOR_STATUS`, `LOWER_DECK`, `MACHINE_ROOM_ID`, `MAKING_CAR_CALL`, `NEXT_STOPPING_FLOOR`, `OPERATION_DIRECTION`, `PASSENGER_ALARM`, `POWER_MODE`, `REGISTERED_CAR_CALL`, `ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS`, `PROTOCOL_LEVEL`, `REFERENCE_PORT`, `DEPLOYED_PROFILE_LOCATION`, `PROFILE_LOCATION`, `SUBORDINATE_NODE_TYPES`, `SUBORDINATE_TAGS`, `SUBORDINATE_RELATIONSHIPS`, `DEFAULT_SUBORDINATE_RELATIONSHIP`, `REPRESENTS`, `DEFAULT_PRESENT_VALUE`, `TARGET_REFERENCES`, `AUDIT_SOURCE_REPORTER`, `AUDIT_NOTIFICATION_RECIPIENT`, `AUDIT_PRIORITY_FILTER`, `AUDITABLE_OPERATIONS`, `DELETE_ON_FORWARD`, `MAXIMUM_SEND_DELAY`, `MONITORED_OBJECTS`, `SEND_NOW`, `FLOOR_NUMBER`, `ADDITIONAL_REFERENCE_PORTS`, `CERTIFICATE_SIGNING_REQUEST_FILE`, `COMMAND_VALIDATION_RESULT`, `ISSUER_CERTIFICATE_FILES`, `MAX_BVLC_LENGTH_ACCEPTED`, `MAX_NPDU_LENGTH_ACCEPTED`, `OPERATIONAL_CERTIFICATE_FILE`, `CURRENT_HEALTH`, `SC_CONNECT_WAIT_TIMEOUT`, `SC_DIRECT_CONNECT_ACCEPT_ENABLE`, `SC_DIRECT_CONNECT_ACCEPT_URIS`, `SC_DIRECT_CONNECT_BINDING`, `SC_DIRECT_CONNECT_CONNECTION_STATUS`, `SC_DIRECT_CONNECT_INITIATE_ENABLE`, `SC_DISCONNECT_WAIT_TIMEOUT`, `SC_FAILED_CONNECTION_REQUESTS`, `SC_FAILOVER_HUB_CONNECTION_STATUS`, `SC_FAILOVER_HUB_URI`, `SC_HUB_CONNECTOR_STATE`, `SC_HUB_FUNCTION_ACCEPT_URIS`, `SC_HUB_FUNCTION_BINDING`, `SC_HUB_FUNCTION_CONNECTION_STATUS`, `SC_HUB_FUNCTION_ENABLE`, `SC_HEARTBEAT_TIMEOUT`, `SC_PRIMARY_HUB_CONNECTION_STATUS`, `SC_PRIMARY_HUB_URI`, `SC_MAXIMUM_RECONNECT_TIME`, `SC_MINIMUM_RECONNECT_TIME`, `COLOR_OVERRIDE`, `COLOR_REFERENCE`, `DEFAULT_COLOR`, `DEFAULT_COLOR_TEMPERATURE`, `OVERRIDE_COLOR_REFERENCE`, `WRITE_EVERY_SCHEDULED_ACTION`, `COLOR_COMMAND`, `HIGH_END_TRIM`, `LOW_END_TRIM`, `TRIM_FADE_TIME`, `DEVICE_ADDRESS_PROXY_ENABLE`, `DEVICE_ADDRESS_PROXY_TABLE`, `DEVICE_ADDRESS_PROXY_TIMEOUT`, `DEFAULT_ON_VALUE`, `LAST_ON_VALUE`, `AUTHORIZATION_CACHE`, `AUTHORIZATION_GROUPS`, `AUTHORIZATION_POLICY`, `AUTHORIZATION_SCOPE`, `AUTHORIZATION_SERVER`, `AUTHORIZATION_STATUS`, `MAX_PROXIED_I_AMS_PER_SECOND`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"ACKED_TRANSITIONS"`), or None for a value without one.
-
 ### PropertyIdentifier.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> PropertyIdentifier
+@classmethod
+def from_raw(cls, value: int) -> PropertyIdentifier
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### PropertyIdentifier.to_raw
 
 ```python
 def to_raw(self) -> int
 ```
+
+The raw integer value.
 
 ## ErrorClass
 
@@ -216,8 +234,8 @@ numbers and hash like them, so an int works wherever a member does, as in
 and `set_polarity_local`. A value without a name is a pseudo-member:
 `Polarity(7)` and `Polarity.from_raw(7)` both give one, equal to 7,
 with `name` None and repr `Polarity(7)`, which those calls refuse
-with VALUE\_OUT\_OF\_RANGE. A number outside 0 to 4294967295 raises
-ValueError.
+with VALUE\_OUT\_OF\_RANGE, and a member of another enum with TypeError. A
+number outside 0 to 4294967295 raises ValueError.
 
 2 constants:
 
@@ -251,7 +269,8 @@ numbers and hash like them, so an int works wherever a member does. A
 value without a name (a proprietary or unknown one) is a pseudo-member:
 `EngineeringUnits(1000)` and `EngineeringUnits.from_raw(1000)` both give one, equal to
 1000, with `name` None and repr `EngineeringUnits(1000)`. A number outside
-0 to 4294967295 raises ValueError.
+0 to 4294967295 raises ValueError. A `units` argument takes a member or
+an int, and refuses a member of another enum with TypeError.
 
 427 constants:
 
@@ -276,26 +295,33 @@ The raw integer value.
 
 ## AuditOperation
 
+`class AuditOperation(enum.IntEnum)`
+
 BACnet audit operation.
 
-Typed Audit request mappings accept standard values 0..15 and proprietary
-values 32..63. `from_raw()` remains a lossless enum-wrapper constructor;
-reserved or wider values are rejected when used in a request mapping.
+Typed Audit request mappings take the standard values 0 to 15 and vendors'
+own, 32 to 63, and refuse any other member.
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `AuditOperation` takes only
+a member: a plain int raises TypeError, and so does a member of another
+enum. A value without a name is a pseudo-member: `AuditOperation(1000)`
+and `AuditOperation.from_raw(1000)` both give one, equal to 1000, with
+`name` None and repr `AuditOperation(1000)`. A number outside 0 to
+4294967295 raises ValueError.
 
 16 constants:
 
 `READ`, `WRITE`, `CREATE`, `DELETE`, `LIFE_SAFETY`, `ACKNOWLEDGE_ALARM`, `DEVICE_DISABLE_COMM`, `DEVICE_ENABLE_COMM`, `DEVICE_RESET`, `DEVICE_BACKUP`, `DEVICE_RESTORE`, `SUBSCRIPTION`, `NOTIFICATION`, `AUDITING_FAILURE`, `NETWORK_CHANGES`, `GENERAL`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"READ"`), or None for a value without one.
-
 ### AuditOperation.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> AuditOperation
+@classmethod
+def from_raw(cls, value: int) -> AuditOperation
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### AuditOperation.to_raw
 
@@ -303,24 +329,34 @@ def from_raw(value: int) -> AuditOperation
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## EnableDisable
 
+`class EnableDisable(enum.IntEnum)`
+
 BACnet DeviceCommunicationControl enable/disable options (Clause 16.1).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `EnableDisable` takes only
+a member: a plain int raises TypeError, and so does a member of another
+enum. A value without a name is a pseudo-member: `EnableDisable(1000)`
+and `EnableDisable.from_raw(1000)` both give one, equal to 1000, with
+`name` None and repr `EnableDisable(1000)`. A number outside 0 to
+4294967295 raises ValueError.
 
 3 constants:
 
 `ENABLE`, `DISABLE`, `DISABLE_INITIATION`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"ENABLE"`), or None for a value without one.
-
 ### EnableDisable.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> EnableDisable
+@classmethod
+def from_raw(cls, value: int) -> EnableDisable
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### EnableDisable.to_raw
 
@@ -328,24 +364,35 @@ def from_raw(value: int) -> EnableDisable
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## ReinitializedState
 
+`class ReinitializedState(enum.IntEnum)`
+
 BACnet ReinitializeDevice state options (Clause 16.4).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `ReinitializedState` takes
+only a member: a plain int raises TypeError, and so does a member of
+another enum. A value without a name is a pseudo-member:
+`ReinitializedState(1000)` and `ReinitializedState.from_raw(1000)` both
+give one, equal to 1000, with `name` None and repr
+`ReinitializedState(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 8 constants:
 
 `COLDSTART`, `WARMSTART`, `START_BACKUP`, `END_BACKUP`, `START_RESTORE`, `END_RESTORE`, `ABORT_RESTORE`, `ACTIVATE_CHANGES`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"COLDSTART"`), or None for a value without one.
-
 ### ReinitializedState.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> ReinitializedState
+@classmethod
+def from_raw(cls, value: int) -> ReinitializedState
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### ReinitializedState.to_raw
 
@@ -353,24 +400,34 @@ def from_raw(value: int) -> ReinitializedState
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## Segmentation
 
+`class Segmentation(enum.IntEnum)`
+
 BACnet segmentation support options (Clause 20.1.2.4).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `Segmentation` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `Segmentation(200)` and
+`Segmentation.from_raw(200)` both give one, equal to 200, with `name`
+None and repr `Segmentation(200)`. A number outside 0 to 255 raises
+ValueError.
 
 4 constants:
 
 `SEGMENTED_BOTH`, `SEGMENTED_TRANSMIT`, `SEGMENTED_RECEIVE`, `NO_SEGMENTATION`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"SEGMENTED_BOTH"`), or None for a value without one.
-
 ### Segmentation.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> Segmentation
+@classmethod
+def from_raw(cls, value: int) -> Segmentation
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### Segmentation.to_raw
 
@@ -378,24 +435,34 @@ def from_raw(value: int) -> Segmentation
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## EventState
 
+`class EventState(enum.IntEnum)`
+
 BACnet event state enumeration (Clause 12).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `EventState` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `EventState(1000)` and
+`EventState.from_raw(1000)` both give one, equal to 1000, with `name`
+None and repr `EventState(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 6 constants:
 
 `NORMAL`, `FAULT`, `OFFNORMAL`, `HIGH_LIMIT`, `LOW_LIMIT`, `LIFE_SAFETY_ALARM`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"NORMAL"`), or None for a value without one.
-
 ### EventState.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> EventState
+@classmethod
+def from_raw(cls, value: int) -> EventState
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### EventState.to_raw
 
@@ -403,24 +470,35 @@ def from_raw(value: int) -> EventState
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## AcknowledgmentFilter
 
+`class AcknowledgmentFilter(enum.IntEnum)`
+
 GetEnrollmentSummary acknowledgment filter (Clause 13.11.1.1).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `AcknowledgmentFilter`
+takes only a member: a plain int raises TypeError, and so does a member of
+another enum. A value without a name is a pseudo-member:
+`AcknowledgmentFilter(1000)` and `AcknowledgmentFilter.from_raw(1000)`
+both give one, equal to 1000, with `name` None and repr
+`AcknowledgmentFilter(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 3 constants:
 
 `ALL`, `ACKED`, `NOT_ACKED`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"ALL"`), or None for a value without one.
-
 ### AcknowledgmentFilter.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> AcknowledgmentFilter
+@classmethod
+def from_raw(cls, value: int) -> AcknowledgmentFilter
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### AcknowledgmentFilter.to_raw
 
@@ -428,24 +506,36 @@ def from_raw(value: int) -> AcknowledgmentFilter
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## EnrollmentSummaryEventStateFilter
 
+`class EnrollmentSummaryEventStateFilter(enum.IntEnum)`
+
 GetEnrollmentSummary event-state filter (Clause 13.11.1.1).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed
+`EnrollmentSummaryEventStateFilter` takes only a member: a plain int
+raises TypeError, and so does a member of another enum. A value without a
+name is a pseudo-member: `EnrollmentSummaryEventStateFilter(1000)` and
+`EnrollmentSummaryEventStateFilter.from_raw(1000)` both give one, equal
+to 1000, with `name` None and repr
+`EnrollmentSummaryEventStateFilter(1000)`. A number outside 0 to
+4294967295 raises ValueError.
 
 5 constants:
 
 `OFFNORMAL`, `FAULT`, `NORMAL`, `ALL`, `ACTIVE`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"OFFNORMAL"`), or None for a value without one.
-
 ### EnrollmentSummaryEventStateFilter.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> EnrollmentSummaryEventStateFilter
+@classmethod
+def from_raw(cls, value: int) -> EnrollmentSummaryEventStateFilter
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### EnrollmentSummaryEventStateFilter.to_raw
 
@@ -453,24 +543,34 @@ def from_raw(value: int) -> EnrollmentSummaryEventStateFilter
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## EventType
 
+`class EventType(enum.IntEnum)`
+
 BACnet event type enumeration (Clause 12.12.6).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `EventType` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `EventType(1000)` and
+`EventType.from_raw(1000)` both give one, equal to 1000, with `name`
+None and repr `EventType(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 20 constants:
 
 `CHANGE_OF_BITSTRING`, `CHANGE_OF_STATE`, `CHANGE_OF_VALUE`, `COMMAND_FAILURE`, `FLOATING_LIMIT`, `OUT_OF_RANGE`, `CHANGE_OF_LIFE_SAFETY`, `EXTENDED`, `BUFFER_READY`, `UNSIGNED_RANGE`, `ACCESS_EVENT`, `DOUBLE_OUT_OF_RANGE`, `SIGNED_OUT_OF_RANGE`, `UNSIGNED_OUT_OF_RANGE`, `CHANGE_OF_CHARACTERSTRING`, `CHANGE_OF_STATUS_FLAGS`, `CHANGE_OF_RELIABILITY`, `NONE`, `CHANGE_OF_DISCRETE_VALUE`, `CHANGE_OF_TIMER`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"CHANGE_OF_BITSTRING"`), or None for a value without one.
-
 ### EventType.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> EventType
+@classmethod
+def from_raw(cls, value: int) -> EventType
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### EventType.to_raw
 
@@ -478,24 +578,34 @@ def from_raw(value: int) -> EventType
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## NotifyType
 
+`class NotifyType(enum.IntEnum)`
+
 BACnetNotifyType (Clause 21): whether a transition is reported as an alarm or an event.
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `NotifyType` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `NotifyType(1000)` and
+`NotifyType.from_raw(1000)` both give one, equal to 1000, with `name`
+None and repr `NotifyType(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 3 constants:
 
 `ALARM`, `EVENT`, `ACK_NOTIFICATION`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"ALARM"`), or None for a value without one.
-
 ### NotifyType.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> NotifyType
+@classmethod
+def from_raw(cls, value: int) -> NotifyType
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### NotifyType.to_raw
 
@@ -503,24 +613,34 @@ def from_raw(value: int) -> NotifyType
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## MessagePriority
 
+`class MessagePriority(enum.IntEnum)`
+
 BACnet text message priority (Clause 16.5).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `MessagePriority` takes
+only a member: a plain int raises TypeError, and so does a member of
+another enum. A value without a name is a pseudo-member:
+`MessagePriority(1000)` and `MessagePriority.from_raw(1000)` both give
+one, equal to 1000, with `name` None and repr `MessagePriority(1000)`.
+A number outside 0 to 4294967295 raises ValueError.
 
 2 constants:
 
 `NORMAL`, `URGENT`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"NORMAL"`), or None for a value without one.
-
 ### MessagePriority.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> MessagePriority
+@classmethod
+def from_raw(cls, value: int) -> MessagePriority
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### MessagePriority.to_raw
 
@@ -528,24 +648,34 @@ def from_raw(value: int) -> MessagePriority
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## VTClass
 
+`class VTClass(enum.IntEnum)`
+
 BACnet virtual terminal class for VT-Open (Clause 17.2).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `VTClass` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `VTClass(1000)` and
+`VTClass.from_raw(1000)` both give one, equal to 1000, with `name` None
+and repr `VTClass(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 7 constants:
 
 `DEFAULT_TERMINAL`, `ANSI_X3_64`, `DEC_VT52`, `DEC_VT100`, `DEC_VT220`, `HP_700_94`, `IBM_3130`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"DEFAULT_TERMINAL"`), or None for a value without one.
-
 ### VTClass.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> VTClass
+@classmethod
+def from_raw(cls, value: int) -> VTClass
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### VTClass.to_raw
 
@@ -553,24 +683,35 @@ def from_raw(value: int) -> VTClass
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## LifeSafetyOperation
 
+`class LifeSafetyOperation(enum.IntEnum)`
+
 BACnet life safety operation codes (Clause 12.15.13, Table 12-54).
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `LifeSafetyOperation` takes
+only a member: a plain int raises TypeError, and so does a member of
+another enum. A value without a name is a pseudo-member:
+`LifeSafetyOperation(1000)` and `LifeSafetyOperation.from_raw(1000)`
+both give one, equal to 1000, with `name` None and repr
+`LifeSafetyOperation(1000)`. A number outside 0 to 4294967295 raises
+ValueError.
 
 10 constants:
 
 `NONE`, `SILENCE`, `SILENCE_AUDIBLE`, `SILENCE_VISUAL`, `RESET`, `RESET_ALARM`, `RESET_FAULT`, `UNSILENCE`, `UNSILENCE_AUDIBLE`, `UNSILENCE_VISUAL`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"NONE"`), or None for a value without one.
-
 ### LifeSafetyOperation.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> LifeSafetyOperation
+@classmethod
+def from_raw(cls, value: int) -> LifeSafetyOperation
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### LifeSafetyOperation.to_raw
 
@@ -578,30 +719,42 @@ def from_raw(value: int) -> LifeSafetyOperation
 def to_raw(self) -> int
 ```
 
+The raw integer value.
+
 ## Reliability
+
+`class Reliability(enum.IntEnum)`
 
 BACnet reliability (Clause 12), for `BACnetServer.set_reliability_local`.
 
-Vendor values run from 64 to 65535; use `Reliability.from_raw(n)` for one.
+Vendors' own values run from 64 to 65535.
+
+An `enum.IntEnum` (#2930): members are ints, compare equal to their
+numbers and hash like them. An argument typed `Reliability` takes only a
+member: a plain int raises TypeError, and so does a member of another enum.
+A value without a name is a pseudo-member: `Reliability(1000)` and
+`Reliability.from_raw(1000)` both give one, equal to 1000, with `name`
+None and repr `Reliability(1000)`. A number outside 0 to 4294967295
+raises ValueError.
 
 25 constants:
 
 `NO_FAULT_DETECTED`, `NO_SENSOR`, `OVER_RANGE`, `UNDER_RANGE`, `OPEN_LOOP`, `SHORTED_LOOP`, `NO_OUTPUT`, `UNRELIABLE_OTHER`, `PROCESS_ERROR`, `MULTI_STATE_FAULT`, `CONFIGURATION_ERROR`, `COMMUNICATION_FAILURE`, `MEMBER_FAULT`, `MONITORED_OBJECT_FAULT`, `TRIPPED`, `LAMP_FAILURE`, `ACTIVATION_FAILURE`, `RENEW_DHCP_FAILURE`, `RENEW_FD_REGISTRATION_FAILURE`, `RESTART_AUTO_NEGOTIATION_FAILURE`, `RESTART_FAILURE`, `PROPRIETARY_COMMAND_FAILURE`, `FAULTS_LISTED`, `REFERENCED_OBJECT_FAULT`, `MULTI_STATE_OUT_OF_RANGE`
 
-Properties:
-
-- `name: str | None`: The constant's name (`"NO_SENSOR"`), or None for a value without one.
-
 ### Reliability.from_raw
 
 ```python
-@staticmethod
-def from_raw(value: int) -> Reliability
+@classmethod
+def from_raw(cls, value: int) -> Reliability
 ```
+
+The member for `value`; a pseudo-member when it has no name.
 
 ### Reliability.to_raw
 
 ```python
 def to_raw(self) -> int
 ```
+
+The raw integer value.
 <!-- generated:end -->

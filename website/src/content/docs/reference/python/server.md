@@ -3381,6 +3381,7 @@ Get the DeviceCommunicationControl state.
 
 Returns `EnableDisable.ENABLE` or `EnableDisable.DISABLE_INITIATION`;
 the server refuses the deprecated `DISABLE`, so it never reports it.
+ENABLE is 0 and so false: compare with the members.
 Raises RuntimeError before start and after stop.
 
 ### BACnetServer.cov_counters

@@ -88,7 +88,7 @@ async def round_trip(rb):
             results = await asyncio.wait_for(
                 client.read_property_multiple(address, [(ai, [(pv, None), (name, None)])]), 10)
             got = {r["property_id"]: r["value"] for r in results[0]["results"]}
-            print(f"ReadPropertyMultiple AI 1: {[(str(k), getattr(v, 'value', v)) for k, v in got.items()]}")
+            print(f"ReadPropertyMultiple AI 1: {[(repr(k), getattr(v, 'value', v)) for k, v in got.items()]}")
             if got.get(pv) is None or got[pv].value != 22.5 or got.get(name) is None \
                     or got[name].value != "Zone temperature":
                 raise SystemExit(f"ReadPropertyMultiple returned {results!r}")

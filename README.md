@@ -214,7 +214,7 @@ async def main():
             if notification.kind != "object":
                 continue  # a CovNotificationMultiple (a notification about several objects)
             for change in notification.values:
-                print(change["property_id"], change["value"].value)
+                print(repr(change["property_id"]), change["value"].value)
             break
 
 

@@ -214,6 +214,24 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.peer.ask(address, 3, S.WARMSTART), ack(3))
         await self.run_server(owner, exchange)
 
+    async def test_a_pair_of_other_enums_is_no_answer(self):
+        # Every member is an int, so only its class tells a swapped pair (#2930).
+        answers = iter([
+            (ErrorCode.CONFIGURATION_IN_PROGRESS, ErrorCode.CONFIGURATION_IN_PROGRESS),
+            (ErrorClass.DEVICE, ErrorClass.PROPERTY),
+            (ObjectType.ANALOG_INPUT, 2),
+            (0, 2),  # plain ints still name the pair
+        ])
+        owner = server(on_reinitialize=lambda request: next(answers))
+
+        async def exchange(address):
+            for invoke in (1, 2, 3):
+                self.assertEqual(await self.peer.ask(address, invoke, S.COLDSTART),
+                                 error(invoke, *SERVICES_OTHER))
+            self.assertEqual(await self.peer.ask(address, 4, S.COLDSTART),
+                             error(4, *CONFIGURATION_IN_PROGRESS))
+        await self.run_server(owner, exchange)
+
     async def test_an_async_handler_is_refused_without_a_never_awaited_warning(self):
         ran = []
 

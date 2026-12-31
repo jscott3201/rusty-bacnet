@@ -420,7 +420,7 @@ class LifetimeTests(Lab):
             await self.device_restarts()
             await watch.read_again()
             await brought(first, lambda update: update.restarted is not None)
-            self.assertCountEqual(lines, [(*point[:2], said) for point in first])
+            self.assertCountEqual(lines, [(point[0], repr(point[1]), said) for point in first])
             # Points of an object there, added since, have counts of their own.
             await watch.add([*elements, later[2][:2]])
             await brought(later, lambda u: u.value is not None and u.restarted is None)
@@ -428,7 +428,7 @@ class LifetimeTests(Lab):
             await watch.read_again()
             told = [*first, *later]
             await until(lambda: len(lines) == 7, 15)
-            self.assertCountEqual(lines[2:], [(*point[:2], said) for point in told])
+            self.assertCountEqual(lines[2:], [(point[0], repr(point[1]), said) for point in told])
             for _ in range(3):
                 updates.clear()
                 await watch.read_again()
