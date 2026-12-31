@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use bacnet_device_core::write::local::LocalCommandSource;
-use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_services::read_property::ReadPropertyRequest;
+use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use insta::assert_snapshot;
 use ratatui::crossterm::event::KeyCode;
@@ -284,27 +285,49 @@ fn requests_in(
 /// sent one small read after each wait (#3188): 2 s doubling to a minute,
 /// each taking its 2 s timeout more. Each fourth goes with all the client's
 /// attempts, four, as the device may have got slow, and the others once.
-/// Looked at from 40 s on, once the question is over that its answer to the
-/// hub's Who-Is cues, which has retries.
+///
+/// It still answers the hub's Who-Is, again and again. That cues a read of
+/// its restart time, with all the attempts, at a wait of its own: a minute
+/// after the first and two after the second, and none in between (#3233).
+/// Looked at from 40 s on, once the first of these is over.
 fn probed_alone(site: &Site, from: tokio::time::Instant, to: tokio::time::Instant) {
     let from = from + Duration::from_secs(40);
     let all = requests_in(site, 100, None, from, to);
-    let sent = site.hub.requests_to(&[10, 0, 0, 100, 0xBA, 0xC0]);
+    let sent = site.hub.requests_to(&LAB_MAC);
     let reads = sent
         .into_iter()
-        .filter(|(service, at)| *service == READ_PROPERTY && *at >= from && *at < to);
-    // The frames of each probe: a retry follows after the timeout.
-    let mut probes: Vec<usize> = Vec::new();
-    let mut last = None;
-    for (_, at) in reads {
-        match probes.last_mut() {
-            Some(frames) if last == Some(at - Duration::from_secs(2)) => *frames += 1,
-            _ => probes.push(1),
+        .filter(|(service, _)| *service == READ_PROPERTY);
+    let bodies = site
+        .hub
+        .bodies_to(&LAB_MAC, ConfirmedServiceChoice::READ_PROPERTY);
+    // When each probe went, or each read of the restart time, and its frames:
+    // a retry follows after the timeout.
+    let mut probes: Vec<(tokio::time::Instant, usize)> = Vec::new();
+    let mut times = Vec::new();
+    for ((_, at), body) in reads.zip(bodies) {
+        if at < from || at >= to {
+            continue;
         }
-        last = Some(at);
+        let property = ReadPropertyRequest::decode(&body)
+            .unwrap()
+            .property_identifier;
+        let these = match property {
+            PropertyIdentifier::TIME_OF_DEVICE_RESTART => &mut times,
+            _ => &mut probes,
+        };
+        match these.last_mut() {
+            Some((first, frames)) if at - *first == Duration::from_secs(2) * *frames as u32 => {
+                *frames += 1;
+            }
+            _ => these.push((at, 1)),
+        }
     }
-    assert_eq!(probes.iter().sum::<usize>(), all, "no poll");
-    assert_eq!(probes, [4, 1, 1, 1, 4]);
+    let frames = |these: &[(_, usize)]| these.iter().map(|(_, n)| *n).collect::<Vec<_>>();
+    let (sent, reads) = (frames(&probes), frames(&times));
+    assert_eq!(sent.iter().chain(&reads).sum::<usize>(), all, "no poll");
+    assert_eq!(sent, [4, 1, 1, 1, 4]);
+    assert_eq!(reads, [4, 4], "the restart time");
+    assert_eq!(times[1].0 - times[0].0, Duration::from_secs(120));
 }
 
 /// Four devices without COV: every row is polled by RPM, and over 30 s the
@@ -527,3 +550,6 @@ mod initial_retry;
 
 #[path = "watch_flags.rs"]
 mod flags;
+
+#[path = "watch_restarts.rs"]
+mod restarts;

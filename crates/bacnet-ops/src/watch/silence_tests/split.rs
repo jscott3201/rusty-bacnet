@@ -150,7 +150,7 @@ async fn a_poll_asked_again_without_the_question_is_one_miss() {
         let case = Case::start(32, values(), requests).await;
         let leases = case.watch(32);
         let all: Vec<&Lease> = leases.iter().collect();
-        tokio::time::sleep(EVERY / 2).await;
+        polled_once().await;
         let from = Instant::now();
         case.lab.unnamed(|unnamed| {
             unnamed.polls = Some(Failure::BUSY);
@@ -201,7 +201,7 @@ async fn a_miss_halves_the_size_alone(requests: Requests) {
         case.lab.rest();
         let leases = case.watch(inputs);
         let all: Vec<&Lease> = leases.iter().collect();
-        tokio::time::sleep(EVERY / 2).await;
+        polled_once().await;
         let what = format!("{requests:?} {inputs}");
         let from = Instant::now();
         drops(&case, (1..=inputs, 8));
@@ -350,7 +350,7 @@ async fn is_tested_an_hour_later(requests: Requests) {
         case.lab.rest();
         let leases = case.watch(32);
         let all: Vec<&Lease> = leases.iter().collect();
-        tokio::time::sleep(EVERY / 2).await;
+        polled_once().await;
         let what = format!("{requests:?}, then {most:?}");
         drops(&case, (17..=32, 4));
         live(&all, finding(&case, 6)).await;
@@ -368,7 +368,8 @@ async fn is_tested_an_hour_later(requests: Requests) {
         assert!(oldest <= EVERY + case.one * late + TICK, "{oldest:?}");
         let gone = case.lab.lost(from);
         assert_eq!(gone.len(), lost * attempts as usize, "{what}: {gone:?}");
-        assert_eq!(case.lab.sent(RP, from), 0, "{what}");
+        let timed = case.lab.timed(from).len();
+        assert_eq!((case.lab.sent(RP, from), timed), (1, 1), "{what}");
         assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None, "{what}");
         costs(&case, &all, (normal, 0), &what).await;
         drop(leases);
@@ -473,13 +474,14 @@ async fn a_split_is_one_hubs_own() {
         let case = Case::start(32, values(), requests).await;
         let leases = case.watch(32);
         let all: Vec<&Lease> = leases.iter().collect();
-        tokio::time::sleep(EVERY / 2).await;
+        polled_once().await;
         let tries = usize::from(requests.1) + 1;
         drops(&case, (17..=32, 8));
         live(&all, finding(&case, 2)).await;
         costs(&case, &all, (3, 0), "the first").await;
 
-        // Its one request is dropped beside those of the other hub.
+        // Its one request is dropped beside those of the other hub: the first
+        // time it asks for the time of restart too, and that teaches nothing.
         let from = Instant::now();
         let other = Hub::new(case.lab.client.clone(), values()).unwrap();
         let points = (17..=32).map(|n| (case.lab.object(ai(n)), PointOptions::default()));
@@ -487,7 +489,7 @@ async fn a_split_is_one_hubs_own() {
         tokio::time::sleep(2 * TICK).await;
         let both: Vec<&Lease> = leases.iter().chain(&more).collect();
         live(&both, 2 * finding(&case, 2)).await;
-        assert_eq!(case.lab.lost(from).len(), 2 * tries, "{requests:?}");
+        assert_eq!(case.lab.lost(from).len(), 3 * tries, "{requests:?}");
         assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
         let from = Instant::now();
         live(&both, LOOK).await;

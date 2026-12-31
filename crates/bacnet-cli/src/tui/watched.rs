@@ -136,6 +136,13 @@ pub(crate) enum WatchEvent {
         /// The units as text, when the object has them.
         units: Option<String>,
     },
+    /// The device of a row restarted.
+    Restarted {
+        /// The row.
+        row: RowId,
+        /// When the list came to know of it.
+        at: Instant,
+    },
     /// New values, oldest first per row.
     Samples(Vec<(RowId, Sample)>),
     /// The counters changed.

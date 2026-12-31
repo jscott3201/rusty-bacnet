@@ -596,9 +596,64 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   client's request rate as polls do; calls made before a read goes share it, and
   the next polls are counted from it. A silent device is probed at most every
   10 s for calls, and so is a device that answers for another `instance` than
-  the watch's, whose points start again once the right one is back. An
-  application that never stops calling has its devices polled without a pause
-  between, so call when a person asks and not in a loop.
+  the watch's, whose points start again once the right one is back. Whether the
+  device restarted is asked too (see the next points), in the same request if the
+  device gives its restart time there. If not, as with one that takes no
+  ReadPropertyMultiple, the call is a cue: the time is read alone once the wait
+  since the last such read is over, 60 s at first and longer while the time
+  stays the same, up to the lifetime. So a restart may be told that much after
+  the values. But a device is asked once an hour, and no call has it asked
+  sooner, if it answered the time with an error, if it fails a request that has
+  the time in it or finds it too large, but answers the same without it, or if
+  it left two requests for the time in a row unanswered, whether they had other
+  values in them or not. One that had is enough if the device never gave the
+  time with other values. Watches with different settings share nothing of what
+  they find, so call this on one that only subscribes when another, or anything
+  else, saw the device restart. An application that never stops calling has its
+  devices polled without a pause between, so call when a person asks and not in
+  a loop.
+- A device that restarted may have lost what was commanded, and its
+  subscriptions (#3233). Once the watch finds the restart, each point of the
+  device has an update with `.restarted` set, a `WatchRestart` with `.count`,
+  `.timestamp`, `.told_by` and `.at`, and the subscribed ones are subscribed
+  again. `.restarted` stays set in every later update, so don't act on its being
+  set: act on a `.count` that differs from the last one seen for the point, and
+  keep that. A point that another watch with the same settings holds already
+  comes with the last restart found for it, if there was one: take that count as
+  the first to compare with, and act on it only if you commanded something there
+  before its `.timestamp`.
+- To find a restart the watch has to ask: it goes by the device's
+  Time_Of_Device_Restart alone. It reads that as the first point is subscribed,
+  after the device announced itself or sent a restart notification, after
+  `read_again`, and a minute after a restart. An announcement alone tells
+  nothing, as any station can send one, and has the time read at most once a
+  minute, then less often. Each poll asks too, if the device takes
+  ReadPropertyMultiple and gives the time in it, and says which device it is
+  when it is asked, or the watch names its `instance`. The polls of any other
+  device never ask. The restarts of a device that is asked once an hour (see
+  `read_again` above) are told up to an hour late, and two in that hour as one.
+  **A device whose points are all subscribed isn't polled. If it restarts and
+  doesn't announce that, the watch tells nothing** until one of those has it
+  ask. Call `read_again` when the application has its own reason to doubt the
+  device. If the device's polls ask, a watch with `subscribe=False` finds the
+  restart with its next poll. Don't use that for any other device: as nothing is
+  subscribed the time isn't read at the start either, so the first announcement
+  or call only teaches it, and a restart before that is never told. The points
+  are subscribed again at their renewal in any case.
+- A device that takes ReadPropertyMultiple may refuse to say which device it is.
+  In a watch without its `instance` that refusal counts for the restart time
+  too, as a poll or a call asks for both together: for an hour after it no
+  announcement and no call has the time read. So give the watch the `instance`,
+  and its polls ask. Or leave all of the device's points subscribed: the
+  restarts that it announces are told then, unless you called `read_again`
+  within the hour before.
+- Some restarts can't be told, and the points are subscribed again at their
+  renewal: those of a device without that property, or without a clock that
+  moves. A device whose restart time moves by itself, as it works it out anew for
+  each answer, is taken to have restarted at the first four such changes. Then
+  the watch reads the time once an hour and tells nothing until two of those
+  readings agree. A device that corrects its restart time once its clock was set
+  tells of one restart too many.
 - The watch never ends on its own, not even with every point removed. It
   ends on `close()` (or leaving `async with`), when the object goes away,
   or on the client's `stop()`, whichever comes first: a step then raises
@@ -682,6 +737,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 | `.address` | `str` | Where the point is watched now, as `device()` reads back: for a following watch, where its device answers now |
 | `.instance` | `int \| None` | The device's instance, when known |
 | `.moved` | `WatchMove \| None` | A following watch's latest move (`.from_`, `.to`, `.timestamp`, `.count`); None before any, and for a watch of one address |
+| `.restarted` | `WatchRestart \| None` | The latest restart of the device the watch found (`.count`, `.timestamp`, `.told_by`, `.at`), set from then on: a `.count` other than the last one seen tells a new one. None before any, and from a device whose restarts can't be told |
 | `.object_id`, `.property_id`, `.array_index` | `ObjectIdentifier`, `PropertyIdentifier`, `int \| None` | The point: Present_Value for one named by its object alone |
 | `.state` | `str` | `"starting"`, `"subscribed"`, `"polled"`, `"unreachable"` or `"gone"` (a watch of one address only). A device with none of its points polled is sent nothing between renewals, so a subscribed point shows its silence at the next one. `"subscribed"` and `"polled"` say that the last request was answered, not how old the value is: compare `.timestamp` with the poll interval |
 | `.why` | `WatchReason \| None` | Why the point isn't subscribed, or, for a subscribed one, why it is `"unreachable"`; None while `"subscribed"` or `"starting"` |
@@ -719,6 +775,18 @@ Where a following watch's device moved, as the watch took it: `.from_`
 now), `.timestamp` (POSIX seconds) and `.count` (the moves the watch has
 taken for the point, this one included: compare it to tell a new move).
 Addresses read as `device()` reads them back.
+
+#### `WatchRestart`
+
+A restart of a watched point's device, as the watch took it: `.count` (the
+restarts the watch has taken for the point, this one included: one that differs
+from the last one seen tells a new restart), `.timestamp` (when the watch learnt
+of it, POSIX seconds), `.told_by` and `.at` (a `BACnetTimeStamp`: when it was as
+the device says itself, by its own clock, which may be wrong, or as a sequence
+number). `.told_by` is what made the watch look: `"poll"` (nothing but the watch
+itself: a poll, a read that `read_again()` asked for, or one that goes by itself
+later), `"i-am"`, `"restart-notification"`, or `"other"` for one this version
+doesn't name.
 
 ### Writing
 

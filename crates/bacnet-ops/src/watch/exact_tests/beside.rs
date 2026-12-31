@@ -316,7 +316,11 @@ async fn one_that_got_slow_is_found_within_the_hour() {
         let from = Instant::now();
         seen.after(600).await;
         let sent = bench.sent(from);
-        let times = |one| probes(&sent, one).into_iter().map(|(_, times)| times);
+        // The first may have been under way.
+        let times = |one| {
+            let probes = probes(&sent, one).into_iter().skip(1);
+            probes.map(|(_, times)| times)
+        };
         assert!(times(SILENT).count() > 5 && times(SILENT).all(|times| times == 2));
         assert!(times(SILENT + 1).count() > 5 && times(SILENT + 1).all(|times| times == 1));
         bench.meets(slowly);

@@ -258,12 +258,12 @@ impl Bus {
     }
 
     /// Station `n` answers a ReadProperty of its Device object's
-    /// Time_Of_Device_Restart with `time` (an Unsigned, which tests compare),
-    /// or as its server does, which has none, for `None`.
+    /// Time_Of_Device_Restart with `time`, a sequence number, or as its server
+    /// does, which has none, for `None`.
     pub(crate) fn restart_time(&self, n: u8, time: Option<u8>) {
         let mut times = self.restart_times.lock().unwrap();
         match time {
-            Some(time) => times.insert(n, vec![0x21, time]),
+            Some(time) => times.insert(n, vec![0x19, time]),
             None => times.remove(&n),
         };
     }

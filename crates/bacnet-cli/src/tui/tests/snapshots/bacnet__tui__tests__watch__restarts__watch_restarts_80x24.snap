@@ -1,0 +1,33 @@
+---
+source: crates/bacnet-cli/src/tui/tests/watch_restarts.rs
+expression: text
+---
+" Device 100 restarted: commands may be lost.  x remove  Esc back  ? help  q quit"
+" 2 devices restarted, commands may be lost: 101, 100    Esc back  ? help  q quit"
+" bacnet | 1 2 [3 Watch] 4 7 | BIP | up | READ-ONLY | COV 4 | drop 0      ? help "
+"┌ Watch (4) | COV 4 | requests 0.1/s ──────────────────────────────────────────┐"
+"│Device Object         Name        Value   Flags           Source Age Trend    │"
+"│100    analog-input 1 Zone Temp   72.5 °F RST ALM FLT OOS COV    4s  ▄▄▄▄▄    │"
+"│100    analog-input 2 Outside Air 51 °F   RST             COV    28s ▄▄▄▄     │"
+"│101    analog-input 1 Zone Temp   72.5 °F RST ALM FLT OOS COV    26s ▄▄▄▄▄    │"
+"│101    analog-input 2 Outside Air 51 °F   RST             COV    26s ▄▄▄▄     │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│ COV, lifetime 300 s, renewed before it runs out · analog-input 1, Zone Temp  │"
+"│ restart of device 100 noticed 28s ago: commands may be lost                  │"
+"└──────────────────────────────────────────────────────────────────────────────┘"
+" x remove  :watch DEV OBJ  Esc back  ? help  q quit                             "
+
+device 100 restarted (seq 2, as it says itself)
+device 101 restarted (seq 2, as it says itself)

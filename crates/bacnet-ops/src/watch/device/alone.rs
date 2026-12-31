@@ -35,7 +35,8 @@
 //! first, all in one job. Then there are two turns, so that many of one kind
 //! don't keep the other waiting. One turn is the silent points'. The other is
 //! that of what the polls leave out, ask in two or in smaller requests: the
-//! properties, the question, the test of the request size
+//! properties, the question, the device's time of restart
+//! ([`restarts`](super::restarts)), the test of the request size
 //! ([`Client::take_size_test`]) and those of points asked in two ([`splits`]).
 //! Whatever comes of the ask, the next goes an interval later at the earliest.
 //!
@@ -287,6 +288,8 @@ enum LeftOut {
     Size,
     /// That of points asked in two.
     Split,
+    /// The device's time of restart ([`restarts`](super::restarts)).
+    Time,
     /// The question, or a property.
     Ask(Purpose, Ask<u32>),
 }
@@ -387,6 +390,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let due = [
             self.size_due().map(|due| (due, LeftOut::Size)),
             self.split_due().map(|due| (due, LeftOut::Split)),
+            self.time_due().map(|due| (due, LeftOut::Time)),
             self.line.name_due().map(|due| (due, name())),
             self.mute_due(),
         ];
@@ -396,6 +400,7 @@ impl<T: TransportPort + 'static> Device<T> {
         due.into_iter().find_map(|(_, one)| match one {
             LeftOut::Size => self.size_job(at, soon),
             LeftOut::Split => self.split_job(at),
+            LeftOut::Time => self.time_job(),
             LeftOut::Ask(purpose, ask) => Some(self.alone_job(purpose, vec![ask], at)),
         })
     }
@@ -511,7 +516,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// something else. With none to read, nothing waits. They are counted
     /// from when the ask goes: it may wait long for its turn behind a
     /// router.
-    fn fitting(&self, at: Instant, bounds: RangeInclusive<NonZeroU8>) -> Attempts {
+    pub(super) fn fitting(&self, at: Instant, bounds: RangeInclusive<NonZeroU8>) -> Attempts {
         if !self.reads_any() {
             return Attempts::Most(*bounds.end());
         }

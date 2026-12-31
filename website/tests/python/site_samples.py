@@ -343,6 +343,7 @@ SAMPLES: dict[str, object] = {
     "guides/observe-changes.md::bacnet subscribe 192.168.1.100 ai:1 --lifetime 300": Run(DEVICE, (
         Expect(0, ("Subscribed to ANALOG_INPUT:1", r'"type":"cov"', r'"PRESENT_VALUE":"72\.5"'), stop=True),
     )),
+    "guides/observe-changes.md::seen = {}": Covered(("crates/rusty-bacnet/tests/test_watch.py",)),
     "guides/safe-writes.md::bacnet readm 192.168.1.100 av:1 object-name,units,pv": Run(DEVICE, (
         ok("Zone Setpoint", r"degrees-fahrenheit", r'"value": 64', "PRESENT_VALUE"),
         ok("PRIORITY_ARRAY", r'"value": "\[null(, null){15}\]"'),

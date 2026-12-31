@@ -6,7 +6,7 @@ use bacnet_encoding::npdu::{decode_npdu, encode_npdu};
 use bacnet_encoding::primitives::encode_app_object_id;
 use bacnet_services::rpm::{ReadAccessResult, ReadPropertyMultipleACK};
 use bacnet_transport::port::ReceivedNpdu;
-use bacnet_types::enums::ObjectType;
+use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bytes::BytesMut;
 
 use super::link::is_ack_of;
@@ -48,19 +48,31 @@ pub(super) fn rpm(quirks: &Quirks, mut npdu: ReceivedNpdu) -> ReceivedNpdu {
     npdu
 }
 
-/// The device's own row, if `results` start with it, names it `instance`: it
-/// was asked which it is by the wildcard instance.
-fn name(results: &mut [ReadAccessResult], instance: u32) {
-    let first = results.first_mut();
-    let device =
-        |of: &&mut ReadAccessResult| of.object_identifier.object_type() == ObjectType::DEVICE;
-    let Some(first) = first.filter(device) else {
-        return;
+/// The rows of an answer that asked the device for itself by the wildcard
+/// instance: the question which it is, and before that its time of restart,
+/// if a poll had it (#3233).
+pub(super) fn own(results: &mut [ReadAccessResult]) -> &mut [ReadAccessResult] {
+    let question = |result: &ReadAccessResult| {
+        let of_device = result.object_identifier.object_type() == ObjectType::DEVICE;
+        let mut asked = result.list_of_results.iter();
+        of_device && asked.any(|of| of.property_identifier == PropertyIdentifier::OBJECT_IDENTIFIER)
     };
-    first.object_identifier = oid(ObjectType::DEVICE, instance);
-    for element in &mut first.list_of_results {
+    let end = results.iter().take(2).position(question);
+    &mut results[..end.map_or(0, |at| at + 1)]
+}
+
+/// The device's [`own`] rows of `results` name it `instance`.
+fn name(results: &mut [ReadAccessResult], instance: u32) {
+    for row in own(results) {
+        row.object_identifier = oid(ObjectType::DEVICE, instance);
         let mut value = BytesMut::new();
-        encode_app_object_id(&mut value, &first.object_identifier);
-        element.property_value = element.property_value.is_some().then(|| value.freeze());
+        encode_app_object_id(&mut value, &row.object_identifier);
+        let named = row.list_of_results.iter_mut().filter(|of| {
+            of.property_identifier == PropertyIdentifier::OBJECT_IDENTIFIER
+                && of.property_value.is_some()
+        });
+        for element in named {
+            element.property_value = Some(value.clone().freeze());
+        }
     }
 }
