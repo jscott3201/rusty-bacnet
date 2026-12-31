@@ -1,6 +1,7 @@
 //! The refusal record a one-shot write makes before any runtime is built
 //! (#2979): written on a thread and a runtime of its own, or, when it
-//! can't be, the reason, which the refusal carries.
+//! can't be, the reason, which the refusal carries. And how a value shows
+//! in the confirmation (#3002).
 
 use super::*;
 
@@ -38,4 +39,19 @@ fn a_refusal_is_recorded_before_any_runtime_or_says_why_not() {
     let no_log = Desk::open(None, context(), Origin::cli("ops"));
     let why = recorded_now(no_log, caller(), json!({})).unwrap_err();
     assert!(why.contains("no audit log is open"), "{why}");
+}
+
+/// A value is cut to the columns its label leaves of 80, counted as a
+/// terminal draws them (two Arabic letters that join take two), so its
+/// line never wraps; two values that show alike only once cut so say so.
+#[test]
+fn a_value_keeps_to_its_line() {
+    let text = format!("\"{}\"", "w".repeat(68));
+    assert_eq!(shown(&text, 10), text, "70 columns");
+    let over = format!("\"{}\"", "w".repeat(69));
+    assert_eq!(shown(&over, 10), format!("\"{}…", "w".repeat(68)));
+    let arabic = "\u{644}\u{627}".repeat(40);
+    assert_eq!(shown(&arabic, 10).chars().count(), 70);
+    let wide = "\u{4e2d}".repeat(40);
+    assert_eq!(shown(&wide, 10).chars().count(), 35, "34 wide and the mark");
 }

@@ -5,7 +5,7 @@
 use bacnet_ops::label::object_label;
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::desk::Sent;
-use bacnet_tool::safety::{Stored, text};
+use bacnet_tool::safety::text;
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -174,41 +174,47 @@ fn value_text(text: &str) -> String {
     }
 }
 
-/// The line under a change whose two values show alike in the dialog
-/// though their bytes differ (#2985).
-fn unshown(a: &Stored, b: &Stored, theme: &Theme) -> Option<Line<'static>> {
-    text::differs_unshown(a, b, value_text)
-        .then(|| Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn()))
+/// How a value that follows a label of so many columns shows on a line
+/// `width` columns wide: cleaned, and cut so that the line never wraps and
+/// no part of a value starts one (#3002).
+fn on_a_line(width: u16) -> impl Fn(&str, usize) -> String {
+    move |text, label| super::ellipsize(&value_text(text), usize::from(width).saturating_sub(label))
 }
 
-fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
+/// The line before two values that show alike in the dialog though they
+/// differ (#2985): before them, so that a page cut short still shows it.
+fn unshown(theme: &Theme) -> Line<'static> {
+    Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn())
+}
+
+/// One write, `width` columns wide: its target, whose slot it takes, then
+/// each value on a line of its own (#3002).
+fn item_lines(item: &Planned, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    let shown = on_a_line(width);
     let mut lines = vec![Line::styled(item.label(), theme.accent())];
-    let before = item.before.as_ref().map(|b| value_text(&b.text));
-    let after = value_text(&item.value.text);
     if let Some(priority) = item.priority {
-        let slot = match (item.occupancy, &before) {
-            (Occupancy::Empty, _) => "empty".to_string(),
-            (Occupancy::Ours, Some(text)) => format!("{text} (our earlier write)"),
-            (_, Some(text)) => format!("{text} (another commander's)"),
-            (_, None) => "?".into(),
+        let slot = match (item.occupancy, &item.before) {
+            (Occupancy::Empty, _) => "empty",
+            (Occupancy::Ours, Some(_)) => "our earlier write",
+            (_, Some(_)) => "another commander's",
+            (_, None) => "?",
         };
-        lines.push(Line::raw(format!("  slot {priority}: {slot} -> {after}")));
-    } else {
-        lines.push(Line::raw(format!(
-            "  value: {} -> {after}",
-            before.as_deref().unwrap_or("?"),
-        )));
+        lines.push(Line::raw(format!("  slot {priority}: {slot}")));
     }
-    lines.extend((item.before.as_ref()).and_then(|b| unshown(b, &item.value, theme)));
+    if text::item_differs_unshown(item, &shown) {
+        lines.push(unshown(theme));
+    }
+    let now = match (&item.before, item.occupancy, item.priority) {
+        (Some(before), ..) => before.text.as_str(),
+        (None, Occupancy::Empty, Some(_)) => "NULL",
+        (None, ..) => "?",
+    };
+    lines.extend(text::pair(text::WRITE, [now, &item.value.text], &shown).map(Line::raw));
     match &item.effect {
-        Effect::Changes { from, to } => lines.push(Line::styled(
-            format!(
-                "  Present_Value will change: {} -> {}",
-                value_text(from),
-                value_text(to)
-            ),
-            theme.warn(),
-        )),
+        Effect::Changes { from, to } => lines.extend(
+            text::pair(text::PRESENT_VALUE, [from, to], &shown)
+                .map(|line| Line::styled(line, theme.warn())),
+        ),
         Effect::Unchanged {
             held_by: Some(slot),
         } => lines.push(Line::raw(format!(

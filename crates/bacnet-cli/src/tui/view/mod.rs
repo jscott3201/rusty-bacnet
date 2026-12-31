@@ -287,9 +287,12 @@ pub(super) fn text_width(text: &str) -> usize {
 }
 
 /// `text` cut to at most `width` columns, ending in `…` when it was cut.
-pub(super) fn ellipsize(text: &str, width: usize) -> String {
+/// Counted a grapheme at a time, as it is drawn and wrapped: a string's
+/// own width can be less (an Arabic ligature's), which would let a line
+/// wrap (#3002).
+pub(crate) fn ellipsize(text: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    if text_width(text) <= width {
+    if text.graphemes(true).map(text_width).sum::<usize>() <= width {
         return text.to_string();
     }
     let mut out = String::new();

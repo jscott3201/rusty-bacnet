@@ -1450,11 +1450,15 @@ the grammar takes it, so a name copied from a Who-Has title (`"Fan\u{9}1"`)
 finds the name it shows; one the grammar refuses keeps the bar's rules.
 
 Before every write the TUI reads the object's priority array, Present_Value,
-Relinquish_Default and Out_Of_Service, then shows a preview: the old and new
-slot or property value, who holds the slot (empty, our earlier write, or
-another commander, whose value the write replaces without telling them), and
-whether Present_Value will change; a write at a weaker priority than the one in
-control won't change it. The preview then asks for a confirmation that depends
+Relinquish_Default and Out_Of_Service, then shows a preview: who holds the slot (empty, our
+earlier write, or another commander, whose value the write replaces without
+telling them), the old and new slot or property value, and whether
+Present_Value will change; a write at a weaker priority than the one in
+control won't change it. Each value has a line of its own after its label
+(#3002): `now:` and `writes:`, `Present_Value now:` and
+`Present_Value will be:`, and in a revert `before:` and `after:`. A value
+longer than its line is cut and ends in `…`; when two values look the same
+only because of that, a line above them says so. The preview then asks for a confirmation that depends
 on the tier:
 
 | Tier | Changes | Confirm with |

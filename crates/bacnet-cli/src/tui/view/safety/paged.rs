@@ -7,6 +7,7 @@
 //! them out of view; the app takes the confirming key only once every
 //! page has been drawn ([`Pages`](crate::tui::app::safety::pages::Pages)).
 
+use bacnet_tool::safety::text;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -14,7 +15,7 @@ use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
 use super::super::{Theme, centered};
 use super::{item_lines, request_lines, write_head};
-use super::{marks, text_lines, unshown, value_text, written_by};
+use super::{marks, on_a_line, text_lines, unshown, written_by};
 use crate::tui::app::App;
 use crate::tui::app::safety::pages::{Dialog, Page, Seen};
 use crate::tui::safety::Change;
@@ -40,7 +41,7 @@ pub(super) fn confirmation(
         Change::Write(preview) => {
             head.push(write_head(preview, app.style));
             (preview.items.iter())
-                .map(|item| item_lines(item, theme))
+                .map(|item| item_lines(item, text_width(area), theme))
                 .collect()
         }
         Change::Device(request) => vec![request_lines(request, app.style, theme)],
@@ -68,7 +69,7 @@ pub(super) fn light(frame: &mut Frame, area: Rect, app: &App, notice: Option<&st
         None => Vec::new(),
     };
     head.push(Line::raw(format!(
-        "Revert {} change(s), newest first, each read first. Each sends:",
+        "Revert {} change(s), newest first, each read first. Each sends `after`:",
         ledger.len()
     )));
     let foot = vec![
@@ -83,7 +84,7 @@ pub(super) fn light(frame: &mut Frame, area: Rect, app: &App, notice: Option<&st
         (title, dialog),
         (head, foot),
         || newest_first(ledger),
-        |at| light_entry(app, &ledger[at], theme),
+        |at| light_entry(app, &ledger[at], text_width(area), theme),
         theme,
     );
 }
@@ -115,21 +116,35 @@ fn notice_head(notice: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     head
 }
 
-fn light_entry(app: &App, entry: &Entry, theme: &Theme) -> Vec<Line<'static>> {
+fn light_entry(app: &App, entry: &Entry, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    let marks = marks(app, entry);
+    let unknown = "nothing is sent (its old value is unknown)";
+    revert_lines(entry, marks, unknown, width, theme)
+}
+
+/// A change to revert, `width` columns wide: its target and `marks`, then
+/// the value it wrote and the one put back (or that it is `unknown`), a
+/// labelled line each (#3002).
+fn revert_lines(
+    entry: &Entry,
+    marks: String,
+    unknown: &str,
+    width: u16,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let shown = on_a_line(width);
     let undo = entry.undo();
-    let sends = undo.as_ref().map_or_else(
-        || "nothing (its old value is unknown)".into(),
-        |u| value_text(&u.text),
-    );
-    let wrote = value_text(&entry.written.text);
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(entry.label(), theme.accent()),
-            Span::styled(marks(app, entry), theme.warn()),
-        ]),
-        Line::raw(format!("  wrote {wrote}; sends {sends}")),
-    ];
-    lines.extend(undo.and_then(|undo| unshown(&entry.written, &undo, theme)));
+    let mut lines = vec![Line::from(vec![
+        Span::styled(entry.label(), theme.accent()),
+        Span::styled(marks, theme.warn()),
+    ])];
+    let cut = |text: &str| shown(text, text::REVERT[0].len());
+    if (undo.as_ref()).is_some_and(|undo| text::differs_unshown(&entry.written, undo, cut)) {
+        lines.push(unshown(theme));
+    }
+    let after = undo.as_ref().map_or(unknown, |undo| undo.text.as_str());
+    let values = [entry.written.text.as_str(), after];
+    lines.extend(text::pair(text::REVERT, values, &shown).map(Line::raw));
     lines
 }
 
@@ -188,22 +203,13 @@ fn revert(
         (title, Dialog::Confirm(req)),
         (head, foot),
         order,
-        |at| group_entry(&group.entries[at], theme),
+        |at| group_entry(&group.entries[at], text_width(area), theme),
         theme,
     );
 }
 
-fn group_entry(entry: &Entry, theme: &Theme) -> Vec<Line<'static>> {
-    let undo = entry.undo();
-    let to = undo.as_ref().map_or("?".into(), |u| value_text(&u.text));
-    let now = value_text(&entry.written.text);
-    let by = written_by(entry);
-    let mut lines = vec![
-        Line::styled(entry.label(), theme.accent()),
-        Line::raw(format!("  {now} -> {to}{by}")),
-    ];
-    lines.extend(undo.and_then(|undo| unshown(&entry.written, &undo, theme)));
-    lines
+fn group_entry(entry: &Entry, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    revert_lines(entry, written_by(entry), "?", width, theme)
 }
 
 /// What the page line says: where this page is; that it was cut short,
@@ -344,7 +350,7 @@ mod tests {
     use crate::tui::safety::ledger::State;
 
     /// The person's change `id`: a Description written to a line-long text
-    /// over another, so each entry takes six rows at 80 columns.
+    /// over another, so each entry takes three rows.
     fn long(id: u8) -> Entry {
         let value = |fill: &str| Stored {
             bytes: vec![id, fill.as_bytes()[0]],
@@ -379,11 +385,11 @@ mod tests {
         terminal.backend().to_string()
     }
 
-    /// Ten rows: four for entries that take six. Neither page goes on
+    /// Eight rows: two for entries that take three. Neither page goes on
     /// screen whole, so neither counts as seen, and the page line names
     /// the entry the screen is too small for; enlarged, both fit and the
     /// dialog may confirm, and made small again it says every page was
-    /// shown. 80x10 is below the TUI's 80x24 floor, where no dialog is
+    /// shown. 80x8 is below the TUI's 80x24 floor, where no dialog is
     /// drawn: at 80x24 no entry is taller than the rows left (the notice
     /// is held to three rows), so this guard is drawn here directly.
     #[test]
@@ -393,7 +399,7 @@ mod tests {
         app.safety.ledger = vec![long(1), long(2)];
         let dialog = Dialog::Light(app.safety.light);
         for entry in 1..=2 {
-            let shown = drawn(&app, 80, 10);
+            let shown = drawn(&app, 80, 8);
             let said = format!("Page {entry} of 2: the screen is too small to show entry {entry}");
             assert!(shown.contains(&said), "{said:?} in\n{shown}");
             assert!(shown.contains("y reverts them all"), "{shown}");
@@ -403,9 +409,92 @@ mod tests {
         let shown = drawn(&app, 80, 24);
         assert!(!shown.contains("Page "), "one page, whole:\n{shown}");
         assert!(app.safety.pages.confirmable(dialog));
-        let shown = drawn(&app, 80, 10);
+        let shown = drawn(&app, 80, 8);
         assert!(shown.contains("every page shown"), "{shown}");
         assert!(!shown.contains("too small"), "{shown}");
         assert!(app.safety.pages.confirmable(dialog));
+    }
+
+    /// The tallest write the planner makes, a string over another
+    /// commander's in the slot in control, both cut before they differ,
+    /// under an agent's banner at T3: on the smallest screen the note that
+    /// they differ comes before the values (#3002), and the page goes on
+    /// screen whole, so the write can be confirmed.
+    #[test]
+    fn the_tallest_write_fits_the_smallest_screen() {
+        use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+        use bacnet_types::primitives::ObjectIdentifier;
+
+        use crate::tui::safety::{Effect, Gate, Occupancy, Planned, Preview, Tier, WriteSpec};
+        let value = |last: u8| Stored {
+            bytes: vec![last],
+            text: format!("\"{}{}\"", "w".repeat(99), char::from(last)),
+        };
+        let address: bacnet_ops::DeviceAddress = "10.0.0.100:47808".parse().unwrap();
+        let why = "this commands a life-safety, critical or reserved priority";
+        let gate = Gate::Allowed(Tier::T3);
+        let item = Planned {
+            spec: WriteSpec {
+                address: address.clone(),
+                device: 100,
+                object: ObjectIdentifier::new(ObjectType::CHARACTERSTRING_VALUE, 1).unwrap(),
+                property: PropertyIdentifier::PRESENT_VALUE,
+                index: None,
+                value: None,
+                priority: Some(1),
+            },
+            priority: Some(1),
+            value: value(b'b'),
+            commandable: true,
+            before: Some(value(b'a')),
+            occupancy: Occupancy::Other,
+            effect: Effect::Changes {
+                from: value(b'a').text,
+                to: value(b'b').text,
+            },
+            out_of_service: Some(false),
+            notes: vec![
+                "the slot holds another commander's value; the write replaces it and they are \
+                 not told"
+                    .into(),
+            ],
+            gate: gate.clone(),
+            why: Some(why),
+            person_only: None,
+        };
+        let change = Change::Write(Box::new(Preview {
+            address,
+            device: 100,
+            items: vec![item],
+            batch: false,
+            reverts: false,
+            gate: gate.clone(),
+            why: Some(why),
+        }));
+        let app = crate::tui::tests::connected_app();
+        let theme = Theme { color: false };
+        // As `banner` gives an agent's: who asks, the queue over two rows,
+        // and a blank line.
+        let banner = vec![
+            Line::raw("AGENT REQUEST from agent 1 (its client says \"agent\")"),
+            Line::raw("q".repeat(80)),
+            Line::raw(""),
+        ];
+        let keys = super::super::keys(&gate, Some(why), 100, "100", None, &theme);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let draw = |frame: &mut Frame| {
+            let parts = (" Confirm (T3) ".into(), banner, keys);
+            confirmation(frame, frame.area(), &app, (1, &change), parts, &theme);
+        };
+        terminal.draw(draw).unwrap();
+        let shown = terminal.backend().to_string();
+        let note = shown.find(text::DIFFERS_UNSHOWN).expect("the note");
+        assert!(note < shown.find("now:    \"www").unwrap(), "{shown}");
+        assert!(shown.contains("they are not told"), "{shown}");
+        assert!(!shown.contains("too small"), "{shown}");
+        assert!(
+            app.safety.pages.confirmable(Dialog::Confirm(1)),
+            "whole on screen:\n{shown}"
+        );
     }
 }

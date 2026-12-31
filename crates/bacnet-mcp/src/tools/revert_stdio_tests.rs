@@ -213,13 +213,43 @@ fn the_confirmation_says_when_values_differ_past_what_it_shows() {
     change.before.as_mut().unwrap().text = long('a');
     let note = format!("note: {}", text::DIFFERS_UNSHOWN);
     let shown = message(std::slice::from_ref(&change), AddressStyle::Bip);
-    assert!(shown.contains(&note), "{shown}");
+    let at = |what: &str| {
+        shown
+            .find(what)
+            .unwrap_or_else(|| panic!("{what:?} in {shown}"))
+    };
+    assert!(at(&note) < at("  before: \"www"), "before them: {shown}");
     change.written.text = "\"abc\"".into();
     let shown = message(&[change], AddressStyle::Bip);
     assert!(
-        shown.contains("-> \"www") && !shown.contains(&note),
+        shown.contains("\n  before: \"abc\"\n  after:  \"www") && !shown.contains(&note),
         "{shown}"
     );
+}
+
+/// Each value of the confirmation is a line of its own after its label
+/// (#3002), whatever a device's string holds: an arrow and typographic
+/// quotes between right-to-left letters, or a line break before a label.
+#[test]
+fn each_value_has_a_labelled_line_of_its_own() {
+    let mut change = entry(1, (1, 28), None, (Some("73006161"), "73006162"));
+    change.before.as_mut().unwrap().text = "\"ok\"".into();
+    let rtl = "\"\u{5e9}\u{5dc}\u{201d} -> \u{201c}\u{5d5}\"";
+    for (text, says) in [(rtl, rtl), ("\"a\n  after:  5\"", "\"a   after:  5\"")] {
+        change.written.text = text.into();
+        let shown = message(std::slice::from_ref(&change), AddressStyle::Bip);
+        let lines: Vec<&str> = shown.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "- device 1201 analog-output 1 description at 10.0.0.2:47808",
+                &format!("  before: {says}"),
+                "  after:  \"ok\"",
+                "Values are as the ledger's bytes read.",
+            ],
+            "{shown}"
+        );
+    }
 }
 
 /// A plan grant that ends after the call looked, before its task takes the

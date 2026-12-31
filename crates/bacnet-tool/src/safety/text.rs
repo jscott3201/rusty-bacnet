@@ -22,7 +22,7 @@ use bacnet_ops::target::AddressStyle;
 use bacnet_types::enums::PropertyIdentifier;
 use bytes::BytesMut;
 
-use super::{Effect, Preview, Stored, Tier};
+use super::{Effect, Planned, Preview, Stored, Tier};
 
 /// The longest text kept or shown for a value, in characters, its mark
 /// and `…` included. The TUI and MCP's confirmation cut it further, to 80.
@@ -44,19 +44,54 @@ pub fn differs_unshown(a: &Stored, b: &Stored, shown: impl Fn(&str) -> String) -
     a.bytes != b.bytes && shown(&a.text) == shown(&b.text)
 }
 
+/// The labels of a write's two values, one line each ([`pair`]).
+pub const WRITE: [&str; 2] = ["  now:    ", "  writes: "];
+
+/// The labels of a revert's two values: what its target holds before it,
+/// and after.
+pub const REVERT: [&str; 2] = ["  before: ", "  after:  "];
+
+/// The labels of the change a write makes to Present_Value.
+pub const PRESENT_VALUE: [&str; 2] = ["  Present_Value now:     ", "  Present_Value will be: "];
+
+/// Two values as every confirmation lists them (#3002): a line each, its
+/// label first, so that neither shares a line with the other, whatever
+/// look-alike or right-to-left characters a device put in it. `shown` is
+/// the front end's cleaning and cut of a value that follows a label of so
+/// many columns; it returns one line.
+pub fn pair(
+    labels: [&str; 2],
+    values: [&str; 2],
+    shown: impl Fn(&str, usize) -> String,
+) -> [String; 2] {
+    [0, 1].map(|at| format!("{}{}", labels[at], shown(values[at], labels[at].len())))
+}
+
+/// Whether [`pair`] shows two values of `item` alike though they differ:
+/// the one it replaces and the one it writes, or Present_Value's.
+pub fn item_differs_unshown(item: &Planned, shown: impl Fn(&str, usize) -> String) -> bool {
+    let value = |text: &str| shown(text, WRITE[0].len());
+    let present = |text: &str| shown(text, PRESENT_VALUE[0].len());
+    let replaced = item.before.as_ref();
+    replaced.is_some_and(|before| differs_unshown(before, &item.value, value))
+        || matches!(&item.effect, Effect::Changes { from, to }
+            if from != to && present(from) == present(to))
+}
+
 /// What the confirmation of `preview` at `tier` says, as MCP's
 /// confirmation form and the one-shot CLI's preview show it (#2979): what
 /// goes out ([`Preview::requests`]), to the device at its address (written
 /// as `style` writes it; the confirmation is bound to it, #2560), then each
-/// write, in the order sent: its target, old and
-/// new values, what Present_Value does, and its notes. Each value goes
-/// through `shown`, the front end's own cleaning and cut, and a change whose
-/// old and new values show alike though their bytes differ says so.
+/// write, in the order sent: its target, its old and new values, what
+/// Present_Value does (each value on a line of its own, by [`pair`] with
+/// `shown`), and its notes. A change whose old and new values show alike
+/// though they differ says so before them, where a view that cuts the
+/// text short still shows it.
 pub fn confirmation(
     preview: &Preview,
     tier: Tier,
     style: AddressStyle,
-    shown: impl Fn(&str) -> String,
+    shown: impl Fn(&str, usize) -> String,
 ) -> String {
     let at = preview.address.styled(style);
     let mut message = format!(
@@ -65,17 +100,17 @@ pub fn confirmation(
     );
     for item in &preview.items {
         let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());
-        let (now, to) = (shown(before), shown(&item.value.text));
-        message.push_str(&format!("- {}: {now} -> {to}\n", item.label()));
-        if (item.before.as_ref()).is_some_and(|b| differs_unshown(b, &item.value, &shown)) {
+        message.push_str(&format!("- {}\n", item.label()));
+        if item_differs_unshown(item, &shown) {
             message.push_str(&format!("  note: {DIFFERS_UNSHOWN}\n"));
         }
+        let mut lines = pair(WRITE, [before, &item.value.text], &shown).to_vec();
         if let Effect::Changes { from, to } = &item.effect {
-            message.push_str(&format!(
-                "  present value: {} -> {}\n",
-                shown(from),
-                shown(to)
-            ));
+            lines.extend(pair(PRESENT_VALUE, [from, to], &shown));
+        }
+        for line in lines {
+            message.push_str(&line);
+            message.push('\n');
         }
         for note in &item.notes {
             message.push_str(&format!("  note: {note}\n"));

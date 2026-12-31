@@ -179,6 +179,7 @@ mod writes_pages;
 mod writes_revert;
 mod writes_session_end;
 mod writes_tiers;
+mod writes_value_lines;
 
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;

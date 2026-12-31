@@ -730,7 +730,7 @@ fn ask(
 /// ([`text::confirmation`], which the one-shot CLI shows too), each value
 /// cleaned and cut to 80 characters as device text is over MCP.
 pub(super) fn message(preview: &Preview, tier: Tier, style: AddressStyle) -> String {
-    text::confirmation(preview, tier, style, |text| {
+    text::confirmation(preview, tier, style, |text, _| {
         crate::untrusted::clean(text, 80).0
     })
 }

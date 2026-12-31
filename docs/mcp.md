@@ -825,8 +825,11 @@ so it takes back that one change and nothing another commander did.
   1,000 characters. Values in a confirmation and in `bacnet://ledger` are
   shown as their bytes decode, never as the file's text: a state shows as
   its number, and a long value as its first part, after a mark saying
-  how much of it that is. A confirmation whose old and new values show
-  alike though their bytes differ says so. Text from the file
+  how much of it that is. A confirmation gives each value a line of its
+  own after its label (#3002): `now:` and `writes:` for a write,
+  `Present_Value now:` and `Present_Value will be:` when that changes, and
+  `before:` and `after:` for a revert. One whose old and new values show
+  alike though their bytes differ says so above them. Text from the file
   (principal, time) is cleaned and cut short. A write whose entry the
   ledger couldn't load again, past its 10,000 entries, or taking the file
   past 16 MiB is refused before it is sent.
