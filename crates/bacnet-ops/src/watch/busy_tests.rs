@@ -294,15 +294,8 @@ by_case!(
 /// one device each other has one, and at most one of them, which came before
 /// this one was due again, has two. A lost answer costs its device a round of
 /// them more, as it is polled again only once it has answered an ask.
-///
-/// It goes on for `span`, in which each silent device is asked twice at the
-/// least. At the defaults a round of the 30 takes 2,160 s if each ask has all of
-/// its timeouts, with a read before it and one after: 30 times 72 s. So two
-/// rounds end within 4,320 s; and in 5,300 s each has an ask that long, the last
-/// of them after 5,219 s (measured on 2026-12-31). Without retries no ask is
-/// longer than another: a round takes 360 s, and 2,400 s have six.
 async fn polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device(
-    (requests, every, span): (Requests, Duration, Duration),
+    (requests, every): (Requests, Duration),
 ) {
     const GONE: u8 = 30;
     let what = format!("{requests:?}");
@@ -317,7 +310,7 @@ async fn polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device(
     // An ask before each poll, and one read before each of the two.
     let round = 3 * u32::from(ANSWERING) * budget;
     let from = Instant::now();
-    while from.elapsed() < span {
+    while from.elapsed() < 7_200 * SECOND {
         for lease in &leases {
             assert_eq!(state(lease), Phase::Live, "{what}");
             assert!(age(lease) <= every + round, "{what}: {:?}", age(lease));
@@ -348,15 +341,9 @@ async fn polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device(
     site.stop().await;
 }
 
-/// The requests, the poll interval, and how long the test goes on.
-const POLLS: [(Requests, Duration, Duration); 2] = [
-    (
-        REQUESTS[1],
-        Duration::from_secs(5),
-        Duration::from_secs(2_400),
-    ),
-    (REQUESTS[0], EVERY, Duration::from_secs(5_300)),
-];
+/// The requests, and the poll interval.
+const POLLS: [(Requests, Duration); 2] =
+    [(REQUESTS[1], Duration::from_secs(5)), (REQUESTS[0], EVERY)];
 
 by_case!(
     polls_and_asks_go_on_in_order_beside_reads_of_a_silent_device in POLLS:
@@ -416,14 +403,7 @@ fn asks(sent: &[Sent], one: Duration) -> Vec<u8> {
 /// on both sides of it. So the values of three healthy devices have a
 /// bound, whatever the number of silent ones, and each of those is asked
 /// still.
-///
-/// That takes one round of the silent ones, which `span` has. At the defaults
-/// an ask takes 72 s at the most, with a read before it and one after: 720 s for
-/// ten of them, and 2,160 s for 30.
-async fn healthy_devices_are_polled_beside(
-    (gone, span): (u8, Duration),
-    (requests, each): (Requests, bool),
-) {
+async fn healthy_devices_are_polled_beside(gone: u8, (requests, each): (Requests, bool)) {
     const HEALTHY: u8 = 3;
     let one = Duration::from_secs(requests.0);
     let budget = one * (u32::from(requests.1) + 1);
@@ -441,7 +421,7 @@ async fn healthy_devices_are_polled_beside(
     // of the three polls one ask, with a read before it and after.
     // The one after is the next one's before.
     let most = EVERY + 9 * budget + SECOND;
-    while from.elapsed() < span {
+    while from.elapsed() < 3_600 * SECOND {
         for lease in &leases {
             assert_eq!(state(lease), Phase::Live, "{what}");
             assert!(age(lease) <= most, "{what}: {:?}", age(lease));
@@ -468,7 +448,7 @@ const SILENT_READ: [(Requests, bool); 4] = [
 ];
 
 async fn healthy_devices_are_polled_beside_ten_silent_ones_that_are_read(read: (Requests, bool)) {
-    healthy_devices_are_polled_beside((10, 3_600 * SECOND), read).await;
+    healthy_devices_are_polled_beside(10, read).await;
 }
 
 by_case!(
@@ -482,7 +462,7 @@ by_case!(
 async fn healthy_devices_are_polled_beside_thirty_silent_ones_that_are_read(
     read: (Requests, bool),
 ) {
-    healthy_devices_are_polled_beside((30, 2_200 * SECOND), read).await;
+    healthy_devices_are_polled_beside(30, read).await;
 }
 
 by_case!(
