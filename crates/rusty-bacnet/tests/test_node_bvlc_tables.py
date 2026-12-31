@@ -8,6 +8,7 @@ loop has no add_reader.
 """
 import asyncio
 import struct
+import threading
 import time
 import unittest
 
@@ -25,6 +26,20 @@ READ_FDT = b"\x81\x06\x00\x04"
 # 127.0.0.9:47808 with TTL 60 and 75 seconds left.
 BDT_ACK = bvll(0x03, bytes([127, 0, 0, 2, 0xBA, 0xC0, 255, 255, 255, 255]))
 FDT_ACK = bvll(0x07, bytes([127, 0, 0, 9, 0xBA, 0xC0, 0, 60, 0, 75]))
+# Each read, its request, an answer and the rows it gives.
+READS = (
+    ("read_bdt", READ_BDT, BDT_ACK, [("127.0.0.2:47808", "255.255.255.255")]),
+    ("read_fdt", READ_FDT, FDT_ACK, [{"address": "127.0.0.9:47808", "ttl": 60,
+                                      "seconds_remaining": 75}]),
+)
+
+
+def hold_loop_until(check, seconds=2.0):
+    """Wait until `check()` holds, or `seconds` have passed, without letting
+    the event loop turn: no done callback runs. Less than a read's own 3 s."""
+    deadline = time.monotonic() + seconds
+    while not check() and time.monotonic() < deadline:
+        time.sleep(0.01)
 
 
 class NodeBvlcTableTests(unittest.IsolatedAsyncioTestCase):
@@ -126,45 +141,56 @@ class NodeBvlcTableTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.node.status())["active_leases"], 0)
 
     async def test_close_during_a_read_fails_it_as_a_read_after_close(self):
-        silent = self.peer(lambda data, source: None)
-        read = asyncio.ensure_future(self.node.client.read_bdt(silent.address))
-        async with asyncio.timeout(5):
-            while not silent.received:
-                await asyncio.sleep(0.01)
-        # close() doesn't wait for the read's answer.
-        await asyncio.wait_for(self.node.close(), 2)
-        with self.assertRaisesRegex(RuntimeError, "the node is not running") as caught:
-            await asyncio.wait_for(read, 2)
-        # As a read after close (#2819): the node starts again.
-        self.assertIsInstance(caught.exception, rb.BacnetStateError)
-        self.assertEqual(caught.exception.state, "not_running")
-        with self.assertRaises(rb.BacnetStateError) as after:
-            await self.node.client.read_bdt(silent.address)
-        self.assertEqual(str(caught.exception), str(after.exception))
+        for name, request, _, _ in READS:
+            with self.subTest(method=name):
+                silent = self.peer(lambda data, source: None)
+                table = getattr(self.node.client, name)
+                read = asyncio.ensure_future(table(silent.address))
+                async with asyncio.timeout(5):
+                    while not silent.received:
+                        await asyncio.sleep(0.01)
+                self.assertEqual(silent.received[0][0], request)
+                # close() doesn't wait for the read's answer.
+                await asyncio.wait_for(self.node.close(), 2)
+                with self.assertRaisesRegex(RuntimeError, "the node is not running") as caught:
+                    await asyncio.wait_for(read, 2)
+                # As a read after close (#2819): the node starts again.
+                self.assertIsInstance(caught.exception, rb.BacnetStateError)
+                self.assertEqual(caught.exception.state, "not_running")
+                with self.assertRaises(rb.BacnetStateError) as after:
+                    await table(silent.address)
+                self.assertEqual(str(caught.exception), str(after.exception))
+                await asyncio.wait_for(self.node.start(), 10)
 
     async def test_a_cancelled_read_frees_its_slot_at_once(self):
-        answered = []
+        for name, request, ack, rows in READS:
+            with self.subTest(method=name):
+                answered = []
 
-        def handle(datagram, source):
-            answered.append(datagram)
-            # The first request goes unanswered; the next one is answered.
-            return [BDT_ACK] if len(answered) > 1 else None
+                def handle(datagram, source):
+                    answered.append(datagram)
+                    # The first request goes unanswered; the next one is answered.
+                    return [ack] if len(answered) > 1 else None
 
-        peer = self.peer(handle)
-        first = asyncio.ensure_future(self.node.client.read_bdt(peer.address))
-        async with asyncio.timeout(5):
-            while not answered:
-                await asyncio.sleep(0.01)
-        # While it is wanted, the same read beside it is refused.
-        with self.assertRaisesRegex(rb.BacnetError, "in flight"):
-            await asyncio.wait_for(self.node.client.read_bdt(peer.address), 5)
-        first.cancel()
-        await asyncio.gather(first, return_exceptions=True)
-        self.assertTrue(first.cancelled())
-        # The same read to the same BBMD again, at once: not refused as in flight.
-        rows = await asyncio.wait_for(self.node.client.read_bdt(peer.address), 5)
-        self.assertEqual(rows, [("127.0.0.2:47808", "255.255.255.255")])
-        self.assertEqual(answered, [READ_BDT, READ_BDT])
+                peer = self.peer(handle)
+                read = getattr(self.node.client, name)
+                first = asyncio.ensure_future(read(peer.address))
+                async with asyncio.timeout(5):
+                    while not answered:
+                        await asyncio.sleep(0.01)
+                # While it is wanted, the same read beside it is refused.
+                with self.assertRaisesRegex(rb.BacnetError, "in flight"):
+                    await asyncio.wait_for(read(peer.address), 5)
+                first.cancel()
+                # The same read to the same BBMD again, in the same turn as
+                # the cancel: it goes out, not refused as in flight.
+                again = read(peer.address)
+                hold_loop_until(lambda: len(answered) == 2)
+                self.assertEqual(len(answered), 2)
+                self.assertEqual(await asyncio.wait_for(again, 2), rows)
+                await asyncio.gather(first, return_exceptions=True)
+                self.assertTrue(first.cancelled())
+                self.assertEqual(answered, [request, request])
 
     async def test_a_read_started_while_the_last_result_is_queued_is_kept(self):
         # The BBMD answers the first and third requests only.
@@ -176,15 +202,25 @@ class NodeBvlcTableTests(unittest.IsolatedAsyncioTestCase):
 
         peer = self.peer(handle)
         rows = [("127.0.0.2:47808", "255.255.255.255")]
+        # Rust queues a result on the loop through this call.
+        loop, queued = asyncio.get_running_loop(), threading.Event()
+        call_soon = loop.call_soon_threadsafe
+
+        def queue(*args, **kwargs):
+            handle = call_soon(*args, **kwargs)
+            queued.set()
+            return handle
+
+        loop.call_soon_threadsafe = queue
         # The loop doesn't turn from here until the third read: the first
         # read goes out and is answered in Rust, and its result waits on the
         # loop, its future not done yet.
         first = self.node.client.read_bdt(peer.address)
-        time.sleep(1.0)
+        self.assertTrue(queued.wait(2), "the first read's result")
         self.assertEqual(len(answered), 1)
         self.assertFalse(first.done())
         second = self.node.client.read_bdt(peer.address)
-        time.sleep(0.5)  # its request goes out unanswered
+        hold_loop_until(lambda: len(answered) == 2)  # it goes out unanswered
         self.assertEqual(len(answered), 2)
         second.cancel()
         # In the same turn: the second read is kept beside the first, so
@@ -225,10 +261,7 @@ class StandaloneTableReadTests(unittest.IsolatedAsyncioTestCase):
         return client
 
     async def test_a_cancelled_read_frees_its_slot_at_once(self):
-        for name, request, ack, rows in (
-                ("read_bdt", READ_BDT, BDT_ACK, [("127.0.0.2:47808", "255.255.255.255")]),
-                ("read_fdt", READ_FDT, FDT_ACK, [{"address": "127.0.0.9:47808", "ttl": 60,
-                                                  "seconds_remaining": 75}])):
+        for name, request, ack, rows in READS:
             with self.subTest(method=name):
                 answered = []
 

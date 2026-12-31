@@ -149,3 +149,7 @@ impl TableReads {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "table_reads_tests.rs"]
+mod tests;
