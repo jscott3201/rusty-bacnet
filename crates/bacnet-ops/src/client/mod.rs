@@ -488,6 +488,9 @@ mod read_many_more_tests;
 mod read_many_index_tests;
 
 #[cfg(test)]
+mod object_list_tests;
+
+#[cfg(test)]
 mod together_tests;
 
 #[cfg(test)]

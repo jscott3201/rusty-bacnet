@@ -1,5 +1,6 @@
 //! Without the `tui` feature, which holds the profiles, a `write` or
-//! `writem` is refused before anything is sent, naming the feature (#2979).
+//! `writem`, or a `delete-object` given a profile (#3130), is refused before
+//! anything is sent, naming the feature (#2979).
 
 use clap::{CommandFactory, FromArgMatches};
 
@@ -36,6 +37,15 @@ fn a_write_without_the_tui_feature_is_refused_naming_it() {
             "av:1",
             "pv=1",
         ],
+        &[
+            "bacnet",
+            "--allow-write",
+            "delete-object",
+            "10.0.0.1",
+            "file:8",
+            "--profile",
+            "lab",
+        ],
     ] {
         let refusal = profile(&mut parsed(args)).unwrap_err();
         assert_eq!(refusal.reason, Reason::FeatureRequired, "{args:?}");
@@ -45,4 +55,6 @@ fn a_write_without_the_tui_feature_is_refused_naming_it() {
     }
     let read = &["bacnet", "read", "10.0.0.1", "av:1", "pv"];
     assert_eq!(profile(&mut parsed(read)), Ok(()));
+    let bare = &["bacnet", "delete-object", "10.0.0.1", "file:8"];
+    assert_eq!(profile(&mut parsed(bare)), Ok(()));
 }
