@@ -3,7 +3,7 @@
 
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 
-use super::super::super::hub::Hub;
+use super::super::super::hub::{Hub, Lifetime};
 use super::super::super::test_cases::by_case;
 use super::super::bench::Timed;
 use super::cues::{alone, are_about};
@@ -96,19 +96,37 @@ async fn a_call_without_a_restart_subscribes_nothing_by_read_property() {
     subscribes_nothing(Rpm::Refuses).await;
 }
 
-/// Thirty days go by, in steps that no renewal misses.
+/// The steps that [`month`] goes by.
+const STEP: Duration = Duration::from_secs(600);
+
+/// Thirty days go by, in steps that no renewal of [`by_the_hour`] misses.
 async fn month() {
-    for _ in 0..30 * 24 * 60 * 60 / 50 {
-        tokio::time::advance(Duration::from_secs(50)).await;
+    for _ in 0..30 * 24 * HOUR / STEP.as_secs() {
+        tokio::time::advance(STEP).await;
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Subscriptions of an hour, each renewed more than a [`STEP`] before it ends.
+fn by_the_hour() -> WatchOptions {
+    WatchOptions {
+        lifetime: Lifetime::new(3600).unwrap(),
+        renewal_margin: STEP * 2,
+        ..options()
     }
 }
 
 /// Acceptance: every point is subscribed and nothing is polled. Six restarts a
 /// month apart, each with an I-Am or a call of the host's, are six for each
 /// point, and the time is read twice for each: for that, and a minute later.
+///
+/// Six, as a time that changes the fifth time in a row is taken to move by
+/// itself. The reading a minute later is all that ends such a row here, as
+/// nothing asks for the time in the month between. That goes by in steps, whose
+/// length is what the test takes: subscriptions of an hour let them be ten
+/// minutes, and those of five minutes no more than 50 s (#3323).
 async fn six_restarts_a_month_apart((by, rpm, calls): (By, Rpm, bool)) {
-    let bench = Bench::start(vec![read_by(rpm)], Some(N), options()).await;
+    let bench = Bench::start(vec![read_by(rpm)], Some(N), by_the_hour()).await;
     let mut told = live(&bench, by, 2).await;
     for count in 1..=6 {
         month().await;
