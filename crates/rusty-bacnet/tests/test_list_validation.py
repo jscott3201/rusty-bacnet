@@ -25,7 +25,7 @@ def calls(client, body, index, address="invalid-address"):
 
 class ListValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_requests_synchronously_before_start_or_address(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for body, index in invalid_requests():
             for method, call in enumerate(calls(client, body, index)):
                 with self.subTest(body=body.hex(), index=index, method=method):
@@ -41,7 +41,7 @@ class ListValidationTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 for body, index in invalid_requests():
                     for call in calls(client, body, index, address):
                         with self.assertRaises(ValueError):
@@ -55,7 +55,7 @@ class ListValidationTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 for body in (b"\x60", b"\x10\x11\x21\x07", b"\xf8\xfe", b"\x0e\x1e\x08\x1f\x0f", b"\xd1\x00", b"\x0e" * 31 + b"\x0f" * 31):
                     for index, encoded_index in ((None, b""), (1, b"\x29\x01"), ((1 << 32) - 1, b"\x2c\xff\xff\xff\xff")):
                         for service, call in zip((8, 9), calls(client, body, index, address)):
@@ -80,7 +80,7 @@ class ListValidationTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 for body, element in replies:
                     for service, call in zip((8, 9), calls(client, b"\x21\x01\x21\x02", None, address)):
                         with self.subTest(service=service, element=element):

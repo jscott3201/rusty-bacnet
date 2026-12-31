@@ -1,6 +1,5 @@
 //! Python BACnetClient — async wrapper around the Rust BACnetClient.
 
-use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use bytes::BytesMut;
@@ -256,25 +255,27 @@ async fn send_who_has(
 ///
 /// Usage:
 /// ```python
-/// async with BACnetClient("0.0.0.0", 47808) as client:
+/// async with BACnetClient.bip(interface="0.0.0.0", port=47808) as client:
 ///     value = await client.read_property("192.168.1.100:47808", oid, pid)
 ///     print(value.tag, value.value)
 /// ```
 ///
-/// Supports multiple transports via the `transport` parameter:
-/// - `"bip"` (default): BACnet/IP over UDP
-/// - `"ipv6"`: BACnet/IPv6 over UDP multicast. Peers are named by VMAC
-///   (`"bip6:1234"`); `resolve_vmac` finds the VMAC at an `"[ip]:port"`.
-///   `foreign_device=` with a B/IPv6 BBMD, and `ipv6_device_instance`,
-///   registers it as a foreign device (#1941).
-/// - `"sc"`: BACnet/SC over TLS WebSocket (requires `sc_hub`, `sc_vmac`,
-///   `sc_ca_cert`, `sc_client_cert`, `sc_client_key`, and persistent `sc_device_uuid`)
-/// - `"mstp"`: BACnet MS/TP over RS-485 (requires `serial_port`)
-/// - `"router"`: the application port of `router=`, a `BACnetRouter`
-///   built with `application=True` (#2071). Address devices by network, through
-///   discovery and the `_from_device`/`_to_device` methods: an `ip:port`
-///   names no one of the router's networks, so a send to one fails. The
-///   local scope is each of the router's networks (#2601).
+/// Made by its link's constructor; `BACnetClient(...)` itself raises
+/// TypeError (#2930):
+/// - `BACnetClient.bip(...)`: BACnet/IP over UDP
+/// - `BACnetClient.ipv6(interface=...)`: BACnet/IPv6 over UDP multicast.
+///   Peers are named by VMAC (`"bip6:1234"`); `resolve_vmac` finds the VMAC
+///   at an `"[ip]:port"`. `foreign_device=` with a B/IPv6 BBMD, and
+///   `device_instance`, registers it as a foreign device (#1941).
+/// - `BACnetClient.sc(hub=..., vmac=..., device_uuid=..., ca_cert=...,
+///   client_cert=..., client_key=...)`: BACnet/SC over TLS WebSocket, with a
+///   persistent `device_uuid`
+/// - `BACnetClient.mstp(serial_port=...)`: BACnet MS/TP over RS-485
+/// - `BACnetClient.router(router)`: the application port of a
+///   `BACnetRouter` built with `application=True` (#2071). Address devices by
+///   network, through discovery and the `_from_device`/`_to_device` methods:
+///   an `ip:port` names no one of the router's networks, so a send to one
+///   fails. The local scope is each of the router's networks (#2601).
 ///
 /// SC credential paths must be nonempty at construction (ValueError otherwise).
 /// Files are loaded on async entry; invalid TLS configuration raises RuntimeError
@@ -284,52 +285,15 @@ pub struct BACnetClient {
     inner: ClientInner,
     /// The BBMD table reads started on this client.
     table_reads: table_reads::TableReads,
-    transport_type: String,
-    // BIP config
-    interface: std::net::Ipv4Addr,
-    port: u16,
-    broadcast_address: String,
-    /// See `BipTransport::set_share_port_by_address` (#1538).
-    share_port_by_address: bool,
-    /// See `BipTransport::set_share_wildcard_port` (#2366) and
-    /// `Bip6Transport::set_share_wildcard_port` (#2385).
-    share_wildcard_port: bool,
-    /// The B/IP mode `bbmd=` or `foreign_device=` asked for (#938).
-    bip_mode: bacnet_transport::bip::BipMode,
-    /// The B/IPv6 foreign-device registration `foreign_device=` asked for
-    /// (#1941).
-    bip6_foreign: Option<bacnet_transport::bip6::Bip6ForeignDeviceConfig>,
-    /// The B/IP multicast group `multicast=` asked for (#941).
-    multicast: Option<bacnet_transport::bip::BipMulticast>,
-    apdu_timeout_ms: u64,
-    // SC config
-    sc_hub: Option<String>,
-    sc_vmac: Option<Vec<u8>>,
-    sc_device_uuid: [u8; 16],
-    sc_npdu_admission_policy: bacnet_transport::sc::ScNpduAdmissionPolicy,
-    sc_ca_cert: Option<String>,
-    sc_client_cert: Option<String>,
-    sc_client_key: Option<String>,
-    sc_heartbeat_interval_ms: Option<u64>,
-    sc_heartbeat_timeout_ms: Option<u64>,
-    reconnect: Option<bacnet_transport::sc::ScReconnectConfig>,
-    /// The failover hub's URL (#1829); requires `reconnect`.
-    sc_failover_hub: Option<String>,
-    /// The bound on each hub dial and Connect-Request (#1829).
-    sc_connect_timeout_ms: Option<u64>,
-    /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
-    /// of every hub dial.
-    sc_tls: crate::tls::ScNodeTlsSettings,
-    // IPv6 config
-    ipv6_interface: Option<String>,
-    /// The device instance whose VMAC an ipv6 client uses (H.7.2); `None`
+    /// The link's name: `"bip"`, `"ipv6"`, `"sc"`, `"mstp"` or `"router"`.
+    transport_type: &'static str,
+    /// The link each start opens, checked at construction; `None` on a
+    /// node's client, which runs on its node's.
+    link: Option<crate::node::NodeLink>,
+    /// The device instance whose VMAC a B/IPv6 client uses (H.7.2); `None`
     /// picks a random VMAC at each start.
-    ipv6_device_instance: Option<u32>,
-    /// The MS/TP keywords, `serial_port` included.
-    mstp: crate::mstp_py::MstpOptions,
-    /// The router whose application port `transport="router"` runs on
-    /// (#2071).
-    router: Option<crate::router::application::RouterApplication>,
+    device_instance: Option<u32>,
+    apdu_timeout_ms: u64,
     /// Least time between confirmed requests to one destination (#1535).
     min_request_interval_ms: u64,
     /// The priorities `relinquish` may use (#2561): 1, 2, 5 and 6 refused
@@ -349,6 +313,7 @@ pub struct BACnetClient {
 
 mod client_methods {
     mod bbmd_management;
+    mod constructors;
     mod cov_discovery;
     mod discovery_streams;
     mod enrollment_alarm_covmulti_who_writegroup;

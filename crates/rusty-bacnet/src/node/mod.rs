@@ -5,7 +5,7 @@
 
 mod class;
 pub(crate) mod identity;
-mod keywords;
+pub(crate) mod keywords;
 pub(crate) mod lifecycle;
 pub(crate) mod links;
 pub(crate) mod running;

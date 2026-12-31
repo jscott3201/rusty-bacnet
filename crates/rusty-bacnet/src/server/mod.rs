@@ -1,6 +1,5 @@
 //! Python BACnetServer — async wrapper around the Rust BACnetServer.
 
-use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,10 +39,6 @@ use bacnet_objects::value_types::{
 };
 use bacnet_server::server;
 
-use crate::app_transport::AppTransport;
-use bacnet_transport::any::AnyTransport;
-use bacnet_transport::bip::BipTransport;
-use bacnet_transport::bip6::Bip6Transport;
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference, BACnetStageLimitValue,
 };
@@ -77,32 +72,37 @@ fn already_started(message: &str) -> PyErr {
 
 /// Async BACnet server that hosts objects and responds to requests.
 ///
+/// A server is made by its link's constructor, and calling the class itself
+/// raises TypeError. Its first argument is `device_instance`; every other
+/// one is a keyword.
+/// - `BACnetServer.bip(...)`: BACnet/IP over UDP.
+/// - `BACnetServer.ipv6(...)`: BACnet/IPv6 over UDP multicast. The server's
+///   VMAC is its `device_instance` (`bip6:0x0004D2` for 1234); startup fails
+///   when another node on the link already uses it. `foreign_device=` with a
+///   B/IPv6 BBMD registers it as a foreign device (#1941).
+/// - `BACnetServer.sc(...)`: BACnet/SC over TLS WebSocket, through a hub.
+/// - `BACnetServer.mstp(...)`: BACnet MS/TP over RS-485.
+///
+/// Each takes the keywords `BACnetNode`'s constructor for the same link
+/// takes for it, with the same defaults, and those every link shares: the
+/// Device's (`device_name`, `segmentation_supported`, `protocol_revision`,
+/// `device_storage_path`, ...), the policies, the passwords and the service
+/// budgets. A device on a `BACnetRouter`'s own application port is a
+/// `BACnetNode.router(...)` (#3191).
+///
 /// Usage:
 /// ```python
-/// server = BACnetServer(device_instance=1234, device_name="My Device")
+/// server = BACnetServer.bip(1234, device_name="My Device")
 /// server.add_analog_input(instance=1, name="Zone Temp", units=62, present_value=72.5)
 /// await server.start()
 /// # ... server is now responding to BACnet requests ...
 /// await server.stop()
 /// ```
 ///
-/// Supports multiple transports via the `transport` parameter:
-/// - `"bip"` (default): BACnet/IP over UDP
-/// - `"ipv6"`: BACnet/IPv6 over UDP multicast. The server's VMAC is its
-///   `device_instance` (`bip6:0x0004D2` for 1234); startup fails when another
-///   node on the link already uses it. `foreign_device=` with a B/IPv6 BBMD
-///   registers it as a foreign device (#1941).
-/// - `"sc"`: BACnet/SC over TLS WebSocket (requires `sc_hub`, `sc_vmac`,
-///   `sc_ca_cert`, `sc_client_cert`, `sc_client_key`, and persistent `sc_device_uuid`)
-/// - `"mstp"`: BACnet MS/TP over RS-485 (requires `serial_port`)
-///
-/// A device on a `BACnetRouter`'s own application port is a
-/// `BACnetNode.router(...)` (#3191).
-///
-/// SC credential paths must be nonempty at construction (ValueError otherwise).
-/// start() loads the files before dialing or draining registrations; local TLS
-/// configuration errors raise RuntimeError and permit retry after file repair.
-/// Later startup failures retain existing behavior, not general rollback.
+/// A constructor checks its keywords and opens nothing. `start()` opens the
+/// link: it reads a BACnet/SC link's TLS files and dials its hub, or opens
+/// an MS/TP serial port. What it refuses leaves the objects added for the
+/// next start.
 #[pyclass(name = "BACnetServer", module = "rusty_bacnet")]
 pub struct BACnetServer {
     /// The running server. Every call takes a read guard, so a local write
@@ -118,52 +118,19 @@ pub struct BACnetServer {
     segmentation_supported: bacnet_types::enums::Segmentation,
     apdu_segment_timeout_ms: u64,
     device_name: String,
-    transport_type: String,
-    // BIP config
-    interface: std::net::Ipv4Addr,
-    port: u16,
-    broadcast_address: String,
-    /// See `BipTransport::set_share_port_by_address` (#1538).
-    share_port_by_address: bool,
-    /// See `BipTransport::set_share_wildcard_port` (#2366) and
-    /// `Bip6Transport::set_share_wildcard_port` (#2385).
-    share_wildcard_port: bool,
-    /// The B/IP mode `bbmd=` or `foreign_device=` asked for (#938).
-    bip_mode: bacnet_transport::bip::BipMode,
-    /// The B/IPv6 foreign-device registration `foreign_device=` asked for
-    /// (#1941).
-    bip6_foreign: Option<bacnet_transport::bip6::Bip6ForeignDeviceConfig>,
-    /// The B/IP multicast group `multicast=` asked for (#941).
-    multicast: Option<bacnet_transport::bip::BipMulticast>,
+    /// The link: the one the server's constructor made, which each start
+    /// opens, or its node's, which the node opens.
+    link: crate::node::NodeLink,
     registered_network_port: Option<u32>,
     /// The Reporter the node's `source_audit_reporter` names, on the server
     /// of a node with source Audit: what `add_audit_reporter` gives its
     /// settings to, and why target Audit is refused.
     source_reporter: Option<bacnet_types::primitives::ObjectIdentifier>,
-    // SC config
-    sc_hub: Option<String>,
-    sc_vmac: Option<Vec<u8>>,
-    sc_device_uuid: [u8; 16],
-    sc_npdu_admission_policy: bacnet_transport::sc::ScNpduAdmissionPolicy,
-    sc_ca_cert: Option<String>,
-    sc_client_cert: Option<String>,
-    sc_client_key: Option<String>,
-    sc_heartbeat_interval_ms: Option<u64>,
-    sc_heartbeat_timeout_ms: Option<u64>,
-    /// The `reconnect` keyword's policy, if any (#2852).
-    sc_reconnect: Option<bacnet_transport::sc::ScReconnectConfig>,
-    /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
-    /// of every hub dial.
-    sc_tls: crate::tls::ScNodeTlsSettings,
-    // IPv6 config
-    ipv6_interface: Option<String>,
-    /// The MS/TP keywords, `serial_port` included.
-    mstp: crate::mstp_py::MstpOptions,
     /// The server keywords (#2617): mutation policy, DCC, passwords and
     /// their throttle, ReinitializeDevice callables, admission limits,
     /// service budgets, COV and time synchronization policies, and the
     /// clock zone, read by [`ServerKeywordArgs::parse`], which a node's
-    /// constructor is to share.
+    /// constructors share.
     settings: ServerSettings,
     /// The file that keeps what peers write to the Device
     /// (`device_storage_path`, #2730).
@@ -281,7 +248,7 @@ impl BACnetServer {
         {
             return Ok(());
         }
-        let nodes_own = self.inner.is_node() && self.transport_type == "sc";
+        let nodes_own = self.inner.is_node() && self.link.sc_vmac().is_some();
         if nodes_own || self.has_sc_port(pending) {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "the server has a BACnet/SC Network Port already: from protocol revision 24 a \

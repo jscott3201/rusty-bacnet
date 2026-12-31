@@ -56,16 +56,15 @@ async def main():
     print(f"SC Hub running at {hub_url}")
 
     # 2. Start a server connected to the hub
-    server = BACnetServer(
+    server = BACnetServer.sc(
         device_instance=2000,
         device_name="Secure Device",
-        transport="sc",
-        sc_hub=hub_url,
-        sc_vmac=b"\x00\x01\x02\x03\x04\x05",
-        sc_device_uuid=server_uuid,
-        sc_ca_cert="ca-cert.pem",
-        sc_client_cert="server-cert.pem",
-        sc_client_key="server-key.pem",
+        hub=hub_url,
+        vmac=b"\x00\x01\x02\x03\x04\x05",
+        device_uuid=server_uuid,
+        ca_cert="ca-cert.pem",
+        client_cert="server-cert.pem",
+        client_key="server-key.pem",
     )
     server.add_analog_input(instance=1, name="Secure Temp", units=62, present_value=68.5)
     server.add_binary_value(instance=1, name="Alarm Status")
@@ -73,14 +72,13 @@ async def main():
     print("Server connected to hub")
 
     # 3. Connect a client to the same hub
-    async with BACnetClient(
-        transport="sc",
-        sc_hub=hub_url,
-        sc_vmac=b"\x00\x02\x03\x04\x05\x06",
-        sc_device_uuid=client_uuid,
-        sc_ca_cert="ca-cert.pem",
-        sc_client_cert="client-cert.pem",
-        sc_client_key="client-key.pem",
+    async with BACnetClient.sc(
+        hub=hub_url,
+        vmac=b"\x00\x02\x03\x04\x05\x06",
+        device_uuid=client_uuid,
+        ca_cert="ca-cert.pem",
+        client_cert="client-cert.pem",
+        client_key="client-key.pem",
     ) as client:
         # Observe this accepted Hub connection; no additional handshake.
         peer = await client.sc_peer_info()

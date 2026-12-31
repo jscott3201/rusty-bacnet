@@ -151,7 +151,7 @@ class BACnetTimeStampArtifactTests(unittest.TestCase):
         self.assertEqual(ast.unparse(acknowledgment_annotation), "BACnetTimeStamp")
 
     def test_both_canonical_timestamps_are_mandatory(self) -> None:
-        client = BACnetClient()
+        client = BACnetClient.bip()
         oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
         timestamp = BACnetTimeStamp.sequence_number(1)
         call: Any = client.acknowledge_alarm

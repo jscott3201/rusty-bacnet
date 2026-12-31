@@ -8,10 +8,10 @@ from rusty_bacnet import BACnetServer
 
 class PeerAdmissionRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_two_udp_sources_peer_rejection_and_recovery(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              max_confirmed_in_flight_per_peer=1,
-                              max_unconfirmed_in_flight_per_peer=1)
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  max_confirmed_in_flight_per_peer=1,
+                                  max_unconfirmed_in_flight_per_peer=1)
         sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
         for sock in sockets:
             sock.bind(("127.0.0.1", 0))

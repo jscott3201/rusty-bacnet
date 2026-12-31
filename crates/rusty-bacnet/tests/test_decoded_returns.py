@@ -47,7 +47,7 @@ class RawPeerTests(unittest.IsolatedAsyncioTestCase):
         self.peer.bind(("127.0.0.1", 0))
         self.peer.setblocking(False)
         self.address = f"127.0.0.1:{self.peer.getsockname()[1]}"
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
 
         async def stop_client():
@@ -247,7 +247,7 @@ class RawPeerTests(unittest.IsolatedAsyncioTestCase):
 
 class ServerRoundTripTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(9873, interface="127.0.0.1", port=0)
+        self.server = BACnetServer.bip(9873, interface="127.0.0.1", port=0)
         self.server.add_analog_input(1, "AI")
         self.server.add_file(1, "Stream")
         self.server.set_file_data(1, b"hello world")
@@ -258,7 +258,7 @@ class ServerRoundTripTests(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
 
         async def stop_client():
@@ -448,8 +448,8 @@ class LogRecordBitStringTests(unittest.TestCase):
 class EventInformationPagingTests(unittest.IsolatedAsyncioTestCase):
     async def test_pages_follow_the_last_object_id(self):
         # Two analog inputs over their high limit, one summary an answer.
-        server = BACnetServer(9874, interface="127.0.0.1", port=0,
-                              event_information_max_returned_summaries=1)
+        server = BACnetServer.bip(9874, interface="127.0.0.1", port=0,
+                                  event_information_max_returned_summaries=1)
         server.add_notification_class(0, "NC")
         for instance in (1, 2):
             server.add_analog_input(instance, f"AI-{instance}")
@@ -468,7 +468,7 @@ class EventInformationPagingTests(unittest.IsolatedAsyncioTestCase):
                 source_object=None)
             await server.set_present_value_local(oid, PropertyValue.real(2))
         address = await server.local_address()
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await client.__aenter__()
 
         async def stop_client():

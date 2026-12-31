@@ -21,7 +21,7 @@ class WebsiteFirstReadTests(unittest.IsolatedAsyncioTestCase):
         from rusty_bacnet import BACnetServer
 
         self.script = PROGRAM
-        self.server = BACnetServer(
+        self.server = BACnetServer.bip(
             device_instance=1234, device_name="First-read documentation test",
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
         )

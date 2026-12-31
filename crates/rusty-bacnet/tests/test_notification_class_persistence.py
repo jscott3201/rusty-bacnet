@@ -91,7 +91,7 @@ class NotificationClassRegistrationTests(unittest.TestCase):
         self.assertEqual([ast.unparse(default) for default in method.args.kw_defaults], ["None"])
 
     def test_refused_seeds_leave_nothing_pending(self) -> None:
-        server = BACnetServer(9877)
+        server = BACnetServer.bip(9877)
         server.add_notification_class(1, "Full", recipients=[seed(99)] * 32)
         # A 33rd destination is refused as a client's write would be.
         with self.assertRaises(BacnetProtocolError) as raised:
@@ -113,13 +113,13 @@ class NotificationClassRegistrationTests(unittest.TestCase):
         self.assertEqual(server._pending_registration_count(), 1)
 
     def test_an_empty_storage_path_is_refused(self) -> None:
-        server = BACnetServer(9874)
+        server = BACnetServer.bip(9874)
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
             server.add_notification_class(1, "Empty path", storage_path="")
         self.assertEqual(server._pending_registration_count(), 0)
 
     def test_storage_path_is_a_str_naming_a_file_this_backend_wrote(self) -> None:
-        server = BACnetServer(9875)
+        server = BACnetServer.bip(9875)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "class-1"
             with self.assertRaises(TypeError):
@@ -135,7 +135,7 @@ class NotificationClassRestartTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name) / "state"
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -146,7 +146,7 @@ class NotificationClassRestartTests(unittest.IsolatedAsyncioTestCase):
     async def start(self, recipients: list[dict[str, Any]] | None = None) -> BACnetServer:
         """A server with class 1 kept in the state directory and class 2 in
         memory, both seeded with `recipients`."""
-        server = BACnetServer(9872, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9872, interface="127.0.0.1", port=0)
         server.add_notification_class(1, "Kept", 1, str(self.state / "class-1"),
                                       recipients=recipients)
         server.add_notification_class(2, "In memory", notification_class=2,
@@ -191,7 +191,7 @@ class NotificationClassRestartTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
         # Class 1's file names class 1, so another class can't share it.
-        other = BACnetServer(9876)
+        other = BACnetServer.bip(9876)
         with self.assertRaisesRegex(BacnetError, "belongs to another object"):
             other.add_notification_class(3, "Shares a path", 3, str(self.state / "class-1"))
 

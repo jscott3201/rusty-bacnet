@@ -25,7 +25,7 @@ fn asked(kind: ScPortChangeKind) -> PyScPortChangeContext {
 
 fn callable(py: Python<'_>, source: &std::ffi::CStr) -> PolicyCallable {
     let value = py.eval(source, None, None).unwrap();
-    PolicyCallable::new(&value, SERVER_KEYWORDS[0])
+    PolicyCallable::new(&value, POLICY)
 }
 
 /// The message of `error`, which must be a `T`.
@@ -112,7 +112,7 @@ fn a_keyword_nothing_would_use_is_refused() {
         let parse = |policy: &std::ffi::CStr, storage: Option<&str>| {
             let policy = py.eval(policy, None, None).unwrap();
             let policy = (!policy.is_none()).then_some(&policy).cloned();
-            ScPortKeywords::parse(SERVER_KEYWORDS, policy.as_ref(), storage.map(str::to_owned))
+            ScPortKeywords::parse(policy.as_ref(), storage.map(str::to_owned))
         };
         let wrong = parse(c"'permissive'", None).err().unwrap();
         assert!(message::<PyValueError>(py, wrong).contains("'deny_all' or a callable"));
@@ -138,7 +138,7 @@ fn a_keyword_nothing_would_use_is_refused() {
                 .check_policy(ProtocolRevision::R24, &permissive)
                 .unwrap();
             let text = message::<PyValueError>(py, policy.check_port(false).unwrap_err());
-            assert!(text.starts_with("sc_port_change_policy "), "{text}");
+            assert!(text.starts_with("port_change_policy "), "{text}");
             policy.check_port(true).unwrap();
         }
         // A policy that refuses every write leaves the callable unasked.
@@ -165,6 +165,6 @@ fn a_keyword_nothing_would_use_is_refused() {
             .unwrap();
         assert!(stored.storage().unwrap().path().is_absolute());
         let text = message::<PyValueError>(py, stored.check_port(false).unwrap_err());
-        assert!(text.starts_with("sc_certificate_storage "), "{text}");
+        assert!(text.starts_with("certificate_storage "), "{text}");
     });
 }

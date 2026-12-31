@@ -29,8 +29,8 @@ def endpoint(**keywords):
 
 
 def client():
-    return BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                        apdu_timeout_ms=2000)
+    return BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                            apdu_timeout_ms=2000)
 
 
 class NodeSegmentationTests(unittest.IsolatedAsyncioTestCase):

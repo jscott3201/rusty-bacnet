@@ -22,7 +22,7 @@ from rusty_bacnet import (
 
 async def main():
     # --- Server Setup ---
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Example HVAC Controller",
         port=0,  # auto-assign port
@@ -48,7 +48,7 @@ async def main():
     print(f"Server running at {addr}")
 
     # --- Client Setup ---
-    async with BACnetClient(port=0) as client:
+    async with BACnetClient.bip(port=0) as client:
         ai1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
         ao1 = ObjectIdentifier(ObjectType.ANALOG_OUTPUT, 1)
 

@@ -29,7 +29,7 @@ def busy_router(datagram, source):
 
 class RouterBusyTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=200)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=200)
         await self.client.__aenter__()
         self.addAsyncCleanup(self.stop)
         self.router = RawPeer(busy_router)

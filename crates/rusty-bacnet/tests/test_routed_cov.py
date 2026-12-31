@@ -111,9 +111,9 @@ class RoutedCovWireTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(client=kind):
                 self.wire.requests.clear()
                 if kind == "standalone":
-                    async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                               broadcast_address="127.0.0.1",
-                                               apdu_timeout_ms=2000) as client:
+                    async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                   broadcast_address="127.0.0.1",
+                                                   apdu_timeout_ms=2000) as client:
                         await scenario(client)
                 else:
                     endpoint = rb.BACnetNode.bip(NEAR, interface="127.0.0.1", port=0,
@@ -297,9 +297,9 @@ class RoutedCovRouterTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(finish, self.router.close)
         ports = await self.router.ports()
         self.router_address = ports[0].address
-        self.far = rb.BACnetServer(FAR, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   foreign_device=rb.ForeignDevice(ports[1].address, ttl=60))
+        self.far = rb.BACnetServer.bip(FAR, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       foreign_device=rb.ForeignDevice(ports[1].address, ttl=60))
         self.far.add_analog_input(1, "Supply air", present_value=10.0)
         await asyncio.wait_for(self.far.start(), 10)
         self.addAsyncCleanup(finish, self.far.stop)
@@ -360,14 +360,14 @@ class RoutedCovRouterTests(unittest.IsolatedAsyncioTestCase):
             await stop(task)
 
     async def test_routed_notifications_arrive_and_the_cancel_ends_them(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             await self.routed_subscription(client, confirmed=False)
             await self.routed_subscription(client, confirmed=True)
 
     async def test_a_routed_property_subscription_notifies_renews_and_cancels(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             target = self.target()
             before = await self.counters()
             queue, task = await collect(client)
@@ -417,8 +417,8 @@ class RoutedCovRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(all(item["time_of_change"] is not None for item in values), confirmed)
 
     async def test_a_routed_property_multiple_subscription_notifies_and_cancels(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             target = self.target()
             queue, task = await collect(client)
             try:
@@ -447,8 +447,8 @@ class RoutedCovRouterTests(unittest.IsolatedAsyncioTestCase):
         # directly, by its own ip:port, sees the cancel from the client's
         # own address, finds nothing to cancel and says so with success; the
         # routed subscription stays until a cancel names the same target.
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             target = self.target()
             await asyncio.wait_for(client.subscribe_cov(target, PROCESS, AI_1, False, 60), 10)
             await asyncio.wait_for(client.unsubscribe_cov(self.far_address, PROCESS, AI_1), 10)

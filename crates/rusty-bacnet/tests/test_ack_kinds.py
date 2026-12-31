@@ -35,7 +35,7 @@ def answering(kind):
 class AckKindTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # A retry would go after 2 s, long after these calls end.
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
         self.addAsyncCleanup(self.stop)
 
@@ -80,8 +80,8 @@ class LegacyAckTests(unittest.IsolatedAsyncioTestCase):
     a Simple-ACK to a read is still an error."""
 
     async def asyncSetUp(self):
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000,
-                                      accept_complex_ack_for_simple_services=True)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000,
+                                          accept_complex_ack_for_simple_services=True)
         await self.client.__aenter__()
         self.addAsyncCleanup(self.stop)
 

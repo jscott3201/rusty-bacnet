@@ -16,27 +16,24 @@ COLOR = ObjectIdentifier(ObjectType.COLOR, 1)
 LADDER = "22 23 24"
 
 SC = {
-    "sc_hub": "wss://localhost:1",
-    "sc_vmac": b"\x02\x00\x00\x00\x00\x01",
-    "sc_ca_cert": "absent-ca.pem",
-    "sc_client_cert": "absent-cert.pem",
-    "sc_client_key": "absent-key.pem",
+    "hub": "wss://localhost:1",
+    "vmac": b"\x02\x00\x00\x00\x00\x01",
+    "ca_cert": "absent-ca.pem",
+    "client_cert": "absent-cert.pem",
+    "client_key": "absent-key.pem",
 }
 UUID = bytes.fromhex("8e62ac46d7084226913776a32b619315")
 
-# As BACnetNode.sc names them.
-NODE_SC = {name.removeprefix("sc_"): value for name, value in SC.items()}
-
 CONSTRUCTORS = {
-    "BACnetServer": lambda **claim: BACnetServer(
+    "BACnetServer": lambda **claim: BACnetServer.bip(
         DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", **claim),
     "bip node": lambda **claim: BACnetNode.bip(
         DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", **claim),
     "mstp node": lambda **claim: BACnetNode.mstp(
         DEVICE, serial_port="/tmp/nonexistent", **claim),
-    "sc node": lambda **claim: BACnetNode.sc(DEVICE, device_uuid=UUID, **NODE_SC, **claim),
-    "BACnetServer on SC": lambda **claim: BACnetServer(
-        DEVICE, transport="sc", sc_device_uuid=UUID, **SC, **claim),
+    "sc node": lambda **claim: BACnetNode.sc(DEVICE, device_uuid=UUID, **SC, **claim),
+    "BACnetServer on SC": lambda **claim: BACnetServer.sc(
+        DEVICE, device_uuid=UUID, **SC, **claim),
 }
 
 
@@ -73,12 +70,12 @@ class ClaimKeywordTests(unittest.TestCase):
 
     def test_the_keyword_is_keyword_only(self):
         import inspect
-        for cls in (BACnetServer, BACnetNode.bip, BACnetNode.mstp, BACnetNode.sc):
-            with self.subTest(cls.__name__):
+        for cls in (BACnetServer.bip, BACnetServer.sc, BACnetNode.bip, BACnetNode.mstp, BACnetNode.sc):
+            with self.subTest(cls.__qualname__):
                 parameters = inspect.signature(cls).parameters
                 self.assertIs(parameters["protocol_revision"].kind,
                               inspect.Parameter.KEYWORD_ONLY)
-                if cls is BACnetServer:
+                if cls in (BACnetServer.bip, BACnetServer.sc):
                     # The signature help() prints states the default itself.
                     # A node's prints "...": a silent node refuses the
                     # keyword even at 22, so whether it was given counts.
@@ -156,8 +153,8 @@ class NewerThanTheClaimTests(unittest.TestCase):
 class ClaimOnTheWireTests(unittest.IsolatedAsyncioTestCase):
     async def read_claim(self, address):
         device = ObjectIdentifier(ObjectType.DEVICE, DEVICE)
-        async with BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                apdu_timeout_ms=2000) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                    apdu_timeout_ms=2000) as client:
             revision = await client.read_property(address, device, P.PROTOCOL_REVISION)
             types = await client.read_property(
                 address, device, P.PROTOCOL_OBJECT_TYPES_SUPPORTED)
@@ -205,9 +202,9 @@ class ClaimOnTheWireTests(unittest.IsolatedAsyncioTestCase):
                 await server.start()
                 try:
                     address = await server.local_address()
-                    async with BACnetClient(interface="127.0.0.1", port=0,
-                                            broadcast_address="127.0.0.1",
-                                            apdu_timeout_ms=2000) as client:
+                    async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                broadcast_address="127.0.0.1",
+                                                apdu_timeout_ms=2000) as client:
                         plain = ObjectIdentifier(ObjectType.SCHEDULE, 1)
                         if claimed == 24:
                             every = ObjectIdentifier(ObjectType.SCHEDULE, 2)

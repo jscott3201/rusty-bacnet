@@ -19,7 +19,7 @@ SC = {
 }
 
 CONSTRUCTORS = {
-    "BACnetServer": lambda instance: BACnetServer(
+    "BACnetServer": lambda instance: BACnetServer.bip(
         device_instance=instance, device_name="D", interface="127.0.0.1", port=0
     ),
     "bip node": lambda instance: BACnetNode.bip(
@@ -48,7 +48,7 @@ class ReservedDeviceInstanceTests(unittest.TestCase):
 
 class ReservedObjectInstanceTests(unittest.TestCase):
     def test_every_builder_refuses_an_object_at_the_reserved_instance(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=1234, device_name="D", interface="127.0.0.1", port=0
         )
         # At the call (#2711, #2748), where a start used to refuse it as a

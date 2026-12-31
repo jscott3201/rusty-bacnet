@@ -26,7 +26,7 @@ def register(owner, kind, instance, name, *args):
 
 
 def server():
-    return rb.BACnetServer(2711, device_name="Host", interface="127.0.0.1", port=0)
+    return rb.BACnetServer.bip(2711, device_name="Host", interface="127.0.0.1", port=0)
 
 
 def owners():

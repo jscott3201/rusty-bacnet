@@ -78,7 +78,7 @@ async def serve_wrapped_pages(sock: socket.socket, answers: int) -> None:
 
 class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.server = BACnetServer(
+        self.server = BACnetServer.bip(
             1_530_000, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
         )
         self.server.add_event_log(1, "EL-1", 64, log_received_notifications=True)
@@ -91,7 +91,7 @@ class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
             peer.setblocking(False)
             for _ in range(NOTIFICATIONS):
                 await loop.sock_sendto(peer, FRAME, (ip, int(port)))
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             async with asyncio.timeout(WAIT):
                 while True:
                     result = await client.read_range(
@@ -118,7 +118,7 @@ class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
         self.fail("the read did not finish")
 
     async def test_pages_through_the_whole_log_and_resumes_from_the_checkpoint(self) -> None:
-        async with BACnetClient(
+        async with BACnetClient.bip(
             interface="127.0.0.1", port=0, min_request_interval_ms=20
         ) as client:
             started = time.monotonic()
@@ -143,7 +143,7 @@ class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(elapsed, 0.02 * (requests - 1))
 
         # A checkpoint survives JSON as a list; nothing new reads as done.
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             page = await client.read_log_page(
                 self.address, LOG, list(pages[-1]["next"]), page_size=2
             )
@@ -165,7 +165,7 @@ class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
         notifications = [
             r for r in self.everything if r["datum"]["kind"] == "notification"
         ]
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             # Nothing is newer than the last record: an empty page whose next
             # cursor is the same time, ready to persist.
             last = self.everything[-1]["timestamp"]
@@ -203,7 +203,7 @@ class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
             "timestamp"
         ]
         naive = datetime.datetime(year, month, day, hour, minute, second, hundredths * 10_000)
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             results = []
             for reference in (notifications[0]["timestamp"], naive):
                 results.append(
@@ -260,7 +260,7 @@ def holds_bytes(value) -> bool:
 
 class EventValuesTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_logged_notification_keeps_its_values_as_a_mapping(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             1_530_002, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
         )
         server.add_event_log(1, "EL-1", 8, log_received_notifications=True)
@@ -273,7 +273,7 @@ class EventValuesTests(unittest.IsolatedAsyncioTestCase):
                 peer.bind(("127.0.0.1", 0))
                 peer.setblocking(False)
                 await loop.sock_sendto(peer, VALUED_FRAME, (ip, int(port)))
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 async with asyncio.timeout(WAIT):
                     while True:
                         result = await client.read_range(
@@ -309,7 +309,7 @@ class WrappedDeviceTests(unittest.IsolatedAsyncioTestCase):
             address = "127.0.0.1:%d" % device.getsockname()[1]
             serving = asyncio.ensure_future(serve_wrapped_pages(device, 3))
             try:
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1", port=0, apdu_timeout_ms=2000
                 ) as client:
                     options = {"range_type": "sequence", "reference_seq": 1, "count": 5}
@@ -342,12 +342,12 @@ class ReadLogContractTests(unittest.TestCase):
         parameters = inspect.signature(BACnetClient.read_range).parameters
         self.assertEqual(parameters["reference_time"].kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertEqual(parameters["validation"].default, "strict")
-        constructor = inspect.signature(BACnetClient).parameters
+        constructor = inspect.signature(BACnetClient.bip).parameters
         self.assertEqual(constructor["min_request_interval_ms"].default, 0)
         self.assertTrue(issubclass(BacnetLogNotAdvancingError, BacnetError))
 
     def test_bad_pages_fail_before_io(self) -> None:
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         analog = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
         for object_id, cursor, page_size in (
             (analog, None, 10),
@@ -363,12 +363,12 @@ class ReadLogContractTests(unittest.TestCase):
                     client.read_log_page("not-an-address", object_id, cursor, page_size)
 
     def test_page_size_must_be_an_int_and_interval_at_most_an_hour(self) -> None:
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaises(TypeError):
             client.read_log_page("not-an-address", LOG, None, "10")
-        BACnetClient(interface="127.0.0.1", port=0, min_request_interval_ms=3_600_000)
+        BACnetClient.bip(interface="127.0.0.1", port=0, min_request_interval_ms=3_600_000)
         with self.assertRaises(ValueError):
-            BACnetClient(interface="127.0.0.1", port=0, min_request_interval_ms=3_600_001)
+            BACnetClient.bip(interface="127.0.0.1", port=0, min_request_interval_ms=3_600_001)
 
     def test_a_failure_datum_holds_int_enum_members(self) -> None:
         # #2025: PROPERTY (2) and an unnamed code 600, a pseudo-member.

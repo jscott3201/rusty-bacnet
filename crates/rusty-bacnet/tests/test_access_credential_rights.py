@@ -27,8 +27,8 @@ KEYWORDS = ["assigned_access_rights", "authorization_exemptions"]
 
 
 def make_server():
-    return BACnetServer(device_instance=1_570_001, device_name="Rights stage",
-                       interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    return BACnetServer.bip(device_instance=1_570_001, device_name="Rights stage",
+                            interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
 
 
 def assigned(reference=RIGHTS, enable=True):

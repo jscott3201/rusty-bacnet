@@ -8,6 +8,7 @@ import unittest
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetClient, BACnetServer, EnableDisable, ReinitializedState
 
 # A password throttle (#2915) with room for the wrong passwords these tests
@@ -17,77 +18,69 @@ ROOMY_THROTTLE: Any = {"per_source": (16, 60_000)}
 
 class DccConstructorTests(unittest.TestCase):
     def test_disable_rate_constructor_bounds_and_default(self):
-        parameter = inspect.signature(BACnetServer).parameters["dcc_disable_rate_limit"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["dcc_disable_rate_limit"]
         self.assertIsNone(parameter.default)
         self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         for transport in ["bip", "ipv6", "sc", "mstp"]:
             for invalid in [(0, 20000), (65536, 20000), (3, 0), (3, 86400001),
                             (2**32 - 1, 20000), (3, 2**64 - 1)]:
                 with self.assertRaisesRegex(ValueError, "DCC disable rate"):
-                    BACnetServer(123, transport=transport, dcc_disable_rate_limit=invalid)
+                    on_link(BACnetServer, transport)(123, dcc_disable_rate_limit=invalid)
             for valid in [None, (3, 20000), (1, 1), (65535, 86400000)]:
                 for policy in ["deny_all", "legacy_permissive", "require_password"]:
-                    BACnetServer(123, transport=transport, dcc_policy=policy,
-                                 dcc_password="required", dcc_disable_rate_limit=valid,
-                                 sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                                 sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                    on_link(BACnetServer, transport)(123, dcc_policy=policy,
+                                                     dcc_password="required", dcc_disable_rate_limit=valid)
         for invalid in [True, "bad", (), (3,), (3, 20, 1), (-1, 20000), (3, -1),
                         (2**32, 20000), (3, 2**64), (3.5, 20000), (3, None)]:
             with self.assertRaises((TypeError, ValueError, OverflowError)):
-                BACnetServer(123, dcc_disable_rate_limit=invalid)
+                BACnetServer.bip(123, dcc_disable_rate_limit=invalid)
 
     def test_source_restriction_validation_before_every_transport(self):
-        parameter = inspect.signature(BACnetServer).parameters["dcc_source_restriction"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["dcc_source_restriction"]
         self.assertIsNone(parameter.default)
         self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         for transport in ["bip", "ipv6", "sc", "mstp"]:
             for policy in ["deny_all", "legacy_permissive"]:
                 for restriction in [[], [(None, b"x")]]:
                     with self.assertRaisesRegex(ValueError, "source restriction"):
-                        BACnetServer(123, transport=transport, dcc_policy=policy,
-                                     dcc_source_restriction=restriction)
+                        on_link(BACnetServer, transport)(123, dcc_policy=policy,
+                                                         dcc_source_restriction=restriction)
             # An entry is 1 to 18 octets, BACnetAddress::MAX_MAC_LEN (#1157).
             for restriction in [[(None, b"")], [(None, b"x" * 19)], [(7, b"x" * 19)],
                                 [(None, b"x" * 256)], [(0, b"x")],
                                 [(65535, b"x")], [(7, b"")], [(None, b"x")] * 257]:
                 with self.assertRaises(ValueError):
-                    BACnetServer(123, transport=transport, dcc_policy="require_password",
-                                 dcc_password="required", dcc_source_restriction=restriction)
+                    on_link(BACnetServer, transport)(123, dcc_policy="require_password",
+                                                     dcc_password="required", dcc_source_restriction=restriction)
             for restriction in [[], [(None, b"x")], [(None, b"x" * 18)],
                                 [(65534, b"x" * 18)] * 256]:
-                BACnetServer(123, transport=transport, dcc_policy="require_password",
-                             dcc_password="required", dcc_source_restriction=restriction,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, dcc_policy="require_password",
+                                                 dcc_password="required", dcc_source_restriction=restriction)
         for invalid in [1, "bad", [(None, "bad")], [(65536, b"x")], [(-1, b"x")]]:
             with self.assertRaises((TypeError, ValueError, OverflowError)):
-                BACnetServer(123, dcc_policy="require_password", dcc_password="required",
-                             dcc_source_restriction=invalid)
+                BACnetServer.bip(123, dcc_policy="require_password", dcc_password="required",
+                                 dcc_source_restriction=invalid)
 
     def test_policy_validation_before_every_transport(self):
-        parameter = inspect.signature(BACnetServer).parameters["dcc_policy"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["dcc_policy"]
         self.assertEqual(parameter.default, "deny_all")
         self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         for transport in ["bip", "ipv6", "sc", "mstp"]:
             for invalid in ["", "DenyAll", "DENY_ALL", "require-password", "unknown"]:
                 with self.subTest(transport=transport, invalid=invalid):
                     with self.assertRaisesRegex(ValueError, "dcc_policy"):
-                        BACnetServer(123, transport=transport, dcc_policy=invalid)
+                        on_link(BACnetServer, transport)(123, dcc_policy=invalid)
             for invalid in [None, 1, b"deny_all"]:
                 with self.assertRaises(TypeError):
-                    BACnetServer(123, transport=transport, dcc_policy=invalid)
+                    on_link(BACnetServer, transport)(123, dcc_policy=invalid)
             for password in [None, ""]:
                 with self.assertRaisesRegex(ValueError, "nonempty dcc_password"):
-                    BACnetServer(123, transport=transport, dcc_policy="require_password",
-                                 dcc_password=password)
-            BACnetServer(123, transport=transport, dcc_policy="require_password", dcc_password="x",
-                         sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                         sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                    on_link(BACnetServer, transport)(123, dcc_policy="require_password",
+                                                     dcc_password=password)
+            on_link(BACnetServer, transport)(123, dcc_policy="require_password", dcc_password="x")
             for policy in ["deny_all", "legacy_permissive"]:
                 for password in [None, "x" * 20]:
-                    BACnetServer(123, transport=transport, dcc_policy=policy, dcc_password=password,
-                                 sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                                 sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                    on_link(BACnetServer, transport)(123, dcc_policy=policy, dcc_password=password)
 
     def test_password_over_twenty_characters_refused_in_every_policy(self):
         # The limit counts characters, not octets (#2060); a longer password
@@ -95,8 +88,8 @@ class DccConstructorTests(unittest.TestCase):
         for policy in ["deny_all", "require_password", "legacy_permissive"]:
             with self.subTest(policy=policy):
                 with self.assertRaisesRegex(ValueError, "dcc_password exceeds the 20-character limit"):
-                    BACnetServer(123, dcc_policy=policy, dcc_password="é" * 21)
-                BACnetServer(123, dcc_policy=policy, dcc_password="é" * 20)
+                    BACnetServer.bip(123, dcc_policy=policy, dcc_password="é" * 21)
+                BACnetServer.bip(123, dcc_policy=policy, dcc_password="é" * 20)
 
     def test_empty_password_refused_in_every_policy(self):
         # #2094: a request's empty password decodes as none, so a configured
@@ -104,7 +97,7 @@ class DccConstructorTests(unittest.TestCase):
         for policy in ["deny_all", "require_password", "legacy_permissive"]:
             with self.subTest(policy=policy):
                 with self.assertRaisesRegex(ValueError, "empty dcc_password"):
-                    BACnetServer(123, dcc_policy=policy, dcc_password="")
+                    BACnetServer.bip(123, dcc_policy=policy, dcc_password="")
 
     def test_comm_state_stub_returns_enable_disable(self):
         stub_path = Path(rusty_bacnet.__file__).with_suffix(".pyi")
@@ -121,9 +114,9 @@ class DccConstructorTests(unittest.TestCase):
 class DccNativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_disable_rate_global_native_lifetime_and_enable_exemption(self):
         for policy in ["legacy_permissive", "require_password"]:
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", dcc_policy=policy,
-                                  dcc_password="required", dcc_disable_rate_limit=(3, 20000))
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", dcc_policy=policy,
+                                      dcc_password="required", dcc_disable_rate_limit=(3, 20000))
             sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
             for sock in sockets:
                 sock.bind(("127.0.0.1", 0))
@@ -155,9 +148,9 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                     sock.close()
 
     async def test_disable_rate_password_deprecated_and_configurable_refill(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", dcc_policy="require_password",
-                              dcc_password="required", dcc_disable_rate_limit=(1, 200))
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", dcc_policy="require_password",
+                                  dcc_password="required", dcc_disable_rate_limit=(1, 200))
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))
         sock.setblocking(False)
@@ -187,10 +180,10 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                 # Up to six wrong passwords per source: room past the
                 # password throttle's five (#2915), which would refuse the
                 # right one.
-                server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1", dcc_policy="require_password",
-                                      dcc_password="required", dcc_source_restriction=restriction,
-                                      password_throttle=ROOMY_THROTTLE)
+                server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1", dcc_policy="require_password",
+                                          dcc_password="required", dcc_source_restriction=restriction,
+                                          password_throttle=ROOMY_THROTTLE)
                 try:
                     await server.start()
                     invoke = 0
@@ -226,8 +219,8 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
             sock.close()
 
     async def test_comm_state_returns_enable_disable(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", dcc_policy="legacy_permissive")
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", dcc_policy="legacy_permissive")
         with self.assertRaisesRegex(RuntimeError, "^server not started$"):
             await server.comm_state()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -285,9 +278,9 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                     continue
                 options: dict[str, Any] = {} if policy is None else {"dcc_policy": policy}
                 # Six wrong passwords per source, as above.
-                server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1", dcc_password=configured,
-                                      password_throttle=ROOMY_THROTTLE, **options)
+                server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1", dcc_password=configured,
+                                          password_throttle=ROOMY_THROTTLE, **options)
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 sock.bind(("127.0.0.1", 0))
                 sock.setblocking(False)
@@ -325,8 +318,8 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
                     sock.close()
 
     async def test_native_zero_and_indefinite_legacy_timer_semantics(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", dcc_policy="legacy_permissive")
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", dcc_policy="legacy_permissive")
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("127.0.0.1", 0))
         sock.setblocking(False)
@@ -346,13 +339,13 @@ class DccNativeTests(unittest.IsolatedAsyncioTestCase):
     async def test_client_refuses_an_over_long_password_before_sending(self):
         # #2085: 21 characters raise ValueError at the call and nothing reaches
         # the server; 20 two-octet characters go out and match.
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", dcc_policy="require_password",
-                              dcc_password="é" * 20)
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", dcc_policy="require_password",
+                                  dcc_password="é" * 20)
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 with self.assertRaisesRegex(ValueError, "password exceeds the 20-character limit"):
                     client.device_communication_control(address, EnableDisable.DISABLE,
                                                         password="é" * 21)

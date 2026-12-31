@@ -31,7 +31,7 @@ P = PropertyIdentifier
 
 
 def server() -> BACnetServer:
-    return BACnetServer(9875, interface="127.0.0.1", port=0)
+    return BACnetServer.bip(9875, interface="127.0.0.1", port=0)
 
 
 @contextlib.asynccontextmanager
@@ -91,8 +91,8 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
                         made.cancel()
 
     async def test_client_arguments(self) -> None:
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1") as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
             self.check([
                 ("read_property", P, lambda v: client.read_property(PEER, AI1, v)),
                 ("write_property", P,
@@ -119,8 +119,8 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
             ])
 
     async def test_items_of_a_client_list_or_dict(self) -> None:
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1") as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
             self.check([
                 ("read_property_multiple", P,
                  lambda v: client.read_property_multiple(PEER, [(AI1, [(v, None)])])),
@@ -146,8 +146,8 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_argument_with_other_forms(self) -> None:
         # Each takes another type beside its enum: text, or an object.
         async with running(server()) as address:
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1") as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1") as client:
                 device = await client.device(address)
                 self.check([
                     ("Device.read", P, lambda v: device.read("device:9875", v)),
@@ -170,7 +170,7 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
             ("ObjectIdentifier", ObjectType, lambda v: ObjectIdentifier(v, 1)),
             ("enum_name", P, lambda v: enum_name(v, 1)),
             ("BACnetServer segmentation_supported", Segmentation,
-             lambda v: BACnetServer(1, segmentation_supported=v)),
+             lambda v: BACnetServer.bip(1, segmentation_supported=v)),
             ("BACnetNode segmentation_supported", Segmentation,
              lambda v: BACnetNode.bip(1, segmentation_supported=v)),
             ("server read_property", P, lambda v: server().read_property(AI1, v)),
@@ -198,10 +198,10 @@ class MemberOnlyTests(unittest.IsolatedAsyncioTestCase):
         reporting = server()
         reporting.add_audit_reporter(1, "Reporter")
         reporting.configure_audit_reporters(reporter(ObjectType.ANALOG_VALUE))
-        BACnetServer(1, segmentation_supported=Segmentation.NO_SEGMENTATION)
+        BACnetServer.bip(1, segmentation_supported=Segmentation.NO_SEGMENTATION)
         async with running(waiting) as address:
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1") as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1") as client:
                 device = await client.device(address)
                 read = await device.read("device:9875", P.OBJECT_TYPE)
                 self.assertEqual(read.value.value, ObjectType.DEVICE)
@@ -286,8 +286,8 @@ class MemberOrIntTests(unittest.IsolatedAsyncioTestCase):
     async def test_what_only_claims_another_enum(self) -> None:
         """Refused like a member of it, or a proxy of ``ObjectType.DEVICE`` would
         be unit 8. Rule 2 asks for the type instead: each errs on refusing."""
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1") as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
             sites = {
                 "units": lambda v: server().add_analog_value(1, "AV", units=v),
                 "polarity": lambda v: server().add_binary_input(1, "BI", polarity=v),
@@ -304,8 +304,8 @@ class MemberOrIntTests(unittest.IsolatedAsyncioTestCase):
                             call(wrong)
 
     async def test_an_audit_result(self) -> None:
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1") as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
             def send(result):
                 return client.confirmed_audit_notification_typed(
                     PEER, notification(result=result))
@@ -338,8 +338,8 @@ class PlainNumberTests(unittest.IsolatedAsyncioTestCase):
         writing = server()
         writing.add_analog_value(1, "AV", units=OwnUnits.C)
         async with running(writing) as address:
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1") as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1") as client:
                 device = await client.device(address)
                 read = await device.read("av:1", P.UNITS)
                 self.assertEqual(read.value.value, EngineeringUnits.DEGREES_CELSIUS)
@@ -374,8 +374,8 @@ class AuditMaskTests(unittest.IsolatedAsyncioTestCase):
             return reporting.configure_audit_reporters(
                 [{**reporter(AV1)[0], "auditable_operations": v}])
 
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1") as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
             sites = {
                 "add_analog_value": lambda v: server().add_analog_value(
                     1, "AV", auditable_operations=v),

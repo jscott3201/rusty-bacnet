@@ -128,7 +128,7 @@ class TrapTranscriptTests(unittest.IsolatedAsyncioTestCase):
         async with BACnetNode.bip(715, interface="127.0.0.1", port=0) as endpoint:
             frames = await endpoint.client.frames()
             try:
-                async with BACnetClient(interface="127.0.0.1", port=0) as client:
+                async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                     await client.read_property(
                         await endpoint.local_address(), ObjectIdentifier(ObjectType.DEVICE, 715),
                         PropertyIdentifier.OBJECT_IDENTIFIER,

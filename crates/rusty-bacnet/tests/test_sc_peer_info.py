@@ -144,7 +144,7 @@ class ScPeerInfoTests(ClientScFixture):
         self.assertEqual(retained.certificates[0].metadata.subject, "CN=hub")
 
     async def test_started_non_sc_client_has_explicit_error(self):
-        async with BACnetClient("127.0.0.1", 0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             with self.assertRaisesRegex(RuntimeError, "requires an SC client"):
                 await client.sc_peer_info()
 
@@ -155,11 +155,11 @@ class ScPeerInfoTests(ClientScFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
         relay = await self.relay(await hub.url())
-        server = BACnetServer(
-            3000, transport="sc", sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\4",
-            sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
-            sc_peer_chain_limit=3)
+        server = BACnetServer.sc(
+            3000, hub=relay.url, vmac=b"\x02\0\0\0\0\4",
+            device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"),
+            peer_chain_limit=3)
         self.addAsyncCleanup(self.stop_server, server)
         endpoint = BACnetNode.sc(
             device_instance=4105, hub=relay.url, vmac=b"\x02\0\0\0\0\5",
@@ -232,7 +232,7 @@ class ScPeerInfoTests(ClientScFixture):
                 await owner.sc_peer_info()
 
     async def test_a_started_non_sc_server_has_an_explicit_error(self):
-        server = BACnetServer(3001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(3001, interface="127.0.0.1", port=0)
         await asyncio.wait_for(server.start(), 5)
         self.addAsyncCleanup(self.stop_server, server)
         with self.assertRaisesRegex(RuntimeError, "requires an SC server"):

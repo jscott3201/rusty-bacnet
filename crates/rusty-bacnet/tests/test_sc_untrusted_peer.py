@@ -19,7 +19,7 @@ class ScUntrustedPeerTests(ClientScFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await hub.start()
         relay = await self.relay(await hub.url())
-        client = self.client(relay.url, sc_ca_cert=self.path("foreign.pem"))
+        client = self.client(relay.url, ca_cert=self.path("foreign.pem"))
         with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(client.__aenter__(), 5)
         error = caught.exception

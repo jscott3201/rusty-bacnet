@@ -90,7 +90,7 @@ class CapturedFieldTreeTests(unittest.IsolatedAsyncioTestCase):
         async with owner:
             frames = await owner.client.frames()
             try:
-                async with rb.BACnetClient(interface="127.0.0.1", port=0) as peer:
+                async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as peer:
                     result = await peer.read_property(
                         await owner.local_address(), rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT, 1),
                         rb.PropertyIdentifier.OBJECT_NAME,

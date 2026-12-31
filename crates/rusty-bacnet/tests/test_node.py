@@ -2,7 +2,7 @@
 server, made by its link's constructor.
 
 What a peer may do is checked on the wire with a raw B/IP socket, as raw
-PDUs: by default (``BACnetServer()``'s) a WriteProperty is acknowledged and
+PDUs: by default (``BACnetServer.bip()``'s) a WriteProperty is acknowledged and
 a TimeSynchronization sets the clock; ``mutation_policy="read_only"`` denies
 the write and leaves time synchronization to ``time_sync_policy``. The
 lifecycle is the node's: ``node.client`` and ``node.server`` are the same
@@ -350,7 +350,7 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         async with owner:
             await asyncio.to_thread(elsewhere)
-            client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000)
+            client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000)
             async with client:
                 await client.reinitialize_device(await owner.local_address(),
                                                 rb.ReinitializedState.COLDSTART)

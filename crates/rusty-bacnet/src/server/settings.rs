@@ -4,7 +4,7 @@
 //! them, [`ServerKeywordArgs::parse`], and one place puts them on a Rust
 //! server builder, [`ServerSettings::apply`], so a constructor that takes
 //! the same keywords (the Python node's, the next step of #2617) reads
-//! them with the same names, defaults and refusals as `BACnetServer()`.
+//! them with the same names, defaults and refusals as `BACnetServer`.
 //!
 //! The keywords: `mutation_policy`, `dcc_password`, `dcc_policy`,
 //! `dcc_source_restriction`, `dcc_disable_rate_limit`, `reinit_password`,
@@ -83,7 +83,7 @@ pub(crate) struct ServerSettings {
 
 impl ServerKeywordArgs<'_, '_> {
     /// Check every keyword and read it into the settings, raising what
-    /// `BACnetServer()` raises: ValueError for a value out of range or a
+    /// `BACnetServer` raises: ValueError for a value out of range or a
     /// combination refused (a DCC policy without the password it needs, a
     /// password past 20 characters, a zero budget, `after_reinitialize`
     /// without `on_reinitialize`), TypeError for a dict key or value of the

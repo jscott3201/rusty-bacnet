@@ -20,7 +20,7 @@ from rusty_bacnet import (
 
 async def main():
     # Start a server
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1000, device_name="Sensor Controller", port=0
     )
     server.add_analog_input(instance=1, name="Zone Temp", units=62, present_value=72.0)
@@ -30,7 +30,7 @@ async def main():
 
     ai1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
-    async with BACnetClient(port=0) as client:
+    async with BACnetClient.bip(port=0) as client:
         # Subscribe to COV (confirmed, 60 second lifetime)
         await client.subscribe_cov(
             addr,

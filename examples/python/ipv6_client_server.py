@@ -26,11 +26,10 @@ SERVER_PORT = 47820
 async def main():
     # Start an IPv6 server. A B/IPv6 node is addressed by its VMAC, and a
     # server's VMAC is its device instance: 5000 is "bip6:0x001388".
-    server = BACnetServer(
+    server = BACnetServer.ipv6(
         device_instance=5000,
         device_name="IPv6 Device",
-        transport="ipv6",
-        ipv6_interface="::1",
+        interface="::1",
         port=SERVER_PORT,
     )
     server.add_analog_input(instance=1, name="Temp", units=62, present_value=21.0)
@@ -41,8 +40,8 @@ async def main():
     # Connect an IPv6 client on another port. Its own instance gives it a
     # stable VMAC; without one it would pick a random VMAC, which needs a
     # multicast-capable link at start, and Linux loopback has none.
-    async with BACnetClient(
-        transport="ipv6", ipv6_interface="::1", port=0, ipv6_device_instance=5001
+    async with BACnetClient.ipv6(
+        interface="::1", port=0, device_instance=5001
     ) as client:
         # Ask the node at the server's address for its VMAC
         # (Virtual-Address-Resolution). Knowing the device instance,

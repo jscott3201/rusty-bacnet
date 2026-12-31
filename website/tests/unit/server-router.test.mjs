@@ -160,7 +160,7 @@ test('router page shows the exact programs, says they follow dev, and the Python
     assert.ok(rustTest.includes(line) && pythonTest.includes(`"${line}"`), line);
   }
   // Names that came with the router changes are in the page body.
-  for (const name of ['BipRouterPort', 'RouterStopError', 'router.ports()', 'originate', 'into_application_port()', '`BACnetClient(transport="router", router=router)`', 'file-read', 'alarm-summary', 'enrollment-summary']) {
+  for (const name of ['BipRouterPort', 'RouterStopError', 'router.ports()', 'originate', 'into_application_port()', '`BACnetClient.router(router)`', 'file-read', 'alarm-summary', 'enrollment-summary']) {
     assert.ok(body.includes(name), name);
   }
   assert.doesNotMatch(body, /into_application_ports|client_and_server/, 'the two-port form is gone');

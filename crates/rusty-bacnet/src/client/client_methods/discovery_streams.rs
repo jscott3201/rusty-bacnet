@@ -46,7 +46,7 @@ impl BACnetClient {
         let object = who_has_object(&object)?;
         let range = device_range(low, high)?;
         let wait = discover_wait(wait)?;
-        let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Has")?;
+        let scope = discovery_scope(scope.as_ref(), self.transport_type, "Who-Has")?;
         let inner = self.inner.clone();
         crate::py_async::future_into_py(py, async move {
             let c = started(&inner).await?;

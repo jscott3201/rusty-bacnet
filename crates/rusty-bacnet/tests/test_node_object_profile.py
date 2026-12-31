@@ -39,7 +39,7 @@ class NodeObjectProfileTests(unittest.IsolatedAsyncioTestCase):
         # an untracked writable one serves none.
         plain = [(ObjectIdentifier(O.ANALOG_VALUE, 2), (P.TAGS, P.PROFILE_NAME)),
                  (ObjectIdentifier(O.BINARY_VALUE, 2), (P.VALUE_SOURCE, P.TAGS))]
-        async with endpoint, BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with endpoint, BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             address = await endpoint.local_address()
             for oid in tagged:
                 with self.subTest(oid=oid):

@@ -36,7 +36,7 @@ class NodeSourceAuditWireTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.sink = rb.BACnetServer(SINK, interface="127.0.0.1", port=0)
+        self.sink = rb.BACnetServer.bip(SINK, interface="127.0.0.1", port=0)
         self.sink.add_audit_log(1, "sink", str(Path(directory.name) / "audit"), buffer_size=32)
         self.sink.configure_audit_notification_sink(1, policy="allow_all")
         await self.sink.start()
@@ -45,7 +45,7 @@ class NodeSourceAuditWireTests(unittest.IsolatedAsyncioTestCase):
             await self.sink.stop()
         self.addAsyncCleanup(stop_sink)
         self.destination = await self.sink.local_address()
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client():

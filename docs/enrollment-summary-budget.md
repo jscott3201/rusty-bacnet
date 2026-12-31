@@ -52,8 +52,7 @@ Exhaustive external `ServerConfig` literals must add the new field, normally
 Python `BACnetServer` adds keyword-only `enrollment_summary_max_objects=4096` and
 `enrollment_summary_max_service_ack_bytes=16384`. Zero raises `ValueError`;
 negative or platform-`usize` overflow raises `OverflowError`. The installed stub
-and native constructor expose the same defaults. Earlier positional arguments
-remain unchanged.
+and native constructors expose the same defaults.
 
 ## Scope and evidence
 

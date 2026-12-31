@@ -25,8 +25,8 @@ def bip_mac(address: str) -> bytes:
 
 class DuplicateInstanceTests(unittest.IsolatedAsyncioTestCase):
     async def start_server(self) -> str:
-        server = BACnetServer(INSTANCE, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         await server.start()
 
         async def stop() -> None:
@@ -40,8 +40,8 @@ class DuplicateInstanceTests(unittest.IsolatedAsyncioTestCase):
         expected = sorted((0, bip_mac(address)) for address in addresses)
         device = ObjectIdentifier(ObjectType.DEVICE, INSTANCE)
         name = PropertyIdentifier.OBJECT_NAME
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                apdu_timeout_ms=2000) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    apdu_timeout_ms=2000) as client:
             for address in addresses:
                 await client.who_is(scope=address)
             for _ in range(250):

@@ -17,7 +17,7 @@ against the wire representation.
 Python `BACnetServer` adds keyword-only `read_range_max_returned_items=256` and
 `read_range_max_service_ack_bytes=16384`. Zero raises `ValueError`; negative or
 out-of-`usize` integers raise `OverflowError`. Installed native signatures and
-stubs use the same defaults. Existing positional arguments are unchanged.
+stubs use the same defaults.
 
 ## Paging and continuation
 

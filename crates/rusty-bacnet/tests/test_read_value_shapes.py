@@ -77,7 +77,7 @@ GROUP_MEMBERS: Any = [(AI_1, [(P.PRESENT_VALUE, None), (P.OBJECT_NAME, None)]),
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
     server.add_analog_input(1, "AI-1", present_value=21.5)
     server.add_analog_input(2, "AI-2", present_value=22.5)
     server.add_analog_output(1, "AO-1")
@@ -129,7 +129,7 @@ class ClientReadShapeTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_server)
         await configure(self.server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -271,7 +271,7 @@ class LocalReadTests(unittest.IsolatedAsyncioTestCase):
         try:
             address = await server.local_address()
             device = ObjectIdentifier(ObjectType.DEVICE, DEVICE)
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 # Instance 4194303 names the server's own Device.
                 for oid in (device, WILDCARD_DEVICE):
                     with self.subTest(object=oid):

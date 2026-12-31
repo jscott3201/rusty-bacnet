@@ -76,7 +76,7 @@ impl PyBipRouterPort {
             interface: crate::bip_options::interface_ipv4(py, interface)?,
             port,
             broadcast: parse_ip(broadcast_address, "broadcast_address")?,
-            mode: bip_mode("bip", bbmd, foreign_device)?,
+            mode: bip_mode(bbmd, foreign_device)?,
             isolated,
         }))
     }

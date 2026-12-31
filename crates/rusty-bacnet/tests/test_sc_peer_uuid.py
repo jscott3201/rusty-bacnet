@@ -50,10 +50,10 @@ class PeerUuidTests(MtlsFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 3)
         address = await hub.address()
-        server = BACnetServer(3000, "Nil peer survivor", transport="sc", sc_hub=await hub.url(),
-                              sc_device_uuid=SERVER_UUID, sc_vmac=b"\x02\0\0\0\0\2",
-                              sc_ca_cert=self.path("site.pem"),
-                              sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"))
+        server = BACnetServer.sc(3000, device_name="Nil peer survivor", hub=await hub.url(),
+                                 device_uuid=SERVER_UUID, vmac=b"\x02\0\0\0\0\2",
+                                 ca_cert=self.path("site.pem"),
+                                 client_cert=self.path("server.pem"), client_key=self.path("server.key"))
         self.addAsyncCleanup(self.stop_server, server)
         server.add_analog_input(0, "AI-0", 64, 72.5)
         await asyncio.wait_for(server.start(), 5)

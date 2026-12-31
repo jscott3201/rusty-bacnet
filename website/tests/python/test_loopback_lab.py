@@ -93,7 +93,7 @@ class RealExtensionLab(unittest.TestCase):
             self.assertTrue(first.startswith("Example server: "), first)
             address = lab.require_local_address(first.removeprefix("Example server: "))
             async def read():
-                async with BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", apdu_timeout_ms=1000) as client:
+                async with BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", apdu_timeout_ms=1000) as client:
                     value = await client.read_property(address, ObjectIdentifier(ObjectType.ANALOG_INPUT, 1), PropertyIdentifier.PRESENT_VALUE)
                     self.assertEqual(value.value, 72.5)
                     units = await client.read_property(address, ObjectIdentifier(ObjectType.ANALOG_INPUT, 1), PropertyIdentifier.UNITS)

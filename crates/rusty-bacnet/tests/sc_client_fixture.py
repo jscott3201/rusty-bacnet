@@ -117,12 +117,12 @@ class ClientScFixture(mtls.MtlsFixture):
     incumbent = mtls.NodeIdentityMtlsTests.incumbent
 
     def client(self, url, **overrides):
-        settings = dict(transport="sc", sc_hub=url, sc_vmac=b"\x02\0\0\0\0\2",
-                        sc_device_uuid=mtls.CLIENT_UUID, sc_ca_cert=self.path("site.pem"),
-                        sc_client_cert=self.path("client.pem"),
-                        sc_client_key=self.path("client.key"), apdu_timeout_ms=200)
+        settings = dict(hub=url, vmac=b"\x02\0\0\0\0\2",
+                        device_uuid=mtls.CLIENT_UUID, ca_cert=self.path("site.pem"),
+                        client_cert=self.path("client.pem"),
+                        client_key=self.path("client.key"), apdu_timeout_ms=200)
         settings.update(overrides)
-        client = BACnetClient(**settings)
+        client = BACnetClient.sc(**settings)
         self.addAsyncCleanup(self.stop_server, client)
         return client
 
@@ -130,10 +130,10 @@ class ClientScFixture(mtls.MtlsFixture):
         hub = self.hub()
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
-        server = BACnetServer(
-            3000, transport="sc", sc_hub=await hub.url(), sc_vmac=b"\x02\0\0\0\0\4",
-            sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"))
+        server = BACnetServer.sc(
+            3000, hub=await hub.url(), vmac=b"\x02\0\0\0\0\4",
+            device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"))
         self.addAsyncCleanup(self.stop_server, server)
         server.add_analog_input(0, "Reconnect AI", 64, 72.5)
         await asyncio.wait_for(server.start(), 5)

@@ -123,7 +123,7 @@ class ReadWorkLimitWireTests(unittest.IsolatedAsyncioTestCase):
         results: list[int | None] = []
         async with endpoint:
             address = await endpoint.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 for instance in (1, 2):
                     group = ObjectIdentifier(ObjectType.GROUP, instance)
                     try:

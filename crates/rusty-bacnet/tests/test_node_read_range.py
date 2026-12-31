@@ -15,7 +15,7 @@ from rusty_bacnet import (
 
 class NodeReadRangeTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_parser_wire_results_and_closed_handle(self):
-        target = BACnetServer(9123, interface="127.0.0.1", port=0)
+        target = BACnetServer.bip(9123, interface="127.0.0.1", port=0)
         target.add_analog_input(1, "AI-1")
         target.add_analog_input(2, "AI-2")
         target.add_trend_log(1, "Empty log")
@@ -32,7 +32,7 @@ class NodeReadRangeTests(unittest.IsolatedAsyncioTestCase):
             oid = ObjectIdentifier(ObjectType.CALENDAR, 1)
             pid = PropertyIdentifier.DATE_LIST
             entries = b"".join(bytes([0x0C, 126, 9, day, 0xFF]) for day in range(1, 5))
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                 await client.add_list_element(address, oid, pid, entries)
                 for options, count in (({}, 4), ({"range_type": "position", "reference_index": 1, "count": 2}, 2),
                                        ({"range_type": "position", "reference_index": 0, "count": 2}, 0)):
@@ -85,14 +85,14 @@ class NodeReadRangeTests(unittest.IsolatedAsyncioTestCase):
         # only (Clause 12.64.10, #1092), and its sequence numbers and
         # positions are Unsigned64, so references past 2^32 - 1 are accepted.
         with tempfile.TemporaryDirectory() as directory:
-            target = BACnetServer(9125, interface="127.0.0.1", port=0)
+            target = BACnetServer.bip(9125, interface="127.0.0.1", port=0)
             target.add_audit_log(1, "Audit", str(Path(directory) / "audit"), buffer_size=4)
             await target.start()
             try:
                 address = await target.local_address()
                 log = ObjectIdentifier(ObjectType.AUDIT_LOG, 1)
                 pid = PropertyIdentifier.LOG_BUFFER
-                async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+                async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                     with self.assertRaises(BacnetProtocolError) as refused:
                         await client.read_property(address, log, pid)
                     # PROPERTY (2) / READ_ACCESS_DENIED (27).

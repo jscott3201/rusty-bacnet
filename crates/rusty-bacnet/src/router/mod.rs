@@ -74,7 +74,7 @@ impl PyBACnetRouter {
     /// `application=True` gives the router an application port (#2071,
     /// #3191), at the router's address on each of its networks, for one
     /// `BACnetNode.router(router, ...)`, whose Device is then the router's
-    /// own, or for one `BACnetClient(transport="router", router=router)`.
+    /// own, or for one `BACnetClient.router(router)`.
     /// The one that starts takes the port, once per router start. Left
     /// out, the router only forwards.
     ///

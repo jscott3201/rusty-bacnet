@@ -122,7 +122,7 @@ class KeywordStorageTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, clear: bool = False) -> BACnetServer:
-        server = BACnetServer(2_410_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_410_001, interface="127.0.0.1", port=0)
         for builder, _, positional, rows in OBJECTS:
             keywords = {keyword: value for keyword, value, *_ in rows}
             build(server, builder, positional, dict(
@@ -184,7 +184,7 @@ class KeywordStorageTests(unittest.IsolatedAsyncioTestCase):
         await self.served(3)
 
     async def test_keywords_set_the_values_without_storage(self) -> None:
-        server = BACnetServer(2_410_002, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_410_002, interface="127.0.0.1", port=0)
         for builder, _, positional, rows in OBJECTS:
             build(server, builder, positional, {keyword: value for keyword, value, *_ in rows})
         await server.start()
@@ -218,7 +218,7 @@ class MixedRestoreTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, deadband: float, alarm_values: list[int]) -> BACnetServer:
-        server = BACnetServer(2_410_005, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_410_005, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "AI", high_limit=30.0, deadband=deadband, time_delay=5,
                                 storage_path=str(self.state / "ai"))
         server.add_multistate_value(1, "MSV", 3, alarm_values=alarm_values, time_delay=5,
@@ -262,7 +262,7 @@ class KeywordDetectionTests(unittest.IsolatedAsyncioTestCase):
         """Each family raises an alarm only its keyword value causes: the
         defaults are High_Limit 100 with both limits disabled, Alarm_Value
         ACTIVE and no Alarm_Values."""
-        server = BACnetServer(2_410_003, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_410_003, interface="127.0.0.1", port=0)
         server.add_notification_class(0, "NC")
         server.add_analog_input(1, "AI", high_limit=30.0, limit_enable=HIGH_ONLY)
         server.add_binary_input(1, "BI", alarm_value=0)
@@ -302,7 +302,7 @@ class KeywordRefusalTests(unittest.TestCase):
 
     def test_values_the_object_refuses_on_the_wire_raise_from_the_builder(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(2_410_004, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_410_004, interface="127.0.0.1", port=0)
             path = str(Path(directory) / "refused")
             for keywords in ({"high_limit": math.nan}, {"low_limit": math.inf},
                              {"deadband": -1.0}, {"high_limit": 1e300}):
@@ -354,7 +354,7 @@ class NodeKeywordTests(unittest.IsolatedAsyncioTestCase):
             (O.BINARY_INPUT, P.ALARM_VALUE, 0),
             (O.BINARY_VALUE, P.TIME_DELAY_NORMAL, 6),
         )
-        async with endpoint, BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with endpoint, BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             address = await endpoint.local_address()
             for object_type, prop, value in expected:
                 with self.subTest(object_type=object_type, prop=prop):
@@ -384,7 +384,7 @@ class KeywordBesideRestoredStateTextTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     def build(self, alarm_values: list[int] | None = None) -> BACnetServer:
-        server = BACnetServer(2_414_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_414_001, interface="127.0.0.1", port=0)
         server.add_notification_class(0, "NC")
         for add, name in ((server.add_multistate_input, "msi"), (server.add_multistate_value, "msv")):
             add(1, name.upper(), 4, alarm_values=alarm_values,

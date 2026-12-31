@@ -14,7 +14,7 @@ class ServerShutdownTests(unittest.IsolatedAsyncioTestCase):
 
     async def stop_drain_and_release(self):
         loop = asyncio.get_running_loop()
-        server = rb.BACnetServer(8721, interface="127.0.0.1", port=0)
+        server = rb.BACnetServer.bip(8721, interface="127.0.0.1", port=0)
         server.add_binary_value(1, "shutdown-value")
         server.add_audit_reporter(1, "shutdown-reporter")
         server.configure_audit_reporters([{
@@ -34,7 +34,7 @@ class ServerShutdownTests(unittest.IsolatedAsyncioTestCase):
             port = int(address.rsplit(":", 1)[1])
             pending = []
             try:
-                async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+                async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                     await client.write_property(
                         address, rb.ObjectIdentifier(rb.ObjectType.BINARY_VALUE, 1),
                         rb.PropertyIdentifier.PRESENT_VALUE, rb.PropertyValue.enumerated(1),

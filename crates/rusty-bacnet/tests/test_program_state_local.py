@@ -41,7 +41,7 @@ class ProgramStateLocalTests(unittest.TestCase):
         self.assertEqual(raised.error_code, code.to_raw())
 
     async def _exercise(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=2_258_001,
             device_name="Program State Test",
             interface="127.0.0.1",

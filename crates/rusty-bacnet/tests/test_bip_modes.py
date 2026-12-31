@@ -169,37 +169,33 @@ class OptionTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 Bbmd(**kwargs)
 
-    def test_the_modes_are_mutually_exclusive_and_b_ip_only(self):
+    def test_the_modes_are_mutually_exclusive(self):
         both = {"bbmd": Bbmd(), "foreign_device": ForeignDevice("192.0.2.10")}
         with self.assertRaises(ValueError):
-            BACnetClient(**both)
+            BACnetClient.bip(**both)
         with self.assertRaises(ValueError):
-            BACnetServer(3100, **both)
+            BACnetServer.bip(3100, **both)
         with self.assertRaises(ValueError):
             BACnetNode.bip(3100, **both)
         for mode in ({"bbmd": Bbmd()}, {"foreign_device": ForeignDevice("192.0.2.10")}):
             with self.subTest(mode=list(mode)):
-                with self.assertRaises(ValueError):
-                    BACnetClient(transport="ipv6", **mode)
-                with self.assertRaises(ValueError):
-                    BACnetServer(3100, transport="ipv6", **mode)
                 # One mode alone is accepted.
-                BACnetClient(**mode)
-                BACnetServer(3100, **mode)
+                BACnetClient.bip(**mode)
+                BACnetServer.bip(3100, **mode)
                 BACnetNode.bip(3100, **mode)
 
 
 class LoopbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_foreign_client_discovers_a_server_through_its_bbmd(self):
-        server = BACnetServer(3101, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              bbmd=Bbmd(accept_foreign_devices=True))
+        server = BACnetServer.bip(3101, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  bbmd=Bbmd(accept_foreign_devices=True))
         await server.start()
         try:
             address = await server.local_address()
             foreign = ForeignDevice(address, ttl=60, renewal=10)
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    foreign_device=foreign) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        foreign_device=foreign) as client:
                 status = await accepted_registration(client)
                 self.assertEqual(status["last_outcome"], "accepted")
                 self.assertEqual(status["last_result"], 0)
@@ -228,16 +224,16 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_bbmd_named_by_host_name_takes_the_registration(self):
         # localhost stands for 127.0.0.1 on every host; B/IP keeps the IPv4
         # answers (#2308).
-        server = BACnetServer(3104, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              bbmd=Bbmd(accept_foreign_devices=True))
+        server = BACnetServer.bip(3104, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  bbmd=Bbmd(accept_foreign_devices=True))
         await server.start()
         try:
             address = await server.local_address()
             port = address.rsplit(":", 1)[1]
             foreign = ForeignDevice(f"localhost:{port}", ttl=60, renewal=10)
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    foreign_device=foreign) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        foreign_device=foreign) as client:
                 status = await accepted_registration(client)
                 self.assertEqual(status["last_bbmd"], address)
                 # The name was looked up once, at start, and resolved.
@@ -254,8 +250,8 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
         # The .invalid domain never resolves (RFC 2606): the client starts,
         # and registration waits for an address that never comes.
         foreign = ForeignDevice("bbmd.invalid", ttl=60)
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                foreign_device=foreign) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    foreign_device=foreign) as client:
             status = await client.foreign_registration()
             self.assertEqual((status["attempts"], status["registered"]), (0, False))
             self.assertIsNone(status["last_outcome"])
@@ -267,8 +263,8 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
         # service involved, and the client keeps waiting for its BBMD.
         port = free_udp_port()
         foreign = ForeignDevice(f"localhost:{port}", ttl=60)
-        async with BACnetClient(interface="127.0.0.1", port=port,
-                                foreign_device=foreign) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=port,
+                                    foreign_device=foreign) as client:
             async def failed():
                 status = await client.foreign_registration()
                 return status if status["bbmd_lookup_failures"] else None
@@ -280,8 +276,8 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_refused_registration_is_reported(self):
         # A BBMD that takes no foreign devices refuses the registration.
-        server = BACnetServer(3102, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", bbmd=Bbmd())
+        server = BACnetServer.bip(3102, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", bbmd=Bbmd())
         await server.start()
         try:
             address = await server.local_address()
@@ -303,15 +299,15 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_bbmd_server_reports_its_ip_mode(self):
         # A registered port needs a broadcast address other than its own.
-        server = BACnetServer(3104, interface="127.0.0.1", port=0,
-                              broadcast_address="127.255.255.255", registered_network_port=1,
-                              bbmd=Bbmd(accept_foreign_devices=True))
+        server = BACnetServer.bip(3104, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255", registered_network_port=1,
+                                  bbmd=Bbmd(accept_foreign_devices=True))
         server.add_bip_network_port(1, "bbmd", ip_address="127.0.0.1", udp_port=0)
         oid = ObjectIdentifier(ObjectType.NETWORK_PORT, 1)
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 self.assertEqual(await client.read_property(address, oid, P.BACNET_IP_MODE),
                                  V.enumerated(2))
                 self.assertEqual(
@@ -324,10 +320,10 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
     async def test_status_needs_a_running_owner(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaises(RuntimeError):
             await client.foreign_registration()
-        server = BACnetServer(3105, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(3105, interface="127.0.0.1", port=0)
         with self.assertRaises(RuntimeError):
             await server.foreign_registration()
 

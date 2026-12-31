@@ -49,8 +49,8 @@ async def run():
     local = (ADDRESS, port)
     group = (GROUP, port, 0, INDEX)
     peer = udp(ADDRESS)
-    server = rusty_bacnet.BACnetServer(
-        321, transport="ipv6", port=port, ipv6_interface=ADDRESS)
+    server = rusty_bacnet.BACnetServer.ipv6(
+        321, port=port, interface=ADDRESS)
 
     def send(npdu, broadcast):
         peer.sendto(frame(2 if broadcast else 1, PEER,

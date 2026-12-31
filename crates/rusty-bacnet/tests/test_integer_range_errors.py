@@ -96,7 +96,7 @@ class IntegerRangeErrorTests(unittest.TestCase):
     def test_outside_the_type_overflows_and_inside_it_bacnet_decides(self) -> None:
         for case, call, overflows, refused, error in CASES:
             with self.subTest(case=case):
-                server = BACnetServer(9360, interface="127.0.0.1", port=0)
+                server = BACnetServer.bip(9360, interface="127.0.0.1", port=0)
                 with self.assertRaises(OverflowError):
                     call(server, overflows)
                 if refused is not None:

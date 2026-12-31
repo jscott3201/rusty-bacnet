@@ -60,9 +60,8 @@ pub(crate) struct StartPlan {
     /// The Reporter a node's `source_audit_reporter` names.
     source_reporter: Option<ObjectIdentifier>,
     /// The B/IP broadcast address a recipient is checked against, `None`
-    /// on other links; `Err` when the configured one doesn't parse, which
-    /// only a recipient check reports.
-    bip_broadcast: Result<Option<std::net::Ipv4Addr>, ()>,
+    /// on other links.
+    bip_broadcast: Option<std::net::Ipv4Addr>,
 }
 
 /// A start that has taken the registrations: see the module docs.
@@ -86,14 +85,6 @@ impl BACnetServer {
     /// the start's checks have passed.
     pub(crate) fn start_plan(&self, py: Python<'_>) -> PyResult<StartPlan> {
         let event_loop = self.settings.running_loop(py)?;
-        let bip_broadcast = if self.transport_type == "bip" {
-            self.broadcast_address
-                .parse::<std::net::Ipv4Addr>()
-                .map(Some)
-                .map_err(drop)
-        } else {
-            Ok(None)
-        };
         Ok(StartPlan {
             cells: StartCells {
                 pending_objects: Arc::clone(&self.pending_objects),
@@ -107,7 +98,7 @@ impl BACnetServer {
             event_loop,
             device_instance: self.device_instance,
             source_reporter: self.source_reporter,
-            bip_broadcast,
+            bip_broadcast: self.link.bip_broadcast(),
         })
     }
 }
@@ -160,13 +151,10 @@ impl StartPlan {
                     "target Audit requires configure_audit_recipient before start",
                 )
             })?;
-            let broadcast = self
-                .bip_broadcast
-                .map_err(|()| PyValueError::new_err("invalid configured broadcast address"))?;
             audit_configuration::validate_audit_recipient(
                 recipient,
                 self.device_instance,
-                broadcast,
+                self.bip_broadcast,
                 "recipient",
             )?;
         }

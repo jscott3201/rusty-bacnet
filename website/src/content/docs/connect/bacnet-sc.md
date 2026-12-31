@@ -57,13 +57,13 @@ Do not “fix” certificate failures by disabling certificate validation. A cli
 
 ## Python trust configuration
 
-The Python client and server take `sc_ca_cert`, `sc_client_cert`, `sc_client_key` and a keyword-only `sc_device_uuid`; all four are required for `transport="sc"`. The hub (`ScHub`) takes `ca_cert` for trusted node issuers. These are different roles: a node trusts the hub's issuer, and the hub validates connecting node identities using its configured trust.
+The Python client and server on BACnet/SC, `BACnetClient.sc(...)` and `BACnetServer.sc(...)`, require `ca_cert`, `client_cert`, `client_key` and `device_uuid`, with `hub` and `vmac`. The hub (`ScHub`) takes `ca_cert` for trusted node issuers. These are different roles: a node trusts the hub's issuer, and the hub validates connecting node identities using its configured trust.
 
 A hub always requires `ca_cert` and verifies each node's certificate; there is no server-auth-only mode. Use the Python API and secure-connect example linked below for constructor details rather than translating CLI flags mechanically into Python names.
 
 ## Use the same prerequisites in Python and Rust
 
-Python `BACnetClient` and `BACnetServer` with `transport="sc"` require nonempty `sc_ca_cert`, `sc_client_cert`, `sc_client_key` and keyword-only `sc_device_uuid`. Load the latter as 16 bytes from caller-owned durable storage. Missing or invalid identity/credential presence fails construction; file loading and TLS configuration happen at async startup. A trusted hub's verification policy remains a separate fact.
+Python's `BACnetClient.sc` and `BACnetServer.sc` require nonempty `ca_cert`, `client_cert`, `client_key` and `device_uuid`. Load the latter as 16 bytes from caller-owned durable storage. Missing or invalid identity/credential presence fails construction; file loading and TLS configuration happen at async startup. A trusted hub's verification policy remains a separate fact.
 
 The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#required-operational-credentials) and [UUID migration](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#sc-device-uuid-migration) are the signature authority. Local TLS configuration errors can be repaired at the same paths and retried within the documented boundary; this does not promise rollback after every later peer/dial failure.
 
@@ -117,7 +117,7 @@ Two bounds on the accepting side are local settings:
 
 ## Choose the key-exchange policy
 
-Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken ([what that protects, and what it does not](/rusty-bacnet/connect/post-quantum/#what-a-quantum-computer-would-change)). The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `sc_key_exchange=` keyword of Python's `BACnetClient` and `BACnetServer` (`key_exchange=` on `BACnetNode.sc` and `ScHub`), and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
+Every BACnet/SC connection here is TLS 1.3. A node and a hub offer two hybrid post-quantum key exchanges, X25519MLKEM768 and SecP256r1MLKEM768, ahead of the classical groups x25519, secp256r1 and secp384r1. A hybrid combines an elliptic-curve exchange with ML-KEM-768, so a session someone records today stays private later unless both parts are broken ([what that protects, and what it does not](/rusty-bacnet/connect/post-quantum/#what-a-quantum-computer-would-change)). The policy is one setting with the same three names everywhere: `--sc-key-exchange` on the `bacnet` command line (`key_exchange` in a TUI profile's `[sc]` table), the `key_exchange=` keyword of Python's `BACnetClient.sc`, `BACnetServer.sc`, `BACnetNode.sc` and `ScHub`, and in Rust `ScNodeTlsConfig::with_key_exchange_policy` and `ScHubTlsConfig::with_key_exchange_policy`, which take an `ScKeyExchangePolicy`. The command line and Python spell the values `prefer-hybrid`, `classical-only` and `hybrid-required`.
 
 | Policy | Offers and accepts | Use it when |
 |---|---|---|
@@ -140,7 +140,7 @@ To see what a link uses, read `key_exchange_policy` and `key_exchange` in a node
 
 ## Require ML-DSA authentication
 
-The authentication policy decides which signatures a node or hub verifies, in the peer's certificates and in its handshake. It has the same two names everywhere. `any-supported`, the default, verifies every scheme the TLS library supports, classical and ML-DSA alike. `ml-dsa-required` signs with and verifies ML-DSA-65 and ML-DSA-87 alone (FIPS 204), and refuses a peer whose certificates or key are of any other algorithm. Set it with `--sc-authentication` on the `bacnet` command line (`authentication` in a TUI profile's `[sc]` table, or the profile editor's **Auth policy** field), the `sc_authentication=` keyword of Python's `BACnetClient` and `BACnetServer` (`authentication=` on `BACnetNode.sc` and `ScHub`), and in Rust `with_authentication_policy` on `ScNodeTlsConfig` or `ScHubTlsConfig`, which takes an `ScAuthenticationPolicy`: `AnySupported` or `MlDsaRequired`.
+The authentication policy decides which signatures a node or hub verifies, in the peer's certificates and in its handshake. It has the same two names everywhere. `any-supported`, the default, verifies every scheme the TLS library supports, classical and ML-DSA alike. `ml-dsa-required` signs with and verifies ML-DSA-65 and ML-DSA-87 alone (FIPS 204), and refuses a peer whose certificates or key are of any other algorithm. Set it with `--sc-authentication` on the `bacnet` command line (`authentication` in a TUI profile's `[sc]` table, or the profile editor's **Auth policy** field), the `authentication=` keyword of Python's `BACnetClient.sc`, `BACnetServer.sc`, `BACnetNode.sc` and `ScHub`, and in Rust `with_authentication_policy` on `ScNodeTlsConfig` or `ScHubTlsConfig`, which takes an `ScAuthenticationPolicy`: `AnySupported` or `MlDsaRequired`.
 
 `ml-dsa-required` is never a default and does not interoperate with other vendors' devices: the required TLS profile's one signature is ECDSA on P-256, so a device that implements only that profile is refused. Set it only on a site where every BACnet/SC device verifies ML-DSA. It needs:
 
@@ -158,13 +158,13 @@ ML-DSA certificates and signatures are several kilobytes each, so a handshake ca
 
 ## Limit the certificates a peer presents
 
-Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `--sc-peer-chain-limit` on the `bacnet` command line (`peer_chain_limit` in a TUI profile's `[sc]` table), `peer_chain_limit=` on Python's `ScHub` and `BACnetNode.sc`, `sc_peer_chain_limit=` on `BACnetClient` and `BACnetServer`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB. Each connection's [report](#read-what-a-connection-negotiated) keeps the limit it was made under, so a limit changed later does not change what an open connection reports.
+Each end also caps how many certificates the other may present in its handshake, its own included: 4 by default, room for a leaf and up to three issuing CAs, where a site chain is usually two or three. Set it from 1 to 16 with `--sc-peer-chain-limit` on the `bacnet` command line (`peer_chain_limit` in a TUI profile's `[sc]` table), `peer_chain_limit=` on Python's `ScHub`, `BACnetClient.sc`, `BACnetServer.sc` and `BACnetNode.sc`, or `with_peer_chain_limit(ScPeerChainLimit)` on either Rust configuration. A longer chain is refused on its count before any certificate in it is checked, and no session is kept for it. A hub counts each refusal in `peer_chain_refusals` under its status outcomes; a node's failed dial names the count and the limit, and its report of the untrusted peer keeps only the first limit + 1 certificates. Only the refusing end learns the count: a node whose own chain a hub refuses finishes its TLS 1.3 handshake first, then reads a `certificate_unknown` alert, reported as `BadCertificate`, during the WebSocket upgrade, with no count and no limit, the same as any other refusal of its certificate. The setting counts certificates, not bytes: the TLS library already caps each handshake message just under 64 KiB. Each connection's [report](#read-what-a-connection-negotiated) keeps the limit it was made under, so a limit changed later does not change what an open connection reports.
 
 ## Check the hub's name, or pin its key
 
 By default a node's hub dial also checks that the hub's certificate names the host in the hub URL: a DNS name for a host name, an IP address for an address. Annex AB.7.4 leaves name checks to the installation, so this goes past its default. A hub certificate without that name is refused with "hub certificate is for another host"; every other check has passed by then, and the error lists the names the certificate carries. `bacnet sc-check --connect` and the TUI's connection doctor list its DNS names and IP addresses beside their hint, bounded and escaped since no one has verified them. Reissue the certificate with the name, or dial a name it carries.
 
-Where neither is possible, the hub name check can be turned off for hub dials only: `--sc-hub-name-check off` on the `bacnet` command line (`hub_name_check = "off"` in a TUI profile's `[sc]` table), `sc_hub_name_check="off"` on Python's `BACnetClient` and `BACnetServer` (`hub_name_check="off"` on `BACnetNode.sc`), or `with_hub_name_check(ScHubNameCheck::Off)` on Rust's `ScNodeTlsConfig`. Trust, dates, signatures and server authentication are still checked, direct connections keep their checks, and each hub connection logs a warning. With the check off and nothing else, any holder of a certificate from a trusted CA who can take the hub's address could pose as the hub, so pin the hub's key as well: `--sc-hub-key-pin` (`hub_key_pins` in a profile, `sc_hub_key_pins=` in Python, `hub_key_pins=` on `BACnetNode.sc`, `with_hub_key_pins` in Rust), up to 8 pins, each `spki-sha256:` and the SHA-256 of the hub certificate's public key. A pin is checked in addition to every other check, with the name check on or off, and a hub whose key matches none is refused with the key it presented.
+Where neither is possible, the hub name check can be turned off for hub dials only: `--sc-hub-name-check off` on the `bacnet` command line (`hub_name_check = "off"` in a TUI profile's `[sc]` table), `hub_name_check="off"` on Python's `BACnetClient.sc`, `BACnetServer.sc` and `BACnetNode.sc`, or `with_hub_name_check(ScHubNameCheck::Off)` on Rust's `ScNodeTlsConfig`. Trust, dates, signatures and server authentication are still checked, direct connections keep their checks, and each hub connection logs a warning. With the check off and nothing else, any holder of a certificate from a trusted CA who can take the hub's address could pose as the hub, so pin the hub's key as well: `--sc-hub-key-pin` (`hub_key_pins` in a profile and in Python, `with_hub_key_pins` in Rust), up to 8 pins, each `spki-sha256:` and the SHA-256 of the hub certificate's public key. A pin is checked in addition to every other check, with the name check on or off, and a hub whose key matches none is refused with the key it presented.
 
 Take the pin from the hub's certificate file, never from a dial that was refused:
 
@@ -272,12 +272,12 @@ async def main() -> None:
                 "site-ca.pem", device_uuid=bytes.fromhex("9a21f1641a15454d9ed7e3a2710d7001"),
                 key_exchange="prefer-hybrid", authentication="any-supported")
     await hub.start()
-    client = BACnetClient(
-        transport="sc", sc_hub=await hub.url(), sc_vmac=bytes.fromhex("220102030405"),
-        sc_device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
-        sc_ca_cert="site-ca.pem", sc_client_cert="node-cert.pem",
-        sc_client_key="node-key.pem", sc_key_exchange="prefer-hybrid",
-        sc_authentication="any-supported")
+    client = BACnetClient.sc(
+        hub=await hub.url(), vmac=bytes.fromhex("220102030405"),
+        device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        ca_cert="site-ca.pem", client_cert="node-cert.pem",
+        client_key="node-key.pem", key_exchange="prefer-hybrid",
+        authentication="any-supported")
     async with client:
         peer = await client.sc_peer_info()
         if peer is not None:
@@ -355,10 +355,10 @@ from rusty_bacnet import BACnetClient
 
 
 async def main() -> None:
-    client = BACnetClient(
-        transport="sc", sc_hub="wss://hub.example:4443", sc_vmac=bytes.fromhex("220102030499"),
-        sc_device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
-        sc_ca_cert="site-ca.pem", sc_client_cert="tool-cert.pem", sc_client_key="tool-key.pem")
+    client = BACnetClient.sc(
+        hub="wss://hub.example:4443", vmac=bytes.fromhex("220102030499"),
+        device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        ca_cert="site-ca.pem", client_cert="tool-cert.pem", client_key="tool-key.pem")
     async with client:
         device = await client.device("22:01:02:03:04:05")
         files = await device.sc_port("network-port:2")

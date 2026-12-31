@@ -30,7 +30,7 @@ VALUES = [PropertyValue.real(10.0), PropertyValue.null(), None, None, None, None
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=522_206,
         device_name="Timer Test",
         interface="127.0.0.1",

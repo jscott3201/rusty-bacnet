@@ -46,12 +46,11 @@ struct expansion** for exhaustive downstream literals/patterns. Policy literals
 can use `..RequestAdmissionPolicy::default()` to inherit defaults, subject to the
 tiny-global migration above. Total global defaults and the private Abort cap are unchanged.
 
-Python appends keyword-only `max_confirmed_in_flight=64` and
+Python's `BACnetServer` constructors take the keywords `max_confirmed_in_flight=64` and
 `max_unconfirmed_in_flight=32`, followed by
 `max_confirmed_in_flight_per_peer=16` and `max_unconfirmed_in_flight_per_peer=8`,
 then `confirmed_recovery_reserve=4`, `max_recovery_in_flight_per_peer=1`
-and `max_segmented_responses_per_peer=8`,
-to `BACnetServer(...)`, preserving old positional arguments. Invalid reserve/global
+and `max_segmented_responses_per_peer=8`. Invalid reserve/global
 relationships, zero positive-only limits, or a representable
 value above the semaphore bound raises `ValueError`; negative or integer values
 outside the native unsigned range raise `OverflowError`. Validation occurs in

@@ -53,7 +53,7 @@ ROUND_TRIPS: list[tuple[ObjectIdentifier, PropertyIdentifier, int | None]] = [
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
     server.add_analog_value(1, "AV-1")
     server.add_binary_output(1, "BO-1")
     server.add_binary_value(1, "BV-1")
@@ -81,7 +81,7 @@ class LocalRoundTripTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_server)
         # Give the Notification Class a destination through a network write.
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:

@@ -95,8 +95,8 @@ class Peer:
 
 
 def server(**keywords):
-    return BACnetServer(4100, interface="127.0.0.1", port=0,
-                        broadcast_address="127.0.0.1", **keywords)
+    return BACnetServer.bip(4100, interface="127.0.0.1", port=0,
+                            broadcast_address="127.0.0.1", **keywords)
 
 
 async def eventually(check, seconds=5.0):
@@ -408,14 +408,14 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_handler_makes_bbmd_rows_writable_and_activate_changes_applies_them(self):
         port = ObjectIdentifier(ObjectType.NETWORK_PORT, 1)
-        owner = BACnetServer(4102, interface="127.0.0.1", port=0,
-                             broadcast_address="127.255.255.255", registered_network_port=1,
-                             bbmd=Bbmd(), on_reinitialize=lambda request: None)
+        owner = BACnetServer.bip(4102, interface="127.0.0.1", port=0,
+                                 broadcast_address="127.255.255.255", registered_network_port=1,
+                                 bbmd=Bbmd(), on_reinitialize=lambda request: None)
         owner.add_bip_network_port(1, "bbmd", ip_address="127.0.0.1", udp_port=0)
         await owner.start()
         try:
             address = await owner.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.write_property(address, port, P.BBMD_ACCEPT_FD_REGISTRATIONS,
                                             V.boolean(True))
                 self.assertEqual(await client.read_property(address, port, P.CHANGES_PENDING),
@@ -425,8 +425,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                                  V.boolean(False))
             # The BBMD now takes the foreign device it refused before.
             foreign = ForeignDevice(address, ttl=60)
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    foreign_device=foreign) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        foreign_device=foreign) as client:
                 async def accepted():
                     while True:
                         status = await client.foreign_registration()
@@ -462,16 +462,16 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                     + number.to_bytes(2, "big"))
 
         bbmd = "127.0.0.1:%d" % first.sock.getsockname()[1]
-        owner = BACnetServer(4105, interface="127.0.0.1", port=0,
-                             broadcast_address="127.255.255.255", registered_network_port=1,
-                             foreign_device=ForeignDevice(bbmd, ttl=60),
-                             on_reinitialize=lambda request: None)
+        owner = BACnetServer.bip(4105, interface="127.0.0.1", port=0,
+                                 broadcast_address="127.255.255.255", registered_network_port=1,
+                                 foreign_device=ForeignDevice(bbmd, ttl=60),
+                                 on_reinitialize=lambda request: None)
         owner.add_bip_network_port(1, "foreign", ip_address="127.0.0.1", udp_port=0)
         await owner.start()
         try:
             self.assertEqual(await registration(first), 60)
             address = await owner.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.write_property(address, port, P.FD_BBMD_ADDRESS,
                                             V.application_data(host_n_port(second)))
                 await client.write_property(address, port, P.FD_SUBSCRIPTION_LIFETIME,

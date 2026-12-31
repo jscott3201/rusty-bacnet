@@ -1,5 +1,5 @@
-//! The MS/TP link of `BACnetNode.mstp(...)` (#2617), and its keywords'
-//! reader.
+//! The MS/TP link of the `.mstp(...)` constructors (#2617, #2930), and its
+//! keywords' reader.
 
 use bacnet_endpoint::link::MstpLink;
 use bacnet_transport::mstp::{Echo, MstpConfig};
@@ -7,6 +7,7 @@ use bacnet_transport::mstp_serial::{SerialConfig, TokioSerialPort};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use super::NodeLink;
 use crate::mstp_py::MstpTiming;
 
 /// The serial port a link runs on: the operating system's, or one a test
@@ -46,14 +47,12 @@ impl MstpLinkKeywords<'_> {
     /// Check the keywords, opening nothing.
     pub(crate) fn parse(self) -> PyResult<MstpLinkSettings> {
         crate::mstp_py::validate_mstp_config(
-            "",
-            Some(self.serial_port),
             self.baud,
             self.mac,
             self.max_master,
             self.max_info_frames,
         )?;
-        let echo = crate::mstp_py::port_echo("", self.echo, self.echo_grace_ms)?;
+        let echo = crate::mstp_py::port_echo(self.echo, self.echo_grace_ms)?;
         let config = self.timing.apply(MstpConfig {
             this_station: self.mac,
             max_master: self.max_master,
@@ -71,6 +70,41 @@ impl MstpLinkKeywords<'_> {
             echo,
         })
     }
+}
+
+/// The MS/TP link keywords, checked without opening the serial port.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mstp_link(
+    _py: Python<'_>,
+    serial_port: &str,
+    mac: u8,
+    baud: u32,
+    max_master: u8,
+    max_info_frames: u8,
+    extended_frames: bool,
+    echo: bool,
+    echo_grace_ms: Option<u32>,
+    transmit_latency_pad_ms: Option<u32>,
+    usage_timeout_ms: Option<u32>,
+    reply_timeout_ms: Option<u32>,
+) -> PyResult<NodeLink> {
+    MstpLinkKeywords {
+        serial_port,
+        mac,
+        baud,
+        max_master,
+        max_info_frames,
+        extended_frames,
+        echo,
+        echo_grace_ms,
+        timing: MstpTiming {
+            transmit_latency_pad_ms,
+            usage_timeout_ms,
+            reply_timeout_ms,
+        },
+    }
+    .parse()
+    .map(|link| NodeLink::Mstp(Box::new(link)))
 }
 
 impl MstpLinkSettings {

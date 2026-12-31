@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import (BACnetClient, BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier,
                           Segmentation)
 
@@ -24,7 +25,7 @@ def date_entries(count):
 
 async def fill_date_list(server, entries):
     address = await server.local_address()
-    async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+    async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
         for start in range(0, len(entries), 64):
             await client.add_list_element(address, CALENDAR, PropertyIdentifier.DATE_LIST,
                                           b"".join(entries[start:start + 64]))
@@ -32,7 +33,7 @@ async def fill_date_list(server, entries):
 
 class ReadRangeConstructorTests(unittest.TestCase):
     def test_defaults_keyword_only_stub_and_positive_validation(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, default in [("read_range_max_returned_items", 256),
                               ("read_range_max_service_ack_bytes", 16384)]:
             parameter = signature.parameters[name]
@@ -45,11 +46,9 @@ class ReadRangeConstructorTests(unittest.TestCase):
                                      (1 << 200, OverflowError), (1.5, TypeError)]:
                     with self.subTest(name=name, transport=transport, value=value):
                         with self.assertRaises(error):
-                            BACnetServer(123, transport=transport, **{name: value})
+                            on_link(BACnetServer, transport)(123, **{name: value})
                 positive: dict[str, Any] = {name: (1 << (8 * struct.calcsize("P"))) - 1}
-                BACnetServer(123, transport=transport, **positive,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **positive)
 
 
 class ReadRangeNativeTests(unittest.IsolatedAsyncioTestCase):
@@ -83,9 +82,9 @@ class ReadRangeNativeTests(unittest.IsolatedAsyncioTestCase):
                                  ({"read_range_max_service_ack_bytes": 13}, 0)]:
             # One APDU per answer, so the budget trims to the peer's limit
             # rather than segmenting past it (#2617).
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", **policy,
-                                  segmentation_supported=Segmentation.NO_SEGMENTATION)
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", **policy,
+                                      segmentation_supported=Segmentation.NO_SEGMENTATION)
             server.add_calendar(1, "CAL-1")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind(("127.0.0.1", 0))
@@ -124,7 +123,7 @@ class ReadRangeNativeTests(unittest.IsolatedAsyncioTestCase):
                 sock.close()
 
     async def test_default_257_and_forward_backward_continuation(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         server.add_calendar(1, "CAL-1")
         entries = date_entries(257)
         request = REQUEST

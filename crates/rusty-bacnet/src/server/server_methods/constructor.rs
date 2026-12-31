@@ -1,349 +1,303 @@
+//! `BACnetServer`'s constructors, one per link (#2930), written by one
+//! macro over the link keywords [`link_keywords`] lists for the node, the
+//! client and the server alike.
+
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::types::{PyDict, PyTuple, PyType};
+
 use super::super::*;
+use crate::node::NodeLink;
+use crate::node::links::link_keywords::link_keywords;
+use crate::node::links::sc_only_link;
+use crate::sc_port::ScPortKeywords;
+
+/// The Device's keywords, and the server's own, as given.
+struct DeviceArgs<'a> {
+    device_instance: u32,
+    device_name: &'a str,
+    registered_network_port: Option<u32>,
+    device_storage_path: Option<String>,
+    segmentation_supported: crate::types::PySegmentation,
+    apdu_segment_timeout_ms: u64,
+    protocol_revision: i128,
+}
+
+/// The server every constructor makes from its link, with the keywords of
+/// its BACnet/SC port there, and the keywords every link shares.
+fn construct(
+    (link, sc_port): (NodeLink, ScPortKeywords),
+    device: DeviceArgs<'_>,
+    server: crate::server::ServerKeywordArgs<'_, '_>,
+) -> PyResult<BACnetServer> {
+    // The same check a node makes through its identity: an instance past
+    // 4194303, or 4194303 itself, which no object may have (#2171), is a
+    // ValueError now rather than a failed start().
+    bacnet_objects::DeviceIdentity::new(device.device_instance, 555)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    // The claimed Protocol_Revision, one of the ladder (#2846).
+    let protocol_revision = crate::protocol_revision::parse(device.protocol_revision)?;
+    let segmentation_supported = super::constructor_budgets::segmentation(
+        device.segmentation_supported,
+        device.apdu_segment_timeout_ms,
+    )?;
+    super::constructor_budgets::registered_network_port(device.registered_network_port, &link)?;
+    let mut settings = server.parse()?;
+    sc_port.check_policy(protocol_revision, &settings.mutation)?;
+    settings.sc_port = sc_port;
+    let mut server = BACnetServer::unconfigured(ServerHost::own(), link, device.device_instance);
+    server.device_name = device.device_name.to_string();
+    server.protocol_revision = protocol_revision;
+    server.segmentation_supported = segmentation_supported;
+    server.apdu_segment_timeout_ms = device.apdu_segment_timeout_ms;
+    server.registered_network_port = device.registered_network_port;
+    server.device_storage = crate::object_options::device_storage(device.device_storage_path)?;
+    server.settings = settings;
+    Ok(server)
+}
+
+/// One `BACnetServer` constructor: `$method`, documented by `$doc`. It
+/// takes the link's keywords `$lk`, which `$read` checks
+/// ([`link_keywords`] gives both), the keywords `$xk` that only a server on
+/// this link has, then those every link shares; `$link` makes
+/// [`construct`]'s link of what `$read` returned and of the server's own
+/// keywords.
+macro_rules! server_constructor {
+    (
+        $method:ident,
+        $doc:literal,
+        { $( $xk:ident : $xt:ty $( = $xd:tt )? ),* $(,)? },
+        $link:expr,
+        $read:path { $( $lk:ident : $lt:ty $( = $ld:tt )? ),* $(,)? }
+    ) => {
+        #[pymethods]
+        impl BACnetServer {
+            #[doc = $doc]
+            #[classmethod]
+            #[pyo3(signature = (
+                device_instance,
+                *,
+                $( $lk $( = $ld )?, )*
+                $( $xk $( = $xd )?, )*
+                device_name="BACnet Device",
+                registered_network_port=None,
+                segmentation_supported=crate::types::PySegmentation {
+                    inner: bacnet_types::enums::Segmentation::SEGMENTED_BOTH
+                },
+                apdu_segment_timeout_ms=5000,
+                protocol_revision=22,
+                device_storage_path=None,
+                mutation_policy=crate::mutation_policy::MutationSetting::default(),
+                dcc_password=None,
+                dcc_policy="deny_all",
+                dcc_source_restriction=None,
+                dcc_disable_rate_limit=None,
+                reinit_password=None,
+                password_throttle=None,
+                on_reinitialize=None,
+                after_reinitialize=None,
+                max_confirmed_in_flight=64,
+                max_unconfirmed_in_flight=32,
+                max_confirmed_in_flight_per_peer=16,
+                max_unconfirmed_in_flight_per_peer=8,
+                confirmed_recovery_reserve=4,
+                max_recovery_in_flight_per_peer=1,
+                max_segmented_responses_per_peer=8,
+                rpm_max_result_elements=256,
+                rpm_max_service_ack_bytes=16384,
+                alarm_summary_max_objects=4096,
+                alarm_summary_max_service_ack_bytes=16384,
+                enrollment_summary_max_objects=4096,
+                enrollment_summary_max_service_ack_bytes=16384,
+                atomic_read_file_max_requested_stream_octets=16384,
+                atomic_read_file_max_requested_records=256,
+                atomic_read_file_max_service_ack_bytes=16384,
+                atomic_write_file_max_stream_payload_octets=16384,
+                atomic_write_file_max_records=256,
+                atomic_write_file_max_record_payload_bytes=16384,
+                read_range_max_returned_items=256,
+                read_range_max_service_ack_bytes=16384,
+                event_information_max_objects=4096,
+                event_information_max_returned_summaries=256,
+                event_information_max_service_ack_bytes=16384,
+                cov_policy=None,
+                time_sync_policy=None,
+                utc_offset_minutes=0,
+                daylight_savings=false,
+                clock_zone_writable=false
+            ))]
+            #[allow(clippy::too_many_arguments)]
+            fn $method(
+                _cls: &Bound<'_, PyType>,
+                py: Python<'_>,
+                device_instance: u32,
+                $( $lk: $lt, )*
+                $( $xk: $xt, )*
+                device_name: &str,
+                registered_network_port: Option<u32>,
+                segmentation_supported: crate::types::PySegmentation,
+                apdu_segment_timeout_ms: u64,
+                protocol_revision: i128,
+                device_storage_path: Option<String>,
+                #[pyo3(from_py_with = crate::mutation_policy::parse)]
+                mutation_policy: crate::mutation_policy::MutationSetting,
+                dcc_password: Option<String>,
+                dcc_policy: &str,
+                dcc_source_restriction: Option<Vec<(Option<u16>, Vec<u8>)>>,
+                dcc_disable_rate_limit: Option<(u32, u64)>,
+                reinit_password: Option<String>,
+                password_throttle: Option<&Bound<'_, PyDict>>,
+                on_reinitialize: Option<&Bound<'_, PyAny>>,
+                after_reinitialize: Option<&Bound<'_, PyAny>>,
+                max_confirmed_in_flight: usize,
+                max_unconfirmed_in_flight: usize,
+                max_confirmed_in_flight_per_peer: usize,
+                max_unconfirmed_in_flight_per_peer: usize,
+                confirmed_recovery_reserve: usize,
+                max_recovery_in_flight_per_peer: usize,
+                max_segmented_responses_per_peer: usize,
+                rpm_max_result_elements: usize,
+                rpm_max_service_ack_bytes: usize,
+                alarm_summary_max_objects: usize,
+                alarm_summary_max_service_ack_bytes: usize,
+                enrollment_summary_max_objects: usize,
+                enrollment_summary_max_service_ack_bytes: usize,
+                atomic_read_file_max_requested_stream_octets: usize,
+                atomic_read_file_max_requested_records: usize,
+                atomic_read_file_max_service_ack_bytes: usize,
+                atomic_write_file_max_stream_payload_octets: usize,
+                atomic_write_file_max_records: usize,
+                atomic_write_file_max_record_payload_bytes: usize,
+                read_range_max_returned_items: usize,
+                read_range_max_service_ack_bytes: usize,
+                event_information_max_objects: usize,
+                event_information_max_returned_summaries: usize,
+                event_information_max_service_ack_bytes: usize,
+                cov_policy: Option<&Bound<'_, PyDict>>,
+                time_sync_policy: Option<&Bound<'_, PyDict>>,
+                utc_offset_minutes: i16,
+                daylight_savings: bool,
+                clock_zone_writable: bool,
+            ) -> PyResult<Self> {
+                construct(
+                    ($link)($read(py, $( $lk ),*)?, $( $xk ),*)?,
+                    DeviceArgs {
+                        device_instance,
+                        device_name,
+                        registered_network_port,
+                        device_storage_path,
+                        segmentation_supported,
+                        apdu_segment_timeout_ms,
+                        protocol_revision,
+                    },
+                    crate::server::ServerKeywordArgs {
+                        mutation_policy,
+                        dcc_password,
+                        dcc_policy,
+                        dcc_source_restriction,
+                        dcc_disable_rate_limit,
+                        reinit_password,
+                        password_throttle,
+                        on_reinitialize,
+                        after_reinitialize,
+                        budgets: super::constructor_budgets::BudgetKeywords {
+                            max_confirmed_in_flight,
+                            max_unconfirmed_in_flight,
+                            max_confirmed_in_flight_per_peer,
+                            max_unconfirmed_in_flight_per_peer,
+                            confirmed_recovery_reserve,
+                            max_recovery_in_flight_per_peer,
+                            max_segmented_responses_per_peer,
+                            rpm_max_result_elements,
+                            rpm_max_service_ack_bytes,
+                            alarm_summary_max_objects,
+                            alarm_summary_max_service_ack_bytes,
+                            enrollment_summary_max_objects,
+                            enrollment_summary_max_service_ack_bytes,
+                            atomic_read_file_max_requested_stream_octets,
+                            atomic_read_file_max_requested_records,
+                            atomic_read_file_max_service_ack_bytes,
+                            atomic_write_file_max_stream_payload_octets,
+                            atomic_write_file_max_records,
+                            atomic_write_file_max_record_payload_bytes,
+                            read_range_max_returned_items,
+                            read_range_max_service_ack_bytes,
+                            event_information_max_objects,
+                            event_information_max_returned_summaries,
+                            event_information_max_service_ack_bytes,
+                        },
+                        cov_policy,
+                        time_sync_policy,
+                        utc_offset_minutes,
+                        daylight_savings,
+                        clock_zone_writable,
+                    },
+                )
+            }
+        }
+    };
+}
+
+link_keywords!(
+    bip,
+    server_constructor! {
+        bip,
+        "A server on one B/IP UDP socket. See the class docs for the keywords \
+         every link shares.",
+        {},
+        |link| PyResult::Ok((link, ScPortKeywords::default())),
+    }
+);
+
+link_keywords!(
+    ipv6,
+    server_constructor! {
+        ipv6,
+        "A server on one B/IPv6 UDP socket. Its VMAC is its `device_instance` \
+         (Clause H.7.2). See the class docs for the keywords every link shares.",
+        {},
+        |link| PyResult::Ok((NodeLink::Ipv6(link), ScPortKeywords::default())),
+    }
+);
+
+link_keywords!(
+    sc,
+    server_constructor! {
+        sc,
+        "A server on one BACnet/SC hub connection. See the class docs for the \
+         keywords every link shares.",
+        {
+            port_change_policy: Option<&Bound<'_, PyAny>> = None,
+            certificate_storage: Option<String> = None,
+        },
+        |settings, policy: Option<&Bound<'_, PyAny>>, storage| {
+            ScPortKeywords::parse(policy, storage).map(|port| (sc_only_link(settings), port))
+        },
+    }
+);
+
+link_keywords!(
+    mstp,
+    server_constructor! {
+        mstp,
+        "A server on one MS/TP serial port, as one master station. See the class \
+         docs for the keywords every link shares.",
+        {},
+        |link| PyResult::Ok((link, ScPortKeywords::default())),
+    }
+);
 
 #[pymethods]
 impl BACnetServer {
+    /// Refused: a server is made by its link's constructor,
+    /// `BACnetServer.bip(...)`, `.ipv6(...)`, `.sc(...)` or `.mstp(...)`.
     #[new]
-    #[pyo3(signature = (
-        device_instance,
-        device_name="BACnet Device",
-        interface="0.0.0.0",
-        port=0xBAC0,
-        broadcast_address="255.255.255.255",
-        transport="bip",
-        sc_hub=None,
-        sc_vmac=None,
-        sc_ca_cert=None,
-        sc_client_cert=None,
-        sc_client_key=None,
-        sc_heartbeat_interval_ms=None,
-        sc_heartbeat_timeout_ms=None,
-        ipv6_interface=None,
-        dcc_password=None,
-        reinit_password=None,
-        *,
-        mutation_policy=crate::mutation_policy::MutationSetting::default(),
-        dcc_policy="deny_all",
-        dcc_source_restriction=None,
-        dcc_disable_rate_limit=None,
-        serial_port=None,
-        mstp_baud=38400,
-        mstp_mac=1,
-        mstp_max_master=127,
-        mstp_max_info_frames=1,
-        mstp_extended_frames=false,
-        mstp_echo=false,
-        mstp_echo_grace_ms=None,
-        mstp_transmit_latency_pad_ms=None,
-        mstp_usage_timeout_ms=None,
-        mstp_reply_timeout_ms=None,
-        max_confirmed_in_flight=64,
-        max_unconfirmed_in_flight=32,
-        max_confirmed_in_flight_per_peer=16,
-        max_unconfirmed_in_flight_per_peer=8,
-        confirmed_recovery_reserve=4,
-        max_recovery_in_flight_per_peer=1,
-        max_segmented_responses_per_peer=8,
-        rpm_max_result_elements=256,
-        rpm_max_service_ack_bytes=16384,
-        alarm_summary_max_objects=4096,
-        alarm_summary_max_service_ack_bytes=16384,
-        enrollment_summary_max_objects=4096,
-        enrollment_summary_max_service_ack_bytes=16384,
-        atomic_read_file_max_requested_stream_octets=16384,
-        atomic_read_file_max_requested_records=256,
-        atomic_read_file_max_service_ack_bytes=16384,
-        atomic_write_file_max_stream_payload_octets=16384,
-        atomic_write_file_max_records=256,
-        atomic_write_file_max_record_payload_bytes=16384,
-        read_range_max_returned_items=256,
-        read_range_max_service_ack_bytes=16384,
-        event_information_max_objects=4096,
-        event_information_max_returned_summaries=256,
-        event_information_max_service_ack_bytes=16384,
-        sc_device_uuid=None,
-        registered_network_port=None,
-        cov_policy=None,
-        time_sync_policy=None,
-        password_throttle=None,
-        utc_offset_minutes=0,
-        daylight_savings=false,
-        clock_zone_writable=false,
-        device_storage_path=None,
-        share_port_by_address=false,
-        share_wildcard_port=false,
-        segmentation_supported=crate::types::PySegmentation { inner: bacnet_types::enums::Segmentation::SEGMENTED_BOTH },
-        apdu_segment_timeout_ms=5000,
-        bbmd=None,
-        foreign_device=None,
-        multicast=None,
-        sc_npdu_per_origin_limit=None,
-        sc_control_rate_limit=None,
-        on_reinitialize=None,
-        after_reinitialize=None,
-        protocol_revision=22,
-        sc_key_exchange=None,
-        sc_peer_chain_limit=None,
-        sc_hub_name_check=None,
-        sc_hub_key_pins=None,
-        sc_authentication=None,
-        reconnect=None,
-        sc_port_change_policy=None,
-        sc_certificate_storage=None
-    ))]
-    fn new(
-        py: Python<'_>,
-        device_instance: u32,
-        device_name: &str,
-        interface: &str,
-        port: u16,
-        broadcast_address: &str,
-        transport: &str,
-        sc_hub: Option<String>,
-        sc_vmac: Option<Vec<u8>>,
-        sc_ca_cert: Option<String>,
-        sc_client_cert: Option<String>,
-        sc_client_key: Option<String>,
-        sc_heartbeat_interval_ms: Option<u64>,
-        sc_heartbeat_timeout_ms: Option<u64>,
-        ipv6_interface: Option<String>,
-        dcc_password: Option<String>,
-        reinit_password: Option<String>,
-        #[pyo3(from_py_with = crate::mutation_policy::parse)]
-        mutation_policy: crate::mutation_policy::MutationSetting,
-        dcc_policy: &str,
-        dcc_source_restriction: Option<Vec<(Option<u16>, Vec<u8>)>>,
-        dcc_disable_rate_limit: Option<(u32, u64)>,
-        serial_port: Option<String>,
-        mstp_baud: u32,
-        mstp_mac: u8,
-        mstp_max_master: u8,
-        mstp_max_info_frames: u8,
-        mstp_extended_frames: bool,
-        mstp_echo: bool,
-        mstp_echo_grace_ms: Option<u32>,
-        mstp_transmit_latency_pad_ms: Option<u32>,
-        mstp_usage_timeout_ms: Option<u32>,
-        mstp_reply_timeout_ms: Option<u32>,
-        max_confirmed_in_flight: usize,
-        max_unconfirmed_in_flight: usize,
-        max_confirmed_in_flight_per_peer: usize,
-        max_unconfirmed_in_flight_per_peer: usize,
-        confirmed_recovery_reserve: usize,
-        max_recovery_in_flight_per_peer: usize,
-        max_segmented_responses_per_peer: usize,
-        rpm_max_result_elements: usize,
-        rpm_max_service_ack_bytes: usize,
-        alarm_summary_max_objects: usize,
-        alarm_summary_max_service_ack_bytes: usize,
-        enrollment_summary_max_objects: usize,
-        enrollment_summary_max_service_ack_bytes: usize,
-        atomic_read_file_max_requested_stream_octets: usize,
-        atomic_read_file_max_requested_records: usize,
-        atomic_read_file_max_service_ack_bytes: usize,
-        atomic_write_file_max_stream_payload_octets: usize,
-        atomic_write_file_max_records: usize,
-        atomic_write_file_max_record_payload_bytes: usize,
-        read_range_max_returned_items: usize,
-        read_range_max_service_ack_bytes: usize,
-        event_information_max_objects: usize,
-        event_information_max_returned_summaries: usize,
-        event_information_max_service_ack_bytes: usize,
-        sc_device_uuid: Option<Vec<u8>>,
-        registered_network_port: Option<u32>,
-        cov_policy: Option<&Bound<'_, pyo3::types::PyDict>>,
-        time_sync_policy: Option<&Bound<'_, pyo3::types::PyDict>>,
-        password_throttle: Option<&Bound<'_, pyo3::types::PyDict>>,
-        utc_offset_minutes: i16,
-        daylight_savings: bool,
-        clock_zone_writable: bool,
-        device_storage_path: Option<String>,
-        share_port_by_address: bool,
-        share_wildcard_port: bool,
-        segmentation_supported: crate::types::PySegmentation,
-        apdu_segment_timeout_ms: u64,
-        bbmd: Option<PyRef<'_, crate::bip_options::PyBbmd>>,
-        foreign_device: Option<PyRef<'_, crate::bip_options::PyForeignDevice>>,
-        multicast: Option<PyRef<'_, crate::bip_options::PyMulticast>>,
-        sc_npdu_per_origin_limit: Option<usize>,
-        sc_control_rate_limit: Option<(u32, u32)>,
-        on_reinitialize: Option<&Bound<'_, PyAny>>,
-        after_reinitialize: Option<&Bound<'_, PyAny>>,
-        protocol_revision: i128,
-        sc_key_exchange: Option<&str>,
-        sc_peer_chain_limit: Option<usize>,
-        sc_hub_name_check: Option<&str>,
-        sc_hub_key_pins: Option<Vec<String>>,
-        sc_authentication: Option<&str>,
-        reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
-        sc_port_change_policy: Option<&Bound<'_, PyAny>>,
-        sc_certificate_storage: Option<String>,
-    ) -> PyResult<Self> {
-        // The same check a node makes through its identity: an
-        // instance past 4194303, or 4194303 itself, which no object may
-        // have (#2171), is a ValueError now rather than a failed start().
-        bacnet_objects::DeviceIdentity::new(device_instance, 555)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-        // The claimed Protocol_Revision, one of the ladder (#2846).
-        let protocol_revision = crate::protocol_revision::parse(protocol_revision)?;
-        let sc_npdu_admission_policy =
-            crate::sc_npdu::policy(transport, sc_npdu_per_origin_limit, sc_control_rate_limit)?;
-        let segmentation_supported = super::constructor_budgets::segmentation(
-            segmentation_supported,
-            apdu_segment_timeout_ms,
-        )?;
-        crate::bip_options::only_on_bip("share_port_by_address", share_port_by_address, transport)?;
-        crate::bip_options::share_wildcard_port(share_wildcard_port, transport)?;
-        let crate::bip_options::IpModes {
-            bip: bip_mode,
-            bip6_foreign,
-        } = crate::bip_options::ip_modes(transport, bbmd, foreign_device)?;
-        let interface = if transport == "bip" {
-            crate::bip_options::interface_ipv4(py, interface)?
-        } else {
-            std::net::Ipv4Addr::UNSPECIFIED
-        };
-        let multicast = crate::bip_options::bip_multicast(
-            transport,
-            interface,
-            port,
-            share_port_by_address,
-            &bip_mode,
-            multicast,
-        )?;
-        super::constructor_budgets::registered_network_port(registered_network_port, transport)?;
-        let sc_port = crate::sc_port::ScPortKeywords::parse(
-            crate::sc_port::SERVER_KEYWORDS,
-            sc_port_change_policy,
-            sc_certificate_storage,
-        )?;
-        let given = sc_port.given().into_iter();
-        for (keyword, given) in given.chain([("reconnect", reconnect.is_some())]) {
-            if given && transport != "sc" {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "{keyword} applies only to transport='sc'"
-                )));
-            }
-        }
-        let mut settings = crate::server::ServerKeywordArgs {
-            mutation_policy,
-            dcc_password,
-            dcc_policy,
-            dcc_source_restriction,
-            dcc_disable_rate_limit,
-            reinit_password,
-            password_throttle,
-            on_reinitialize,
-            after_reinitialize,
-            budgets: super::constructor_budgets::BudgetKeywords {
-                max_confirmed_in_flight,
-                max_unconfirmed_in_flight,
-                max_confirmed_in_flight_per_peer,
-                max_unconfirmed_in_flight_per_peer,
-                confirmed_recovery_reserve,
-                max_recovery_in_flight_per_peer,
-                max_segmented_responses_per_peer,
-                rpm_max_result_elements,
-                rpm_max_service_ack_bytes,
-                alarm_summary_max_objects,
-                alarm_summary_max_service_ack_bytes,
-                enrollment_summary_max_objects,
-                enrollment_summary_max_service_ack_bytes,
-                atomic_read_file_max_requested_stream_octets,
-                atomic_read_file_max_requested_records,
-                atomic_read_file_max_service_ack_bytes,
-                atomic_write_file_max_stream_payload_octets,
-                atomic_write_file_max_records,
-                atomic_write_file_max_record_payload_bytes,
-                read_range_max_returned_items,
-                read_range_max_service_ack_bytes,
-                event_information_max_objects,
-                event_information_max_returned_summaries,
-                event_information_max_service_ack_bytes,
-            },
-            cov_policy,
-            time_sync_policy,
-            utc_offset_minutes,
-            daylight_savings,
-            clock_zone_writable,
-        }
-        .parse()?;
-        sc_port.check_policy(protocol_revision, &settings.mutation)?;
-        settings.sc_port = sc_port;
-        let device_storage = crate::object_options::device_storage(device_storage_path)?;
-        if transport == "sc" {
-            crate::tls::required_sc_credentials(
-                "sc_",
-                sc_ca_cert.as_deref(),
-                sc_client_cert.as_deref(),
-                sc_client_key.as_deref(),
-            )
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-        }
-        let sc_device_uuid = crate::sc_identity::device_uuid(transport, sc_device_uuid)?;
-        Ok(Self {
-            inner: ServerHost::own(),
-            device_instance,
-            protocol_revision,
-            segmentation_supported,
-            apdu_segment_timeout_ms,
-            device_name: device_name.to_string(),
-            transport_type: transport.to_string(),
-            interface,
-            port,
-            broadcast_address: broadcast_address.to_string(),
-            share_port_by_address,
-            share_wildcard_port,
-            bip_mode,
-            bip6_foreign,
-            multicast,
-            registered_network_port,
-            source_reporter: None,
-            sc_hub,
-            sc_vmac,
-            sc_device_uuid,
-            sc_npdu_admission_policy,
-            sc_ca_cert,
-            sc_client_cert,
-            sc_client_key,
-            sc_heartbeat_interval_ms,
-            sc_heartbeat_timeout_ms,
-            sc_reconnect: reconnect.map(|options| options.config.clone()),
-            sc_tls: crate::tls::sc_tls_settings_arg(
-                transport,
-                crate::tls::ScNodeTlsArgs {
-                    key_exchange: sc_key_exchange,
-                    authentication: sc_authentication,
-                    peer_chain_limit: sc_peer_chain_limit,
-                    hub_name_check: sc_hub_name_check,
-                    hub_key_pins: sc_hub_key_pins,
-                },
-            )?,
-            ipv6_interface,
-            mstp: crate::mstp_py::MstpOptions {
-                serial_port,
-                baud: mstp_baud,
-                mac: mstp_mac,
-                max_master: mstp_max_master,
-                max_info_frames: mstp_max_info_frames,
-                extended_frames: mstp_extended_frames,
-                echo: mstp_echo,
-                echo_grace_ms: mstp_echo_grace_ms,
-                timing: crate::mstp_py::MstpTiming {
-                    transmit_latency_pad_ms: mstp_transmit_latency_pad_ms,
-                    usage_timeout_ms: mstp_usage_timeout_ms,
-                    reply_timeout_ms: mstp_reply_timeout_ms,
-                },
-            },
-            settings,
-            device_storage,
-            audit: Default::default(),
-            start_in_flight: Arc::new(AtomicBool::new(false)),
-            started: Arc::new(AtomicBool::new(false)),
-            pending_objects: Arc::new(std::sync::Mutex::new(Vec::new())),
-            pending_forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
-            forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
-            reserved: Vec::new(),
-        })
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn py_new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        Err(PyTypeError::new_err(
+            "BACnetServer is made by its link's constructor: BACnetServer.bip(...), \
+             BACnetServer.ipv6(...), BACnetServer.sc(...) or BACnetServer.mstp(...); a device on \
+             a BACnetRouter is a BACnetNode.router(...)",
+        ))
     }
 
     /// The Protocol_Revision this server's device claims (#2846): the

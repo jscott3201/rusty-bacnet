@@ -14,7 +14,7 @@ Use the [result template](mstp-qualification-result.json) for each campaign.
   unused, isolated test network assignment; this document supplies no default.
 - A device's port uses standard frames by default, at most 501 NPDU octets and
   480 advertised APDU octets. `MstpConfig::extended_frames` (Python
-  `mstp_extended_frames`) raises those to 1497 and 1476, and `BACnetRouter` turns
+  `extended_frames`) raises those to 1497 and 1476, and `BACnetRouter` turns
   it on for every MS/TP port it routes, so record the setting for each cell. A
   routed ReadProperty experiment is diagnostic evidence, **not a conformant MS/TP
   router claim**. On Linux the dedicated thread can run under `SCHED_FIFO` and be
@@ -181,8 +181,8 @@ corrections; no licensed text/capture is bundled. One bit time is `1 / baud` sec
 | Last received stop-bit end to local DE assertion (also record first TX start) | Tturnaround minimum 40 bit times |
 | Last transmitted stop bit to DE release | Record offsets from **both beginning and end** of that stop bit. 9.2.3 uses beginning, while 9.5.3 defines Tpostdrive from end (15 bit times). Conservatively require release no later than 15 bit times from beginning and not before the stop bit is generated; retain both measurements, not a silently chosen origin. |
 | Within-frame idle interval: previous octet stop-bit beginning to next start-bit beginning (including the stop bit) | Tframe_gap maximum 20 bit times |
-| Transmitted request end to subsequent token activity when no reply begins | Observe Treply_timeout: 255 to 300 ms allowed; this implementation's host default is 300 ms (`MstpConfig::reply_timeout`, Python `mstp_reply_timeout_ms`), so record the configured value |
-| Token pass/PFM end to successor activity, and no-activity retry interval | Record both; peer response uses the 15 ms usage limit. Sender Tusage_timeout is 20 to 35 ms; the host default is 35 ms (`MstpConfig::usage_timeout`, Python `mstp_usage_timeout_ms`), so record the configured value |
+| Transmitted request end to subsequent token activity when no reply begins | Observe Treply_timeout: 255 to 300 ms allowed; this implementation's host default is 300 ms (`MstpConfig::reply_timeout`, Python `reply_timeout_ms`), so record the configured value |
+| Token pass/PFM end to successor activity, and no-activity retry interval | Record both; peer response uses the 15 ms usage limit. Sender Tusage_timeout is 20 to 35 ms; the host default is 35 ms (`MstpConfig::usage_timeout`, Python `usage_timeout_ms`), so record the configured value |
 
 For timeout measurements, absence of DataAvailable/ReceiveError events is part of
 the condition; host snapshots cannot establish it.

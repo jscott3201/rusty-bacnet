@@ -85,7 +85,7 @@ pub(crate) struct PeerAddresses {
 }
 
 impl PeerAddresses {
-    /// The addresses a client with this `transport` keyword takes.
+    /// The addresses a client on this link takes, by the link's name.
     pub(crate) fn for_transport(transport: &str) -> Self {
         Self {
             bip6: transport == "ipv6",
@@ -96,7 +96,7 @@ impl PeerAddresses {
     pub(crate) fn parse(self, address: &str) -> PyResult<Vec<u8>> {
         if !self.bip6 && address.starts_with(VMAC_TEXT_PREFIX) {
             return Err(PyValueError::new_err(format!(
-                "'{address}' is a B/IPv6 VMAC: bip6: addresses need transport='ipv6'"
+                "'{address}' is a B/IPv6 VMAC: bip6: addresses need a B/IPv6 link"
             )));
         }
         parse_address(address)

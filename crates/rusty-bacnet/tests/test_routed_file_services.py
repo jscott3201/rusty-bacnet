@@ -124,9 +124,9 @@ class RoutedFileWireTests(unittest.IsolatedAsyncioTestCase):
                 self.wire.requests.clear()
                 self.wire.segment_acks.clear()
                 if kind == "standalone":
-                    async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                               broadcast_address="127.0.0.1",
-                                               apdu_timeout_ms=timeout_ms) as client:
+                    async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                   broadcast_address="127.0.0.1",
+                                                   apdu_timeout_ms=timeout_ms) as client:
                         await scenario(client)
                 else:
                     endpoint = rb.BACnetNode.bip(NEAR, interface="127.0.0.1", port=0,
@@ -306,7 +306,7 @@ class RoutedFileWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.router.received[-1][1], source)
                 self.assertEqual((await endpoint.status())["active_leases"], 1)
                 self.assertFalse(pending.done())
-                async with rb.BACnetClient(interface="127.0.0.1", port=0) as observer:
+                async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as observer:
                     name = await observer.read_property(local, rb.ObjectIdentifier(O.DEVICE, NEAR),
                                                         rb.PropertyIdentifier.OBJECT_NAME)
                     self.assertEqual(name, rb.PropertyValue.character_string("File test"))
@@ -489,10 +489,10 @@ class RoutedFileRouterTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(finish, self.router.close)
         ports = await self.router.ports()
         self.router_address = ports[0].address
-        self.far = rb.BACnetServer(FAR, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   segmentation_supported=rb.Segmentation.SEGMENTED_BOTH,
-                                   foreign_device=rb.ForeignDevice(ports[1].address, ttl=60))
+        self.far = rb.BACnetServer.bip(FAR, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       segmentation_supported=rb.Segmentation.SEGMENTED_BOTH,
+                                       foreign_device=rb.ForeignDevice(ports[1].address, ttl=60))
         self.far.add_file(4, "Large")
         self.far.set_file_data(4, bytes(range(256)) * 12)  # 3072 octets
         self.far.add_file(1, "Stream")
@@ -556,8 +556,8 @@ class RoutedFileRouterTests(unittest.IsolatedAsyncioTestCase):
                                      broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         async with endpoint:
             await self.read_segmented(endpoint.client, target)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             await self.read_segmented(client, target)
 
     async def write_segmented(self, client, target):
@@ -611,8 +611,8 @@ class RoutedFileRouterTests(unittest.IsolatedAsyncioTestCase):
             client = endpoint.client
             await self.write_segmented(client, target)
             await self.edge_cases(client, target)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             await self.write_segmented(client, target)
             await self.edge_cases(client, target)
 
@@ -623,8 +623,8 @@ class RoutedFileRouterTests(unittest.IsolatedAsyncioTestCase):
         async with endpoint:
             await self.read_matches_direct(endpoint.client, target)
             self.assertEqual((await endpoint.status())["active_leases"], 0)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             await self.read_matches_direct(client, target)
 
     async def test_with_no_router_the_client_learns_the_route_through_the_router(self):

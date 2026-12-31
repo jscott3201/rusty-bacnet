@@ -2194,7 +2194,7 @@ change, so on a real link every call is refused as activation off.
 
 **For Python (the next PR).** The port API on `BACnetServer` through
 `py_async`, `sc_port_activation` readable, and a storage setter (§6.4's
-Python row also names an `sc_port_change_policy` keyword). Until 3b-4,
+Python row also names a `port_change_policy` keyword). Until 3b-4,
 a Python server runs only links that take no changes, so its calls are
 refused as activation off.
 
@@ -2594,8 +2594,8 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   policy from `ServerConfig::sc_port_change_decider`, which passes over
   one whose `ServerPolicy::decides_sc_port_changes` is false and any
   behind `MutationPolicy::DenyAll`.
-- *Python.* `BACnetServer` takes `sc_port_change_policy`,
-  `sc_certificate_storage` and `reconnect`, which it did not have: its
+- *Python.* `BACnetServer.sc` takes `port_change_policy`,
+  `certificate_storage` and `reconnect`, which it did not have: its
   link never redialled, so no activation could have worked. It now dials
   through `ScHubLink`, as a node does. `BACnetNode.sc` takes
   `port_change_policy` and `certificate_storage`. The callable gets an
@@ -3015,7 +3015,7 @@ same registration.
 
 | Surface | PR 1 | PR 2 | PR 3 |
 |---|---|---|---|
-| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on `BACnetServer`, unprefixed on `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
+| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `port_change_policy` (callable or `"deny_all"`, the default) and `certificate_storage` keywords on `BACnetServer.sc` and `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
 | CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
 | MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, a plan grant never covers a write whose tier comes from the object type, and File_Size to a File an SC port names is for a person only (§6.24) |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |

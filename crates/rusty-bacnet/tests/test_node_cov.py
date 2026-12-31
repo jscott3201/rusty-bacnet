@@ -201,9 +201,9 @@ class NodeCovWireTests(unittest.IsolatedAsyncioTestCase):
         async with owner:
             address = await owner.local_address()
             server = owner.server
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1",
-                                    apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1",
+                                        apdu_timeout_ms=2000) as client:
                 notifications = asyncio.Queue()
                 iterator = await client.cov_notifications()
 
@@ -235,9 +235,9 @@ class NodeCovWireTests(unittest.IsolatedAsyncioTestCase):
         owner.server.add_analog_value(1, "Setpoint")
         async with owner:
             address = await owner.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1",
-                                    apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1",
+                                        apdu_timeout_ms=2000) as client:
                 notifications = asyncio.Queue()
                 iterator = await client.cov_notifications()
 
@@ -316,9 +316,9 @@ class NodeLocalWriteTests(unittest.IsolatedAsyncioTestCase):
             # A local change is made under the read-only stance too: a
             # client's read sees it.
             await server.set_present_value_local(AI1, PropertyValue.real(12.5))
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1",
-                                    apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1",
+                                        apdu_timeout_ms=2000) as client:
                 value = await client.read_property(await owner.local_address(), AI1,
                                                    PropertyIdentifier.PRESENT_VALUE)
             self.assertEqual(value, PropertyValue.real(12.5))

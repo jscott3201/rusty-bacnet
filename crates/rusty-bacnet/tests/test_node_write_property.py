@@ -76,7 +76,7 @@ class NodeWriteTests(unittest.IsolatedAsyncioTestCase):
                 await endpoint.close()
 
     async def test_real_empty_recipient_list_and_scalar_error(self):
-        server = BACnetServer(9182, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9182, interface="127.0.0.1", port=0)
         server.add_notification_class(1, "empty recipients")
         server.add_analog_value(7, "scalar")
         endpoint = BACnetNode.bip(device_instance=9183, interface="127.0.0.1", port=0)
