@@ -953,14 +953,17 @@ subscribes, didn't. A device that doesn't give its restart time in
 the same request is asked for it alone, once the wait since the last
 such read is over: 60 s at first, and longer while the time stays
 the same, up to the lifetime. But a device is asked once an hour,
-and no call has it asked sooner, if it answered the time with an
-error, if it fails a request that has the time in it or finds it too
-large, but answers the same without it, or if it left two requests
-for the time in a row unanswered, whether they had other values in
-them or not. One that had is enough if the device never gave the
-time with other values. Raised: `TypeError` or
-`ValueError` for a bad argument, `BacnetStateError` (`state`
-`"closed"`, also a `RuntimeError`) once the watch has ended.
+and no call has it asked sooner, if it answered the time of its own
+Device object with an error, if it fails a request that has the time
+in it or finds it too large, but answers the same without it, or if
+it left two requests for the time in a row unanswered, whether they
+had other values in them or not. One poll that no call asked for is
+enough if the device never gave the time with other values,
+unless it refuses to say which device it is and the watch has no
+`instance`. Raised:
+`TypeError` or `ValueError` for a bad argument,
+`BacnetStateError` (`state` `"closed"`, also a
+`RuntimeError`) once the watch has ended.
 
 ### Watch.close
 
@@ -1080,19 +1083,21 @@ the device's Time\_Of\_Device\_Restart, which the watch read itself, isn't
 the one it read before. Frozen; refuses `copy` and `pickle`.
 
 Not every restart is told. A device whose points are all subscribed isn't
-polled, and one that takes no ReadPropertyMultiple isn't asked by its
-polls: such a device is asked only after it announced itself or sent a
-restart notification, or after `Watch.read_again`. So is one that
-doesn't say which device it is, in a watch without its `instance`, and
-that up to an hour later. A device whose polls
-fit only without its restart time is asked for it once an hour, so its
-restarts are told up to an hour late, and two in that hour as one. A
-device without that property, or without a clock that moves, tells of
-none. One whose restart time moves by itself, as it works it out anew for
-each answer, is taken to have restarted at the first four such changes,
-and tells of nothing after them until the time stays the same. A device
-that corrects its restart time once its clock was set tells of one too
-many.
+polled, and the polls of one that takes no ReadPropertyMultiple don't ask:
+such a device is asked only after it announced itself or sent a restart
+notification, or after `Watch.read_again`. So is one that doesn't say
+which device it is, in a watch without its `instance`; with
+`subscribe=False` none of its restarts is told there if the client had
+not heard from it before its points were added. A device whose polls fit
+only without its restart time is asked for it once an hour, so its restarts
+are told up to an hour late, and two in that hour as one. A device without
+that property, or without a clock that moves, tells of none. One whose
+restart time moves by itself, as it works it out anew for each answer, is
+taken to have restarted at the first four such changes, and tells of
+nothing after them until the time stays the same. A device that corrects
+its restart time once its clock was set tells of one too many, and two
+units with the same instance at one address tell of one with each change
+between them.
 
 Properties:
 
@@ -1577,9 +1582,8 @@ and `BacnetLookupError` for a following handle whose device can't
 be placed, and `RuntimeError` when the client already runs
 watches of 256 different settings. Nothing is sent until the watch
 starts. Each renewal leaves room for two requests with every retry
-on the client's own timers (its `apdu_timeout_ms`; for a client
-from `endpoint.client()`, the endpoint's `apdu_timeout_ms` and
-`apdu_retries`).
+on the client's own timers (its `apdu_timeout_ms`; for a node's
+client, the node's `apdu_timeout_ms` and `apdu_retries`).
 
 ### Device.resolve_instance
 
@@ -1793,7 +1797,7 @@ Usage:
 
 ```python
 policy = WritePolicy().allow_priorities([1])
-async with BACnetClient(write_policy=policy) as client:
+async with BACnetClient.bip(write_policy=policy) as client:
     await client.relinquish("192.168.1.100:47808", oid, 1)
 ```
 
@@ -2039,15 +2043,15 @@ def __anext__(self) -> Awaitable[NetworkReport]
 ## ForeignDevice
 
 A foreign-device registration, for the `foreign_device=` keyword of
-`BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP), and of
-`BACnetClient` and `BACnetServer` with `transport="ipv6"` (#1941).
+`.bip` (B/IP) and `.ipv6` (B/IPv6) on `BACnetClient`,
+`BACnetServer` and `BACnetNode` (#1941).
 
 `bbmd` names a B/IP BBMD as `"ip"`, `"host"` or either with
 `":port"`, or a B/IPv6 one as `"ip"`, `"[ip]"` or `"[ip]:port"`
 (port 47808 by default; an IPv6 port needs the brackets, since
 `"2001:db8::10:4780"` is read as a bare address); the owner's
-transport must match, else its constructor raises ValueError. A host
-name (#2308) serves either transport (B/IPv6 since #2365): it is looked
+link must match, else its constructor raises ValueError. A host
+name (#2308) serves either link (B/IPv6 since #2365): it is looked
 up when the owner starts and again alongside its registrations; one
 that doesn't resolve still starts the owner, whose registration waits,
 tried again every 30 seconds. A B/IPv6 owner bound to `::` picks its
@@ -2067,7 +2071,7 @@ OverflowError for an integer out of range.
 The owner registers at start and renews on its own. Its broadcasts go
 through the BBMD; on B/IP the first few wait for the first registration
 to be answered, and `foreign_registration()` reports how it goes. A
-B/IPv6 client needs `ipv6_device_instance`: a B/IPv6 foreign device
+B/IPv6 client needs `device_instance`: a B/IPv6 foreign device
 uses its instance's VMAC. While a B/IPv6 one waits for its BBMD's name,
 its broadcasts raise BacnetError.
 
@@ -2086,7 +2090,7 @@ ForeignDevice(bbmd: str, ttl: int = 300, renewal: Optional[float] = None)
 ## Bbmd
 
 A BBMD set-up, for the `bbmd=` keyword of `BACnetClient`,
-`BACnetServer` and `BipEndpoint` (B/IP only).
+`BACnetServer` and `BACnetNode.bip` (B/IP only).
 
 `bdt` lists the BBMDs of the other subnets, each `"ip:port"` (its
 broadcasts forwarded by unicast) or `("ip:port", "mask")`; this BBMD's
@@ -2143,7 +2147,7 @@ Bbmd(
 ## Multicast
 
 A B/IP multicast group (Annex J.8), for the `multicast=` keyword of
-`BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP only).
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip` (B/IP only).
 
 `group` is a class D IPv4 address. The owner's broadcasts go to the
 group, and it takes broadcasts only from the group, never a subnet
@@ -2833,7 +2837,7 @@ Keys:
 `class Bip6ForeignRegistrationStatus(TypedDict)`
 
 A B/IPv6 foreign device's registration, as `foreign_registration()`
-reports it on a `transport="ipv6"` owner (#2365). `bbmd` is the
+reports it on a B/IPv6 owner (#2365). `bbmd` is the
 address in use, `"[ip]:port"`, or
 None while a host name hasn't resolved yet, when `waiting_for_bbmd` is
 true. `bbmd_name` is the host name the BBMD is known by,
@@ -3016,6 +3020,73 @@ Keys:
 - `property: PropertyIdentifier | None`
 - `details: str | None`
 
+## ReadRangeResult
+
+`class ReadRangeResult(TypedDict)`
+
+Keys:
+
+- `object_id: ObjectIdentifier`
+- `property_id: PropertyIdentifier`
+- `array_index: int | None`
+- `result_flags: BitString`
+- `item_count: int`
+- `item_data: bytes`
+- `first_sequence_number: int | None`
+- `violations: list[str]`
+
+## LogGap
+
+`class LogGap(TypedDict)`
+
+A page whose first record isn't the one asked for.
+
+Keys:
+
+- `expected: int`
+- `first: int`
+- `skipped: int | None`
+
+## LogPage
+
+`class LogPage(TypedDict)`
+
+One page of `read_log_page`.
+
+`records` are dicts, oldest first, as `decode_log_records` returns
+them. `next` is never `None` or `"oldest"`.
+
+Keys:
+
+- `records: list[dict[str, Any]]`
+- `first_sequence_number: int | None`
+- `result_flags: BitString`
+- `gap: LogGap | None`
+- `violations: list[str]`
+- `next: LogCursor`
+- `done: bool`
+- `wrapped: bool`
+
+## ReadPropertyResult
+
+`class ReadPropertyResult(TypedDict)`
+
+Keys:
+
+- `property_id: PropertyIdentifier`
+- `array_index: int | None`
+- `value: PropertyValue | bytes | None`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+
+## ReadAccessResult
+
+`class ReadAccessResult(TypedDict)`
+
+Keys:
+
+- `object_id: ObjectIdentifier`
+- `results: list[ReadPropertyResult]`
+
 ## AuthenticationPolicy
 
 ```python
@@ -3105,5 +3176,26 @@ AtomicWriteFileResult = Union[AtomicWriteFileStreamResult, AtomicWriteFileRecord
 
 ```python
 AuditLogDatum = AuditLogStatusDatum | AuditNotificationDatum | AuditTimeChangeDatum | AuditOtherDatum
+```
+
+## ReferenceTime
+
+```python
+ReferenceTime = Union[
+    datetime.datetime,
+    tuple[tuple[int, int, int, int], tuple[int, int, int, int]],
+]
+```
+
+## LogCursor
+
+```python
+LogCursor = Union[
+    None,
+    Literal["oldest"],
+    tuple[Literal["sequence"], int],
+    tuple[Literal["position"], int],
+    tuple[Literal["time"], ReferenceTime],
+]
 ```
 <!-- generated:end -->

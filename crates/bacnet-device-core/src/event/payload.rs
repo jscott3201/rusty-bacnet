@@ -28,9 +28,10 @@ impl CommittedNotificationPayload {
         self.0
     }
 
-    /// Wrap parameters without projecting them, for hosts' tests only.
+    /// Wrap parameters without projecting them. A test hook, behind the
+    /// `test-support` feature, for tests that need a payload no projection
+    /// gives.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn for_test(parameters: NotificationParameters) -> Self {
         Self(parameters)
     }

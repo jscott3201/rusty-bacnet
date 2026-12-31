@@ -14,7 +14,7 @@ import unittest
 
 import rusty_bacnet as rb
 from bvll_peer import mac
-from test_endpoint_routed import finish
+from test_node_routed import finish
 
 O = rb.ObjectType
 AI_1 = rb.ObjectIdentifier(O.ANALOG_INPUT, 1)
@@ -52,8 +52,8 @@ def values_of(notification, object_id, property_id):
 
 class CovMultipleNotificationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = rb.BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1")
+        self.server = rb.BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1")
         self.server.add_analog_input(1, "Supply air", present_value=10.0)
         self.server.add_analog_input(2, "Return air", present_value=20.0)
         await asyncio.wait_for(self.server.start(), 10)
@@ -132,9 +132,9 @@ class CovMultipleNotificationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(queue.get(), 2)
 
     async def test_confirmed_and_unconfirmed_with_and_without_timestamps(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             queue, task = await collect(client)
             try:
                 for process, (confirmed, timestamped) in enumerate(
@@ -146,9 +146,9 @@ class CovMultipleNotificationTests(unittest.IsolatedAsyncioTestCase):
                 await stop(task)
 
     async def test_both_kinds_arrive_on_one_iterator(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             queue, task = await collect(client)
             try:
                 await asyncio.wait_for(client.subscribe_cov(
@@ -180,9 +180,9 @@ class CovMultipleNotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_multiple_refuses_copy_and_pickle(self):
         import copy
         import pickle
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             queue, task = await collect(client)
             try:
                 await asyncio.wait_for(client.subscribe_cov_property_multiple(

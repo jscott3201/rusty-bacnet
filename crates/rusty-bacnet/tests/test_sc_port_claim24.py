@@ -1,8 +1,8 @@
 """A BACnet/SC device at protocol revision 24 (#2852) over real TLS: peers
 may change the certificates it runs on, when its policy lets them.
 
-``BACnetNode.sc`` and ``BACnetServer(transport="sc")`` take the same policy
-and storage under two names. Each test's device dials a relay, whose address
+``BACnetNode.sc`` and ``BACnetServer.sc()`` take the same policy
+and storage. Each test's device dials a relay, whose address
 stays while the hub behind it changes. The site CA issued the device's
 certificate and the first hub's; the foreign CA is the one a peer moves the
 device to.
@@ -35,10 +35,6 @@ MOVED = "moved-device.example"
 VALIDATE_CHANGES = 9
 SECOND = ScReconnect(initial_delay_ms=1000, max_delay_ms=1000, max_retries=60)
 
-# How each class spells the link's keywords.
-NODE = {"policy": "port_change_policy", "storage": "certificate_storage"}
-SERVER = {"policy": "sc_port_change_policy", "storage": "sc_certificate_storage"}
-
 
 def accept(_request):
     return True
@@ -70,52 +66,47 @@ def offline_node(device_instance=1, **overrides):
 
 
 def offline_server(**overrides):
-    settings = {"transport": "sc", "sc_hub": "wss://localhost:1", "sc_vmac": VMAC,
-                "sc_device_uuid": b"a" * 16, "sc_ca_cert": "/no/ca",
-                "sc_client_cert": "/no/cert", "sc_client_key": "/no/key"}
-    return BACnetServer(1, **(settings | overrides))
+    settings = {"hub": "wss://localhost:1", "vmac": VMAC,
+                "device_uuid": b"a" * 16, "ca_cert": "/no/ca",
+                "client_cert": "/no/cert", "client_key": "/no/key"}
+    return BACnetServer.sc(1, **(settings | overrides))
 
 
 class KeywordTests(unittest.TestCase):
     """What the keywords refuse at construction, where nothing is read."""
 
     def test_a_policy_is_deny_all_or_a_callable(self):
-        for build, names in ((offline_node, NODE), (offline_server, SERVER)):
-            policy = names["policy"]
+        for build in (offline_node, offline_server):
             for value, error in (("allow_all", ValueError), (True, TypeError), (3, TypeError)):
-                with self.subTest(policy=policy, value=value):
+                with self.subTest(build=build.__name__, value=value):
                     with self.assertRaisesRegex(
-                            error, f"^{policy} must be 'deny_all' or a callable"):
-                        build(protocol_revision=24, **{policy: value})
+                            error, "^port_change_policy must be 'deny_all' or a callable"):
+                        build(protocol_revision=24, port_change_policy=value)
             for value in (None, "deny_all", allow):
-                build(protocol_revision=24, **{policy: value})
+                build(protocol_revision=24, port_change_policy=value)
 
     def test_a_policy_nothing_would_ask_is_refused(self):
-        for build, names in ((offline_node, NODE), (offline_server, SERVER)):
-            policy = names["policy"]
-            with self.subTest(policy=policy):
+        for build in (offline_node, offline_server):
+            with self.subTest(build=build.__name__):
                 for claim in ({}, {"protocol_revision": 23}):
                     for value in ("deny_all", allow):
                         with self.assertRaisesRegex(
-                                ValueError, f"^{policy} needs protocol_revision=24"):
-                            build(**claim, **{policy: value})
+                                ValueError, "^port_change_policy needs protocol_revision=24"):
+                            build(**claim, port_change_policy=value)
                 for mutation in ("deny_all", "read_only"):
-                    with self.assertRaisesRegex(ValueError, f"^{policy} would never be asked"):
-                        build(protocol_revision=24, mutation_policy=mutation, **{policy: allow})
-                    build(protocol_revision=24, mutation_policy=mutation, **{policy: "deny_all"})
+                    with self.assertRaisesRegex(
+                            ValueError, "^port_change_policy would never be asked"):
+                        build(protocol_revision=24, mutation_policy=mutation,
+                              port_change_policy=allow)
+                    build(protocol_revision=24, mutation_policy=mutation,
+                          port_change_policy="deny_all")
 
-    def test_the_keywords_belong_to_a_secure_connect_device(self):
-        for names, value in ((SERVER["policy"], "deny_all"), (SERVER["policy"], allow),
-                             (SERVER["storage"], "/no/storage"), ("reconnect", SECOND)):
-            with self.subTest(keyword=names):
-                with self.assertRaisesRegex(ValueError, f"{names}.*transport='sc'"):
-                    BACnetServer(1, protocol_revision=24, **{names: value})
-        for name, value in ((NODE["policy"], "deny_all"), (NODE["storage"], "/no/storage")):
+    def test_a_silent_node_takes_neither_keyword(self):
+        for name, value in (("port_change_policy", "deny_all"),
+                            ("certificate_storage", "/no/storage")):
             with self.subTest(silent=name):
                 with self.assertRaisesRegex(ValueError, name):
                     offline_node(None, silent=True, **{name: value})
-            with self.subTest(link=name), self.assertRaises(TypeError):
-                BACnetNode.bip(1, interface="127.0.0.1", **{name: value})
 
     def test_a_second_port_is_refused_at_24_as_it_is_added(self):
         server = offline_server(protocol_revision=24)
@@ -148,17 +139,17 @@ class Claim24Tests(ClientScFixture):
 
     async def peer(self, hub):
         """A client of the foreign CA, on `hub` itself."""
-        client = self.client(await hub.url(), sc_vmac=PEER, apdu_timeout_ms=3000,
-                             sc_ca_cert=self.path("both.pem"),
-                             sc_client_cert=self.path("wrong.pem"),
-                             sc_client_key=self.path("wrong.key"))
+        client = self.client(await hub.url(), vmac=PEER, apdu_timeout_ms=3000,
+                             ca_cert=self.path("both.pem"),
+                             client_cert=self.path("wrong.pem"),
+                             client_key=self.path("wrong.key"))
         await asyncio.wait_for(client.__aenter__(), 10)
         return client
 
-    def given(self, names, **overrides):
-        """What every device here is given for the claim, under `names`."""
+    def given(self, **overrides):
+        """What every device here is given for the claim."""
         settings = {"protocol_revision": 24, "reconnect": SECOND, "on_reinitialize": accept,
-                    "reinit_password": PASSWORD, names["storage"]: self.storage}
+                    "reinit_password": PASSWORD, "certificate_storage": self.storage}
         settings = settings | overrides
         return {name: value for name, value in settings.items() if value is not ...}
 
@@ -166,16 +157,16 @@ class Claim24Tests(ClientScFixture):
         settings = {"hub": self.link.url, "vmac": VMAC, "device_uuid": mtls.SERVER_UUID,
                     "ca_cert": self.path("site.pem"), "client_cert": self.path("server.pem"),
                     "client_key": self.path("server.key")}
-        owner = BACnetNode.sc(24, **(settings | self.given(NODE, **overrides)))
+        owner = BACnetNode.sc(24, **(settings | self.given(**overrides)))
         self.addAsyncCleanup(self.close, owner)
         return owner
 
     def server(self, port=True, **overrides):
-        settings = {"transport": "sc", "sc_hub": self.link.url, "sc_vmac": VMAC,
-                    "sc_device_uuid": mtls.SERVER_UUID, "sc_ca_cert": self.path("site.pem"),
-                    "sc_client_cert": self.path("server.pem"),
-                    "sc_client_key": self.path("server.key")}
-        owner = BACnetServer(24, **(settings | self.given(SERVER, **overrides)))
+        settings = {"hub": self.link.url, "vmac": VMAC,
+                    "device_uuid": mtls.SERVER_UUID, "ca_cert": self.path("site.pem"),
+                    "client_cert": self.path("server.pem"),
+                    "client_key": self.path("server.key")}
+        owner = BACnetServer.sc(24, **(settings | self.given(**overrides)))
         self.addAsyncCleanup(self.close, owner)
         if port:
             owner.add_sc_network_port(1, "SC port")
@@ -252,7 +243,7 @@ class Claim24Tests(ClientScFixture):
         self.assertIn(str(uuid.UUID(bytes=mtls.SERVER_UUID)), shown)
         return f"DNS:{name}" in shown
 
-    async def moves_to_the_second_ca(self, build, names):
+    async def moves_to_the_second_ca(self, build):
         """The whole path of a change, on the device `build` makes."""
         asked = []
 
@@ -261,7 +252,7 @@ class Claim24Tests(ClientScFixture):
             asked.append(context)
             return context.source_mac == PEER
 
-        device = build(**{names["policy"]: policy})
+        device = build(port_change_policy=policy)
         await asyncio.wait_for(device.start(), 10)
         peer = await self.peer(self.first)
         self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
@@ -319,7 +310,7 @@ class Claim24Tests(ClientScFixture):
         async def left():
             return await self.connected_from(second) is None
         await self.eventually("the device left", left)
-        device = build(**{names["policy"]: policy})
+        device = build(port_change_policy=policy)
         await asyncio.wait_for(device.start(), 10)
         self.assertTrue(await moved())
         self.assertEqual(await self.held(peer, OPERATIONAL), certificates(renewed))
@@ -328,10 +319,10 @@ class Claim24Tests(ClientScFixture):
             self.assertNotIn(b"PRIVATE KEY", stored.read())
 
     async def test_a_peer_moves_a_node_to_another_ca(self):
-        await self.moves_to_the_second_ca(self.node, NODE)
+        await self.moves_to_the_second_ca(self.node)
 
     async def test_a_peer_moves_a_server_to_another_ca(self):
-        await self.moves_to_the_second_ca(self.server, SERVER)
+        await self.moves_to_the_second_ca(self.server)
 
     async def second_hub(self):
         """A hub with a certificate of the foreign CA, whose clients alone it
@@ -346,7 +337,7 @@ class Claim24Tests(ClientScFixture):
             return await self.connected_from(hub) is None
         await self.eventually("the device left", left)
 
-    async def the_configuration_runs_until_a_change(self, build, names, prefix=""):
+    async def the_configuration_runs_until_a_change(self, build):
         """A certificate, a CA and a key changed in the configuration run from
         the next start, though every start saves to the storage. Once a change
         is activated the set it made runs instead, and the start says so."""
@@ -357,9 +348,9 @@ class Claim24Tests(ClientScFixture):
 
         def given(ca, cert, key="server.key"):
             files = {"ca_cert": ca, "client_cert": cert, "client_key": key}
-            return {prefix + name: self.path(file) for name, file in files.items()}
+            return {name: self.path(file) for name, file in files.items()}
 
-        policy = {names["policy"]: allow}
+        policy = {"port_change_policy": allow}
         device = build(**policy)
         await asyncio.wait_for(device.start(), 10)
         self.assertTrue(os.path.exists(self.storage))
@@ -418,10 +409,10 @@ class Claim24Tests(ClientScFixture):
             await asyncio.wait_for(build(**policy, **new_key).start(), 10)
 
     async def test_a_node_runs_its_configuration_until_a_change(self):
-        await self.the_configuration_runs_until_a_change(self.node, NODE)
+        await self.the_configuration_runs_until_a_change(self.node)
 
     async def test_a_server_runs_its_configuration_until_a_change(self):
-        await self.the_configuration_runs_until_a_change(self.server, SERVER, "sc_")
+        await self.the_configuration_runs_until_a_change(self.server)
 
     async def test_a_ca_a_peer_took_away_stays_refused(self):
         """The device goes on refusing it while it runs and after a restart,
@@ -475,8 +466,8 @@ class Claim24Tests(ClientScFixture):
         with open(self.storage, "rb") as stored:
             changed = stored.read()
         self.link.resume(await second.url())
-        lending = self.server(port=False, sc_port_change_policy=allow,
-                              sc_ca_cert=policy["ca_cert"], sc_client_cert=policy["client_cert"])
+        lending = self.server(port=False, port_change_policy=allow,
+                              ca_cert=policy["ca_cert"], client_cert=policy["client_cert"])
         lending.add_sc_network_port(1, "SC port", hub=second)
         await asyncio.wait_for(lending.start(), 10)
         self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("site.pem"))
@@ -536,7 +527,7 @@ class Claim24Tests(ClientScFixture):
     async def test_a_port_that_lends_a_hub_serves_it_and_takes_no_certificate(self):
         """Whatever the policy says: the hub runs on certificates of its own."""
         asked = []
-        server = self.server(port=False, sc_port_change_policy=lambda context: not asked.append(
+        server = self.server(port=False, port_change_policy=lambda context: not asked.append(
             context))
         server.add_sc_network_port(1, "SC port", hub=self.first)
         await asyncio.wait_for(server.start(), 10)
@@ -597,8 +588,8 @@ class Claim24Tests(ClientScFixture):
         directory.mkdir()
         directory.chmod(0o500)
         self.addCleanup(directory.chmod, 0o700)
-        server = self.server(sc_certificate_storage=str(directory / "port"),
-                             sc_port_change_policy=allow)
+        server = self.server(certificate_storage=str(directory / "port"),
+                             port_change_policy=allow)
         await asyncio.wait_for(server.start(), 10)
         said = await server.sc_port_activation()
         self.assertEqual((said["activates"], said["state"], said["port"]),
@@ -614,20 +605,19 @@ class Claim24Tests(ClientScFixture):
         (self.root / "three.pem").write_bytes(
             self.pem("both.pem") + self.pem("hub.pem"))
         cases = {
-            "storage": ("storage", ...),
+            "storage": ("certificate_storage", ...),
             "ReinitializeDevice handler": None,
             "does not reconnect": ("reconnect", ...),
             "whole": ("reconnect", ScReconnect(initial_delay_ms=1500, max_delay_ms=3000)),
             "intermediate": ("client_cert", self.path("chain.pem")),
             "CA certificates": ("ca_cert", self.path("three.pem")),
         }
-        for build, names, prefix in ((self.node, NODE, ""), (self.server, SERVER, "sc_")):
+        for build in (self.node, self.server):
             for text, case in cases.items():
                 if case is None:
                     change = {"on_reinitialize": ..., "reinit_password": ...}
                 else:
                     name, value = case
-                    name = names.get(name, name if name == "reconnect" else prefix + name)
                     change = {name: value}
                 with self.subTest(text, build=build.__name__):
                     device = build(**change)

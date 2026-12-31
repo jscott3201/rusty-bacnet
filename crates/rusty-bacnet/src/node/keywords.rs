@@ -84,7 +84,7 @@ pub(crate) struct ClientKeywords {
 }
 
 impl ClientKeywords {
-    /// Read them as `BACnetClient()` does.
+    /// Read them as `BACnetClient` does.
     pub(crate) fn parse(
         write_policy: Option<PyRef<'_, crate::high_level::PyWritePolicy>>,
         resolve_scope: Option<&Bound<'_, PyAny>>,
@@ -119,7 +119,7 @@ pub(crate) struct RequestKeywords {
 }
 
 impl RequestKeywords {
-    /// Check them as the endpoint classes and `BACnetClient()` do.
+    /// Check them as `BACnetClient` does.
     pub(crate) fn parse(self) -> PyResult<Self> {
         if self.queue_capacity == 0 {
             return Err(PyValueError::new_err(
@@ -231,7 +231,10 @@ impl DeviceKeywords<'_, '_> {
         ])?;
         let uuid = match link.device_uuid() {
             Some(uuid) => uuid,
-            None => super::identity::parse_device_uuid(self.device_uuid, false, "device_uuid")?,
+            None => match self.device_uuid {
+                Some(uuid) => super::identity::parse_device_uuid(uuid, false)?,
+                None => [0; 16],
+            },
         };
         let identity = super::identity::build_identity(
             instance,
@@ -330,7 +333,7 @@ impl ServerKeywords<'_, '_> {
         refuse_on_silent(&given, true)
     }
 
-    /// Read them with `BACnetServer()`'s one parser.
+    /// Read them with `BACnetServer`'s one parser.
     pub(super) fn parse(self) -> PyResult<crate::server::ServerSettings> {
         let [
             max_confirmed_in_flight,

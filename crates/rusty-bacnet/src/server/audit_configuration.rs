@@ -293,9 +293,9 @@ impl BACnetServer {
         let mac = crate::types::parse_address(address)?;
         let _pending = self.lock_pending();
         self.check_forwarding_configuration()?;
-        if self.transport_type != "bip" {
+        if self.link.bip_broadcast().is_none() {
             return Err(PyValueError::new_err(
-                "device bindings require BACnetServer transport='bip' (IPv4)",
+                "device bindings need a B/IP (IPv4) link",
             ));
         }
         if mac.len() != 6 {
@@ -404,22 +404,18 @@ impl BACnetServer {
         &self,
         recipient: &bacnet_types::constructed::BACnetRecipient,
     ) -> PyResult<()> {
-        let broadcast = if self.transport_type == "bip" {
-            Some(
-                self.broadcast_address
-                    .parse::<std::net::Ipv4Addr>()
-                    .map_err(|_| PyValueError::new_err("invalid configured broadcast address"))?,
-            )
-        } else {
-            None
-        };
-        validate_audit_recipient(recipient, self.device_instance, broadcast, "recipient")
+        validate_audit_recipient(
+            recipient,
+            self.device_instance,
+            self.link.bip_broadcast(),
+            "recipient",
+        )
     }
 }
 
 /// Check a Device's Audit recipient before start: a concrete remote Device,
 /// or, on B/IP (`bip_broadcast` is the link's broadcast address), a direct
-/// unicast IPv4 address. Shared by the server and the B/IP endpoint (#2348);
+/// unicast IPv4 address. Shared by the server and the node (#2348);
 /// `name` is the keyword the ValueError names.
 pub(crate) fn validate_audit_recipient(
     recipient: &bacnet_types::constructed::BACnetRecipient,
@@ -461,7 +457,7 @@ pub(crate) fn validate_audit_recipient(
 }
 
 /// A Reporter's `audit_level` keyword: "none", "audit_config" or
-/// "audit_all". Shared with the B/IP endpoint's `add_audit_reporter`.
+/// "audit_all".
 pub(crate) fn reporter_audit_level(value: &str) -> PyResult<AuditLevel> {
     match value {
         "none" => Ok(AuditLevel::NONE),
@@ -471,23 +467,6 @@ pub(crate) fn reporter_audit_level(value: &str) -> PyResult<AuditLevel> {
             "audit_level must be 'none', 'audit_config', or 'audit_all'",
         )),
     }
-}
-
-/// A Reporter's `auditable_operations` keyword: an unsigned64 bit mask, bit
-/// n for AuditOperation n. Shared with the B/IP endpoint's
-/// `add_audit_reporter`.
-pub(crate) fn reporter_auditable_operations(
-    operations: &Bound<'_, PyAny>,
-) -> PyResult<AuditOperationFlags> {
-    if operations.is_instance_of::<PyBool>() || !operations.is_instance_of::<PyInt>() {
-        return Err(PyTypeError::new_err(
-            "auditable_operations must be an integer (not bool)",
-        ));
-    }
-    let bits = operations.extract::<u64>().map_err(|_| {
-        PyOverflowError::new_err("auditable_operations must be in 0..=18446744073709551615")
-    })?;
-    AuditOperationFlags::from_bits(bits).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 /// One Reporter's settings, as `configure_audit_reporters` takes them.
@@ -548,7 +527,10 @@ fn parse_reporters(value: &Bound<'_, PyAny>) -> PyResult<Vec<ReporterConfigurati
             ));
         }
         let level = reporter_audit_level(required("audit_level")?.extract::<&str>()?)?;
-        let operations = reporter_auditable_operations(&required("auditable_operations")?)?;
+        let operations = crate::types::audit_operation_flags(
+            &required("auditable_operations")?,
+            "auditable_operations",
+        )?;
         let confirmed = required("issue_confirmed_notifications")?;
         if !confirmed.is_instance_of::<PyBool>() {
             return Err(PyTypeError::new_err(

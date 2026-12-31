@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use bacnet_types::bip_port::{BipPortMode, IpMulticast};
-use bacnet_types::enums::PropertyIdentifier;
+use bacnet_types::enums::{NetworkPortCommand, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::network_number::NetworkNumber;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -129,6 +129,11 @@ pub trait NetworkPorts: Sealed {
         oid: ObjectIdentifier,
         multicast: Option<Arc<dyn IpMulticast>>,
     ) -> Result<(), Error>;
+
+    /// The built-in B/IP and B/IPv6 ports with a Command row now, each with
+    /// the values it carries out, for a PICS (#3014). A port has the row
+    /// from protocol revision 24, while its rows take changes.
+    fn network_port_commands(&self) -> Vec<(ObjectIdentifier, &'static [NetworkPortCommand])>;
 }
 
 /// The identity's entry for the registered Network Port, which an endpoint

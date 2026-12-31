@@ -1,4 +1,4 @@
-"""The BACnet/SC Network Port a Python server or endpoint registers (#2852):
+"""The BACnet/SC Network Port a Python server or node registers (#2852):
 its certificate File keywords and their refusals, a hosted ScHub lent as its
 hub function, and, once started, the port's MAC_Address from the link, its
 Network_Type below protocol revision 24 and the Device_UUID the link
@@ -7,8 +7,8 @@ import asyncio
 import unittest
 
 from rusty_bacnet import (
-    BACnetServer, BacnetProtocolError, BacnetStateError, ObjectIdentifier, ObjectType,
-    PropertyIdentifier as P, PropertyValue as V, ScEndpoint,
+    BACnetNode, BACnetServer, BacnetProtocolError, BacnetStateError, ObjectIdentifier,
+    ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 from test_sc_hub_mtls import MtlsFixture, SERVER_UUID
 
@@ -18,30 +18,22 @@ PORT = ObjectIdentifier(ObjectType.NETWORK_PORT, 2)
 
 def endpoint(**overrides):
     # Construction reads no file and dials nothing, so these paths pass.
-    settings = dict(device_instance=1, sc_hub="wss://localhost:1", sc_vmac=VMAC,
-                    sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-                    sc_client_key="/no/key", sc_device_uuid=b"a" * 16)
+    settings = dict(device_instance=1, hub="wss://localhost:1", vmac=VMAC,
+                    ca_cert="/no/ca", client_cert="/no/cert",
+                    client_key="/no/key", device_uuid=b"a" * 16)
     settings.update(overrides)
-    return ScEndpoint(**settings)
+    return BACnetNode.sc(**settings)
 
 
 class CertificateFileKeywordTests(unittest.TestCase):
     def test_the_port_is_for_an_sc_server_only(self):
-        with self.assertRaisesRegex(ValueError, 'requires transport="sc"'):
-            BACnetServer(3000, "B/IP device").add_sc_network_port(2, "SC port")
-
-    def test_the_port_needs_the_server_s_vmac(self):
-        server = BACnetServer(3000, "SC device", transport="sc", sc_hub="wss://localhost:1",
-                              sc_device_uuid=SERVER_UUID, sc_ca_cert="/no/ca",
-                              sc_client_cert="/no/cert", sc_client_key="/no/key")
-        with self.assertRaisesRegex(ValueError, "sc_vmac must be exactly 6 bytes"):
-            server.add_sc_network_port(2, "SC port")
-        self.assertEqual(server._pending_registration_count(), 0)
+        with self.assertRaisesRegex(ValueError, "needs a BACnet/SC link: the server's is another"):
+            BACnetServer.bip(3000, device_name="B/IP device").add_sc_network_port(2, "SC port")
 
     def test_the_server_checks_the_instances(self):
-        server = BACnetServer(3000, "SC device", transport="sc", sc_hub="wss://localhost:1",
-                              sc_vmac=VMAC, sc_device_uuid=SERVER_UUID, sc_ca_cert="/no/ca",
-                              sc_client_cert="/no/cert", sc_client_key="/no/key")
+        server = BACnetServer.sc(3000, device_name="SC device", hub="wss://localhost:1",
+                                 vmac=VMAC, device_uuid=SERVER_UUID, ca_cert="/no/ca",
+                                 client_cert="/no/cert", client_key="/no/key")
         with self.assertRaisesRegex(ValueError, "File instance 10 is named for two"):
             server.add_sc_network_port(2, "SC port", operational_certificate_file=10,
                                        issuer_certificate_files=(11, 10))
@@ -55,7 +47,7 @@ class CertificateFileKeywordTests(unittest.TestCase):
                                    certificate_signing_request_file=13)
         self.assertEqual(server._pending_registration_count(), 1)
 
-    def test_the_endpoint_checks_the_instances(self):
+    def test_the_node_checks_the_instances(self):
         with self.assertRaisesRegex(ValueError, "File instance 4194300 is named for two"):
             endpoint(operational_certificate_file=4194300)
         endpoint(operational_certificate_file=10, issuer_certificate_files=(11, 12),
@@ -63,9 +55,9 @@ class CertificateFileKeywordTests(unittest.TestCase):
 
 
 def sc_server():
-    return BACnetServer(3000, "SC device", transport="sc", sc_hub="wss://localhost:1",
-                        sc_vmac=VMAC, sc_device_uuid=SERVER_UUID, sc_ca_cert="/no/ca",
-                        sc_client_cert="/no/cert", sc_client_key="/no/key")
+    return BACnetServer.sc(3000, device_name="SC device", hub="wss://localhost:1",
+                           vmac=VMAC, device_uuid=SERVER_UUID, ca_cert="/no/ca",
+                           client_cert="/no/cert", client_key="/no/key")
 
 
 class LentHubTests(MtlsFixture):
@@ -123,10 +115,10 @@ class StartedScPortTests(MtlsFixture):
         hub = self.hub()
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 3)
-        server = BACnetServer(
-            3000, "SC device", transport="sc", sc_hub=await hub.url(), sc_vmac=VMAC,
-            sc_device_uuid=SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
+        server = BACnetServer.sc(
+            3000, device_name="SC device", hub=await hub.url(), vmac=VMAC,
+            device_uuid=SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"),
             protocol_revision=23)
         self.addAsyncCleanup(self.stop_server, server)
         server.add_sc_network_port(2, "SC port", network_number=7)

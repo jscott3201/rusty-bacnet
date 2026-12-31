@@ -18,9 +18,9 @@ accepts configured baud rates of 9600, 19200, 38400, 57600, 76800, or 115200.
 | Example | Description |
 |---------|-------------|
 | [`bip_client_server.py`](bip_client_server.py) | BACnet/IP client and server — read, write, RPM, discovery |
-| [`endpoint_bip.py`](endpoint_bip.py) | B/IP endpoint — one transport receives + initiates (migration from two connections) |
+| [`node_bip.py`](node_bip.py) | B/IP node — one device that answers and asks on one socket (`BACnetNode`) |
 | [`frame_transcript.py`](frame_transcript.py) | Raw frames and Rust-decoded summaries while a virtual device answers and reads on one socket (development API) |
-| [`mstp_mini_device.py`](mstp_mini_device.py) | BACnet MS/TP mini-device over USB RS-485 (`transport="mstp"`) |
+| [`mstp_mini_device.py`](mstp_mini_device.py) | BACnet MS/TP mini-device over USB RS-485 (`BACnetServer.mstp`) |
 | [`cov_subscriptions.py`](cov_subscriptions.py) | COV subscription and real-time notifications |
 | [`sc_secure_connect.py`](sc_secure_connect.py) | BACnet/SC with hub, TLS, and VMAC addressing |
 | [`sc_peer_certificates.py`](sc_peer_certificates.py) | Helpers for accepted-Hub snapshots and untrusted rejected-attempt certificates on configured clients |
@@ -35,8 +35,8 @@ accepts configured baud rates of 9600, 19200, 38400, 57600, 76800, or 115200.
 # BIP example (works immediately)
 python bip_client_server.py
 
-# Endpoint example (one transport, both roles)
-python endpoint_bip.py
+# Node example (one socket, both roles)
+python node_bip.py
 
 # Same-socket trap transcript; requires a build with the frame-observation API
 python frame_transcript.py --interface 127.0.0.1 --port 0

@@ -79,7 +79,7 @@ impl BACnetClient {
         object_id: PyObjectIdentifier,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let oid = object_id.to_rust();
 
         let future = async move {
@@ -106,7 +106,7 @@ impl BACnetClient {
         initial_values: Option<Vec<PyPropertyWrite>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
 
         // Determine specifier type
         let specifier = match object_specifier.extract::<PyObjectType>() {
@@ -169,7 +169,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         crate::reinitialize::password_limit("password", password.as_deref())?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let ed = enable_disable.to_rust();
 
         let future = async move {
@@ -196,7 +196,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         crate::reinitialize::password_limit("password", password.as_deref())?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let state = reinitialized_state.to_rust();
 
         let future = async move {
@@ -231,7 +231,7 @@ impl BACnetClient {
         time_of_acknowledgment: PyBACnetTimeStamp,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let mac = peers.parse(&address)?;
         let request = build_acknowledge_alarm(
             acknowledging_process_identifier,
@@ -270,7 +270,7 @@ impl BACnetClient {
         last_received_object_identifier: Option<PyObjectIdentifier>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let last_oid = last_received_object_identifier.map(|o| o.to_rust());
 
         crate::py_async::future_into_py(py, async move {

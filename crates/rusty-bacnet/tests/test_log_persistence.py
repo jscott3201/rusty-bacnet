@@ -87,7 +87,7 @@ class StoragePathSignatureTests(unittest.TestCase):
                 )
 
     def test_an_empty_or_unreadable_storage_path_is_refused(self) -> None:
-        server = BACnetServer(1_541_000, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_541_000, interface="127.0.0.1", port=0)
         for name in METHODS:
             with self.subTest(name=name):
                 with self.assertRaisesRegex(BacnetError, "must not be empty"):
@@ -114,7 +114,7 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name)
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -123,7 +123,7 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_client)
 
     async def start(self, buffer_size: int, log_interval: int) -> BACnetServer:
-        server = BACnetServer(1_541_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_541_001, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "AI-1", present_value=21.5)
         server.add_trend_log_multiple(
             1,
@@ -239,7 +239,7 @@ class WrittenReportingTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, clear: bool = False, **keywords) -> BACnetServer:
-        server = BACnetServer(1_952_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_952_001, interface="127.0.0.1", port=0)
         server.add_trend_log(
             1,
             "TL-1",

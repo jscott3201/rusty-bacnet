@@ -18,9 +18,9 @@ from typing import Any
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
@@ -77,7 +77,7 @@ GROUP_MEMBERS: Any = [(AI_1, [(P.PRESENT_VALUE, None), (P.OBJECT_NAME, None)]),
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
     server.add_analog_input(1, "AI-1", present_value=21.5)
     server.add_analog_input(2, "AI-2", present_value=22.5)
     server.add_analog_output(1, "AO-1")
@@ -129,27 +129,27 @@ class ClientReadShapeTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_server)
         await configure(self.server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
             await self.client.__aexit__(None, None, None)
 
         self.addAsyncCleanup(stop_client)
-        reader = BipEndpoint(device_instance=9298, interface="127.0.0.1",
-                             broadcast_address="127.0.0.1", port=0)
+        reader = BACnetNode.bip(device_instance=9298, interface="127.0.0.1",
+                                broadcast_address="127.0.0.1", port=0)
         await reader.start()
 
         async def close_reader() -> None:
             await reader.close()
 
         self.addAsyncCleanup(close_reader)
-        self.role = await reader.client()
+        self.role = reader.client
 
     async def read(self, oid: ObjectIdentifier, prop: PropertyIdentifier,
                    index: int | None = None) -> PropertyValue:
         """Read with BACnetClient, check that ReadPropertyMultiple, the
-        endpoint client role and the local read all agree, and return the
+        node client role and the local read all agree, and return the
         value."""
         value = await self.client.read_property(self.address, oid, prop, index)
         spec: Any = [(oid, [(prop, index)])]
@@ -271,7 +271,7 @@ class LocalReadTests(unittest.IsolatedAsyncioTestCase):
         try:
             address = await server.local_address()
             device = ObjectIdentifier(ObjectType.DEVICE, DEVICE)
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 # Instance 4194303 names the server's own Device.
                 for oid in (device, WILDCARD_DEVICE):
                     with self.subTest(object=oid):

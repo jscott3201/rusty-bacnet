@@ -1,16 +1,9 @@
 //! The one registration path of the nine point builders (#2711):
-//! `BACnetServer` and the three endpoints read their `add_analog_input` ...
-//! `add_multistate_value` arguments into a [`Registration`] and pass it to
-//! [`admit`], which makes every check in one order on both surfaces before
-//! [`Registration::build`] builds it.
-//!
-//! The two surfaces differ only in when they build. `BACnetServer` builds
-//! once, with its `storage_path` keywords ([`Storage`]), and keeps the
-//! object until start. An endpoint builds once to check the registration,
-//! keeps the [`Registration`], and builds it again from it on each start
-//! attempt, so a failed or cancelled start leaves every registration for
-//! the next. A `Registration` is plain data, so that rebuild needs no
-//! closure or trait.
+//! `BACnetServer` reads its `add_analog_input` ... `add_multistate_value`
+//! arguments into a [`Registration`] and passes it to [`admit`], which makes
+//! every check in one order before [`Registration::build`] builds it, once,
+//! with the `storage_path` keywords ([`Storage`]). The server keeps the
+//! object until start.
 //!
 //! `bacnet_objects::points` (#2445) describes points too, for a device
 //! built from a point list, but it has no room for what these builders
@@ -129,19 +122,11 @@ pub(crate) fn value_keywords(
 
 /// Where a server's point keeps what a peer writes to it (#2331, #2364):
 /// `storage_path`, and `clear_written_reporting` to drop what was kept
-/// first. An endpoint's points keep nothing ([`Storage::NONE`]).
+/// first.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Storage<'a> {
     pub(crate) path: Option<&'a str>,
     pub(crate) clear: bool,
-}
-
-impl Storage<'_> {
-    /// No storage: what an endpoint's points have.
-    pub(crate) const NONE: Self = Self {
-        path: None,
-        clear: false,
-    };
 }
 
 impl Registration {
@@ -224,7 +209,7 @@ pub(crate) fn check_identifier(object_type: ObjectType, instance: u32) -> PyResu
 }
 
 /// Refuse `name` or the identifier (`object_type`, `instance`) when an
-/// object in `taken` already has it: the Device, an endpoint's declared
+/// object in `taken` already has it: the Device, a node's
 /// Network Ports and every registration kept so far. ValueError, named for
 /// what clashed: each object in turn, its identifier before its name.
 pub(crate) fn check_unique<'a>(

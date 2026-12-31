@@ -1439,7 +1439,7 @@ A B/IPv6 transport claims its port the same way: see [Claiming the port
 `BipTransport::set_share_wildcard_port(true)` (the B/IP builders'
 `.share_wildcard_port(true)`, `ClientConfig`'s and `ServerConfig`'s
 `share_wildcard_port`, Python's `share_wildcard_port=True` on
-`BACnetClient`, `BACnetServer` and `BipEndpoint`, the CLI's `--share-port`)
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip`, the CLI's `--share-port`)
 keeps the old sharing: the socket sets `SO_REUSEADDR`, so on Linux and
 Windows other sockets that set it can bind the port too. Broadcasts reach
 every socket on the port, but each unicast reaches only one of them: on
@@ -1483,7 +1483,7 @@ host at one unicast port need `share_wildcard_port` on both.
 
 `BipTransport::set_share_port_by_address(true)` (the B/IP builders'
 `.share_port_by_address(true)`, Python's `share_port_by_address=True` on
-`BACnetServer`, `BACnetClient` and `BipEndpoint`) binds the interface address
+`BACnetServer`, `BACnetClient` and `BACnetNode.bip`) binds the interface address
 itself instead (#1538). Several devices on one host, each on its own address,
 can then share one port such as 47808, and each receives only the unicast
 sent to its own address. `start()` fails unless the interface is an explicit
@@ -1884,7 +1884,7 @@ device's address isn't verified.
 
 `Bip6Transport::set_share_wildcard_port(true)` (the B/IPv6 client builder's
 `.share_wildcard_port(true)`, which sets `ClientConfig::share_wildcard_port`;
-Python's `share_wildcard_port=True` with `transport="ipv6"`; the CLI's
+Python's `share_wildcard_port=True` on a B/IPv6 link; the CLI's
 `--share-port` with `--ipv6`) keeps the old sharing, in normal and in
 foreign mode: the socket sets `SO_REUSEADDR`, so on Linux and Windows other
 sockets that set it can bind the port too. A datagram sent to a BACnet
@@ -3368,7 +3368,7 @@ formed throughout, for `bacnet sc-check` and the inspection API too
 
 MS/TP is a token-passing protocol over RS-485 serial, commonly used for field-level BACnet devices. The serial I/O is abstracted behind the `SerialPort` trait, with three RS-485 direction control modes. The master node state machine is the portable `bacnet-mstp-core`, driven by the transport's Tokio task, and frames come from `bacnet-mstp-codec`, re-exported as `bacnet_transport::mstp::codec` for code that builds or reads frames (see [the architecture notes](architecture.md#the-mstp-transport-and-the-portable-core)). Firmware can drive the core directly. Its time is `bacnet-time`'s `Instant` and `Duration`, in nanoseconds from an epoch the caller picks, the same types `bacnet-bip-core` takes, so one clock feeds both.
 
-`MstpConfig` holds the station address, Max_Master, Max_Info_Frames and the baud rate, from which the Clause 9 timers are derived, and the transmit-latency pad for a port without a drain (see [Auto-Direction](#auto-direction-usb-rs-485-adapters) below). Three timers that Clause 9.5.3 lets a station lengthen are lengthened on every host port, since a USB adapter delivers what it receives late (16 ms by default on FTDI parts) and can't be told from a native UART on every platform: T_frame_abort is fixed at its 100 ms maximum (`HOST_FRAME_ABORT_MS`), and `usage_timeout` (T_usage_timeout, 20 to 35 ms) and `reply_timeout` (T_reply_timeout, 255 to 300 ms) default to their maxima, `HOST_USAGE_TIMEOUT` and `HOST_REPLY_TIMEOUT`. With the minimums, a successor that used the token or answered a poll as late as T_usage_delay lets it, or a peer that answered a request as late as T_reply_delay lets it, could still be in the adapter when the station gave up: it would send the token again, poll the next address, or pass the token, over an answer already on the wire. `start()` refuses a configuration the core refuses, and `MstpConfig::validate()` runs the same checks beforehand: `max_master` at most 127, `this_station` at most `max_master`, `max_info_frames` at least 1, a baud rate of at least 2667 (so 40 bit times of turnaround fit in T_usage_delay), the two timeouts within their ranges, and a pad of at most T_usage_delay (15 ms): what the station hears while the pad runs reaches the core only after it, so a longer pad would make it answer a token or poll late. The core's transmit watchdog is lengthened by the pad where it would not otherwise cover the longest padded frame. The Python bindings take all three as `mstp_transmit_latency_pad_ms`, `mstp_usage_timeout_ms` and `mstp_reply_timeout_ms`, and `MstpLink` as `transmit_latency_pad`, `usage_timeout` and `reply_timeout`; the client and server builders take the whole `MstpConfig` with the transport. Sends go to the core's queues, 256 unicast and 256 broadcast NPDUs, served by network priority; a full queue (`WouldBlock`) or an NPDU longer than the port sends (`Error::SendTooLong`) is refused at once.
+`MstpConfig` holds the station address, Max_Master, Max_Info_Frames and the baud rate, from which the Clause 9 timers are derived, and the transmit-latency pad for a port without a drain (see [Auto-Direction](#auto-direction-usb-rs-485-adapters) below). Three timers that Clause 9.5.3 lets a station lengthen are lengthened on every host port, since a USB adapter delivers what it receives late (16 ms by default on FTDI parts) and can't be told from a native UART on every platform: T_frame_abort is fixed at its 100 ms maximum (`HOST_FRAME_ABORT_MS`), and `usage_timeout` (T_usage_timeout, 20 to 35 ms) and `reply_timeout` (T_reply_timeout, 255 to 300 ms) default to their maxima, `HOST_USAGE_TIMEOUT` and `HOST_REPLY_TIMEOUT`. With the minimums, a successor that used the token or answered a poll as late as T_usage_delay lets it, or a peer that answered a request as late as T_reply_delay lets it, could still be in the adapter when the station gave up: it would send the token again, poll the next address, or pass the token, over an answer already on the wire. `start()` refuses a configuration the core refuses, and `MstpConfig::validate()` runs the same checks beforehand: `max_master` at most 127, `this_station` at most `max_master`, `max_info_frames` at least 1, a baud rate of at least 2667 (so 40 bit times of turnaround fit in T_usage_delay), the two timeouts within their ranges, and a pad of at most T_usage_delay (15 ms): what the station hears while the pad runs reaches the core only after it, so a longer pad would make it answer a token or poll late. The core's transmit watchdog is lengthened by the pad where it would not otherwise cover the longest padded frame. The Python bindings take all three as `transmit_latency_pad_ms`, `usage_timeout_ms` and `reply_timeout_ms`, and `MstpLink` as `transmit_latency_pad`, `usage_timeout` and `reply_timeout`; the client and server builders take the whole `MstpConfig` with the transport. Sends go to the core's queues, 256 unicast and 256 broadcast NPDUs, served by network priority; a full queue (`WouldBlock`) or an NPDU longer than the port sends (`Error::SendTooLong`) is refused at once.
 
 `MstpConfig::extended_frames` (off by default) turns on the extended frame types, 32 and 33, which carry NPDUs of 502 to 1497 octets COBS-encoded. Clause 9.3 requires them of a routing node and leaves them optional for others, so `BACnetRouter::start` turns the flag on for every MS/TP port it routes, through `TransportPort::prepare_for_routing`, and a device keeps it off unless it sets it. With the flag on the port sends and takes NPDUs of up to 1497 octets (`MstpTransport::max_npdu_length`) and declares an APDU limit of 1476 instead of 480; an answer over 501 octets goes back as a Type 33. Without it, an extended frame the port hears counts as an invalid frame, as on a node without COBS support. On firmware, `MstpCoreConfig::with_extended_frames` sets the flag for `bacnet-mstp-core`, which then needs buffers sized for extended frames, as an `ExtendedStorage` bundle holds them (1497-octet delivery and queue slots and 1516 octets of receive storage). On a host each port's queues reserve 512 slots, 768 KiB with the flag on (1536-octet slots) against 272 KiB without (544-octet slots), resident as the queues fill, and the core's action buffers take about 13 KiB either way. `MstpLink::extended_frames(true)` turns the flag on for an endpoint, whose identity may then advertise a Max_APDU_Length_Accepted of up to 1476.
 
@@ -3673,7 +3673,7 @@ octet. The transport must know, or it would take its own Token, heard back,
 for its successor using the token. Declare an echoing port with
 `with_echo(Echo::full())` on `TokioSerialPort` (or `LoopbackSerial`);
 `GpioDirectionPort` reports its inner port's setting, and the default is
-`Echo::None`. The Python bindings declare it with `mstp_echo=True` (see
+`Echo::None`. The Python bindings declare it with `echo=True` (see
 [MS/TP serial ports](python-api.md#mstp-serial-ports)).
 
 With `Echo::Full { grace }` the transport hunts for the frame it sent in the
@@ -3840,7 +3840,7 @@ octets come only from `on_transmit_started(id, now)`, which returns them
 when it confirms the start (decision D10, #1769). A refused start has no
 octets, so the line is never driven for one, and an adapter that can send
 from the core's frame buffer copies nothing. The `inspect` feature adds a
-hidden view of the frame before its start, a test and fuzz hook outside
+view of the frame before its start, a test and fuzz hook outside
 the crate's semver.
 
 `EchoFilter<FRAME>` (#2933) strips the station's own echo for an adapter
@@ -10172,7 +10172,9 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   its deadline (`FlightTiming`: the retry cycle plus one timeout). After each
   change the host takes `take_fenced()`, a `Fenced` naming the tokens whose
   worker should stop, the references removed or owed a fresh look and the
-  contexts refreshed, and `take_counts()`. The entries sit in one vector
+  contexts refreshed, and `take_counts()`, a `CovCounters` of `u32` counts
+  since the last take, which the host adds to its own totals (#2999); the
+  live subscriptions are `len()`. The entries sit in one vector
   sorted with the monitored object first. `evaluate` decides what a change
   of one object reports to its ordinary and Single subscriptions: it
   compares each with the newest observation decided for it, that of an
@@ -10289,7 +10291,10 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   ids, now)` matches a SimpleACK, Error, Reject or Abort by invoke ID and
   peer; `next_deadline` and `on_deadline` run lifetimes, abandoned reports,
   timeouts (resent with the same invoke ID while retries last, then failed)
-  and the looks owed. The host reports each send through `delivered`.
+  and the looks owed. The host reports each send through `delivered`. Every
+  call takes a `now` earlier than the latest one passed in as that latest
+  one (#2999), so a clock that steps back shortens no lifetime and moves no
+  deadline earlier.
   The `Responder` runs no DeleteObject, and `handle` rejects it as an
   unrecognized service, so a host that serves it takes the request before
   `handle` and lists the service in its own Protocol_Services_Supported.
@@ -10301,7 +10306,11 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   handed out is the host's to send. Until then an object created again
   under its identifier would report to the old subscriptions.
   `ReportConfig` holds the `CovPolicy`, the outbox and the confirmed
-  timing; `ReporterCounters` what it counted. Build the database with
+  timing. `take_counters()` returns the `ReporterCounters`, `u32` counts
+  since the last take that saturate between takes, and starts again from
+  zero: add each take to totals of your own. `counters()` looks without
+  taking, and the live subscriptions are `table().len()` (#2999). Build
+  the database with
   `report::SERVICES`, which adds the subscribe services to the
   `Responder`'s. With `cov-multiple` (#2320) the `Reporter` answers
   SubscribeCOVPropertyMultiple too, on the steps `bacnet-server` runs
@@ -10334,7 +10343,7 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   passed and returns the next deadline still ahead; `next_deadline()` asks
   for the earliest without acting, and `take_moved()` says whether one may
   have moved earlier, for a host that sleeps until it. The histories log
-  nothing: `take_counts()` gives what was dropped or left out, and
+  nothing: `take_counts()` drains what was dropped or left out, and
   `take_drops()` a `Dropped` report per drop, each saying whether it is
   its context's first for that cause, the one worth a warning. Pass every
   call the same monotonic timeline as the table's. `bacnet-server` keeps
@@ -11453,8 +11462,11 @@ client.write_property_multiple(&mac, specs).await?;
 The subscription types below live in `bacnet_device_core::cov` since #2303
 ([bacnet-device-core](#bacnet-device-core)); `bacnet_server::cov` keeps the
 server's `CovSubscriptionTable`, `AtomicCovCounters` and the in-flight
-tracker, and `bacnet_server::server` no longer re-exports `CovPolicy` or
-`CovCounters`.
+tracker, and `bacnet_server::server` no longer re-exports `CovPolicy`.
+`bacnet_server::cov::CovCounters` is what `BACnetServer::cov_counters()`
+returns: `u64` totals since the server started, with the subscriptions held
+now. `bacnet_device_core::cov::CovCounters` is another type, the core's
+drained `u32` counts (#2999).
 
 Single-property `subscribe_cov_property` requires a `std::num::NonZeroU32`
 lifetime in seconds; 28,800 seconds and the full positive `u32` range are
@@ -13604,7 +13616,7 @@ only). This policy governs standalone-server mutations, and those of the
 full server an endpoint node with a server role runs (#2617); direct
 handler calls and trusted local writes stay outside it. Python exposes the
 same native policy through
-`BACnetServer(..., mutation_policy="permissive" | "read_only" | "deny_all" | callable)`, and
+`BACnetServer`'s `mutation_policy="permissive" | "read_only" | "deny_all" | callable`, and
 the endpoints take the same keyword for the full server each runs, which is
 read-only without one (#2617). See
 
@@ -14412,8 +14424,8 @@ A Device gets its storage in one of these ways:
 - the one a node builds: `NodeBuilder::device_storage_path`. The
   node's server builder takes no path of its own, and a peer writes only
   through a server whose policy lets it: the read-only server lets none;
-- in Python, the `device_storage_path` keyword of `BACnetServer`,
-  `BipEndpoint`, `ScEndpoint` and `MstpEndpoint`;
+- in Python, the `device_storage_path` keyword of `BACnetServer` and
+  `BACnetNode`;
 - `bacnet_objects::device_identity::build_database_with_tags_persistence`
   builds the stock database around a Device on given storage, as
   `build_database_with_extra` builds it without.
@@ -16204,36 +16216,49 @@ reading only teaches the time.
 - **In polls.** A poll by ReadPropertyMultiple that asks which device answers
   asks for the time beside that, at no request more, so a restart between two
   polls shows in the second. So does a poll that only has check reads, or reads
-  that a call asked for. A device that takes no ReadPropertyMultiple isn't asked
-  by any of these. Nor is one that refuses to say which device it is, unless the
-  points name its instance at the address (`exactly`): the time is asked of the
-  wildcard Device instance, as the question is, and the device has none. That
-  error counts for the time as well, so for an hour after each such poll no cue
-  has the time read. In a simulated device, announced restarts were told 0 to 58
-  minutes late. A device that answers with an error keeps its polls: it is asked
-  for the time alone, once an hour. So is any device whose first request fits
-  only without the time, watched by its address or by its instance: it finds the
-  request with it too large, or fails it, and takes the same without it. One
-  that leaves such a request unanswered instead is asked so after the first if
-  it never answered one, and after two in a row if it did. Where the same
-  request fails without the time too, as for a point that the device no longer
-  has, the time isn't why: the polls go without it until the first request of
-  one is answered whole, and it is read alone after a cue meanwhile.
+  that a call asked for. Two kinds of device give the time in none of these: one
+  that takes no ReadPropertyMultiple, and one that refuses to say which device
+  it is, unless the points name its instance at the address (`exactly`). The
+  time is asked of the wildcard Device instance, as the question is, and the
+  second kind has none, so its error says nothing of the time. Any other device
+  that answers the time with an error keeps its polls: it is asked for the time
+  alone, once an hour. So is one whose first request fits only without the time,
+  watched by its address or by its instance: it finds the request with it too
+  large, or fails it, and takes the same without it. One that leaves such a
+  request unanswered instead is asked so after the first if it never answered
+  one, and after two in a row if it did. If it never answered one, a request
+  that only a call had go counts there as a read of the time alone does: the
+  device is asked once an hour after two in a row that are lost, and after the
+  first its polls are without the time for an hour. So does any request to a
+  device that refused to say which it is the last time, watched by its address.
+  Where the same request fails without the time too, as for a point that the
+  device no longer has, the time isn't why: the polls go without it until the
+  first request of one is answered whole, and it is read alone after a cue
+  meanwhile.
 - **Not without a cue.** Where every point of a device is subscribed and
   `check_every` isn't set, no such poll goes. If the device restarts and sends
   neither an I-Am nor a restart notification, the hub tells nothing until one of
-  the cues below has it ask. If the device takes ReadPropertyMultiple and gives
-  the time in it, and says which device it is or has its instance named by the
-  points, `check_every` finds the restart, and so do polls. Of any other device
-  neither does. Then it is best to have all its points subscribed and none
-  checked: with all of them polled the time isn't read at the start either, so
-  the first cue only teaches it, and a restart before that is never told. Of
-  either device whose points are subscribed, a call of `read_again` finds the
-  restart, so make one when the host has its own reason to doubt the device. For
-  a device that is asked once an hour (see "In polls") a call finds it no
-  sooner. The points are subscribed again at their renewal in any case.
+  the cues below has it ask. If the device gives the time in polls,
+  `check_every` finds the restart, and so do polls. Of the two kinds of device
+  that don't (see "In polls"), neither finds one that nothing announces, however
+  often they go. One that refuses to say which device it is does give it in
+  polls once the points name its instance (`exactly`), so watch it so: without
+  that, nothing in the answer would prove whose time it is. A call of
+  `read_again` finds the restart of either kind, so make one when the host has
+  its own reason to doubt the device; "Alone" has the one exception. For a
+  device that is asked once an hour (see "In polls") a call finds it no sooner.
+  The points are subscribed again at their renewal in any case.
 - **Alone.** The time is read once by ReadProperty as the first point is
-  subscribed. It is read alone again after an I-Am for the points' instance at
+  subscribed. With none subscribed, and where the polls don't ask for it, it is
+  read once after the first poll that is answered, when no value waits for that.
+  So the first restart that is announced is told too. The exception is a device
+  that refuses to say which it is, whose address had no row in the discovery
+  table as its points were added, and whose points are all polled: the hub
+  doesn't know which instance to ask for, so it tells no restart of it,
+  announced or not, and finds none for a call. Watch it by its instance
+  (`exactly`), or subscribe one of its points. Of a device that answered the
+  time with an error in that poll, or left the poll unanswered, the hourly read
+  is the first. It is read alone again after an I-Am for the points' instance at
   their address, a restart notification from there or a call of `read_again`, if
   no poll that asks for it is due within a minute: where every point is
   subscribed, polls or checks are far apart, the device takes ReadProperty only,
@@ -16266,19 +16291,26 @@ reading only teaches the time.
   subscribed again at their renewal, whether it announces itself or not.
   Two times less than 5 s apart are one restart, so a second more or less, or a
   slow drift, tells nothing. A device that corrects its restart time once its
-  clock was set tells of one restart too many, which costs a look.
+  clock was set tells of one restart too many, which costs a look. Two units with
+  different instances that answer in turn at one address tell of none. Two that
+  have the same instance too, a fault of the installation, can't be told apart:
+  each change between them is a restart to the hub, and if they take turns of
+  more than 10 s, that has no end.
 - **Another hub.** Hubs of one client share nothing of what they find. If one of
   them, or anything else, saw a device restart, call `read_again_of` with its
   points on the other: that reads the time too, tells the points if it changed
   and subscribes them again, and leaves the subscriptions if it didn't.
 
 A read finding no such Device object learns nothing and asks the device its
-name, and one finding no such property is kept only for an instance an answer
-named, so a forged row can't turn restart reads off. An announcement for another
-device than the points' is ignored. All of these reads go through the device's
-gate and the client's rate. A burst of announcements the hub's receiver fell
-behind on makes each device's scheduler read the discovery table at its address,
-which sends nothing.
+name. Without a cue, that instance isn't read again within the hour. One finding
+no such property, of an instance that no answer named, has no cue read that
+instance's time for an hour, and no other's, so a forged row can't turn restart
+reads off. The hub remembers only the last such instance of a device: another
+one found so, or an answer with the time, ends that hour. An announcement for
+another device than the points' is ignored. All of these reads go through the
+device's gate and the client's rate. A burst of announcements the hub's receiver
+fell behind on makes each device's scheduler read the discovery table at its
+address, which sends nothing.
 
 `CovSupport` (`Unknown`, `NotOffered`, `Offered`, `Accepted`, `Refused`;
 `#[non_exhaustive]`) says what is known of COV: `device.cov_support()` for
@@ -17393,8 +17425,10 @@ binds a transport.
 
 The snapshot denies activation-dependent network writes, except a registered
 BBMD's two writable rows (see below), and derives its readonly MAC from
-configured IP/UDP. Reconstruct it to change configuration. It has no inert
-Command or obsolete port62 projection. Link_Speed is
+configured IP/UDP. Reconstruct it to change configuration. It has no Command,
+which only a port that takes changes has (from claim 24, see
+[below](#validating-and-discarding-pending-changes)), and no obsolete port62
+projection. Link_Speed is
 required, as Table 12-71 classes it, and zero means unknown (#2174). The former raw `new` constructor and configuration
 setters are removed. `new_non_bip` takes an explicit Ethernet or VIRTUAL type
 (VIRTUAL is a virtual network's, which the stack gives its loopback ports),
@@ -17443,7 +17477,50 @@ A transport reports its registration capability through `TransportPort::bip_port
 - **BBMD** adds BBMD_Broadcast_Distribution_Table and BBMD_Foreign_Device_Table (BACnetLISTs of `BACnetBDTEntry` and `BACnetFDTEntry`) and BBMD_Accept_FD_Registrations. The object holds the transport's own BBMD state through the `bacnet_types::bip_port::BbmdTables` view and reads it on every property read, so a BDT change, a new or expired registration, or a policy change made through `BipTransport::bbmd_state()` shows on the next read. FDT entries carry each registrant's time to live and the seconds it has left, grace period included; an entry past its time no longer appears even before the purge task removes it. The BDT includes the BBMD's own row.
 - **NORMAL** has none of them: reading one answers UNKNOWN_PROPERTY.
 
-In BBMD mode BBMD_Broadcast_Distribution_Table and BBMD_Accept_FD_Registrations are writable (Clauses 12.56.34, 12.56.35, #1578), and the PICS draft lists them so. A written BDT is checked on its own against the transport's BDT policy at once, through `BbmdTables::check_value` (whose default checks it with `check_broadcast_distribution_table`; `BipTransport`'s view checks the rows itself and leaves the NAT rules for activation, below): a row with no host, a host name, an IPv6 host or no mask, or a table `BbmdState::set_bdt` would refuse, answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. An accepted write waits: Changes_Pending reads TRUE and the property reads back the value written, while the BBMD keeps using the old one, so a Read-BDT still answers with the BDT in use (Clause 12.56.13, 12.56.34). For ACTIVATE_CHANGES or WARMSTART the server first checks, changing nothing, that the transport would still take the pending values (`ObjectDatabase::check_network_port_changes`), and refuses with PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1) before the handler runs if not, so a handler never schedules a restart for a request that fails. Once the handler accepts, the server calls `ObjectDatabase::activate_network_port_changes` under the same database lock, which hands the values to the transport (`BbmdTables::activate`, all or none per port, not across ports) and clears Changes_Pending; a refusal then, which only a race with a change to the transport can cause, gets the same Error PDU, and the values stay pending. The rows take writes only on a server or endpoint with a ReinitializeDevice handler (`on_reinitialize`, on a server builder or the one a node is given), and only when the transport's view takes changes (`BbmdTables::can_change`, `ForeignRegistration::can_change`, true for `BipTransport`'s views): otherwise nothing could activate them, so a write answers WRITE_ACCESS_DENIED and the PICS lists them read-only. Turning registrations off keeps the foreign-device policy for when they are turned on again; with none kept, `ForeignDevicePolicy::default()` applies. **Security:** that default has no allowed-source list, so on a BBMD started without a policy, writing TRUE to BBMD_Accept_FD_Registrations lets any source register; start the BBMD with the policy you want, then switch it off, if it should come back restricted. With a persisted-BDT file (`set_bdt_persist_path`), an activated BDT is saved there, replacing the file whole through a temporary file and a rename, so a restart starts from it (#1826). The save runs on a thread of its own after the activation has released its locks, which a runtime shutdown doesn't cancel; a save older than one already written is skipped, so the file always ends with the newest table, and a save that never runs or panics counts as failed. A failed save is logged at warn and counted in `BipTransport::bdt_persist_failures`, and the BBMD keeps using the new BDT. In FOREIGN mode FD_BBMD_Address and FD_Subscription_Lifetime are writable the same way (Clauses 12.56.37, 12.56.38, #1825), and wait for the same activation. A written value is checked at once with the other one waiting, through `ForeignRegistration::check`: the BBMD must be an IPv4 host and a nonzero port that a start would accept (not the unspecified, a broadcast or a multicast address, nor the device's own address), and the time-to-live must be nonzero. The BBMD may instead be a host name in the RFC 1123 form with a nonzero port, checked for its form only. Anything else answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. A client can't see `ForeignDeviceConfig::renewal_interval`, so a new lifetime cuts a configured interval to at most half of it rather than being refused. Only a running transport takes a change, since only its node knows the address it is bound to: while it is stopped the rows answer WRITE_ACCESS_DENIED, and values accepted while it ran, left pending across a stop, fail the check before the handler runs, so ACTIVATE_CHANGES answers PROPERTY / INVALID_CONFIGURATION_DATA. A lifetime over 65535 is out of range for its Unsigned16 type. On activation the running foreign device drops the attempt in flight and sends its next Register-Foreign-Device to the new BBMD with the new time-to-live at once; a lease the old BBMD granted no longer counts, so `bvlc_client_snapshot().foreign_registration` shows the device unregistered until the new BBMD answers, while a new time-to-live for the same BBMD keeps the lease it has. Broadcasts made after a move to another BBMD are held, as at start, until that BBMD answers the first registration (Annex J.4.5). A later restart uses the new values (`BipTransport::foreign_device_config`). A host name is looked up at each activation (#1852), on the side, so the activation never waits for it: by the system's resolver on Tokio's blocking pool, or by the `bacnet_transport::bbmd_lookup::BbmdResolver` given to `BipTransport::set_bbmd_resolver` (or to the client and endpoint builders' `bbmd_resolver`, #2307). A resolver answers with addresses of either family, and B/IP takes the IPv4 ones. The device then moves to the first address it can register with, as it would for an address. Later lookups run alongside the registration attempts (the first after a start, renewals and retries), at most one every 30 seconds, so a 1-second lifetime drives one query every 30 seconds rather than two a second: the attempt still goes to the address in use, and a lookup that finds the BBMD elsewhere moves the device, which registers there at once. One resolver call runs at a time; a name activated while one runs is looked up when it ends. While the address in use is still among the answers the device stays put, so a name with several addresses doesn't move it. A lookup that fails, has no answer after 10 seconds, finds no IPv4 address, finds only addresses a start would refuse, or ends without an answer (a panicking resolver, a runtime shutting down) leaves the device registering with the address it had (before the first success, the BBMD it used before the name) and is logged and counted in the snapshot's `bbmd_lookups`, `bbmd_lookup_failures` and `last_bbmd_lookup_failure`. The row reads back the name throughout, and `foreign_device_config` the address in use. With `BipTransport::set_release_previous_bbmd(true)` (off by default; the client and endpoint builders' `release_previous_bbmd(true)`, #2307), a move to another BBMD, by activation or because the BBMD's host name now resolves elsewhere, also has the node engine send the old BBMD one Delete-Foreign-Device-Table-Entry for the device's own address, after the first registration with the new BBMD and given up after the old registration's response timeout (3 seconds, or its renewal interval when shorter), so its entry goes before its time-to-live and grace period run out (Annex J.2.9, J.5.2.3, #1852; `Foreign::release_previous` in `bacnet-bip-core`, #2307); a NAK or silence never fails the move and is counted in the snapshot's `previous_release_refused` and `previous_release_unanswered`. This stack's own BBMD refuses such a deletion unless its management access list names the device. The request names the device's own local address (`link().address`; on a wildcard bind, the default-route address): behind a NAT router, or on a multi-homed host whose registration left from another address, the old BBMD knows the device by another address and will usually refuse (counted), and in a rare case it could delete another device's entry registered from the same private address and port on its side. Those are further reasons the option is off by default. The other configuration rows stay read-only and answer WRITE_ACCESS_DENIED. A transport configured both as a BBMD and as a foreign device has no single mode, and starting with a port registered on it fails with an error that says so. After the owner stops, the port keeps reporting the last published mode, as it keeps the last published bind; a BBMD's rows then show the stopped transport's tables as they were left, until a new registration. On an IPv4 BBMD port the transport can run behind a NAT router, so the port also serves BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address (Clauses 12.56.32, 12.56.33; Table 12-71 footnotes 9 and 10, #940): FALSE and the unset address (no host, port 0) until NAT is configured. Both are writable the same way, since this stack never discovers the global address, and the three NAT-related rows can be written in any order. A write is checked on its own (`BbmdTables::check_value`): a BDT against the row policy, a global address as an IPv4 unicast host and nonzero port (not the unspecified, broadcast, a multicast or a loopback address), or the unset sentinel; a host name, an IPv6 host or anything else answers PROPERTY / VALUE_OUT_OF_RANGE. The rules that tie them together are checked at ReinitializeDevice, before the handler runs (`BbmdTables::check`): behind NAT a BDT with rows must list the global address, every row must be two-hop, and NAT needs a global address; a set that breaks them answers PROPERTY / INVALID_CONFIGURATION_DATA and stays pending. So moving the global address while NAT is on takes a new address and a BDT that lists it, activated together (`Tables::set_nat_and_bdt` in the core). Turning NAT off drops the BDT row of the old global address, from a BDT written in the same activation too, and adds the local own row. The private ranges are configuration only. With a persisted-BDT file, an activation that changed BACnet_IP_NAT_Traversal or BACnet_IP_Global_Address saves the NAT setting (on or off, and the global address) with the BDT, and every later save carries it, as does every save after a start that loaded a file holding one; a restart loads the three together, and the saved setting wins over the configured one, as the saved BDT does, with a warning when the two differ. Until then a BDT-only activation saves the rows alone, so a NAT setting changed in the configuration still applies at the next start. A pending set that's invalid as a whole (NAT on with no global address, or with a BDT that doesn't list it or has a one-hop row) makes every ReinitializeDevice ACTIVATE_CHANGES and WARMSTART on the device answer PROPERTY / INVALID_CONFIGURATION_DATA until it's fixed, since the check covers all pending Network Port values. To clear it, write BACnet_IP_NAT_Traversal FALSE, or write back the BDT and global address the BBMD runs with (a Read-BDT still answers with the BDT in use), or a pair that fits together, then activate. A port whose transport can use B/IP multicast (an explicit interface, NORMAL or BBMD mode, not sharing its port by address, and a port for the group) also serves BACnet_IP_Multicast_Address, in whichever state, through the `bacnet_types::bip_port::IpMulticast` view in `BipPort::multicast` (Clause 12.56.26; Table 12-71 footnote 7, #941): the group as four octets, or 0.0.0.0 while multicast is off. So every NORMAL or BBMD B/IP port with an explicit interface now lists the row, multicast on or off. On a NORMAL port it is writable the same way, with a ReinitializeDevice handler: a written group must be four octets, class D outside 224.0.0.0/24, or 0.0.0.0, or it answers PROPERTY / VALUE_OUT_OF_RANGE; the written value reads back with Changes_Pending TRUE while the old group stays in use, and activation moves the running transport to it ([B/IP multicast](#bip-multicast-bip-m)). A listener that can't be bound or joined fails the activation with the old group still in use. **Deviation:** Clause 12.56.26 makes the property writable whenever it is present, but on a server or endpoint without a ReinitializeDevice handler nothing could activate a written group, so, as with the BBMD rows (#1578), the row is served read-only there (WRITE_ACCESS_DENIED, and the PICS lists it read-only) rather than left out. A group activated this way is kept by a later start, and across a new process with `BipTransport::set_multicast_persist_path` (#1954). Endpoint nodes publish it too. On a BBMD port the row is writable the same way, and a written group goes in with the BBMD rows in one activation, both or neither, since the BBMD's own BDT row depends on the group ([B/IP multicast](#bip-multicast-bip-m), J.8.3, #1963).
+In BBMD mode BBMD_Broadcast_Distribution_Table and BBMD_Accept_FD_Registrations are writable (Clauses 12.56.34, 12.56.35, #1578), and the PICS draft lists them so. A written BDT is checked on its own against the transport's BDT policy at once, through `BbmdTables::check_value` (whose default checks it with `check_broadcast_distribution_table`; `BipTransport`'s view checks the rows itself and leaves the NAT rules for activation, below): a row with no host, a host name, an IPv6 host or no mask, or a table `BbmdState::set_bdt` would refuse, answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. An accepted write waits: Changes_Pending reads TRUE and the property reads back the value written, while the BBMD keeps using the old one, so a Read-BDT still answers with the BDT in use (Clause 12.56.13, 12.56.34). For ACTIVATE_CHANGES or WARMSTART the server first checks, changing nothing, that the transport would still take the pending values (`ObjectDatabase::check_network_port_changes`), and refuses with PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1) before the handler runs if not, so a handler never schedules a restart for a request that fails. Once the handler accepts, the server calls `ObjectDatabase::activate_network_port_changes` under the same database lock, which hands the values to the transport (`BbmdTables::activate`, all or none per port, not across ports) and clears Changes_Pending; a refusal then, which only a race with a change to the transport can cause, gets the same Error PDU, and the values stay pending. The rows take writes only on a server or endpoint with a ReinitializeDevice handler (`on_reinitialize`, on a server builder or the one a node is given), and only when the transport's view takes changes (`BbmdTables::can_change`, `ForeignRegistration::can_change`, true for `BipTransport`'s views): otherwise nothing could activate them, so a write answers WRITE_ACCESS_DENIED and the PICS lists them read-only. Turning registrations off keeps the foreign-device policy for when they are turned on again; with none kept, `ForeignDevicePolicy::default()` applies. **Security:** that default has no allowed-source list, so on a BBMD started without a policy, writing TRUE to BBMD_Accept_FD_Registrations lets any source register; start the BBMD with the policy you want, then switch it off, if it should come back restricted. With a persisted-BDT file (`set_bdt_persist_path`), an activated BDT is saved there, replacing the file whole through a temporary file and a rename, so a restart starts from it (#1826). The save runs on a thread of its own after the activation has released its locks, which a runtime shutdown doesn't cancel; a save older than one already written is skipped, so the file always ends with the newest table, and a save that never runs or panics counts as failed. A failed save is logged at warn and counted in `BipTransport::bdt_persist_failures`, and the BBMD keeps using the new BDT. In FOREIGN mode FD_BBMD_Address and FD_Subscription_Lifetime are writable the same way (Clauses 12.56.37, 12.56.38, #1825), and wait for the same activation. A written value is checked at once with the other one waiting, through `ForeignRegistration::check`: the BBMD must be an IPv4 host and a nonzero port that a start would accept (not the unspecified, a broadcast or a multicast address, nor the device's own address), and the time-to-live must be nonzero. The BBMD may instead be a host name in the RFC 1123 form with a nonzero port, checked for its form only. Anything else answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. A client can't see `ForeignDeviceConfig::renewal_interval`, so a new lifetime cuts a configured interval to at most half of it rather than being refused. Only a running transport takes a change, since only its node knows the address it is bound to: while it is stopped the rows answer WRITE_ACCESS_DENIED, and values accepted while it ran, left pending across a stop, fail the check before the handler runs, so ACTIVATE_CHANGES answers PROPERTY / INVALID_CONFIGURATION_DATA. A lifetime over 65535 is out of range for its Unsigned16 type. On activation the running foreign device drops the attempt in flight and sends its next Register-Foreign-Device to the new BBMD with the new time-to-live at once; a lease the old BBMD granted no longer counts, so `bvlc_client_snapshot().foreign_registration` shows the device unregistered until the new BBMD answers, while a new time-to-live for the same BBMD keeps the lease it has. Broadcasts made after a move to another BBMD are held, as at start, until that BBMD answers the first registration (Annex J.4.5). A later restart uses the new values (`BipTransport::foreign_device_config`). A host name is looked up at each activation (#1852), on the side, so the activation never waits for it: by the system's resolver on Tokio's blocking pool, or by the `bacnet_transport::bbmd_lookup::BbmdResolver` given to `BipTransport::set_bbmd_resolver` (or to the client and endpoint builders' `bbmd_resolver`, #2307). A resolver answers with addresses of either family, and B/IP takes the IPv4 ones. The device then moves to the first address it can register with, as it would for an address. Later lookups run alongside the registration attempts (the first after a start, renewals and retries), at most one every 30 seconds, so a 1-second lifetime drives one query every 30 seconds rather than two a second: the attempt still goes to the address in use, and a lookup that finds the BBMD elsewhere moves the device, which registers there at once. One resolver call runs at a time; a name activated while one runs is looked up when it ends. While the address in use is still among the answers the device stays put, so a name with several addresses doesn't move it. A lookup that fails, has no answer after 10 seconds, finds no IPv4 address, finds only addresses a start would refuse, or ends without an answer (a panicking resolver, a runtime shutting down) leaves the device registering with the address it had (before the first success, the BBMD it used before the name) and is logged and counted in the snapshot's `bbmd_lookups`, `bbmd_lookup_failures` and `last_bbmd_lookup_failure`. The row reads back the name throughout, and `foreign_device_config` the address in use. With `BipTransport::set_release_previous_bbmd(true)` (off by default; the client and endpoint builders' `release_previous_bbmd(true)`, #2307), a move to another BBMD, by activation or because the BBMD's host name now resolves elsewhere, also has the node engine send the old BBMD one Delete-Foreign-Device-Table-Entry for the device's own address, after the first registration with the new BBMD and given up after the old registration's response timeout (3 seconds, or its renewal interval when shorter), so its entry goes before its time-to-live and grace period run out (Annex J.2.9, J.5.2.3, #1852; `Foreign::release_previous` in `bacnet-bip-core`, #2307); a NAK or silence never fails the move and is counted in the snapshot's `previous_release_refused` and `previous_release_unanswered`. This stack's own BBMD refuses such a deletion unless its management access list names the device. The request names the device's own local address (`link().address`; on a wildcard bind, the default-route address): behind a NAT router, or on a multi-homed host whose registration left from another address, the old BBMD knows the device by another address and will usually refuse (counted), and in a rare case it could delete another device's entry registered from the same private address and port on its side. Those are further reasons the option is off by default. The other configuration rows stay read-only and answer WRITE_ACCESS_DENIED. A transport configured both as a BBMD and as a foreign device has no single mode, and starting with a port registered on it fails with an error that says so. After the owner stops, the port keeps reporting the last published mode, as it keeps the last published bind; a BBMD's rows then show the stopped transport's tables as they were left, until a new registration. On an IPv4 BBMD port the transport can run behind a NAT router, so the port also serves BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address (Clauses 12.56.32, 12.56.33; Table 12-71 footnotes 9 and 10, #940): FALSE and the unset address (no host, port 0) until NAT is configured. Both are writable the same way, since this stack never discovers the global address, and the three NAT-related rows can be written in any order. A write is checked on its own (`BbmdTables::check_value`): a BDT against the row policy, a global address as an IPv4 unicast host and nonzero port (not the unspecified, broadcast, a multicast or a loopback address), or the unset sentinel; a host name, an IPv6 host or anything else answers PROPERTY / VALUE_OUT_OF_RANGE. The rules that tie them together are checked at ReinitializeDevice, before the handler runs (`BbmdTables::check`): behind NAT a BDT with rows must list the global address, every row must be two-hop, and NAT needs a global address; a set that breaks them answers PROPERTY / INVALID_CONFIGURATION_DATA and stays pending. So moving the global address while NAT is on takes a new address and a BDT that lists it, activated together (`Tables::set_nat_and_bdt` in the core). Turning NAT off drops the BDT row of the old global address, from a BDT written in the same activation too, and adds the local own row. The private ranges are configuration only. With a persisted-BDT file, an activation that changed BACnet_IP_NAT_Traversal or BACnet_IP_Global_Address saves the NAT setting (on or off, and the global address) with the BDT, and every later save carries it, as does every save after a start that loaded a file holding one; a restart loads the three together, and the saved setting wins over the configured one, as the saved BDT does, with a warning when the two differ. Until then a BDT-only activation saves the rows alone, so a NAT setting changed in the configuration still applies at the next start. A pending set that's invalid as a whole (NAT on with no global address, or with a BDT that doesn't list it or has a one-hop row) makes every ReinitializeDevice ACTIVATE_CHANGES and WARMSTART on the device answer PROPERTY / INVALID_CONFIGURATION_DATA until it's fixed, since the check covers all pending Network Port values. To clear it, write BACnet_IP_NAT_Traversal FALSE, or write back the BDT and global address the BBMD runs with (a Read-BDT still answers with the BDT in use), or a pair that fits together, then activate. From claim 24, a peer can also [drop what waits](#validating-and-discarding-pending-changes) with DISCARD_CHANGES. A port whose transport can use B/IP multicast (an explicit interface, NORMAL or BBMD mode, not sharing its port by address, and a port for the group) also serves BACnet_IP_Multicast_Address, in whichever state, through the `bacnet_types::bip_port::IpMulticast` view in `BipPort::multicast` (Clause 12.56.26; Table 12-71 footnote 7, #941): the group as four octets, or 0.0.0.0 while multicast is off. So every NORMAL or BBMD B/IP port with an explicit interface now lists the row, multicast on or off. On a NORMAL port it is writable the same way, with a ReinitializeDevice handler: a written group must be four octets, class D outside 224.0.0.0/24, or 0.0.0.0, or it answers PROPERTY / VALUE_OUT_OF_RANGE; the written value reads back with Changes_Pending TRUE while the old group stays in use, and activation moves the running transport to it ([B/IP multicast](#bip-multicast-bip-m)). A listener that can't be bound or joined fails the activation with the old group still in use. **Deviation:** Clause 12.56.26 makes the property writable whenever it is present, but on a server or endpoint without a ReinitializeDevice handler nothing could activate a written group, so, as with the BBMD rows (#1578), the row is served read-only there (WRITE_ACCESS_DENIED, and the PICS lists it read-only) rather than left out. A group activated this way is kept by a later start, and across a new process with `BipTransport::set_multicast_persist_path` (#1954). Endpoint nodes publish it too. On a BBMD port the row is writable the same way, and a written group goes in with the BBMD rows in one activation, both or neither, since the BBMD's own BDT row depends on the group ([B/IP multicast](#bip-multicast-bip-m), J.8.3, #1963).
+
+#### Validating and discarding pending changes
+
+In a database that claims protocol revision 24 or later, a registered B/IP or
+B/IPv6 port also serves Command and Command_Validation_Result while at least one
+of its rows takes writes that wait for activation: a BBMD's or a foreign device's
+rows, or a multicast group (Clauses 12.56.14 and 12.56.Y28 as Addendum 135-2020cc
+has them, #3014). Under claim 22 or 23, and on a port that takes no such change,
+both answer UNKNOWN_PROPERTY and Property_List leaves them out.
+
+Command is writable and always reads IDLE, since a command ends within its write.
+The port carries out two values, whether or not changes wait:
+
+- **VALIDATE_CHANGES** makes the check a ReinitializeDevice makes before its handler
+  runs, and keeps the verdict in Command_Validation_Result. It activates nothing and
+  drops nothing. The write succeeds even when the changes are bad, so read the
+  verdict: a `BACnetHealth` with the Device's local time (unspecified without a
+  clock) and either OBJECT / SUCCESS or the port's own error. That error can say more
+  than ReinitializeDevice does, which answers every failed check with PROPERTY /
+  INVALID_CONFIGURATION_DATA. The verdict names no property, since several values
+  together are often the cause. Before the first command it reads OBJECT / SUCCESS
+  with an unspecified time. A new registration clears it.
+- **DISCARD_CHANGES** drops every value that waits on this port, its multicast group
+  too. The rows read what the transport works with again, and Changes_Pending reads
+  FALSE. The transport, a stored BDT, other ports and the last verdict stay as they
+  are. It is the way out of a combination no activation takes, NAT traversal turned
+  on with a BDT that doesn't fit, say, which would otherwise keep ACTIVATE_CHANGES
+  and WARMSTART refused for the whole device.
+
+Every other value is refused with class PROPERTY and changes nothing:
+
+| Written value | Error code |
+|---|---|
+| RENEW_DHCP, RESTART_AUTONEGOTIATION, RESTART_PORT, GENERATE_CSR_FILE | OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED |
+| RENEW_FD_REGISTRATION on a foreign device | OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED |
+| RENEW_FD_REGISTRATION on another port, IDLE, DISCONNECT, any other number | VALUE_OUT_OF_RANGE |
+| A value that isn't an enumeration | INVALID_DATA_TYPE |
+
+While Out_Of_Service is TRUE, every value but RESTART_PORT, DISCONNECT and
+DISCARD_CHANGES answers VALUE_OUT_OF_RANGE, VALIDATE_CHANGES included (Clause
+12.56.7). A write to Command is decided on as a write to the rows that wait is: by
+the server's mutation policy. The generated PICS lists the commands each such port
+carries out (`Pics::ip_ports`).
 
 ### Registered B/IPv6 Network Port
 
@@ -17460,7 +17537,8 @@ B/IP ones, served by the same code: FOREIGN adds FD_BBMD_Address (an IPv6
 `BACnetHostNPort`) and FD_Subscription_Lifetime, BBMD adds the BDT (rows with no
 mask), the FDT (18-octet addresses) and BBMD_Accept_FD_Registrations (Table 12-71
 footnotes 11 to 13). A written value waits for ACTIVATE_CHANGES or WARMSTART exactly
-as on a B/IP port, when the transport's view takes changes.
+as on a B/IP port, when the transport's view takes changes, and from claim 24 a
+peer can [validate or discard it](#validating-and-discarding-pending-changes).
 
 BACnet_IPv6_Mode is read-only, like BACnet_IP_Mode: the mode is the
 transport's configuration, which no write can change.
@@ -17905,8 +17983,8 @@ assert!(client.who_is(Broadcast::Global, None).await.is_err());
   called before `server(..)`, whose builder is typed by the transport:
   `wrap` gets the one transport the link opened, after the node took its
   link handles (BVLC status and tables, frame tap, MS/TP diagnostics, SC
-  link monitor), so `link()` keeps them. The Python bindings build their
-  endpoints this way, so `endpoint.client()` is a `BACnetClient`.
+  link monitor), so `link()` keeps them. The Python bindings build
+  `BACnetNode` this way, so `node.client` is a `BACnetClient`.
 
 ```rust
 use bacnet_endpoint::link::BipLink;
@@ -18238,10 +18316,8 @@ node.stop().await?; // stops the server, then the link
   from such a network, a request or an answer a lease of the node's
   holds from the station its attempt went through, only keeps a known
   router.
-- Where this is going (maintainer decisions on #2617): the Python endpoints
-  run this server too, and `await endpoint.server()` returns it as a
-  `BACnetServer`. Next the full client follows the node's segmentation. The
-  narrow server role this server replaced is
+- Python's `BACnetNode` runs this server too, and `node.server` is it as a
+  `BACnetServer` (#2617). The narrow server role this server replaced is
   [gone](#the-narrow-server-role-is-gone).
 
 ### Endpoint shutdown and the object database

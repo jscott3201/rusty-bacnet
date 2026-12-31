@@ -18,7 +18,7 @@ A B/IPv6 node is addressed by its VMAC, not its IPv6 address (U.1.3). A device's
 
 When you only know a node's IPv6 address and port, resolve its VMAC first: the stack asks the node with a unicast Virtual-Address-Resolution (U.5), three times a second apart, and fails after three seconds without an answer. Unicast reaches a node that multicast doesn't.
 
-A node needs its own VMAC too. Give it a device instance (`--device-instance`, `ipv6_device_instance` or the transport's `device_instance`) and the VMAC follows from it. Without one the node picks a random VMAC at each start, and first asks the link by multicast whether another node already has it. A link with no multicast, such as Linux loopback, can't carry that question, so give a device instance there.
+A node needs its own VMAC too. Give it a device instance (`--device-instance`, or `device_instance` in Python and in Rust) and the VMAC follows from it. Without one the node picks a random VMAC at each start, and first asks the link by multicast whether another node already has it. A link with no multicast, such as Linux loopback, can't carry that question, so give a device instance there.
 
 Four things to expect in operation:
 
@@ -54,7 +54,7 @@ Quote the bracketed target so the shell doesn't treat it as a pattern. A link-lo
 
 ## Use Python
 
-Pass `transport="ipv6"` to a client or server. `resolve_vmac` turns an `"[ip]:port"` address into the `"bip6:0x..."` form that every other method takes:
+Make a client with `BACnetClient.ipv6(...)` and a server with `BACnetServer.ipv6(...)`. `resolve_vmac` turns an `"[ip]:port"` address into the `"bip6:0x..."` form that every other method takes:
 
 ```python
 import asyncio
@@ -62,8 +62,8 @@ from rusty_bacnet import BACnetClient, ObjectIdentifier, ObjectType, PropertyIde
 
 
 async def main():
-    async with BACnetClient(transport="ipv6", ipv6_interface="2001:db8::20", port=0,
-                            ipv6_device_instance=4321) as client:
+    async with BACnetClient.ipv6(interface="2001:db8::20", port=0,
+                                 device_instance=4321) as client:
         vmac = await client.resolve_vmac("[2001:db8::10]:47808")
         device = ObjectIdentifier(ObjectType.DEVICE, 1234)
         name = await client.read_property(vmac, device, PropertyIdentifier.OBJECT_NAME)
@@ -87,7 +87,7 @@ B/IPv6 needs the `ipv6` feature of `bacnet-transport` (or `bacnet-client`). Buil
 
 ## Register as a foreign device
 
-In Rust, call `register_as_foreign_device` with a `Bip6ForeignDeviceConfig` (the BBMD, an address or a host name with its port, and a TTL) before `start()`, or pass one to `foreign_device(..)` on the B/IPv6 client builder. In Python, give `BACnetClient` or `BACnetServer` with `transport="ipv6"` a `foreign_device=ForeignDevice("[2001:db8::10]:47808", ttl=600)` (an IPv6 port needs the brackets), or a host name such as `ForeignDevice("bbmd.example:47808")`, which stands for its IPv6 addresses; the client also needs `ipv6_device_instance`. The node needs a configured device instance, since a random VMAC is refused in this mode. With `::`, it picks the source address it would use to reach the BBMD, so a host name must resolve at start; on an explicit interface the node starts, waits for the name and refuses broadcasts meanwhile, trying the name again 30 seconds after each failure. The BBMD's address must be an IPv6 unicast host: an unspecified, multicast, link-local, IPv4-mapped or IPv4-compatible address is refused (`ValueError` in Python, and `start()` fails in Rust). A B/IPv6 foreign device renews at half the TTL, but never more often than every 30 seconds, so Python's `renewal=` is B/IP only. A registered Network Port reports BACnet_IPv6_Mode FOREIGN and can move the registration to another BBMD, or change its TTL, at a ReinitializeDevice.
+In Rust, call `register_as_foreign_device` with a `Bip6ForeignDeviceConfig` (the BBMD, an address or a host name with its port, and a TTL) before `start()`, or pass one to `foreign_device(..)` on the B/IPv6 client builder. In Python, give `BACnetClient.ipv6` or `BACnetServer.ipv6` a `foreign_device=ForeignDevice("[2001:db8::10]:47808", ttl=600)` (an IPv6 port needs the brackets), or a host name such as `ForeignDevice("bbmd.example:47808")`, which stands for its IPv6 addresses; the client also needs `device_instance`. The node needs a configured device instance, since a random VMAC is refused in this mode. With `::`, it picks the source address it would use to reach the BBMD, so a host name must resolve at start; on an explicit interface the node starts, waits for the name and refuses broadcasts meanwhile, trying the name again 30 seconds after each failure. The BBMD's address must be an IPv6 unicast host: an unspecified, multicast, link-local, IPv4-mapped or IPv4-compatible address is refused (`ValueError` in Python, and `start()` fails in Rust). A B/IPv6 foreign device renews at half the TTL, but never more often than every 30 seconds, so Python's `renewal=` is B/IP only. A registered Network Port reports BACnet_IPv6_Mode FOREIGN and can move the registration to another BBMD, or change its TTL, at a ReinitializeDevice.
 
 From the CLI, `--ipv6` with `--foreign-bbmd` registers with a B/IPv6 BBMD, given as `ip`, `[ip]`, `[ip]:port` or a host name; it needs `--device-instance` and refuses `--renewal`. The stack is never a B/IPv6 BBMD: requests meant for one are refused with a NAK.
 
@@ -96,8 +96,8 @@ From the CLI, `--ipv6` with `--foreign-bbmd` registers with a B/IPv6 BBMD, given
 | Surface | B/IPv6 support in v{release} |
 |---|---|
 | CLI | `--ipv6` for device commands and the terminal UI (the BBMD commands are B/IP only); VMAC and bracketed targets; foreign-device mode (`--foreign-bbmd`) |
-| Python | Client and server with `transport="ipv6"`; `resolve_vmac`; `add_bip6_network_port`; foreign-device mode (`foreign_device=`); no shared endpoint |
-| Rust | Standalone client and server; foreign-device mode; registered Network Port; a shared endpoint composed over a `Bip6Transport`, with no endpoint builder |
+| Python | `BACnetClient.ipv6(...)` and `BACnetServer.ipv6(...)`; `resolve_vmac`; `add_bip6_network_port`; foreign-device mode (`foreign_device=`); `BACnetNode.ipv6(...)` for one device that serves and asks |
+| Rust | Standalone client and server; foreign-device mode; registered Network Port; a node over a `Bip6Link` |
 | BBMD | None: the stack doesn't act as a B/IPv6 BBMD |
 
 Linux tests on isolated ULA bridges and macOS loopback tests cover multicast intake and unicast and control replies. Windows has compile evidence only. This is bounded transport evidence, not full Annex U conformance or a qualification of your network.

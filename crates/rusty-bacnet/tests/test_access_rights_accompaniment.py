@@ -45,7 +45,7 @@ def rights_oid(instance: int) -> ObjectIdentifier:
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=503_393,
         device_name="Access Rights Accompaniment Test",
         interface="127.0.0.1",
@@ -71,7 +71,7 @@ class AccompanimentTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
 
@@ -122,7 +122,7 @@ class AccompanimentTests(unittest.TestCase):
             await server.stop()
 
     def test_ill_formed_accompaniments_register_nothing(self) -> None:
-        server = BACnetServer(9884)
+        server = BACnetServer.bip(9884)
         not_a_device = ObjectIdentifier(ObjectType.ANALOG_VALUE, 99)
         # Neither an ObjectIdentifier nor a (device, object) pair.
         for accompaniment in ("user", [USER], (USER,), (REMOTE_DEVICE, USER, USER)):
@@ -151,7 +151,7 @@ class AccompanimentRestartTests(unittest.IsolatedAsyncioTestCase):
             path = str(Path(directory) / "rights-1")
 
             async def start(**keywords) -> BACnetServer:
-                server = BACnetServer(9885, interface="127.0.0.1", port=0)
+                server = BACnetServer.bip(9885, interface="127.0.0.1", port=0)
                 server.add_access_rights(1, "Kept", storage_path=path, **keywords)
                 await server.start()
                 return server

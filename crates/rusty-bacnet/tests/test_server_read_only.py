@@ -1,4 +1,4 @@
-"""``BACnetServer(mutation_policy="read_only")`` (#2617): the read-only
+"""``BACnetServer.bip(mutation_policy="read_only")`` (#2617): the read-only
 stance of the Rust ``read_only_server()``, as a keyword.
 
 A raw B/IP socket plays the peer and the tests assert the reply PDUs: a
@@ -6,8 +6,7 @@ WriteProperty, CreateObject and DeleteObject are denied with SERVICES /
 SERVICE_REQUEST_DENIED, while reads and the COV subscription services are
 answered, which ``"deny_all"`` would refuse. Time synchronization is not a
 mutation: ``time_sync_policy`` decides it, so a disabled policy beside
-``"read_only"`` is the endpoint classes' old default stance, and the clock
-is not set.
+``"read_only"`` leaves the clock alone too.
 """
 import asyncio
 import datetime
@@ -16,7 +15,7 @@ import unittest
 from rusty_bacnet import (
     BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue,
 )
-from test_endpoint_cov import BODIES, DENIED, NOTIFIED_AS, Subscriber, notification, real
+from test_node_cov import BODIES, DENIED, NOTIFIED_AS, Subscriber, notification, real
 from test_time_sync_policy import (
     TIME_SYNCHRONIZATION, UTC, UTC_TIME_SYNCHRONIZATION, time_sync_frame, udp_socket,
 )
@@ -37,8 +36,8 @@ READ_PV = "0c 00 00 00 01 19 55"
 
 def server(**keywords):
     """A B/IP server on loopback with AI-1 at 10.0."""
-    made = BACnetServer(INSTANCE, interface="127.0.0.1", port=0,
-                        broadcast_address="127.0.0.1", **keywords)
+    made = BACnetServer.bip(INSTANCE, interface="127.0.0.1", port=0,
+                            broadcast_address="127.0.0.1", **keywords)
     made.add_analog_input(1, "AI 1", present_value=10.0)
     return made
 
@@ -115,7 +114,7 @@ class ReadOnlyWireTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
 
     async def test_time_synchronization_is_the_time_sync_policys_to_decide(self):
-        # "read_only" alone leaves BACnetServer()'s default, which sets the
+        # "read_only" alone leaves BACnetServer.bip()'s default, which sets the
         # clock; with a disabled policy beside it, the clock is not set.
         for time_sync_policy, applied in ((None, True), ({"enabled": False}, False)):
             made, to = await self.running(mutation_policy="read_only",
@@ -130,11 +129,11 @@ class ReadOnlyWireTests(unittest.IsolatedAsyncioTestCase):
 
 class ReadOnlyConfigurationTests(unittest.TestCase):
     def test_read_only_is_taken_and_the_spelling_is_exact(self):
-        BACnetServer(INSTANCE, port=0, mutation_policy="read_only")
+        BACnetServer.bip(INSTANCE, port=0, mutation_policy="read_only")
         for wrong in ("readonly", "READ_ONLY", "read-only"):
             with self.subTest(wrong=wrong):
                 with self.assertRaisesRegex(ValueError, "'read_only'"):
-                    BACnetServer(INSTANCE, port=0, mutation_policy=wrong)
+                    BACnetServer.bip(INSTANCE, port=0, mutation_policy=wrong)
 
 
 if __name__ == "__main__":

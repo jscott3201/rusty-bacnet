@@ -421,8 +421,8 @@ everything that used what it deletes:**
   (`application_feed_tests.rs`) keep what is left of it, its back-pressure.
 - Python: `BACnetRouter(application=...)` is `application: bool = False`.
   `True` gives the application entity to one stack:
-  `BACnetNode.router(router, ...)`, or a `BACnetClient(transport="router",
-  router=...)`. The two strings and `BACnetServer(router=...)` are removed.
+  `BACnetNode.router(router, ...)`, or a `BACnetClient.router(router, ...)`
+  (#2930). The two strings and `BACnetServer(router=...)` are removed.
 - Website: `website/src/content/docs/integrate/router.mdx` and
   `website/tests/unit/server-router.test.mjs`, so the PR's merge gate
   includes Docs validation.
@@ -462,19 +462,19 @@ The stub spells every keyword out; `...` stands for the groups in §8.2.
 one of `device_instance` and `silent=True` is given, or the constructor
 raises ValueError.
 
-Each constructor takes only its link's keywords, without the `sc_`, `mstp_`
-and `ipv6_` prefixes the flat constructors need: inside `.sc(...)` the
-keyword is `hub`. A keyword of another link is a TypeError from Python
-itself, where `BACnetClient(transport="bip", sc_hub=...)` is refused at run
-time.
+Each constructor takes only its link's keywords, with no link prefix: inside
+`.sc(...)` the keyword is `hub`. A keyword of another link is a TypeError from
+Python itself. `BACnetClient` and `BACnetServer` read theirs from the same list
+(`link_keywords!`, #2930).
 
 `node.client` and `node.server` are attributes, the same two objects for
 the node's life:
 
 - `node.server` exists before start, so objects are added to it as on a
   standalone server (`node.server.add_analog_input(...)`), with all 67
-  `add_*` methods `BACnetServer` has. The endpoint classes' own 11, a
-  subset with fewer keywords (`rusty_bacnet.pyi:11683` against `:8874`), go.
+  `add_*` methods `BACnetServer` has. The endpoint classes' own 11 go. They
+  had one keyword the server's lacked, `present_value` on eight of the nine
+  point builders; PR 12 adds it to `BACnetServer`'s, by keyword only.
 - `node.client` is a `BACnetClient`. Its calls before `start()` and after
   `close()` raise `BacnetStateError`, as a stopped client's do.
 - Both objects' own `start()` and `stop()` raise RuntimeError: the node
@@ -530,12 +530,18 @@ the COV subscription services too.
 `BipEndpoint`, `ScEndpoint`, `MstpEndpoint` and `EndpointStatus` are removed
 in PR 12, with no alias. That PR moves the Python tests (about 210
 constructor calls), the docs and the website pages, and
-`test_endpoint_stub_parity.py` becomes a node parity test. The flat
-`BACnetClient(...)` and `BACnetServer(...)` constructors take the same
-per-link classmethods in PR 13 (#2930), reusing the link keyword groups
-`BACnetNode` defines, so Python users see one grammar. #2930 says the enum
-model (six `IntEnum` types beside about 21 classes with `from_raw` and
-`to_raw`) is settled in that change too, so PR 13 carries it.
+`test_endpoint_stub_parity.py` becomes a node parity test. `BACnetClient` and
+`BACnetServer` then took the same per-link classmethods (#2930), from the one
+list of each link's keywords `BACnetNode` reads, so Python users see one
+grammar; the flat constructors are gone, with no alias.
+
+#2930 settled the enum model too, in a pull request of its own after the
+constructors. All 21 Python enumerations are `enum.IntEnum` classes, built at
+import from the names in `bacnet-types` on one base; 15 of them were classes
+whose members weren't ints. An argument that takes one of the 15 still takes
+only a member of that class, and one that takes an enum or an int (`units`,
+`polarity`, an error class and code pair) refuses a member of another class.
+`docs/python-api.md`, "Enums", has the rules and the migration table.
 
 ## 9. Migration
 
@@ -575,13 +581,20 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | `ScEndpoint`'s `network_port_instance` default of 2 | 1, as on every link; pass 2 to keep it |
 | `max_apdu` default of 480 on `MstpEndpoint`, 1476 elsewhere | not given, the link's own limit: 480 on MS/TP, 1476 there with `extended_frames=True` and on the other links |
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
+| a client or server kept past `close()`: `state` `"closed"`, for good | `"not_running"`, and it works again once the node restarts |
 | `client.stop()` on an endpoint's client, then a fresh `await endpoint.client()` | RuntimeError; the node stops both roles |
 | `endpoint.add_*(...)` | `node.server.add_*(...)` |
+| `add_audit_reporter(...)` needs `audit_level=` and `auditable_operations=` for every Reporter | only for the Reporter `source_audit_reporter` names; any other one given them is a `ValueError` |
+| `source_audit_reporter=` without a `mutation_policy`; `BacnetError` at start for a Reporter never added | a `mutation_policy` that decides writes is required (`ValueError`); `ValueError` at start for the Reporter |
+| `present_value=` on `endpoint.add_*(...)` | the same keyword on `node.server.add_*(...)`, new on eight `BACnetServer` builders in PR 12 |
 | `endpoint.read_bdt(...)`, `.read_fdt(...)`, `.frames()`, `.i_am_arrivals()`, `.foreign_registration()` | the same call on `node.client` |
+| a cancelled `endpoint.read_bdt(...)` or `.read_fdt(...)` frees its request at once | the same on `node.client` and on a standalone `BACnetClient`, since PR 12 |
+| `ScEndpoint`'s `connection_events()`, `connection_status()`, `sc_peer_info()` | the same call on `node.client` |
 | `endpoint.status()`, `.local_address()`, `.broadcast_i_am()`, the three properties | the same on the node; `EndpointStatus` becomes `NodeStatus` |
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `BACnetRouter(application="client")`, `application="client_and_server"` | `application=True` |
 | `BACnetServer(transport="router", router=r)`, alone or beside a `BACnetClient(transport="router", router=r)` | `BACnetNode.router(r, device_instance)`, with its objects on `node.server` and its requests from `node.client`; the router port's Network Ports from `node.server.add_bip_network_port(...)` |
+| `BACnetClient(transport=...)`, `BACnetServer(1, transport=...)` | the link's constructor: `BACnetClient.sc(...)`, `BACnetServer.sc(1, ...)`, with the link keywords the node's constructor takes (#2930). On `.sc` neither takes the three certificate File keywords, and the client doesn't take `port_change_policy` and `certificate_storage` either |
 
 ## 10. Instruction counts
 
@@ -670,7 +683,7 @@ depend on this note. Each PR is green alone.
 | 11 | Python `BACnetNode` (`.bip`, `.ipv6`, `.sc`, `.mstp`) beside the endpoint classes; `mutation_policy="read_only"`; `password_throttle` and the missing server keywords | nothing yet | 2, 5b, 10 |
 | 7 | a node on the router's one application port; `BACnetNode.router`; `application: bool`; the Python and website changes of §7 (Docs validation gate) | `into_application_ports`, `RouterApplicationPorts`, `application_transactions.rs`, the `Side` split; Python's two `application` strings and `BACnetServer(router=...)` | 5b, 11 |
 | 12 | Python tests, docs and website moved to `BACnetNode` | `BipEndpoint`, `ScEndpoint`, `MstpEndpoint`, `EndpointStatus` and their modules | 7 (both edit the stub and the router tests) |
-| 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods; the enum model | the flat constructors' link keywords and `transport=` | 12 |
+| 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods; in a second pull request, one enum shape: all 21 classes are `IntEnum` | the flat constructors' link keywords and `transport=`; the 15 enum classes that weren't ints | 12 |
 | 14a | #2928: `ClientBuilder<L>`, `ServerBuilder<L>`, `on_node()`, `ServiceBudgets`, the server's timers in `RequestSettings` with the two default changes, a node's TLS algorithms in its PICS ([request-settings.md](request-settings.md) §9); the per-link builders as wrappers | the link fields of `ClientConfig` and `ServerConfig`; the server's two timer fields; the seven budget fields; the old builders' own build paths; `SeatedServerBuilder`, `SeatedClientBuilder` | 13, 9c (#2929) |
 | 14b | callers and the counts harness moved to the new builders | `BipClientBuilder`, `Bip6ClientBuilder`, `ScClientBuilder`, `BipServerBuilder`, `ScServerBuilder`, the generic builders over a transport; every `bip_builder()`, `bip6_builder()`, `sc_builder()` and `generic_builder()` | 14a |
 

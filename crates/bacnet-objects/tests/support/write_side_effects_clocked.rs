@@ -43,13 +43,17 @@
 //!   Shed_Duration write can put its end in the past, which ends it.
 //! - **Pending activation.** On a BBMD Network Port whose owner activates
 //!   changes, the BDT, Accept_FD_Registrations and multicast group rows
-//!   wait for activation, so Changes_Pending turns TRUE.
+//!   wait for activation, so Changes_Pending turns TRUE. Its Command (the
+//!   database claims revision 24) always reads IDLE: VALIDATE_CHANGES
+//!   writes the verdict, and DISCARD_CHANGES puts the waiting rows back
+//!   (#3014).
 //!
 //! Timestamps: the stamps a write takes from the Device clock (a File's
 //! Modification_Date, a Pulse Converter's Count_Change_Time, a Timer's
 //! Update_Time) are in [`stamps`], so the check compares them with the
 //! current step. A Timer's Expiration_Time is now plus a duration, not the
-//! current step, so it is an ordinary side effect.
+//! current step, so it is an ordinary side effect; so is a Network Port's
+//! verdict, whose time reads as encoded octets.
 //!
 //! What this setup still leaves out, so no entry claims it: the logs'
 //! event reporting (their event commits are unsupported, so their
@@ -189,6 +193,16 @@ pub fn clocked_effects(object_type: T) -> &'static [&'static [Effect]] {
             (P::BBMD_BROADCAST_DISTRIBUTION_TABLE, &[P::CHANGES_PENDING]),
             (P::BBMD_ACCEPT_FD_REGISTRATIONS, &[P::CHANGES_PENDING]),
             (P::BACNET_IP_MULTICAST_ADDRESS, &[P::CHANGES_PENDING]),
+            (
+                P::COMMAND,
+                &[
+                    P::COMMAND_VALIDATION_RESULT,
+                    P::BBMD_BROADCAST_DISTRIBUTION_TABLE,
+                    P::BBMD_ACCEPT_FD_REGISTRATIONS,
+                    P::BACNET_IP_MULTICAST_ADDRESS,
+                    P::CHANGES_PENDING,
+                ],
+            ),
         ]],
         // A Shed_Duration that puts a Load Control request's end behind the
         // clock ends it, and its properties go back to their idle values.

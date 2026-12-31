@@ -1,32 +1,32 @@
 """Instance 4194303 is reserved: no object may have it, so no server or
-endpoint can be built as that Device (#2171). Each constructor raises
+node can be built as that Device (#2171). Each constructor raises
 ValueError, before anything binds or dials; 4194302 is still accepted."""
 
 import unittest
 
-from rusty_bacnet import BACnetServer, BacnetError, BipEndpoint, MstpEndpoint, ScEndpoint
+from rusty_bacnet import BACnetNode, BACnetServer, BacnetError
 
 RESERVED = 4_194_303
 LAST = 4_194_302
 
 SC = {
-    "sc_hub": "wss://localhost:1",
-    "sc_vmac": b"\x02\x00\x00\x00\x00\x01",
-    "sc_ca_cert": "absent-ca.pem",
-    "sc_client_cert": "absent-cert.pem",
-    "sc_client_key": "absent-key.pem",
-    "sc_device_uuid": bytes.fromhex("8e62ac46d7084226913776a32b619315"),
+    "hub": "wss://localhost:1",
+    "vmac": b"\x02\x00\x00\x00\x00\x01",
+    "ca_cert": "absent-ca.pem",
+    "client_cert": "absent-cert.pem",
+    "client_key": "absent-key.pem",
+    "device_uuid": bytes.fromhex("8e62ac46d7084226913776a32b619315"),
 }
 
 CONSTRUCTORS = {
-    "BACnetServer": lambda instance: BACnetServer(
+    "BACnetServer": lambda instance: BACnetServer.bip(
         device_instance=instance, device_name="D", interface="127.0.0.1", port=0
     ),
-    "BipEndpoint": lambda instance: BipEndpoint(
+    "bip node": lambda instance: BACnetNode.bip(
         device_instance=instance, interface="127.0.0.1", port=0
     ),
-    "ScEndpoint": lambda instance: ScEndpoint(device_instance=instance, **SC),
-    "MstpEndpoint": lambda instance: MstpEndpoint(
+    "sc node": lambda instance: BACnetNode.sc(device_instance=instance, **SC),
+    "mstp node": lambda instance: BACnetNode.mstp(
         device_instance=instance, serial_port="/tmp/nonexistent"
     ),
 }
@@ -48,7 +48,7 @@ class ReservedDeviceInstanceTests(unittest.TestCase):
 
 class ReservedObjectInstanceTests(unittest.TestCase):
     def test_every_builder_refuses_an_object_at_the_reserved_instance(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=1234, device_name="D", interface="127.0.0.1", port=0
         )
         # At the call (#2711, #2748), where a start used to refuse it as a

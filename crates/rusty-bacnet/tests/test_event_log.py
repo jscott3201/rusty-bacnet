@@ -89,7 +89,7 @@ class EventLogLiveServerTests(unittest.TestCase):
         asyncio.run(self._exercise())
 
     async def _exercise(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             1_346_000,
             interface="127.0.0.1",
             port=0,
@@ -106,7 +106,7 @@ class EventLogLiveServerTests(unittest.TestCase):
                 peer.setblocking(False)
                 await loop.sock_sendto(peer, FRAME, (ip, int(port)))
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 async with asyncio.timeout(WAIT):

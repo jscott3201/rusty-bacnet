@@ -1,7 +1,6 @@
 """BACnetServer.add_group with members (#1286).
 
-Members take the read_property_multiple spec shape and the checks of the
-endpoint owners' add_group; a B/IP read serves the Group's Present_Value, a
+Members take the read_property_multiple spec shape; a B/IP read serves the Group's Present_Value, a
 local read returns the same value, and rpm_max_result_elements limits it.
 """
 
@@ -16,9 +15,9 @@ from pathlib import Path
 import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetAbortError,
-    BipEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
@@ -45,7 +44,7 @@ def stub_add_group(class_name: str) -> ast.FunctionDef:
 
 
 def make_server(**keywords: int) -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         9286,
         interface="127.0.0.1",
         port=0,
@@ -55,7 +54,7 @@ def make_server(**keywords: int) -> BACnetServer:
 
 
 class ServerGroupRegistrationTests(unittest.TestCase):
-    def test_runtime_and_stub_match_the_endpoint_add_group(self) -> None:
+    def test_the_stub_matches_the_runtime(self) -> None:
         parameters = inspect.signature(BACnetServer.add_group).parameters
         self.assertEqual(list(parameters), ["self", "instance", "name", "members"])
         self.assertIs(parameters["members"].kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
@@ -69,16 +68,6 @@ class ServerGroupRegistrationTests(unittest.TestCase):
         [default] = server_stub.args.defaults
         self.assertIsInstance(default, ast.Constant)
         self.assertIsNone(default.value)
-        # The same members annotation as the endpoint owners'.
-        endpoint_stub = stub_add_group("BipEndpoint")
-        self.assertEqual(
-            ast.unparse(server_stub.args.args[3].annotation),
-            ast.unparse(endpoint_stub.args.args[3].annotation),
-        )
-        self.assertEqual(
-            list(inspect.signature(BACnetServer.add_group).parameters),
-            list(inspect.signature(BipEndpoint.add_group).parameters),
-        )
 
     def test_members_are_validated_when_added(self) -> None:
         server = make_server()
@@ -124,7 +113,7 @@ class ServerGroupWireTests(unittest.IsolatedAsyncioTestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 # One result per member, as read_property_multiple of the
                 # members gives them (#1310); no members is an empty list.
                 group = ObjectIdentifier(ObjectType.GROUP, 1)
@@ -159,7 +148,7 @@ class ServerGroupWireTests(unittest.IsolatedAsyncioTestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 for instance in (1, 2):
                     group = ObjectIdentifier(ObjectType.GROUP, instance)
                     try:

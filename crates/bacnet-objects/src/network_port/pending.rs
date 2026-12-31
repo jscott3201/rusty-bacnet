@@ -234,6 +234,13 @@ impl NetworkPortObject {
         Ok(true)
     }
 
+    /// Drop every waiting value, a NORMAL port's group too: the rows read
+    /// what the transport works with again.
+    pub(super) fn discard_changes(&mut self) {
+        self.pending = Pending::default();
+        self.multicast.clear_pending();
+    }
+
     /// Put the mode's waiting values into effect, and clear them.
     fn activate_mode_changes(&mut self) -> Result<(), Error> {
         match &self.mode {

@@ -1,13 +1,14 @@
 """The B/IPv6 Network Port (#1579): a configured snapshot added with
 ``add_bip6_network_port``, and the same object registered with a
-``transport="ipv6"`` server, which publishes its bound port and VMAC."""
+B/IPv6 server, which publishes its bound port and VMAC."""
 import asyncio
 import inspect
 import ipaddress
 import unittest
 
+from link_fixture import on_link
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BacnetProtocolError,
+    BACnetServer, BacnetProtocolError,
     ObjectIdentifier, ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 
@@ -23,7 +24,7 @@ def v6(text: str) -> bytes:
 
 class ConfiguredBip6PortTests(unittest.TestCase):
     def test_constructor_validation(self) -> None:
-        server = BACnetServer(2868, transport="ipv6")
+        server = BACnetServer.ipv6(2868, interface="::")
         signature = inspect.signature(server.add_bip6_network_port)
         for name in ("ip_address", "prefix_length", "multicast_address", "vmac"):
             self.assertEqual(signature.parameters[name].kind,
@@ -44,12 +45,12 @@ class ConfiguredBip6PortTests(unittest.TestCase):
             255, "valid", ip_address="2001:db8::5", udp_port=0, vmac=b"\x00\x04\xd2"))
 
     def test_registration_takes_b_ip_or_b_ipv6_only(self) -> None:
-        BACnetServer(2868, transport="ipv6", registered_network_port=1)
-        BACnetServer(2868, transport="bip", registered_network_port=1)
+        BACnetServer.ipv6(2868, interface="::", registered_network_port=1)
+        BACnetServer.bip(2868, registered_network_port=1)
         for transport in ("sc", "mstp"):
             with self.subTest(transport=transport), self.assertRaisesRegex(
                     ValueError, "requires B/IP or B/IPv6"):
-                BACnetServer(2868, transport=transport, registered_network_port=1)
+                on_link(BACnetServer, transport)(2868, registered_network_port=1)
 
 
 @unittest.skipUnless(ipv6_loopback(), "this host has no IPv6 loopback")
@@ -59,8 +60,8 @@ class RegisteredBip6PortTests(unittest.IsolatedAsyncioTestCase):
 
     async def registered_port_rows(self) -> None:
         port = free_udp6_port()
-        server = BACnetServer(1234, transport="ipv6", ipv6_interface="::1", port=port,
-                              registered_network_port=1)
+        server = BACnetServer.ipv6(1234, interface="::1", port=port,
+                                   registered_network_port=1)
         server.add_bip6_network_port(
             1, "B/IPv6", ip_address="::1", udp_port=port, network_number=42,
             prefix_length=128, dns_servers=["2001:db8::53"])

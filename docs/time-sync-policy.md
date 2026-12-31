@@ -146,7 +146,7 @@ directly attached source, or the routed source network, with the address
 octets.
 
 ```python
-server = BACnetServer(
+server = BACnetServer.bip(
     1234,
     time_sync_policy={
         "source_restriction": [

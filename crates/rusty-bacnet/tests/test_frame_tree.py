@@ -84,13 +84,13 @@ class FieldTreeTests(unittest.TestCase):
 
 class CapturedFieldTreeTests(unittest.IsolatedAsyncioTestCase):
     async def test_captured_read_has_named_fields_and_marks_device_text(self):
-        owner = rb.BipEndpoint(2633, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1")
-        owner.add_analog_input(1, "Test sensor")
+        owner = rb.BACnetNode.bip(2633, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
+        owner.server.add_analog_input(1, "Test sensor")
         async with owner:
-            frames = await owner.frames()
+            frames = await owner.client.frames()
             try:
-                async with rb.BACnetClient(interface="127.0.0.1", port=0) as peer:
+                async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as peer:
                     result = await peer.read_property(
                         await owner.local_address(), rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT, 1),
                         rb.PropertyIdentifier.OBJECT_NAME,

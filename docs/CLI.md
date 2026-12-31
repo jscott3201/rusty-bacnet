@@ -532,7 +532,7 @@ refused at any tier.
 | `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
 | `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
 | `ledger-unusable` | its `ledger.json` can't be used |
-| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
+| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), priority 6 without `dangerous`, or a write the profile's ledger can't record (one of `all`, `required` or `optional`, one to array index 4294967295, or one that would take it past 10,000 changes or 16 MiB), refused before the confirmation |
 | `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` and `delete-object` give it at a terminal too, for a File a BACnet/SC port names, and without `--profile` for a File on a device whose ports they can't read |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 
@@ -1065,11 +1065,11 @@ finds that, the footer says so for a few seconds, with the devices found so in
 the last minute that still have a row, the last first. The device's rows keep
 `RST`, a line under the table says how long ago the restart was noticed, and
 the log has the time that the device gives. The list asks for that time as it
-subscribes, after the device announces itself (a Who-Is has it do so) or sends
-a restart notification, and with its polls by ReadPropertyMultiple, if the
-device says which one it is when asked; a restart that none of these finds
-isn't shown. A device whose polls fit only without that time is asked once an
-hour instead, so its restarts show up to an hour late.
+subscribes, or after the first poll, after the device announces itself (a Who-Is
+has it do so) or sends a restart notification, and with its polls by
+ReadPropertyMultiple, if the device says which one it is when asked; a restart
+that none of these finds isn't shown. A device whose polls fit only without that
+time is asked once an hour instead, so its restarts show up to an hour late.
 Routed rows subscribe too (#1790). A device that refuses COV is polled instead: one
 ReadPropertyMultiple per device for up to 16 rows (asked again a row at a
 time when the answer would be too large), a point every
@@ -1450,12 +1450,17 @@ the grammar takes it, so a name copied from a Who-Has title (`"Fan\u{9}1"`)
 finds the name it shows; one the grammar refuses keeps the bar's rules.
 
 Before every write the TUI reads the object's priority array, Present_Value,
-Relinquish_Default and Out_Of_Service, then shows a preview: the old and new
-slot or property value, who holds the slot (empty, our earlier write, or
-another commander, whose value the write replaces without telling them), and
-whether Present_Value will change; a write at a weaker priority than the one in
-control won't change it. The preview then asks for a confirmation that depends
-on the tier:
+Relinquish_Default and Out_Of_Service, then shows a preview: who holds the
+slot (empty, our earlier write, or another commander, whose value the write
+replaces without telling them), the old and new slot or property value, and
+whether Present_Value will change; a write at a weaker priority than the one
+in control won't change it. Each value has a line of its own after its label
+(#3002): `now:` and `writes:`, `Present_Value now:` and
+`Present_Value will be:`, and in a revert `before:` and `after:`. A value
+longer than its line is cut and ends in `…`; when two values that differ look
+the same, because they were cut or by a character that draws nothing, a line
+above them says so. The preview then asks for a confirmation that depends on
+the tier:
 
 | Tier | Changes | Confirm with |
 |---|---|---|

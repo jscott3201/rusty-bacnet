@@ -26,7 +26,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let oid = object_id.to_rust();
         let pid = property_id.to_rust();
 
@@ -78,7 +78,7 @@ impl BACnetClient {
         let address = routed::Address::of(address)?;
 
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let oid = object_id.to_rust();
         let pid = property_id.to_rust();
         let prop_value = value.inner;
@@ -133,7 +133,7 @@ impl BACnetClient {
         scope: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let range = device_range(low, high)?;
-        let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Is")?;
+        let scope = discovery_scope(scope.as_ref(), self.transport_type, "Who-Is")?;
         let inner = self.inner.clone();
         let future = async move {
             let c = started(&inner).await?;
@@ -172,7 +172,7 @@ impl BACnetClient {
         wait: f64,
     ) -> PyResult<Bound<'py, PyAny>> {
         let range = device_range(low, high)?;
-        let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Is")?;
+        let scope = discovery_scope(scope.as_ref(), self.transport_type, "Who-Is")?;
         let wait = discover_wait(wait)?;
         let inner = self.inner.clone();
         crate::py_async::future_into_py(py, async move {
@@ -210,7 +210,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let rust_specs = py_to_rpm_specs(specs);
 
         crate::py_async::future_into_py(py, async move {
@@ -245,7 +245,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let rust_specs = py_to_wpm_specs(specs)?;
 
         let future = async move {

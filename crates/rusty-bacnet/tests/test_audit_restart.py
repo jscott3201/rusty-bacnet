@@ -41,13 +41,13 @@ class AuditRestartTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.parent = rb.BACnetServer(PARENT, interface="127.0.0.1", port=0)
+        self.parent = rb.BACnetServer.bip(PARENT, interface="127.0.0.1", port=0)
         self.parent.add_audit_log(1, "sink", str(Path(directory.name) / "audit"), buffer_size=32)
         self.parent.configure_audit_notification_sink(1, policy="allow_all")
         await self.parent.start()
         self.addAsyncCleanup(stopped, self.parent)
         self.destination = await self.parent.local_address()
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000)
         await self.client.__aenter__()
         self.addAsyncCleanup(stopped, self.client)
 
@@ -92,7 +92,7 @@ class AuditRestartTests(unittest.IsolatedAsyncioTestCase):
             server.add_device_binding(PARENT, self.destination)
 
     async def test_a_standalone_server_keeps_its_audit_configuration(self):
-        child = rb.BACnetServer(8591, interface="127.0.0.1", port=0)
+        child = rb.BACnetServer.bip(8591, interface="127.0.0.1", port=0)
         self.configure(child)
         await child.start()
         try:
@@ -122,7 +122,7 @@ class AuditRestartTests(unittest.IsolatedAsyncioTestCase):
         second run without another configure_audit_log_parent call."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        child = rb.BACnetServer(8594, interface="127.0.0.1", port=0)
+        child = rb.BACnetServer.bip(8594, interface="127.0.0.1", port=0)
 
         def add_log():
             child.add_audit_log(1, "forwarding", str(Path(directory.name) / "child"), buffer_size=32)

@@ -32,6 +32,8 @@ pub mod enums;
 pub mod error;
 // Octets as hex text and back, and a MAC in its link's form (#2926).
 pub mod hex;
+// What the workspace's own crates share, outside semver (#2929).
+pub mod host;
 pub mod mac_text;
 pub mod map_hash;
 pub mod network_number;

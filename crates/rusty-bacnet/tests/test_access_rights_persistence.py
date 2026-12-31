@@ -65,13 +65,13 @@ def lobby_rule() -> dict:
 
 class AccessRightsRegistrationTests(unittest.TestCase):
     def test_an_empty_storage_path_is_refused(self) -> None:
-        server = BACnetServer(9881)
+        server = BACnetServer.bip(9881)
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
             server.add_access_rights(1, "Empty path", storage_path="")
         self.assertEqual(server._pending_registration_count(), 0)
 
     def test_storage_path_is_a_str_naming_a_file_this_backend_wrote(self) -> None:
-        server = BACnetServer(9882)
+        server = BACnetServer.bip(9882)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "rights-1"
             with self.assertRaises(TypeError):
@@ -97,7 +97,7 @@ class AccessRightsRestartTests(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name) / "state"
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -108,7 +108,7 @@ class AccessRightsRestartTests(unittest.IsolatedAsyncioTestCase):
     async def start(self) -> BACnetServer:
         """A server with Access Rights 1 kept in the state directory and 2 in
         memory, both configured with the lobby rule and Enable TRUE."""
-        server = BACnetServer(9883, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9883, interface="127.0.0.1", port=0)
         server.add_access_rights(
             1,
             "Kept",
@@ -180,7 +180,7 @@ class AccessRightsRestartTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
         # Object 1's file names object 1, so another object can't share it.
-        other = BACnetServer(9884)
+        other = BACnetServer.bip(9884)
         with self.assertRaisesRegex(BacnetError, "belongs to another object"):
             other.add_access_rights(3, "Shares a path", storage_path=str(self.state / "rights-1"))
 

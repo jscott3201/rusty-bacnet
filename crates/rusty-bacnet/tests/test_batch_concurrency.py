@@ -34,7 +34,7 @@ async def reply_read(peer, wire, remote):
 
 class BatchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_zero_and_native_bounds_are_synchronous_even_empty_unstarted(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for name in METHODS:
             for items in ([], requests(name, [9123])):
                 for limit, error in ((0, ValueError), (-1, OverflowError), (1 << 128, OverflowError)):
@@ -50,10 +50,10 @@ class BatchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Zero raises ValueError synchronously", ast.get_docstring(method))
 
     async def test_default_positive_and_empty_batches_complete_over_bip(self):
-        server = BACnetServer(9123, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9123, interface="127.0.0.1", port=0)
         await server.start()
         try:
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, await server.local_address())
                 for name in METHODS:
                     for limit in (None, 1, 2):
@@ -75,7 +75,7 @@ class BatchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             for peer in peers:
                 peer.bind(("127.0.0.1", 0))
                 peer.setblocking(False)
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 for instance, peer in zip((1, 2, 3), peers):
                     await client.add_device(instance, f"127.0.0.1:{peer.getsockname()[1]}")
                 task = asyncio.ensure_future(client.read_property_from_devices(requests(METHODS[0], [1, 2, 3]), max_concurrent=2))
@@ -99,7 +99,7 @@ class BatchConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, f"127.0.0.1:{peer.getsockname()[1]}")
                 for name in METHODS:
                     with self.subTest(method=name):

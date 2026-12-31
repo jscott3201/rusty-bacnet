@@ -23,13 +23,13 @@ FDT4_ROWS = [dict(address="192.0.2.3:47808", ttl=60, seconds_remaining=50)]
 
 class NetworkPortTableTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.endpoint = rb.BipEndpoint(
+        self.endpoint = rb.BACnetNode.bip(
             2690, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             apdu_timeout_ms=2000, apdu_retries=0,
         )
         await self.endpoint.start()
         self.addAsyncCleanup(self.close_endpoint)
-        self.client = await self.endpoint.client()
+        self.client = self.endpoint.client
         self.peer = RawPeer(self.reply)
         self.addCleanup(self.peer.close)
 
@@ -259,7 +259,7 @@ class LocalBbmdTableTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(server.stop(), 10)
 
     async def test_a_local_read_matches_read_bdt_and_read_fdt(self):
-        server = rb.BACnetServer(
+        server = rb.BACnetServer.bip(
             2691, interface="127.0.0.1", port=0, broadcast_address="127.255.255.255",
             registered_network_port=1,
             bbmd=rb.Bbmd(bdt=[("127.0.0.2:47808", "255.255.255.0")], accept_foreign_devices=True))
@@ -267,7 +267,7 @@ class LocalBbmdTableTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(server.start(), 10)
         self.addAsyncCleanup(self.stop, server)
         address = await server.local_address()
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
             await client.register_foreign_device_bvlc(address, 60)
             bdt_rows = [dict(address=row, broadcast_mask=mask)
                         for row, mask in await client.read_bdt(address)]
@@ -298,7 +298,7 @@ class LocalBbmdTableWriteTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(server.stop(), 10)
 
     async def test_a_built_table_is_written_and_activated(self):
-        server = rb.BACnetServer(
+        server = rb.BACnetServer.bip(
             2692, interface="127.0.0.1", port=0, broadcast_address="127.255.255.255",
             registered_network_port=1, on_reinitialize=lambda request: None,
             bbmd=rb.Bbmd(bdt=[("127.0.0.2:47808", "255.255.255.255")]))
@@ -306,7 +306,7 @@ class LocalBbmdTableWriteTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(server.start(), 10)
         self.addAsyncCleanup(self.stop, server)
         address = await server.local_address()
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
             rows = (await client.read_property(address, PORT, BDT)).value
             # The builder encodes these rows, but this B/IP BBMD refuses
             # them when the table is written: a host name, an IPv6 address

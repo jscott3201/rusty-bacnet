@@ -76,11 +76,11 @@ pub(super) fn options(
 
 /// One `types` item: an `ObjectType`, or its text.
 fn object_type(item: &Bound<'_, PyAny>) -> PyResult<ObjectType> {
-    if let Ok(object_type) = item.cast::<PyObjectType>() {
-        return Ok(object_type.get().to_rust());
-    }
     if let Ok(text) = item.cast::<PyString>() {
         return parse_object_type(text.to_str()?).map_err(PyValueError::new_err);
+    }
+    if let Ok(object_type) = item.extract::<PyObjectType>() {
+        return Ok(object_type.to_rust());
     }
     Err(PyTypeError::new_err(format!(
         "an object type is an ObjectType or text such as 'ai', not {}",
@@ -384,7 +384,7 @@ impl PyPoint {
             ));
         }
         for pair in self.problems.bind(py).iter() {
-            let (held, error): (PyRef<'_, PyPropertyIdentifier>, Py<PyAny>) = pair.extract()?;
+            let (held, error): (PyPropertyIdentifier, Py<PyAny>) = pair.extract()?;
             if held.to_rust() == wanted {
                 return Ok(Some(error));
             }

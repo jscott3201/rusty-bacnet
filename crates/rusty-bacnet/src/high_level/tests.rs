@@ -563,10 +563,10 @@ fn a_value_is_its_parts() {
     });
 }
 
-/// The operations core's link refusals name no keyword; the binding adds
+/// The operations core's link refusals name no constructor; the binding adds
 /// its own, and leaves every other refusal as it came.
 #[test]
-fn a_link_refusal_names_the_transport_keyword() {
+fn a_link_refusal_names_the_links_constructor() {
     use bacnet_ops::target::{NEEDS_BIP6, NEEDS_MSTP};
     Python::initialize();
     Python::attach(|py| {
@@ -578,7 +578,7 @@ fn a_link_refusal_names_the_transport_keyword() {
             });
             assert!(error.is_instance_of::<PyValueError>(py));
             let text = error.value(py).to_string();
-            let hint = format!("(BACnetClient(transport='{transport}'))");
+            let hint = format!("(BACnetClient.{transport})");
             assert!(text.ends_with(&hint), "{text}");
         }
         assert_eq!(super::link_hint("plain".into()), "plain");

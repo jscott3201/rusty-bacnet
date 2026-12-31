@@ -15,8 +15,8 @@ class ClientScReconnectTests(ClientScFixture):
         # The connector owns typed TLS policy after entry. Removing the source
         # files then proves retries do not silently reload application paths.
         retained = {}
-        for key, name in [("sc_ca_cert", "site.pem"), ("sc_client_cert", "client.pem"),
-                          ("sc_client_key", "client.key")]:
+        for key, name in [("ca_cert", "site.pem"), ("client_cert", "client.pem"),
+                          ("client_key", "client.key")]:
             copy = self.root / f"retained-{name}"
             copy.write_bytes((self.root / name).read_bytes())
             retained[key] = str(copy)
@@ -157,8 +157,8 @@ class ClientScReconnectTests(ClientScFixture):
                     return
 
         url = await self.raw_peer(peer)
-        client = self.client(url, sc_heartbeat_interval_ms=3_000,
-                             sc_heartbeat_timeout_ms=3_200, reconnect=ScReconnect(
+        client = self.client(url, heartbeat_interval_ms=3_000,
+                             heartbeat_timeout_ms=3_200, reconnect=ScReconnect(
                                  initial_delay_ms=50, max_delay_ms=50, max_retries=2))
         await asyncio.wait_for(client.__aenter__(), 5)
         for _ in range(2):

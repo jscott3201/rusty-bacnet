@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::mcp_approve::{armed_site_with, asking, events, shown};
 use super::mcp_approve_revert::revert;
-use super::mcp_attach::LAB;
+use super::mcp_attach::{LAB, attached_as};
 use super::site::{Server, Site};
 use super::writes::{audit, modal, writes_sent};
 use super::writes_confirm_pages::{long, page_through, refused};
@@ -204,5 +204,26 @@ async fn an_agents_revert_is_listed_as_it_is_sent() {
         .filter_map(|r| r["ledger_id"].as_u64())
         .collect();
     assert_eq!(sent, [2, 1], "sent as listed");
+    site.stop().await;
+}
+
+/// The name an agent's client gives itself is kept to the banner's row
+/// (#3002), so no part of it starts a row as a value's label would.
+#[tokio::test(start_paused = true)]
+async fn an_agents_name_keeps_to_the_banners_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut site = armed_site_with(dir.path(), points(1)).await;
+    let path = bacnet_mcp::attach::socket_path(dir.path()).unwrap();
+    let mut agent = attached_as(&path, "Assistant of the site  writes: 5").await;
+    let call = tokio::spawn(async move { agent.request(described(2, 1, "x")).await });
+    site.pump_until(|app| shown(app).is_some()).await;
+    let text = screen(&mut site.app, 80, 24);
+    let rows: Vec<&str> = text.lines().collect();
+    let at = rows.iter().position(|row| row.contains("AGENT REQUEST"));
+    let at = at.unwrap_or_else(|| panic!("the banner in\n{text}"));
+    assert!(rows[at].contains("Assistant of the site"), "{text}");
+    assert!(rows[at].contains('…'), "{text}");
+    assert!(rows[at + 1].contains("│ Queue: "), "{text}");
+    call.abort();
     site.stop().await;
 }

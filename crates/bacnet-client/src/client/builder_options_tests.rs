@@ -3,6 +3,7 @@ use bacnet_transport::bbmd::ForeignDevicePolicy;
 use bacnet_transport::bip::{BbmdOptions, ForeignDeviceConfig, ForeignRegistrationOutcome};
 use bacnet_transport::bvll::BvlcResultCode;
 use bacnet_transport::loopback::LoopbackTransport;
+use bacnet_types::host::segment_timeout_is_set;
 use std::net::Ipv4Addr;
 
 #[tokio::test]
@@ -182,7 +183,7 @@ fn assert_apdu_tuning(config: &ClientConfig) {
     assert_eq!(config.requests.apdu_retries(), 7);
     assert_eq!(config.max_segments, Some(8));
     assert_eq!(config.segmentation, Segmentation::SEGMENTED_RECEIVE);
-    assert!(config.requests.segment_timeout_is_set());
+    assert!(segment_timeout_is_set(&config.requests));
     assert_eq!(
         config.requests.segment_timeout(),
         Duration::from_millis(1_500)

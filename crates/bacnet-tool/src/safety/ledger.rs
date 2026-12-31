@@ -44,7 +44,8 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use serde::{Deserialize, Serialize};
 
-use super::{FrontEnd, NULL, Planned, Stored, WriteSpec};
+use super::audit::utc_now;
+use super::{FrontEnd, NULL, Planned, Stored, WriteSpec, run_id};
 
 mod check;
 mod fold;
@@ -59,8 +60,9 @@ pub const FILE: &str = "ledger.json";
 /// entry already covers: no entry, so settling it changes nothing.
 pub(crate) const COVERED: u64 = 0;
 
-/// How [`Ledger::begin`] and the ledger's slot check place a write's
-/// device among the entries (#2560).
+/// How recording a write and the ledger's slot check place a write's
+/// device among the entries (#2560). The desk makes one for each preview it
+/// records; outside this crate only `testing`'s functions take one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Place {
     /// The client's own network's number, once known: an address kept in
@@ -393,11 +395,19 @@ impl Entry {
 /// A later release that adds a key to it must raise [`VERSION`]: this
 /// release refuses a key it doesn't know, and refuses a file of another
 /// version for its format, before reading anything else.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LedgerFile {
-    version: u32,
+    #[serde(rename = "version")]
+    _version: u32,
     entries: Vec<Entry>,
+}
+
+/// [`LedgerFile`] as it is written, its entries borrowed.
+#[derive(Serialize)]
+struct Written<'a> {
+    version: u32,
+    entries: &'a [Entry],
 }
 
 /// The position of the newest of `found` (positions and entries), in the
@@ -565,8 +575,7 @@ impl Ledger {
     /// the oldest pre-image and the oldest place in the revert order, and
     /// reverting newest first ends with it. Otherwise the two are kept
     /// apart.
-    #[doc(hidden)]
-    pub fn begin(
+    pub(crate) fn begin(
         &mut self,
         planned: &Planned,
         run: &str,
@@ -658,6 +667,43 @@ impl Ledger {
         id
     }
 
+    /// [`begin`](Self::begin) each of `items`, one preview's writes, for
+    /// this run from now: their entries' ids, in order.
+    pub(crate) fn begin_all(
+        &mut self,
+        items: &[Planned],
+        place: Place,
+        writer: &Origin,
+    ) -> Vec<u64> {
+        let at = utc_now();
+        items
+            .iter()
+            .map(|item| self.begin(item, run_id(), &at, place, writer))
+            .collect()
+    }
+
+    /// Why [`save_recorded`](Self::save_recorded) would refuse this ledger
+    /// once `items`, one preview's writes by `writer`, are recorded in it,
+    /// if it would. They are recorded in a copy of it, which is checked as
+    /// the save checks: what [`begin`](Self::begin) drops, merges and
+    /// numbers depends on the entries it is given, so a part of them could
+    /// give another answer. One item it can't record refuses them all, as
+    /// the save does. Asked when writes are planned, before anyone confirms
+    /// them (#3332).
+    pub(crate) fn recordable(
+        &self,
+        items: &[Planned],
+        place: Place,
+        writer: &Origin,
+    ) -> Result<(), String> {
+        let mut copy = Self {
+            path: PathBuf::new(),
+            entries: self.entries.clone(),
+        };
+        copy.begin_all(items, place, writer);
+        copy.text(check::RECORD_LIMIT).map(drop)
+    }
+
     /// An element write by `writer` that [`begin`](Self::begin) left to
     /// that writer's whole entry ([`COVERED`]) was applied: fold its value
     /// into what that entry says was written, so a revert's read first finds
@@ -670,8 +716,7 @@ impl Ledger {
     /// a write to it only while no other writer's entry came after it, and
     /// the writer's own element entries after it, for other elements,
     /// revert first, before its read finds the array as it wrote it.
-    #[doc(hidden)]
-    pub fn covered(&mut self, planned: &Planned, place: Place, writer: &Origin) {
+    pub(crate) fn covered(&mut self, planned: &Planned, place: Place, writer: &Origin) {
         let Some(index) = planned.spec.index else {
             return;
         };
@@ -689,8 +734,7 @@ impl Ledger {
 
     /// Settle entry `id`: applied, refused (put `backup`'s version of it
     /// back, or drop it if it is new), or unknown.
-    #[doc(hidden)]
-    pub fn finish(&mut self, id: u64, applied: Option<bool>, backup: &[Entry]) {
+    pub(crate) fn finish(&mut self, id: u64, applied: Option<bool>, backup: &[Entry]) {
         match applied {
             Some(false) => {
                 let failed = self.entries.iter().find(|e| e.id == id).cloned();
@@ -814,9 +858,9 @@ impl Ledger {
             }
             Err(why) => return Err(format!("the ledger would not load again: {why}")),
         }
-        let text = serde_json::to_string_pretty(&LedgerFile {
+        let text = serde_json::to_string_pretty(&Written {
             version: VERSION,
-            entries: self.entries.clone(),
+            entries: &self.entries,
         })
         .map_err(|e| format!("cannot encode the ledger: {e}"))?;
         if text.len() as u64 > limit {
@@ -835,8 +879,49 @@ impl Ledger {
     }
 }
 
+/// A seam for other crates' tests (the `test-support` feature): record
+/// writes in a ledger as the desk does, without a desk or a device, to set
+/// up what an earlier run or another front end left. Not a stable API:
+/// outside tests only the [desk](super::desk) records a write.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use super::{Entry, Ledger, Origin, Place, Planned};
+
+    /// Record `planned` in `ledger` as a write by `writer`, of the run
+    /// `run` and at the time `at`, that is being sent. The entry's id, or 0
+    /// when the writer's entry for the whole array covers it and nothing is
+    /// recorded.
+    pub fn begin(
+        ledger: &mut Ledger,
+        planned: &Planned,
+        run: &str,
+        at: &str,
+        place: Place,
+        writer: &Origin,
+    ) -> u64 {
+        ledger.begin(planned, run, at, place, writer)
+    }
+
+    /// Settle entry `id` of `ledger`: applied, refused (its version in
+    /// `backup`, the entries before [`begin`], comes back, or it goes if
+    /// it has none there), or unknown.
+    pub fn finish(ledger: &mut Ledger, id: u64, applied: Option<bool>, backup: &[Entry]) {
+        ledger.finish(id, applied, backup);
+    }
+
+    /// `planned`, an element write by `writer` that [`begin`] left to the
+    /// writer's entry for the whole array, was applied: fold it into that
+    /// entry.
+    pub fn covered(ledger: &mut Ledger, planned: &Planned, place: Place, writer: &Origin) {
+        ledger.covered(planned, place, writer);
+    }
+}
+
 #[cfg(test)]
 mod load_tests;
+
+#[cfg(test)]
+mod recordable_tests;
 
 #[cfg(test)]
 mod hostile_tests;

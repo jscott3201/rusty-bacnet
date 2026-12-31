@@ -515,16 +515,23 @@ impl ScChangeState {
     /// Command_Validation_Result as it reads: no error before the first
     /// validation, with no time.
     pub(super) fn validation_result(&self) -> Result<PropertyValue, Error> {
-        let healthy = BACnetHealth {
-            timestamp: UNSPECIFIED_DATE_TIME,
-            result: (ErrorClass::OBJECT, ErrorCode::SUCCESS),
-            property: None,
-            details: None,
-        };
-        let mut buf = BytesMut::new();
-        encode_health(&mut buf, self.validation.as_ref().unwrap_or(&healthy))?;
-        Ok(PropertyValue::ApplicationData(buf.to_vec()))
+        health_value(self.validation.as_ref())
     }
+}
+
+/// `verdict` as Command_Validation_Result reads it. Before the first
+/// validation there is none, and no error was found: SUCCESS, with no time
+/// (Clause 12.56.Y27 gives the fields).
+pub(super) fn health_value(verdict: Option<&BACnetHealth>) -> Result<PropertyValue, Error> {
+    let healthy = BACnetHealth {
+        timestamp: UNSPECIFIED_DATE_TIME,
+        result: (ErrorClass::OBJECT, ErrorCode::SUCCESS),
+        property: None,
+        details: None,
+    };
+    let mut buf = BytesMut::new();
+    encode_health(&mut buf, verdict.unwrap_or(&healthy))?;
+    Ok(PropertyValue::ApplicationData(buf.to_vec()))
 }
 
 /// Whether `changes` gives the port certificates.
@@ -816,21 +823,7 @@ impl NetworkPortObject {
                 // Validation changes nothing that waits.
                 return Ok(());
             }
-            // IDLE is what the property reads, not a command; the others
-            // are another network type's (Clause 12.56.14).
-            ScPortChangeKind::Command(
-                NetworkPortCommand::IDLE
-                | NetworkPortCommand::RENEW_FD_REGISTRATION
-                | NetworkPortCommand::RESTART_SUBORDINATE_DISCOVERY
-                | NetworkPortCommand::RENEW_DHCP
-                | NetworkPortCommand::DISCONNECT,
-            ) => return Err(common::value_out_of_range_error()),
-            ScPortChangeKind::Command(_) => {
-                return Err(common::protocol_error(
-                    ErrorClass::PROPERTY,
-                    ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
-                ));
-            }
+            ScPortChangeKind::Command(command) => return Err(self.command_refusal(command)),
             // No row: an activation goes through `activate_sc_changes`, a
             // certificate File's write through the database, and a start
             // through `start_sc`.

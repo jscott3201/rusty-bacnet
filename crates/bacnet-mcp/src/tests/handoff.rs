@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_ops::limits::Account;
-use bacnet_tool::safety::ledger::{Ledger, Origin, State};
+use bacnet_tool::safety::ledger::{Ledger, Origin, State, testing};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -161,7 +161,8 @@ async fn a_panicking_write_task_settles_its_entry() {
     };
     let work = async move {
         let mut ledger = Ledger::open(&path).unwrap();
-        ledger.begin(
+        testing::begin(
+            &mut ledger,
             &item,
             run_id(),
             "t",

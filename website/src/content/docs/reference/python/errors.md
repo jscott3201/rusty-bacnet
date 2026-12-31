@@ -238,8 +238,8 @@ confirmed notifications (COV or events) from behind that router
 acknowledges them all the time, so nearly every request refused
 there says `None`: the reject may have been for an
 acknowledgment, so that is no fault. A `watch()` doesn't cause
-it, however many points it has. On an endpoint it is always
-`None`: its server sends over the same link, and the reject
+it, however many points it has. On a node with a Device it
+is always `None`: its server sends over the same link, and the reject
 may have been for one of its messages.
 
 Attributes:
@@ -353,7 +353,7 @@ Attributes:
 Raised when the client's `write_policy` refuses the priority a
 `write` or `relinquish` names (#2561): 1, 2, 5 or 6 by default.
 Nothing was sent. The message says how to allow it:
-`BACnetClient(write_policy=WritePolicy().allow_priorities([n]))`.
+`BACnetClient.bip(write_policy=WritePolicy().allow_priorities([n]))`.
 
 Attributes:
 priority: The priority refused, 1 to 16.
@@ -588,7 +588,7 @@ Attributes:
 - `strerror: str | None`
 - `sc_untrusted_peer: ScUntrustedPeerInfo | None`: Untrusted certificate evidence from the actual failed outbound TLS attempt. None when unavailable at the verification observation point. This is not an authenticated peer or a history of background reconnect failures.
 - `sc_key_exchange_failure: ScKeyExchangeFailure | None`: Set when a BACnet/SC dial was refused by this end's key-exchange policy (#2871); None otherwise. The message ends with its `hint`.
-- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `sc_peer_chain_limit` (#2891, #2889); None otherwise.
+- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `peer_chain_limit` (#2891, #2889); None otherwise.
 
 ## BacnetStateError
 
@@ -599,7 +599,7 @@ Raised when a call is refused for the state its component is in
 router-application client's router closed, say), a second start, a
 channel closed under the call, or a BACnet/SC node whose hub connection
 isn't up. The bindings' own lifecycle checks raise it too (#2819): a
-client, server, endpoint, router or hub called before its start, while
+client, server, node, router or hub called before its start, while
 or after it stops, or started twice, with the message those checks
 have always given. Nothing was done, and the link did not fail:
 `except BacnetTransportError` does not catch it. Also a

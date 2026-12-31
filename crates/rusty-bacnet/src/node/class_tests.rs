@@ -324,7 +324,13 @@ fn an_undone_start_says_when_the_node_did_not_stop() {
                 .await
                 .unwrap();
         session.start().await.unwrap();
-        crate::node::Running::new(session)
+        let start = super::NodeStart {
+            server: None,
+            client: crate::client::BACnetClient::for_node("bip").state(),
+            settings: Default::default(),
+            first_sc_events: None,
+        };
+        crate::node::Running::new(session, start)
             .undo_start(None, pyo3::exceptions::PyValueError::new_err("no client"))
             .await
     });
@@ -361,7 +367,8 @@ fn a_failed_start_spends_the_routers_port_until_the_router_restarts() {
         .unwrap();
         let ai1 = crate::types::PyObjectIdentifier::from_rust(ai1);
         globals.set_item("AI1", ai1).unwrap();
-        let property = py.get_type::<crate::types::PyPropertyIdentifier>();
+        let property =
+            crate::types::int_enums::class::<bacnet_types::enums::PropertyIdentifier>(py).unwrap();
         globals.set_item("PropertyIdentifier", property).unwrap();
     });
     run(

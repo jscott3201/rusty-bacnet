@@ -72,13 +72,13 @@ GUIDE = Path(__file__).resolve().parents[3] / "website/src/content/docs/guides/o
 def client(**keywords) -> BACnetClient:
     defaults = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                 "apdu_timeout_ms": 1000}
-    return BACnetClient(**{**defaults, **keywords})
+    return BACnetClient.bip(**{**defaults, **keywords})
 
 
 async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
     """A device with two analog inputs, AI 1 reading ``value``."""
-    server = BACnetServer(instance, f"Watched {instance}", interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(instance, device_name=f"Watched {instance}", interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Zone Temp", EngineeringUnits.DEGREES_CELSIUS, value)
     server.add_analog_input(2, "Supply Temp", EngineeringUnits.DEGREES_CELSIUS, 12.0)
     await server.start()
@@ -355,7 +355,8 @@ class LifetimeTests(Lab):
 
     async def device_restarts(self) -> None:
         """The device restarts, once the watch knows the time of its last one:
-        it reads that after the points' subscriptions."""
+        it reads that by itself after the points' subscriptions, or the first
+        poll."""
         await until(lambda: self.relay.restarts_read > 0, what="the first restart time")
         self.relay.restarts += 1
 
@@ -420,7 +421,7 @@ class LifetimeTests(Lab):
             await self.device_restarts()
             await watch.read_again()
             await brought(first, lambda update: update.restarted is not None)
-            self.assertCountEqual(lines, [(*point[:2], said) for point in first])
+            self.assertCountEqual(lines, [(point[0], repr(point[1]), said) for point in first])
             # Points of an object there, added since, have counts of their own.
             await watch.add([*elements, later[2][:2]])
             await brought(later, lambda u: u.value is not None and u.restarted is None)
@@ -428,7 +429,7 @@ class LifetimeTests(Lab):
             await watch.read_again()
             told = [*first, *later]
             await until(lambda: len(lines) == 7, 15)
-            self.assertCountEqual(lines[2:], [(*point[:2], said) for point in told])
+            self.assertCountEqual(lines[2:], [(point[0], repr(point[1]), said) for point in told])
             for _ in range(3):
                 updates.clear()
                 await watch.read_again()
@@ -457,24 +458,21 @@ class LifetimeTests(Lab):
             self.assertEqual(self.relay.restarts_read, 0)
 
     async def test_polls_by_read_property_find_no_restart(self) -> None:
-        # Nor does the first call: until then the watch has no time to compare
-        # with.
+        # The restart time is read by itself once, after the first poll. So the
+        # first call finds a restart that no poll did.
         self.relay.refuse_rpm = True
         self.relay.restarts = 7
         async with client() as c:
             dev = await c.device(self.address)
             watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.device_restarts()
             await self.polls(READ_PROPERTY)
-            self.relay.restarts += 1
-            await self.polls(READ_PROPERTY)
-            self.assertEqual(self.relay.restarts_read, 0)
+            self.assertEqual(self.relay.restarts_read, 1)
+            called = time.time()
             await watch.read_again()
-            await until(lambda: self.relay.restarts_read == 1)
-            await self.polls(READ_PROPERTY)
-            await watch.read_again()
-            asked = time.time()
-            update = await next_where(watch, lambda update: (update.timestamp or 0) >= asked)
-            self.assertIsNone(update.restarted)
+            update = await next_where(watch, lambda update: update.restarted is not None)
+            self.assertEqual((update.restarted.count, update.restarted.told_by), (1, "poll"))
+            self.assertGreaterEqual(update.restarted.timestamp, called)
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:
@@ -910,7 +908,7 @@ class ArgumentTests(Lab):
         c = client()
         self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms, c.watch_subscribe),
                          (300_000, 10_000, True))
-        parameters = inspect.signature(BACnetClient).parameters
+        parameters = inspect.signature(BACnetClient.bip).parameters
         self.assertEqual([parameters[name].default for name in
                           ("watch_lifetime_ms", "watch_poll_interval_ms", "watch_subscribe")],
                          [300_000, 10_000, True])

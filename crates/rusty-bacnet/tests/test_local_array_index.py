@@ -36,7 +36,7 @@ def indexed(target: ObjectIdentifier, prop: P, index: int, value: str):
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1426,
         device_name="Local Array Index Test",
         interface="127.0.0.1",

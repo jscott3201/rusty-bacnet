@@ -390,13 +390,10 @@ impl PyScHub {
         peer_chain_limit: usize,
         authentication: &str,
     ) -> PyResult<Self> {
-        let key_exchange = crate::tls::key_exchange_arg("key_exchange", key_exchange)?;
+        let key_exchange = crate::tls::key_exchange_arg(key_exchange)?;
         let tls = crate::tls::ScTlsSettings {
             key_exchange,
-            authentication: crate::tls::authentication_arg(
-                ("authentication", authentication),
-                ("key_exchange", key_exchange),
-            )?,
+            authentication: crate::tls::authentication_arg(authentication, key_exchange)?,
             peer_chain_limit: crate::tls::peer_chain_limit_arg(peer_chain_limit)?,
         };
         let ca_cert = ca_cert.filter(|path| !path.is_empty()).ok_or_else(|| {

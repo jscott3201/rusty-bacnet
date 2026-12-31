@@ -213,6 +213,8 @@ enum Ends {
     Lost,
     /// The same, and it did.
     LostOnce,
+    /// The device never did, and the read alone after that is lost too.
+    LostTwice,
     /// The device takes no request with it but one for it alone.
     Refused,
     /// It takes no request for one of the points either.
@@ -230,14 +232,22 @@ async fn is_kept_as_a_cue((by, ends): (By, Ends)) {
     }
     told.after(60).await;
     let from = Instant::now();
-    let mut lose = matches!(ends, Ends::Lost | Ends::LostOnce);
-    bench.meets(move |world, _| !(world.timed && std::mem::take(&mut lose)));
+    let mut left = match ends {
+        Ends::Lost | Ends::LostOnce => 1,
+        Ends::LostTwice => 2,
+        Ends::Refused | Ends::Failed => 0,
+    };
+    bench.meets(move |world, asks| {
+        let loses = left > 0 && (world.timed || asks.is_time());
+        left -= u32::from(loses);
+        !loses
+    });
     bench.world(|world| {
         restart(world);
         let unit = world.unit(N);
         let error = Failure::Error(ErrorClass::DEVICE, ErrorCode::OTHER);
         match ends {
-            Ends::Lost | Ends::LostOnce => {}
+            Ends::Lost | Ends::LostOnce | Ends::LostTwice => {}
             Ends::Refused => unit.timed = Timed::Fails(error),
             Ends::Failed => {
                 unit.missing.insert(3);
@@ -250,14 +260,19 @@ async fn is_kept_as_a_cue((by, ends): (By, Ends)) {
     let sent = bench.sent(from);
     assert_eq!(sent.iter().filter(|went| went.timed).count(), 1);
     assert_eq!(told.all_told(3, 0), None);
-    let read = match ends {
-        Ends::Lost | Ends::Refused => HOUR,
-        Ends::LostOnce | Ends::Failed => 60,
+    let reads = match ends {
+        Ends::Refused => vec![HOUR],
+        Ends::Lost | Ends::LostOnce | Ends::Failed => vec![60],
+        Ends::LostTwice => vec![60, 60 + HOUR],
     };
-    told.after(read + 75 - 50).await;
+    let last = reads.last().unwrap();
+    told.after(last - 55).await;
+    assert_eq!(told.all_told(3, 0), None);
+    told.after(80).await;
     let restarted = told.all_told(3, 1).unwrap();
     assert_eq!(restarted.told_by, ToldBy::Poll);
-    are_about(&alone(&bench, from), &[read, read + 60], "alone");
+    let expected = [&reads[..], &[last + 60]].concat();
+    are_about(&alone(&bench, from), &expected, "alone");
     told.after(300).await;
     let last = told.last();
     assert!(last[..2].iter().all(|update| is_subscribed(&update.state)));
@@ -265,11 +280,13 @@ async fn is_kept_as_a_cue((by, ends): (By, Ends)) {
     bench.stop().await;
 }
 
-const ENDS: [(By, Ends); 8] = [
+const ENDS: [(By, Ends); 10] = [
     (By::Address, Ends::Lost),
     (By::Instance, Ends::Lost),
     (By::Address, Ends::LostOnce),
     (By::Instance, Ends::LostOnce),
+    (By::Address, Ends::LostTwice),
+    (By::Instance, Ends::LostTwice),
     (By::Address, Ends::Refused),
     (By::Instance, Ends::Refused),
     (By::Address, Ends::Failed),
@@ -281,8 +298,123 @@ by_case!(is_kept_as_a_cue in ENDS:
     lost_of_an_instance,
     lost_once,
     lost_once_of_an_instance,
+    lost_twice,
+    lost_twice_of_an_instance,
     refused,
     refused_of_an_instance,
     failed,
     failed_of_an_instance,
 );
+
+/// A device that gives the time alone, and leaves each poll with it
+/// unanswered. Nothing is polled but for a call, and one comes every ten
+/// minutes: one an hour at most is lost, and each finds the restart before it,
+/// by a read alone.
+#[tokio::test(start_paused = true)]
+async fn calls_lose_one_poll_an_hour_for_the_time() {
+    for by in By::BOTH {
+        let unit = booted(1).with(|unit| unit.timed = Timed::Ignores);
+        let bench = Bench::start(vec![unit], Some(N), options()).await;
+        let mut told = live(&bench, by, 2).await;
+        told.after(60).await;
+        let from = Instant::now();
+        for count in 1..=12 {
+            bench.world(restart);
+            read_again(&told);
+            // The longest wait between two reads alone.
+            told.after(300).await;
+            told.all_told(2, count);
+            told.after(300).await;
+        }
+        let sent = bench.sent(from).into_iter().filter(|went| went.lost);
+        let lost: Vec<_> = sent.map(|went| (went.at - from).as_secs()).collect();
+        assert!(lost.len() == 2 && lost[1] > HOUR, "{by:?}: {lost:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// The polls are minutes apart and bring the time. The answer to one that goes
+/// for a call is lost, and the device restarts with nothing to say so: the
+/// next check or poll finds it, as one lost answer leaves the time where it is.
+async fn is_found_by_the_next_poll_after_a_lost_call((by, checked, every): (By, bool, u64)) {
+    let apart = Duration::from_secs(every);
+    let options = match checked {
+        true => WatchOptions {
+            check_every: Some(apart),
+            ..options()
+        },
+        false => WatchOptions {
+            poll_every: apart,
+            ..polls()
+        },
+    };
+    let unit = booted(1).with(|unit| unit.steady = true);
+    let bench = Bench::start(vec![unit], Some(N), options).await;
+    bench.renews_together();
+    let mut told = Told::new(&bench, by, 2);
+    // One has brought it, and the next is due 100 s before the same again.
+    told.after(every + 100).await;
+    let mut lose = true;
+    bench.meets(move |world, _| !(world.timed && std::mem::take(&mut lose)));
+    let from = Instant::now();
+    read_again(&told);
+    told.after(130).await;
+    let lost = bench.sent(from).iter().filter(|went| went.lost).count();
+    assert_eq!(lost, 1, "the call's poll");
+    bench.world(restart);
+    // A poll counts from the last one, a check from the last of its point.
+    let next = if checked { every - 100 } else { every };
+    told.after(next - 130 - 5).await;
+    assert_eq!(told.all_told(2, 0), None, "it was {next} s after the call");
+    told.after(10).await;
+    assert_eq!(told.all_told(2, 1).unwrap().told_by, ToldBy::Poll);
+    drop(told);
+    bench.stop().await;
+}
+
+const APART: [(By, bool, u64); 6] = [
+    (By::Address, true, 300),
+    (By::Instance, true, 300),
+    (By::Address, true, 1800),
+    (By::Instance, true, 1800),
+    (By::Address, false, 300),
+    (By::Instance, false, 300),
+];
+
+by_case!(is_found_by_the_next_poll_after_a_lost_call in APART:
+    checked,
+    checked_of_an_instance,
+    checked_seldom,
+    checked_seldom_of_an_instance,
+    polled,
+    polled_of_an_instance,
+);
+
+/// The points are subscribed and checked each 30 s, and the first poll goes
+/// for a call and is lost with the time. The checks ask for it as well, so that
+/// counts as any poll does: the device never gave the time in one, so it is left
+/// out, and the call waits for the hourly read.
+#[tokio::test(start_paused = true)]
+async fn a_lost_poll_for_a_call_is_one_of_the_polls_where_others_go() {
+    for by in By::BOTH {
+        let checked = WatchOptions {
+            check_every: Some(Duration::from_secs(30)),
+            ..options()
+        };
+        let bench = Bench::start(vec![booted(1)], Some(N), checked).await;
+        let mut told = live(&bench, by, 2).await;
+        let mut lose = true;
+        bench.meets(move |world, _| !(world.timed && std::mem::take(&mut lose)));
+        let from = Instant::now();
+        bench.world(restart);
+        read_again(&told);
+        told.after(HOUR - 60).await;
+        assert_eq!(told.all_told(2, 0), None, "{by:?}");
+        told.after(120).await;
+        told.all_told(2, 1);
+        assert_eq!(alone(&bench, from).len(), 1, "{by:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}

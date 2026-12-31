@@ -23,7 +23,7 @@ Keyword-only `application=True` gives the router's own application
 entity out as one port (#2071, #3191); without it the router only
 forwards. Run a client and a Device on the port with
 `BACnetNode.router(router, instance)`, or a client alone with
-`BACnetClient(transport="router", router=router)`. Each start of the
+`BACnetClient.router(router)`. Each start of the
 router makes one port, for one node or one client, which takes it when
 it starts. The port is spent from then on, also when that start fails
 after it opened the link or the node closes: restart the router, with

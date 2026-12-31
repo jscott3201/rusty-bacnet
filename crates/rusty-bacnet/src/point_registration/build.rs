@@ -1,4 +1,4 @@
-//! Build a [`Registration`], the same way for `BACnetServer` and the endpoints.
+//! Build a [`Registration`].
 //!
 //! Inside the build that [`keep_reporting`] runs, so before storage
 //! attaches: the object, its Value keywords, its initial value and its

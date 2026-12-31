@@ -80,11 +80,8 @@ async fn failed_shutdown_keeps_client_closed_to_operations_until_retry() {
     assert!(error.to_string().contains("injected shutdown failure"));
     assert!(state.client.read().await.is_some());
     assert!(state.closing.load(Ordering::Acquire));
-    // An endpoint asked for a client learns why, not that it is stopping
-    // forever (#2617).
-    assert!(
-        matches!(state.liveness(), Liveness::Failed(cause) if cause.contains("injected shutdown failure"))
-    );
+    // A node's next start stops it first (#2617).
+    assert!(state.stop_unfinished());
     assert!(started(&state).await.is_err());
     assert!(starting(&state).await.is_err());
     timeout(Duration::from_secs(3), close(Arc::clone(&state)))
@@ -92,8 +89,7 @@ async fn failed_shutdown_keeps_client_closed_to_operations_until_retry() {
         .unwrap()
         .unwrap();
     assert!(state.client.read().await.is_none());
-    assert!(!state.closing.load(Ordering::Acquire));
-    assert_eq!(state.liveness(), Liveness::Stopped);
+    assert!(!state.stop_unfinished());
 }
 
 /// A call through the high-level client holds the same lease as any other,
@@ -206,7 +202,7 @@ async fn a_stray_reference_does_not_hold_up_the_stop() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(state.liveness(), Liveness::Stopped);
+    assert!(state.client.read().await.is_none());
     let refused = held
         .read_property(
             &[127, 0, 0, 1, 0xBA, 0xC0][..],
@@ -268,13 +264,12 @@ async fn client_on_a_stubborn_link(
     state
 }
 
-/// A native stop whose link fails to stop records the failure itself, so a
-/// stop() whose waiter went away still leaves the cause, for an endpoint
-/// asked for a client and for the next stop (#2617). The client stays
+/// A native stop whose link fails to stop, and whose stop() waiter went
+/// away, still leaves the cause for the next stop (#2617). The client stays
 /// closed to operations; the next stop() reports the failed one, and one
 /// after it, once the link stops, finishes.
 #[tokio::test]
-async fn a_failed_native_stop_is_recorded_without_a_waiter() {
+async fn a_failed_native_stop_is_reported_to_the_next_stop() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let failing = Arc::new(AtomicBool::new(true));
     let entered = Arc::new(Notify::new());
@@ -287,12 +282,12 @@ async fn a_failed_native_stop_is_recorded_without_a_waiter() {
     assert!(waiter.await.unwrap_err().is_cancelled());
     gate.add_permits(1);
     timeout(Duration::from_secs(3), async {
-        while !matches!(state.liveness(), Liveness::Failed(cause) if cause.contains(STUCK)) {
+        while !shutdown_ended(&state).await {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("not recorded: {:?}", state.liveness()));
+    .expect("the native stop ends without its waiter");
     assert!(state.client.read().await.is_some());
     assert!(state.closing.load(Ordering::Acquire));
     assert!(started(&state).await.is_err());
@@ -311,7 +306,13 @@ async fn a_failed_native_stop_is_recorded_without_a_waiter() {
         .unwrap()
         .unwrap();
     assert!(state.client.read().await.is_none());
-    assert_eq!(state.liveness(), Liveness::Stopped);
+    assert!(!state.stop_unfinished());
+}
+
+/// Whether the retained shutdown task has ended.
+async fn shutdown_ended(state: &ClientInner) -> bool {
+    let shutdown = state.shutdown.lock().await;
+    shutdown.as_ref().is_some_and(JoinHandle::is_finished)
 }
 
 /// The `state` of the `BacnetStateError` a lifecycle check raised (#2819).
@@ -327,7 +328,7 @@ fn state_of(error: pyo3::PyErr) -> String {
 /// Each of the client's own lifecycle checks raises `BacnetStateError`
 /// naming its state (#2819): a second start, a call once a standalone
 /// client stopped (it starts again), a call while a stop is under way, and
-/// a call on an endpoint's client once it stopped (it never starts again).
+/// a call on a node's client outside a run.
 #[tokio::test]
 async fn lifecycle_refusals_name_their_state() {
     let state = running_client().await;
@@ -347,33 +348,29 @@ async fn lifecycle_refusals_name_their_state() {
     state.closing.store(true, Ordering::Release);
     assert_eq!(state_of(started(&state).await.err().unwrap()), "stopping");
     assert_eq!(state_of(starting(&state).await.err().unwrap()), "stopping");
-    let seated: ClientInner = Arc::new(ClientState::seated(Owner::Endpoint));
-    assert_eq!(state_of(started(&seated).await.err().unwrap()), "closed");
+    let seated: ClientInner = Arc::new(ClientState::for_node());
+    assert_eq!(
+        state_of(started(&seated).await.err().unwrap()),
+        "not_running"
+    );
 }
 
 /// A node's start seats its client once a call that holds the slot has
-/// let go of it (#2617): it waits for the reader rather than refuse, as
-/// [`ClientState::seat`] would.
+/// let go of it (#2617): it waits for the reader rather than refuse.
 #[tokio::test]
 async fn a_nodes_client_seat_waits_for_a_reader_in_flight() {
     pyo3::Python::initialize();
-    let core = || async {
-        bacnet_client::client::BACnetClient::bip_builder()
-            .interface(Ipv4Addr::LOCALHOST)
-            .broadcast_address(Ipv4Addr::LOCALHOST)
-            .port(0)
-            .build_into()
-            .await
-            .unwrap()
-    };
+    let core = bacnet_client::client::BACnetClient::bip_builder()
+        .interface(Ipv4Addr::LOCALHOST)
+        .broadcast_address(Ipv4Addr::LOCALHOST)
+        .port(0)
+        .build_into()
+        .await
+        .unwrap();
     let settings = SeatSettings::default();
     let state = Arc::new(ClientState::default());
     let reader = state.client.read().await;
-    assert!(
-        !state.seat(core().await, None, &settings),
-        "the slot is held"
-    );
-    let mut seating = std::pin::pin!(state.seat_waiting(core().await, Some(7), &settings));
+    let mut seating = std::pin::pin!(state.seat(core, Some(7), &settings));
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(seating.as_mut().poll(&mut context).is_pending());
     assert!(reader.is_none());

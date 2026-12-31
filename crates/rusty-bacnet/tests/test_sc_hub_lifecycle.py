@@ -232,12 +232,12 @@ class HubTlsFixture(unittest.IsolatedAsyncioTestCase):
                          "handshake_connect_request_ms", 10000))
 
     def make_server(self, url):
-        return BACnetServer(
+        return BACnetServer.sc(
             device_instance=1000, device_name="Lifecycle Device",
-            transport="sc", sc_hub=url, sc_vmac=SERVER_VMAC,
-            sc_device_uuid=SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"),
+            hub=url, vmac=SERVER_VMAC,
+            device_uuid=SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"),
         )
 
 

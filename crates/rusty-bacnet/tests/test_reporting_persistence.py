@@ -95,7 +95,7 @@ class WrittenReportingTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     def build(self, clear: bool = False, number_of_states: int = 3) -> BACnetServer:
-        server = BACnetServer(2_331_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_331_001, interface="127.0.0.1", port=0)
         server.add_analog_input(
             1, "AI-1", storage_path=str(self.state / "ai-1"), clear_written_reporting=clear
         )
@@ -345,7 +345,7 @@ class WrittenReportingTests(unittest.IsolatedAsyncioTestCase):
         written = PropertyValue.real(50.0)
 
         async def run(*, clear: bool = False, write=None) -> PropertyValue:
-            server = BACnetServer(2_331_010, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_331_010, interface="127.0.0.1", port=0)
             server.add_analog_input(
                 1, "AI-1", high_limit=30.0, storage_path=str(self.state / "ai-1"),
                 clear_written_reporting=clear,
@@ -381,7 +381,7 @@ class FurtherTypesTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, clear: bool = False) -> BACnetServer:
-        server = BACnetServer(2_331_002, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_331_002, interface="127.0.0.1", port=0)
         kept = lambda name: {  # noqa: E731
             "storage_path": str(self.state / name),
             "clear_written_reporting": clear,
@@ -453,7 +453,7 @@ class AccessParameterTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, clear: bool = False) -> BACnetServer:
-        server = BACnetServer(2_331_006, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_331_006, interface="127.0.0.1", port=0)
         # The application's own lists, given at every start: FORCED_OPEN
         # and DOOR_FAULT on the door, ABOVE_UPPER_LIMIT on the zone.
         server.add_access_door(
@@ -553,7 +553,7 @@ class EnrollmentParameterTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
 
     async def start(self, clear: bool = False, storage: bool = True) -> BACnetServer:
-        server = BACnetServer(2_331_008, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_331_008, interface="127.0.0.1", port=0)
         if storage:
             server.add_event_enrollment(
                 1,
@@ -630,7 +630,7 @@ class EnrollmentParameterTests(unittest.IsolatedAsyncioTestCase):
 class EnrollmentParameterFileTests(unittest.TestCase):
     def test_a_stored_row_that_is_not_one_whole_value_fails_the_build(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(2_331_009, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_331_009, interface="127.0.0.1", port=0)
 
             def path(name: str, octets: bytes) -> str:
                 file = Path(directory) / name
@@ -675,7 +675,7 @@ class AccessListFileTests(unittest.TestCase):
         door = ObjectType.ACCESS_DOOR.to_raw()
         zone = ObjectType.ACCESS_ZONE.to_raw()
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(2_331_007, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_331_007, interface="127.0.0.1", port=0)
 
             def path(name: str, octets: bytes) -> str:
                 file = Path(directory) / name
@@ -736,7 +736,7 @@ def high_limit_file(object_type: int, instance: int, limit: float) -> bytes:
 class AlgorithmParameterFileTests(unittest.TestCase):
     def test_a_stored_limit_the_object_refuses_on_the_wire_fails_the_build(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(2_331_005, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_331_005, interface="127.0.0.1", port=0)
             analog = ObjectType.ANALOG_INPUT.to_raw()
             refused = Path(directory) / "ai-1"
             refused.write_bytes(high_limit_file(analog, 1, float("nan")))
@@ -762,7 +762,7 @@ class AlgorithmParameterFileTests(unittest.TestCase):
 class NotifyTypeFileTests(unittest.TestCase):
     def test_an_alert_enrollment_file_holding_ack_notification_fails_the_build(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(2_331_004, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_331_004, interface="127.0.0.1", port=0)
             alert = Path(directory) / "ae-1"
             alert.write_bytes(ack_notification_file(ObjectType.ALERT_ENROLLMENT.to_raw(), 1))
             with self.assertRaises(BacnetError):

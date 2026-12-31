@@ -16,8 +16,7 @@ use super::writes::*;
 use super::*;
 use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Ledger, Origin};
-use crate::tui::safety::plan::RESIZE;
+use crate::tui::safety::ledger::{Ledger, Origin, testing};
 use crate::tui::safety::{Effect, Gate, Occupancy, Outcome, Planned, Stored, Tier, WriteSpec};
 use crate::tui::worker::write::{STALE, UNKNOWN_PRE_IMAGE};
 
@@ -134,8 +133,9 @@ async fn a_resize_is_recorded_without_a_pre_image_and_never_reverted() {
     writem(&mut site, "writem 100 msv:1 state-text[0] 4").await;
     let planned = &preview(&site.app).items[0];
     assert_eq!(planned.before, None);
+    let note = "a resize can't be reverted";
     assert!(
-        planned.notes.iter().any(|n| n == RESIZE),
+        planned.notes.iter().any(|n| n == note),
         "{:?}",
         planned.notes
     );
@@ -206,9 +206,16 @@ async fn an_array_written_by_element_and_whole_reverts_to_its_original() {
         state_text(None, &["X", "Y", "Z"], &["State 1", "A", "State 3"]),
         state_text(Some(2), &["B"], &["Y"]),
     ] {
-        let id = ledger.begin(&planned, "earlier-run", WHEN, place, &Origin::tui());
-        ledger.finish(id, Some(true), &[]);
-        ledger.covered(&planned, place, &Origin::tui());
+        let id = testing::begin(
+            &mut ledger,
+            &planned,
+            "earlier-run",
+            WHEN,
+            place,
+            &Origin::tui(),
+        );
+        testing::finish(&mut ledger, id, Some(true), &[]);
+        testing::covered(&mut ledger, &planned, place, &Origin::tui());
     }
     ledger.save().unwrap();
     assert_eq!(ledger.entries().len(), 1);
@@ -239,8 +246,15 @@ async fn over_a_whole_entry(dir: &std::path::Path, server: Server) -> (Site, u64
     let mut ledger = Ledger::open(dir).unwrap();
     let whole = state_text(None, &["X", "Y", "Z"], &ORIGINAL);
     let place = bacnet_tool::safety::ledger::Place::default();
-    let id = ledger.begin(&whole, "earlier-run", WHEN, place, &Origin::tui());
-    ledger.finish(id, Some(true), &[]);
+    let id = testing::begin(
+        &mut ledger,
+        &whole,
+        "earlier-run",
+        WHEN,
+        place,
+        &Origin::tui(),
+    );
+    testing::finish(&mut ledger, id, Some(true), &[]);
     ledger.save().unwrap();
     let options = options(dir, Safety::default(), false);
     let mut site = Site::start_with_options(vec![server], ClientLimits::default(), options).await;

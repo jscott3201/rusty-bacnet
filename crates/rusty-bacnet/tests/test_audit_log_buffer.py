@@ -55,7 +55,7 @@ def query() -> AuditLogQueryRequestInput:
 
 
 def logger(storage: str) -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1238, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
     )
     server.add_audit_log(1, "Audit", storage, buffer_size=10)
@@ -75,7 +75,7 @@ class AuditLogBufferTests(unittest.TestCase):
             first = logger(storage)
             for suffix in ("slot0", "slot1", "journal", "lock"):
                 self.assertTrue(Path(f"{storage}.{suffix}").exists(), suffix)
-            second = BACnetServer(
+            second = BACnetServer.bip(
                 device_instance=1239, interface="127.0.0.1", port=0,
                 broadcast_address="127.0.0.1",
             )
@@ -99,7 +99,7 @@ class AuditLogBufferTests(unittest.TestCase):
             await server.start()
             try:
                 address = await server.local_address()
-                async with BACnetClient(
+                async with BACnetClient.bip(
                     interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                     apdu_timeout_ms=2_000,
                 ) as client:

@@ -1,5 +1,5 @@
 """B/IPv6 foreign-device mode from Python (#1941): ``foreign_device=`` with a
-B/IPv6 BBMD on ``transport="ipv6"``.
+B/IPv6 BBMD on a B/IPv6 link.
 
 A ``ForeignDevice`` names a B/IPv6 BBMD as ``"ip"`` or ``"[ip]:port"``. The
 BBMD here is a plain UDP socket on ``::1`` that answers each
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import rusty_bacnet
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, Bbmd, BipEndpoint, ForeignDevice, ObjectIdentifier,
+    BACnetClient, BACnetNode, BACnetServer, ForeignDevice, ObjectIdentifier,
     ObjectType, PropertyIdentifier as P, PropertyValue as V, ReinitializedState as S,
 )
 
@@ -145,40 +145,34 @@ class OptionTests(unittest.TestCase):
                                     "not an IPv4 or IPv6 address or a host name"):
             ForeignDevice("no where")
 
-    def test_the_bbmd_family_must_match_the_transport(self):
+    def test_the_bbmd_family_must_match_the_link(self):
         ipv4, ipv6 = ForeignDevice("192.0.2.10"), ForeignDevice("::1")
-        with self.assertRaisesRegex(ValueError, "transport='ipv6' needs a B/IPv6 BBMD"):
-            BACnetServer(INSTANCE, transport="ipv6", foreign_device=ipv4)
-        with self.assertRaisesRegex(ValueError, "transport='ipv6' needs a B/IPv6 BBMD"):
-            BACnetClient(transport="ipv6", ipv6_device_instance=1, foreign_device=ipv4)
-        with self.assertRaisesRegex(ValueError, "transport='bip' needs an IPv4 BBMD"):
-            BACnetServer(INSTANCE, foreign_device=ipv6)
-        with self.assertRaisesRegex(ValueError, "transport='bip' needs an IPv4 BBMD"):
-            BACnetClient(foreign_device=ipv6)
-        with self.assertRaisesRegex(ValueError, "transport='bip' needs an IPv4 BBMD"):
-            BipEndpoint(INSTANCE, foreign_device=ipv6)
-        for transport in ("sc", "mstp"):
-            with self.subTest(transport=transport), self.assertRaisesRegex(
-                    ValueError, "foreign_device applies only to transport='bip' or 'ipv6'"):
-                BACnetServer(INSTANCE, transport=transport, foreign_device=ipv6)
-        with self.assertRaisesRegex(ValueError, "bbmd applies only to transport='bip'"):
-            BACnetServer(INSTANCE, transport="ipv6", bbmd=Bbmd())
+        with self.assertRaisesRegex(ValueError, "^a B/IPv6 link needs a B/IPv6 BBMD"):
+            BACnetServer.ipv6(INSTANCE, interface="::", foreign_device=ipv4)
+        with self.assertRaisesRegex(ValueError, "^a B/IPv6 link needs a B/IPv6 BBMD"):
+            BACnetClient.ipv6(interface="::", device_instance=1, foreign_device=ipv4)
+        with self.assertRaisesRegex(ValueError, "^a B/IP link needs an IPv4 BBMD"):
+            BACnetServer.bip(INSTANCE, foreign_device=ipv6)
+        with self.assertRaisesRegex(ValueError, "^a B/IP link needs an IPv4 BBMD"):
+            BACnetClient.bip(foreign_device=ipv6)
+        with self.assertRaisesRegex(ValueError, "^a B/IP link needs an IPv4 BBMD"):
+            BACnetNode.bip(INSTANCE, foreign_device=ipv6)
         # The matching family is accepted.
-        BACnetServer(INSTANCE, transport="ipv6", foreign_device=ipv6)
-        BACnetClient(transport="ipv6", ipv6_device_instance=1, foreign_device=ipv6)
+        BACnetServer.ipv6(INSTANCE, interface="::", foreign_device=ipv6)
+        BACnetClient.ipv6(interface="::", device_instance=1, foreign_device=ipv6)
 
     def test_a_host_name_serves_ipv6_too(self):
         # A host name serves either transport (#2365); renewal stays B/IP's.
         named = ForeignDevice("bbmd.example:47809", ttl=60)
-        BACnetClient(transport="ipv6", ipv6_device_instance=1, foreign_device=named)
-        BACnetServer(INSTANCE, transport="ipv6", foreign_device=named)
+        BACnetClient.ipv6(interface="::", device_instance=1, foreign_device=named)
+        BACnetServer.ipv6(INSTANCE, interface="::", foreign_device=named)
         with self.assertRaisesRegex(ValueError, "renewal applies only to a B/IP BBMD"):
-            BACnetClient(transport="ipv6", ipv6_device_instance=1,
-                         foreign_device=ForeignDevice("bbmd.example", ttl=60, renewal=10))
+            BACnetClient.ipv6(interface="::", device_instance=1,
+                              foreign_device=ForeignDevice("bbmd.example", ttl=60, renewal=10))
 
     def test_an_ipv6_foreign_client_needs_a_device_instance(self):
-        with self.assertRaisesRegex(ValueError, "needs ipv6_device_instance"):
-            BACnetClient(transport="ipv6", foreign_device=ForeignDevice("::1"))
+        with self.assertRaisesRegex(ValueError, "^foreign_device needs device_instance"):
+            BACnetClient.ipv6(interface="::", foreign_device=ForeignDevice("::1"))
 
 
 @unittest.skipUnless(ipv6_loopback(), "this host has no IPv6 loopback")
@@ -194,9 +188,9 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def foreign_server_registers(self):
         port = free_udp6_port()
-        server = BACnetServer(INSTANCE, transport="ipv6", ipv6_interface="::1", port=port,
-                              registered_network_port=1,
-                              foreign_device=ForeignDevice(self.bbmd.address, ttl=60))
+        server = BACnetServer.ipv6(INSTANCE, interface="::1", port=port,
+                                   registered_network_port=1,
+                                   foreign_device=ForeignDevice(self.bbmd.address, ttl=60))
         server.add_bip6_network_port(1, "B/IPv6 foreign", ip_address="::1", udp_port=port,
                                      prefix_length=128)
         await asyncio.wait_for(server.start(), 10)
@@ -228,10 +222,10 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
     async def activate_changes(self):
         second = FakeBbmd()
         port = free_udp6_port()
-        server = BACnetServer(INSTANCE, transport="ipv6", ipv6_interface="::1", port=port,
-                              registered_network_port=1,
-                              foreign_device=ForeignDevice(self.bbmd.address, ttl=60),
-                              on_reinitialize=lambda request: None)
+        server = BACnetServer.ipv6(INSTANCE, interface="::1", port=port,
+                                   registered_network_port=1,
+                                   foreign_device=ForeignDevice(self.bbmd.address, ttl=60),
+                                   on_reinitialize=lambda request: None)
         server.add_bip6_network_port(1, "B/IPv6 foreign", ip_address="::1", udp_port=port,
                                      prefix_length=128)
         await asyncio.wait_for(server.start(), 10)
@@ -264,9 +258,9 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(localhost_is_ipv6_loopback(), "localhost isn't ::1 here")
     async def test_a_bbmd_named_by_host_name_takes_the_registration(self):
         foreign = ForeignDevice(f"localhost:{self.bbmd.port}", ttl=90)
-        async with BACnetClient(transport="ipv6", ipv6_interface="::1", port=0,
-                                ipv6_device_instance=CLIENT_INSTANCE,
-                                foreign_device=foreign) as client:
+        async with BACnetClient.ipv6(interface="::1", port=0,
+                                     device_instance=CLIENT_INSTANCE,
+                                     foreign_device=foreign) as client:
             self.assertEqual(await self.bbmd.registration(), (vmac(CLIENT_INSTANCE), 90))
             status = await client.foreign_registration()
             self.assertEqual(set(status), stub_fields("Bip6ForeignRegistrationStatus"))
@@ -283,9 +277,9 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
         async def run():
             port = free_udp6_port()
             foreign = ForeignDevice(f"localhost:{port}", ttl=60)
-            async with BACnetClient(transport="ipv6", ipv6_interface="::1", port=port,
-                                    ipv6_device_instance=CLIENT_INSTANCE,
-                                    foreign_device=foreign) as client:
+            async with BACnetClient.ipv6(interface="::1", port=port,
+                                         device_instance=CLIENT_INSTANCE,
+                                         foreign_device=foreign) as client:
                 async def failed():
                     status = await client.foreign_registration()
                     return status if status["bbmd_lookup_failures"] else None
@@ -317,9 +311,9 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
                 bbmd = FakeBbmd()
                 try:
                     foreign = ForeignDevice(bbmd.address, ttl=90)
-                    async with BACnetClient(transport="ipv6", ipv6_interface="::1", port=0,
-                                            ipv6_device_instance=CLIENT_INSTANCE,
-                                            foreign_device=foreign) as client:
+                    async with BACnetClient.ipv6(interface="::1", port=0,
+                                                 device_instance=CLIENT_INSTANCE,
+                                                 foreign_device=foreign) as client:
                         # The BBMD hasn't answered yet.
                         status = await client.foreign_registration()
                         self.assertEqual(set(status), stub_fields("Bip6ForeignRegistrationStatus"))
@@ -345,9 +339,9 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_foreign_client_registers_and_broadcasts_through_its_bbmd(self):
         foreign = ForeignDevice(self.bbmd.address, ttl=90)
-        async with BACnetClient(transport="ipv6", ipv6_interface="::1", port=0,
-                                ipv6_device_instance=CLIENT_INSTANCE,
-                                foreign_device=foreign) as client:
+        async with BACnetClient.ipv6(interface="::1", port=0,
+                                     device_instance=CLIENT_INSTANCE,
+                                     foreign_device=foreign) as client:
             self.assertEqual(await self.bbmd.registration(), (vmac(CLIENT_INSTANCE), 90))
             status = await client.foreign_registration()
             # Known by address: no host name to show.

@@ -28,7 +28,7 @@ class ElevatorGroupMembersTests(unittest.TestCase):
         asyncio.run(self._exercise())
 
     async def _exercise(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=503_024,
             device_name="Elevator Group Members",
             interface="127.0.0.1",

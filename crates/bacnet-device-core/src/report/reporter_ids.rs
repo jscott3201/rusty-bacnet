@@ -11,6 +11,7 @@ use bacnet_types::constructed::BACnetAddress;
 #[cfg(feature = "event-reporting")]
 use super::super::outbox::Entry;
 use super::Reporter;
+use crate::counters::bump;
 use crate::cov::{CovSubscriptionKey, Token};
 use crate::report::InvokeIds;
 
@@ -72,7 +73,7 @@ impl Reporter {
             self.ids_freed = 0;
         }
         if !self.owed_ids.contains(&key) && !self.owed.contains(&key) {
-            self.counters.owed += 1;
+            bump(&mut self.counters.owed);
             self.owed_ids.push(key);
         }
     }
@@ -88,7 +89,7 @@ impl Reporter {
             self.ids_freed = 0;
         }
         if !entry.counted {
-            self.counters.owed += 1;
+            bump(&mut self.counters.owed);
         }
         self.outbox.hold(at, entry, params, true);
     }

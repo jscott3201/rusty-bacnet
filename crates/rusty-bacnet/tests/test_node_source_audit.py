@@ -96,7 +96,7 @@ class RecordsMixin:
 
 class BipRecordTests(RecordsMixin, unittest.IsolatedAsyncioTestCase):
     async def test_a_nodes_own_writes_are_recorded(self):
-        sink = BACnetServer(SINK, **LOOPBACK)
+        sink = BACnetServer.bip(SINK, **LOOPBACK)
         await self.start_sink(sink)
         address = await sink.local_address()
         owner = BACnetNode.bip(INSTANCE, **LOOPBACK, **SOURCE,
@@ -112,8 +112,8 @@ class RouterRecordTests(RecordsMixin, unittest.IsolatedAsyncioTestCase):
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         [_, port] = await router.ports()
-        sink = BACnetServer(SINK, interface="127.0.0.1", port=0,
-                            foreign_device=rb.ForeignDevice(port.address, ttl=60))
+        sink = BACnetServer.bip(SINK, interface="127.0.0.1", port=0,
+                                foreign_device=rb.ForeignDevice(port.address, ttl=60))
         await self.start_sink(sink)
         await accepted_registration(sink)
         address = await sink.local_address()
@@ -125,7 +125,7 @@ class RouterRecordTests(RecordsMixin, unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(cleanup, owner.close)
         await owner.client.write_property(target, AV1, rb.PropertyIdentifier.PRESENT_VALUE,
                                           rb.PropertyValue.real(1.0), priority=9)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0) as reader:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as reader:
             self.assertEqual(await self.priorities(reader, address, 1), [9])
 
 
@@ -135,10 +135,10 @@ class ScRecordTests(RecordsMixin, ClientScFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
         url, address = await hub.url(), "02:00:00:00:00:08"
-        sink = BACnetServer(SINK, transport="sc", sc_hub=url, sc_vmac=b"\x02\0\0\0\0\x08",
-                            sc_device_uuid=mtls.CLIENT_UUID, sc_ca_cert=self.path("site.pem"),
-                            sc_client_cert=self.path("client.pem"),
-                            sc_client_key=self.path("client.key"))
+        sink = BACnetServer.sc(SINK, hub=url, vmac=b"\x02\0\0\0\0\x08",
+                               device_uuid=mtls.CLIENT_UUID, ca_cert=self.path("site.pem"),
+                               client_cert=self.path("client.pem"),
+                               client_key=self.path("client.key"))
         await self.start_sink(sink)
         owner = BACnetNode.sc(INSTANCE, hub=url, vmac=b"\x02\0\0\0\0\x06",
                               device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
@@ -183,7 +183,7 @@ class ReporterSettingsTests(unittest.IsolatedAsyncioTestCase):
                 pass
 
     async def test_no_other_reporter_takes_settings(self):
-        for owner, whose in ((BACnetServer(1, **LOOPBACK), "this server has none"),
+        for owner, whose in ((BACnetServer.bip(1, **LOOPBACK), "this server has none"),
                              (self.node(), "this server has none"),
                              (self.node(**SOURCE), "this node's is Audit Reporter 1")):
             server = getattr(owner, "server", owner)

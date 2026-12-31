@@ -13,18 +13,16 @@ from typing import Any
 import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     ErrorClass,
     ErrorCode,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     Polarity,
     PropertyIdentifier,
     PropertyValue,
-    ScEndpoint,
 )
 
 NOTIFICATION_TIMEOUT = 2.0
@@ -52,7 +50,7 @@ def stub_methods() -> dict[str, ast.FunctionDef]:
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=503_080,
         device_name="Binary Polarity Test",
         interface="127.0.0.1",
@@ -117,25 +115,23 @@ class BinaryPolarityTests(unittest.TestCase):
                     with self.assertRaises(TypeError):
                         add(9, f"{add.__name__}-9", polarity=polarity)
 
-    def test_endpoint_binary_input_takes_polarity(self) -> None:
-        for cls in (BipEndpoint, ScEndpoint, MstpEndpoint):
-            with self.subTest(endpoint=cls.__name__):
-                parameter = inspect.signature(cls.add_binary_input).parameters["polarity"]
-                self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
-                self.assertEqual(parameter.default, 0)
-        endpoint = BipEndpoint(
+    def test_a_nodes_binary_input_takes_polarity(self) -> None:
+        parameter = inspect.signature(BACnetServer.add_binary_input).parameters["polarity"]
+        self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertEqual(parameter.default, 0)
+        endpoint = BACnetNode.bip(
             device_instance=503_081,
             vendor_id=42,
             interface="127.0.0.1",
             port=0,
             broadcast_address="127.0.0.1",
         )
-        endpoint.add_binary_input(1, "BI-1", polarity=Polarity.REVERSE)
-        endpoint.add_binary_input(2, "BI-2", polarity=0)
+        endpoint.server.add_binary_input(1, "BI-1", polarity=Polarity.REVERSE)
+        endpoint.server.add_binary_input(2, "BI-2", polarity=0)
         for polarity in OUT_OF_RANGE:
             with self.subTest(polarity=polarity):
                 with self.assertRaises(BacnetProtocolError) as raised:
-                    endpoint.add_binary_input(3, "BI-3", polarity=polarity)
+                    endpoint.server.add_binary_input(3, "BI-3", polarity=polarity)
                 self.assertEqual(
                     raised.exception.error_code, ErrorCode.VALUE_OUT_OF_RANGE.to_raw()
                 )
@@ -150,7 +146,7 @@ class BinaryPolarityTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",
@@ -303,8 +299,8 @@ class BinaryPolarityTests(unittest.TestCase):
             await server.stop()
 
 
-def loopback_endpoint(device_instance: int) -> BipEndpoint:
-    return BipEndpoint(
+def loopback_node(device_instance: int) -> BACnetNode:
+    return BACnetNode.bip(
         device_instance=device_instance,
         vendor_id=42,
         interface="127.0.0.1",
@@ -314,18 +310,17 @@ def loopback_endpoint(device_instance: int) -> BipEndpoint:
     )
 
 
-class EndpointBinaryPolarityTests(unittest.IsolatedAsyncioTestCase):
-    """The same routes on an endpoint (#2594): ``await endpoint.server()``
-    is the full server the endpoint's session runs, so its Binary Input's
-    physical side and Polarity are set there, and a second endpoint's client
-    hears each change of Present_Value."""
+class NodeBinaryPolarityTests(unittest.IsolatedAsyncioTestCase):
+    """The same routes on a node (#2594): ``node.server`` is a full server,
+    so its Binary Input's physical side and Polarity are set there, and a
+    second node's client hears each change of Present_Value."""
 
-    async def test_the_endpoints_server_takes_the_physical_side_and_polarity(self) -> None:
-        owner = loopback_endpoint(503_082)
-        owner.add_binary_input(2, "BI-2", polarity=Polarity.REVERSE)
-        owner.add_binary_output(3, "BO-3", polarity=Polarity.REVERSE)
-        owner.add_analog_input(1, "AI-1")
-        peer = loopback_endpoint(503_083)
+    async def test_the_nodes_server_takes_the_physical_side_and_polarity(self) -> None:
+        owner = loopback_node(503_082)
+        owner.server.add_binary_input(2, "BI-2", polarity=Polarity.REVERSE)
+        owner.server.add_binary_output(3, "BO-3", polarity=Polarity.REVERSE)
+        owner.server.add_analog_input(1, "AI-1")
+        peer = loopback_node(503_083)
         notifications: asyncio.Queue[Any] = asyncio.Queue()
         listener: asyncio.Task[None] | None = None
 
@@ -344,8 +339,8 @@ class EndpointBinaryPolarityTests(unittest.IsolatedAsyncioTestCase):
         try:
             async with owner, peer:
                 address = await owner.local_address()
-                server = await owner.server()
-                client = await peer.client()
+                server = owner.server
+                client = peer.client
                 iterator = await client.cov_notifications()
 
                 async def collect() -> None:
@@ -396,7 +391,7 @@ class EndpointBinaryPolarityTests(unittest.IsolatedAsyncioTestCase):
                 await write(PropertyIdentifier.OUT_OF_SERVICE, PropertyValue.boolean(False))
                 self.assertEqual(await notified(), INACTIVE)
 
-                # The endpoint's Binary Output drives its relinquished
+                # The node's Binary Output drives its relinquished
                 # INACTIVE through Polarity.
                 self.assertTrue(await server.physical_output_local(BO))
                 await server.set_polarity_local(BO, Polarity.NORMAL)

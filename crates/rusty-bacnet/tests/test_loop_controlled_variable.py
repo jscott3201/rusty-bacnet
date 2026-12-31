@@ -59,7 +59,7 @@ def installed_stub_method(name: str) -> ast.FunctionDef:
 
 
 def make_server(**loop_keywords: int) -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1_063_001,
         device_name="Loop Controlled Variable Artifact Test",
         interface="127.0.0.1",
@@ -164,7 +164,7 @@ class LoopLiveServerTests(unittest.TestCase):
                     )
 
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",

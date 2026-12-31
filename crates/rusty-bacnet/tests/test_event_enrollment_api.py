@@ -77,7 +77,7 @@ class EventEnrollmentApiTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_event_type_reads_back_including_proprietary_values(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=420_809,
             device_name="Event Enrollment Artifact Test",
             interface="127.0.0.1",

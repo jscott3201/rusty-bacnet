@@ -9,7 +9,7 @@ import asyncio
 import unittest
 
 import rusty_bacnet as rb
-from bvll_peer import RawPeer, bvll
+from bvll_peer import RawPeer, bvll, recorded
 
 AI_1 = rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT, 1)
 NAME = "a name that takes ten segments of seven octets, no more"
@@ -49,12 +49,13 @@ class SegmentedAnswerWindowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_first_segment_is_acknowledged_at_once(self):
         self.assertEqual(len(PARTS), 10)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       apdu_timeout_ms=2000) as client:
             name = await asyncio.wait_for(
                 client.read_property(self.peer.address, AI_1,
                                      rb.PropertyIdentifier.OBJECT_NAME), 30)
         self.assertEqual(name.value, NAME)
+        await recorded(lambda: len(self.acknowledged) >= 4)
         self.assertEqual(self.acknowledged, [(at, WINDOW) for at in (0, 4, 8, 9)])
 
 

@@ -59,8 +59,9 @@ fn whole(sent: &[Went], points: usize) -> Vec<&Went> {
 /// Device [`N`] takes a request for its time as `unit` says. For three hours
 /// it is polled in full, and asked for the time once an hour. No point is ever
 /// unreachable, and `late` polls are late, by one budget of the client. After
-/// the first poll each is one request, that says which device answers.
-async fn is_asked_once_an_hour(unit: Unit, late: usize) {
+/// the first poll each is one request, that says which device answers. One that
+/// `may_give` it alone is asked so with the first poll as well.
+async fn is_asked_once_an_hour(unit: Unit, late: usize, may_give: bool) {
     for by in By::BOTH {
         for site in SITES {
             let what = format!("{by:?}, {site:?}, {:?}", unit.timed);
@@ -75,6 +76,12 @@ async fn is_asked_once_an_hour(unit: Unit, late: usize) {
             // In the first poll, and alone each hour after that.
             let asks = asks(&sent);
             assert_eq!(asks.len(), 4, "{what}: {asks:?}");
+            let start = bench
+                .sent(from)
+                .into_iter()
+                .take_while(|went| went.at < asks[1]);
+            let alone = start.filter(|went| went.asks.is_time()).count();
+            assert_eq!(alone > 0, may_give, "{what}: {alone}");
             for two in asks.windows(2) {
                 let hour = Duration::from_secs(HOUR);
                 let apart = two[1] - two[0];
@@ -100,7 +107,7 @@ async fn is_asked_once_an_hour(unit: Unit, late: usize) {
 /// Acceptance: a device without the property answers it with an error.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_refuses_the_time_is_polled_in_full_and_asked_once_an_hour() {
-    is_asked_once_an_hour(Unit::new(N), 0).await;
+    is_asked_once_an_hour(Unit::new(N), 0, false).await;
 }
 
 /// A device whose time takes both requests so, in a poll and alone.
@@ -112,19 +119,19 @@ fn whose_time(timed: Timed) -> Unit {
 /// that is late.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_ignores_the_time_is_late_once() {
-    is_asked_once_an_hour(whose_time(Timed::Ignores), 1).await;
+    is_asked_once_an_hour(whose_time(Timed::Ignores), 1, false).await;
 }
 
 /// Acceptance: one that fails each request for it whole costs none.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_fails_with_the_time_is_never_late() {
-    is_asked_once_an_hour(whose_time(FAILS), 0).await;
+    is_asked_once_an_hour(whose_time(FAILS), 0, true).await;
 }
 
 /// Acceptance: nor does one that finds each too large.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_finds_the_time_too_large_is_never_late() {
-    is_asked_once_an_hour(whose_time(TOO_LARGE), 0).await;
+    is_asked_once_an_hour(whose_time(TOO_LARGE), 0, true).await;
 }
 
 /// Acceptance: a device that doesn't take the time in a request, as an error

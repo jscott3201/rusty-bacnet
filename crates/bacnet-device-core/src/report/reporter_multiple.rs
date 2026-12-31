@@ -39,12 +39,15 @@ use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 
 use super::Reporter;
+use crate::counters::{add, bump};
 use crate::cov::life_safety::{LifeSafetyCovChange, LifeSafetyCovSnapshots};
 use crate::cov::multiple_report::{
     Carried, Gathering, Reading, Report, Source, begin_confirmed, by_context, carried, hold_off,
     in_turn, part_token,
 };
-use crate::cov::timed::{ClaimId, Settlement, TimedClaim, TimedHistories, follow_table};
+use crate::cov::timed::{
+    ClaimId, Settlement, TimedClaim, TimedCounts, TimedHistories, follow_table,
+};
 use crate::cov::timed_capture::TimedCapture;
 use crate::cov::{
     BeginRefusal, CovNotificationKind, CovSubscriptionKey, CovSubscriptionSnapshot, Delivery,
@@ -344,7 +347,7 @@ impl Reporter {
             self.end_turn(&context, turn.take());
         }
         if budget.is_exhausted() {
-            self.counters.cov.notifications_throttled_fanout += 1;
+            bump(&mut self.counters.cov.notifications_throttled_fanout);
             for part in report.parts {
                 self.multiple.histories.give_back(part.claim, now);
             }
@@ -384,7 +387,7 @@ impl Reporter {
         let room = encoded && self.outbox.room().take(params.len(), None);
         if !room || !budget.try_consume(octets) {
             if room {
-                self.counters.cov.notifications_throttled_fanout += 1;
+                bump(&mut self.counters.cov.notifications_throttled_fanout);
             } else if encoded {
                 // Looked at again as room frees.
                 self.owe(key);
@@ -527,7 +530,7 @@ impl Reporter {
         // nothing: there is no refund to forget.
         let token = part_token(&mut self.table, route)?;
         if !budget.try_consume(params.len() + UNCONFIRMED_HEADER) {
-            self.counters.cov.notifications_throttled_fanout += 1;
+            bump(&mut self.counters.cov.notifications_throttled_fanout);
             return None;
         }
         let pushed = self.outbox.push(
@@ -680,9 +683,14 @@ impl Reporter {
     /// Take what the histories counted and dropped since the last call.
     fn multiple_counts(&mut self) {
         let histories = &mut self.multiple.histories;
-        let counts = histories.take_counts();
-        self.counters.cov.timed_changes_dropped += counts.changes_dropped;
-        self.counters.cov.untimed_references_oversized += counts.untimed_oversized;
+        // Taken apart, so a new count can't be left out.
+        let TimedCounts {
+            changes_dropped,
+            untimed_oversized,
+        } = histories.take_counts();
+        let cov = &mut self.counters.cov;
+        add(&mut cov.timed_changes_dropped, changes_dropped);
+        add(&mut cov.untimed_references_oversized, untimed_oversized);
         histories.take_drops();
         histories.take_moved();
     }

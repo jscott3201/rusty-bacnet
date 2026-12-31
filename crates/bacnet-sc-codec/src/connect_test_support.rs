@@ -12,6 +12,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// A well-formed Connect-Request (`function` 6) or Connect-Accept (7) from
+/// the peer `vmac`, with no header options.
 pub fn valid_connect(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     let mut wire = vec![function, 0, 0x22, 0x33];
     wire.extend_from_slice(&vmac);
@@ -21,9 +23,14 @@ pub fn valid_connect(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     wire
 }
 
+/// One malformed Connect message and the refusal it draws.
 pub struct InvalidConnect {
+    /// What is wrong with it, for a failed assertion's text.
     pub name: &'static str,
+    /// The message's octets.
     pub wire: Vec<u8>,
+    /// The BVLC-Result NAK its receiver sends back; `None` when it stays
+    /// silent.
     pub nak: Option<Vec<u8>>,
 }
 
@@ -51,6 +58,8 @@ fn case(
     }
 }
 
+/// Malformed Connect-Requests (`function` 6) or Connect-Accepts (7), for a
+/// receiver whose VMAC is `local`. A malformed Connect-Accept draws no NAK.
 pub fn invalid_connects(function: u8, local: [u8; 6]) -> Vec<InvalidConnect> {
     let valid = valid_connect(6, [0x22; 6]);
     let payload = &valid[4..];
@@ -151,6 +160,7 @@ pub fn invalid_connects(function: u8, local: [u8; 6]) -> Vec<InvalidConnect> {
     cases
 }
 
+/// Connect-Requests whose device UUID is all zeros.
 pub fn zero_uuid_requests() -> Vec<InvalidConnect> {
     let mut wire = valid_connect(6, [0x22; 6]);
     wire[10..26].fill(0);
@@ -184,6 +194,8 @@ pub fn zero_uuid_requests() -> Vec<InvalidConnect> {
     cases
 }
 
+/// [`valid_connect`] with two well-formed, unknown destination options that
+/// need not be understood, so the message is still accepted.
 pub fn valid_connect_with_options(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     let mut wire = valid_connect(function, vmac);
     wire[1] = 2;
@@ -192,6 +204,8 @@ pub fn valid_connect_with_options(function: u8, vmac: [u8; 6]) -> Vec<u8> {
     wire
 }
 
+/// Connect-Requests whose maximum BVLC length, maximum NPDU length, or both
+/// are zero.
 pub fn zero_limits_requests() -> Vec<InvalidConnect> {
     let mut cases = Vec::new();
     for limits in [[0, 0, 0x10, 0], [0x20, 0, 0, 0], [0; 4]] {

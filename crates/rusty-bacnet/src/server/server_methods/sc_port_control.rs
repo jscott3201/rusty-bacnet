@@ -1,7 +1,7 @@
 //! The application's own changes to its BACnet/SC port (#2852), as the
 //! Rust server's `BACnetServer::sc_port` makes them: stage a certificate or
 //! a direct-connect setting, have the port's link judge what waits, and put
-//! it in force. No `sc_port_change_policy` is asked, since the application
+//! it in force. No `port_change_policy` is asked, since the application
 //! owns the device; each call is logged and audited from the local device,
 //! as a peer's request is. A node's server (`node.server`) has them too.
 

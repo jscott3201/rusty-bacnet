@@ -36,7 +36,7 @@ REFUSED = [
 
 class DeviceRangeTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_limit_or_an_empty_range_raises_before_start(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for name, call in calls(client).items():
             for limits, message in REFUSED:
                 with self.subTest(call=name, limits=limits):
@@ -49,7 +49,7 @@ class DeviceRangeTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 for limits, _ in REFUSED:
                     with self.assertRaises(ValueError):
                         client.who_is(scope=address, **limits)
@@ -76,7 +76,7 @@ class DeviceRangeTests(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_a_confirmed_call_to_a_group_address_raises(self):
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             for address in ("255.255.255.255:47808", "255.255.255.255:47809", "224.0.0.1:47808"):
                 with self.subTest(address=address):
                     with self.assertRaisesRegex(BacnetError, "not to a broadcast or group address"):

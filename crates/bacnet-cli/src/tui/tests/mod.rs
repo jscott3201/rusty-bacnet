@@ -64,6 +64,7 @@ mod cli_delete_object;
 mod cli_sc_cert;
 #[cfg(feature = "sc-tls")]
 mod cli_sc_cert_stage;
+mod cli_write_ledger;
 mod cli_write_refusals;
 mod cli_write_served;
 mod cli_writes;
@@ -179,6 +180,7 @@ mod writes_pages;
 mod writes_revert;
 mod writes_session_end;
 mod writes_tiers;
+mod writes_value_lines;
 
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;

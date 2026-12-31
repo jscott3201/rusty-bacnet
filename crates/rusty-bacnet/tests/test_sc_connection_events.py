@@ -1,15 +1,17 @@
 """SC hub-connector events, link status and the failover hub (#1829)."""
 import ast
 import asyncio
+import functools
 import inspect
 import pickle
 import time
 import unittest
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetClient, BACnetServer, ScEvent, ScLinkStatus, ScReconnect
 from sc_client_fixture import ClientScFixture, mtls
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 
@@ -18,31 +20,28 @@ FAILOVER_UUID = bytes.fromhex("5b0d6a1e3c7f4e2a9d81c4f0e6b2a713")
 
 
 class ScHubOptionTests(unittest.TestCase):
-    def test_options_are_sc_only_and_failover_needs_reconnect(self):
-        sc = dict(transport="sc", sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-                  sc_client_key="/no/key", sc_device_uuid=b"a" * 16)
-        for keyword in ("sc_failover_hub", "sc_connect_timeout_ms"):
-            parameter = inspect.signature(BACnetClient).parameters[keyword]
-            self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
-            self.assertIsNone(parameter.default)
-        # Construction reads no file and dials nothing, so these paths pass.
-        BACnetClient(**sc, sc_failover_hub="wss://localhost:1",
-                     reconnect=ScReconnect(), sc_connect_timeout_ms=500)
-        with self.assertRaisesRegex(ValueError, "requires reconnect"):
-            BACnetClient(**sc, sc_failover_hub="wss://localhost:1")
-        with self.assertRaisesRegex(ValueError, "at least 1"):
-            BACnetClient(**sc, sc_connect_timeout_ms=0)
-        for transport in ("bip", "ipv6", "mstp"):
-            with self.assertRaisesRegex(ValueError, "only to transport='sc'"):
-                BACnetClient(transport=transport, sc_connect_timeout_ms=500)
-            with self.assertRaisesRegex(ValueError, "only to transport='sc'"):
-                BACnetClient(transport=transport, sc_failover_hub="wss://localhost:1")
+    def test_failover_needs_reconnect_on_either_class(self):
+        for api, args in ((BACnetClient, ()), (BACnetServer, (3000,))):
+            build = functools.partial(on_link(api, "sc"), *args)
+            with self.subTest(api=api.__name__):
+                for keyword in ("failover_hub", "connect_timeout_ms"):
+                    parameter = inspect.signature(api.sc).parameters[keyword]
+                    self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+                    self.assertIsNone(parameter.default)
+                # Construction reads no file and dials nothing, so these
+                # paths pass.
+                build(failover_hub="wss://localhost:1", reconnect=ScReconnect(),
+                      connect_timeout_ms=500)
+                with self.assertRaisesRegex(ValueError, "^failover_hub requires reconnect="):
+                    build(failover_hub="wss://localhost:1")
+                with self.assertRaisesRegex(ValueError, "^connect_timeout_ms must be at least 1"):
+                    build(connect_timeout_ms=0)
 
     def test_stub_matches_runtime(self):
         classes = stub_classes(installed_stub())
         client = classes["BACnetClient"]
-        self.assertEqual(runtime_arg_kinds(BACnetClient),
-                         stub_arg_kinds(stub_method(client, "__new__")))
+        self.assertEqual(runtime_arg_kinds(BACnetClient.sc),
+                         stub_arg_kinds(stub_method(client, "sc")))
         for name, returns in (("connection_events", "Awaitable[ScEventIterator]"),
                               ("connection_status", "Awaitable[ScLinkStatus]")):
             node = stub_method(client, name)
@@ -75,10 +74,10 @@ class ScConnectionEventTests(ClientScFixture):
         hub = self.hub(vmac=FAILOVER_VMAC, device_uuid=FAILOVER_UUID)
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
-        server = BACnetServer(
-            3000, transport="sc", sc_hub=await hub.url(), sc_vmac=b"\x02\0\0\0\0\4",
-            sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"))
+        server = BACnetServer.sc(
+            3000, hub=await hub.url(), vmac=b"\x02\0\0\0\0\4",
+            device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"))
         self.addAsyncCleanup(self.stop_server, server)
         server.add_analog_input(0, "Failover AI", 64, 72.5)
         await asyncio.wait_for(server.start(), 5)
@@ -97,8 +96,8 @@ class ScConnectionEventTests(ClientScFixture):
         primary, primary_server = await self.serving_hub()
         failover = await self.failover_hub()
         client = self.client(
-            await primary.url(), sc_failover_hub=await failover.url(),
-            sc_connect_timeout_ms=3_000, reconnect=reconnect)
+            await primary.url(), failover_hub=await failover.url(),
+            connect_timeout_ms=3_000, reconnect=reconnect)
         await asyncio.wait_for(client.__aenter__(), 10)
         await self.read_value(client)
         status = await client.connection_status()
@@ -279,7 +278,7 @@ class ScConnectionEventTests(ClientScFixture):
         self.assertEqual(events.missed, 0)
 
     async def test_non_sc_and_stopped_clients_refuse(self):
-        client = BACnetClient("127.0.0.1", 0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaisesRegex(RuntimeError, "not started"):
             await client.connection_status()
         async with client:

@@ -182,25 +182,26 @@ fn the_light_y_shows_what_each_revert_sends() {
     let order = [
         "device 100 analog-output 6 present-value @14",
         "device 100 analog-output 5 present-value @9",
-        "  wrote 41.5; sends NULL",
-        "  wrote \"new\"; sends nothing (its old value is unknown)",
-        "  wrote \"ok\"; sends \"raw ]0;x \"",
-        r#"  wrote "a\u{9}b\u{1b}[2J"; sends "Zone 2""#,
+        "  before: 41.5",
+        "  after:  NULL",
+        "  before: \"new\"",
+        "  after:  nothing is sent (its old value is unknown)",
+        "  before: \"ok\"",
+        "  after:  \"raw ]0;x \"",
+        r#"  before: "a\u{9}b\u{1b}[2J""#,
+        "  after:  \"Zone 2\"",
         "device 100 analog-output 2 present-value @16 [no answer] [earlier run]",
-        "  wrote 60; sends 55",
+        "  before: 60",
+        "  after:  55",
         "device 100 analog-value 1 present-value @13",
         "device 100 analog-output 1 present-value @12",
         "y reverts them all | Esc no",
     ];
-    let places: Vec<usize> = order
-        .iter()
-        .map(|line| {
-            shown
-                .find(line)
-                .unwrap_or_else(|| panic!("{line:?} in\n{shown}"))
-        })
-        .collect();
-    assert!(places.is_sorted(), "in order:\n{shown}");
+    // Each after the one before it: two changes go back to NULL.
+    order.iter().fold(0, |from, line| {
+        let at = shown[from..].find(line);
+        from + line.len() + at.unwrap_or_else(|| panic!("{line:?} in order in\n{shown}"))
+    });
     assert!(!shown.contains("Page "), "one page: no page line");
     assert_snapshot!("light_revert_120x40", shown);
     assert!(
@@ -428,7 +429,7 @@ fn page_through(app: &mut App, pinned: &[&str]) -> Vec<Vec<u32>> {
 /// A revert that left twelve changes reopens the ledger with a line for
 /// each; `R` again puts that notice above the light `y`'s list, held to
 /// three rows and a count, so at 80x24 the list keeps fourteen rows a
-/// page (seven changes), every change is listed, and `y` reverts once
+/// page (four changes), every change is listed, and `y` reverts once
 /// each page has been drawn whole. With the notice held to three rows, a
 /// page with no rows for its changes is out of reach at 80x24; the guard
 /// behind that is drawn below the floor in `paged::tests`.
@@ -488,7 +489,7 @@ fn a_long_notice_leaves_the_list_its_room() {
         "y reverts them all | Esc no",
     ];
     let listed = page_through(&mut app, &pinned);
-    assert_eq!(listed.iter().map(Vec::len).collect::<Vec<_>>(), [7, 5]);
+    assert_eq!(listed.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 4]);
     let listed: Vec<u32> = listed.concat();
     assert_eq!(listed, (1..=12u32).rev().collect::<Vec<_>>());
     let ids = reverted(&press(&mut app, KeyCode::Char('y'))).expect("every page shown");

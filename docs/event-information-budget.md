@@ -70,7 +70,7 @@ There is no oversized-first-item fallback in configured dispatch.
 
 The public `handle_get_event_information` remains an unconfigured, full-result
 handler, now in `bacnet_device_core::event` (#2303). The optional-byte form,
-`handle_get_event_information_with_budget`, is a hidden hook behind the core's
+`handle_get_event_information_with_budget`, is a test hook behind the core's
 `test-support` feature: it keeps its historical first-item fallback for the
 server's compatibility tests, and configured dispatch does not use it. A summary
 that doesn't project answers OPERATIONAL_PROBLEM; the configured handler returns

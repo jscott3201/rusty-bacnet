@@ -350,7 +350,7 @@ under its own account and budget, and a cancelled read sends nothing more.
 | `bacnet://devices` | the first page of the discovery table in reach, sorted by instance, then address (up to the device page size, 200 by default), no device text; nothing sent. `total` counts every device in reach and `truncated` says more follow; then `next` holds the next page's URI | an update when a device arrives or is lost, at most once a second |
 | `bacnet://devices/after/{instance}/{network}/{mac}` | the next page: the devices listed after the row at that instance (digits only, 0 to 4194303), network (0 to 65535) and MAC (hex, up to 18 bytes; `next` writes it in lowercase and either case is accepted; an empty MAC segment is a valid position), so a page can end between two addresses that claim one instance and each row is listed once. Take the URI from `next` rather than building it. Same page size, `total`, `truncated` and its own `next` | the same as `bacnet://devices`: every subscribed page is told when the list changes. A listen stream follows at most 16 device-list pages, the first included and each spelling counted (the acknowledgment leaves out the rest); a legacy session counts them in its 64 URIs |
 | `bacnet://device/{instance}` | `bacnet_describe_device`'s summary, cached five minutes (`cached`) | not honoured: a summary has no updates |
-| `bacnet://device/{instance}/object/{type}:{n}` (or `{type},{n}`) | the point facts (`bacnet_read`'s `preset: "point"` properties); `source` `read` when read just now, `cov` or `poll` when watched, with `state` (`starting`, `live`, `failed`, `unreachable`, `stopped`), `note` (why it is polled or not live), `why` (the same as data: `kind` `replaced` with the `watched` and `found` instances (`found` null if the device there doesn't say which it is), `moved` with `to`, `refused`, `foreign-sender` with the `sender` its notifications name (polled instead, as that name can't be told from another device at its address), `no-answer`, `unanswered` (the device answers, but not for this point), `full`, `lapsed` or `missing`, or `other` for a reason a later version adds; null when live), `restarted` (null until the server finds that the device restarted while it was watched, so that what was commanded there may be lost, and set from then on: `count`, which another restart changes; `age_ms` since the server found it; `told_by` `poll`, `i-am`, `restart-notification`, or `other` for a cause a later version adds; and `device_time`, when it was as the device says, a time by its own clock or `seq N` with a number that another restart changes. A watch made again after its idle end counts from 1 again, and `age_ms` tells its first restart from the one before. A device whose points are all on COV, that takes no ReadPropertyMultiple, or that doesn't say which device it is, is asked only after it announced itself or sent a restart notification, the last of these up to an hour after it. One whose requests fit only without its restart time is asked once an hour. So null is no proof that it didn't restart), `seq`, `age_ms` and `updates` (notifications, coalesced, polls, renewals) | a watch on the hub |
+| `bacnet://device/{instance}/object/{type}:{n}` (or `{type},{n}`) | the point facts (`bacnet_read`'s `preset: "point"` properties); `source` `read` when read just now, `cov` or `poll` when watched, with `state` (`starting`, `live`, `failed`, `unreachable`, `stopped`), `note` (why it is polled or not live), `why` (the same as data: `kind` `replaced` with the `watched` and `found` instances (`found` null if the device there doesn't say which it is), `moved` with `to`, `refused`, `foreign-sender` with the `sender` its notifications name (polled instead, as that name can't be told from another device at its address), `no-answer`, `unanswered` (the device answers, but not for this point), `full`, `lapsed` or `missing`, or `other` for a reason a later version adds; null when live), `restarted` (null until the server finds that the device restarted while it was watched, so that what was commanded there may be lost, and set from then on: `count`, which another restart changes; `age_ms` since the server found it; `told_by` `poll`, `i-am`, `restart-notification`, or `other` for a cause a later version adds; and `device_time`, when it was as the device says, a time by its own clock or `seq N` with a number that another restart changes. A watch made again after its idle end counts from 1 again, and `age_ms` tells its first restart from the one before. A device whose points are all on COV, that takes no ReadPropertyMultiple, or that doesn't say which device it is, is asked only after it announced itself or sent a restart notification. One whose requests fit only without its restart time is asked once an hour. So null is no proof that it didn't restart), `seq`, `age_ms` and `updates` (notifications, coalesced, polls, renewals) | a watch on the hub |
 | `.../property/{prop}` | one property (`name` or `name[index]`; `[`, `]` and `:` may be percent-encoded) | a property watch (SubscribeCOVProperty) |
 | `bacnet://alarms` | each device in reach: its first page of GetEventInformation, as far as the read's budget goes (`unread` past it, `errors` per device) | a poll every 60 s; an update when the events change |
 | `bacnet://device/{instance}/alarms` | one device's first page of events | the same, for one device. A session's per-device alarm URIs, on listen streams and legacy subscriptions alike, count against its 64-URI bound (the acknowledgment leaves out the rest), so the poll reads at most that many devices |
@@ -800,6 +800,12 @@ so it takes back that one change and nothing another commander did.
   revert is checked against the policy where the desk finds the entry's
   device, in its local form, and an attached revert only goes to the
   address the person confirmed.
+- **A write the ledger can't record** (#3332): a write of `all`, `required`
+  or `optional`, one to array index 4294967295, or one past the 10,000
+  changes the ledger keeps, say. It is refused (`unrecordable`, the message
+  saying why) once planned, before the client or a person is asked and with
+  no plan budget used: nothing is sent, and the audit log has each write of
+  the call as `not-sent`. One such write refuses a whole batch.
 - **A ledger file that can't be used** (#2985). The ledger is read as
   untrusted input: a file this release couldn't have written (not a
   regular file, over 32 MiB, another format, over 10,000 entries, an id
@@ -825,8 +831,14 @@ so it takes back that one change and nothing another commander did.
   1,000 characters. Values in a confirmation and in `bacnet://ledger` are
   shown as their bytes decode, never as the file's text: a state shows as
   its number, and a long value as its first part, after a mark saying
-  how much of it that is. A confirmation whose old and new values show
-  alike though their bytes differ says so. Text from the file
+  how much of it that is. A confirmation gives each value a line of its
+  own after its label (#3002): `now:` and `writes:` for a write,
+  `Present_Value now:` and `Present_Value will be:` when that changes, and
+  `before:` and `after:` for a revert. A value is cut to keep its line to
+  80 columns, a character outside ASCII counted as two, and a cut one ends
+  in `…`; a host narrower than 80 columns can still wrap it. An old value
+  that couldn't be read is `?`. A confirmation whose old and new values
+  show alike though they differ says so above them. Text from the file
   (principal, time) is cleaned and cut short. A write whose entry the
   ledger couldn't load again, past its 10,000 entries, or taking the file
   past 16 MiB is refused before it is sent.

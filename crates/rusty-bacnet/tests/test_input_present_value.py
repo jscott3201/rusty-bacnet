@@ -13,17 +13,15 @@ from typing import Any
 import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     ErrorClass,
     ErrorCode,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
     PropertyValue,
-    ScEndpoint,
 )
 
 
@@ -54,7 +52,7 @@ def annotation_text(annotation: ast.expr | None) -> str:
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=503_001,
         device_name="Input Present Value Artifact Test",
         interface="127.0.0.1",
@@ -129,7 +127,7 @@ class InputPresentValueArtifactTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",
@@ -274,7 +272,7 @@ class InputPresentValueArtifactTests(unittest.TestCase):
     async def _return_registered_inputs(self) -> None:
         """The value a builder is given is the application's reading. An Input
         added without one has none, so the client's value stays (#3156)."""
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=503_002,
             device_name="Registered Inputs",
             interface="127.0.0.1",
@@ -317,11 +315,9 @@ class InputPresentValueArtifactTests(unittest.TestCase):
         finally:
             await server.stop()
 
-    def test_every_analog_input_builder_starts_without_a_reading(self) -> None:
-        for owner in (BACnetServer, BipEndpoint, ScEndpoint, MstpEndpoint):
-            with self.subTest(owner=owner.__name__):
-                parameters = inspect.signature(owner.add_analog_input).parameters
-                self.assertIsNone(parameters["present_value"].default)
+    def test_the_analog_input_builder_starts_without_a_reading(self) -> None:
+        parameters = inspect.signature(BACnetServer.add_analog_input).parameters
+        self.assertIsNone(parameters["present_value"].default)
 
     async def _read_present_value(
         self, server: BACnetServer, oid: ObjectIdentifier

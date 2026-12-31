@@ -65,6 +65,7 @@ struct Kind {
     mode: Mode,
     multicast: bool,
     activation: bool,
+    claimed: ProtocolRevision,
 }
 
 fn build(kind: Kind) -> NetworkPortObject {
@@ -88,6 +89,7 @@ fn build(kind: Kind) -> NetworkPortObject {
         object.multicast = multicast::Multicast::lent(Some(Arc::new(Group)));
     }
     object.activation = kind.activation;
+    object.claimed = kind.claimed;
     object
 }
 
@@ -103,12 +105,15 @@ fn kinds() -> Vec<Kind> {
         ] {
             for multicast in [false, true] {
                 for activation in [false, true] {
-                    kinds.push(Kind {
-                        v6,
-                        mode,
-                        multicast,
-                        activation,
-                    });
+                    for claimed in [22, 23, 24] {
+                        kinds.push(Kind {
+                            v6,
+                            mode,
+                            multicast,
+                            activation,
+                            claimed: ProtocolRevision::new(claimed).unwrap(),
+                        });
+                    }
                 }
             }
         }
@@ -189,6 +194,14 @@ fn oracle(kind: Kind) -> Vec<(P, Option<C>)> {
         }
         Mode::Normal => {}
     }
+    // Addendum cc: from 24 a port that takes pending changes has Command
+    // and its verdict (#3014). The BBMDs here take changes and the fixed
+    // foreign registration doesn't; a group goes with any IPv4 port.
+    let bbmd = matches!(kind.mode, Mode::Bbmd | Mode::BbmdNat(_));
+    let changes = kind.activation && (bbmd || (kind.multicast && !kind.v6));
+    if changes && kind.claimed == ProtocolRevision::R24 {
+        rows.extend([(P::COMMAND, None), (P::COMMAND_VALIDATION_RESULT, None)]);
+    }
     rows
 }
 
@@ -208,8 +221,10 @@ fn every_port_kind_keeps_the_table_code_and_carries_its_footnote_condition() {
         for row in metadata.iter() {
             let p = row.property_identifier;
             // The plain optional rows: Description, and the global address
-            // of a port not yet behind NAT.
-            let plain_optional = p == P::DESCRIPTION
+            // of a port not yet behind NAT; and the Command rows, whose
+            // table and clause make them present with what the port does.
+            let plain_optional = [P::DESCRIPTION, P::COMMAND, P::COMMAND_VALIDATION_RESULT]
+                .contains(&p)
                 || (p == P::BACNET_IP_GLOBAL_ADDRESS && row.presence_condition.is_none());
             assert_eq!(
                 row.conformance,

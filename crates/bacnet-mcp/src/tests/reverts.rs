@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use bacnet_tool::safety::desk::CHANGED;
-use bacnet_tool::safety::ledger::{Ledger, Origin, Place};
+use bacnet_tool::safety::ledger::{Ledger, Origin, Place, testing};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -40,8 +40,8 @@ pub(super) async fn recorded(
     writer: &Origin,
 ) -> u64 {
     let mut ledger = Ledger::open(dir).unwrap();
-    let id = ledger.begin(item, run_id(), "t", Place::default(), writer);
-    ledger.finish(id, Some(true), &[]);
+    let id = testing::begin(&mut ledger, item, run_id(), "t", Place::default(), writer);
+    testing::finish(&mut ledger, id, Some(true), &[]);
     ledger.save().unwrap();
     let value: f32 = item.value.text.parse().unwrap();
     command(lab, value, item.priority.unwrap()).await;

@@ -84,12 +84,11 @@ alloc = [
 # (`ObjectDatabase::lighting_blink_count`) for the server's
 # tests (#2924), and a claim token (`traits::ClaimToken::for_tests`)
 # for the wrapper forwarding tests, which lets any caller tell an object a
-# claim its database doesn't hold (#2882), and a claim past the BACnet/SC
-# ports' refusal of revision 24
-# (`ObjectDatabase::claim_past_sc_refusal_for_tests`, hidden) for the
-# server's PICS tests of the SC status rows (#2852). A backend in that mode
-# writes nothing to disk, so its state is lost when the process ends: never
-# enable this in a product build.
+# claim its database doesn't hold (#2882), and the Audit Log storage in
+# memory, with its faults and its image encoder, for the server's audit tests
+# and the journal fuzz target (#2921). A backend in memory writes nothing to
+# disk, so its state is lost when the process ends: never enable this in a
+# product build.
 test-support = ["std"]
 
 [package.metadata.docs.rs]
@@ -118,6 +117,8 @@ tracing = { workspace = true, optional = true }
 nix = { workspace = true, optional = true, features = ["fs", "user"] }
 
 [dev-dependencies]
+# `durable::publish_synced_by`, for the BACnet/SC port's storage tests.
+bacnet-types = { workspace = true, features = ["test-support"] }
 proptest.workspace = true
 
 # Its sweep drives event transitions through the objects' event reporting

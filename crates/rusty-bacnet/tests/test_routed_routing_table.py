@@ -1,4 +1,4 @@
-"""A shared endpoint queries a remote router and releases the query on cancellation."""
+"""A shared node queries a remote router and releases the query on cancellation."""
 import asyncio
 import unittest
 
@@ -8,9 +8,9 @@ from bvll_peer import RawPeer, bvll, mac
 
 class RoutedRoutingTableTests(unittest.IsolatedAsyncioTestCase):
     async def test_target_forms_and_missing_next_hop_diagnostic(self):
-        async with rb.BipEndpoint(2612, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.255.255.255") as endpoint:
-            client = await endpoint.client()
+        async with rb.BACnetNode.bip(2612, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.255.255.255") as endpoint:
+            client = endpoint.client
             with self.assertRaisesRegex(TypeError, "str, bytes, or RoutedTarget"):
                 client.routing_table(object())
             with self.assertRaisesRegex(rb.BacnetError, "explicit next hop") as caught:
@@ -21,16 +21,16 @@ class RoutedRoutingTableTests(unittest.IsolatedAsyncioTestCase):
         hop = RawPeer(lambda data, source: None)
         self.addCleanup(hop.close)
         target = rb.RoutedTarget(9, b"\x03", router=mac(hop.address))
-        async with rb.BipEndpoint(2612, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.255.255.255") as endpoint:
-            client = await endpoint.client()
+        async with rb.BACnetNode.bip(2612, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.255.255.255") as endpoint:
+            client = endpoint.client
             with self.assertRaises(rb.BacnetTimeoutError) as caught:
                 await asyncio.wait_for(client.routing_table(target, wait=0.2, total=1), 10)
             text = str(caught.exception)
             for words in ("network 9", "only on its own link", "next hop"):
                 self.assertIn(words, text)
 
-    async def test_endpoint_correlates_routed_acks_and_reuses_a_cancelled_query(self):
+    async def test_node_correlates_routed_acks_and_reuses_a_cancelled_query(self):
         arrivals = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -40,9 +40,9 @@ class RoutedRoutingTableTests(unittest.IsolatedAsyncioTestCase):
         hop = RawPeer(receive)
         self.addCleanup(hop.close)
         target = rb.RoutedTarget(9, b"\x03", router=mac(hop.address))
-        async with rb.BipEndpoint(2612, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.255.255.255") as endpoint:
-            client = await endpoint.client()
+        async with rb.BACnetNode.bip(2612, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.255.255.255") as endpoint:
+            client = endpoint.client
             address = await endpoint.local_address()
             # Original-Unicast-NPDU, DER, DNET 9, DADR 3, hop count 255,
             # Initialize-Routing-Table with zero entries.

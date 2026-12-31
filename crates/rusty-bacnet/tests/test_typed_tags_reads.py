@@ -6,7 +6,7 @@ import pickle
 import socket
 import unittest
 
-from rusty_bacnet import (BACnetClient, BipEndpoint, ObjectIdentifier, ObjectType,
+from rusty_bacnet import (BACnetClient, BACnetNode, ObjectIdentifier, ObjectType,
                          PropertyIdentifier, PropertyValue, ErrorClass, ErrorCode)
 
 OID = ObjectIdentifier(ObjectType.COLOR, 1)
@@ -21,15 +21,15 @@ TIME = bytes.fromhex("0a0074b40c223807")
 @asynccontextmanager
 async def reader(endpoint):
     if endpoint:
-        owner = BipEndpoint(device_instance=9101, interface="127.0.0.1",
-                            broadcast_address="127.0.0.1", port=0)
+        owner = BACnetNode.bip(device_instance=9101, interface="127.0.0.1",
+                               broadcast_address="127.0.0.1", port=0)
         await owner.start()
         try:
-            yield await owner.client()
+            yield owner.client
         finally:
             await owner.close()
     else:
-        async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
             yield client
 
 

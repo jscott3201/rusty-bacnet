@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, ObjectIdentifier, ObjectType,
+    BACnetClient, BACnetNode, BACnetServer, ObjectIdentifier, ObjectType,
     PropertyIdentifier as P, PropertyValue as V,
 )
 from port_retry import rerun_on_lost_port
@@ -34,17 +34,11 @@ def free_port():
 
 
 class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
-    def test_only_b_ip_takes_it(self):
-        with self.assertRaises(ValueError):
-            BACnetServer(1101, transport="ipv6", share_port_by_address=True)
-        with self.assertRaises(ValueError):
-            BACnetClient(transport="ipv6", share_port_by_address=True)
-
     async def test_the_wildcard_interface_refuses_it(self):
         # On port 0 too, so no free port has to be found for it (#3153).
         options = dict(interface="0.0.0.0", port=0, share_port_by_address=True)
-        for start in (BACnetServer(1102, **options).start, BipEndpoint(1103, **options).start,
-                      BACnetClient(**options).__aenter__):
+        for start in (BACnetServer.bip(1102, **options).start, BACnetNode.bip(1103, **options).start,
+                      BACnetClient.bip(**options).__aenter__):
             with self.subTest(start=start), \
                     self.assertRaisesRegex(Exception, "explicit interface address"):
                 await asyncio.wait_for(start(), 10)
@@ -55,13 +49,13 @@ class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
         # its broadcast address.
         options = dict(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
                        share_port_by_address=True)
-        server = BACnetServer(1120, device_name="Picked 0", **options)
+        server = BACnetServer.bip(1120, device_name="Picked 0", **options)
         ports = set()
         await asyncio.wait_for(server.start(), 10)
         try:
-            async with BipEndpoint(1121, device_name="Picked 1", **options) as endpoint, \
-                    BACnetClient(**options) as client:
-                for i, owner in enumerate((server, endpoint)):
+            async with BACnetNode.bip(1121, device_name="Picked 1", **options) as node, \
+                    BACnetClient.bip(**options) as client:
+                for i, owner in enumerate((server, node)):
                     address = await owner.local_address()
                     ip, port = address.split(":")
                     self.assertEqual(ip, "127.0.0.1")
@@ -94,14 +88,14 @@ class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
     async def share_a_port(self, addresses):
         port = free_port()
         servers = [
-            BACnetServer(1110 + i, device_name=f"Shared {i}", interface=ip, port=port,
-                         share_port_by_address=True)
+            BACnetServer.bip(1110 + i, device_name=f"Shared {i}", interface=ip, port=port,
+                             share_port_by_address=True)
             for i, ip in enumerate(addresses)
         ]
         for server in servers:
             await asyncio.wait_for(server.start(), 10)
         try:
-            async with BACnetClient(interface="0.0.0.0", port=0) as client:
+            async with BACnetClient.bip(interface="0.0.0.0", port=0) as client:
                 for i, ip in enumerate(addresses):
                     device = ObjectIdentifier(ObjectType.DEVICE, 1110 + i)
                     name = await asyncio.wait_for(

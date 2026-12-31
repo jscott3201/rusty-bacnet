@@ -4,6 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::counters::{add_len, bump};
 use crate::cov::{
     CovCounters, CovPolicy, CovRecipient, CovSample, CovSubscriptionKey, MultipleContextKey,
     SubscriberEndpoint,
@@ -201,14 +202,14 @@ impl CovTable {
         self.timing
     }
 
-    /// Counts since the last call: subscriptions created, cancelled, purged
-    /// and refused, and notifications [`evaluate`](super::evaluate()) cut
-    /// off at their input's budget. `subscriptions_active` is the live
-    /// count; the other notification fields stay zero.
+    /// The counts since the last call, which then start again from zero:
+    /// subscriptions created, cancelled, purged and refused, and
+    /// notifications [`evaluate`](super::evaluate()) cut off at their
+    /// input's budget; the other fields stay zero. Add them to your own
+    /// totals. The live subscriptions are [`len`](Self::len).
+    #[must_use = "the counts are gone once taken; add them to your totals"]
     pub fn take_counts(&mut self) -> CovCounters {
-        let mut counts = core::mem::take(&mut self.counts);
-        counts.subscriptions_active = self.subs.len() as u64;
-        counts
+        core::mem::take(&mut self.counts)
     }
 
     /// What mutations removed, replaced or fenced since the last call.
@@ -297,7 +298,7 @@ impl CovTable {
             }
         }
         if was_cancelled {
-            self.counts.subscriptions_cancelled += 1;
+            bump(&mut self.counts.subscriptions_cancelled);
         }
         true
     }
@@ -373,7 +374,7 @@ impl CovTable {
         for key in to_remove {
             purged += usize::from(self.remove_entry(&key, false));
         }
-        self.counts.subscriptions_purged += purged as u64;
+        add_len(&mut self.counts.subscriptions_purged, purged);
         // Outstanding reports here are all before their deadlines.
         for state in self.flights.values() {
             next_due = earliest([next_due, state.outstanding_deadline()]);
@@ -489,7 +490,6 @@ impl CovTable {
     /// exhaustion through it and
     /// [`set_generation_for_test`](Self::set_generation_for_test).
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub fn generation_for_test(&self) -> u64 {
         self.generation
     }
@@ -497,7 +497,6 @@ impl CovTable {
     /// Make `generation` the last generation issued. A test hook, see
     /// [`generation_for_test`](Self::generation_for_test).
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub fn set_generation_for_test(&mut self, generation: u64) {
         self.generation = generation;
     }

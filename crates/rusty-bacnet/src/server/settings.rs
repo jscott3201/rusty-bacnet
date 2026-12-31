@@ -4,7 +4,7 @@
 //! them, [`ServerKeywordArgs::parse`], and one place puts them on a Rust
 //! server builder, [`ServerSettings::apply`], so a constructor that takes
 //! the same keywords (the Python node's, the next step of #2617) reads
-//! them with the same names, defaults and refusals as `BACnetServer()`.
+//! them with the same names, defaults and refusals as `BACnetServer`.
 //!
 //! The keywords: `mutation_policy`, `dcc_password`, `dcc_policy`,
 //! `dcc_source_restriction`, `dcc_disable_rate_limit`, `reinit_password`,
@@ -83,7 +83,7 @@ pub(crate) struct ServerSettings {
 
 impl ServerKeywordArgs<'_, '_> {
     /// Check every keyword and read it into the settings, raising what
-    /// `BACnetServer()` raises: ValueError for a value out of range or a
+    /// `BACnetServer` raises: ValueError for a value out of range or a
     /// combination refused (a DCC policy without the password it needs, a
     /// password past 20 characters, a zero budget, `after_reinitialize`
     /// without `on_reinitialize`), TypeError for a dict key or value of the
@@ -104,8 +104,9 @@ impl ServerKeywordArgs<'_, '_> {
         )?;
         crate::reinitialize::password_limit("reinit_password", self.reinit_password.as_deref())?;
         let budgets = budgets(self.budgets)?;
-        let cov_policy = super::cov_policy::cov_policy(self.cov_policy)?;
-        let time_sync_policy = super::time_sync_policy::time_sync_policy(self.time_sync_policy)?;
+        let cov_policy = super::server_methods::cov_policy::cov_policy(self.cov_policy)?;
+        let time_sync_policy =
+            super::server_methods::time_sync_policy::time_sync_policy(self.time_sync_policy)?;
         let password_throttle =
             super::server_methods::password_throttle::password_throttle(self.password_throttle)?;
         let clock_zone = ClockConfig::new(self.utc_offset_minutes, self.daylight_savings)
@@ -131,7 +132,7 @@ impl ServerKeywordArgs<'_, '_> {
 
 impl Default for ServerSettings {
     /// The Rust server's defaults: what a server that was never given the
-    /// keywords runs with (an endpoint's server handle keeps these, unused).
+    /// keywords runs with.
     fn default() -> Self {
         Self {
             mutation: MutationSetting::default(),

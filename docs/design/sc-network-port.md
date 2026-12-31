@@ -1303,7 +1303,8 @@ amends it (and as ci amends it again from claim 27):
 | VALIDATE_CHANGES | Supported. Runs the checks of §6.5 step 3 on the pending values without activating, writes Command_Validation_Result, and returns Command to IDLE before the reply. Accepted while Changes_Pending is TRUE. |
 | IDLE | PROPERTY / VALUE_OUT_OF_RANGE |
 | A value that belongs to another network type (RENEW_FD_REGISTRATION, RESTART_SUBORDINATE_DISCOVERY, RENEW_DHCP, DISCONNECT) | PROPERTY / VALUE_OUT_OF_RANGE, as each value's entry asks |
-| DISCARD_CHANGES, RESTART_AUTONEGOTIATION, RESTART_PORT, GENERATE_CSR_FILE, proprietary values | PROPERTY / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED |
+| DISCARD_CHANGES, RESTART_AUTONEGOTIATION, RESTART_PORT, GENERATE_CSR_FILE | PROPERTY / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED |
+| A number the revision gives no meaning, proprietary values included | PROPERTY / VALUE_OUT_OF_RANGE (#3014; this note first had the row above) |
 | Any write while Command is not IDLE | OBJECT / BUSY; validation finishes under the guard before the reply, so a peer never sees it in practice |
 
 Writes of Command go through `authorize_mutation` and the decision of
@@ -2194,7 +2195,7 @@ change, so on a real link every call is refused as activation off.
 
 **For Python (the next PR).** The port API on `BACnetServer` through
 `py_async`, `sc_port_activation` readable, and a storage setter (§6.4's
-Python row also names an `sc_port_change_policy` keyword). Until 3b-4,
+Python row also names a `port_change_policy` keyword). Until 3b-4,
 a Python server runs only links that take no changes, so its calls are
 refused as activation off.
 
@@ -2594,8 +2595,8 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   policy from `ServerConfig::sc_port_change_decider`, which passes over
   one whose `ServerPolicy::decides_sc_port_changes` is false and any
   behind `MutationPolicy::DenyAll`.
-- *Python.* `BACnetServer` takes `sc_port_change_policy`,
-  `sc_certificate_storage` and `reconnect`, which it did not have: its
+- *Python.* `BACnetServer.sc` takes `port_change_policy`,
+  `certificate_storage` and `reconnect`, which it did not have: its
   link never redialled, so no activation could have worked. It now dials
   through `ScHubLink`, as a node does. `BACnetNode.sc` takes
   `port_change_policy` and `certificate_storage`. The callable gets an
@@ -2604,8 +2605,8 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   use is refused: without an SC port, on another link, on a silent node, a
   policy below 24, and a callable beside a `mutation_policy` that refuses
   every write. A second SC port at 24 is refused as it is added, since an
-  added object can't be removed. `ScEndpoint` stays at 23, with a message
-  that names `BACnetNode.sc`.
+  added object can't be removed. `ScEndpoint` stayed at 23, with a message
+  that named `BACnetNode.sc`, until #3192 removed it.
 - *Python reads the start's decision* with
   `BACnetServer.sc_port_activation()`, a dict; a node's server has it too.
 - *A port added late.* No publication reaches a port added to a database
@@ -2910,11 +2911,12 @@ cached per device, and raise only those to person-only.
   properties read, or a ReinitializeDevice from the TUI, has the device
   read again before its next File write; the Files it named before stay
   for a person only beside the new ones, so what the session knew only
-  ever adds Files. Of those properties only Operational_Certificate_File
-  is past the ledger's limit (4194303, #3332); Issuer_Certificate_Files and
-  Certificate_Signing_Request_File go through the desk, and over MCP with
-  a person's approval at an attached TUI, so a write to either clears
-  the device's entry too. A read that was out across such a change is
+  ever adds Files. The three references (Operational_Certificate_File,
+  Issuer_Certificate_Files and Certificate_Signing_Request_File) go
+  through the desk, and over MCP with a person's approval at an attached
+  TUI, so a write to any of them clears the device's entry too. The
+  ledger took no property above 4194303, the first of the three among
+  them, until #3332. A read that was out across such a change is
   kept as stale, merged with what was known: its Files stay for a person
   only, and the next write reads the device again. Past 1,024 devices a
   new one is read for each write.
@@ -3014,7 +3016,7 @@ same registration.
 
 | Surface | PR 1 | PR 2 | PR 3 |
 |---|---|---|---|
-| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on `BACnetServer`, unprefixed on `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
+| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `port_change_policy` (callable or `"deny_all"`, the default) and `certificate_storage` keywords on `BACnetServer.sc` and `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
 | CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
 | MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, a plan grant never covers a write whose tier comes from the object type, and File_Size to a File an SC port names is for a person only (§6.24) |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |

@@ -14,6 +14,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bacnet_time::Instant;
 
+use crate::counters::add_len;
+
 use super::{CovSubscriptionKey, DropReason, TimedChange, TimedHistories};
 
 /// Changes drained into one notification, and the untimestamped references
@@ -298,7 +300,8 @@ impl TimedHistories {
     /// their values fit no notification, so a later attempt would only fail
     /// again. They are evaluated again at their next fanout (#1066).
     pub fn forgo_untimed(&mut self, claim: &mut TimedClaim) {
-        self.counts.untimed_oversized += core::mem::take(&mut claim.untimed).len() as u64;
+        let forgone = core::mem::take(&mut claim.untimed).len();
+        add_len(&mut self.counts.untimed_oversized, forgone);
     }
 
     /// Count the changes `TimedClaim::split_values` found to hold a value

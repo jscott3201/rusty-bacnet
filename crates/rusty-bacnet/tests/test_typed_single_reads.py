@@ -172,15 +172,15 @@ class PeerSingleReadTests(unittest.IsolatedAsyncioTestCase):
 
 class NativeSingleReadTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1")
+        self.server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1")
         self.server.add_access_point(1, "Point")
         self.server.add_credential_data_input(1, "Reader", supported_formats=[(6, 2)])
         self.server.add_load_control(1, "Load")
         self.server.add_structured_view(1, "View")
         self.server.add_event_enrollment(1, "Enrollment")
         await self.server.start()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
         self.address = await self.server.local_address()
 

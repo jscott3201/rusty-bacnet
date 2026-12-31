@@ -23,7 +23,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let oid = monitored_object_identifier.to_rust();
         let process = subscriber_process_identifier;
 
@@ -65,7 +65,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let oid = monitored_object_identifier.to_rust();
         let process = subscriber_process_identifier;
 
@@ -117,7 +117,7 @@ impl BACnetClient {
         })?;
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let subscription = client::CovPropertySubscription {
             subscriber_process_identifier,
             monitored_object_identifier: monitored_object_identifier.to_rust(),
@@ -165,7 +165,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let (process, oid) = (
             subscriber_process_identifier,
             monitored_object_identifier.to_rust(),
@@ -228,7 +228,7 @@ impl BACnetClient {
         scope: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let range = device_range(low, high)?;
-        let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Has")?;
+        let scope = discovery_scope(scope.as_ref(), self.transport_type, "Who-Has")?;
         let inner = self.inner.clone();
         let object = WhoHasObject::Identifier(object_id.to_rust());
 
@@ -255,7 +255,7 @@ impl BACnetClient {
         scope: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let range = device_range(low, high)?;
-        let scope = discovery_scope(scope.as_ref(), &self.transport_type, "Who-Has")?;
+        let scope = discovery_scope(scope.as_ref(), self.transport_type, "Who-Has")?;
         let inner = self.inner.clone();
         let object = WhoHasObject::Name(name);
 
@@ -314,7 +314,7 @@ impl BACnetClient {
     /// U.1.3). This asks the node itself with a Virtual-Address-Resolution
     /// sent by unicast, up to three times a second apart (Clause U.5), unless
     /// the client already knows which VMAC is at that address. Needs a
-    /// started client with `transport="ipv6"`, else `RuntimeError`. Raises
+    /// started B/IPv6 client, else `RuntimeError`. Raises
     /// `BacnetTransportError` when nothing answers within three seconds or
     /// the node refuses.
     fn resolve_vmac<'py>(&self, py: Python<'py>, address: String) -> PyResult<Bound<'py, PyAny>> {
@@ -325,7 +325,7 @@ impl BACnetClient {
             let c = started(&inner).await?;
             let Some(AnyTransport::Bip6(transport)) = c.transport().link() else {
                 return Err(PyRuntimeError::new_err(
-                    "resolve_vmac needs a client with transport='ipv6'",
+                    "resolve_vmac needs a B/IPv6 client",
                 ));
             };
             let vmac = transport

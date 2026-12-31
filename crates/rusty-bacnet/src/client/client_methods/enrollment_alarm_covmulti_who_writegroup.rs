@@ -28,7 +28,7 @@ impl BACnetClient {
         notification_class_filter: Option<u32>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let af = acknowledgment_filter.to_rust();
         let es = event_state_filter.map(|e| e.to_rust());
         let et = event_type_filter.map(|e| e.to_rust());
@@ -99,7 +99,7 @@ impl BACnetClient {
         address: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         crate::py_async::future_into_py(py, async move {
             let mac = peers.parse(&address)?;
             let c = started(&inner).await?;
@@ -183,7 +183,7 @@ impl BACnetClient {
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             match address {
                 routed::Address::Local(address) => {
@@ -295,7 +295,7 @@ impl BACnetClient {
             write_group_broadcast(address.is_some(), network).map_err(PyValueError::new_err)?;
 
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let future = async move {
             match (broadcast, address) {
                 (Some(scope), _) => {

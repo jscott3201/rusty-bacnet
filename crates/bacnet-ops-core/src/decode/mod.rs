@@ -33,7 +33,6 @@
 pub mod frame;
 mod layers;
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 #[allow(
     clippy::unwrap_used,
     clippy::arithmetic_side_effects,

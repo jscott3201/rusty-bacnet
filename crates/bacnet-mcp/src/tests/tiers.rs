@@ -9,7 +9,7 @@
 use bacnet_objects::access_control::AccessDoorObject;
 use bacnet_objects::command::CommandObject;
 use bacnet_objects::schedule::ScheduleObject;
-use bacnet_tool::safety::ledger::{Ledger, Origin};
+use bacnet_tool::safety::ledger::{Ledger, Origin, testing};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -312,7 +312,14 @@ fn old_command_entry(dir: &std::path::Path) -> u64 {
     };
     let mut ledger = Ledger::open(dir).unwrap();
     let place = bacnet_tool::safety::ledger::Place::default();
-    let id = ledger.begin(&item, run_id(), "t", place, &Origin::mcp("tester"));
+    let id = testing::begin(
+        &mut ledger,
+        &item,
+        run_id(),
+        "t",
+        place,
+        &Origin::mcp("tester"),
+    );
     ledger.save().unwrap();
     id
 }

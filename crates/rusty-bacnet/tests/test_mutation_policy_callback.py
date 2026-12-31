@@ -61,7 +61,7 @@ class UnraisableCapture:
 
 class MutationCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def serve(self, policy, *extra):
-        server = BACnetServer(503101, interface="127.0.0.1", port=0, mutation_policy=policy)
+        server = BACnetServer.bip(503101, interface="127.0.0.1", port=0, mutation_policy=policy)
         server.add_analog_value(1, "AV-1")
         server.add_analog_value(2, "AV-2")
         for add in extra:
@@ -71,7 +71,7 @@ class MutationCallbackTests(unittest.IsolatedAsyncioTestCase):
         async def stop(node):
             await node.stop()
         self.addAsyncCleanup(stop, server)
-        client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await client.__aenter__()
         self.addAsyncCleanup(stop, client)
         return server, client, await server.local_address()
@@ -198,7 +198,7 @@ class MutationCallbackTests(unittest.IsolatedAsyncioTestCase):
 
         server, client, address = await self.serve(policy)
         self.addCleanup(release.set)
-        other = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        other = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await other.__aenter__()
 
         async def stop_other():
@@ -237,13 +237,13 @@ class MutationCallbackTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(name), UnraisableCapture() as capture:
                 with warnings.catch_warnings(record=True) as caught_warnings:
                     warnings.simplefilter("always")
-                    server = BACnetServer(503102, interface="127.0.0.1", port=0,
-                                          mutation_policy=policy)
+                    server = BACnetServer.bip(503102, interface="127.0.0.1", port=0,
+                                              mutation_policy=policy)
                     server.add_analog_value(1, "AV-1")
                     await server.start()
                     try:
-                        async with BACnetClient(interface="127.0.0.1", port=0,
-                                                apdu_timeout_ms=2000) as client:
+                        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                    apdu_timeout_ms=2000) as client:
                             address = await server.local_address()
                             async with asyncio.timeout(10):
                                 with self.assertRaises(BacnetProtocolError) as caught:

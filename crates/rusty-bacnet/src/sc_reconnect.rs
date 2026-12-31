@@ -4,7 +4,7 @@ use bacnet_transport::sc::ScReconnectConfig;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// Reconnect settings for a Python SC client.
+/// Reconnect settings for a Python BACnet/SC link.
 ///
 /// The native transport policy validates them: delays, with a maximum of
 /// at most 600,000 ms (ten minutes), and the one-second floor of unlimited
@@ -17,7 +17,7 @@ use pyo3::prelude::*;
     skip_from_py_object
 )]
 pub(crate) struct PyScReconnect {
-    /// Validated Rust policy copied into each configured client.
+    /// Validated Rust policy copied into each configured link.
     pub(crate) config: ScReconnectConfig,
 }
 
@@ -71,33 +71,24 @@ impl PyScReconnect {
     }
 }
 
-/// The `sc_failover_hub` and `sc_connect_timeout_ms` keywords (#1829), on
-/// `BACnetClient`, `ScEndpoint` (#1946) and, without the `prefix` the
-/// others give them (`"sc_"`), `BACnetNode.sc`: SC only, and a failover hub only
-/// with `reconnect`, since without reconnection the owner would never turn to
-/// it or come back. Each is refused with `ValueError` at construction, before
-/// any I/O.
+/// Check the `failover_hub` and `connect_timeout_ms` link keywords (#1829,
+/// #1946): a failover hub only with `reconnect`, since without reconnection
+/// the owner would never turn to it or come back. Each is refused with
+/// `ValueError` at construction, before any I/O.
 pub(crate) fn hub_options(
-    prefix: &str,
-    transport: &str,
     reconnect: bool,
     failover_hub: Option<&str>,
     connect_timeout_ms: Option<u64>,
 ) -> PyResult<()> {
-    if transport != "sc" && (failover_hub.is_some() || connect_timeout_ms.is_some()) {
-        return Err(PyValueError::new_err(format!(
-            "{prefix}failover_hub and {prefix}connect_timeout_ms apply only to transport='sc'"
-        )));
-    }
     if failover_hub.is_some() && !reconnect {
-        return Err(PyValueError::new_err(format!(
-            "{prefix}failover_hub requires reconnect=ScReconnect(...)"
-        )));
+        return Err(PyValueError::new_err(
+            "failover_hub requires reconnect=ScReconnect(...)",
+        ));
     }
     if connect_timeout_ms == Some(0) {
-        return Err(PyValueError::new_err(format!(
-            "{prefix}connect_timeout_ms must be at least 1"
-        )));
+        return Err(PyValueError::new_err(
+            "connect_timeout_ms must be at least 1",
+        ));
     }
     Ok(())
 }

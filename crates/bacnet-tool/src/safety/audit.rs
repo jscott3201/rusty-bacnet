@@ -265,7 +265,6 @@ fn torn(file: &mut File) -> std::io::Result<bool> {
 /// records asked for on this thread, on every platform, as a full disk
 /// would, with nothing written. Not a stable API.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod testing {
     use std::cell::{Cell, RefCell};
     use std::time::Duration;

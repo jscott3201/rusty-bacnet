@@ -3,6 +3,7 @@
 It runs in a thread on a blocking socket with a short timeout, since
 Windows' default event loop has no add_reader.
 """
+import asyncio
 import socket
 import struct
 import threading
@@ -16,6 +17,16 @@ def mac(address):
 
 def bvll(function, payload):
     return struct.pack(">BBH", 0x81, function, 4 + len(payload)) + payload
+
+
+async def recorded(check, seconds=5.0):
+    """Wait until ``check()`` holds of what a RawPeer's thread keeps, or
+    ``seconds`` have passed; the caller then asserts. For a datagram the
+    client waits for no answer to, such as the SegmentACK of a last segment:
+    its call can return before the thread has read that datagram."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not check() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
 
 
 class RawPeer:

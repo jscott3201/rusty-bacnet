@@ -73,7 +73,7 @@ def installed_stub_method(name: str) -> ast.FunctionDef:
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1_132_001,
         device_name="Access Control Runtime Inputs Test",
         interface="127.0.0.1",
@@ -223,7 +223,7 @@ class RuntimeInputLiveServerTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",

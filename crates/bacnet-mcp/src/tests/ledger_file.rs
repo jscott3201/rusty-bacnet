@@ -14,6 +14,8 @@ use super::reverts::ours;
 use super::writes::{answered, audit, call, one, slot, writes};
 use crate::policy::ArmMode;
 
+mod unrecordable;
+
 /// Spoil the ledger in `dir` with `edit` on its JSON; the bytes left.
 fn spoil(dir: &Path, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let path = dir.join(FILE);
@@ -120,7 +122,10 @@ async fn a_value_shows_as_its_bytes_whatever_the_file_says() {
     let message = asked["inputRequests"]["confirm"]["params"]["message"]
         .as_str()
         .unwrap_or_else(|| panic!("{asked}"));
-    assert!(message.contains(": 42.5 -> "), "{message}");
+    assert!(
+        message.contains("\n  before: 42.5\n  after:  NULL\n"),
+        "{message}"
+    );
     assert!(!message.contains("99"), "{message}");
     let listed = lab.agent.read("bacnet://ledger").await.unwrap();
     assert_eq!(listed["entries"][0]["written"], json!("42.5"), "{listed}");

@@ -1,6 +1,6 @@
 //! The server's COV telemetry atomics and its confirmed in-flight tracker.
 
-use bacnet_device_core::cov::{CovCounters, CovRecipient};
+use bacnet_device_core::cov::{CovCounters as CoreCounters, CovRecipient};
 use bacnet_types::sync::MutexExt;
 
 use std::collections::HashMap;
@@ -9,6 +9,63 @@ use std::sync::{Arc, Mutex};
 
 use bacnet_transport::warn_throttle::WarnThrottle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// The server's COV telemetry: totals since it started, and the live
+/// subscriptions ([`BACnetServer::cov_counters`](crate::server::BACnetServer::cov_counters)).
+/// The device core's type of the same name
+/// ([`bacnet_device_core::cov::CovCounters`]) holds what it counted since
+/// the counts were last taken, which the server adds up here.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CovCounters {
+    /// Number of currently active subscriptions.
+    pub subscriptions_active: u64,
+    /// Total number of subscriptions created.
+    pub subscriptions_created: u64,
+    /// Total number of subscriptions rejected due to per-peer quota.
+    pub subscriptions_rejected_quota: u64,
+    /// Total number of subscriptions rejected due to global or reserved capacity.
+    pub subscriptions_rejected_capacity: u64,
+    /// Total number of subscriptions rejected due to indefinite policy or quota.
+    pub subscriptions_rejected_indefinite: u64,
+    /// Total number of subscriptions explicitly cancelled.
+    pub subscriptions_cancelled: u64,
+    /// Total number of expired subscriptions purged.
+    pub subscriptions_purged: u64,
+    /// Total number of COV notifications sent (confirmed + unconfirmed).
+    pub notifications_sent: u64,
+    /// Total number of confirmed COV notifications sent.
+    pub notifications_confirmed: u64,
+    /// Total number of unconfirmed COV notifications sent.
+    pub notifications_unconfirmed: u64,
+    /// Total number of notification payload bytes sent.
+    pub notification_bytes_sent: u64,
+    /// Total number of notifications throttled due to per-event fanout or byte budget.
+    pub notifications_throttled_fanout: u64,
+    /// Total number of confirmed notifications a host held back because
+    /// their peer already had its limit in flight, each counted once: a
+    /// subscription held back at several changes counts several times but
+    /// waits once. The server's report goes, with the value then current,
+    /// once the peer has room, which may take more than one of the peer's
+    /// reports ending.
+    pub notifications_throttled_peer: u64,
+    /// Total number of pending timestamped COV-multiple changes discarded while
+    /// their reference stayed subscribed: evicted on overflow of the
+    /// per-context history bound, superseded by a newer delivered change when
+    /// an older notification failed, or, counted once per change, losing a
+    /// value too large for any notification to the subscriber even alone (the
+    /// rest of such a change still goes out). Changes split across several
+    /// notifications, one value per notification included, are not counted.
+    /// Only the first drop of each cause in a context logs a warning until the
+    /// context is admitted afresh, so this count is the running signal, for
+    /// instance for a subscriber whose maximum APDU cannot hold one timestamped
+    /// value.
+    pub timed_changes_dropped: u64,
+    /// Total number of times a COV-multiple report left out an untimestamped
+    /// reference because its values alone exceed one notification to the
+    /// subscriber. The value is not queued: the reference is evaluated again
+    /// at its next fanout, and each report that leaves it out counts once.
+    pub untimed_references_oversized: u64,
+}
 
 /// Atomic storage for COV telemetry counters.
 #[derive(Debug, Default)]
@@ -98,38 +155,54 @@ pub struct AtomicCovCounters {
 
 impl AtomicCovCounters {
     /// Add the counts a table mutation or evaluation reports (subscriptions,
-    /// and notifications cut off at their budget), and take its live count.
-    pub(crate) fn add(&self, counts: &CovCounters) {
+    /// and notifications cut off at their budget), and take the number of
+    /// subscriptions `active` after it.
+    pub(crate) fn add(&self, counts: &CoreCounters, active: usize) {
+        // Taken apart, so a new count can't be left out.
+        let CoreCounters {
+            subscriptions_created,
+            subscriptions_rejected_quota,
+            subscriptions_rejected_capacity,
+            subscriptions_rejected_indefinite,
+            subscriptions_cancelled,
+            subscriptions_purged,
+            notifications_throttled_fanout,
+            // The table makes none of these: the server counts what it sends
+            // where it sends it, and the histories' guard adds theirs.
+            notifications_sent: _,
+            notifications_confirmed: _,
+            notifications_unconfirmed: _,
+            notification_bytes_sent: _,
+            timed_changes_dropped: _,
+            untimed_references_oversized: _,
+        } = *counts;
         for (counter, count) in [
-            (&self.subscriptions_created, counts.subscriptions_created),
+            (&self.subscriptions_created, subscriptions_created),
             (
                 &self.subscriptions_rejected_quota,
-                counts.subscriptions_rejected_quota,
+                subscriptions_rejected_quota,
             ),
             (
                 &self.subscriptions_rejected_capacity,
-                counts.subscriptions_rejected_capacity,
+                subscriptions_rejected_capacity,
             ),
             (
                 &self.subscriptions_rejected_indefinite,
-                counts.subscriptions_rejected_indefinite,
+                subscriptions_rejected_indefinite,
             ),
-            (
-                &self.subscriptions_cancelled,
-                counts.subscriptions_cancelled,
-            ),
-            (&self.subscriptions_purged, counts.subscriptions_purged),
+            (&self.subscriptions_cancelled, subscriptions_cancelled),
+            (&self.subscriptions_purged, subscriptions_purged),
             (
                 &self.notifications_throttled_fanout,
-                counts.notifications_throttled_fanout,
+                notifications_throttled_fanout,
             ),
         ] {
             if count != 0 {
-                counter.fetch_add(count, Ordering::Relaxed);
+                counter.fetch_add(u64::from(count), Ordering::Relaxed);
             }
         }
         self.subscriptions_active
-            .store(counts.subscriptions_active, Ordering::Relaxed);
+            .store(active as u64, Ordering::Relaxed);
     }
 
     /// Return an instantaneous snapshot of all counters.

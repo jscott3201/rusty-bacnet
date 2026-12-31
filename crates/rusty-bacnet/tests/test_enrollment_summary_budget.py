@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer
 
 
 class EnrollmentSummaryConstructorTests(unittest.TestCase):
     def test_defaults_keyword_only_stub_and_positive_validation(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, default in [("enrollment_summary_max_objects", 4096),
                               ("enrollment_summary_max_service_ack_bytes", 16384)]:
             parameter = signature.parameters[name]
@@ -26,11 +27,9 @@ class EnrollmentSummaryConstructorTests(unittest.TestCase):
                                      (1 << 200, OverflowError), (1.5, TypeError)]:
                     with self.subTest(name=name, transport=transport, value=value):
                         with self.assertRaises(error):
-                            BACnetServer(123, transport=transport, **{name: value})
+                            on_link(BACnetServer, transport)(123, **{name: value})
                 positive: dict[str, Any] = {name: (1 << (8 * struct.calcsize("P"))) - 1}
-                BACnetServer(123, transport=transport, **positive,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **positive)
 
 
 class EnrollmentSummaryNativeTests(unittest.IsolatedAsyncioTestCase):
@@ -45,8 +44,8 @@ class EnrollmentSummaryNativeTests(unittest.IsolatedAsyncioTestCase):
             (1, {"enrollment_summary_max_service_ack_bytes": 13}, None),
             (1, {}, None),
         ]:
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", **policy)
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", **policy)
             server.add_notification_class(0, "NC")
             for instance in range(1, candidate + 1):
                 server.add_analog_input(instance, f"AI-{instance}")

@@ -72,10 +72,7 @@ fn only_an_ipv6_client_takes_bip6_vmacs() {
     for transport in ["bip", "sc", "mstp"] {
         let peers = PeerAddresses::for_transport(transport);
         let err = peers.parse("bip6:1234").unwrap_err().to_string();
-        assert!(
-            err.contains("bip6: addresses need transport='ipv6'"),
-            "{err}"
-        );
+        assert!(err.contains("bip6: addresses need a B/IPv6 link"), "{err}");
         // Other forms parse as before.
         assert_eq!(peers.parse("00:04:d2").unwrap(), [0x00, 0x04, 0xD2]);
         assert_eq!(peers.parse("7").unwrap(), [7]);

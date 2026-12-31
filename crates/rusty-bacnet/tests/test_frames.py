@@ -1,4 +1,4 @@
-"""Raw transport observation beside both endpoint roles, without another stack socket.
+"""Raw transport observation beside both node roles, without another stack socket.
 
 Each link writes ``local_address`` and ``peer`` in one form: socket addresses
 on B/IP and B/IPv6, the VMAC and the hub connection on SC. MS/TP has no
@@ -14,7 +14,7 @@ import time
 import unittest
 
 from port_retry import rerun_on_lost_port
-from rusty_bacnet import BACnetClient, BACnetServer, BipEndpoint, EnableDisable, Frame, FrameIterator
+from rusty_bacnet import BACnetClient, BACnetNode, BACnetServer, EnableDisable, Frame, FrameIterator
 from rusty_bacnet import ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue
 from sc_client_fixture import ClientScFixture
 from test_bip6_vmac import free_udp6_port, ipv6_loopback
@@ -22,7 +22,7 @@ from test_bip6_vmac import free_udp6_port, ipv6_loopback
 
 class FrameTests(unittest.IsolatedAsyncioTestCase):
     async def endpoint(self, instance=710):
-        endpoint = BipEndpoint(instance, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(instance, interface="127.0.0.1", port=0)
         await endpoint.start()
         async def close():
             await endpoint.close()
@@ -66,11 +66,11 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
     async def test_both_roles_work_on_the_observed_socket(self):
         endpoint = await self.endpoint()
         remote = await self.endpoint(711)
-        frames = await endpoint.frames()
+        frames = await endpoint.client.frames()
         self.assertIsInstance(frames, FrameIterator)
-        remote_frames = await remote.frames()
-        client = await endpoint.client()
-        other = await remote.client()
+        remote_frames = await remote.client.frames()
+        client = endpoint.client
+        other = remote.client
         oid = ObjectIdentifier(ObjectType.DEVICE, 711)
         own_oid = ObjectIdentifier(ObjectType.DEVICE, 710)
         before = time.monotonic(), time.time()
@@ -101,8 +101,8 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
         endpoint = await self.endpoint()
         address = await endpoint.local_address()
         peer = self.peer()
-        slow = await endpoint.frames(capacity=1)
-        witness = await endpoint.frames(capacity=8)
+        slow = await endpoint.client.frames(capacity=1)
+        witness = await endpoint.client.frames(capacity=8)
         for index in range(5):
             payload = b"malformed datagram " + bytes([index])
             await self.send(peer, address, payload)
@@ -133,7 +133,7 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_next_keeps_subscription_and_next_frame(self):
         endpoint = await self.endpoint()
-        frames = await endpoint.frames()
+        frames = await endpoint.client.frames()
         pending = asyncio.ensure_future(anext(frames))
         pending.cancel()
         with self.assertRaises(asyncio.CancelledError):
@@ -145,7 +145,7 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_wakes_multiple_pending_reads_and_is_idempotent(self):
         endpoint = await self.endpoint()
-        frames = await endpoint.frames()
+        frames = await endpoint.client.frames()
         pending = [asyncio.ensure_future(anext(frames)) for _ in range(3)]
         await frames.aclose()
         await frames.aclose()
@@ -153,20 +153,20 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(StopAsyncIteration):
                 await asyncio.wait_for(waiter, 10)
         # Observation close leaves both protocol roles alive.
-        server = await endpoint.server()
+        server = endpoint.server
         self.assertEqual(await server.comm_state(), EnableDisable.ENABLE)
 
-    async def test_endpoint_close_and_restart_keep_generations_separate(self):
+    async def test_node_close_and_restart_keep_generations_separate(self):
         endpoint = await self.endpoint()
-        frames = await endpoint.frames()
+        frames = await endpoint.client.frames()
         pending = asyncio.ensure_future(anext(frames))
         await endpoint.close()
         with self.assertRaises(StopAsyncIteration):
             await asyncio.wait_for(pending, 10)
         with self.assertRaises(RuntimeError):
-            await endpoint.frames()
+            await endpoint.client.frames()
         await endpoint.start()
-        fresh = await endpoint.frames()
+        fresh = await endpoint.client.frames()
         payload = b"new generation"
         await self.send(self.peer(), await endpoint.local_address(), payload)
         self.assertEqual((await self.next(fresh)).octets, payload)
@@ -174,9 +174,9 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
             await self.next(frames)
 
     async def test_owner_drop_wakes_observer_without_retaining_socket(self):
-        endpoint = BipEndpoint(713, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(713, interface="127.0.0.1", port=0)
         await endpoint.start()
-        frames = await endpoint.frames()
+        frames = await endpoint.client.frames()
         pending = asyncio.ensure_future(anext(frames))
         del endpoint
         gc.collect()
@@ -185,15 +185,15 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_standalone_client_stop_closes_iterator(self):
         endpoint = await self.endpoint()
-        served = await endpoint.frames()
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        served = await endpoint.client.frames()
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             frames = await client.frames()
             oid = ObjectIdentifier(ObjectType.DEVICE, 710)
             await client.read_property(await endpoint.local_address(), oid, PropertyIdentifier.OBJECT_IDENTIFIER)
             outgoing, incoming = await self.next(frames), await self.next(frames)
             self.assertEqual((outgoing.direction, incoming.direction), ("outbound", "inbound"))
             self.assertLessEqual(outgoing.monotonic, incoming.monotonic)
-            # The endpoint saw the request come from the client's own socket.
+            # The node saw the request come from the client's own socket.
             request = await self.next(served)
             self.assertEqual(request.direction, "inbound")
             for frame in (outgoing, incoming):
@@ -207,9 +207,9 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
             await client.frames()
 
     async def test_configuration_and_inactive_owners_refuse(self):
-        endpoint = BipEndpoint(714, interface="127.0.0.1", port=0)
-        client = BACnetClient(interface="127.0.0.1", port=0)
-        for owner in (endpoint, client):
+        endpoint = BACnetNode.bip(714, interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
+        for owner in (endpoint.client, client):
             for capacity in (0, 65537):
                 with self.assertRaises(ValueError):
                     owner.frames(capacity=capacity)
@@ -228,12 +228,11 @@ class Bip6FrameTests(unittest.IsolatedAsyncioTestCase):
         client_port = free_udp6_port()
         while client_port == server_port:
             client_port = free_udp6_port()
-        server = BACnetServer(1234, device_name="B/IPv6 frames", transport="ipv6",
-                              ipv6_interface="::1", port=server_port)
+        server = BACnetServer.ipv6(1234, device_name="B/IPv6 frames", interface="::1", port=server_port)
         await asyncio.wait_for(server.start(), 10)
         try:
-            async with BACnetClient(transport="ipv6", ipv6_interface="::1", port=client_port,
-                                    ipv6_device_instance=4321) as client:
+            async with BACnetClient.ipv6(interface="::1", port=client_port,
+                                         device_instance=4321) as client:
                 frames = await client.frames()
                 vmac = await asyncio.wait_for(client.resolve_vmac(f"[::1]:{server_port}"), 10)
                 value = await asyncio.wait_for(client.read_property(
@@ -266,7 +265,7 @@ class ScFrameTests(ClientScFixture):
         self.assertEqual({frame.direction for frame in observed}, {"outbound", "inbound"})
         for frame in observed:
             self.assertEqual(frame.link, "sc")
-            # The client's VMAC, as ScEndpoint.local_address writes one.
+            # The client's VMAC, as a node's local_address() writes one.
             self.assertEqual(frame.local_address, "02:00:00:00:00:02")
             self.assertEqual(frame.peer, "primary")
 

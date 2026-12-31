@@ -121,14 +121,15 @@ impl Caller for OneShot {
     }
 }
 
-/// A value cleaned for the terminal and cut to 80 characters, as the
-/// TUI's confirmation shows it.
-fn shown(text: &str) -> String {
+/// The columns a confirmation's value lines keep to: a terminal this wide
+/// or wider never wraps one, so no part of a value starts a line (#3002).
+const COLUMNS: usize = 80;
+
+/// A value cleaned for the terminal, as the TUI's confirmation shows it,
+/// and cut to the columns left after its label's.
+fn shown(text: &str, label: usize) -> String {
     let clean = crate::output::screen(text);
-    match clean.char_indices().nth(80) {
-        Some((cut, _)) => format!("{}…", &clean[..cut]),
-        None => clean,
-    }
+    crate::tui::ellipsize(&clean, COLUMNS.saturating_sub(label))
 }
 
 /// Plan `request`'s writes to `to`, confirm them by their tier through
@@ -193,6 +194,13 @@ pub(crate) async fn send<T: TransportPort + 'static>(
             let outcome = json!({ "result": "refused", "why": refusal.json() });
             let fields = json!({ "device": device, "outcome": outcome });
             refusal.audit = desk.try_record(&caller, "write", fields).await.err();
+            return Err(Box::new(refusal));
+        }
+        Err(Unplanned::Unrecordable { preview, why }) => {
+            let message = format!("{command} was refused: {why}; nothing was sent");
+            let mut refusal = blocked(command, message);
+            let unsent = desk.not_sent(&caller, &preview, &why).await;
+            refusal.audit = unsent.into_iter().find_map(|write| write.audit);
             return Err(Box::new(refusal));
         }
     };

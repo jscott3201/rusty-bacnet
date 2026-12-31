@@ -22,7 +22,7 @@ Large deployments may need to raise one or both limits explicitly.
 Python constructor settings are keyword-only on all transports:
 
 ```python
-server = BACnetServer(
+server = BACnetServer.bip(
     123,
     alarm_summary_max_objects=4096,
     alarm_summary_max_service_ack_bytes=16384,

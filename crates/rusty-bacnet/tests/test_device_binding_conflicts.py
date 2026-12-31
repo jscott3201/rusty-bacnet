@@ -18,7 +18,7 @@ class DeviceBindingConflictsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ast.unparse(method.returns), "Awaitable[int]")
 
     async def test_zero_at_start_and_refused_outside_a_run(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         with self.assertRaisesRegex(RuntimeError, "server not started"):
             await server.device_binding_conflicts()
         await server.start()

@@ -13,7 +13,7 @@
 //! `tracing` caches the answer in the callsite as an atomic `Interest`; a
 //! disabled event then costs one atomic load, or less when its level is above
 //! every logger's (the subscriber's level hint). `refresh_logging()`, and
-//! each client, server, hub or endpoint start, reads the configuration again
+//! each client, server, node or hub start, reads the configuration again
 //! and rebuilds those caches.
 //!
 //! **Thread safety.** An enabled event is formatted on the thread that emits
@@ -112,7 +112,7 @@ pub(crate) fn refresh_logging(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
-/// [`refresh_logging`] as a client, server, hub or endpoint starts, so that
+/// [`refresh_logging`] as a client, server, node or hub starts, so that
 /// levels configured after import take effect. A failure only goes to
 /// `sys.unraisablehook`: it must not stop the start.
 pub(crate) fn refresh_at_start(py: Python<'_>) {

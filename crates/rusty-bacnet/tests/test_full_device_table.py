@@ -8,7 +8,7 @@ station's answer it raises BacnetLookupError with the full table as the
 cause, and works with the router named, or once there is room.
 
 The client is a foreign device of a raw BBMD that is also the router, as in
-``test_endpoint_routed``, so its broadcasts can be read and answered.
+``test_node_routed``, so its broadcasts can be read and answered.
 """
 import asyncio
 import unittest
@@ -16,7 +16,7 @@ import unittest
 import rusty_bacnet as rb
 from bvll_peer import RawPeer, bvll
 from test_bip_modes import accepted_registration
-from test_endpoint_routed import AI_1, FAR, P, answer, finish, i_am, request_of
+from test_node_routed import AI_1, FAR, P, answer, finish, i_am, request_of
 
 FULL = 4096
 
@@ -52,7 +52,7 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
 
         self.peer = RawPeer(handle)
         self.addCleanup(self.peer.close)
-        self.client = rb.BACnetClient(
+        self.client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", apdu_timeout_ms=2000,
             foreign_device=rb.ForeignDevice(self.peer.address, ttl=60))
         await self.client.__aenter__()
@@ -244,7 +244,7 @@ class UnsentWhoIsTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_refused_who_is_is_not_called_a_dropped_answer(self):
         # A foreign device whose BBMD's name never resolves holds its first
         # broadcasts for good, and refuses the ones past its room for them.
-        client = rb.BACnetClient(
+        client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             foreign_device=rb.ForeignDevice("bbmd.invalid", ttl=60))
         await client.__aenter__()

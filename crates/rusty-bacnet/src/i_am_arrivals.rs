@@ -142,7 +142,7 @@ impl PyIAmArrival {
     fn timestamp(&self) -> f64 {
         self.timestamp.0
     }
-    /// The link's `transport=` token, as `Frame.link`.
+    /// The link's token, as `Frame.link`.
     #[getter]
     fn link(&self) -> &str {
         &self.link

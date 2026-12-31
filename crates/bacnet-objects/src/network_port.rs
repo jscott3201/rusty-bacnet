@@ -10,7 +10,8 @@
 //! either IP version. A BBMD's BDT and registration setting, and a foreign
 //! device's BBMD and time-to-live, are writable when the transport can
 //! change them, and wait for activation (`pending`), as is a B/IP port's
-//! multicast group (`multicast`).
+//! multicast group (`multicast`). From claim 24 such a port has a Command
+//! that checks or drops what waits (`command`).
 //! Other snapshots expose only the common application rows;
 //! they do not claim a complete transport-specific Ethernet or MS/TP profile.
 //! A BACnet/SC port's Network_Type and rows follow its device's claim
@@ -32,6 +33,7 @@ mod bip6_config;
 mod bip_config;
 mod bip_mode;
 pub(crate) mod certificate_file;
+mod command;
 mod ip_config;
 mod metadata;
 mod multicast;
@@ -85,8 +87,9 @@ pub struct NetworkPortObject {
     out_of_service: bool,
     reliability: Reliability,
     network_type: PortType,
-    /// The claim the database told the port last (22 until one does); only
-    /// a BACnet/SC port's Network_Type reads it.
+    /// The claim the database told the port last (22 until one does): a
+    /// BACnet/SC port's Network_Type and rows follow it, and a B/IP or
+    /// B/IPv6 port's Command rows.
     claimed: ProtocolRevision,
     network_number: NetworkNumber,
     mac_address: MacAddr,
@@ -104,6 +107,8 @@ pub struct NetworkPortObject {
     activation: bool,
     /// The B/IP multicast group the owner lends, and a written one waiting.
     multicast: multicast::Multicast,
+    /// What the port's Command rows keep.
+    commands: command::Commands,
     binding: alloc::sync::Weak<()>,
     /// A BACnet/SC port's profile, settings and live view; `None` for the
     /// other network types.
@@ -154,6 +159,7 @@ impl NetworkPortObject {
             pending: Default::default(),
             activation: false,
             multicast: Default::default(),
+            commands: Default::default(),
             binding: alloc::sync::Weak::new(),
             sc: None,
         })
@@ -216,6 +222,7 @@ impl NetworkPortObject {
             pending: Default::default(),
             activation: false,
             multicast: Default::default(),
+            commands: Default::default(),
             binding: alloc::sync::Weak::new(),
             sc: None,
         })
@@ -294,6 +301,9 @@ impl BACnetObject for NetworkPortObject {
                 if let Some(result) = self.read_multicast(property) {
                     return result;
                 }
+                if let Some(result) = self.read_command(property) {
+                    return result;
+                }
                 config
                     .read(property, array_index)
                     .or_else(|| self.pending_value(property))
@@ -328,6 +338,9 @@ impl BACnetObject for NetworkPortObject {
         if let Some(result) = self.write_multicast(property, array_index, &value) {
             return result;
         }
+        if let Some(result) = self.write_command(property, &value) {
+            return result;
+        }
         // Other configuration writes would need an activation owner (12.56)
         // this snapshot doesn't have. A BACnet/SC port's writable rows end
         // here too, whoever writes: they change only through a token
@@ -347,7 +360,12 @@ impl BACnetObject for NetworkPortObject {
         metadata::for_object(self)
     }
 
-    // The claim moves only a BACnet/SC port's Network_Type and rows.
+    fn timed(&mut self) -> Option<&mut dyn crate::traits::Timed> {
+        Some(self)
+    }
+
+    // The claim moves a BACnet/SC port's Network_Type and rows, and gives a
+    // B/IP or B/IPv6 port that takes changes its Command rows.
     fn tell_claim(
         &mut self,
         claimed: ProtocolRevision,
@@ -358,8 +376,18 @@ impl BACnetObject for NetworkPortObject {
     }
 }
 
+// The clock dates a B/IP or B/IPv6 port's verdict (`command`); a BACnet/SC
+// port's is handed the time by the database (`sc_change`).
+impl crate::traits::Timed for NetworkPortObject {
+    fn bind_clocks(&mut self, clocks: &crate::traits::Clocks) {
+        self.commands.clock = clocks.clock.clone();
+    }
+}
+
 #[cfg(test)]
 mod bip6_tests;
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod foreign_pending_tests;
 #[cfg(test)]

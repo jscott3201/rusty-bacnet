@@ -93,8 +93,8 @@ impl BACnetServer {
         self.push_pending(Box::new(obj))
     }
 
-    /// Add the server's BACnet/SC Network Port (#2852), for
-    /// `transport="sc"`: its VMAC is `sc_vmac`, and at start it is lent the
+    /// Add the server's BACnet/SC Network Port (#2852), on a BACnet/SC
+    /// link: its VMAC is the link's `vmac`, and at start it is lent the
     /// link's view, so its MAC_Address follows the VMAC the link connected
     /// with. The three certificate File keywords name the instances the
     /// port's certificate rows point at.
@@ -124,18 +124,11 @@ impl BACnetServer {
         hub: Option<PyRef<'_, crate::hub::PyScHub>>,
         hub_accept_uris: Option<Vec<String>>,
     ) -> PyResult<()> {
-        if self.transport_type != "sc" {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "add_sc_network_port requires transport=\"sc\"",
-            ));
-        }
-        let vmac = self
-            .sc_vmac
-            .as_deref()
-            .and_then(|octets| <[u8; 6]>::try_from(octets).ok())
-            .ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err("sc_vmac must be exactly 6 bytes")
-            })?;
+        let vmac = self.link.sc_vmac().ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(
+                "add_sc_network_port needs a BACnet/SC link: the server's is another",
+            )
+        })?;
         let mut profile = crate::sc_identity::port_profile(
             operational_certificate_file,
             issuer_certificate_files,

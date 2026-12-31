@@ -111,7 +111,6 @@ fn after_sync(path: &Path, synced: std::io::Result<Durability>) -> std::io::Resu
 /// thread's publishes or directory syncs, on every platform, as a full disk
 /// or a disk error would. Not a stable API.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod testing {
     use std::cell::{Cell, RefCell};
 

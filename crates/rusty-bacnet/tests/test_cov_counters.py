@@ -35,8 +35,8 @@ INDEFINITE_PER_PEER = 16
 
 class CovCountersTests(unittest.IsolatedAsyncioTestCase):
     async def test_subscriptions_notifications_rejection_and_cancel_move_their_fields(self):
-        server = BACnetServer(503_806, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(503_806, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "COV counters", present_value=10.0)
         target = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
         with self.assertRaisesRegex(RuntimeError, "^server not started$"):
@@ -45,8 +45,8 @@ class CovCountersTests(unittest.IsolatedAsyncioTestCase):
         try:
             expected = dict.fromkeys(FIELDS, 0)
             self.assertEqual(await server.cov_counters(), expected)
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1", apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1", apdu_timeout_ms=2000) as client:
                 notifications = asyncio.Queue()
                 iterator = await client.cov_notifications()
 

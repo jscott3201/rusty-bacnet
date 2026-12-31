@@ -33,7 +33,7 @@ class BatchResultTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, f"127.0.0.1:{peer.getsockname()[1]}")
                 for name in METHODS:
                     with self.subTest(method=name):
@@ -74,7 +74,7 @@ class BatchResultTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 [row] = await asyncio.wait_for(
                     client.read_property_from_devices(requests(METHODS[0], [9124])), 2)
                 self.assertIsInstance(row["error"], rb.BacnetLookupError)
@@ -90,7 +90,7 @@ class BatchResultTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, f"127.0.0.1:{peer.getsockname()[1]}")
                 task = asyncio.ensure_future(client.read_property_from_devices(requests(METHODS[0], [9123])))
                 try:
@@ -107,7 +107,7 @@ class BatchResultTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, f"127.0.0.1:{peer.getsockname()[1]}")
                 task = asyncio.ensure_future(client.read_property_multiple_from_devices([
                     (9123, [(OID, [(PID, None), (rb.PropertyIdentifier.OBJECT_NAME, None)])])]))
@@ -136,7 +136,7 @@ class BatchResultTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
-            async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, f"127.0.0.1:{peer.getsockname()[1]}")
                 task = asyncio.ensure_future(client.read_property_from_devices(requests(METHODS[0], [9123])))
                 try:
@@ -167,7 +167,7 @@ class BatchResultTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ast.unparse(decl.returns), f"Awaitable[list[{shape}]]")
 
     async def test_native_future_contract_matches_awaitable_stub(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             for method in METHODS:
                 with self.subTest(method=method):
                     future = getattr(client, method)([])

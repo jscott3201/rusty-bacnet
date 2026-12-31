@@ -26,7 +26,7 @@ class VirtualTerminalTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 operation = call(client, address)
                 packet, sender = await asyncio.wait_for(loop.sock_recvfrom(peer, 2048), 2)
                 self.assertEqual(packet[:2], b"\x81\x0a")
@@ -52,7 +52,7 @@ class VirtualTerminalTests(unittest.IsolatedAsyncioTestCase):
             lambda packet: complex_ack(packet, VT_OPEN, b"\x21\x00"),
         )
         self.assertEqual(payload, bytes.fromhex("910321ff"))
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             for bad in (256, -1):
                 with self.assertRaises(OverflowError):
                     await client.vt_open("127.0.0.1:47808", VTClass.DEFAULT_TERMINAL, bad)
@@ -99,7 +99,7 @@ class VirtualTerminalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload, bytes.fromhex("21012102"))
 
     async def test_vt_close_validates_synchronously_on_an_unstarted_client(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaises(ValueError):
             client.vt_close("invalid-address", [])
         for bad in (256, -1):
@@ -113,7 +113,7 @@ class VirtualTerminalTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 with self.assertRaises(ValueError):
                     await client.vt_close(address, [])
                 with self.assertRaises(TimeoutError):

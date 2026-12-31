@@ -25,8 +25,8 @@ use crate::tui::safety::{
 /// The lab's device instance.
 const LAB: u32 = 100;
 
-/// A Description of 56 characters naming item `n`: its value line wraps
-/// at 80 columns, and twenty of them fit one WritePropertyMultiple of the
+/// A Description of 56 characters naming item `n`: its value fills
+/// a line at 80 columns, and twenty of them fit one WritePropertyMultiple of the
 /// lab's 1476 octets.
 pub(super) fn long(n: u32) -> String {
     format!("item {n:02} {}", "x".repeat(48))

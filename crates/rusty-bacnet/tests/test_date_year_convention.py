@@ -75,7 +75,7 @@ class DateYearTests(unittest.IsolatedAsyncioTestCase):
         sock.bind(("127.0.0.1", 0))
         sock.setblocking(False)
         self.peer = Peer(sock)
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -158,8 +158,8 @@ class DateYearTests(unittest.IsolatedAsyncioTestCase):
 
 class LocalDateYearTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_written_date_reads_back_as_written(self) -> None:
-        server = BACnetServer(9501, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(9501, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_date_value(1, "DV-1")
         await server.start()
 

@@ -1,6 +1,5 @@
-//! The source Audit Reporter keywords (#2348, #2357): `BACnetNode` and
-//! `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take the same ones, each
-//! binding address in its link's format, or a Device behind a router as
+//! The source Audit Reporter keywords (#2348, #2357) of every `BACnetNode`
+//! constructor, each binding address in its link's format, or a Device behind a router as
 //! `"network:0xMAC[:one-station]"` or a `RoutedTarget` on any of them (#2371, #2738). They
 //! are parsed once at construction and kept for the rebuild at each start,
 //! as the object keywords are (#1867).
@@ -22,7 +21,7 @@ use pyo3::prelude::*;
 use crate::errors::to_py_err;
 use crate::types::{PyObjectIdentifier, PyRoutedTarget};
 
-/// The endpoint's link, with what its bindings are checked against.
+/// The node's link, with what its bindings are checked against.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AuditLink {
     /// IPv4 B/IP, with the configured broadcast address.

@@ -90,7 +90,7 @@ def list_serial_ports() -> list[str]
 ```
 
 List the serial ports the operating system reports, as names to pass as
-`serial_port=` for `transport="mstp"` (`/dev/ttyUSB0`,
+`serial_port=` for an MS/TP link (`/dev/ttyUSB0`,
 `/dev/cu.usbserial-1410`, `COM3`).
 
 macOS lists them through IOKit, Windows through SetupAPI and the registry,
@@ -115,7 +115,7 @@ stable. TRACE goes out at level 5, which importing `rusty_bacnet` names
 until the application configures logging.
 
 The bridge decides which events to forward from a copy of the levels,
-taken at import, whenever a client, server, hub or endpoint starts, and
+taken at import, whenever a client, server, node or hub starts, and
 by this function, so a disabled level never takes the GIL. Raised levels
 filter at delivery as well.
 
