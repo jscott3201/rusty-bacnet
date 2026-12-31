@@ -1,7 +1,6 @@
 ---
 section: Added
 ---
-- **Rust API:** `bacnet-mstp-core` has `EchoFilter`, the MS/TP echo filter,
-  with no allocator: the Tokio MS/TP transport and the simulator now run
-  this one filter, so a port that hears its own frames is filtered by the
-  same code in both (#2933).
+- **Rust API:** `bacnet-mstp-core` has `EchoFilter`, which drops the frames an
+  MS/TP port hears of its own, without an allocator. The Tokio MS/TP transport
+  runs it too (#2933).

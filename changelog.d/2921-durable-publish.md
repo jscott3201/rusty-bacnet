@@ -1,6 +1,7 @@
 ---
 section: Added
 ---
-- **Rust API:** `bacnet_types::durable` replaces a file whole through a synced temporary file and syncs its
-  directory. Object state, the BDT and multicast files, profiles, the ledger and MCP's files all save through
-  it, with one temporary name and one rule for a directory that can't be synced (#2921).
+- **Rust API:** `bacnet_types::durable` replaces a file whole and syncs it and
+  its directory. Object state, the BDT, profiles, the ledger and MCP's files
+  are saved through it; on Windows the rename is written through to the disk,
+  so they survive a power loss there too (#2921, #3078).
