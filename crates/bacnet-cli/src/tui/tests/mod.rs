@@ -64,6 +64,7 @@ mod cli_delete_object;
 mod cli_sc_cert;
 #[cfg(feature = "sc-tls")]
 mod cli_sc_cert_stage;
+mod cli_write_ledger;
 mod cli_write_refusals;
 mod cli_write_served;
 mod cli_writes;

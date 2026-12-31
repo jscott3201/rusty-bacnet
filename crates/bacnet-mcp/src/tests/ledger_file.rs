@@ -14,6 +14,8 @@ use super::reverts::ours;
 use super::writes::{answered, audit, call, one, slot, writes};
 use crate::policy::ArmMode;
 
+mod unrecordable;
+
 /// Spoil the ledger in `dir` with `edit` on its JSON; the bytes left.
 fn spoil(dir: &Path, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let path = dir.join(FILE);

@@ -27,7 +27,7 @@ use bacnet_ops::limits::RequestLimits;
 use bacnet_tool::class::Class;
 use bacnet_tool::safety::audit::Audit;
 use bacnet_tool::safety::certs::CertFiles;
-use bacnet_tool::safety::desk::{Caller, Desk, Sent, Waiting};
+use bacnet_tool::safety::desk::{Caller, Desk, Sent, Unplanned, Waiting};
 use bacnet_tool::safety::ledger::Origin;
 use bacnet_tool::safety::lock::lock;
 use bacnet_tool::safety::{item_json, run_id};
@@ -552,6 +552,9 @@ impl<'a> Runner<'a> {
                     .desk
                     .prepare(client, rate, &caller, &specs, batch, dangerous)
                     .await;
+                if let Err(Unplanned::Unrecordable { preview, why }) = &prepared {
+                    self.desk.not_sent(&caller, preview, why).await;
+                }
                 let event = match prepared {
                     Ok(preview) => SafetyEvent::Preview {
                         req,
