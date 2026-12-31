@@ -588,7 +588,7 @@ in a change of its own (#2930).
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `BACnetRouter(application="client")`, `application="client_and_server"` | `application=True` |
 | `BACnetServer(transport="router", router=r)`, alone or beside a `BACnetClient(transport="router", router=r)` | `BACnetNode.router(r, device_instance)`, with its objects on `node.server` and its requests from `node.client`; the router port's Network Ports from `node.server.add_bip_network_port(...)` |
-| `BACnetClient(transport=...)`, `BACnetServer(1, transport=...)` | the link's constructor: `BACnetClient.sc(...)`, `BACnetServer.sc(1, ...)`, with the keywords `BACnetNode.sc` takes (#2930) |
+| `BACnetClient(transport=...)`, `BACnetServer(1, transport=...)` | the link's constructor: `BACnetClient.sc(...)`, `BACnetServer.sc(1, ...)`, with the link keywords the node's constructor takes (#2930). On `.sc` neither takes the three certificate File keywords, and the client doesn't take `port_change_policy` and `certificate_storage` either |
 
 ## 10. Instruction counts
 

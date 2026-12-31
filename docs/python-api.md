@@ -9493,11 +9493,12 @@ order, since `network` takes an `int`.
 | `sc_hub=`, `sc_vmac=`, `sc_ca_cert=` and the other `sc_*` | `hub=`, `vmac=`, `ca_cert=` and so on: without the `sc_` |
 | `mstp_mac=`, `mstp_baud=` and the other `mstp_*` | `mac=`, `baud=` and so on: without the `mstp_` |
 | an SC UUID, credential, hub or VMAC left out: `ValueError` or `RuntimeError`, some at start | Python's `TypeError` for a missing keyword, at construction |
-| `sc_key_exchange=None`, `sc_peer_chain_limit=None`, `sc_hub_name_check=None`, `sc_authentication=None` | leave it out: the defaults are `"prefer-hybrid"`, `4`, `"required"` and `"any-supported"`, and `None` is a `TypeError` |
+| `sc_key_exchange=None`, `sc_peer_chain_limit=None`, `sc_hub_name_check=None`, `sc_authentication=None`, `sc_heartbeat_interval_ms=None`, `sc_heartbeat_timeout_ms=None` | leave it out: the defaults are the same, `"prefer-hybrid"`, `4`, `"required"`, `"any-supported"`, `30000` and `60000`, and `None` is a `TypeError` |
 | another link's keyword: a `ValueError`, or ignored | `TypeError` |
 | a bad `broadcast_address` or B/IPv6 interface: `RuntimeError` at start | `ValueError` at construction |
-| a bad MS/TP setting, SC heartbeat or VMAC length: refused at start | refused at construction, with the same exception type |
-| a TLS file that can't be read: `server.start()` raises as it is called | awaiting `server.start()` raises it |
+| a bad MS/TP setting or SC VMAC length: refused at start | refused at construction, with the same exception type |
+| an SC heartbeat out of range, or a zero or broadcast VMAC: `BacnetError` at start | `ValueError` at construction |
+| a TLS file that can't be read, or a serial port that can't be opened: `server.start()` raises as it is called | awaiting `server.start()` raises it |
 
 `BACnetServer.sc` gains `failover_hub` and `connect_timeout_ms`.
 
