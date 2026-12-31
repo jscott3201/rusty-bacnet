@@ -10,7 +10,7 @@ from rusty_bacnet import BACnetClient, BacnetError
 async def read_one(address: str, instance: int) -> None:
     # An ephemeral local port is suitable for this directed-read example.
     # This example does not validate broadcast discovery or COV delivery.
-    async with BACnetClient(port=0) as client:
+    async with BACnetClient.bip(port=0) as client:
         # A handle pinned to the address: making it sends nothing.
         device = await client.device(address)
         # "ai:1" is analog input 1; a read with no property is its present value.

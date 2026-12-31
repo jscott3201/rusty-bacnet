@@ -518,8 +518,8 @@ and a `timedelta` grammar beside it would be a second one.
 | Python keyword | Becomes |
 |---|---|
 | `apdu_timeout_ms`, `apdu_retries`, `apdu_segment_timeout_ms`, `min_request_interval_ms` | one `RequestSettings`, built in the binding by `Duration::from_millis` |
-| `sc_heartbeat_interval_ms`, `sc_heartbeat_timeout_ms`, `sc_connect_timeout_ms` | the SC link spec's `Duration`s |
-| `mstp_*_ms` | the MS/TP link spec's `Duration`s |
+| `heartbeat_interval_ms`, `heartbeat_timeout_ms`, `connect_timeout_ms` on `.sc` | the SC link spec's `Duration`s |
+| the `_ms` keywords of `.mstp` | the MS/TP link spec's `Duration`s |
 
 No Python signature changes in PR 4. Two of the new refusals are reachable
 from an integer of milliseconds (zero, and more than `u32::MAX`); for both

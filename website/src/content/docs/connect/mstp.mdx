@@ -13,7 +13,7 @@ MS/TP is a token-passing serial transport. Fast protocol code is useful, but it 
 
 ## Choose the supported surface
 
-The Python package supports `transport="mstp"` on `BACnetClient` and `BACnetServer`, and `BACnetNode.mstp(...)` for one device that both requests and responds; every release wheel includes it. Rust has the serial transport itself. The `bacnet` CLI joins a trunk as a master station with `--mstp PORT` and `--mstp-mac` (in the Linux release executables, or a source build with the `serial` feature), and `bacnet mstp-ports` lists the ports; the <a href={`${repository}/blob/v${release}/docs/CLI.md#mstp`}>CLI reference</a> has the flags, the Linux `dialout` group and the FTDI latency timer.
+The Python package has `BACnetClient.mstp(...)` and `BACnetServer.mstp(...)`, and `BACnetNode.mstp(...)` for one device that both requests and responds; every release wheel includes it. Rust has the serial transport itself. The `bacnet` CLI joins a trunk as a master station with `--mstp PORT` and `--mstp-mac` (in the Linux release executables, or a source build with the `serial` feature), and `bacnet mstp-ports` lists the ports; the <a href={`${repository}/blob/v${release}/docs/CLI.md#mstp`}>CLI reference</a> has the flags, the Linux `dialout` group and the FTDI latency timer.
 
 Treat Linux as the initial documentation/qualification lane. Serial path examples for macOS or Windows are not evidence that those platform/adapter combinations are qualified.
 
@@ -41,7 +41,7 @@ python examples/python/mstp_mini_device.py \
 
 Replace the serial path, MAC, baud, and device instance before connecting. The example's default baud is `38400`; it is not a universal setting for every trunk. The Python path accepts configured rates of 9600, 19200, 38400, 57600, 76800, and 115200; acceptance of a numeric setting does not establish a tested hardware matrix.
 
-The example passes `serial_port`, `mstp_baud`, `mstp_mac`, `mstp_max_master`, and `mstp_max_info_frames` to `BACnetServer`. The <a href={`${repository}/blob/v${release}/docs/python-api.md`}>Python API</a> documents the same options for `BACnetClient` and, without the `mstp_` prefix, for `BACnetNode.mstp(...)`, and the rest they all take: `mstp_extended_frames` (off by default) for NPDUs of up to 1497 octets, `mstp_echo` and `mstp_echo_grace_ms` for an adapter that hears its own frames, and `mstp_transmit_latency_pad_ms`, `mstp_usage_timeout_ms` and `mstp_reply_timeout_ms` for USB adapter latency (by default a 4 ms pad on Windows and none elsewhere, and 35 ms and 300 ms waits).
+The example passes `serial_port`, `baud`, `mac`, `max_master`, and `max_info_frames` to `BACnetServer.mstp`. The <a href={`${repository}/blob/v${release}/docs/python-api.md`}>Python API</a> documents the same options for `BACnetClient.mstp(...)` and `BACnetNode.mstp(...)`, and the rest they all take: `extended_frames` (off by default) for NPDUs of up to 1497 octets, `echo` and `echo_grace_ms` for an adapter that hears its own frames, and `transmit_latency_pad_ms`, `usage_timeout_ms` and `reply_timeout_ms` for USB adapter latency (by default a 4 ms pad on Windows and none elsewhere, and 35 ms and 300 ms waits).
 
 For one station that both serves and asks, `BACnetNode.mstp(...)` takes the same options without the `mstp_` before them:
 
@@ -69,7 +69,7 @@ The serial port opens when the node starts. Without `mutation_policy="read_only"
 
 Confirm stable discovery and a small property read with a peer. Then qualify under representative host and bus load. Record the operating system/kernel, adapter, driver, baud rate, station count, direction-control mode, and load conditions.
 
-On-wire timing measurements are more informative than an average Rust function duration. USB buffering and host scheduling can change when bytes reach the wire or application. Do not infer full Clause 9 behavior, extended-frame coverage (off unless `mstp_extended_frames=True`), segmented MS/TP behavior, or a combined client/server endpoint from one successful mini-device demonstration.
+On-wire timing measurements are more informative than an average Rust function duration. USB buffering and host scheduling can change when bytes reach the wire or application. Do not infer full Clause 9 behavior, extended-frame coverage (off unless `extended_frames=True`), segmented MS/TP behavior, or a combined client/server endpoint from one successful mini-device demonstration.
 
 ## Is a real-time kernel required?
 

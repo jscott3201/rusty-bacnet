@@ -421,8 +421,8 @@ everything that used what it deletes:**
   (`application_feed_tests.rs`) keep what is left of it, its back-pressure.
 - Python: `BACnetRouter(application=...)` is `application: bool = False`.
   `True` gives the application entity to one stack:
-  `BACnetNode.router(router, ...)`, or a `BACnetClient(transport="router",
-  router=...)`. The two strings and `BACnetServer(router=...)` are removed.
+  `BACnetNode.router(router, ...)`, or a `BACnetClient.router(router, ...)`
+  (#2930). The two strings and `BACnetServer(router=...)` are removed.
 - Website: `website/src/content/docs/integrate/router.mdx` and
   `website/tests/unit/server-router.test.mjs`, so the PR's merge gate
   includes Docs validation.
@@ -462,11 +462,10 @@ The stub spells every keyword out; `...` stands for the groups in §8.2.
 one of `device_instance` and `silent=True` is given, or the constructor
 raises ValueError.
 
-Each constructor takes only its link's keywords, without the `sc_`, `mstp_`
-and `ipv6_` prefixes the flat constructors need: inside `.sc(...)` the
-keyword is `hub`. A keyword of another link is a TypeError from Python
-itself, where `BACnetClient(transport="bip", sc_hub=...)` is refused at run
-time.
+Each constructor takes only its link's keywords, with no link prefix: inside
+`.sc(...)` the keyword is `hub`. A keyword of another link is a TypeError from
+Python itself. `BACnetClient` and `BACnetServer` read theirs from the same list
+(`link_keywords!`, #2930).
 
 `node.client` and `node.server` are attributes, the same two objects for
 the node's life:
@@ -531,12 +530,12 @@ the COV subscription services too.
 `BipEndpoint`, `ScEndpoint`, `MstpEndpoint` and `EndpointStatus` are removed
 in PR 12, with no alias. That PR moves the Python tests (about 210
 constructor calls), the docs and the website pages, and
-`test_endpoint_stub_parity.py` becomes a node parity test. The flat
-`BACnetClient(...)` and `BACnetServer(...)` constructors take the same
-per-link classmethods in PR 13 (#2930), reusing the link keyword groups
-`BACnetNode` defines, so Python users see one grammar. #2930 says the enum
-model (six `IntEnum` types beside about 21 classes with `from_raw` and
-`to_raw`) is settled in that change too, so PR 13 carries it.
+`test_endpoint_stub_parity.py` becomes a node parity test. `BACnetClient` and
+`BACnetServer` then took the same per-link classmethods (#2930), from the one
+list of each link's keywords `BACnetNode` reads, so Python users see one
+grammar; the flat constructors are gone, with no alias. The enum model (six
+`IntEnum` types beside about 21 classes with `from_raw` and `to_raw`) is settled
+in a change of its own (#2930).
 
 ## 9. Migration
 
@@ -589,6 +588,7 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `BACnetRouter(application="client")`, `application="client_and_server"` | `application=True` |
 | `BACnetServer(transport="router", router=r)`, alone or beside a `BACnetClient(transport="router", router=r)` | `BACnetNode.router(r, device_instance)`, with its objects on `node.server` and its requests from `node.client`; the router port's Network Ports from `node.server.add_bip_network_port(...)` |
+| `BACnetClient(transport=...)`, `BACnetServer(1, transport=...)` | the link's constructor: `BACnetClient.sc(...)`, `BACnetServer.sc(1, ...)`, with the keywords `BACnetNode.sc` takes (#2930) |
 
 ## 10. Instruction counts
 

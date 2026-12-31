@@ -18,9 +18,9 @@ async def main() -> int:
         return 2
     # The server answers only requests sent to 127.0.0.1. For a real
     # network, give the interface's address and its subnet broadcast.
-    server = BACnetServer(DEVICE_INSTANCE, "Example air handler",
-                          interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE_INSTANCE, device_name="Example air handler",
+                              interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Supply air temperature", units=62)  # degrees C
     server.add_binary_output(1, "Supply fan")
     await server.start()

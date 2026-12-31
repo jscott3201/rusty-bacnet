@@ -1884,7 +1884,7 @@ device's address isn't verified.
 
 `Bip6Transport::set_share_wildcard_port(true)` (the B/IPv6 client builder's
 `.share_wildcard_port(true)`, which sets `ClientConfig::share_wildcard_port`;
-Python's `share_wildcard_port=True` with `transport="ipv6"`; the CLI's
+Python's `share_wildcard_port=True` on a B/IPv6 link; the CLI's
 `--share-port` with `--ipv6`) keeps the old sharing, in normal and in
 foreign mode: the socket sets `SO_REUSEADDR`, so on Linux and Windows other
 sockets that set it can bind the port too. A datagram sent to a BACnet
@@ -3673,7 +3673,7 @@ octet. The transport must know, or it would take its own Token, heard back,
 for its successor using the token. Declare an echoing port with
 `with_echo(Echo::full())` on `TokioSerialPort` (or `LoopbackSerial`);
 `GpioDirectionPort` reports its inner port's setting, and the default is
-`Echo::None`. The Python bindings declare it with `mstp_echo=True` (see
+`Echo::None`. The Python bindings declare it with `echo=True` (see
 [MS/TP serial ports](python-api.md#mstp-serial-ports)).
 
 With `Echo::Full { grace }` the transport hunts for the frame it sent in the
@@ -13604,7 +13604,7 @@ only). This policy governs standalone-server mutations, and those of the
 full server an endpoint node with a server role runs (#2617); direct
 handler calls and trusted local writes stay outside it. Python exposes the
 same native policy through
-`BACnetServer(..., mutation_policy="permissive" | "read_only" | "deny_all" | callable)`, and
+`BACnetServer`'s `mutation_policy="permissive" | "read_only" | "deny_all" | callable`, and
 the endpoints take the same keyword for the full server each runs, which is
 read-only without one (#2617). See
 

@@ -75,8 +75,7 @@ When a start is refused once the node runs and its objects can't be
 given back, or the node doesn't stop, the error is a RuntimeError that
 says so, with the refusal as its `__cause__`.
 
-Each constructor takes its link's keywords without a link prefix
-(`hub`, not `sc_hub`), and a keyword of another link is a
+Each constructor takes its link's keywords, and a keyword of another link is a
 TypeError. The keywords every link shares:
 
 - The Device: `device_name`, `vendor_id`, `device_uuid`,
@@ -133,11 +132,11 @@ and without the Reporter the start does.
 `apdu_retries`, `apdu_segment_timeout_ms`,
 `min_request_interval_ms`, `queue_capacity` and, on a silent
 node, `max_apdu` as the largest answer its client accepts.
-- The server: every non-link keyword of `BACnetServer()`, with its
-name, default and refusals.
+- The server: every non-link keyword of `BACnetServer`'s
+constructors, with its name, default and refusals.
 - The client: `write_policy`, `resolve_scope`,
 `accept_complex_ack_for_simple_services` and the `watch_*`
-keywords, as `BACnetClient()` takes them.
+keywords, as `BACnetClient`'s constructors take them.
 
 On a silent node a Device keyword or a server keyword raises ValueError,
 even at its default value: it would have nothing to act on. So that the
@@ -145,9 +144,9 @@ node can tell, those with a default show it as `...` here; it is the
 default of the class the keyword comes from: `device_name="BACnet Device"`, `vendor_id=555`, `network_number=0`,
 `network_port_instance=1`, `protocol_revision=22` and
 `segmentation_supported=Segmentation.SEGMENTED_BOTH`, and the server
-keywords' as on `BACnetServer()`.
+keywords' as on `BACnetServer`'s constructors.
 
-The server's defaults are `BACnetServer()`'s: `mutation_policy` is
+The server's defaults are `BACnetServer`'s: `mutation_policy` is
 `"permissive"`, so peers may write, create and delete, and time
 synchronization is accepted. `mutation_policy="read_only"` denies
 writes, creates and deletes and leaves time synchronization to
@@ -379,9 +378,8 @@ def ipv6(
 A node on one B/IPv6 UDP socket on `interface`, an IPv6
 address. A node with a Device takes the VMAC its device instance
 gives it (Clause H.7.2); a silent node a random one.
-`share_wildcard_port` and `foreign_device` read as
-`BACnetClient(transport="ipv6")`'s keywords of the same names
-do.
+`share_wildcard_port` and `foreign_device` read as on
+`BACnetClient.ipv6`.
 
 ### BACnetNode.sc
 
@@ -488,13 +486,8 @@ node, and a node with a Device has it as the Device's UUID.
 `ca_cert`, `client_cert` and `client_key` are PEM file paths,
 read at each start, never here.
 
-The other link keywords read as `BACnetClient`'s with `sc_`
-before the name do: `heartbeat_interval_ms`,
-`heartbeat_timeout_ms`, `failover_hub` (needs `reconnect`),
-`connect_timeout_ms`, `key_exchange`, `peer_chain_limit`,
-`hub_name_check`, `hub_key_pins`, `authentication`,
-`npdu_per_origin_limit` and `control_rate_limit`; `reconnect`
-has the same name there.
+The other link keywords, `heartbeat_interval_ms` to
+`control_rate_limit`, read as on `BACnetClient.sc`.
 
 `operational_certificate_file`, `issuer_certificate_files` and
 `certificate_signing_request_file` name the File instances the
@@ -506,15 +499,14 @@ so a silent node refuses them with ValueError. That port reports the
 VMAC the link connected with as its MAC\_Address, which a hub's
 duplicate refusal can change (#2852).
 
-`port_change_policy` and `certificate_storage` (#2852) are
-`BACnetServer`'s `sc_port_change_policy` and
-`sc_certificate_storage`, for the Device's Network Port, which the
+`port_change_policy` and `certificate_storage` (#2852) read as
+on `BACnetServer.sc`, for the Device's Network Port, which the
 node has without a call; a silent node refuses them too.
 
 `protocol_revision=24` lets peers change the port's certificates,
 so `start()` refuses it with BacnetError, before it dials the hub,
 without `certificate_storage`, `on_reinitialize`, `reconnect` or
-another of the pieces `BACnetServer` lists there.
+another of the pieces `BACnetServer.sc` lists there.
 `registered_network_port` raises ValueError: only the B/IP and
 B/IPv6 constructors register one.
 
@@ -719,7 +711,7 @@ The node is on each of the router's networks, at the router's own
 address there, and its Device is the router's. A local broadcast,
 such as its I-Am, goes to each of them, isolated ports included, and
 an answer goes back on the network its request came from. Name a
-peer by its network, as on `BACnetClient(transport="router")`: a
+peer by its network, as on `BACnetClient.router(router)`: a
 discovered device, `"5:1234"` or a `RoutedTarget`. An `ip:port`
 names no one of the networks, and a request to it raises
 BacnetError.

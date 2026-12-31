@@ -69,16 +69,16 @@ async def round_trip(rb):
     pv, name = rb.PropertyIdentifier.PRESENT_VALUE, rb.PropertyIdentifier.OBJECT_NAME
     ai = rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT, 1)
     av = rb.ObjectIdentifier(rb.ObjectType.ANALOG_VALUE, 2)
-    server = rb.BACnetServer(DEVICE, "Release smoke test", interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1")
+    server = rb.BACnetServer.bip(DEVICE, device_name="Release smoke test", interface="127.0.0.1", port=0,
+                                 broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Zone temperature", units=62, present_value=22.5)
     server.add_analog_value(2, "Setpoint", units=62)
     await asyncio.wait_for(server.start(), 10)
     try:
         address = await asyncio.wait_for(server.local_address(), 10)
         print(f"server listening at {address}")
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                 apdu_timeout_ms=3000)
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                     apdu_timeout_ms=3000)
         async with client:
             value = await asyncio.wait_for(client.read_property(address, ai, pv), 10)
             print(f"ReadProperty AI 1 present value: {value.value}")

@@ -27,7 +27,7 @@ async def change_values(server: BACnetServer) -> None:
 
 
 async def main():
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Example HVAC Controller",
         interface="127.0.0.1",
@@ -42,8 +42,8 @@ async def main():
 
     # Every watch of this client takes one-minute subscriptions unless it
     # names its own; watches with equal settings share their subscriptions.
-    async with BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                            watch_lifetime_ms=60_000) as client:
+    async with BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                watch_lifetime_ms=60_000) as client:
         # A handle made from the device's instance follows it: a watch of it
         # moves with the device once its own reads find it at a new address.
         # One made from an address (`client.device(address)`) watches there.

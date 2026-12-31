@@ -32,6 +32,10 @@ HAS_MODULE = importlib.util.find_spec("rusty_bacnet") is not None
 NETWORK_WORDS = re.compile(r"\b(?:asyncio|await|async)\b|\.start\(")
 
 
+# The constructors of BACnetClient, BACnetServer and BACnetNode.
+LINKS = ("bip", "ipv6", "sc", "mstp", "router")
+
+
 def api_problems(source: str) -> list[str]:
     """What in a Python block doesn't match the installed ``rusty_bacnet``:
     an imported name it lacks, a call of an imported class whose arguments
@@ -51,9 +55,15 @@ def api_problems(source: str) -> list[str]:
                     problems.append(f"rusty_bacnet has no {alias.name}")
 
     def made(value: ast.AST) -> object | None:
-        """The imported class `value` calls, if it calls one."""
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-            return imported.get(value.func.id)
+        """The imported class `value` makes, called itself or by its link's
+        constructor (`BACnetClient.bip(...)`)."""
+        if not isinstance(value, ast.Call):
+            return None
+        func = value.func
+        if isinstance(func, ast.Name):
+            return imported.get(func.id)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.attr in LINKS:
+            return imported.get(func.value.id)
         return None
 
     for node in ast.walk(tree):
@@ -83,8 +93,15 @@ def api_problems(source: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = node.func
-            if isinstance(func, ast.Name) and func.id in imported:
+            if isinstance(func, ast.Name) and hasattr(imported.get(func.id), "bip"):
+                problems.append(f"{func.id} is made by its link's constructor")
+            elif isinstance(func, ast.Name) and func.id in imported:
                 bind(imported[func.id], node, False, func.id)
+            elif (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                  and func.value.id in imported and func.attr in LINKS):
+                constructor = getattr(imported[func.value.id], func.attr, None)
+                if constructor is not None:  # A name it lacks is reported below.
+                    bind(constructor, node, False, f"{func.value.id}.{func.attr}")
             elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in instances:
                 cls = instances[func.value.id]
                 method = getattr(cls, func.attr, None)
@@ -130,7 +147,9 @@ class PythonBlocks(unittest.TestCase):
             (good.replace("ForeignDevice\n", "ForeignDevise\n", 1), "ForeignDevise"),
             (good.replace("client.foreign_registration()", "client.foreign_registrations()"), "foreign_registrations"),
             (good.replace("discover(wait=3.0)", "discover(wait_ms=3000)"), "BACnetClient.discover"),
-            (good.replace('BACnetClient(port=0', 'BACnetClient(prot=0'), "BACnetClient"),
+            (good.replace('BACnetClient.bip(port=0', 'BACnetClient.bip(prot=0'), "BACnetClient.bip"),
+            (good.replace('BACnetClient.bip(', 'BACnetClient('), "its link's constructor"),
+            (good.replace('BACnetClient.bip(', 'BACnetClient.ipv6('), "BACnetClient.ipv6"),
         ):
             with self.subTest(needle=needle):
                 self.assertNotEqual(bad, good)
