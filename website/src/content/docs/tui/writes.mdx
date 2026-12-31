@@ -40,7 +40,7 @@ Before every write the TUI reads the object's priority array, Present_Value, Rel
 - the old and new value of the slot or property, each on its own line after its label, `now:` and `writes:`;
 - whether Present_Value will change, with its value now and after. A write at a lower priority than the one in control won't change it.
 
-A value too long for its line is cut and ends in `…`. If the two values look the same only because they were cut, a line above them says that they differ.
+A value too long for its line is cut and ends in `…`. If two values that differ look the same, because they were cut or by a character that draws nothing, a line above them says that they differ.
 
 A preview lists every write it sends, in the order they are sent: an agent's revert lists its changes newest first, each a WriteProperty of its own. A preview longer than the screen, such as a long `writem` batch or an agent's batch of up to 20 writes, is split into pages: `PgDn` and `PgUp` move between them, and the line above the keys says which page you are on. What the write is and the keys stay in view on every page. A confirmation covers only what you were shown, so Enter, `y` or the typed instance sends only once every page has been on screen whole (you can type the instance before then). Until then the page line says how many pages you have seen, and if a write not yet shown doesn't fit on the screen it says so: enlarge the terminal.
 

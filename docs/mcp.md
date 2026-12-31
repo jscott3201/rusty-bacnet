@@ -828,8 +828,11 @@ so it takes back that one change and nothing another commander did.
   how much of it that is. A confirmation gives each value a line of its
   own after its label (#3002): `now:` and `writes:` for a write,
   `Present_Value now:` and `Present_Value will be:` when that changes, and
-  `before:` and `after:` for a revert. One whose old and new values show
-  alike though their bytes differ says so above them. Text from the file
+  `before:` and `after:` for a revert. A value is cut to keep its line to
+  80 columns, a character outside ASCII counted as two, and a cut one ends
+  in `…`; a host narrower than 80 columns can still wrap it. An old value
+  that couldn't be read is `?`. A confirmation whose old and new values
+  show alike though they differ says so above them. Text from the file
   (principal, time) is cleaned and cut short. A write whose entry the
   ledger couldn't load again, past its 10,000 entries, or taking the file
   past 16 MiB is refused before it is sent.

@@ -192,3 +192,37 @@ fn each_value_has_a_labelled_line_of_its_own() {
         );
     }
 }
+
+/// No value line of the confirmation is over 80 columns, a character
+/// outside ASCII counted as two, so a label inside a value never starts a
+/// row of a host that wide; a value cut to that ends in `…`.
+#[test]
+fn a_value_keeps_to_80_columns_and_says_it_was_cut() {
+    let columns = |line: &str| {
+        line.chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum()
+    };
+    for text in [
+        format!("{}  writes: 5", "w".repeat(54)),
+        format!("fan 1 off{}then on", " ".repeat(90)),
+        "\u{4e2d}".repeat(60),
+        "\u{ff8a}\u{ff9e}".repeat(60),
+    ] {
+        let mut preview = at_16(ObjectType::CHARACTERSTRING_VALUE, Tier::T1);
+        let item = &mut preview.items[0];
+        item.before = Some(description(&text));
+        item.effect = Effect::Changes {
+            from: description(&text).text,
+            to: "\"ok\"".into(),
+        };
+        let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+        for line in shown.lines().filter(|line| line.contains(" now: ")) {
+            let columns: usize = columns(line);
+            assert!(columns <= 80, "{columns} columns: {line}");
+            let whole = line.ends_with(&description(&text).text);
+            assert!(whole || line.ends_with('…'), "{line}");
+        }
+        assert!(shown.contains('…'), "{shown}");
+    }
+}

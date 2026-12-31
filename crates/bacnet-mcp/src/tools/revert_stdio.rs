@@ -36,6 +36,7 @@ use super::write_task::{hand_off, open};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::{PlanGrant, Workspace};
+use crate::untrusted::on_a_line;
 use crate::writes::{
     Approval, ClientElicitation, McpCaller, Sending, Via, needs_verified, outside_plan,
 };
@@ -191,14 +192,14 @@ fn message(entries: &[Entry], style: AddressStyle) -> String {
             .as_ref()
             .map_or_else(|| "where it is found".into(), |at| at.styled(style));
         let undo = entry.undo();
-        let shown = |text: &str| crate::untrusted::clean(text, 80).0;
+        let shown = |text: &str| on_a_line(text, text::REVERT[0].len());
         message.push_str(&format!("- {} at {at}\n", entry.label()));
         if (undo.as_ref()).is_some_and(|undo| text::differs_unshown(&entry.written, undo, shown)) {
             message.push_str(&format!("  note: {}\n", text::DIFFERS_UNSHOWN));
         }
         let to = undo.as_ref().map_or("?", |undo| undo.text.as_str());
         let values = [entry.written.text.as_str(), to];
-        for line in text::pair(text::REVERT, values, |text, _| shown(text)) {
+        for line in text::pair(text::REVERT, values, on_a_line) {
             message.push_str(&line);
             message.push('\n');
         }

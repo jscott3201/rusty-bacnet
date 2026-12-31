@@ -42,6 +42,34 @@ pub(crate) fn clean(text: &str, cap: usize) -> (String, bool) {
     }
 }
 
+/// The columns a confirmation's value lines keep to: a host this wide or
+/// wider never wraps one (#3002).
+const COLUMNS: usize = 80;
+
+/// `text` cleaned for a confirmation's line, after a label of `label`
+/// columns: cut to what is left of [`COLUMNS`], ending in `…` when cut. A
+/// character outside ASCII counts as two columns, the most a host draws
+/// one in, since this crate knows no character widths.
+pub(crate) fn on_a_line(text: &str, label: usize) -> String {
+    let width = |ch: char| if ch.is_ascii() { 1 } else { 2 };
+    let room = COLUMNS.saturating_sub(label);
+    // One more than fits, so that the cut below sees there was more.
+    let (cleaned, _) = clean(text, COLUMNS + 1);
+    if cleaned.chars().map(width).sum::<usize>() <= room {
+        return cleaned;
+    }
+    let mut used = width('…');
+    let mut cut: String = cleaned
+        .chars()
+        .take_while(|ch| {
+            used += width(*ch);
+            used <= room
+        })
+        .collect();
+    cut.push('…');
+    cut
+}
+
 /// The table of [`hidden`] characters, for the tests.
 #[cfg(test)]
 pub(crate) use bacnet_types::text::HIDDEN;

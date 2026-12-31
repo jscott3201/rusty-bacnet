@@ -252,6 +252,17 @@ fn each_value_has_a_labelled_line_of_its_own() {
     }
 }
 
+/// A value that would run past 80 columns is cut to them and ends in `…`,
+/// so a label inside it never starts a row of a host that wide.
+#[test]
+fn a_value_keeps_to_80_columns_and_says_it_was_cut() {
+    let mut change = entry(1, (1, 28), None, (Some("73006161"), "73006162"));
+    change.written.text = format!("\"{}  after:  5\"", "w".repeat(68));
+    let shown = message(&[change], AddressStyle::Bip);
+    let cut = format!("  before: \"{}…", "w".repeat(67));
+    assert_eq!(shown.lines().nth(2), Some(cut.as_str()), "{shown}");
+}
+
 /// A plan grant that ends after the call looked, before its task takes the
 /// workspace's lock: every entry is left, each recorded as `plan-spent`,
 /// and the result is a body saying so (a write in the same case is refused
