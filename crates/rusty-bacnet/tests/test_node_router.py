@@ -286,6 +286,30 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
         peer = await self.peer(port)
         self.assertAlmostEqual((await peer.read_property(port.address, AI0, PV)).value, 42.25)
 
+    async def test_a_forwarders_port_filter_names_the_routers_ports(self):
+        # A router's ports are 1 to n, in the order it was given them
+        # (#3379). Port 0 is that of a device with one network port.
+        router = router_on(1, 5)
+        ports = await self.started(router)
+        refused = hosted(router)
+        refused.server.add_notification_forwarder(7, "Forwarder", port_filter=[(0, True)])
+        with self.assertRaisesRegex(rb.BacnetError, "Notification Forwarder 7: on a router "
+                                                    "its Port_Filter.*Port IDs 1 to 2"):
+            await refused.start()
+        self.assertTrue(holds_ai0(refused))
+        # The refused start left the router's port to this one.
+        owner = hosted(router)
+        owner.server.add_notification_forwarder(1, "Filled in")
+        owner.server.add_notification_forwarder(2, "Given", port_filter=[(2, True), (1, False)])
+        await self.run_node(owner)
+        peer = await self.peer(ports[0])
+        for instance, expected in ((1, [(1, True), (2, True)]), (2, [(2, True), (1, False)])):
+            with self.subTest(instance=instance):
+                read = await peer.read_property(
+                    ports[0].address, ObjectIdentifier(ObjectType.NOTIFICATION_FORWARDER, instance),
+                    P.PORT_FILTER)
+                self.assertEqual(read.value, expected)
+
     async def test_the_router_forwards_on_after_its_node(self):
         router = router_on(1, 5)
         ports = await self.started(router)
