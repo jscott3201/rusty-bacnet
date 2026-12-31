@@ -269,6 +269,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The tests of the watch hub compute for hours of paused time: unoptimized,
+# the longest took a minute on a Linux runner of CI, and one was stopped at the
+# limit of two (#3323). At level 1 the crate's tests run in 278 s instead of
+# 563 on four cores, and the longest that computes in 12 s instead of 30; the
+# build from scratch takes 164 s instead of 90 (December 2026, aarch64). Only
+# builds of tests get this. Debug assertions and overflow checks stay on.
+[profile.test.package.bacnet-ops]
+opt-level = 1
+
 # The firmware link test's images (#1626, #1635), which
 # scripts/ci/check-firmware-link.sh builds for bare-metal targets with
 # `--profile firmware` and checks against firmware/link/size-budget.toml.
