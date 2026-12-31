@@ -32,10 +32,10 @@
 //! after [`AGAIN`].
 //!
 //! **The first reading** goes in such a gap too, after the first poll that is
-//! answered, if no poll within a minute asks for the time and no subscription
-//! had it read. So it does if that poll was failed or too large only with the
-//! time, as the device may give it alone. The polls stay without it then, until
-//! the hour is over.
+//! answered, if that didn't bring the time and no subscription had it read. So
+//! it does if that poll was failed or too large only with the time, as the
+//! device may give it alone. The polls stay without it then, until the hour is
+//! over.
 //!
 //! **Set aside**, it costs no poll the request that would fail again, and is
 //! read alone for a cue ([`cues`](super::cues)), and an hour after its last
@@ -57,6 +57,7 @@ use super::super::super::ToldBy;
 use super::super::super::jobs::time::{self, InPoll};
 use super::super::identity::Checked;
 use super::super::{Device, Done, Job};
+use super::First;
 use crate::client::REMEMBERED_FOR;
 use crate::client::tries::Attempts;
 use crate::limits::charged;
@@ -267,7 +268,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// ask for it otherwise, or a cue waits for it, or to find whether it
     /// moves by itself still. The first time, that is now.
     pub(in crate::watch::device) fn time_due(&self) -> Option<Instant> {
-        if self.restarts.first {
+        if self.restarts.first == First::Due {
             return self.watched().map(|_| Instant::now());
         }
         let due = self.restarts.answers.due()?;
@@ -279,7 +280,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// The job that reads the time alone in the gap after a poll.
     pub(in crate::watch::device) fn time_job(&mut self) -> Option<Job> {
         let instance = self.watched()?;
-        if self.restarts.first {
+        if self.restarts.first == First::Due {
             // If it is lost, it goes again as for any cue.
             self.restarts.cues.own();
         }

@@ -283,8 +283,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let every = self.inner.options.poll_every;
         self.schedule.ended(now, every);
         let unreachable = polled.unreachable();
-        let answered = (!polled.rows.is_empty() || polled.answered.is_some()) && unproven.is_none();
-        if answered {
+        if (!polled.rows.is_empty() || polled.answered.is_some()) && unproven.is_none() {
             self.answered();
         }
         let found = polled.found.take();
@@ -406,7 +405,7 @@ impl<T: TransportPort + 'static> Device<T> {
             && let Some(error) = stopped
         {
             self.went_silent(&error);
-        } else if answered && there == Some(true) {
+        } else {
             self.time_unlearnt(unfit);
         }
     }

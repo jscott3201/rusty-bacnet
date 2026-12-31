@@ -64,16 +64,26 @@ pub(in crate::watch) use known::Known;
 use known::Says;
 use reading::Reading;
 
+/// The first reading of the time since the points were last given up, which a
+/// restart is told from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum First {
+    /// Nothing asked for it yet.
+    #[default]
+    Unasked,
+    /// It goes in the gap after a poll.
+    Due,
+    /// It was taken, or asked for alone.
+    Asked,
+}
+
 /// What a scheduler knows of its device's restarts.
 #[derive(Debug, Default)]
 pub(super) struct Restarts {
     /// The time of each instance that points name here.
     known: BTreeMap<u32, Known>,
-    /// It was read since the points were last given up, or asked for alone:
-    /// at the first subscription, or after the first poll without it.
-    learnt: bool,
-    /// That is still to go, in the gap after a poll.
-    first: bool,
+    /// Whether it was read since the points were last given up.
+    first: First,
     /// How the device answers for it.
     answers: Answers,
     /// What has it read alone.
@@ -127,22 +137,22 @@ impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn restart_learnt(&mut self) {
         let restarts = &mut self.restarts;
         restarts.subscribed.get_or_insert_with(Instant::now);
-        if !std::mem::replace(&mut restarts.learnt, true) {
+        if restarts.first == First::Unasked {
+            restarts.first = First::Asked;
             self.learn_time();
         }
     }
 
-    /// A poll was answered and is taken in. If it left the time unknown, and
-    /// the next will too, that is read alone once, in the gap after it, for the
-    /// first restart to be told from it (#3343). A cue that waits has it read as
-    /// well. Left out, it waits for the hourly read, but not where the poll was
-    /// only `unfit` with it: the device may give it alone.
+    /// A poll is taken in that found the device there. If it left the time
+    /// unknown, that is read alone once, in the gap after it, for the first
+    /// restart to be told from it (#3343). A cue that waits has it read as well. Left out, it waits
+    /// for the hourly read, but not where the poll was only `unfit` with it: the
+    /// device may give it alone.
     pub(super) fn time_unlearnt(&mut self, unfit: bool) {
         let Restarts { answers, cues, .. } = &self.restarts;
         let goes = unfit || (answers.serve_cues() && !cues.any());
-        let unknown = !self.restarts.learnt && self.watched().is_some();
-        if goes && unknown && !self.asks_time_soon(Instant::now()) {
-            (self.restarts.learnt, self.restarts.first) = (true, true);
+        if goes && self.restarts.first == First::Unasked && self.watched().is_some() {
+            self.restarts.first = First::Due;
         }
     }
 
@@ -198,7 +208,7 @@ impl<T: TransportPort + 'static> Device<T> {
         probed: Option<Probed<u32>>,
     ) {
         self.restarts.cues.read();
-        self.restarts.first = false;
+        self.restarts.first = First::Asked;
         if matches!(time, Restart::NoDevice | Restart::Absent | Restart::At(_)) {
             self.restarts.cues.served();
         }
@@ -266,7 +276,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let now = Reading::of(raw);
         let names = |row: &Row| row.shared.identity() == Some(instance);
         let restarts = &mut self.restarts;
-        (restarts.learnt, restarts.first) = (true, false);
+        restarts.first = First::Asked;
         // As many as the points name, whatever the device calls itself.
         let rows = &self.rows;
         restarts.known.retain(|known, _| {

@@ -233,7 +233,7 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Whether a poll that will ask for the time is due within [`SOON`] of
     /// `now`.
-    pub(super) fn asks_time_soon(&self, now: Instant) -> bool {
+    fn asks_time_soon(&self, now: Instant) -> bool {
         let next = || self.next_poll(now).filter(|next| *next <= now + SOON);
         !self.line.is_silent()
             && self.asks_time()
