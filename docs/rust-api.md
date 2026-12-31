@@ -15235,8 +15235,11 @@ the client fails to send is asked again, and is no refusal by the device.
 
 Every call fails with `OpsError` (`#[non_exhaustive]`): `Parse { what,
 input, reason }` for text that names nothing this client can address,
-`UnknownDevice { target }` (also a B/IPv6 node that doesn't say its VMAC),
+`UnknownDevice { target, asked }` (also a B/IPv6 node that doesn't say its
+VMAC; `asked` is where the last Who-Is for it went unanswered),
 `Ambiguous { instance, candidates }` (the addresses as `DeviceAddress`),
+`NotConfirmed`, `TableFull` and `NoRoomForRoute` for a device that can't be
+placed for certain (see `Client::device` above),
 `Unreachable { device, source }` for a timeout, a link failure (a
 transaction state machine's TSM_TIMEOUT abort included) or a router's
 network reject (`Error::NetworkRejected`, after which a following `Device`
@@ -15250,7 +15253,10 @@ object again, or saying more remain with no new object), and
 `NoPriorityArray { device, object, relinquished }` ([writes and
 priorities](#writes-and-priorities)). `Together(TogetherError)` is a
 request held back from the ones [kept together](#requests-kept-together),
-with nothing sent.
+with nothing sent. `ObjectList { index, total, source }` is an Object_List
+that failed at one element, `Watch(WatchError)` a watch that couldn't be made or
+changed, `ScPort(ScPortFault)` a step on a BACnet/SC port's certificates, and
+`Tls(ScTlsConfigError)` (feature `sc-tls`) TLS material a configuration refused.
 `error.unreachable()`, `error.timed_out()` and `error.remote()` answer the
 usual questions. Its text is the low-level error's, and its `source()` that
 error's own source, so a printed chain names each cause once.
@@ -15362,7 +15368,8 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Unreachable` for it while the hub looks for its device, and one that names
   its instance with the address until that device is back), `Unconfirmed` (the
   device there doesn't say which it is, or whether it is the one named),
-  `Capped` (the
+  `ForeignSender { sender }` (its notifications name another device as their
+  sender, so the point is polled), `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's
   own increment) or `Silent` (a check read found the subscription silent);
@@ -16376,7 +16383,7 @@ row constants.
 |---|---|
 | `Hub::new(..) -> Result<Hub, String>`, subscriber ranges handed out in turn, wrapping after 256 hubs made | `Result<Hub, WatchError>` (`Settings`, `NoRuntime`, `Hubs`); the next range no live hub holds, going round, given back once the hub is gone (#2561) |
 | `watch::Point { device: u32, .. }`, `Copy` | `watch::Point { device: DeviceAddress, .. }`, `Clone`, from `Device::point`; entries, schedulers and subscription targets key on the address, never an instance lookup |
-| `watch::Point { device: DeviceAddress, .. }` | `watch::Point { device: Target, .. }`: `Binding::At(address)`, or `Binding::Follows { instance, network }`, which the hub follows; `Device::point` picks by the handle (#2795) |
+| `watch::Point { device: DeviceAddress, .. }` | `watch::Point { device: Binding, .. }`: `Binding::At(address)`, or `Binding::Follows { instance, network }`, which the hub follows; `Device::point` picks by the handle (#2795) |
 | a following handle's points pinned at its address, given up with `Why::Moved` | following its instance: `Update::{at, instance, moved}`, `Snapshot::moved`, `Lease::at` |
 | a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); a routed device's path is #2823; a new handle is placed only where a device answered as its instance (#2795, #2824) |
 | `watch::{Hub, Lease, Changes, Snapshot, Samples, Sample, WatchOptions, Reads, Backoff, Fallback, MissingDevice, Lifetime, HubStats, renewal_margin, first, POINT_PROPERTIES, MISSING, MIN_POLL, POLL_FLOOR, MAX_ROWS, MAX_SAMPLES}` | the same names under `watch::hub` |
@@ -16435,8 +16442,8 @@ a checked 1 to 16 (`Priority::new(8)?`, `"8".parse()`, constants such as
   (`priority`), who holds it (`Occupancy::{NotCommandable, Empty, Held,
   Unknown}`), what the write replaces (`before`), the `Effect` on
   Present_Value (`Changes { from, to }`, `Unchanged { held_by }` when a
-  stronger slot keeps control, or `Unknown` when the device wouldn't give
-  the slots), the `PriorityView`, and `denied` when the policy would
+  stronger slot keeps control, `NotPresentValue` for a write to another
+  property, or `Unknown` when the device wouldn't give the slots), the `PriorityView`, and `denied` when the policy would
   refuse it.
 
 The client's `WritePolicy` refuses priorities 1, 2, 5 and 6 by default
@@ -16516,7 +16523,7 @@ And where that network has no rate of its own, it also has its turn at the
 places that units owe, as a request elsewhere does. On a network with a rate of
 its own it can still wait until a long unit, there or elsewhere, is through and
 all that it owes is paid, and such requests pile up if they come more often than
-units begin there (#3297).
+units begin there (#3318).
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the
@@ -16649,8 +16656,7 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   [the order of the requests](#the-order-of-the-requests).
 - **The wait for the first request** can be long among many units, and isn't
   part of the longest time. The documentation of `Device::together` gives
-  numbers and the cases that take longest, one of them without an end
-  (#3290). A timeout of your own around the call limits it, and has to leave
+  numbers and the cases that take longest. A timeout of your own around the call limits it, and has to leave
   room for it. That timeout alone doesn't tell whether something was sent: note
   inside the future, just before its write, that it got there.
 - **A long unit behind a router** makes requests to other networks wait after it
@@ -17153,8 +17159,8 @@ shown as `ROUTER/NETWORK`.
   default as a `RoutedPathStatus` (`max_npdu`, `source` as
   `RoutedPathLimitSource`, the configured and learned values, and
   `below_minimum_reject_seen`), with `too_long_reject_drops`,
-  `below_minimum_reject_drops` and `off_path_answer_drops` (answers refused
-  for the path they came by, #2831). `status(&path)` reads one path, the default
+  `below_minimum_reject_drops`, `off_path_answer_drops` (answers refused
+  for the path they came by, #2831) and `network_number_disagreements` (#2826). `status(&path)` reads one path, the default
   `bacnet_ops::client::DEFAULT_ROUTED_PATH_MAX_NPDU` (228 octets, the
   low-level client's `bacnet_client::client::DEFAULT_ROUTED_PATH_MAX_NPDU`)
   when it is not listed. It serializes with `source` as `default`,
