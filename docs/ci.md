@@ -2218,7 +2218,8 @@ them.
 Cargo Audit checks the whole workspace lockfile, fails on vulnerabilities and
 reports the one accepted maintenance warning. Cargo Deny is the gate; any
 exception it takes is scoped to named parents and expires.
-Review the exception by **2026-12-19 UTC**.
+Review the exception by **2027-01-31 UTC**. Last reviewed on 2026-12-31, before
+the 0.17.0 release: `console-subscriber` 0.5.0 is still the newest release.
 
 - **humantime (RUSTSEC-2026-0542)**. The stress-test benchmark uses
   `console-subscriber` 0.5.0 for its optional Tokio Console support.
