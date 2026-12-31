@@ -1636,7 +1636,7 @@ codecs of `bacnet-services`, which read their fields with the encoding
 crate's tag and value readers. The object crate's fuzz crate,
 `crates/bacnet-objects/fuzz`, shares its restore check with the crate's
 own corruption test: both build `crates/bacnet-objects/tests/support/restore.rs`.
-Its main targets run the file backends in their in-memory mode (the hidden
+Its main targets run the file backends in their in-memory mode (the
 `test-support` feature of `bacnet-objects`, not a stable API): the same
 load, slot selection, decode, encode and save code, with the octets in
 memory, so no input touches the file system (#2233). Each has a `*_file`
