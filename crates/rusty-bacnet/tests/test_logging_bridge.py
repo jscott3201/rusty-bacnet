@@ -44,9 +44,9 @@ CHILD = textwrap.dedent("""
     from rusty_bacnet import BACnetServer
 
     def make_server():
-        return BACnetServer(device_instance=1725, device_name="child",
-                            interface="127.0.0.1", port=0,
-                            broadcast_address="127.0.0.1")
+        return BACnetServer.bip(device_instance=1725, device_name="child",
+                                interface="127.0.0.1", port=0,
+                                broadcast_address="127.0.0.1")
 
     async def send(server, datagram):
         host, port = (await server.local_address()).rsplit(":", 1)
@@ -64,7 +64,7 @@ def run_child(body: str) -> subprocess.CompletedProcess:
 
 
 def make_server(instance: int = 1724) -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=instance,
         device_name="Logging Bridge Test",
         interface="127.0.0.1",

@@ -49,8 +49,8 @@ class SegmentedAnswerWindowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_first_segment_is_acknowledged_at_once(self):
         self.assertEqual(len(PARTS), 10)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       apdu_timeout_ms=2000) as client:
             name = await asyncio.wait_for(
                 client.read_property(self.peer.address, AI_1,
                                      rb.PropertyIdentifier.OBJECT_NAME), 30)

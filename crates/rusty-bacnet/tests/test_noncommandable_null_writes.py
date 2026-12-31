@@ -46,7 +46,7 @@ UNCHANGED: list[tuple[ObjectIdentifier, PropertyIdentifier, int | None]] = [
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
     server.add_access_rights(1, "Rights", positive_access_rules=[{"enable": False}])
     server.add_access_credential(1, "Credential")
     server.add_analog_value(1, "AV-1")
@@ -66,7 +66,7 @@ class NoncommandableNullTests(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:

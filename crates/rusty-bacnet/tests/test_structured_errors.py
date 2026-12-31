@@ -65,7 +65,7 @@ class StructuredErrorTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 error = await self.raised(
                     peer,
                     client.create_object(

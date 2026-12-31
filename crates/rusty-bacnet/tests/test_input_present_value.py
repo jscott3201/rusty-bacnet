@@ -52,7 +52,7 @@ def annotation_text(annotation: ast.expr | None) -> str:
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=503_001,
         device_name="Input Present Value Artifact Test",
         interface="127.0.0.1",
@@ -127,7 +127,7 @@ class InputPresentValueArtifactTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",
@@ -272,7 +272,7 @@ class InputPresentValueArtifactTests(unittest.TestCase):
     async def _return_registered_inputs(self) -> None:
         """The value a builder is given is the application's reading. An Input
         added without one has none, so the client's value stays (#3156)."""
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=503_002,
             device_name="Registered Inputs",
             interface="127.0.0.1",

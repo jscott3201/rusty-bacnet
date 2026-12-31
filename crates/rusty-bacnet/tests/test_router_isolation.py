@@ -58,7 +58,7 @@ class IsolatedPortRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cleanup, self.router.close)
         self.ports = await self.router.ports()
 
-        self.server = rb.BACnetServer(271601, interface="127.0.0.1", port=0)
+        self.server = rb.BACnetServer.bip(271601, interface="127.0.0.1", port=0)
         self.server.add_analog_input(0, "Network 1 temperature", 62, 21.5)
         await self.server.start()
         self.addAsyncCleanup(self.cleanup, self.server.stop)
@@ -66,7 +66,7 @@ class IsolatedPortRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.node = RawPeer(lambda data, source: ())
         self.addCleanup(self.node.close)
 
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=250)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=250)
         await self.client.__aenter__()
         self.addAsyncCleanup(self.cleanup, self.client.stop)
         self.reports = await self.client.network_reports()

@@ -64,8 +64,8 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.local = await self.endpoint.local_address()
 
     async def server(self, instance, **options):
-        server = rb.BACnetServer(instance, interface="127.0.0.1", port=0,
-                                 broadcast_address="127.0.0.1", **options)
+        server = rb.BACnetServer.bip(instance, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1", **options)
         server.add_analog_input(1, f"AI of {instance}", 62, float(instance))
         await asyncio.wait_for(server.start(), 10)
         self.addAsyncCleanup(finish, server.stop)
@@ -94,8 +94,8 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         raw_peer = RawPeer(raw)
         self.addCleanup(raw_peer.close)
         client = self.endpoint.client
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1") as other:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1") as other:
             served = [other.read_property(self.local, AI_1, P.PRESENT_VALUE) for _ in range(5)]
             asked = [client.read_property(peer_address, AI_1, P.PRESENT_VALUE) for _ in range(5)]
             raw_read = client.read_property(raw_peer.address, AI_1, P.PRESENT_VALUE)
@@ -135,7 +135,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await client.who_is(low=TWIN, high=TWIN))
 
     async def test_file_reads_keep_short_and_empty_blocks_and_empty_records(self):
-        server = rb.BACnetServer(PEER, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        server = rb.BACnetServer.bip(PEER, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         server.add_file(1, "Stream")
         server.set_file_data(1, b"0123456789")
         server.add_file(2, "Records")
@@ -284,8 +284,8 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
             while (await self.endpoint.status())["active_leases"]:
                 await asyncio.sleep(0.01)
         device = rb.ObjectIdentifier(O.DEVICE, ENDPOINT)
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1") as other:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1") as other:
             self.assertEqual(await other.read_property(self.local, device, P.OBJECT_NAME),
                              rb.PropertyValue.character_string("Scanner"))
         _, peer_address = await self.server(PEER)
@@ -340,8 +340,8 @@ class AuditedNodeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        sink = rb.BACnetServer(SINK, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1")
+        sink = rb.BACnetServer.bip(SINK, interface="127.0.0.1", port=0,
+                                   broadcast_address="127.0.0.1")
         sink.add_audit_log(1, "sink", str(Path(directory.name) / "audit"), buffer_size=32)
         sink.configure_audit_notification_sink(1, policy="allow_all")
         await asyncio.wait_for(sink.start(), 10)
@@ -369,8 +369,8 @@ class AuditedNodeTests(unittest.IsolatedAsyncioTestCase):
                  "query_parameters": {"kind": "by_source", "successful_actions_only": 0,
                                       "source_device_identifier": rb.ObjectIdentifier(O.DEVICE, ENDPOINT)},
                  "requested_count": 32}
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1") as reader:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1") as reader:
             async with asyncio.timeout(5):
                 while True:
                     result = await reader.audit_log_query_typed(self.sink_address, query)
@@ -381,8 +381,8 @@ class AuditedNodeTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.02)
 
     async def test_reads_and_writes_are_recorded(self):
-        target = rb.BACnetServer(PEER, interface="127.0.0.1", port=0,
-                                 broadcast_address="127.0.0.1")
+        target = rb.BACnetServer.bip(PEER, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1")
         target.add_analog_input(1, "Target temperature", 62, 12.5)
         await asyncio.wait_for(target.start(), 10)
         self.addAsyncCleanup(finish, target.stop)

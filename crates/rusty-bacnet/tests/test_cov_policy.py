@@ -1,4 +1,4 @@
-"""Installed-wheel COV policy: BACnetServer(cov_policy=...) (#1100)."""
+"""Installed-wheel COV policy: BACnetServer.bip(cov_policy=...) (#1100)."""
 import ast
 import asyncio
 import importlib.util
@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import unittest
 
+from link_fixture import on_link
 from rusty_bacnet import (
     BACnetClient, BACnetServer, BacnetProtocolError, ErrorClass, ErrorCode,
     ObjectIdentifier, ObjectType, PropertyValue,
@@ -30,15 +31,15 @@ TARGET = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
 
 def local_server(**policy):
-    server = BACnetServer(503_807, interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1", **policy)
+    server = BACnetServer.bip(503_807, interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1", **policy)
     server.add_analog_input(1, "COV policy", present_value=10.0)
     return server
 
 
 def local_client(port=0):
-    return BACnetClient(interface="127.0.0.1", port=port,
-                        broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+    return BACnetClient.bip(interface="127.0.0.1", port=port,
+                            broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
 
 
 def free_udp_port():
@@ -156,7 +157,7 @@ class CovPolicyRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
 class CovPolicyConstructorTests(unittest.TestCase):
     def test_keyword_only_with_a_none_default(self):
-        parameter = inspect.signature(BACnetServer).parameters["cov_policy"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["cov_policy"]
         self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertIsNone(parameter.default)
 
@@ -200,7 +201,7 @@ class CovPolicyConstructorTests(unittest.TestCase):
                 with self.subTest(policy=policy, transport=transport):
                     # Refused before the SC credential check, let alone I/O.
                     with self.assertRaisesRegex(error, message):
-                        BACnetServer(123, transport=transport, cov_policy=policy)
+                        on_link(BACnetServer, transport)(123, cov_policy=policy)
 
     def test_valid_policies_construct(self):
         for policy in [
@@ -210,7 +211,7 @@ class CovPolicyConstructorTests(unittest.TestCase):
             {"reserved_peers": [bytes(18)], "reserved_recipients": [(None, bytes(18))]},
         ]:
             with self.subTest(policy=policy):
-                BACnetServer(123, cov_policy=policy)
+                BACnetServer.bip(123, cov_policy=policy)
 
     def test_installed_stub_shape(self):
         spec = importlib.util.find_spec("rusty_bacnet")
@@ -229,7 +230,7 @@ class CovPolicyConstructorTests(unittest.TestCase):
                   if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)}
         self.assertEqual(fields, KEYS)
         init = next(node for node in classes["BACnetServer"].body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__new__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "bip")
         argument = next(arg for arg in init.args.kwonlyargs if arg.arg == "cov_policy")
         assert argument.annotation is not None
         self.assertEqual(ast.unparse(argument.annotation), "CovPolicy | None")

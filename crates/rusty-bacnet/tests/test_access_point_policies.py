@@ -39,7 +39,7 @@ CONFIGURATION_ERROR = 10
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=501_325,
         device_name="Access Point Policy Test",
         interface="127.0.0.1",

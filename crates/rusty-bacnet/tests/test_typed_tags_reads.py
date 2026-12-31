@@ -29,7 +29,7 @@ async def reader(endpoint):
         finally:
             await owner.close()
     else:
-        async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
             yield client
 
 

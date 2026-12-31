@@ -51,7 +51,7 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         self.path = Path(directory.name) / "state" / "device.tags"
 
     def server(self, stored: bool = True, writable: bool = True) -> BACnetServer:
-        return BACnetServer(
+        return BACnetServer.bip(
             INSTANCE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             utc_offset_minutes=300, clock_zone_writable=writable,
             device_storage_path=str(self.path) if stored else None,
@@ -65,7 +65,7 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
     async def peer_writes(self, server: BACnetServer, *writes) -> None:
         """Write each ``(property, value)`` to the Device as a peer does."""
         address = await server.local_address()
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             for prop, value in writes:
                 await client.write_property(address, DEVICE, prop, value)
 
@@ -136,8 +136,8 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
             await self.peer_writes(server, (P.DESCRIPTION, LOBBY))
         finally:
             await server.stop()
-        renumbered = BACnetServer(INSTANCE + 1, interface="127.0.0.1", port=0,
-                                  device_storage_path=str(self.path))
+        renumbered = BACnetServer.bip(INSTANCE + 1, interface="127.0.0.1", port=0,
+                                      device_storage_path=str(self.path))
         with self.assertRaises(BacnetError) as raised:
             await renumbered.start()
         message = str(raised.exception)
@@ -149,9 +149,9 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         home = os.getcwd()
         self.addCleanup(os.chdir, home)
         os.chdir(self.path.parent.parent)
-        server = BACnetServer(INSTANCE, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              device_storage_path=os.path.join("state", "device.tags"))
+        server = BACnetServer.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  device_storage_path=os.path.join("state", "device.tags"))
         elsewhere = tempfile.TemporaryDirectory()
         self.addCleanup(elsewhere.cleanup)
         os.chdir(elsewhere.name)
@@ -205,7 +205,7 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
 
         async with endpoint() as owner:
             address = await owner.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.write_property(address, DEVICE, P.DESCRIPTION, LOBBY)
         async with endpoint() as owner:
             server = owner.server
@@ -214,12 +214,12 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
     def test_the_keyword(self) -> None:
         # As an object's storage_path= refuses one.
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
-            BACnetServer(INSTANCE, device_storage_path="")
+            BACnetServer.bip(INSTANCE, device_storage_path="")
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
             BACnetNode.bip(INSTANCE, device_storage_path="")
         with self.assertRaises(TypeError):
-            BACnetServer(INSTANCE, device_storage_path=7)
-        for owner in (BACnetServer, BACnetNode.bip):
+            BACnetServer.bip(INSTANCE, device_storage_path=7)
+        for owner in (BACnetServer.bip, BACnetNode.bip):
             parameter = inspect.signature(owner).parameters["device_storage_path"]
             self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
             self.assertIsNone(parameter.default)
@@ -232,7 +232,8 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         stub = next(path for path in candidates if path.exists())
         classes = {node.name: node for node in ast.parse(stub.read_text()).body
                    if isinstance(node, ast.ClassDef)}
-        for owner, name, method in ((BACnetServer, "BACnetServer", "__new__"),
+        for owner, name, method in (*((getattr(BACnetServer, link), "BACnetServer", link)
+                                      for link in ("bip", "ipv6", "sc", "mstp")),
                                     *((getattr(BACnetNode, link), "BACnetNode", link)
                                       for link in ("bip", "ipv6", "sc", "mstp", "router"))):
             with self.subTest(owner=name, method=method):

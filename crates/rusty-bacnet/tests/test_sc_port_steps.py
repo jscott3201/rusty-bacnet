@@ -136,14 +136,14 @@ class Fixture(ClientScFixture):
         return context.source_mac == PEER
 
     def device(self, **overrides):
-        settings = {"transport": "sc", "sc_hub": self.link.url, "sc_vmac": VMAC,
-                    "sc_device_uuid": mtls.SERVER_UUID, "sc_ca_cert": self.path("site.pem"),
-                    "sc_client_cert": self.path("server.pem"),
-                    "sc_client_key": self.path("server.key"), "protocol_revision": 24,
+        settings = {"hub": self.link.url, "vmac": VMAC,
+                    "device_uuid": mtls.SERVER_UUID, "ca_cert": self.path("site.pem"),
+                    "client_cert": self.path("server.pem"),
+                    "client_key": self.path("server.key"), "protocol_revision": 24,
                     "reconnect": RECONNECT, "on_reinitialize": accept,
-                    "reinit_password": PASSWORD, "sc_certificate_storage": self.storage,
-                    "sc_port_change_policy": self.policy}
-        server = BACnetServer(24, **(settings | overrides))
+                    "reinit_password": PASSWORD, "certificate_storage": self.storage,
+                    "port_change_policy": self.policy}
+        server = BACnetServer.sc(24, **(settings | overrides))
         self.addAsyncCleanup(self.stop_server, server)
         server.add_sc_network_port(1, "SC port")
         return server
@@ -155,9 +155,9 @@ class Fixture(ClientScFixture):
 
     async def peer(self, url, **overrides):
         """A client of the foreign CA."""
-        settings = {"sc_vmac": PEER, "apdu_timeout_ms": 3000,
-                    "sc_ca_cert": self.path("both.pem"), "sc_client_cert": self.path("wrong.pem"),
-                    "sc_client_key": self.path("wrong.key")}
+        settings = {"vmac": PEER, "apdu_timeout_ms": 3000,
+                    "ca_cert": self.path("both.pem"), "client_cert": self.path("wrong.pem"),
+                    "client_key": self.path("wrong.key")}
         client = self.client(url, **(settings | overrides))
         await asyncio.wait_for(client.__aenter__(), 10)
         return client
@@ -188,8 +188,8 @@ class Fixture(ClientScFixture):
         in order from one queue, so once a record queued now arrives the
         earlier ones have too: a throwaway B/IP server is sent a datagram
         it drops and logs, again until that record is in."""
-        server = BACnetServer(4194, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(4194, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         await asyncio.wait_for(server.start(), 10)
         try:
             host, port = (await server.local_address()).rsplit(":", 1)
@@ -346,7 +346,7 @@ class DeviceStepsTests(Fixture):
         def policy(context):
             self.asked.append(context.kind)
             return answers.pop(0) if answers else True
-        await self.started(sc_port_change_policy=policy)
+        await self.started(port_change_policy=policy)
         client, device = await self.handle()
         files = await device.sc_port(PORT)
         renewed = self.leaf([MOVED], "renewed")
@@ -396,7 +396,7 @@ class DeviceStepsTests(Fixture):
                 release.wait(60)
                 return False
             return True
-        await self.started(sc_port_change_policy=policy, max_confirmed_in_flight=1,
+        await self.started(port_change_policy=policy, max_confirmed_in_flight=1,
                            confirmed_recovery_reserve=0)
         client, device = await self.handle()
         files = await device.sc_port(PORT)
@@ -432,7 +432,7 @@ class DeviceStepsTests(Fixture):
                 release.wait(60)
                 return False
             return True
-        await self.started(sc_port_change_policy=policy)
+        await self.started(port_change_policy=policy)
         client, device = await self.handle()
         files = await device.sc_port(PORT)
         self.assertFalse(files.changes_pending)
@@ -506,7 +506,7 @@ class DeviceStepsTests(Fixture):
             if context.kind == "command":
                 relay.hold()
             return True
-        await self.started(sc_port_change_policy=policy)
+        await self.started(port_change_policy=policy)
         client, device = await self.handle(relay.url, apdu_timeout_ms=1000)
         with self.assertRaises(rb.BacnetVerdictUnreadError) as raised:
             await device.validate_sc_port(PORT)

@@ -66,8 +66,8 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(owner.stop(), 10)
 
     async def foreign_client(self, bbmd):
-        client = BACnetClient(interface="127.0.0.1", port=0,
-                              foreign_device=ForeignDevice(bbmd, ttl=60, renewal=10))
+        client = BACnetClient.bip(interface="127.0.0.1", port=0,
+                                  foreign_device=ForeignDevice(bbmd, ttl=60, renewal=10))
         await asyncio.wait_for(client.__aenter__(), 10)
         self.addAsyncCleanup(self.stop, client)
         await accepted_registration(client)
@@ -79,9 +79,9 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         return router
 
     async def test_who_has_replies_come_from_an_in_process_server(self):
-        server = BACnetServer(3301, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              bbmd=Bbmd(accept_foreign_devices=True))
+        server = BACnetServer.bip(3301, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  bbmd=Bbmd(accept_foreign_devices=True))
         server.add_analog_input(0, "Zone Temp", 62, 21.5)
         await asyncio.wait_for(server.start(), 10)
         self.addAsyncCleanup(self.stop, server)

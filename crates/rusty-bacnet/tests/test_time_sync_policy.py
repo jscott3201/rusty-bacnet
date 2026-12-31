@@ -1,4 +1,4 @@
-"""BACnetServer(time_sync_policy=...) (#1292).
+"""BACnetServer.bip(time_sync_policy=...) (#1292).
 
 The keyword is checked at construction like the Rust builder checks the
 policy, and a running B/IP server applies the allowlist and the step cap to
@@ -56,7 +56,7 @@ def mac(sock: socket.socket) -> bytes:
 
 class TimeSyncPolicyConstructorTests(unittest.TestCase):
     def test_keyword_only_default_and_stub(self) -> None:
-        parameter = inspect.signature(BACnetServer).parameters["time_sync_policy"]
+        parameter = inspect.signature(BACnetServer.bip).parameters["time_sync_policy"]
         self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertIsNone(parameter.default)
         stub_path = Path(rusty_bacnet.__file__).with_suffix(".pyi")
@@ -64,12 +64,12 @@ class TimeSyncPolicyConstructorTests(unittest.TestCase):
         server = next(node for node in tree.body
                       if isinstance(node, ast.ClassDef) and node.name == "BACnetServer")
         init = next(node for node in server.body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__new__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "bip")
         arguments = {argument.arg: argument for argument in init.args.kwonlyargs}
         self.assertEqual(ast.unparse(arguments["time_sync_policy"].annotation),
                          "TimeSyncPolicy | None")
         # The stub lists the runtime parameters in order, with their kinds.
-        runtime = [(name, p.kind) for name, p in inspect.signature(BACnetServer).parameters.items()]
+        runtime = [(name, p.kind) for name, p in inspect.signature(BACnetServer.bip).parameters.items()]
         stub = [
             *((a.arg, inspect.Parameter.POSITIONAL_OR_KEYWORD) for a in init.args.args[1:]),
             *((a.arg, inspect.Parameter.KEYWORD_ONLY) for a in init.args.kwonlyargs),
@@ -77,8 +77,8 @@ class TimeSyncPolicyConstructorTests(unittest.TestCase):
         self.assertEqual(stub, runtime)
 
     def test_the_rust_limits_are_checked_at_construction(self) -> None:
-        BACnetServer(DEVICE, time_sync_policy={})
-        BACnetServer(DEVICE, time_sync_policy={
+        BACnetServer.bip(DEVICE, time_sync_policy={})
+        BACnetServer.bip(DEVICE, time_sync_policy={
             "source_restriction": [(None, bytes(18)), (1, b"\x01"), (65534, bytes(18))] * 85,
             "max_step_ms": 0,
             "per_source_rate": (0.1, 1),
@@ -100,7 +100,7 @@ class TimeSyncPolicyConstructorTests(unittest.TestCase):
         ):
             with self.subTest(policy=policy):
                 with self.assertRaisesRegex(ValueError, message):
-                    BACnetServer(DEVICE, time_sync_policy=policy)
+                    BACnetServer.bip(DEVICE, time_sync_policy=policy)
         for policy, error in (
             ({"max_step": 1}, TypeError),
             ({"enabled": 1}, TypeError),
@@ -110,13 +110,13 @@ class TimeSyncPolicyConstructorTests(unittest.TestCase):
         ):
             with self.subTest(policy=policy):
                 with self.assertRaisesRegex(error, "time_sync_policy"):
-                    BACnetServer(DEVICE, time_sync_policy=policy)
+                    BACnetServer.bip(DEVICE, time_sync_policy=policy)
 
 
 class TimeSyncPolicyWireTests(unittest.IsolatedAsyncioTestCase):
     async def start(self, policy: dict) -> None:
-        self.server = BACnetServer(DEVICE, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1", time_sync_policy=policy)
+        self.server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1", time_sync_policy=policy)
         await self.server.start()
 
         async def stop() -> None:
@@ -124,7 +124,7 @@ class TimeSyncPolicyWireTests(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(stop)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
 
         async def close() -> None:

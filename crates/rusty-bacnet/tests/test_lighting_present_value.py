@@ -35,7 +35,7 @@ JUST_BELOW_ONE = struct.unpack(">f", bytes([0x3F, 0x7F, 0xFF, 0xFF]))[0]
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1_385_001,
         device_name="Lighting Present Value Artifact Test",
         interface="127.0.0.1",
@@ -56,7 +56,7 @@ class LightingPresentValueTests(unittest.IsolatedAsyncioTestCase):
 
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:

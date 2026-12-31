@@ -56,7 +56,7 @@ def answering(instance):
 
 class Arrivals(unittest.IsolatedAsyncioTestCase):
     async def client(self):
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         await client.__aenter__()
 
         async def stop():
@@ -382,7 +382,7 @@ class IAmArrivalTests(Arrivals):
 
     async def test_arguments_and_inactive_owners_refuse(self):
         endpoint = rb.BACnetNode.bip(741, interface="127.0.0.1", port=0)
-        client = rb.BACnetClient(interface="127.0.0.1", port=0)
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0)
         for owner in (endpoint.client, client):
             for capacity in (0, 65537):
                 with self.assertRaises(ValueError):
@@ -405,7 +405,7 @@ class RoutedArrivalTests(Arrivals):
             await asyncio.wait_for(self.router.close(), 10)
         self.addAsyncCleanup(close)
         self.ports = await self.router.ports()
-        self.routed_client = rb.BACnetClient(
+        self.routed_client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             foreign_device=rb.ForeignDevice(self.ports[0].address, ttl=60))
         await self.routed_client.__aenter__()
@@ -447,8 +447,8 @@ class RoutedArrivalTests(Arrivals):
         self.assertEqual(target, rb.RoutedTarget(5, mac(device.address), router=router))
 
     async def test_a_routed_record_names_the_device_to_read_through_its_router(self):
-        far = rb.BACnetServer(5006, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                              foreign_device=rb.ForeignDevice(self.ports[1].address, ttl=60))
+        far = rb.BACnetServer.bip(5006, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                  foreign_device=rb.ForeignDevice(self.ports[1].address, ttl=60))
         far.add_analog_input(1, "Far temperature", 62, 12.5)
         await asyncio.wait_for(far.start(), 10)
 
@@ -527,12 +527,11 @@ class Bip6ArrivalTests(unittest.IsolatedAsyncioTestCase):
         client_port = free_udp6_port()
         while client_port == server_port:
             client_port = free_udp6_port()
-        server = rb.BACnetServer(1234, device_name="B/IPv6 arrivals", transport="ipv6",
-                                 ipv6_interface="::1", port=server_port)
+        server = rb.BACnetServer.ipv6(1234, device_name="B/IPv6 arrivals", interface="::1", port=server_port)
         await asyncio.wait_for(server.start(), 10)
         try:
-            async with rb.BACnetClient(transport="ipv6", ipv6_interface="::1", port=client_port,
-                                       ipv6_device_instance=4321) as client:
+            async with rb.BACnetClient.ipv6(interface="::1", port=client_port,
+                                            device_instance=4321) as client:
                 arrivals = await client.i_am_arrivals()
                 vmac = await asyncio.wait_for(client.resolve_vmac(f"[::1]:{server_port}"), 10)
                 await client.who_is(scope=vmac)

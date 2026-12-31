@@ -123,7 +123,7 @@ fn write_out_of_service(peer: &LoopbackSerial) -> Apdu {
     ask(peer, &frame).1
 }
 
-/// The server is `BACnetServer()`'s: a peer's write is taken by default,
+/// The server is `BACnetServer`'s: a peer's write is taken by default,
 /// and denied under `mutation_policy="read_only"`, on the first run and,
 /// with the objects added again, on the next.
 #[test]

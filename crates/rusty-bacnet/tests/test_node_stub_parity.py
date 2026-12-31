@@ -106,14 +106,9 @@ DEVICE = ["device_name", "vendor_id", "device_uuid", "network_number",
           "audit_recipient", "audit_device_bindings"]
 CLIENT = ["write_policy", "resolve_scope", "accept_complex_ack_for_simple_services",
           "watch_lifetime_ms", "watch_poll_interval_ms", "watch_subscribe"]
-# BACnetServer's keywords that pick its link or describe its Device.
-SERVER_NOT_SHARED = {
-    "device_instance", "device_name", "interface", "port", "broadcast_address",
-    "transport", "ipv6_interface", "serial_port", "registered_network_port",
-    "device_storage_path", "share_port_by_address", "share_wildcard_port",
-    "segmentation_supported", "apdu_segment_timeout_ms", "bbmd", "foreign_device",
-    "multicast", "protocol_revision", "reconnect",
-}
+# BACnetServer's keywords that describe its Device.
+SERVER_DEVICE = ["device_name", "registered_network_port", "segmentation_supported",
+                 "apdu_segment_timeout_ms", "protocol_revision", "device_storage_path"]
 
 
 def shared(parameters: list[str]) -> list[str]:
@@ -154,11 +149,11 @@ class NodeStubParityTests(unittest.TestCase):
         self.assertEqual(bip[:len(DEVICE)], DEVICE)
         self.assertEqual(bip[-len(CLIENT):], CLIENT)
         server = bip[len(DEVICE):-len(CLIENT)]
-        expected = [name for name in inspect.signature(BACnetServer).parameters
-                    if name not in SERVER_NOT_SHARED and not name.startswith(("sc_", "mstp_"))]
+        expected = [name for name in inspect.signature(BACnetServer.bip).parameters
+                    if name not in ("device_instance", *LINKS["bip"], *SERVER_DEVICE)]
         self.assertEqual(sorted(server), sorted(expected))
         # The client keywords are BACnetClient's, with its defaults.
-        client = inspect.signature(BACnetClient).parameters
+        client = inspect.signature(BACnetClient.bip).parameters
         node = inspect.signature(BACnetNode.bip).parameters
         for keyword in CLIENT:
             with self.subTest(keyword=keyword):
@@ -184,7 +179,7 @@ class NodeStubParityTests(unittest.TestCase):
                 with self.subTest(constructor=name, keyword=keyword):
                     self.assertEqual(node[keyword].default, defaults.get(keyword))
 
-    def test_the_flat_classes_link_names_are_not_taken(self):
+    def test_the_old_names_are_not_taken(self):
         for name in LINKS:
             parameters = inspect.signature(getattr(BACnetNode, name)).parameters
             for gone in ("segmentation", "read_work_limit", "sc_hub", "ipv6_interface",

@@ -59,8 +59,8 @@ class TimeSyncServicesTests(unittest.IsolatedAsyncioTestCase):
 
     async def server_services(self, policy):
         keywords = {} if policy is Ellipsis else {"time_sync_policy": policy}
-        server = BACnetServer(INSTANCE, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", **keywords)
+        server = BACnetServer.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", **keywords)
         await server.start()
 
         async def stop():

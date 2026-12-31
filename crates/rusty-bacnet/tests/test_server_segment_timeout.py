@@ -6,12 +6,13 @@ import socket
 import unittest
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer, Segmentation
 
 
 class SegmentConstructorTests(unittest.TestCase):
     def test_keywords_defaults_and_invalid_values_precede_transport_setup(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name in ("segmentation_supported", "apdu_segment_timeout_ms"):
             self.assertEqual(signature.parameters[name].kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertEqual(signature.parameters["apdu_segment_timeout_ms"].default, 5000)
@@ -24,24 +25,24 @@ class SegmentConstructorTests(unittest.TestCase):
             for mode in (Segmentation.SEGMENTED_TRANSMIT, Segmentation.SEGMENTED_RECEIVE, Segmentation.SEGMENTED_BOTH):
                 with self.subTest(transport=transport, mode=mode):
                     with self.assertRaisesRegex(ValueError, "must be positive"):
-                        BACnetServer(123, transport=transport, segmentation_supported=mode,
-                                     apdu_segment_timeout_ms=0)
+                        on_link(BACnetServer, transport)(123, segmentation_supported=mode,
+                                                         apdu_segment_timeout_ms=0)
             with self.assertRaisesRegex(ValueError, "invalid segmentation"):
-                BACnetServer(123, transport=transport, segmentation_supported=Segmentation.from_raw(64))
+                on_link(BACnetServer, transport)(123, segmentation_supported=Segmentation.from_raw(64))
             for value, error in ((-1, OverflowError), (1 << 100, OverflowError),
                                  ((1 << 64) - 1, ValueError), (1.5, TypeError)):
                 with self.subTest(transport=transport, value=value):
                     with self.assertRaises(error):
-                        BACnetServer(123, transport=transport, apdu_segment_timeout_ms=value)
+                        on_link(BACnetServer, transport)(123, apdu_segment_timeout_ms=value)
         for invalid in (None, 0, "SEGMENTED_BOTH"):
             with self.assertRaises(TypeError):
-                BACnetServer(123, segmentation_supported=invalid)
+                BACnetServer.bip(123, segmentation_supported=invalid)
         # The default segments both ways (#2617), so it needs a timeout; one
         # that doesn't segment never reads it.
         with self.assertRaisesRegex(ValueError, "must be positive"):
-            BACnetServer(123, apdu_segment_timeout_ms=0)
-        BACnetServer(123, segmentation_supported=Segmentation.NO_SEGMENTATION,
-                     apdu_segment_timeout_ms=0)
+            BACnetServer.bip(123, apdu_segment_timeout_ms=0)
+        BACnetServer.bip(123, segmentation_supported=Segmentation.NO_SEGMENTATION,
+                         apdu_segment_timeout_ms=0)
 
 
 def read_property(property_id):
@@ -74,10 +75,10 @@ class SegmentWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_four_modes_property_and_runtime_directions(self):
         for mode in (Segmentation.NO_SEGMENTATION, Segmentation.SEGMENTED_TRANSMIT, Segmentation.SEGMENTED_RECEIVE, Segmentation.SEGMENTED_BOTH):
             with self.subTest(mode=mode):
-                server = BACnetServer(123, device_name="long-device-name-" * 10,
-                                      interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1",
-                                      segmentation_supported=mode, apdu_segment_timeout_ms=7300)
+                server = BACnetServer.bip(123, device_name="long-device-name-" * 10,
+                                          interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1",
+                                          segmentation_supported=mode, apdu_segment_timeout_ms=7300)
                 try:
                     await server.start()
                     host, port = (await server.local_address()).rsplit(":", 1)
@@ -114,8 +115,8 @@ class SegmentWireTests(unittest.IsolatedAsyncioTestCase):
                     await server.stop()
 
     async def test_no_segmentation_omits_segment_timeout_property(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                              segmentation_supported=Segmentation.NO_SEGMENTATION)
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                  segmentation_supported=Segmentation.NO_SEGMENTATION)
         try:
             await server.start()
             host, port = (await server.local_address()).rsplit(":", 1)
@@ -126,7 +127,7 @@ class SegmentWireTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_default_segments_both_ways(self):
         # As the Rust server and the nodes do (#2617).
-        server = BACnetServer(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         try:
             await server.start()
             host, port = (await server.local_address()).rsplit(":", 1)

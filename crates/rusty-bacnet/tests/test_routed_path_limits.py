@@ -103,8 +103,8 @@ class RoutedPathLimitWireTests(unittest.IsolatedAsyncioTestCase):
         self.router = RawPeer(self.wire.handle)
         self.wire.peer = self.router
         self.addCleanup(self.router.close)
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         await asyncio.wait_for(self.client.__aenter__(), 10)
         self.addAsyncCleanup(finish, self.client.stop)
         self.target = rb.RoutedTarget(NETWORK, STATION, router=self.router.address)
@@ -281,7 +281,7 @@ class RoutedPathLimitWireTests(unittest.IsolatedAsyncioTestCase):
 
 class RoutedPathLimitLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_each_call_needs_a_started_client(self):
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         calls = (
             lambda: client.configure_routed_path_max_npdu("127.0.0.1:47808", NETWORK, 480),
             lambda: client.clear_routed_path_limit("127.0.0.1:47808", NETWORK),

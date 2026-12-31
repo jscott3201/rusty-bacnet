@@ -67,8 +67,8 @@ class NodeMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
         async def close():
             await endpoint.close()
         self.addAsyncCleanup(close)
-        client = BACnetClient(interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         await client.__aenter__()
 
         async def stop():
@@ -163,8 +163,8 @@ class NodeMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(release.set)
         async with asyncio.timeout(10):
             before = await self.description(client, address)
-        other = BACnetClient(interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+        other = BACnetClient.bip(interface="127.0.0.1", port=0,
+                                 broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         await other.__aenter__()
 
         async def stop_other():
@@ -204,9 +204,9 @@ class NodeMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
                                           mutation_policy=policy)
                 await endpoint.start()
                 try:
-                    async with BACnetClient(interface="127.0.0.1", port=0,
-                                            broadcast_address="127.0.0.1",
-                                            apdu_timeout_ms=2000) as client:
+                    async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                broadcast_address="127.0.0.1",
+                                                apdu_timeout_ms=2000) as client:
                         address = await endpoint.local_address()
                         async with asyncio.timeout(10):
                             before = await self.description(client, address)

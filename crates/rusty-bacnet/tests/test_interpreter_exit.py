@@ -16,8 +16,8 @@ import sys
 import unittest
 
 OWNERS = {
-    "server": ('rb.BACnetServer(4001, interface="127.0.0.1", port=0)', "start"),
-    "client": ('rb.BACnetClient(interface="127.0.0.1", port=0)', "__aenter__"),
+    "server": ('rb.BACnetServer.bip(4001, interface="127.0.0.1", port=0)', "start"),
+    "client": ('rb.BACnetClient.bip(interface="127.0.0.1", port=0)', "__aenter__"),
 }
 
 # Holds the completing thread inside call_soon_threadsafe, GIL released, after
@@ -63,7 +63,7 @@ import atexit
 def late():
     import rusty_bacnet as rb
 
-    server = rb.BACnetServer(4002, interface="127.0.0.1", port=0)
+    server = rb.BACnetServer.bip(4002, interface="127.0.0.1", port=0)
 
     async def stop():
         await server.stop()

@@ -47,7 +47,7 @@ OWNERS: list[tuple[Callable[..., Any], dict[str, Any]]] = [
 def client_refusal(value: int) -> tuple[type, str]:
     """The exception ``BACnetClient`` raises for ``value``."""
     try:
-        BACnetClient(interface="127.0.0.1", port=0, min_request_interval_ms=value)
+        BACnetClient.bip(interface="127.0.0.1", port=0, min_request_interval_ms=value)
     except Exception as error:  # noqa: BLE001 - the type is what's compared
         return type(error), str(error)
     raise AssertionError(f"BACnetClient accepted {value}")
@@ -56,8 +56,8 @@ def client_refusal(value: int) -> tuple[type, str]:
 class RequestIntervalConstructorTests(unittest.TestCase):
     def test_default_keyword_only_and_stub(self) -> None:
         stub = Path(rusty_bacnet.__file__).with_suffix(".pyi").read_text(encoding="utf-8")
-        # BACnetClient's and BACnetNode's five constructors'.
-        self.assertEqual(stub.count("min_request_interval_ms: int = 0"), 1 + 5)
+        # The five constructors' of BACnetClient and of BACnetNode.
+        self.assertEqual(stub.count("min_request_interval_ms: int = 0"), 5 + 5)
         for constructor in (BACnetNode.bip, BACnetNode.ipv6,
                             BACnetNode.sc, BACnetNode.mstp,
                             BACnetNode.router):
@@ -85,7 +85,7 @@ class RequestIntervalConstructorTests(unittest.TestCase):
 
 class RequestIntervalWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_reads_of_one_device_are_spaced_by_the_interval(self) -> None:
-        target = BACnetServer(1_542_000, interface="127.0.0.1", port=0)
+        target = BACnetServer.bip(1_542_000, interface="127.0.0.1", port=0)
         target.add_analog_input(1, "AI-1", present_value=21.5)
         endpoint = BACnetNode.bip(
             device_instance=1_542_001,

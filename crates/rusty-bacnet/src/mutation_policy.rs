@@ -1,4 +1,4 @@
-//! A Python mutation policy (#1966): `BACnetServer(mutation_policy=...)`
+//! A Python mutation policy (#1966): `BACnetServer`'s `mutation_policy=...`
 //! takes `"permissive"`, `"deny_all"`, `"read_only"` or a callable that
 //! receives a frozen, redacted `MutationContext` and returns a bool.
 //! `BACnetNode` takes the same keyword with the same values (#2617).

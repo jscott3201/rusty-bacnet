@@ -60,7 +60,7 @@ class StateErrorCase(unittest.IsolatedAsyncioTestCase):
 
 class ClientStateTests(StateErrorCase):
     async def test_before_start_twice_and_after_stop(self):
-        client = rb.BACnetClient(**LOOPBACK)
+        client = rb.BACnetClient.bip(**LOOPBACK)
         calls = (
             lambda: client.read_property("127.0.0.1:47808", AI1, PV),
             # The high-level client checks the same way.
@@ -85,7 +85,7 @@ class ClientStateTests(StateErrorCase):
 
 class ServerStateTests(StateErrorCase):
     async def test_before_start_twice_and_after_stop(self):
-        server = rb.BACnetServer(281901, "State Server", **LOOPBACK)
+        server = rb.BACnetServer.bip(281901, device_name="State Server", **LOOPBACK)
         await self.refused(server.local_address, "not_running", "server not started")
         await asyncio.wait_for(server.start(), 10)
         try:
@@ -136,7 +136,7 @@ class RouterStateTests(StateErrorCase):
         for call in (router.ports, router.counters, router.routes):
             await self.refused(call, "not_running", ROUTER_NOT_STARTED)
         # A client or a node on the router's application port checks it too.
-        client = rb.BACnetClient(transport="router", router=router)
+        client = rb.BACnetClient.router(router)
         node = rb.BACnetNode.router(router, 1)
         for start in (client.__aenter__, node.start):
             await self.refused(

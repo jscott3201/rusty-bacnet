@@ -10,7 +10,7 @@ from rusty_bacnet import (
 
 class UnknownPropertyWriteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(9870, interface="127.0.0.1", port=0)
+        self.server = BACnetServer.bip(9870, interface="127.0.0.1", port=0)
         self.server.add_analog_input(1, "AI")
         self.server.add_schedule(1, "Schedule")
         await self.server.start()
@@ -18,7 +18,7 @@ class UnknownPropertyWriteTests(unittest.IsolatedAsyncioTestCase):
             await self.server.stop()
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
         async def stop_client():
             await self.client.__aexit__(None, None, None)

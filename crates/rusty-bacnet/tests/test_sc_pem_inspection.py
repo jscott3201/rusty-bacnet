@@ -93,7 +93,7 @@ class ScPemInspectionTests(unittest.TestCase):
         self.assertEqual(cert.findings, ())
 
     def test_each_certificate_carries_its_key_pin(self):
-        # #2855: the pin sc_hub_key_pins takes, cross-checked against
+        # #2855: the pin hub_key_pins takes, cross-checked against
         # openssl, which prints the key as a PEM SubjectPublicKeyInfo whose
         # DER the pin hashes. Each certificate has its own key's pin.
         report = self.report(peer_trust_pem=self.trust)
@@ -106,9 +106,9 @@ class ScPemInspectionTests(unittest.TestCase):
         identity, other = report.certificates
         self.assertNotEqual(identity.spki_sha256, other.spki_sha256)
         # The pin the bindings take is the one the report gives.
-        BACnetClient(transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
-                     sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-                     sc_client_key="/no/key", sc_hub_key_pins=[identity.spki_sha256])
+        BACnetClient.sc(hub="wss://localhost:1", vmac=b"\x02\0\0\0\0\2",
+                        device_uuid=b"a" * 16, ca_cert="/no/ca", client_cert="/no/cert",
+                        client_key="/no/key", hub_key_pins=[identity.spki_sha256])
 
     def test_subject_alt_names_keep_the_certificate_text(self):
         # #2022: exact text, no case folding, wildcards as written; reprs

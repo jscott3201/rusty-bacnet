@@ -35,7 +35,7 @@ def initial(property_id, value):
 
 class CreateObjectDefaultsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.server = BACnetServer(9872, interface="127.0.0.1", port=0)
+        self.server = BACnetServer.bip(9872, interface="127.0.0.1", port=0)
         self.server.add_analog_input(1, "AI", units=95)
         # Holds the name the next Binary Value would be given.
         self.server.add_binary_input(1, "BINARY_VALUE-1")
@@ -44,7 +44,7 @@ class CreateObjectDefaultsTests(unittest.IsolatedAsyncioTestCase):
             await self.server.stop()
         self.addAsyncCleanup(stop_server)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0)
         await self.client.__aenter__()
         async def stop_client():
             await self.client.__aexit__(None, None, None)

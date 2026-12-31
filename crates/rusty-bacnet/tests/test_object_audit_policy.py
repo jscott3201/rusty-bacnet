@@ -12,7 +12,7 @@ import rusty_bacnet as rb
 class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
     def test_all_builder_parsers_validate_before_registration_and_stub_parity(self):
         owners = [
-            rb.BACnetServer(8101), rb.BACnetNode.bip(device_instance=8102).server,
+            rb.BACnetServer.bip(8101), rb.BACnetNode.bip(device_instance=8102).server,
             rb.BACnetNode.mstp(device_instance=8103, serial_port="/nonexistent").server,
             rb.BACnetNode.sc(device_instance=8104, hub="wss://localhost:1",
                 vmac=b"\x02\0\0\0\0\1", device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
@@ -39,7 +39,7 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_and_node_policy_rows_survive_start_and_are_readable(self):
         for on_node in (False, True):
             owner = (rb.BACnetNode.bip(device_instance=8111, interface="127.0.0.1", port=0)
-                     if on_node else rb.BACnetServer(8110, interface="127.0.0.1", port=0))
+                     if on_node else rb.BACnetServer.bip(8110, interface="127.0.0.1", port=0))
             server = owner.server if on_node else owner
             with self.assertRaises(ValueError):
                 server.add_analog_value(1, "av", auditable_operations=1 << 16)
@@ -49,7 +49,7 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
             await owner.start()
             try:
                 address = await owner.local_address()
-                async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+                async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                     av = rb.ObjectIdentifier(rb.ObjectType.ANALOG_VALUE, 1)
                     bv = rb.ObjectIdentifier(rb.ObjectType.BINARY_VALUE, 1)
                     self.assertEqual(await client.read_property(address, av, rb.PropertyIdentifier.AUDIT_PRIORITY_FILTER), rb.PropertyValue.null())
@@ -63,10 +63,10 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wire_object_override_and_mandatory_changes_reach_installed_sink(self):
         with tempfile.TemporaryDirectory() as directory:
-            parent = rb.BACnetServer(8120, interface="127.0.0.1", port=0)
+            parent = rb.BACnetServer.bip(8120, interface="127.0.0.1", port=0)
             parent.add_audit_log(1, "sink", str(Path(directory) / "audit"), buffer_size=16)
             parent.configure_audit_notification_sink(1, policy="allow_all")
-            child = rb.BACnetServer(8121, interface="127.0.0.1", port=0)
+            child = rb.BACnetServer.bip(8121, interface="127.0.0.1", port=0)
             child.add_audit_reporter(1, "reporter")
             child.configure_audit_reporters([{"instance": 1, 'audit_level': "audit_all", 'auditable_operations': 0, 'issue_confirmed_notifications': True}])
             child.add_analog_value(1, "av", audit_level="none", auditable_operations=2)
@@ -80,7 +80,7 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
                 await child.start()
                 try:
                     address = await child.local_address()
-                    async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+                    async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                         av=rb.ObjectIdentifier(rb.ObjectType.ANALOG_VALUE,1)
                         bv=rb.ObjectIdentifier(rb.ObjectType.BINARY_VALUE,1)
                         await client.write_property(address,av,rb.PropertyIdentifier.PRESENT_VALUE,rb.PropertyValue.real(1.0)) # suppressed
@@ -104,7 +104,7 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
             finally: await parent.stop()
 
     async def test_unresolved_route_refuses_mandatory_policy_change_before_commit(self):
-        child = rb.BACnetServer(8131, interface="127.0.0.1", port=0)
+        child = rb.BACnetServer.bip(8131, interface="127.0.0.1", port=0)
         child.add_audit_reporter(1, "reporter")
         child.configure_audit_reporters([
             {"instance": 1, "audit_level": "audit_all", "auditable_operations": 0,
@@ -119,7 +119,7 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
         await child.start()
         try:
             address = await child.local_address()
-            async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                 cases = [
                     (rb.ObjectType.ANALOG_VALUE, rb.PropertyIdentifier.AUDIT_LEVEL,
                      rb.PropertyValue.enumerated(1)),

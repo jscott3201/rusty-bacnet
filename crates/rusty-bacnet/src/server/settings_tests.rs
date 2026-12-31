@@ -1,4 +1,4 @@
-//! The shared server-keyword parser (#2617): `BACnetServer()`'s defaults
+//! The shared server-keyword parser (#2617): `BACnetServer`'s defaults
 //! are the Rust server's, each keyword group refuses what the constructor
 //! refused before the parser was shared, and `mutation_policy="read_only"`
 //! is the read-only stance, not `"deny_all"`.
@@ -17,7 +17,7 @@ use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier
 use bacnet_types::primitives::ObjectIdentifier;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 
-/// The server keywords at `BACnetServer()`'s defaults, `mutation_policy`
+/// The server keywords at `BACnetServer`'s defaults, `mutation_policy`
 /// as given.
 fn args<'a, 'py>(mutation_policy: MutationSetting) -> ServerKeywordArgs<'a, 'py> {
     ServerKeywordArgs {
@@ -210,7 +210,7 @@ fn each_group_refuses_as_bacnet_server_did() {
         ];
         for (case, given, expected) in cases {
             let Err(error) = given.parse() else {
-                panic!("{case}: refused by BACnetServer(), so by the shared parser");
+                panic!("{case}: refused by BACnetServer, so by the shared parser");
             };
             assert!(expected(error, py), "{case}");
         }

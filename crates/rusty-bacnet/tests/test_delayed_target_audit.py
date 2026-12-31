@@ -15,7 +15,7 @@ def config(instance, delay=None):
 
 class DelayedTargetAuditTests(unittest.IsolatedAsyncioTestCase):
     async def test_pair_presence_and_invalid_late_configuration_are_atomic(self):
-        owner = rb.BACnetServer(8491, interface="127.0.0.1", port=0)
+        owner = rb.BACnetServer.bip(8491, interface="127.0.0.1", port=0)
         for instance in (1, 2, 3):
             owner.add_audit_reporter(instance, f"reporter-{instance}")
         owner.configure_audit_reporters([config(1, 3600), config(2, 0), config(3)])
@@ -28,7 +28,7 @@ class DelayedTargetAuditTests(unittest.IsolatedAsyncioTestCase):
         await owner.start()  # Unresolved Device remains an explicit unhealthy configuration.
         try:
             address = await owner.local_address()
-            async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                 for instance, delay in ((1, 3600), (2, 0)):
                     target = rb.ObjectIdentifier(rb.ObjectType.AUDIT_REPORTER, instance)
                     self.assertEqual(await client.read_property(address, target, rb.PropertyIdentifier.MAXIMUM_SEND_DELAY), rb.PropertyValue.unsigned(delay))
@@ -44,10 +44,10 @@ class DelayedTargetAuditTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_send_now_flushes_delayed_records_and_zero_delay_is_immediate(self):
         with tempfile.TemporaryDirectory() as directory:
-            parent = rb.BACnetServer(8490, interface="127.0.0.1", port=0)
+            parent = rb.BACnetServer.bip(8490, interface="127.0.0.1", port=0)
             parent.add_audit_log(1, "sink", str(Path(directory) / "audit"), buffer_size=32)
             parent.configure_audit_notification_sink(1, policy="allow_all")
-            child = rb.BACnetServer(8491, interface="127.0.0.1", port=0)
+            child = rb.BACnetServer.bip(8491, interface="127.0.0.1", port=0)
             child.add_audit_reporter(1, "reporter")
             child.configure_audit_reporters([config(1, 3600)])
             child.add_binary_value(1, "value")
@@ -59,7 +59,7 @@ class DelayedTargetAuditTests(unittest.IsolatedAsyncioTestCase):
                 await child.start()
                 try:
                     address = await child.local_address()
-                    async with rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+                    async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                         target = rb.ObjectIdentifier(rb.ObjectType.BINARY_VALUE,1)
                         reporter = rb.ObjectIdentifier(rb.ObjectType.AUDIT_REPORTER,1)
                         query = {"audit_log": rb.ObjectIdentifier(rb.ObjectType.AUDIT_LOG,1), "query_parameters": {"kind": "by_target", "target_device_identifier": rb.ObjectIdentifier(rb.ObjectType.DEVICE,8491), "successful_actions_only": 0}, "requested_count": 32}

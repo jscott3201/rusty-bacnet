@@ -61,7 +61,7 @@ def tearDownModule():
 
 def server():
     # Claims 24, so that the table's Color builders are taken (#2846).
-    return rb.BACnetServer(
+    return rb.BACnetServer.bip(
         2748, device_name=DEVICE_NAME, interface="127.0.0.1", port=0, protocol_revision=24
     )
 
@@ -69,10 +69,10 @@ def server():
 def sc_server():
     # A BACnet/SC server, which claims at most 23 for now (#2852). Nothing is
     # read or dialled before start.
-    return rb.BACnetServer(
-        2748, device_name=DEVICE_NAME, transport="sc", sc_hub="wss://localhost:1",
-        sc_vmac=bytes([2, 0, 0, 0, 0, 2]), sc_device_uuid=b"u" * 16, sc_ca_cert="/no/ca",
-        sc_client_cert="/no/cert", sc_client_key="/no/key"
+    return rb.BACnetServer.sc(
+        2748, device_name=DEVICE_NAME, hub="wss://localhost:1",
+        vmac=bytes([2, 0, 0, 0, 0, 2]), device_uuid=b"u" * 16, ca_cert="/no/ca",
+        client_cert="/no/cert", client_key="/no/key"
     )
 
 
@@ -245,7 +245,7 @@ class RegisteredPortStartTests(unittest.IsolatedAsyncioTestCase):
     refused by start() while the registrations are still there."""
 
     def node(self):
-        owner = rb.BACnetServer(
+        owner = rb.BACnetServer.bip(
             2748, device_name=DEVICE_NAME, interface="127.0.0.1", port=0,
             registered_network_port=1)
         owner.add_file(1, "Kept file")

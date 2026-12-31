@@ -348,8 +348,8 @@ class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.endpoint.status())["active_leases"], 0)
 
     async def test_a_standalone_client_takes_the_same_target(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             await self.every_call_names_the_station(client)
 
     async def test_a_str_address_is_still_a_direct_station(self):
@@ -638,9 +638,9 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(finish, self.router.close)
         ports = await self.router.ports()
         self.router_address = ports[0].address
-        self.far = rb.BACnetServer(FAR, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1",
-                                   foreign_device=rb.ForeignDevice(ports[1].address, ttl=60))
+        self.far = rb.BACnetServer.bip(FAR, interface="127.0.0.1", port=0,
+                                       broadcast_address="127.0.0.1",
+                                       foreign_device=rb.ForeignDevice(ports[1].address, ttl=60))
         self.far.add_analog_input(1, "Far temperature", 62, 12.5)
         self.far.add_event_log(1, "EL-1", 64, log_received_notifications=True)
         await asyncio.wait_for(self.far.start(), 10)
@@ -651,7 +651,7 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             for _ in range(NOTIFICATIONS):
                 peer.sendto(FRAME, (ip, int(number)))
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1") as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1") as client:
             async with asyncio.timeout(5):
                 while (await client.read_range(self.far_address, LOG, P.LOG_BUFFER)
                        )["item_count"] < NOTIFICATIONS:
@@ -702,8 +702,8 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
             await self.match_direct_reads(endpoint.client, self.target)
             self.assertEqual((await endpoint.status())["active_leases"], 0)
         # And on a standalone client.
-        async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                                   apdu_timeout_ms=2000) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                                       apdu_timeout_ms=2000) as client:
             await self.match_direct_reads(client, self.target)
 
     async def test_with_no_router_the_client_learns_the_route_through_the_router(self):
@@ -745,8 +745,8 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
         # the priority it was sent with.
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        sink = rb.BACnetServer(SINK, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        sink = rb.BACnetServer.bip(SINK, interface="127.0.0.1", port=0,
+                                   broadcast_address="127.0.0.1")
         sink.add_audit_log(1, "sink", str(Path(directory.name) / "audit"), buffer_size=32)
         sink.configure_audit_notification_sink(1, policy="allow_all")
         await asyncio.wait_for(sink.start(), 10)
@@ -769,7 +769,7 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
                  "query_parameters": {"kind": "by_source", "successful_actions_only": 0,
                                       "source_device_identifier": rb.ObjectIdentifier(O.DEVICE, NEAR)},
                  "requested_count": 32}
-        async with endpoint, rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1") as client:
+        async with endpoint, rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1") as client:
             await accepted_registration(endpoint.client)
             role = endpoint.client
             await role.read_property(self.target, AI_1, P.PRESENT_VALUE)

@@ -112,8 +112,8 @@ EFFECTIVE_PERIOD = bytes.fromhex("a47e010104" "a4ffffffff")
 
 
 def make_server(instance: int = DEVICE) -> BACnetServer:
-    server = BACnetServer(instance, interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(instance, interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_access_rights(1, "Employee Access",
                              positive_access_rules=[BUSINESS_HOURS, ANYWHERE_OFF],
                              negative_access_rules=[REMOTE_LOCKDOWN],
@@ -167,7 +167,7 @@ class TypedConstructedReadTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.server.write_property_local(oid, prop, value, source_object=None)
         self.address = await self.server.local_address()
-        self.client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        self.client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await self.client.__aenter__()
 
         async def stop_client() -> None:
@@ -312,7 +312,7 @@ class TypedConstructedReadTests(unittest.IsolatedAsyncioTestCase):
         async def value(oid: ObjectIdentifier, prop: PropertyIdentifier) -> Any:
             return (await self.server.read_property(oid, prop)).value
 
-        copy = BACnetServer(DEVICE + 2, interface="127.0.0.1", port=0)
+        copy = BACnetServer.bip(DEVICE + 2, interface="127.0.0.1", port=0)
         copy.add_access_rights(
             1, "Employee Access",
             positive_access_rules=await value(RIGHTS_1, P.POSITIVE_ACCESS_RULES),
@@ -373,7 +373,7 @@ class AccumulatorKeywordTests(unittest.TestCase):
             self.assertIsNone(parameters[keyword].default)
 
     def test_values_outside_the_types_raise(self) -> None:
-        server = BACnetServer(DEVICE + 3, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(DEVICE + 3, interface="127.0.0.1", port=0)
         for keywords, error in (
             ({"scale": True}, TypeError),
             ({"scale": "2"}, TypeError),

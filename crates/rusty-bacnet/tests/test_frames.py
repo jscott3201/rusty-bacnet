@@ -186,7 +186,7 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
     async def test_standalone_client_stop_closes_iterator(self):
         endpoint = await self.endpoint()
         served = await endpoint.client.frames()
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             frames = await client.frames()
             oid = ObjectIdentifier(ObjectType.DEVICE, 710)
             await client.read_property(await endpoint.local_address(), oid, PropertyIdentifier.OBJECT_IDENTIFIER)
@@ -208,7 +208,7 @@ class FrameTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_configuration_and_inactive_owners_refuse(self):
         endpoint = BACnetNode.bip(714, interface="127.0.0.1", port=0)
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for owner in (endpoint.client, client):
             for capacity in (0, 65537):
                 with self.assertRaises(ValueError):
@@ -228,12 +228,11 @@ class Bip6FrameTests(unittest.IsolatedAsyncioTestCase):
         client_port = free_udp6_port()
         while client_port == server_port:
             client_port = free_udp6_port()
-        server = BACnetServer(1234, device_name="B/IPv6 frames", transport="ipv6",
-                              ipv6_interface="::1", port=server_port)
+        server = BACnetServer.ipv6(1234, device_name="B/IPv6 frames", interface="::1", port=server_port)
         await asyncio.wait_for(server.start(), 10)
         try:
-            async with BACnetClient(transport="ipv6", ipv6_interface="::1", port=client_port,
-                                    ipv6_device_instance=4321) as client:
+            async with BACnetClient.ipv6(interface="::1", port=client_port,
+                                         device_instance=4321) as client:
                 frames = await client.frames()
                 vmac = await asyncio.wait_for(client.resolve_vmac(f"[::1]:{server_port}"), 10)
                 value = await asyncio.wait_for(client.read_property(

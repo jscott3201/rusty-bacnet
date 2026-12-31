@@ -71,7 +71,7 @@ class SeedSignatureTests(unittest.TestCase):
         self.assertIn("4294967295", docs)
 
     def test_a_seed_outside_unsigned32_is_refused(self) -> None:
-        server = BACnetServer(1_537_000, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_537_000, interface="127.0.0.1", port=0)
         for seed in (-1, 2**32):
             with self.subTest(seed=seed):
                 with self.assertRaises(OverflowError):
@@ -87,7 +87,7 @@ class SeededLogLiveServerTests(unittest.TestCase):
         asyncio.run(self._exercise())
 
     async def _exercise(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             1_537_001,
             interface="127.0.0.1",
             port=0,
@@ -133,7 +133,7 @@ class SeededLogLiveServerTests(unittest.TestCase):
                         await asyncio.sleep(0.02)
 
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
 

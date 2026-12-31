@@ -153,15 +153,15 @@ async def relay_to(address: str) -> Relay:
 def client(**keywords) -> BACnetClient:
     defaults = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                 "apdu_timeout_ms": 2000}
-    return BACnetClient(**{**defaults, **keywords})
+    return BACnetClient.bip(**{**defaults, **keywords})
 
 
 async def plant() -> BACnetServer:
     """A device with an analog input, a commandable analog output, a binary
     value without a Priority_Array, a commandable multi-state value and a
     commandable analog value."""
-    server = BACnetServer(DEVICE, "Plant Controller", interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE, device_name="Plant Controller", interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Zone Temp", EngineeringUnits.DEGREES_FAHRENHEIT, 72.5)
     server.add_analog_output(2, "Damper", EngineeringUnits.PERCENT)
     server.add_binary_value(3, "Occupied", present_value_access="writable")
@@ -181,8 +181,8 @@ async def plant() -> BACnetServer:
 
 async def many(count: int) -> BACnetServer:
     """A device with ``count`` analog inputs, AI n reading n."""
-    server = BACnetServer(DEVICE + 1, "Big Controller", interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE + 1, device_name="Big Controller", interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     for n in range(count):
         server.add_analog_input(n, f"AI {n}", EngineeringUnits.DEGREES_CELSIUS, float(n))
     await server.start()

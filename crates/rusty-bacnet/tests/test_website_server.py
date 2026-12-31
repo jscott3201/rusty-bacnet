@@ -60,8 +60,8 @@ class WebsiteServerDeviceTests(unittest.IsolatedAsyncioTestCase):
         pv = PropertyIdentifier.PRESENT_VALUE
         process = await self.start_program()
         address = await self.ready(process)
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                broadcast_address="127.0.0.1") as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    broadcast_address="127.0.0.1") as client:
             self.assertEqual((await client.read_property(address, temperature, pv)).value, 21.5)
             name = await client.read_property(address, temperature,
                                               PropertyIdentifier.OBJECT_NAME)

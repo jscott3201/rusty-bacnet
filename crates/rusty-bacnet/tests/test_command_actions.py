@@ -40,7 +40,7 @@ ACTION = [
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=503_179,
         device_name="Command Actions Test",
         interface="127.0.0.1",

@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue
 
 
 class AlarmSummaryConstructorTests(unittest.TestCase):
     def test_defaults_keyword_only_stub_and_validation(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, default in [("alarm_summary_max_objects", 4096),
                               ("alarm_summary_max_service_ack_bytes", 16384)]:
             parameter = signature.parameters[name]
@@ -27,11 +28,9 @@ class AlarmSummaryConstructorTests(unittest.TestCase):
                     with self.subTest(name=name, transport=transport, value=value):
                         invalid: dict[str, Any] = {name: value}
                         with self.assertRaises(error):
-                            BACnetServer(123, transport=transport, **invalid)
+                            on_link(BACnetServer, transport)(123, **invalid)
                 positive: dict[str, Any] = {name: (1 << (8 * struct.calcsize("P"))) - 1}
-                BACnetServer(123, transport=transport, **positive,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **positive)
 
 
 class AlarmSummaryNativeTests(unittest.IsolatedAsyncioTestCase):
@@ -45,8 +44,8 @@ class AlarmSummaryNativeTests(unittest.IsolatedAsyncioTestCase):
             ({}, False, None),
             ({"alarm_summary_max_objects": 8192, "alarm_summary_max_service_ack_bytes": 32768}, False, None),
         ]:
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", **policy)
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", **policy)
             server.add_analog_input(1, "AI")
             server.add_analog_input(2, "AI-2")
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

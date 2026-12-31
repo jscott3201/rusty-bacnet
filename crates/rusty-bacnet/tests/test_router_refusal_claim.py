@@ -26,8 +26,8 @@ NOTIFICATION = bvll(0x0A, bytes([
 
 class RouterRefusalClaimTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = rb.BACnetClient(interface="127.0.0.1", port=0,
-                                      broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+        self.client = rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         await self.client.__aenter__()
         self.addAsyncCleanup(self.stop)
         self.notifies = False
