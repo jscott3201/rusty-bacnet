@@ -26,10 +26,14 @@ impl BACnetServer {
         &self,
         instance: u32,
         name: &str,
-        output_units: u32,
+        #[pyo3(from_py_with = crate::types::int_enums::units_arg)] output_units: u32,
+        #[pyo3(from_py_with = crate::types::int_enums::optional_units_arg)]
         controlled_variable_units: Option<u32>,
+        #[pyo3(from_py_with = crate::types::int_enums::optional_units_arg)]
         proportional_constant_units: Option<u32>,
+        #[pyo3(from_py_with = crate::types::int_enums::optional_units_arg)]
         integral_constant_units: Option<u32>,
+        #[pyo3(from_py_with = crate::types::int_enums::optional_units_arg)]
         derivative_constant_units: Option<u32>,
         priority_for_writing: Option<u8>,
     ) -> PyResult<()> {

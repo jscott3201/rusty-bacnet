@@ -1,148 +1,55 @@
+use super::int_enums::{self, PyIntEnum};
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Macro: generates a frozen pyclass wrapper for a `bacnet_enum!` newtype.
-//
-// Constants are registered dynamically from `ALL_NAMED` during module init,
-// so there is zero constant duplication between bacnet-types and rusty-bacnet.
-//
-// Each class lives in the `rusty_bacnet` module, and `__reduce__` rebuilds a
-// value as `from_raw(to_raw())`, so `copy.copy`, `copy.deepcopy` and `pickle`
-// work (#1456). The classes have no constructor, so `__getnewargs__`, which
-// hands its arguments to `__new__`, has nothing to call.
-// ---------------------------------------------------------------------------
-
-macro_rules! py_bacnet_enum {
-    ($py_name:literal, $PyStruct:ident, $RustType:ty, $raw_ty:ty) => {
-        #[pyclass(name = $py_name, module = "rusty_bacnet", frozen, from_py_object)]
-        #[derive(Clone)]
-        pub struct $PyStruct {
-            pub(crate) inner: $RustType,
-        }
-
-        impl $PyStruct {
-            pub fn to_rust(&self) -> $RustType {
-                self.inner
-            }
-
-            /// Set every named constant as a class attribute (e.g. `ObjectType.DEVICE`).
-            pub fn register_constants(cls: &Bound<'_, PyAny>) -> PyResult<()> {
-                for &(name, val) in <$RustType>::ALL_NAMED {
-                    cls.setattr(name, Self { inner: val })?;
-                }
-                Ok(())
-            }
-        }
-
-        #[pymethods]
-        impl $PyStruct {
-            /// Create from a raw integer value.
-            #[staticmethod]
-            fn from_raw(value: $raw_ty) -> Self {
-                Self {
-                    inner: <$RustType>::from_raw(value),
-                }
-            }
-
-            /// Get the raw integer value.
-            fn to_raw(&self) -> $raw_ty {
-                self.inner.to_raw()
-            }
-
-            /// The constant's name (`"HIGH_LIMIT"`), or `None` for a value
-            /// without one (a vendor or reserved number).
-            #[getter]
-            fn name(&self) -> Option<&'static str> {
-                self.inner.name()
-            }
-
-            fn __repr__(&self) -> String {
-                format!(concat!($py_name, ".{}"), self.inner)
-            }
-
-            fn __eq__(&self, other: &Self) -> bool {
-                self.inner == other.inner
-            }
-
-            fn __hash__(&self) -> u64 {
-                self.inner.to_raw() as u64
-            }
-
-            /// Rebuild through `from_raw(to_raw())`: what `copy` and
-            /// `pickle` call.
-            fn __reduce__<'py>(
-                slf: &Bound<'py, Self>,
-            ) -> PyResult<(Bound<'py, PyAny>, ($raw_ty,))> {
-                Ok((
-                    slf.get_type().getattr("from_raw")?,
-                    (slf.get().inner.to_raw(),),
-                ))
-            }
-        }
-    };
+/// One of the enumerations that arguments take only as a member of its class,
+/// where a property identifier can't stand in for an object type.
+///
+/// Extracting one takes a member of `T`'s own class, named or not: a plain int
+/// and a member of any other class are a TypeError, though every member is an
+/// int (#2930). A value going to Python becomes its member. An argument that
+/// takes an enum *or* an int is read by `int_enums` instead.
+#[derive(Clone, Copy)]
+pub struct EnumMember<T> {
+    pub(crate) inner: T,
 }
 
-// ---------------------------------------------------------------------------
-// Enum wrappers — constants are populated at module init time via ALL_NAMED.
-// ---------------------------------------------------------------------------
+impl<T: Copy> EnumMember<T> {
+    pub fn to_rust(self) -> T {
+        self.inner
+    }
+}
 
-py_bacnet_enum!("ObjectType", PyObjectType, bacnet_enums::ObjectType, u32);
-py_bacnet_enum!(
-    "PropertyIdentifier",
-    PyPropertyIdentifier,
-    bacnet_enums::PropertyIdentifier,
-    u32
-);
-py_bacnet_enum!(
-    "AuditOperation",
-    PyAuditOperation,
-    bacnet_enums::AuditOperation,
-    u32
-);
-py_bacnet_enum!(
-    "EnableDisable",
-    PyEnableDisable,
-    bacnet_enums::EnableDisable,
-    u32
-);
-py_bacnet_enum!(
-    "ReinitializedState",
-    PyReinitializedState,
-    bacnet_enums::ReinitializedState,
-    u32
-);
-py_bacnet_enum!(
-    "Segmentation",
-    PySegmentation,
-    bacnet_enums::Segmentation,
-    u8
-);
-py_bacnet_enum!(
-    "LifeSafetyOperation",
-    PyLifeSafetyOperation,
-    bacnet_enums::LifeSafetyOperation,
-    u32
-);
-py_bacnet_enum!("Reliability", PyReliability, bacnet_enums::Reliability, u32);
-py_bacnet_enum!("EventState", PyEventState, bacnet_enums::EventState, u32);
-py_bacnet_enum!(
-    "AcknowledgmentFilter",
-    PyAcknowledgmentFilter,
-    bacnet_enums::AcknowledgmentFilter,
-    u32
-);
-py_bacnet_enum!(
-    "EnrollmentSummaryEventStateFilter",
-    PyEnrollmentSummaryEventStateFilter,
-    bacnet_enums::EnrollmentSummaryEventStateFilter,
-    u32
-);
-py_bacnet_enum!("EventType", PyEventType, bacnet_enums::EventType, u32);
-py_bacnet_enum!("NotifyType", PyNotifyType, bacnet_enums::NotifyType, u32);
-py_bacnet_enum!(
-    "MessagePriority",
-    PyMessagePriority,
-    bacnet_enums::MessagePriority,
-    u32
-);
-py_bacnet_enum!("VTClass", PyVTClass, bacnet_enums::VTClass, u32);
+impl<'a, 'py, T: PyIntEnum> FromPyObject<'a, 'py> for EnumMember<T> {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        int_enums::member_from_py(&value).map(|inner| Self { inner })
+    }
+}
+
+impl<'py, T: PyIntEnum> IntoPyObject<'py> for EnumMember<T> {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        int_enums::to_py(py, self.inner)
+    }
+}
+
+pub type PyObjectType = EnumMember<bacnet_enums::ObjectType>;
+pub type PyPropertyIdentifier = EnumMember<bacnet_enums::PropertyIdentifier>;
+pub type PyAuditOperation = EnumMember<bacnet_enums::AuditOperation>;
+pub type PyEnableDisable = EnumMember<bacnet_enums::EnableDisable>;
+pub type PyReinitializedState = EnumMember<bacnet_enums::ReinitializedState>;
+pub type PySegmentation = EnumMember<bacnet_enums::Segmentation>;
+pub type PyLifeSafetyOperation = EnumMember<bacnet_enums::LifeSafetyOperation>;
+pub type PyReliability = EnumMember<bacnet_enums::Reliability>;
+pub type PyEventState = EnumMember<bacnet_enums::EventState>;
+pub type PyAcknowledgmentFilter = EnumMember<bacnet_enums::AcknowledgmentFilter>;
+pub type PyEnrollmentSummaryEventStateFilter =
+    EnumMember<bacnet_enums::EnrollmentSummaryEventStateFilter>;
+pub type PyEventType = EnumMember<bacnet_enums::EventType>;
+pub type PyNotifyType = EnumMember<bacnet_enums::NotifyType>;
+pub type PyMessagePriority = EnumMember<bacnet_enums::MessagePriority>;
+pub type PyVTClass = EnumMember<bacnet_enums::VTClass>;

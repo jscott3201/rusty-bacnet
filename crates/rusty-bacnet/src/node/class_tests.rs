@@ -367,7 +367,8 @@ fn a_failed_start_spends_the_routers_port_until_the_router_restarts() {
         .unwrap();
         let ai1 = crate::types::PyObjectIdentifier::from_rust(ai1);
         globals.set_item("AI1", ai1).unwrap();
-        let property = py.get_type::<crate::types::PyPropertyIdentifier>();
+        let property =
+            crate::types::int_enums::class::<bacnet_types::enums::PropertyIdentifier>(py).unwrap();
         globals.set_item("PropertyIdentifier", property).unwrap();
     });
     run(

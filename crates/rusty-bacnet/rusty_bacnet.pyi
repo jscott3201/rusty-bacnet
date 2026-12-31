@@ -1,7 +1,7 @@
 """Type stubs for rusty_bacnet — Python bindings for the BACnet protocol stack (ASHRAE 135-2020).
 
-Generated from the actual PyO3 source code. Enum classes expose all standard constants
-as class attributes; vendor-proprietary values are available via ``from_raw()``.
+Generated from the actual PyO3 source code. The enumerations are ``enum.IntEnum`` classes
+with every standard constant; ``from_raw()`` gives a vendor's own value.
 """
 
 from __future__ import annotations
@@ -181,644 +181,644 @@ year 255 AD, not a wildcard."""
 # Enum types
 # ---------------------------------------------------------------------------
 
-@final
-class ObjectType:
+class ObjectType(enum.IntEnum):
     """BACnet object type enumeration (Clause 12).
 
-    Standard types 0-64; vendor-proprietary 128-1023.
-    Use ``ObjectType.from_raw(n)`` for values not listed here.
+    Standard types run from 0 to 64 and vendors' own from 128 to 1023.
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``ObjectType`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``ObjectType(1000)`` and
+    ``ObjectType.from_raw(1000)`` both give one, equal to 1000, with ``name``
+    None and repr ``ObjectType(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
     """
 
     # Standard types (0-64)
-    ANALOG_INPUT: ObjectType
-    ANALOG_OUTPUT: ObjectType
-    ANALOG_VALUE: ObjectType
-    BINARY_INPUT: ObjectType
-    BINARY_OUTPUT: ObjectType
-    BINARY_VALUE: ObjectType
-    CALENDAR: ObjectType
-    COMMAND: ObjectType
-    DEVICE: ObjectType
-    EVENT_ENROLLMENT: ObjectType
-    FILE: ObjectType
-    GROUP: ObjectType
-    LOOP: ObjectType
-    MULTI_STATE_INPUT: ObjectType
-    MULTI_STATE_OUTPUT: ObjectType
-    NOTIFICATION_CLASS: ObjectType
-    PROGRAM: ObjectType
-    SCHEDULE: ObjectType
-    AVERAGING: ObjectType
-    MULTI_STATE_VALUE: ObjectType
-    TREND_LOG: ObjectType
-    LIFE_SAFETY_POINT: ObjectType
-    LIFE_SAFETY_ZONE: ObjectType
-    ACCUMULATOR: ObjectType
-    PULSE_CONVERTER: ObjectType
-    EVENT_LOG: ObjectType
-    GLOBAL_GROUP: ObjectType
-    TREND_LOG_MULTIPLE: ObjectType
-    LOAD_CONTROL: ObjectType
-    STRUCTURED_VIEW: ObjectType
-    ACCESS_DOOR: ObjectType
-    TIMER: ObjectType
-    ACCESS_CREDENTIAL: ObjectType
-    ACCESS_POINT: ObjectType
-    ACCESS_RIGHTS: ObjectType
-    ACCESS_USER: ObjectType
-    ACCESS_ZONE: ObjectType
-    CREDENTIAL_DATA_INPUT: ObjectType
-    NETWORK_SECURITY: ObjectType
-    BITSTRING_VALUE: ObjectType
-    CHARACTERSTRING_VALUE: ObjectType
-    DATEPATTERN_VALUE: ObjectType
-    DATE_VALUE: ObjectType
-    DATETIMEPATTERN_VALUE: ObjectType
-    DATETIME_VALUE: ObjectType
-    INTEGER_VALUE: ObjectType
-    LARGE_ANALOG_VALUE: ObjectType
-    OCTETSTRING_VALUE: ObjectType
-    POSITIVE_INTEGER_VALUE: ObjectType
-    TIMEPATTERN_VALUE: ObjectType
-    TIME_VALUE: ObjectType
-    NOTIFICATION_FORWARDER: ObjectType
-    ALERT_ENROLLMENT: ObjectType
-    CHANNEL: ObjectType
-    LIGHTING_OUTPUT: ObjectType
-    BINARY_LIGHTING_OUTPUT: ObjectType
-    NETWORK_PORT: ObjectType
-    ELEVATOR_GROUP: ObjectType
-    ESCALATOR: ObjectType
-    LIFT: ObjectType
-    STAGING: ObjectType
-    AUDIT_REPORTER: ObjectType
-    AUDIT_LOG: ObjectType
-    COLOR: ObjectType
-    COLOR_TEMPERATURE: ObjectType
+    ANALOG_INPUT = 0
+    ANALOG_OUTPUT = 1
+    ANALOG_VALUE = 2
+    BINARY_INPUT = 3
+    BINARY_OUTPUT = 4
+    BINARY_VALUE = 5
+    CALENDAR = 6
+    COMMAND = 7
+    DEVICE = 8
+    EVENT_ENROLLMENT = 9
+    FILE = 10
+    GROUP = 11
+    LOOP = 12
+    MULTI_STATE_INPUT = 13
+    MULTI_STATE_OUTPUT = 14
+    NOTIFICATION_CLASS = 15
+    PROGRAM = 16
+    SCHEDULE = 17
+    AVERAGING = 18
+    MULTI_STATE_VALUE = 19
+    TREND_LOG = 20
+    LIFE_SAFETY_POINT = 21
+    LIFE_SAFETY_ZONE = 22
+    ACCUMULATOR = 23
+    PULSE_CONVERTER = 24
+    EVENT_LOG = 25
+    GLOBAL_GROUP = 26
+    TREND_LOG_MULTIPLE = 27
+    LOAD_CONTROL = 28
+    STRUCTURED_VIEW = 29
+    ACCESS_DOOR = 30
+    TIMER = 31
+    ACCESS_CREDENTIAL = 32
+    ACCESS_POINT = 33
+    ACCESS_RIGHTS = 34
+    ACCESS_USER = 35
+    ACCESS_ZONE = 36
+    CREDENTIAL_DATA_INPUT = 37
+    NETWORK_SECURITY = 38
+    BITSTRING_VALUE = 39
+    CHARACTERSTRING_VALUE = 40
+    DATEPATTERN_VALUE = 41
+    DATE_VALUE = 42
+    DATETIMEPATTERN_VALUE = 43
+    DATETIME_VALUE = 44
+    INTEGER_VALUE = 45
+    LARGE_ANALOG_VALUE = 46
+    OCTETSTRING_VALUE = 47
+    POSITIVE_INTEGER_VALUE = 48
+    TIMEPATTERN_VALUE = 49
+    TIME_VALUE = 50
+    NOTIFICATION_FORWARDER = 51
+    ALERT_ENROLLMENT = 52
+    CHANNEL = 53
+    LIGHTING_OUTPUT = 54
+    BINARY_LIGHTING_OUTPUT = 55
+    NETWORK_PORT = 56
+    ELEVATOR_GROUP = 57
+    ESCALATOR = 58
+    LIFT = 59
+    STAGING = 60
+    AUDIT_REPORTER = 62
+    AUDIT_LOG = 61
+    COLOR = 63
+    COLOR_TEMPERATURE = 64
 
-    @staticmethod
-    def from_raw(value: int) -> ObjectType: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"ANALOG_INPUT"``), or None for a value without one."""
+    @classmethod
+    def from_raw(cls, value: int) -> ObjectType:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class PropertyIdentifier:
+class PropertyIdentifier(enum.IntEnum):
     """BACnet property identifier enumeration (Clause 12).
 
-    All named properties registered at runtime are listed below as class attributes
-    matching the BACnet constant names.
-    Use ``PropertyIdentifier.from_raw(n)`` for vendor-proprietary values.
+    Every property the stack names is listed below.
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``PropertyIdentifier`` takes
+    only a member: a plain int raises TypeError, and so does a member of
+    another enum. A value without a name is a pseudo-member:
+    ``PropertyIdentifier(1000)`` and ``PropertyIdentifier.from_raw(1000)`` both
+    give one, equal to 1000, with ``name`` None and repr
+    ``PropertyIdentifier(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
     """
 
     # Common properties
-    ACKED_TRANSITIONS: PropertyIdentifier
-    ACK_REQUIRED: PropertyIdentifier
-    ACTION: PropertyIdentifier
-    ACTION_TEXT: PropertyIdentifier
-    ACTIVE_TEXT: PropertyIdentifier
-    ACTIVE_VT_SESSIONS: PropertyIdentifier
-    ALARM_VALUE: PropertyIdentifier
-    ALARM_VALUES: PropertyIdentifier
-    ALL: PropertyIdentifier
-    ALL_WRITES_SUCCESSFUL: PropertyIdentifier
-    APDU_SEGMENT_TIMEOUT: PropertyIdentifier
-    APDU_TIMEOUT: PropertyIdentifier
-    APPLICATION_SOFTWARE_VERSION: PropertyIdentifier
-    CHANGE_OF_STATE_COUNT: PropertyIdentifier
-    CHANGE_OF_STATE_TIME: PropertyIdentifier
-    NOTIFICATION_CLASS: PropertyIdentifier
-    CONTROLLED_VARIABLE_REFERENCE: PropertyIdentifier
-    COV_INCREMENT: PropertyIdentifier
-    DATE_LIST: PropertyIdentifier
-    DEADBAND: PropertyIdentifier
-    DESCRIPTION: PropertyIdentifier
-    DEVICE_ADDRESS_BINDING: PropertyIdentifier
-    DEVICE_TYPE: PropertyIdentifier
-    EFFECTIVE_PERIOD: PropertyIdentifier
-    EVENT_ENABLE: PropertyIdentifier
-    EVENT_STATE: PropertyIdentifier
-    EVENT_TYPE: PropertyIdentifier
-    EXCEPTION_SCHEDULE: PropertyIdentifier
-    FEEDBACK_VALUE: PropertyIdentifier
-    FILE_ACCESS_METHOD: PropertyIdentifier
-    FILE_SIZE: PropertyIdentifier
-    FILE_TYPE: PropertyIdentifier
-    FIRMWARE_REVISION: PropertyIdentifier
-    HIGH_LIMIT: PropertyIdentifier
-    INACTIVE_TEXT: PropertyIdentifier
-    IN_PROCESS: PropertyIdentifier
-    LIMIT_ENABLE: PropertyIdentifier
-    LIST_OF_GROUP_MEMBERS: PropertyIdentifier
-    LIST_OF_OBJECT_PROPERTY_REFERENCES: PropertyIdentifier
-    LOCAL_DATE: PropertyIdentifier
-    LOCAL_TIME: PropertyIdentifier
-    LOCATION: PropertyIdentifier
-    LOW_LIMIT: PropertyIdentifier
-    MAX_APDU_LENGTH_ACCEPTED: PropertyIdentifier
-    MAX_INFO_FRAMES: PropertyIdentifier
-    MAX_MANAGER: PropertyIdentifier
-    MAX_PRES_VALUE: PropertyIdentifier
-    MIN_PRES_VALUE: PropertyIdentifier
-    MODEL_NAME: PropertyIdentifier
-    NOTIFY_TYPE: PropertyIdentifier
-    NUMBER_OF_APDU_RETRIES: PropertyIdentifier
-    NUMBER_OF_STATES: PropertyIdentifier
-    OBJECT_IDENTIFIER: PropertyIdentifier
-    OBJECT_LIST: PropertyIdentifier
-    OBJECT_NAME: PropertyIdentifier
-    OBJECT_PROPERTY_REFERENCE: PropertyIdentifier
-    OBJECT_TYPE: PropertyIdentifier
-    OUT_OF_SERVICE: PropertyIdentifier
-    OUTPUT_UNITS: PropertyIdentifier
-    EVENT_PARAMETERS: PropertyIdentifier
-    POLARITY: PropertyIdentifier
-    PRESENT_VALUE: PropertyIdentifier
-    PRIORITY: PropertyIdentifier
-    PRIORITY_ARRAY: PropertyIdentifier
-    PRIORITY_FOR_WRITING: PropertyIdentifier
-    PROCESS_IDENTIFIER: PropertyIdentifier
-    PROGRAM_CHANGE: PropertyIdentifier
-    PROGRAM_STATE: PropertyIdentifier
-    PROTOCOL_OBJECT_TYPES_SUPPORTED: PropertyIdentifier
-    PROTOCOL_SERVICES_SUPPORTED: PropertyIdentifier
-    PROTOCOL_VERSION: PropertyIdentifier
-    RECIPIENT_LIST: PropertyIdentifier
-    RELIABILITY: PropertyIdentifier
-    RELINQUISH_DEFAULT: PropertyIdentifier
-    RESOLUTION: PropertyIdentifier
-    SEGMENTATION_SUPPORTED: PropertyIdentifier
-    SETPOINT: PropertyIdentifier
-    STATE_TEXT: PropertyIdentifier
-    STATUS_FLAGS: PropertyIdentifier
-    SYSTEM_STATUS: PropertyIdentifier
-    TIME_DELAY: PropertyIdentifier
-    UNITS: PropertyIdentifier
-    UPDATE_INTERVAL: PropertyIdentifier
-    UTC_OFFSET: PropertyIdentifier
-    VENDOR_IDENTIFIER: PropertyIdentifier
-    VENDOR_NAME: PropertyIdentifier
-    WEEKLY_SCHEDULE: PropertyIdentifier
-    BUFFER_SIZE: PropertyIdentifier
-    COV_RESUBSCRIPTION_INTERVAL: PropertyIdentifier
-    EVENT_TIME_STAMPS: PropertyIdentifier
-    EVENT_MESSAGE_TEXTS: PropertyIdentifier
-    EVENT_MESSAGE_TEXTS_CONFIG: PropertyIdentifier
-    LOG_BUFFER: PropertyIdentifier
-    LOG_DEVICE_OBJECT_PROPERTY: PropertyIdentifier
-    ENABLE: PropertyIdentifier
-    LOG_INTERVAL: PropertyIdentifier
-    PROTOCOL_REVISION: PropertyIdentifier
-    RECORD_COUNT: PropertyIdentifier
-    START_TIME: PropertyIdentifier
-    STOP_TIME: PropertyIdentifier
-    STOP_WHEN_FULL: PropertyIdentifier
-    TOTAL_RECORD_COUNT: PropertyIdentifier
-    ACTIVE_COV_SUBSCRIPTIONS: PropertyIdentifier
-    DATABASE_REVISION: PropertyIdentifier
-    MAINTENANCE_REQUIRED: PropertyIdentifier
-    MEMBER_OF: PropertyIdentifier
-    MODE: PropertyIdentifier
-    SILENCED: PropertyIdentifier
-    TRACKING_VALUE: PropertyIdentifier
-    ZONE_MEMBERS: PropertyIdentifier
-    LIFE_SAFETY_ALARM_VALUES: PropertyIdentifier
-    MAX_SEGMENTS_ACCEPTED: PropertyIdentifier
-    PROFILE_NAME: PropertyIdentifier
-    SCHEDULE_DEFAULT: PropertyIdentifier
-    LOGGING_OBJECT: PropertyIdentifier
-    LOGGING_TYPE: PropertyIdentifier
-    ALIGN_INTERVALS: PropertyIdentifier
-    INTERVAL_OFFSET: PropertyIdentifier
-    LAST_RESTART_REASON: PropertyIdentifier
-    TIME_OF_DEVICE_RESTART: PropertyIdentifier
-    TIME_SYNCHRONIZATION_INTERVAL: PropertyIdentifier
-    UTC_TIME_SYNCHRONIZATION_RECIPIENTS: PropertyIdentifier
-    NODE_SUBTYPE: PropertyIdentifier
-    NODE_TYPE: PropertyIdentifier
-    STRUCTURED_OBJECT_LIST: PropertyIdentifier
-    SUBORDINATE_LIST: PropertyIdentifier
-    ACTUAL_SHED_LEVEL: PropertyIdentifier
-    REQUESTED_SHED_LEVEL: PropertyIdentifier
-    PROPERTY_LIST: PropertyIdentifier
-    EVENT_DETECTION_ENABLE: PropertyIdentifier
-    EVENT_ALGORITHM_INHIBIT: PropertyIdentifier
-    EVENT_ALGORITHM_INHIBIT_REF: PropertyIdentifier
-    TIME_DELAY_NORMAL: PropertyIdentifier
-    RELIABILITY_EVALUATION_INHIBIT: PropertyIdentifier
-    FAULT_TYPE: PropertyIdentifier
-    CHANNEL_NUMBER: PropertyIdentifier
-    CONTROL_GROUPS: PropertyIdentifier
-    EXECUTION_DELAY: PropertyIdentifier
-    NETWORK_NUMBER: PropertyIdentifier
-    NETWORK_TYPE: PropertyIdentifier
-    MAC_ADDRESS: PropertyIdentifier
-    COMMAND_TIME_ARRAY: PropertyIdentifier
-    CURRENT_COMMAND_PRIORITY: PropertyIdentifier
-    LAST_COMMAND_TIME: PropertyIdentifier
-    VALUE_SOURCE: PropertyIdentifier
-    VALUE_SOURCE_ARRAY: PropertyIdentifier
-    BACNET_IPV6_MODE: PropertyIdentifier
-    TAGS: PropertyIdentifier
-    PRESENT_STAGE: PropertyIdentifier
-    STAGES: PropertyIdentifier
-    STAGE_NAMES: PropertyIdentifier
-    AUDIT_LEVEL: PropertyIdentifier
-    DEVICE_UUID: PropertyIdentifier
+    ACKED_TRANSITIONS = 0
+    ACK_REQUIRED = 1
+    ACTION = 2
+    ACTION_TEXT = 3
+    ACTIVE_TEXT = 4
+    ACTIVE_VT_SESSIONS = 5
+    ALARM_VALUE = 6
+    ALARM_VALUES = 7
+    ALL = 8
+    ALL_WRITES_SUCCESSFUL = 9
+    APDU_SEGMENT_TIMEOUT = 10
+    APDU_TIMEOUT = 11
+    APPLICATION_SOFTWARE_VERSION = 12
+    CHANGE_OF_STATE_COUNT = 15
+    CHANGE_OF_STATE_TIME = 16
+    NOTIFICATION_CLASS = 17
+    CONTROLLED_VARIABLE_REFERENCE = 19
+    COV_INCREMENT = 22
+    DATE_LIST = 23
+    DEADBAND = 25
+    DESCRIPTION = 28
+    DEVICE_ADDRESS_BINDING = 30
+    DEVICE_TYPE = 31
+    EFFECTIVE_PERIOD = 32
+    EVENT_ENABLE = 35
+    EVENT_STATE = 36
+    EVENT_TYPE = 37
+    EXCEPTION_SCHEDULE = 38
+    FEEDBACK_VALUE = 40
+    FILE_ACCESS_METHOD = 41
+    FILE_SIZE = 42
+    FILE_TYPE = 43
+    FIRMWARE_REVISION = 44
+    HIGH_LIMIT = 45
+    INACTIVE_TEXT = 46
+    IN_PROCESS = 47
+    LIMIT_ENABLE = 52
+    LIST_OF_GROUP_MEMBERS = 53
+    LIST_OF_OBJECT_PROPERTY_REFERENCES = 54
+    LOCAL_DATE = 56
+    LOCAL_TIME = 57
+    LOCATION = 58
+    LOW_LIMIT = 59
+    MAX_APDU_LENGTH_ACCEPTED = 62
+    MAX_INFO_FRAMES = 63
+    MAX_MANAGER = 64
+    MAX_PRES_VALUE = 65
+    MIN_PRES_VALUE = 69
+    MODEL_NAME = 70
+    NOTIFY_TYPE = 72
+    NUMBER_OF_APDU_RETRIES = 73
+    NUMBER_OF_STATES = 74
+    OBJECT_IDENTIFIER = 75
+    OBJECT_LIST = 76
+    OBJECT_NAME = 77
+    OBJECT_PROPERTY_REFERENCE = 78
+    OBJECT_TYPE = 79
+    OUT_OF_SERVICE = 81
+    OUTPUT_UNITS = 82
+    EVENT_PARAMETERS = 83
+    POLARITY = 84
+    PRESENT_VALUE = 85
+    PRIORITY = 86
+    PRIORITY_ARRAY = 87
+    PRIORITY_FOR_WRITING = 88
+    PROCESS_IDENTIFIER = 89
+    PROGRAM_CHANGE = 90
+    PROGRAM_STATE = 92
+    PROTOCOL_OBJECT_TYPES_SUPPORTED = 96
+    PROTOCOL_SERVICES_SUPPORTED = 97
+    PROTOCOL_VERSION = 98
+    RECIPIENT_LIST = 102
+    RELIABILITY = 103
+    RELINQUISH_DEFAULT = 104
+    RESOLUTION = 106
+    SEGMENTATION_SUPPORTED = 107
+    SETPOINT = 108
+    STATE_TEXT = 110
+    STATUS_FLAGS = 111
+    SYSTEM_STATUS = 112
+    TIME_DELAY = 113
+    UNITS = 117
+    UPDATE_INTERVAL = 118
+    UTC_OFFSET = 119
+    VENDOR_IDENTIFIER = 120
+    VENDOR_NAME = 121
+    WEEKLY_SCHEDULE = 123
+    BUFFER_SIZE = 126
+    COV_RESUBSCRIPTION_INTERVAL = 128
+    EVENT_TIME_STAMPS = 130
+    EVENT_MESSAGE_TEXTS = 351
+    EVENT_MESSAGE_TEXTS_CONFIG = 352
+    LOG_BUFFER = 131
+    LOG_DEVICE_OBJECT_PROPERTY = 132
+    ENABLE = 133
+    LOG_INTERVAL = 134
+    PROTOCOL_REVISION = 139
+    RECORD_COUNT = 141
+    START_TIME = 142
+    STOP_TIME = 143
+    STOP_WHEN_FULL = 144
+    TOTAL_RECORD_COUNT = 145
+    ACTIVE_COV_SUBSCRIPTIONS = 152
+    DATABASE_REVISION = 155
+    MAINTENANCE_REQUIRED = 158
+    MEMBER_OF = 159
+    MODE = 160
+    SILENCED = 163
+    TRACKING_VALUE = 164
+    ZONE_MEMBERS = 165
+    LIFE_SAFETY_ALARM_VALUES = 166
+    MAX_SEGMENTS_ACCEPTED = 167
+    PROFILE_NAME = 168
+    SCHEDULE_DEFAULT = 174
+    LOGGING_OBJECT = 183
+    LOGGING_TYPE = 197
+    ALIGN_INTERVALS = 193
+    INTERVAL_OFFSET = 195
+    LAST_RESTART_REASON = 196
+    TIME_OF_DEVICE_RESTART = 203
+    TIME_SYNCHRONIZATION_INTERVAL = 204
+    UTC_TIME_SYNCHRONIZATION_RECIPIENTS = 206
+    NODE_SUBTYPE = 207
+    NODE_TYPE = 208
+    STRUCTURED_OBJECT_LIST = 209
+    SUBORDINATE_LIST = 211
+    ACTUAL_SHED_LEVEL = 212
+    REQUESTED_SHED_LEVEL = 218
+    PROPERTY_LIST = 371
+    EVENT_DETECTION_ENABLE = 353
+    EVENT_ALGORITHM_INHIBIT = 354
+    EVENT_ALGORITHM_INHIBIT_REF = 355
+    TIME_DELAY_NORMAL = 356
+    RELIABILITY_EVALUATION_INHIBIT = 357
+    FAULT_TYPE = 359
+    CHANNEL_NUMBER = 366
+    CONTROL_GROUPS = 367
+    EXECUTION_DELAY = 368
+    NETWORK_NUMBER = 425
+    NETWORK_TYPE = 427
+    MAC_ADDRESS = 423
+    COMMAND_TIME_ARRAY = 430
+    CURRENT_COMMAND_PRIORITY = 431
+    LAST_COMMAND_TIME = 432
+    VALUE_SOURCE = 433
+    VALUE_SOURCE_ARRAY = 434
+    BACNET_IPV6_MODE = 435
+    TAGS = 486
+    PRESENT_STAGE = 493
+    STAGES = 494
+    STAGE_NAMES = 495
+    AUDIT_LEVEL = 498
+    DEVICE_UUID = 507
 
     # Remaining registered properties
-    ARCHIVE: PropertyIdentifier
-    BIAS: PropertyIdentifier
-    CONTROLLED_VARIABLE_UNITS: PropertyIdentifier
-    CONTROLLED_VARIABLE_VALUE: PropertyIdentifier
-    DAYLIGHT_SAVINGS_STATUS: PropertyIdentifier
-    DERIVATIVE_CONSTANT: PropertyIdentifier
-    DERIVATIVE_CONSTANT_UNITS: PropertyIdentifier
-    DESCRIPTION_OF_HALT: PropertyIdentifier
-    ELAPSED_ACTIVE_TIME: PropertyIdentifier
-    ERROR_LIMIT: PropertyIdentifier
-    FAULT_VALUES: PropertyIdentifier
-    INSTANCE_OF: PropertyIdentifier
-    INTEGRAL_CONSTANT: PropertyIdentifier
-    INTEGRAL_CONSTANT_UNITS: PropertyIdentifier
-    ISSUE_CONFIRMED_NOTIFICATIONS: PropertyIdentifier
-    MANIPULATED_VARIABLE_REFERENCE: PropertyIdentifier
-    MAXIMUM_OUTPUT: PropertyIdentifier
-    MINIMUM_OFF_TIME: PropertyIdentifier
-    MINIMUM_ON_TIME: PropertyIdentifier
-    MINIMUM_OUTPUT: PropertyIdentifier
-    MODIFICATION_DATE: PropertyIdentifier
-    OPTIONAL: PropertyIdentifier
-    PROGRAM_LOCATION: PropertyIdentifier
-    PROPORTIONAL_CONSTANT: PropertyIdentifier
-    PROPORTIONAL_CONSTANT_UNITS: PropertyIdentifier
-    READ_ONLY: PropertyIdentifier
-    REASON_FOR_HALT: PropertyIdentifier
-    REQUIRED: PropertyIdentifier
-    SETPOINT_REFERENCE: PropertyIdentifier
-    TIME_OF_ACTIVE_TIME_RESET: PropertyIdentifier
-    TIME_OF_STATE_COUNT_RESET: PropertyIdentifier
-    TIME_SYNCHRONIZATION_RECIPIENTS: PropertyIdentifier
-    VT_CLASSES_SUPPORTED: PropertyIdentifier
-    ATTEMPTED_SAMPLES: PropertyIdentifier
-    AVERAGE_VALUE: PropertyIdentifier
-    CLIENT_COV_INCREMENT: PropertyIdentifier
-    MAXIMUM_VALUE: PropertyIdentifier
-    MINIMUM_VALUE: PropertyIdentifier
-    NOTIFICATION_THRESHOLD: PropertyIdentifier
-    RECORDS_SINCE_NOTIFICATION: PropertyIdentifier
-    VALID_SAMPLES: PropertyIdentifier
-    WINDOW_INTERVAL: PropertyIdentifier
-    WINDOW_SAMPLES: PropertyIdentifier
-    MAXIMUM_VALUE_TIMESTAMP: PropertyIdentifier
-    MINIMUM_VALUE_TIMESTAMP: PropertyIdentifier
-    VARIANCE_VALUE: PropertyIdentifier
-    BACKUP_FAILURE_TIMEOUT: PropertyIdentifier
-    CONFIGURATION_FILES: PropertyIdentifier
-    DIRECT_READING: PropertyIdentifier
-    LAST_RESTORE_TIME: PropertyIdentifier
-    OPERATION_EXPECTED: PropertyIdentifier
-    SETTING: PropertyIdentifier
-    AUTO_SUBORDINATE_DISCOVERY: PropertyIdentifier
-    MANUAL_SUBORDINATE_ADDRESS_BINDING: PropertyIdentifier
-    SUBORDINATE_ADDRESS_BINDING: PropertyIdentifier
-    SUBORDINATE_PROXY_ENABLE: PropertyIdentifier
-    LAST_NOTIFY_RECORD: PropertyIdentifier
-    ACCEPTED_MODES: PropertyIdentifier
-    ADJUST_VALUE: PropertyIdentifier
-    COUNT: PropertyIdentifier
-    COUNT_BEFORE_CHANGE: PropertyIdentifier
-    COUNT_CHANGE_TIME: PropertyIdentifier
-    COV_PERIOD: PropertyIdentifier
-    INPUT_REFERENCE: PropertyIdentifier
-    LIMIT_MONITORING_INTERVAL: PropertyIdentifier
-    LOGGING_RECORD: PropertyIdentifier
-    PRESCALE: PropertyIdentifier
-    PULSE_RATE: PropertyIdentifier
-    SCALE: PropertyIdentifier
-    SCALE_FACTOR: PropertyIdentifier
-    UPDATE_TIME: PropertyIdentifier
-    VALUE_BEFORE_CHANGE: PropertyIdentifier
-    VALUE_SET: PropertyIdentifier
-    VALUE_CHANGE_TIME: PropertyIdentifier
-    RESTART_NOTIFICATION_RECIPIENTS: PropertyIdentifier
-    TRIGGER: PropertyIdentifier
-    SUBORDINATE_ANNOTATIONS: PropertyIdentifier
-    DUTY_WINDOW: PropertyIdentifier
-    EXPECTED_SHED_LEVEL: PropertyIdentifier
-    FULL_DUTY_BASELINE: PropertyIdentifier
-    SHED_DURATION: PropertyIdentifier
-    SHED_LEVEL_DESCRIPTIONS: PropertyIdentifier
-    SHED_LEVELS: PropertyIdentifier
-    STATE_DESCRIPTION: PropertyIdentifier
-    DOOR_ALARM_STATE: PropertyIdentifier
-    DOOR_EXTENDED_PULSE_TIME: PropertyIdentifier
-    DOOR_MEMBERS: PropertyIdentifier
-    DOOR_OPEN_TOO_LONG_TIME: PropertyIdentifier
-    DOOR_PULSE_TIME: PropertyIdentifier
-    DOOR_STATUS: PropertyIdentifier
-    DOOR_UNLOCK_DELAY_TIME: PropertyIdentifier
-    LOCK_STATUS: PropertyIdentifier
-    MASKED_ALARM_VALUES: PropertyIdentifier
-    SECURED_STATUS: PropertyIdentifier
-    ABSENTEE_LIMIT: PropertyIdentifier
-    ACCESS_ALARM_EVENTS: PropertyIdentifier
-    ACCESS_DOORS: PropertyIdentifier
-    ACCESS_EVENT: PropertyIdentifier
-    ACCESS_EVENT_AUTHENTICATION_FACTOR: PropertyIdentifier
-    ACCESS_EVENT_CREDENTIAL: PropertyIdentifier
-    ACCESS_EVENT_TIME: PropertyIdentifier
-    ACCESS_TRANSACTION_EVENTS: PropertyIdentifier
-    ACCOMPANIMENT: PropertyIdentifier
-    ACCOMPANIMENT_TIME: PropertyIdentifier
-    ACTIVATION_TIME: PropertyIdentifier
-    ACTIVE_AUTHENTICATION_POLICY: PropertyIdentifier
-    ASSIGNED_ACCESS_RIGHTS: PropertyIdentifier
-    AUTHENTICATION_FACTORS: PropertyIdentifier
-    AUTHENTICATION_POLICY_LIST: PropertyIdentifier
-    AUTHENTICATION_POLICY_NAMES: PropertyIdentifier
-    AUTHENTICATION_STATUS: PropertyIdentifier
-    AUTHORIZATION_MODE: PropertyIdentifier
-    BELONGS_TO: PropertyIdentifier
-    CREDENTIAL_DISABLE: PropertyIdentifier
-    CREDENTIAL_STATUS: PropertyIdentifier
-    CREDENTIALS: PropertyIdentifier
-    CREDENTIALS_IN_ZONE: PropertyIdentifier
-    DAYS_REMAINING: PropertyIdentifier
-    ENTRY_POINTS: PropertyIdentifier
-    EXIT_POINTS: PropertyIdentifier
-    EXPIRATION_TIME: PropertyIdentifier
-    EXTENDED_TIME_ENABLE: PropertyIdentifier
-    FAILED_ATTEMPT_EVENTS: PropertyIdentifier
-    FAILED_ATTEMPTS: PropertyIdentifier
-    FAILED_ATTEMPTS_TIME: PropertyIdentifier
-    LAST_ACCESS_EVENT: PropertyIdentifier
-    LAST_ACCESS_POINT: PropertyIdentifier
-    LAST_CREDENTIAL_ADDED: PropertyIdentifier
-    LAST_CREDENTIAL_ADDED_TIME: PropertyIdentifier
-    LAST_CREDENTIAL_REMOVED: PropertyIdentifier
-    LAST_CREDENTIAL_REMOVED_TIME: PropertyIdentifier
-    LAST_USE_TIME: PropertyIdentifier
-    LOCKOUT: PropertyIdentifier
-    LOCKOUT_RELINQUISH_TIME: PropertyIdentifier
-    MAX_FAILED_ATTEMPTS: PropertyIdentifier
-    MEMBERS: PropertyIdentifier
-    MUSTER_POINT: PropertyIdentifier
-    NEGATIVE_ACCESS_RULES: PropertyIdentifier
-    NUMBER_OF_AUTHENTICATION_POLICIES: PropertyIdentifier
-    OCCUPANCY_COUNT: PropertyIdentifier
-    OCCUPANCY_COUNT_ADJUST: PropertyIdentifier
-    OCCUPANCY_COUNT_ENABLE: PropertyIdentifier
-    OCCUPANCY_LOWER_LIMIT: PropertyIdentifier
-    OCCUPANCY_LOWER_LIMIT_ENFORCED: PropertyIdentifier
-    OCCUPANCY_STATE: PropertyIdentifier
-    OCCUPANCY_UPPER_LIMIT: PropertyIdentifier
-    OCCUPANCY_UPPER_LIMIT_ENFORCED: PropertyIdentifier
-    PASSBACK_MODE: PropertyIdentifier
-    PASSBACK_TIMEOUT: PropertyIdentifier
-    POSITIVE_ACCESS_RULES: PropertyIdentifier
-    REASON_FOR_DISABLE: PropertyIdentifier
-    SUPPORTED_FORMATS: PropertyIdentifier
-    SUPPORTED_FORMAT_CLASSES: PropertyIdentifier
-    THREAT_AUTHORITY: PropertyIdentifier
-    THREAT_LEVEL: PropertyIdentifier
-    TRACE_FLAG: PropertyIdentifier
-    TRANSACTION_NOTIFICATION_CLASS: PropertyIdentifier
-    USER_EXTERNAL_IDENTIFIER: PropertyIdentifier
-    USER_INFORMATION_REFERENCE: PropertyIdentifier
-    USER_NAME: PropertyIdentifier
-    USER_TYPE: PropertyIdentifier
-    USES_REMAINING: PropertyIdentifier
-    ZONE_FROM: PropertyIdentifier
-    ZONE_TO: PropertyIdentifier
-    ACCESS_EVENT_TAG: PropertyIdentifier
-    GLOBAL_IDENTIFIER: PropertyIdentifier
-    VERIFICATION_TIME: PropertyIdentifier
-    BASE_DEVICE_SECURITY_POLICY: PropertyIdentifier
-    DISTRIBUTION_KEY_REVISION: PropertyIdentifier
-    DO_NOT_HIDE: PropertyIdentifier
-    KEY_SETS: PropertyIdentifier
-    LAST_KEY_SERVER: PropertyIdentifier
-    NETWORK_ACCESS_SECURITY_POLICIES: PropertyIdentifier
-    PACKET_REORDER_TIME: PropertyIdentifier
-    SECURITY_PDU_TIMEOUT: PropertyIdentifier
-    SECURITY_TIME_WINDOW: PropertyIdentifier
-    SUPPORTED_SECURITY_ALGORITHMS: PropertyIdentifier
-    UPDATE_KEY_SET_TIMEOUT: PropertyIdentifier
-    BACKUP_AND_RESTORE_STATE: PropertyIdentifier
-    BACKUP_PREPARATION_TIME: PropertyIdentifier
-    RESTORE_COMPLETION_TIME: PropertyIdentifier
-    RESTORE_PREPARATION_TIME: PropertyIdentifier
-    BIT_MASK: PropertyIdentifier
-    BIT_TEXT: PropertyIdentifier
-    IS_UTC: PropertyIdentifier
-    GROUP_MEMBERS: PropertyIdentifier
-    GROUP_MEMBER_NAMES: PropertyIdentifier
-    MEMBER_STATUS_FLAGS: PropertyIdentifier
-    REQUESTED_UPDATE_INTERVAL: PropertyIdentifier
-    COVU_PERIOD: PropertyIdentifier
-    COVU_RECIPIENTS: PropertyIdentifier
-    FAULT_PARAMETERS: PropertyIdentifier
-    LOCAL_FORWARDING_ONLY: PropertyIdentifier
-    PROCESS_IDENTIFIER_FILTER: PropertyIdentifier
-    SUBSCRIBED_RECIPIENTS: PropertyIdentifier
-    PORT_FILTER: PropertyIdentifier
-    AUTHORIZATION_EXEMPTIONS: PropertyIdentifier
-    ALLOW_GROUP_DELAY_INHIBIT: PropertyIdentifier
-    LAST_PRIORITY: PropertyIdentifier
-    WRITE_STATUS: PropertyIdentifier
-    SERIAL_NUMBER: PropertyIdentifier
-    BLINK_WARN_ENABLE: PropertyIdentifier
-    DEFAULT_FADE_TIME: PropertyIdentifier
-    DEFAULT_RAMP_RATE: PropertyIdentifier
-    DEFAULT_STEP_INCREMENT: PropertyIdentifier
-    EGRESS_TIME: PropertyIdentifier
-    IN_PROGRESS: PropertyIdentifier
-    INSTANTANEOUS_POWER: PropertyIdentifier
-    LIGHTING_COMMAND: PropertyIdentifier
-    LIGHTING_COMMAND_DEFAULT_PRIORITY: PropertyIdentifier
-    MAX_ACTUAL_VALUE: PropertyIdentifier
-    MIN_ACTUAL_VALUE: PropertyIdentifier
-    POWER: PropertyIdentifier
-    TRANSITION: PropertyIdentifier
-    EGRESS_ACTIVE: PropertyIdentifier
-    INTERFACE_VALUE: PropertyIdentifier
-    FAULT_HIGH_LIMIT: PropertyIdentifier
-    FAULT_LOW_LIMIT: PropertyIdentifier
-    LOW_DIFF_LIMIT: PropertyIdentifier
-    STRIKE_COUNT: PropertyIdentifier
-    TIME_OF_STRIKE_COUNT_RESET: PropertyIdentifier
-    DEFAULT_TIMEOUT: PropertyIdentifier
-    INITIAL_TIMEOUT: PropertyIdentifier
-    LAST_STATE_CHANGE: PropertyIdentifier
-    STATE_CHANGE_VALUES: PropertyIdentifier
-    TIMER_RUNNING: PropertyIdentifier
-    TIMER_STATE: PropertyIdentifier
-    APDU_LENGTH: PropertyIdentifier
-    IP_ADDRESS: PropertyIdentifier
-    IP_DEFAULT_GATEWAY: PropertyIdentifier
-    IP_DHCP_ENABLE: PropertyIdentifier
-    IP_DHCP_LEASE_TIME: PropertyIdentifier
-    IP_DHCP_LEASE_TIME_REMAINING: PropertyIdentifier
-    IP_DHCP_SERVER: PropertyIdentifier
-    IP_DNS_SERVER: PropertyIdentifier
-    BACNET_IP_GLOBAL_ADDRESS: PropertyIdentifier
-    BACNET_IP_MODE: PropertyIdentifier
-    BACNET_IP_MULTICAST_ADDRESS: PropertyIdentifier
-    BACNET_IP_NAT_TRAVERSAL: PropertyIdentifier
-    IP_SUBNET_MASK: PropertyIdentifier
-    BACNET_IP_UDP_PORT: PropertyIdentifier
-    BBMD_ACCEPT_FD_REGISTRATIONS: PropertyIdentifier
-    BBMD_BROADCAST_DISTRIBUTION_TABLE: PropertyIdentifier
-    BBMD_FOREIGN_DEVICE_TABLE: PropertyIdentifier
-    CHANGES_PENDING: PropertyIdentifier
-    COMMAND: PropertyIdentifier
-    FD_BBMD_ADDRESS: PropertyIdentifier
-    FD_SUBSCRIPTION_LIFETIME: PropertyIdentifier
-    LINK_SPEED: PropertyIdentifier
-    LINK_SPEEDS: PropertyIdentifier
-    LINK_SPEED_AUTONEGOTIATE: PropertyIdentifier
-    NETWORK_INTERFACE_NAME: PropertyIdentifier
-    NETWORK_NUMBER_QUALITY: PropertyIdentifier
-    ROUTING_TABLE: PropertyIdentifier
-    VIRTUAL_MAC_ADDRESS_TABLE: PropertyIdentifier
-    IPV6_ADDRESS: PropertyIdentifier
-    IPV6_PREFIX_LENGTH: PropertyIdentifier
-    BACNET_IPV6_UDP_PORT: PropertyIdentifier
-    IPV6_DEFAULT_GATEWAY: PropertyIdentifier
-    BACNET_IPV6_MULTICAST_ADDRESS: PropertyIdentifier
-    IPV6_DNS_SERVER: PropertyIdentifier
-    IPV6_AUTO_ADDRESSING_ENABLE: PropertyIdentifier
-    IPV6_DHCP_LEASE_TIME: PropertyIdentifier
-    IPV6_DHCP_LEASE_TIME_REMAINING: PropertyIdentifier
-    IPV6_DHCP_SERVER: PropertyIdentifier
-    IPV6_ZONE_INDEX: PropertyIdentifier
-    ASSIGNED_LANDING_CALLS: PropertyIdentifier
-    CAR_ASSIGNED_DIRECTION: PropertyIdentifier
-    CAR_DOOR_COMMAND: PropertyIdentifier
-    CAR_DOOR_STATUS: PropertyIdentifier
-    CAR_DOOR_TEXT: PropertyIdentifier
-    CAR_DOOR_ZONE: PropertyIdentifier
-    CAR_DRIVE_STATUS: PropertyIdentifier
-    CAR_LOAD: PropertyIdentifier
-    CAR_LOAD_UNITS: PropertyIdentifier
-    CAR_MODE: PropertyIdentifier
-    CAR_MOVING_DIRECTION: PropertyIdentifier
-    CAR_POSITION: PropertyIdentifier
-    ELEVATOR_GROUP: PropertyIdentifier
-    ENERGY_METER: PropertyIdentifier
-    ENERGY_METER_REF: PropertyIdentifier
-    ESCALATOR_MODE: PropertyIdentifier
-    FAULT_SIGNALS: PropertyIdentifier
-    FLOOR_TEXT: PropertyIdentifier
-    GROUP_ID: PropertyIdentifier
-    GROUP_MODE: PropertyIdentifier
-    HIGHER_DECK: PropertyIdentifier
-    INSTALLATION_ID: PropertyIdentifier
-    LANDING_CALLS: PropertyIdentifier
-    LANDING_CALL_CONTROL: PropertyIdentifier
-    LANDING_DOOR_STATUS: PropertyIdentifier
-    LOWER_DECK: PropertyIdentifier
-    MACHINE_ROOM_ID: PropertyIdentifier
-    MAKING_CAR_CALL: PropertyIdentifier
-    NEXT_STOPPING_FLOOR: PropertyIdentifier
-    OPERATION_DIRECTION: PropertyIdentifier
-    PASSENGER_ALARM: PropertyIdentifier
-    POWER_MODE: PropertyIdentifier
-    REGISTERED_CAR_CALL: PropertyIdentifier
-    ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS: PropertyIdentifier
-    PROTOCOL_LEVEL: PropertyIdentifier
-    REFERENCE_PORT: PropertyIdentifier
-    DEPLOYED_PROFILE_LOCATION: PropertyIdentifier
-    PROFILE_LOCATION: PropertyIdentifier
-    SUBORDINATE_NODE_TYPES: PropertyIdentifier
-    SUBORDINATE_TAGS: PropertyIdentifier
-    SUBORDINATE_RELATIONSHIPS: PropertyIdentifier
-    DEFAULT_SUBORDINATE_RELATIONSHIP: PropertyIdentifier
-    REPRESENTS: PropertyIdentifier
-    DEFAULT_PRESENT_VALUE: PropertyIdentifier
-    TARGET_REFERENCES: PropertyIdentifier
-    AUDIT_SOURCE_REPORTER: PropertyIdentifier
-    AUDIT_NOTIFICATION_RECIPIENT: PropertyIdentifier
-    AUDIT_PRIORITY_FILTER: PropertyIdentifier
-    AUDITABLE_OPERATIONS: PropertyIdentifier
-    DELETE_ON_FORWARD: PropertyIdentifier
-    MAXIMUM_SEND_DELAY: PropertyIdentifier
-    MONITORED_OBJECTS: PropertyIdentifier
-    SEND_NOW: PropertyIdentifier
-    FLOOR_NUMBER: PropertyIdentifier
-    ADDITIONAL_REFERENCE_PORTS: PropertyIdentifier
-    CERTIFICATE_SIGNING_REQUEST_FILE: PropertyIdentifier
-    COMMAND_VALIDATION_RESULT: PropertyIdentifier
-    ISSUER_CERTIFICATE_FILES: PropertyIdentifier
-    MAX_BVLC_LENGTH_ACCEPTED: PropertyIdentifier
-    MAX_NPDU_LENGTH_ACCEPTED: PropertyIdentifier
-    OPERATIONAL_CERTIFICATE_FILE: PropertyIdentifier
-    CURRENT_HEALTH: PropertyIdentifier
-    SC_CONNECT_WAIT_TIMEOUT: PropertyIdentifier
-    SC_DIRECT_CONNECT_ACCEPT_ENABLE: PropertyIdentifier
-    SC_DIRECT_CONNECT_ACCEPT_URIS: PropertyIdentifier
-    SC_DIRECT_CONNECT_BINDING: PropertyIdentifier
-    SC_DIRECT_CONNECT_CONNECTION_STATUS: PropertyIdentifier
-    SC_DIRECT_CONNECT_INITIATE_ENABLE: PropertyIdentifier
-    SC_DISCONNECT_WAIT_TIMEOUT: PropertyIdentifier
-    SC_FAILED_CONNECTION_REQUESTS: PropertyIdentifier
-    SC_FAILOVER_HUB_CONNECTION_STATUS: PropertyIdentifier
-    SC_FAILOVER_HUB_URI: PropertyIdentifier
-    SC_HUB_CONNECTOR_STATE: PropertyIdentifier
-    SC_HUB_FUNCTION_ACCEPT_URIS: PropertyIdentifier
-    SC_HUB_FUNCTION_BINDING: PropertyIdentifier
-    SC_HUB_FUNCTION_CONNECTION_STATUS: PropertyIdentifier
-    SC_HUB_FUNCTION_ENABLE: PropertyIdentifier
-    SC_HEARTBEAT_TIMEOUT: PropertyIdentifier
-    SC_PRIMARY_HUB_CONNECTION_STATUS: PropertyIdentifier
-    SC_PRIMARY_HUB_URI: PropertyIdentifier
-    SC_MAXIMUM_RECONNECT_TIME: PropertyIdentifier
-    SC_MINIMUM_RECONNECT_TIME: PropertyIdentifier
-    COLOR_OVERRIDE: PropertyIdentifier
-    COLOR_REFERENCE: PropertyIdentifier
-    DEFAULT_COLOR: PropertyIdentifier
-    DEFAULT_COLOR_TEMPERATURE: PropertyIdentifier
-    OVERRIDE_COLOR_REFERENCE: PropertyIdentifier
-    WRITE_EVERY_SCHEDULED_ACTION: PropertyIdentifier
-    COLOR_COMMAND: PropertyIdentifier
-    HIGH_END_TRIM: PropertyIdentifier
-    LOW_END_TRIM: PropertyIdentifier
-    TRIM_FADE_TIME: PropertyIdentifier
-    DEVICE_ADDRESS_PROXY_ENABLE: PropertyIdentifier
-    DEVICE_ADDRESS_PROXY_TABLE: PropertyIdentifier
-    DEVICE_ADDRESS_PROXY_TIMEOUT: PropertyIdentifier
-    DEFAULT_ON_VALUE: PropertyIdentifier
-    LAST_ON_VALUE: PropertyIdentifier
-    AUTHORIZATION_CACHE: PropertyIdentifier
-    AUTHORIZATION_GROUPS: PropertyIdentifier
-    AUTHORIZATION_POLICY: PropertyIdentifier
-    AUTHORIZATION_SCOPE: PropertyIdentifier
-    AUTHORIZATION_SERVER: PropertyIdentifier
-    AUTHORIZATION_STATUS: PropertyIdentifier
-    MAX_PROXIED_I_AMS_PER_SECOND: PropertyIdentifier
+    ARCHIVE = 13
+    BIAS = 14
+    CONTROLLED_VARIABLE_UNITS = 20
+    CONTROLLED_VARIABLE_VALUE = 21
+    DAYLIGHT_SAVINGS_STATUS = 24
+    DERIVATIVE_CONSTANT = 26
+    DERIVATIVE_CONSTANT_UNITS = 27
+    DESCRIPTION_OF_HALT = 29
+    ELAPSED_ACTIVE_TIME = 33
+    ERROR_LIMIT = 34
+    FAULT_VALUES = 39
+    INSTANCE_OF = 48
+    INTEGRAL_CONSTANT = 49
+    INTEGRAL_CONSTANT_UNITS = 50
+    ISSUE_CONFIRMED_NOTIFICATIONS = 51
+    MANIPULATED_VARIABLE_REFERENCE = 60
+    MAXIMUM_OUTPUT = 61
+    MINIMUM_OFF_TIME = 66
+    MINIMUM_ON_TIME = 67
+    MINIMUM_OUTPUT = 68
+    MODIFICATION_DATE = 71
+    OPTIONAL = 80
+    PROGRAM_LOCATION = 91
+    PROPORTIONAL_CONSTANT = 93
+    PROPORTIONAL_CONSTANT_UNITS = 94
+    READ_ONLY = 99
+    REASON_FOR_HALT = 100
+    REQUIRED = 105
+    SETPOINT_REFERENCE = 109
+    TIME_OF_ACTIVE_TIME_RESET = 114
+    TIME_OF_STATE_COUNT_RESET = 115
+    TIME_SYNCHRONIZATION_RECIPIENTS = 116
+    VT_CLASSES_SUPPORTED = 122
+    ATTEMPTED_SAMPLES = 124
+    AVERAGE_VALUE = 125
+    CLIENT_COV_INCREMENT = 127
+    MAXIMUM_VALUE = 135
+    MINIMUM_VALUE = 136
+    NOTIFICATION_THRESHOLD = 137
+    RECORDS_SINCE_NOTIFICATION = 140
+    VALID_SAMPLES = 146
+    WINDOW_INTERVAL = 147
+    WINDOW_SAMPLES = 148
+    MAXIMUM_VALUE_TIMESTAMP = 149
+    MINIMUM_VALUE_TIMESTAMP = 150
+    VARIANCE_VALUE = 151
+    BACKUP_FAILURE_TIMEOUT = 153
+    CONFIGURATION_FILES = 154
+    DIRECT_READING = 156
+    LAST_RESTORE_TIME = 157
+    OPERATION_EXPECTED = 161
+    SETTING = 162
+    AUTO_SUBORDINATE_DISCOVERY = 169
+    MANUAL_SUBORDINATE_ADDRESS_BINDING = 170
+    SUBORDINATE_ADDRESS_BINDING = 171
+    SUBORDINATE_PROXY_ENABLE = 172
+    LAST_NOTIFY_RECORD = 173
+    ACCEPTED_MODES = 175
+    ADJUST_VALUE = 176
+    COUNT = 177
+    COUNT_BEFORE_CHANGE = 178
+    COUNT_CHANGE_TIME = 179
+    COV_PERIOD = 180
+    INPUT_REFERENCE = 181
+    LIMIT_MONITORING_INTERVAL = 182
+    LOGGING_RECORD = 184
+    PRESCALE = 185
+    PULSE_RATE = 186
+    SCALE = 187
+    SCALE_FACTOR = 188
+    UPDATE_TIME = 189
+    VALUE_BEFORE_CHANGE = 190
+    VALUE_SET = 191
+    VALUE_CHANGE_TIME = 192
+    RESTART_NOTIFICATION_RECIPIENTS = 202
+    TRIGGER = 205
+    SUBORDINATE_ANNOTATIONS = 210
+    DUTY_WINDOW = 213
+    EXPECTED_SHED_LEVEL = 214
+    FULL_DUTY_BASELINE = 215
+    SHED_DURATION = 219
+    SHED_LEVEL_DESCRIPTIONS = 220
+    SHED_LEVELS = 221
+    STATE_DESCRIPTION = 222
+    DOOR_ALARM_STATE = 226
+    DOOR_EXTENDED_PULSE_TIME = 227
+    DOOR_MEMBERS = 228
+    DOOR_OPEN_TOO_LONG_TIME = 229
+    DOOR_PULSE_TIME = 230
+    DOOR_STATUS = 231
+    DOOR_UNLOCK_DELAY_TIME = 232
+    LOCK_STATUS = 233
+    MASKED_ALARM_VALUES = 234
+    SECURED_STATUS = 235
+    ABSENTEE_LIMIT = 244
+    ACCESS_ALARM_EVENTS = 245
+    ACCESS_DOORS = 246
+    ACCESS_EVENT = 247
+    ACCESS_EVENT_AUTHENTICATION_FACTOR = 248
+    ACCESS_EVENT_CREDENTIAL = 249
+    ACCESS_EVENT_TIME = 250
+    ACCESS_TRANSACTION_EVENTS = 251
+    ACCOMPANIMENT = 252
+    ACCOMPANIMENT_TIME = 253
+    ACTIVATION_TIME = 254
+    ACTIVE_AUTHENTICATION_POLICY = 255
+    ASSIGNED_ACCESS_RIGHTS = 256
+    AUTHENTICATION_FACTORS = 257
+    AUTHENTICATION_POLICY_LIST = 258
+    AUTHENTICATION_POLICY_NAMES = 259
+    AUTHENTICATION_STATUS = 260
+    AUTHORIZATION_MODE = 261
+    BELONGS_TO = 262
+    CREDENTIAL_DISABLE = 263
+    CREDENTIAL_STATUS = 264
+    CREDENTIALS = 265
+    CREDENTIALS_IN_ZONE = 266
+    DAYS_REMAINING = 267
+    ENTRY_POINTS = 268
+    EXIT_POINTS = 269
+    EXPIRATION_TIME = 270
+    EXTENDED_TIME_ENABLE = 271
+    FAILED_ATTEMPT_EVENTS = 272
+    FAILED_ATTEMPTS = 273
+    FAILED_ATTEMPTS_TIME = 274
+    LAST_ACCESS_EVENT = 275
+    LAST_ACCESS_POINT = 276
+    LAST_CREDENTIAL_ADDED = 277
+    LAST_CREDENTIAL_ADDED_TIME = 278
+    LAST_CREDENTIAL_REMOVED = 279
+    LAST_CREDENTIAL_REMOVED_TIME = 280
+    LAST_USE_TIME = 281
+    LOCKOUT = 282
+    LOCKOUT_RELINQUISH_TIME = 283
+    MAX_FAILED_ATTEMPTS = 285
+    MEMBERS = 286
+    MUSTER_POINT = 287
+    NEGATIVE_ACCESS_RULES = 288
+    NUMBER_OF_AUTHENTICATION_POLICIES = 289
+    OCCUPANCY_COUNT = 290
+    OCCUPANCY_COUNT_ADJUST = 291
+    OCCUPANCY_COUNT_ENABLE = 292
+    OCCUPANCY_LOWER_LIMIT = 294
+    OCCUPANCY_LOWER_LIMIT_ENFORCED = 295
+    OCCUPANCY_STATE = 296
+    OCCUPANCY_UPPER_LIMIT = 297
+    OCCUPANCY_UPPER_LIMIT_ENFORCED = 298
+    PASSBACK_MODE = 300
+    PASSBACK_TIMEOUT = 301
+    POSITIVE_ACCESS_RULES = 302
+    REASON_FOR_DISABLE = 303
+    SUPPORTED_FORMATS = 304
+    SUPPORTED_FORMAT_CLASSES = 305
+    THREAT_AUTHORITY = 306
+    THREAT_LEVEL = 307
+    TRACE_FLAG = 308
+    TRANSACTION_NOTIFICATION_CLASS = 309
+    USER_EXTERNAL_IDENTIFIER = 310
+    USER_INFORMATION_REFERENCE = 311
+    USER_NAME = 317
+    USER_TYPE = 318
+    USES_REMAINING = 319
+    ZONE_FROM = 320
+    ZONE_TO = 321
+    ACCESS_EVENT_TAG = 322
+    GLOBAL_IDENTIFIER = 323
+    VERIFICATION_TIME = 326
+    BASE_DEVICE_SECURITY_POLICY = 327
+    DISTRIBUTION_KEY_REVISION = 328
+    DO_NOT_HIDE = 329
+    KEY_SETS = 330
+    LAST_KEY_SERVER = 331
+    NETWORK_ACCESS_SECURITY_POLICIES = 332
+    PACKET_REORDER_TIME = 333
+    SECURITY_PDU_TIMEOUT = 334
+    SECURITY_TIME_WINDOW = 335
+    SUPPORTED_SECURITY_ALGORITHMS = 336
+    UPDATE_KEY_SET_TIMEOUT = 337
+    BACKUP_AND_RESTORE_STATE = 338
+    BACKUP_PREPARATION_TIME = 339
+    RESTORE_COMPLETION_TIME = 340
+    RESTORE_PREPARATION_TIME = 341
+    BIT_MASK = 342
+    BIT_TEXT = 343
+    IS_UTC = 344
+    GROUP_MEMBERS = 345
+    GROUP_MEMBER_NAMES = 346
+    MEMBER_STATUS_FLAGS = 347
+    REQUESTED_UPDATE_INTERVAL = 348
+    COVU_PERIOD = 349
+    COVU_RECIPIENTS = 350
+    FAULT_PARAMETERS = 358
+    LOCAL_FORWARDING_ONLY = 360
+    PROCESS_IDENTIFIER_FILTER = 361
+    SUBSCRIBED_RECIPIENTS = 362
+    PORT_FILTER = 363
+    AUTHORIZATION_EXEMPTIONS = 364
+    ALLOW_GROUP_DELAY_INHIBIT = 365
+    LAST_PRIORITY = 369
+    WRITE_STATUS = 370
+    SERIAL_NUMBER = 372
+    BLINK_WARN_ENABLE = 373
+    DEFAULT_FADE_TIME = 374
+    DEFAULT_RAMP_RATE = 375
+    DEFAULT_STEP_INCREMENT = 376
+    EGRESS_TIME = 377
+    IN_PROGRESS = 378
+    INSTANTANEOUS_POWER = 379
+    LIGHTING_COMMAND = 380
+    LIGHTING_COMMAND_DEFAULT_PRIORITY = 381
+    MAX_ACTUAL_VALUE = 382
+    MIN_ACTUAL_VALUE = 383
+    POWER = 384
+    TRANSITION = 385
+    EGRESS_ACTIVE = 386
+    INTERFACE_VALUE = 387
+    FAULT_HIGH_LIMIT = 388
+    FAULT_LOW_LIMIT = 389
+    LOW_DIFF_LIMIT = 390
+    STRIKE_COUNT = 391
+    TIME_OF_STRIKE_COUNT_RESET = 392
+    DEFAULT_TIMEOUT = 393
+    INITIAL_TIMEOUT = 394
+    LAST_STATE_CHANGE = 395
+    STATE_CHANGE_VALUES = 396
+    TIMER_RUNNING = 397
+    TIMER_STATE = 398
+    APDU_LENGTH = 399
+    IP_ADDRESS = 400
+    IP_DEFAULT_GATEWAY = 401
+    IP_DHCP_ENABLE = 402
+    IP_DHCP_LEASE_TIME = 403
+    IP_DHCP_LEASE_TIME_REMAINING = 404
+    IP_DHCP_SERVER = 405
+    IP_DNS_SERVER = 406
+    BACNET_IP_GLOBAL_ADDRESS = 407
+    BACNET_IP_MODE = 408
+    BACNET_IP_MULTICAST_ADDRESS = 409
+    BACNET_IP_NAT_TRAVERSAL = 410
+    IP_SUBNET_MASK = 411
+    BACNET_IP_UDP_PORT = 412
+    BBMD_ACCEPT_FD_REGISTRATIONS = 413
+    BBMD_BROADCAST_DISTRIBUTION_TABLE = 414
+    BBMD_FOREIGN_DEVICE_TABLE = 415
+    CHANGES_PENDING = 416
+    COMMAND = 417
+    FD_BBMD_ADDRESS = 418
+    FD_SUBSCRIPTION_LIFETIME = 419
+    LINK_SPEED = 420
+    LINK_SPEEDS = 421
+    LINK_SPEED_AUTONEGOTIATE = 422
+    NETWORK_INTERFACE_NAME = 424
+    NETWORK_NUMBER_QUALITY = 426
+    ROUTING_TABLE = 428
+    VIRTUAL_MAC_ADDRESS_TABLE = 429
+    IPV6_ADDRESS = 436
+    IPV6_PREFIX_LENGTH = 437
+    BACNET_IPV6_UDP_PORT = 438
+    IPV6_DEFAULT_GATEWAY = 439
+    BACNET_IPV6_MULTICAST_ADDRESS = 440
+    IPV6_DNS_SERVER = 441
+    IPV6_AUTO_ADDRESSING_ENABLE = 442
+    IPV6_DHCP_LEASE_TIME = 443
+    IPV6_DHCP_LEASE_TIME_REMAINING = 444
+    IPV6_DHCP_SERVER = 445
+    IPV6_ZONE_INDEX = 446
+    ASSIGNED_LANDING_CALLS = 447
+    CAR_ASSIGNED_DIRECTION = 448
+    CAR_DOOR_COMMAND = 449
+    CAR_DOOR_STATUS = 450
+    CAR_DOOR_TEXT = 451
+    CAR_DOOR_ZONE = 452
+    CAR_DRIVE_STATUS = 453
+    CAR_LOAD = 454
+    CAR_LOAD_UNITS = 455
+    CAR_MODE = 456
+    CAR_MOVING_DIRECTION = 457
+    CAR_POSITION = 458
+    ELEVATOR_GROUP = 459
+    ENERGY_METER = 460
+    ENERGY_METER_REF = 461
+    ESCALATOR_MODE = 462
+    FAULT_SIGNALS = 463
+    FLOOR_TEXT = 464
+    GROUP_ID = 465
+    GROUP_MODE = 467
+    HIGHER_DECK = 468
+    INSTALLATION_ID = 469
+    LANDING_CALLS = 470
+    LANDING_CALL_CONTROL = 471
+    LANDING_DOOR_STATUS = 472
+    LOWER_DECK = 473
+    MACHINE_ROOM_ID = 474
+    MAKING_CAR_CALL = 475
+    NEXT_STOPPING_FLOOR = 476
+    OPERATION_DIRECTION = 477
+    PASSENGER_ALARM = 478
+    POWER_MODE = 479
+    REGISTERED_CAR_CALL = 480
+    ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS = 481
+    PROTOCOL_LEVEL = 482
+    REFERENCE_PORT = 483
+    DEPLOYED_PROFILE_LOCATION = 484
+    PROFILE_LOCATION = 485
+    SUBORDINATE_NODE_TYPES = 487
+    SUBORDINATE_TAGS = 488
+    SUBORDINATE_RELATIONSHIPS = 489
+    DEFAULT_SUBORDINATE_RELATIONSHIP = 490
+    REPRESENTS = 491
+    DEFAULT_PRESENT_VALUE = 492
+    TARGET_REFERENCES = 496
+    AUDIT_SOURCE_REPORTER = 497
+    AUDIT_NOTIFICATION_RECIPIENT = 499
+    AUDIT_PRIORITY_FILTER = 500
+    AUDITABLE_OPERATIONS = 501
+    DELETE_ON_FORWARD = 502
+    MAXIMUM_SEND_DELAY = 503
+    MONITORED_OBJECTS = 504
+    SEND_NOW = 505
+    FLOOR_NUMBER = 506
+    ADDITIONAL_REFERENCE_PORTS = 508
+    CERTIFICATE_SIGNING_REQUEST_FILE = 509
+    COMMAND_VALIDATION_RESULT = 510
+    ISSUER_CERTIFICATE_FILES = 511
+    MAX_BVLC_LENGTH_ACCEPTED = 4194304
+    MAX_NPDU_LENGTH_ACCEPTED = 4194305
+    OPERATIONAL_CERTIFICATE_FILE = 4194306
+    CURRENT_HEALTH = 4194307
+    SC_CONNECT_WAIT_TIMEOUT = 4194308
+    SC_DIRECT_CONNECT_ACCEPT_ENABLE = 4194309
+    SC_DIRECT_CONNECT_ACCEPT_URIS = 4194310
+    SC_DIRECT_CONNECT_BINDING = 4194311
+    SC_DIRECT_CONNECT_CONNECTION_STATUS = 4194312
+    SC_DIRECT_CONNECT_INITIATE_ENABLE = 4194313
+    SC_DISCONNECT_WAIT_TIMEOUT = 4194314
+    SC_FAILED_CONNECTION_REQUESTS = 4194315
+    SC_FAILOVER_HUB_CONNECTION_STATUS = 4194316
+    SC_FAILOVER_HUB_URI = 4194317
+    SC_HUB_CONNECTOR_STATE = 4194318
+    SC_HUB_FUNCTION_ACCEPT_URIS = 4194319
+    SC_HUB_FUNCTION_BINDING = 4194320
+    SC_HUB_FUNCTION_CONNECTION_STATUS = 4194321
+    SC_HUB_FUNCTION_ENABLE = 4194322
+    SC_HEARTBEAT_TIMEOUT = 4194323
+    SC_PRIMARY_HUB_CONNECTION_STATUS = 4194324
+    SC_PRIMARY_HUB_URI = 4194325
+    SC_MAXIMUM_RECONNECT_TIME = 4194326
+    SC_MINIMUM_RECONNECT_TIME = 4194327
+    COLOR_OVERRIDE = 4194328
+    COLOR_REFERENCE = 4194329
+    DEFAULT_COLOR = 4194330
+    DEFAULT_COLOR_TEMPERATURE = 4194331
+    OVERRIDE_COLOR_REFERENCE = 4194332
+    WRITE_EVERY_SCHEDULED_ACTION = 4194333
+    COLOR_COMMAND = 4194334
+    HIGH_END_TRIM = 4194335
+    LOW_END_TRIM = 4194336
+    TRIM_FADE_TIME = 4194337
+    DEVICE_ADDRESS_PROXY_ENABLE = 4194338
+    DEVICE_ADDRESS_PROXY_TABLE = 4194339
+    DEVICE_ADDRESS_PROXY_TIMEOUT = 4194340
+    DEFAULT_ON_VALUE = 4194341
+    LAST_ON_VALUE = 4194342
+    AUTHORIZATION_CACHE = 4194343
+    AUTHORIZATION_GROUPS = 4194344
+    AUTHORIZATION_POLICY = 4194345
+    AUTHORIZATION_SCOPE = 4194346
+    AUTHORIZATION_SERVER = 4194347
+    AUTHORIZATION_STATUS = 4194348
+    MAX_PROXIED_I_AMS_PER_SECOND = 4194349
 
-    @staticmethod
-    def from_raw(value: int) -> PropertyIdentifier: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"ACKED_TRANSITIONS"``), or None for a value without one."""
+    @classmethod
+    def from_raw(cls, value: int) -> PropertyIdentifier:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
@@ -1176,8 +1176,8 @@ class Polarity(enum.IntEnum):
     and ``set_polarity_local``. A value without a name is a pseudo-member:
     ``Polarity(7)`` and ``Polarity.from_raw(7)`` both give one, equal to 7,
     with ``name`` None and repr ``Polarity(7)``, which those calls refuse
-    with VALUE_OUT_OF_RANGE. A number outside 0 to 4294967295 raises
-    ValueError.
+    with VALUE_OUT_OF_RANGE, and a member of another enum with TypeError. A
+    number outside 0 to 4294967295 raises ValueError.
     """
 
     NORMAL = 0
@@ -1200,7 +1200,8 @@ class EngineeringUnits(enum.IntEnum):
     value without a name (a proprietary or unknown one) is a pseudo-member:
     ``EngineeringUnits(1000)`` and ``EngineeringUnits.from_raw(1000)`` both give one, equal to
     1000, with ``name`` None and repr ``EngineeringUnits(1000)``. A number outside
-    0 to 4294967295 raises ValueError.
+    0 to 4294967295 raises ValueError. A ``units`` argument takes a member or
+    an int, and refuses a member of another enum with TypeError.
     """
 
     METERS_PER_SECOND_PER_SECOND = 166
@@ -1640,383 +1641,411 @@ class EngineeringUnits(enum.IntEnum):
         ...
 
 
-@final
-class AuditOperation:
+class AuditOperation(enum.IntEnum):
     """BACnet audit operation.
 
-    Typed Audit request mappings accept standard values 0..15 and proprietary
-    values 32..63. ``from_raw()`` remains a lossless enum-wrapper constructor;
-    reserved or wider values are rejected when used in a request mapping.
+    Typed Audit request mappings take the standard values 0 to 15 and vendors'
+    own, 32 to 63, and refuse any other member.
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``AuditOperation`` takes only
+    a member: a plain int raises TypeError, and so does a member of another
+    enum. A value without a name is a pseudo-member: ``AuditOperation(1000)``
+    and ``AuditOperation.from_raw(1000)`` both give one, equal to 1000, with
+    ``name`` None and repr ``AuditOperation(1000)``. A number outside 0 to
+    4294967295 raises ValueError.
     """
 
-    READ: AuditOperation
-    WRITE: AuditOperation
-    CREATE: AuditOperation
-    DELETE: AuditOperation
-    LIFE_SAFETY: AuditOperation
-    ACKNOWLEDGE_ALARM: AuditOperation
-    DEVICE_DISABLE_COMM: AuditOperation
-    DEVICE_ENABLE_COMM: AuditOperation
-    DEVICE_RESET: AuditOperation
-    DEVICE_BACKUP: AuditOperation
-    DEVICE_RESTORE: AuditOperation
-    SUBSCRIPTION: AuditOperation
-    NOTIFICATION: AuditOperation
-    AUDITING_FAILURE: AuditOperation
-    NETWORK_CHANGES: AuditOperation
-    GENERAL: AuditOperation
+    READ = 0
+    WRITE = 1
+    CREATE = 2
+    DELETE = 3
+    LIFE_SAFETY = 4
+    ACKNOWLEDGE_ALARM = 5
+    DEVICE_DISABLE_COMM = 6
+    DEVICE_ENABLE_COMM = 7
+    DEVICE_RESET = 8
+    DEVICE_BACKUP = 9
+    DEVICE_RESTORE = 10
+    SUBSCRIPTION = 11
+    NOTIFICATION = 12
+    AUDITING_FAILURE = 13
+    NETWORK_CHANGES = 14
+    GENERAL = 15
 
-    @staticmethod
-    def from_raw(value: int) -> AuditOperation: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"READ"``), or None for a value without one."""
+    @classmethod
+    def from_raw(cls, value: int) -> AuditOperation:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class EnableDisable:
-    """BACnet DeviceCommunicationControl enable/disable options (Clause 16.1)."""
+class EnableDisable(enum.IntEnum):
+    """BACnet DeviceCommunicationControl enable/disable options (Clause 16.1).
 
-    ENABLE: EnableDisable
-    DISABLE: EnableDisable
-    DISABLE_INITIATION: EnableDisable
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``EnableDisable`` takes only
+    a member: a plain int raises TypeError, and so does a member of another
+    enum. A value without a name is a pseudo-member: ``EnableDisable(1000)``
+    and ``EnableDisable.from_raw(1000)`` both give one, equal to 1000, with
+    ``name`` None and repr ``EnableDisable(1000)``. A number outside 0 to
+    4294967295 raises ValueError.
+    """
 
-    @staticmethod
-    def from_raw(value: int) -> EnableDisable: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"ENABLE"``), or None for a value without one."""
+    ENABLE = 0
+    DISABLE = 1
+    DISABLE_INITIATION = 2
+
+    @classmethod
+    def from_raw(cls, value: int) -> EnableDisable:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
-        ...
-
-
-@final
-class ReinitializedState:
-    """BACnet ReinitializeDevice state options (Clause 16.4)."""
-
-    COLDSTART: ReinitializedState
-    WARMSTART: ReinitializedState
-    START_BACKUP: ReinitializedState
-    END_BACKUP: ReinitializedState
-    START_RESTORE: ReinitializedState
-    END_RESTORE: ReinitializedState
-    ABORT_RESTORE: ReinitializedState
-    ACTIVATE_CHANGES: ReinitializedState
-
-    @staticmethod
-    def from_raw(value: int) -> ReinitializedState: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"COLDSTART"``), or None for a value without one."""
-        ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class Segmentation:
-    """BACnet segmentation support options (Clause 20.1.2.4)."""
+class ReinitializedState(enum.IntEnum):
+    """BACnet ReinitializeDevice state options (Clause 16.4).
 
-    SEGMENTED_BOTH: Segmentation
-    SEGMENTED_TRANSMIT: Segmentation
-    SEGMENTED_RECEIVE: Segmentation
-    NO_SEGMENTATION: Segmentation
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``ReinitializedState`` takes
+    only a member: a plain int raises TypeError, and so does a member of
+    another enum. A value without a name is a pseudo-member:
+    ``ReinitializedState(1000)`` and ``ReinitializedState.from_raw(1000)`` both
+    give one, equal to 1000, with ``name`` None and repr
+    ``ReinitializedState(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
 
-    @staticmethod
-    def from_raw(value: int) -> Segmentation: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"SEGMENTED_BOTH"``), or None for a value without one."""
+    COLDSTART = 0
+    WARMSTART = 1
+    START_BACKUP = 2
+    END_BACKUP = 3
+    START_RESTORE = 4
+    END_RESTORE = 5
+    ABORT_RESTORE = 6
+    ACTIVATE_CHANGES = 7
+
+    @classmethod
+    def from_raw(cls, value: int) -> ReinitializedState:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
-        ...
-
-
-@final
-class EventState:
-    """BACnet event state enumeration (Clause 12)."""
-
-    NORMAL: EventState
-    FAULT: EventState
-    OFFNORMAL: EventState
-    HIGH_LIMIT: EventState
-    LOW_LIMIT: EventState
-    LIFE_SAFETY_ALARM: EventState
-
-    @staticmethod
-    def from_raw(value: int) -> EventState: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"NORMAL"``), or None for a value without one."""
-        ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class AcknowledgmentFilter:
-    """GetEnrollmentSummary acknowledgment filter (Clause 13.11.1.1)."""
+class Segmentation(enum.IntEnum):
+    """BACnet segmentation support options (Clause 20.1.2.4).
 
-    ALL: AcknowledgmentFilter
-    ACKED: AcknowledgmentFilter
-    NOT_ACKED: AcknowledgmentFilter
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``Segmentation`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``Segmentation(200)`` and
+    ``Segmentation.from_raw(200)`` both give one, equal to 200, with ``name``
+    None and repr ``Segmentation(200)``. A number outside 0 to 255 raises
+    ValueError.
+    """
 
-    @staticmethod
-    def from_raw(value: int) -> AcknowledgmentFilter: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"ALL"``), or None for a value without one."""
+    SEGMENTED_BOTH = 0
+    SEGMENTED_TRANSMIT = 1
+    SEGMENTED_RECEIVE = 2
+    NO_SEGMENTATION = 3
+
+    @classmethod
+    def from_raw(cls, value: int) -> Segmentation:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
-        ...
-
-
-@final
-class EnrollmentSummaryEventStateFilter:
-    """GetEnrollmentSummary event-state filter (Clause 13.11.1.1)."""
-
-    OFFNORMAL: EnrollmentSummaryEventStateFilter
-    FAULT: EnrollmentSummaryEventStateFilter
-    NORMAL: EnrollmentSummaryEventStateFilter
-    ALL: EnrollmentSummaryEventStateFilter
-    ACTIVE: EnrollmentSummaryEventStateFilter
-
-    @staticmethod
-    def from_raw(value: int) -> EnrollmentSummaryEventStateFilter: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"OFFNORMAL"``), or None for a value without one."""
-        ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class EventType:
-    """BACnet event type enumeration (Clause 12.12.6)."""
+class EventState(enum.IntEnum):
+    """BACnet event state enumeration (Clause 12).
 
-    CHANGE_OF_BITSTRING: EventType
-    CHANGE_OF_STATE: EventType
-    CHANGE_OF_VALUE: EventType
-    COMMAND_FAILURE: EventType
-    FLOATING_LIMIT: EventType
-    OUT_OF_RANGE: EventType
-    CHANGE_OF_LIFE_SAFETY: EventType
-    EXTENDED: EventType
-    BUFFER_READY: EventType
-    UNSIGNED_RANGE: EventType
-    ACCESS_EVENT: EventType
-    DOUBLE_OUT_OF_RANGE: EventType
-    SIGNED_OUT_OF_RANGE: EventType
-    UNSIGNED_OUT_OF_RANGE: EventType
-    CHANGE_OF_CHARACTERSTRING: EventType
-    CHANGE_OF_STATUS_FLAGS: EventType
-    CHANGE_OF_RELIABILITY: EventType
-    NONE: EventType
-    CHANGE_OF_DISCRETE_VALUE: EventType
-    CHANGE_OF_TIMER: EventType
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``EventState`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``EventState(1000)`` and
+    ``EventState.from_raw(1000)`` both give one, equal to 1000, with ``name``
+    None and repr ``EventState(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
 
-    @staticmethod
-    def from_raw(value: int) -> EventType: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"CHANGE_OF_BITSTRING"``), or None for a value without one."""
+    NORMAL = 0
+    FAULT = 1
+    OFFNORMAL = 2
+    HIGH_LIMIT = 3
+    LOW_LIMIT = 4
+    LIFE_SAFETY_ALARM = 5
+
+    @classmethod
+    def from_raw(cls, value: int) -> EventState:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class NotifyType:
-    """BACnetNotifyType (Clause 21): whether a transition is reported as an alarm or an event."""
+class AcknowledgmentFilter(enum.IntEnum):
+    """GetEnrollmentSummary acknowledgment filter (Clause 13.11.1.1).
 
-    ALARM: NotifyType
-    EVENT: NotifyType
-    ACK_NOTIFICATION: NotifyType
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``AcknowledgmentFilter``
+    takes only a member: a plain int raises TypeError, and so does a member of
+    another enum. A value without a name is a pseudo-member:
+    ``AcknowledgmentFilter(1000)`` and ``AcknowledgmentFilter.from_raw(1000)``
+    both give one, equal to 1000, with ``name`` None and repr
+    ``AcknowledgmentFilter(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
 
-    @staticmethod
-    def from_raw(value: int) -> NotifyType: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"ALARM"``), or None for a value without one."""
+    ALL = 0
+    ACKED = 1
+    NOT_ACKED = 2
+
+    @classmethod
+    def from_raw(cls, value: int) -> AcknowledgmentFilter:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
-        ...
-
-
-@final
-class MessagePriority:
-    """BACnet text message priority (Clause 16.5)."""
-
-    NORMAL: MessagePriority
-    URGENT: MessagePriority
-
-    @staticmethod
-    def from_raw(value: int) -> MessagePriority: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"NORMAL"``), or None for a value without one."""
-        ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class VTClass:
-    """BACnet virtual terminal class for VT-Open (Clause 17.2)."""
+class EnrollmentSummaryEventStateFilter(enum.IntEnum):
+    """GetEnrollmentSummary event-state filter (Clause 13.11.1.1).
 
-    DEFAULT_TERMINAL: VTClass
-    ANSI_X3_64: VTClass
-    DEC_VT52: VTClass
-    DEC_VT100: VTClass
-    DEC_VT220: VTClass
-    HP_700_94: VTClass
-    IBM_3130: VTClass
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed
+    ``EnrollmentSummaryEventStateFilter`` takes only a member: a plain int
+    raises TypeError, and so does a member of another enum. A value without a
+    name is a pseudo-member: ``EnrollmentSummaryEventStateFilter(1000)`` and
+    ``EnrollmentSummaryEventStateFilter.from_raw(1000)`` both give one, equal
+    to 1000, with ``name`` None and repr
+    ``EnrollmentSummaryEventStateFilter(1000)``. A number outside 0 to
+    4294967295 raises ValueError.
+    """
 
-    @staticmethod
-    def from_raw(value: int) -> VTClass: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"DEFAULT_TERMINAL"``), or None for a value without one."""
+    OFFNORMAL = 0
+    FAULT = 1
+    NORMAL = 2
+    ALL = 3
+    ACTIVE = 4
+
+    @classmethod
+    def from_raw(cls, value: int) -> EnrollmentSummaryEventStateFilter:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
-        ...
-
-
-@final
-class LifeSafetyOperation:
-    """BACnet life safety operation codes (Clause 12.15.13, Table 12-54)."""
-
-    NONE: LifeSafetyOperation
-    SILENCE: LifeSafetyOperation
-    SILENCE_AUDIBLE: LifeSafetyOperation
-    SILENCE_VISUAL: LifeSafetyOperation
-    RESET: LifeSafetyOperation
-    RESET_ALARM: LifeSafetyOperation
-    RESET_FAULT: LifeSafetyOperation
-    UNSILENCE: LifeSafetyOperation
-    UNSILENCE_AUDIBLE: LifeSafetyOperation
-    UNSILENCE_VISUAL: LifeSafetyOperation
-
-    @staticmethod
-    def from_raw(value: int) -> LifeSafetyOperation: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"NONE"``), or None for a value without one."""
-        ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
-@final
-class Reliability:
+class EventType(enum.IntEnum):
+    """BACnet event type enumeration (Clause 12.12.6).
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``EventType`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``EventType(1000)`` and
+    ``EventType.from_raw(1000)`` both give one, equal to 1000, with ``name``
+    None and repr ``EventType(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
+
+    CHANGE_OF_BITSTRING = 0
+    CHANGE_OF_STATE = 1
+    CHANGE_OF_VALUE = 2
+    COMMAND_FAILURE = 3
+    FLOATING_LIMIT = 4
+    OUT_OF_RANGE = 5
+    CHANGE_OF_LIFE_SAFETY = 8
+    EXTENDED = 9
+    BUFFER_READY = 10
+    UNSIGNED_RANGE = 11
+    ACCESS_EVENT = 13
+    DOUBLE_OUT_OF_RANGE = 14
+    SIGNED_OUT_OF_RANGE = 15
+    UNSIGNED_OUT_OF_RANGE = 16
+    CHANGE_OF_CHARACTERSTRING = 17
+    CHANGE_OF_STATUS_FLAGS = 18
+    CHANGE_OF_RELIABILITY = 19
+    NONE = 20
+    CHANGE_OF_DISCRETE_VALUE = 21
+    CHANGE_OF_TIMER = 22
+
+    @classmethod
+    def from_raw(cls, value: int) -> EventType:
+        """The member for ``value``; a pseudo-member when it has no name."""
+        ...
+    def to_raw(self) -> int:
+        """The raw integer value."""
+        ...
+
+
+class NotifyType(enum.IntEnum):
+    """BACnetNotifyType (Clause 21): whether a transition is reported as an alarm or an event.
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``NotifyType`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``NotifyType(1000)`` and
+    ``NotifyType.from_raw(1000)`` both give one, equal to 1000, with ``name``
+    None and repr ``NotifyType(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
+
+    ALARM = 0
+    EVENT = 1
+    ACK_NOTIFICATION = 2
+
+    @classmethod
+    def from_raw(cls, value: int) -> NotifyType:
+        """The member for ``value``; a pseudo-member when it has no name."""
+        ...
+    def to_raw(self) -> int:
+        """The raw integer value."""
+        ...
+
+
+class MessagePriority(enum.IntEnum):
+    """BACnet text message priority (Clause 16.5).
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``MessagePriority`` takes
+    only a member: a plain int raises TypeError, and so does a member of
+    another enum. A value without a name is a pseudo-member:
+    ``MessagePriority(1000)`` and ``MessagePriority.from_raw(1000)`` both give
+    one, equal to 1000, with ``name`` None and repr ``MessagePriority(1000)``.
+    A number outside 0 to 4294967295 raises ValueError.
+    """
+
+    NORMAL = 0
+    URGENT = 1
+
+    @classmethod
+    def from_raw(cls, value: int) -> MessagePriority:
+        """The member for ``value``; a pseudo-member when it has no name."""
+        ...
+    def to_raw(self) -> int:
+        """The raw integer value."""
+        ...
+
+
+class VTClass(enum.IntEnum):
+    """BACnet virtual terminal class for VT-Open (Clause 17.2).
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``VTClass`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``VTClass(1000)`` and
+    ``VTClass.from_raw(1000)`` both give one, equal to 1000, with ``name`` None
+    and repr ``VTClass(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
+
+    DEFAULT_TERMINAL = 0
+    ANSI_X3_64 = 1
+    DEC_VT52 = 2
+    DEC_VT100 = 3
+    DEC_VT220 = 4
+    HP_700_94 = 5
+    IBM_3130 = 6
+
+    @classmethod
+    def from_raw(cls, value: int) -> VTClass:
+        """The member for ``value``; a pseudo-member when it has no name."""
+        ...
+    def to_raw(self) -> int:
+        """The raw integer value."""
+        ...
+
+
+class LifeSafetyOperation(enum.IntEnum):
+    """BACnet life safety operation codes (Clause 12.15.13, Table 12-54).
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``LifeSafetyOperation`` takes
+    only a member: a plain int raises TypeError, and so does a member of
+    another enum. A value without a name is a pseudo-member:
+    ``LifeSafetyOperation(1000)`` and ``LifeSafetyOperation.from_raw(1000)``
+    both give one, equal to 1000, with ``name`` None and repr
+    ``LifeSafetyOperation(1000)``. A number outside 0 to 4294967295 raises
+    ValueError.
+    """
+
+    NONE = 0
+    SILENCE = 1
+    SILENCE_AUDIBLE = 2
+    SILENCE_VISUAL = 3
+    RESET = 4
+    RESET_ALARM = 5
+    RESET_FAULT = 6
+    UNSILENCE = 7
+    UNSILENCE_AUDIBLE = 8
+    UNSILENCE_VISUAL = 9
+
+    @classmethod
+    def from_raw(cls, value: int) -> LifeSafetyOperation:
+        """The member for ``value``; a pseudo-member when it has no name."""
+        ...
+    def to_raw(self) -> int:
+        """The raw integer value."""
+        ...
+
+
+class Reliability(enum.IntEnum):
     """BACnet reliability (Clause 12), for ``BACnetServer.set_reliability_local``.
 
-    Vendor values run from 64 to 65535; use ``Reliability.from_raw(n)`` for one.
+    Vendors' own values run from 64 to 65535.
+
+    An ``enum.IntEnum`` (#2930): members are ints, compare equal to their
+    numbers and hash like them. An argument typed ``Reliability`` takes only a
+    member: a plain int raises TypeError, and so does a member of another enum.
+    A value without a name is a pseudo-member: ``Reliability(1000)`` and
+    ``Reliability.from_raw(1000)`` both give one, equal to 1000, with ``name``
+    None and repr ``Reliability(1000)``. A number outside 0 to 4294967295
+    raises ValueError.
     """
 
-    NO_FAULT_DETECTED: Reliability
-    NO_SENSOR: Reliability
-    OVER_RANGE: Reliability
-    UNDER_RANGE: Reliability
-    OPEN_LOOP: Reliability
-    SHORTED_LOOP: Reliability
-    NO_OUTPUT: Reliability
-    UNRELIABLE_OTHER: Reliability
-    PROCESS_ERROR: Reliability
-    MULTI_STATE_FAULT: Reliability
-    CONFIGURATION_ERROR: Reliability
-    COMMUNICATION_FAILURE: Reliability
-    MEMBER_FAULT: Reliability
-    MONITORED_OBJECT_FAULT: Reliability
-    TRIPPED: Reliability
-    LAMP_FAILURE: Reliability
-    ACTIVATION_FAILURE: Reliability
-    RENEW_DHCP_FAILURE: Reliability
-    RENEW_FD_REGISTRATION_FAILURE: Reliability
-    RESTART_AUTO_NEGOTIATION_FAILURE: Reliability
-    RESTART_FAILURE: Reliability
-    PROPRIETARY_COMMAND_FAILURE: Reliability
-    FAULTS_LISTED: Reliability
-    REFERENCED_OBJECT_FAULT: Reliability
-    MULTI_STATE_OUT_OF_RANGE: Reliability
+    NO_FAULT_DETECTED = 0
+    NO_SENSOR = 1
+    OVER_RANGE = 2
+    UNDER_RANGE = 3
+    OPEN_LOOP = 4
+    SHORTED_LOOP = 5
+    NO_OUTPUT = 6
+    UNRELIABLE_OTHER = 7
+    PROCESS_ERROR = 8
+    MULTI_STATE_FAULT = 9
+    CONFIGURATION_ERROR = 10
+    COMMUNICATION_FAILURE = 12
+    MEMBER_FAULT = 13
+    MONITORED_OBJECT_FAULT = 14
+    TRIPPED = 15
+    LAMP_FAILURE = 16
+    ACTIVATION_FAILURE = 17
+    RENEW_DHCP_FAILURE = 18
+    RENEW_FD_REGISTRATION_FAILURE = 19
+    RESTART_AUTO_NEGOTIATION_FAILURE = 20
+    RESTART_FAILURE = 21
+    PROPRIETARY_COMMAND_FAILURE = 22
+    FAULTS_LISTED = 23
+    REFERENCED_OBJECT_FAULT = 24
+    MULTI_STATE_OUT_OF_RANGE = 25
 
-    @staticmethod
-    def from_raw(value: int) -> Reliability: ...
-    def to_raw(self) -> int: ...
-    @property
-    def name(self) -> str | None:
-        """The constant's name (``"NO_SENSOR"``), or None for a value without one."""
+    @classmethod
+    def from_raw(cls, value: int) -> Reliability:
+        """The member for ``value``; a pseudo-member when it has no name."""
         ...
-    def __repr__(self) -> str: ...
-    def __eq__(self, other: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __reduce__(self) -> tuple[Any, tuple[int]]:
-        """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
+    def to_raw(self) -> int:
+        """The raw integer value."""
         ...
 
 
@@ -12204,6 +12233,7 @@ class BACnetServer:
 
         Returns ``EnableDisable.ENABLE`` or ``EnableDisable.DISABLE_INITIATION``;
         the server refuses the deprecated ``DISABLE``, so it never reports it.
+        ENABLE is 0 and so false: compare with the members.
         Raises RuntimeError before start and after stop.
         """
         ...

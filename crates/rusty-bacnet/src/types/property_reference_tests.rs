@@ -19,14 +19,11 @@ fn py_oid(py: Python<'_>, object_type: ObjectType, instance: u32) -> Bound<'_, P
 }
 
 fn present_value(py: Python<'_>) -> Bound<'_, PyAny> {
-    Bound::new(
-        py,
-        PyPropertyIdentifier {
-            inner: PropertyIdentifier::PRESENT_VALUE,
-        },
-    )
+    PyPropertyIdentifier {
+        inner: PropertyIdentifier::PRESENT_VALUE,
+    }
+    .into_pyobject(py)
     .unwrap()
-    .into_any()
 }
 
 fn tuple<'py>(py: Python<'py>, items: Vec<Bound<'py, PyAny>>) -> Bound<'py, PyAny> {

@@ -117,57 +117,7 @@ pub(crate) fn not_picklable(object: &Bound<'_, PyAny>) -> PyErr {
 
 /// Register all type classes with the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // Enum types — add class then populate constants from ALL_NAMED.
-    m.add_class::<PyObjectType>()?;
-    PyObjectType::register_constants(&m.getattr("ObjectType")?)?;
-
-    m.add_class::<PyPropertyIdentifier>()?;
-    PyPropertyIdentifier::register_constants(&m.getattr("PropertyIdentifier")?)?;
-
-    // EngineeringUnits, ErrorClass, ErrorCode, RejectReason and AbortReason
-    // are IntEnum classes (#1816).
     int_enums::register(m)?;
-
-    m.add_class::<PyAuditOperation>()?;
-    PyAuditOperation::register_constants(&m.getattr("AuditOperation")?)?;
-
-    m.add_class::<PyEnableDisable>()?;
-    PyEnableDisable::register_constants(&m.getattr("EnableDisable")?)?;
-
-    m.add_class::<PyReinitializedState>()?;
-    PyReinitializedState::register_constants(&m.getattr("ReinitializedState")?)?;
-
-    m.add_class::<PySegmentation>()?;
-    PySegmentation::register_constants(&m.getattr("Segmentation")?)?;
-
-    m.add_class::<PyLifeSafetyOperation>()?;
-    PyLifeSafetyOperation::register_constants(&m.getattr("LifeSafetyOperation")?)?;
-
-    m.add_class::<PyReliability>()?;
-    PyReliability::register_constants(&m.getattr("Reliability")?)?;
-
-    m.add_class::<PyEventState>()?;
-    PyEventState::register_constants(&m.getattr("EventState")?)?;
-
-    m.add_class::<PyAcknowledgmentFilter>()?;
-    PyAcknowledgmentFilter::register_constants(&m.getattr("AcknowledgmentFilter")?)?;
-
-    m.add_class::<PyEnrollmentSummaryEventStateFilter>()?;
-    PyEnrollmentSummaryEventStateFilter::register_constants(
-        &m.getattr("EnrollmentSummaryEventStateFilter")?,
-    )?;
-
-    m.add_class::<PyEventType>()?;
-    PyEventType::register_constants(&m.getattr("EventType")?)?;
-
-    m.add_class::<PyNotifyType>()?;
-    PyNotifyType::register_constants(&m.getattr("NotifyType")?)?;
-
-    m.add_class::<PyMessagePriority>()?;
-    PyMessagePriority::register_constants(&m.getattr("MessagePriority")?)?;
-
-    m.add_class::<PyVTClass>()?;
-    PyVTClass::register_constants(&m.getattr("VTClass")?)?;
 
     // Composite types
     m.add_class::<PyObjectIdentifier>()?;

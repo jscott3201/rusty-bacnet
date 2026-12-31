@@ -24,7 +24,7 @@ use crate::types::{IntEnumValue, PyObjectIdentifier, PyObjectType};
 /// The options `types=` gives: every exported type when `None`, refused
 /// with the core's message when one isn't exported or the list is empty.
 pub(crate) fn options(types: Option<Vec<PyObjectType>>) -> PyResult<InventoryOptions> {
-    let types = types.map(|types| types.iter().map(PyObjectType::to_rust).collect());
+    let types = types.map(|types| types.into_iter().map(PyObjectType::to_rust).collect());
     inventory_options(types).map_err(PyValueError::new_err)
 }
 
