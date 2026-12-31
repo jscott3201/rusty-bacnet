@@ -654,10 +654,16 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 addr_b = await second.local_address()
                 client = first.client
                 oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
+                # A port this test holds, so the read reaches no one. A port
+                # number written here could be another test module's socket.
+                silent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self.addCleanup(silent.close)
+                silent.bind(("127.0.0.1", 0))
+                blackhole = f"127.0.0.1:{silent.getsockname()[1]}"
 
                 async def blackhole_read():
                     return await client.read_property(
-                        "127.0.0.1:47999", oid, PropertyIdentifier.PRESENT_VALUE
+                        blackhole, oid, PropertyIdentifier.PRESENT_VALUE
                     )
 
                 pending = asyncio.ensure_future(blackhole_read())
