@@ -325,6 +325,8 @@ mod naming_tests;
 #[cfg(test)]
 mod origin_tests;
 #[cfg(test)]
+mod own_row_tests;
+#[cfg(test)]
 mod race_tests;
 #[cfg(test)]
 mod ranges_tests;
