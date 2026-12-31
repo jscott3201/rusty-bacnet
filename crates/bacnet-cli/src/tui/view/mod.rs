@@ -286,19 +286,35 @@ pub(super) fn text_width(text: &str) -> usize {
     ratatui::text::Span::raw(text).width()
 }
 
-/// `text` cut to at most `width` columns, ending in `…` when it was cut.
-/// Counted a grapheme at a time, as it is drawn and wrapped: a string's
-/// own width can be less (an Arabic ligature's), which would let a line
-/// wrap (#3002).
+/// The columns `text` takes as ratatui draws and wraps it: its graphemes'
+/// widths, each as [`CellWidth`](ratatui::buffer::CellWidth) counts it. A
+/// string's own width can be less (an Arabic ligature's, a half-width
+/// sound mark's), which would let a line wrap (#3002).
+pub(super) fn drawn_width(text: &str) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    text.graphemes(true).map(grapheme_width).sum()
+}
+
+fn grapheme_width(grapheme: &str) -> usize {
+    // One octet is one column; ratatui's own count refuses a control
+    // character, which it leaves out before it counts.
+    match grapheme.len() {
+        1 => 1,
+        _ => ratatui::buffer::CellWidth::cell_width(grapheme).into(),
+    }
+}
+
+/// `text` cut to at most `width` columns ([`drawn_width`]), ending in `…`
+/// when it was cut.
 pub(crate) fn ellipsize(text: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
-    if text.graphemes(true).map(text_width).sum::<usize>() <= width {
+    if drawn_width(text) <= width {
         return text.to_string();
     }
     let mut out = String::new();
     let mut used = 0;
     for grapheme in text.graphemes(true) {
-        let w = text_width(grapheme);
+        let w = grapheme_width(grapheme);
         if used + w + 1 > width {
             break;
         }

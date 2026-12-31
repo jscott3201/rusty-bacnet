@@ -173,13 +173,15 @@ fn after<'a>(shown: &'a str, label: &str) -> &'a str {
 /// Strings a device could send to read as two values, as another line or
 /// as another order: an arrow between quotes, a line break before a label,
 /// a label where a wrapped line would start, right-to-left letters (two of
-/// which join as one narrower than their sum), and typographic quotes.
-fn hostile() -> [String; 5] {
+/// which join as one narrower than their sum), half-width sound marks
+/// (drawn a column wide, counted as none), and typographic quotes.
+fn hostile() -> [String; 6] {
     [
         r#"x" -> "safe"#.into(),
         "a\n  writes: 5\tb\u{1b}[2J\u{202e}c".into(),
         format!("{}  writes: 5  after:  5", "w ".repeat(31)),
         "\u{644}\u{627}".repeat(45),
+        format!("{}x   writes: 5", "\u{ff8a}\u{ff9e}".repeat(20)),
         "\u{5e9}\u{5dc}\u{201d} -> \u{201c}\u{5d5}".into(),
     ]
 }

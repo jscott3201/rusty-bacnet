@@ -61,7 +61,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             // The key guard runs from the first frame that shows it.
             app.drawing(Dialog::Confirm(*req));
             let tier = tier_name(&change.gate());
-            let (title, lines) = banner(app, *req, tier, theme);
+            let (title, lines) = banner(app, *req, tier, paged::text_width(area), theme);
             let (gate, why) = (change.gate(), change_why(change));
             let keys = keys(&gate, why, change.device(), typed, error.as_deref(), theme);
             // Every item it sends, paged under the banner, the keys pinned
@@ -303,13 +303,20 @@ fn request_lines(request: &Request, style: AddressStyle, theme: &Theme) -> Vec<L
 }
 
 /// A confirmation's title, and above it, for an attached agent's request
-/// (#2185), who asks and the queue.
-fn banner(app: &App, req: u64, tier: &str, theme: &Theme) -> (String, Vec<Line<'static>>) {
+/// (#2185), who asks and the queue. Who asks holds a name the agent gave,
+/// so it is cut to one row, `width` columns wide (#3002).
+fn banner(
+    app: &App,
+    req: u64,
+    tier: &str,
+    width: u16,
+    theme: &Theme,
+) -> (String, Vec<Line<'static>>) {
     match app.safety.agents.banner(req) {
         Some((who, queue)) => (
             format!(" Agent request: confirm ({tier}) "),
             vec![
-                Line::styled(who, theme.danger()),
+                Line::styled(super::ellipsize(&who, width.into()), theme.danger()),
                 Line::styled(queue, theme.dim()),
                 Line::raw(""),
             ],
@@ -429,9 +436,16 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     ])
 }
 
-/// Where an entry stands, after its label: unanswered, from an earlier
-/// run, and whose it is.
+/// Where an entry stands and whose it is, after its label.
 fn marks(app: &App, entry: &Entry) -> String {
+    // Another writer's change (an MCP agent's, #2068), named with its
+    // principal: the TUI reverts it in an armed session, and only that
+    // writer's change (#2988).
+    format!("{}{}", standing(app, entry), written_by(entry))
+}
+
+/// Where an entry stands: unanswered, from an earlier run.
+fn standing(app: &App, entry: &Entry) -> String {
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -442,11 +456,7 @@ fn marks(app: &App, entry: &Entry) -> String {
         (false, true) => " [kept, earlier run]",
         (false, false) => " [earlier run]",
     };
-    // Another writer's change (an MCP agent's, #2068), named with its
-    // principal: the TUI reverts it in an armed session, and only that
-    // writer's change (#2988).
-    let by = written_by(entry);
-    format!("{state}{origin}{by}")
+    format!("{state}{origin}")
 }
 
 fn ledger(app: &App, notice: Option<&str>, theme: &Theme) -> Vec<Line<'static>> {

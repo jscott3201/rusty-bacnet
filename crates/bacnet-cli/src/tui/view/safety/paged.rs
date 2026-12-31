@@ -13,9 +13,9 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
-use super::super::{Theme, centered};
+use super::super::{Theme, centered, drawn_width, ellipsize};
 use super::{item_lines, request_lines, write_head};
-use super::{marks, on_a_line, text_lines, unshown, written_by};
+use super::{on_a_line, standing, text_lines, unshown, written_by};
 use crate::tui::app::App;
 use crate::tui::app::safety::pages::{Dialog, Page, Seen};
 use crate::tui::safety::Change;
@@ -117,27 +117,36 @@ fn notice_head(notice: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
 }
 
 fn light_entry(app: &App, entry: &Entry, width: u16, theme: &Theme) -> Vec<Line<'static>> {
-    let marks = marks(app, entry);
     let unknown = "nothing is sent (its old value is unknown)";
-    revert_lines(entry, marks, unknown, width, theme)
+    revert_lines(entry, &standing(app, entry), unknown, width, theme)
 }
 
-/// A change to revert, `width` columns wide: its target and `marks`, then
-/// the value it wrote and the one put back (or that it is `unknown`), a
-/// labelled line each (#3002).
+/// A change to revert, `width` columns wide: its target, where it is
+/// `standing` and who wrote it, then the value it wrote and the one put
+/// back (or that it is `unknown`), a labelled line each (#3002). The
+/// writer's name is on the target's row when it fits there whole, else on
+/// a row of its own after ` [`, cut to it: no part of a name starts a row.
 fn revert_lines(
     entry: &Entry,
-    marks: String,
+    standing: &str,
     unknown: &str,
     width: u16,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let shown = on_a_line(width);
     let undo = entry.undo();
+    let (label, by) = (entry.label(), written_by(entry));
+    let columns = usize::from(width);
+    let fits = drawn_width(&format!("{label}{standing}{by}")) <= columns;
+    let on_target = if fits { by.as_str() } else { "" };
     let mut lines = vec![Line::from(vec![
-        Span::styled(entry.label(), theme.accent()),
-        Span::styled(marks, theme.warn()),
+        Span::styled(label, theme.accent()),
+        Span::styled(format!("{standing}{on_target}"), theme.warn()),
     ])];
+    if !fits && !by.is_empty() {
+        let by = ellipsize(&format!(" {by}"), columns);
+        lines.push(Line::styled(by, theme.warn()));
+    }
     let cut = |text: &str| shown(text, text::REVERT[0].len());
     if (undo.as_ref()).is_some_and(|undo| text::differs_unshown(&entry.written, undo, cut)) {
         lines.push(unshown(theme));
@@ -209,7 +218,7 @@ fn revert(
 }
 
 fn group_entry(entry: &Entry, width: u16, theme: &Theme) -> Vec<Line<'static>> {
-    revert_lines(entry, written_by(entry), "?", width, theme)
+    revert_lines(entry, "", "?", width, theme)
 }
 
 /// What the page line says: where this page is; that it was cut short,
@@ -325,7 +334,7 @@ fn draw(
 
 /// The columns for text in a dialog drawn over `area`: inside its borders
 /// and padding, as `dialog_rows` counts.
-fn text_width(area: Rect) -> u16 {
+pub(super) fn text_width(area: Rect) -> u16 {
     area.width
         .saturating_sub(4)
         .min(92)
@@ -339,6 +348,10 @@ fn rows(lines: &[Line<'static>], width: u16) -> usize {
         .wrap(Wrap { trim: false })
         .line_count(width)
 }
+
+#[cfg(test)]
+#[path = "wrap_tests.rs"]
+mod wrap_tests;
 
 #[cfg(test)]
 mod tests {
