@@ -1307,9 +1307,10 @@ router = BACnetRouter([
     BipRouterPort(5, interface=networks[5], broadcast_address="198.51.100.255"),
 ], application=True)
 node = BACnetNode.router(router, 2071, device_name="Router device")
-# One Network Port object for each router port.
-for number, address in networks.items():
-    node.server.add_bip_network_port(number, f"Network {number}",
+# One Network Port object for each router port. Its instance is the port's
+# Port ID: 1 for the first port, 2 for the second.
+for port_id, (number, address) in enumerate(networks.items(), start=1):
+    node.server.add_bip_network_port(port_id, f"Network {number}",
                                      network_number=number, ip_address=address)
 node.server.add_analog_input(0, "Supply temperature", 62, 18.5)
 
@@ -1331,9 +1332,26 @@ limit from the router. `silent=True` in the Device's place gives a node that
 answers no Who-Is. Give the Device's Network Ports with
 `node.server.add_bip_network_port`, one per router port as above:
 `network_number`, `network_port_instance` and `registered_network_port`
-describe a node's one Network Port and raise `ValueError` here.
+describe a node's one Network Port and raise `ValueError` here. Each object's
+instance is the Port ID of its port (Clause 12.56.1), as routing-table messages
+number it, and not the network number, which goes in `network_number=`. Port IDs
+count from 1 in the order the router was given its ports, so a port's is its
+`index` in `router.ports()` plus 1.
 `local_address()` is the first router port's `"ip:port"`; `router.ports()` has
 the others.
+
+Two limits of a Device on a router, both tracked in
+[#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975):
+
+- **Network_Number can be read but not written.** A write to it on one of the
+  router's Network Port objects is answered with WRITE_ACCESS_DENIED. Set the
+  number in the program, on the router port and on its object.
+- **Leave `port_filter=` unset on a Notification Forwarder.** Every
+  notification it receives counts as having come by port 0, whichever router
+  port it came by. A `port_filter` that names the router's real Port IDs
+  therefore forwards nothing, and the sender of a confirmed notification still
+  gets its acknowledgement. Without one, notifications from every network are
+  forwarded.
 
 The client sends every request through the router's table, so it names each
 device by its network, as a routed device, even on a directly attached
@@ -5819,7 +5837,9 @@ station 255, or a gateway's virtual network that numbers stations with two
 octets starting `0x00` or `0xFF`, can't take confirmed ones here.
 `port_filter` serves Port_Filter as
 `(port_id, enabled)` pairs, one per network port; the server receives through
-Port_ID 0, and without `port_filter` the property is absent. Clients can still
+Port_ID 0, and without `port_filter` the property is absent. Leave it unset on
+a router's Device, where port 0 stands for every router port (see
+[A node on the router](#a-node-on-the-router)). Clients can still
 change both lists over the network, within the limits Port_Filter's writes
 allow. With `storage_path`, a Recipient_List a client wrote, once saved, wins
 over `recipients`; until a write sets the list, `recipients` applies at every
