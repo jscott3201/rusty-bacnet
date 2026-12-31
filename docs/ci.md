@@ -402,10 +402,11 @@ credited to a crate reliably within one LTO image:
   analog, binary and multi-state types, in a 28 KiB arena, on the same
   targets. The builder reaches every covered type's constructor whatever
   the list holds, the Integer Value's too (#2456), so its size less the
-  objects image's is the builder's price for all ten: about 50 KB of flash
-  on `thumbv7m-none-eabi`, of which the builder's own code is about 7 KB,
-  the Integer Value about 3.5 KB and the seven more types the rest
-  (`size-budget.toml` has the split);
+  objects image's is the builder's price for all ten: about 41 KB of flash
+  on `thumbv7m-none-eabi` when last measured. It was about 50 KB when the
+  parts were measured, the builder's own code about 7 KB, the Integer Value
+  about 3.5 KB and the seven more types the rest (`size-budget.toml` has
+  the figures);
 - `enrollment` runs the reporting image's scenario with
   `bacnet-device-core`'s `event-enrollment` on, then a device whose
   `Reporter` runs the Event Enrollment pass (#2319): an Event Enrollment
