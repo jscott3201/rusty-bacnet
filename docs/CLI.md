@@ -532,7 +532,7 @@ refused at any tier.
 | `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
 | `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
 | `ledger-unusable` | its `ledger.json` can't be used |
-| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), priority 6 without `dangerous`, or a write the profile's ledger can't record (one of `all`, `required` or `optional`, or one more than the 10,000 changes it keeps), refused before the confirmation |
+| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), priority 6 without `dangerous`, or a write the profile's ledger can't record (one of `all`, `required` or `optional`, one to array index 4294967295, or one that would take it past 10,000 changes or 16 MiB), refused before the confirmation |
 | `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` and `delete-object` give it at a terminal too, for a File a BACnet/SC port names, and without `--profile` for a File on a device whose ports they can't read |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 
