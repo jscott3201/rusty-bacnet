@@ -12,6 +12,8 @@
 
 use alloc::vec::Vec;
 
+use crate::counters::add_len;
+
 use super::{CovSubscriptionKey, TimedHistories};
 
 /// Reports of later drops that wait for the host at most; see
@@ -78,7 +80,7 @@ impl TimedHistories {
     /// whose context has no terms left (it lost its last timestamped
     /// reference meanwhile) always reports a first.
     pub(super) fn dropped(&mut self, key: &CovSubscriptionKey, count: usize, reason: DropReason) {
-        self.counts.changes_dropped += count as u64;
+        add_len(&mut self.counts.changes_dropped, count);
         let terms = key
             .multiple_context()
             .and_then(|context| self.terms.get_mut(context));
@@ -199,6 +201,6 @@ mod tests {
             "both causes' firsts"
         );
         assert_eq!(drops.last().unwrap().reason, DropReason::TooLarge);
-        assert_eq!(dropped(&h), 3 * REPEATS_KEPT as u64 + 1, "every drop");
+        assert_eq!(dropped(&h), 3 * REPEATS_KEPT as u32 + 1, "every drop");
     }
 }

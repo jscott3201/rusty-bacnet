@@ -33,6 +33,9 @@ use bytes::BytesMut;
 
 use super::super::{ReportConfig, SWEEP_FLOOR};
 use super::{Reporter, Tail};
+#[cfg(feature = "event-enrollment")]
+use crate::counters::add_len;
+use crate::counters::bump;
 use crate::cov::life_safety::LifeSafetyCovSnapshots;
 use crate::cov::{Delivery, Token};
 use crate::event::{
@@ -349,7 +352,10 @@ impl Reporter {
                 self.distribute(db, oid, delivery.into_notification(), now);
             }
         }
-        self.counters.enrollments_suppressed += batch.suppressed.len() as u64;
+        add_len(
+            &mut self.counters.enrollments_suppressed,
+            batch.suppressed.len(),
+        );
         let report = &batch.report;
         let transitions = report.transitions.iter().map(|done| done.enrollment_oid);
         let reliability = report.reliability_results.iter();
@@ -461,7 +467,7 @@ impl Reporter {
             targeted.process_identifier = process_identifier;
             let mut params = BytesMut::new();
             if encode_event_notification_of::<REPORTED_FORMS>(&targeted, &mut params).is_err() {
-                self.counters.events_dropped += 1;
+                bump(&mut self.counters.events_dropped);
                 continue;
             }
             self.queue_event((recipient, priority), confirmed, &params, now);
@@ -485,7 +491,7 @@ impl Reporter {
         let token = Token::event(events.queued);
         let pushed = self.outbox.push_event(token, to, confirmed, now, params);
         for evicted in pushed.evicted {
-            self.counters.evicted += 1;
+            bump(&mut self.counters.evicted);
             let Some(key) = evicted.key().cloned() else {
                 continue;
             };
@@ -498,7 +504,7 @@ impl Reporter {
             self.owe(key);
         }
         if !pushed.queued {
-            self.counters.events_dropped += 1;
+            bump(&mut self.counters.events_dropped);
         }
         self.settle();
     }

@@ -72,7 +72,7 @@ the database guard, the transport, addressing and time.
   the Device's two subscription lists come from the table (`cov::active`).
   The host keeps the table under its own guard, passes `now` to every call,
   and after each change takes what it fenced or removed (`take_fenced`) and
-  the counts (`take_counts`). `bacnet-server` runs its table and its
+  the counts since the last take (`take_counts`). `bacnet-server` runs its table and its
   ordinary and Single notifications on it.
 - `report`: `Reporter`, the `Responder` with COV reporting for a host with
   nothing to await: it answers SubscribeCOV and SubscribeCOVProperty (and

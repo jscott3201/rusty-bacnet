@@ -22,6 +22,8 @@ use bacnet_types::primitives::PropertyValue;
 mod change_back;
 #[path = "reporter_clock_tests.rs"]
 mod clock;
+#[path = "reporter_counters_tests.rs"]
+mod counters;
 #[cfg(feature = "event-reporting")]
 #[path = "reporter_events_tests.rs"]
 mod events;
@@ -274,7 +276,7 @@ fn a_subscription_and_a_write_report_through_the_outbox() {
     assert_eq!(Device::reported_pv(&apdu), PropertyValue::Real(12.5));
     let counters = device.reporter.counters();
     assert_eq!(counters.cov.notifications_unconfirmed, 3);
-    assert_eq!(counters.cov.subscriptions_active, 1);
+    assert_eq!(device.reporter.table().len(), 1);
 }
 
 #[test]

@@ -96,7 +96,7 @@ pub struct Summary {
     pub acknowledged: bool,
     /// The reporter's event notifications handed out, dropped and
     /// suppressed.
-    pub counts: [u64; 3],
+    pub counts: [u32; 3],
     /// Calls that failed where the scenario expects success. Zero in a good
     /// run.
     pub errors: u8,
@@ -300,7 +300,7 @@ fn scenario(summary: &mut Summary) -> Result<(), Error> {
         .states
         .extend(device.enumerated(ee1, P::EVENT_STATE));
     summary.reliability = device.enumerated(ee1, P::RELIABILITY).unwrap_or(u32::MAX);
-    let counters = device.reporter.counters();
+    let counters = device.reporter.take_counters();
     summary.counts = [
         counters.events,
         counters.events_dropped,

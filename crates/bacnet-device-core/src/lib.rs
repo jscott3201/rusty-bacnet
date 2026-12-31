@@ -19,6 +19,7 @@ compile_error!(
 );
 
 pub mod clock;
+mod counters;
 pub mod cov;
 pub mod discovery;
 #[cfg(feature = "event-reporting")]

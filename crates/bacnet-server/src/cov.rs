@@ -631,7 +631,7 @@ impl CovSubscriptionTable {
             self.revisits
                 .forget_owed(published.iter().map(CovSubscriptionSnapshot::key));
         }
-        self.counters.add(&counts);
+        self.counters.add(&counts, self.core.len());
         bacnet_device_core::cov::timed::follow_table(
             &mut self.timed.lock(),
             &self.core,
@@ -650,7 +650,7 @@ impl CovSubscriptionTable {
         if fenced.is_empty() && !counted(&counts) {
             return;
         }
-        self.counters.add(&counts);
+        self.counters.add(&counts, self.core.len());
         self.wake(fenced);
     }
 

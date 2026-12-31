@@ -106,8 +106,9 @@ shape of a new crate, and section 4 the CI it adds.
     since the last take and starts again from zero; each saturates between
     takes, and the host adds them to totals as wide as it needs
     (`MasterCore::take_counters`, `Router::take_counters`,
-    `node::Node::take_counters` in both crates). `counters()` looks without
-    taking.
+    `node::Node::take_counters` in both crates, `Reporter::take_counters`).
+    `counters()` looks without taking. How many of something a core holds
+    now is not a counter: the host asks what holds it (`CovTable::len`).
 
 ### What stays outside
 
@@ -175,7 +176,6 @@ into a core is reshaped to it in a commit after the move.
 
 | Topic | Rule | Elsewhere today |
 |---|---|---|
-| Counters | drained `u32`s with `take_counters()` (rule 10) | `device_core::report::ReporterCounters` holds `u64` totals since the reporter was built, of which `Reporter::counters()` returns a clone; there is no `take_counters`, and the COV counts inside are `cov::CovCounters`, also `u64` totals |
 | Time type | `bacnet_time::Instant` | `std::time::Instant` in `bacnet-endpoint-core`'s `segmented_request.rs`; `tokio::time::Instant` in `bacnet-network`'s `network_number.rs`; `std::time::Instant`, read from Tokio's clock, in `bacnet-client`'s `discovery.rs` |
 | How effects leave | `poll_action()`; a return value when one call yields at most one effect, as `Router::receive` returns its `Received` | a sink the core pushes into (`bip_core::port::Datagrams`); a `Vec` returned (`segmented_request`'s `expire`); an outbox (`Reporter::pop`); `bip_core::bip6::Neighbours::poll` returns the requests to send and the queued NPDUs ready to go as `Vec`s in a `Due`, and only the ends of waits come through `poll_action()` (section 6) |
 | Deadline call | `on_deadline(now)`, then `poll_action()` | `Router::on_deadline(now, host)`; `bip_core::port::NodePort::on_deadline(now, out)`; `Reporter::on_deadline(db, ids, now)` beside `Reporter::on_cov_deadline`; `bip6::Neighbours::poll(now)`, whose `Due::next` is the next deadline, with no `next_deadline()` to ask between polls |

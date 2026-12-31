@@ -317,8 +317,11 @@ pub trait InvokeIds {
     fn release(&mut self, to: &BACnetAddress, id: u8);
 }
 
-/// What a [`Reporter`] has counted since it was built.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a [`Reporter`] has counted since its counters were last taken
+/// ([`Reporter::take_counters`]): from its start if they never were. Each is
+/// a `u32` that saturates between takes, and the host adds each take to its
+/// own totals.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReporterCounters {
     /// Subscriptions and notifications: the table's counts, and the
@@ -333,22 +336,22 @@ pub struct ReporterCounters {
     /// leaves nothing owed. A confirmed event notification counts once
     /// when it is first refused an invoke ID, whether it was held for one
     /// or behind an older one to its address.
-    pub owed: u64,
+    pub owed: u32,
     /// Confirmed notifications sent again after a timeout.
-    pub resent: u64,
+    pub resent: u32,
     /// Confirmed notifications that ended unanswered or refused.
-    pub failed: u64,
+    pub failed: u32,
     /// Event notifications whose Device recipient [`Bindings`] couldn't
     /// resolve at [`Reporter::pop`]: each is dropped and counted here.
-    pub unresolved: u64,
+    pub unresolved: u32,
     /// Event notifications [`Reporter::pop`] handed out.
-    pub events: u64,
+    pub events: u32,
     /// Event notifications dropped unqueued: the outbox was full with no
     /// COV notification left to evict, or one was too large for it.
-    pub events_dropped: u64,
+    pub events_dropped: u32,
     /// Queued COV notifications an event notification evicted; each left
     /// its subscription owed, as [`owed`](Self::owed) counts.
-    pub evicted: u64,
+    pub evicted: u32,
     /// Event Enrollment transitions a pass committed with no notification
     /// to build: their Event Values didn't project or their committed
     /// history didn't read back, whether or not their Event_Enable bit
@@ -356,7 +359,7 @@ pub struct ReporterCounters {
     /// whose notification was built but Event_Enable leaves out isn't
     /// counted.
     #[cfg(feature = "event-enrollment")]
-    pub enrollments_suppressed: u64,
+    pub enrollments_suppressed: u32,
 }
 
 /// The address a subscriber's notifications come back from, and that its

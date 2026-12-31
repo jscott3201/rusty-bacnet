@@ -83,12 +83,12 @@ impl Drop for TimedGuard<'_> {
         if counts.changes_dropped != 0 {
             counters
                 .timed_changes_dropped
-                .fetch_add(counts.changes_dropped, Ordering::Relaxed);
+                .fetch_add(u64::from(counts.changes_dropped), Ordering::Relaxed);
         }
         if counts.untimed_oversized != 0 {
             counters
                 .untimed_references_oversized
-                .fetch_add(counts.untimed_oversized, Ordering::Relaxed);
+                .fetch_add(u64::from(counts.untimed_oversized), Ordering::Relaxed);
         }
         let drops = self.histories.take_drops();
         for dropped in &drops {
@@ -340,7 +340,7 @@ impl Drop for SendTurn {
 /// (#2320). Both come from one section, so the counts hold every report's.
 fn unreported(counts: &TimedCounts, drops: &[Dropped]) -> u64 {
     let reported: u64 = drops.iter().map(|dropped| dropped.count as u64).sum();
-    counts.changes_dropped.saturating_sub(reported)
+    u64::from(counts.changes_dropped).saturating_sub(reported)
 }
 
 fn describe(reason: DropReason) -> &'static str {
