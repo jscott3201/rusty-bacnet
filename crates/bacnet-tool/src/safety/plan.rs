@@ -71,13 +71,11 @@ impl From<Vec<RawRow>> for PreRead {
 }
 
 /// Why a write to an array's length (index 0) has no pre-image.
-#[doc(hidden)]
-pub const RESIZE: &str = "a resize can't be reverted";
+const RESIZE: &str = "a resize can't be reverted";
 
 /// Why a write whose old value, as read, doesn't decode has no pre-image:
 /// the ledger keeps only what it can load again (#2985).
-#[doc(hidden)]
-pub const UNDECODED: &str = "the old value read doesn't decode, so this can't be reverted";
+const UNDECODED: &str = "the old value read doesn't decode, so this can't be reverted";
 
 /// Why priority 6 is refused.
 pub(crate) const PRIORITY_6: &str = "priority 6 is reserved for minimum on and off times \

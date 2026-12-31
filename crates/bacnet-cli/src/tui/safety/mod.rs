@@ -18,12 +18,12 @@ pub(crate) mod audit;
 pub(crate) mod manage;
 pub(crate) mod revert;
 
+#[cfg(test)]
+pub(crate) use bacnet_tool::safety::Stored;
 pub(crate) use bacnet_tool::safety::{
     DEFAULT_MINUTES, Effect, Gate, Level, MAX_MINUTES, Occupancy, Outcome, Planned, Preview, Tier,
     WriteSpec, ledger,
 };
-#[cfg(test)]
-pub(crate) use bacnet_tool::safety::{Stored, plan};
 
 use self::ledger::{Entry, OpenError};
 use super::profile::Safety;
