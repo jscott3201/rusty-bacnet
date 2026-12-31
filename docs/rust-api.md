@@ -5340,17 +5340,10 @@ router.stop().await?;
   router was started with, so 1 for the first. After a start, `router.ports()`
   gives each port's place as `RouterPortInfo::index()`, beside its network
   number.
-- Two limits hold for such a device today
-  ([#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975)):
-  - `Network_Number` of its Network Port objects can be read but not written.
-    A write is answered with `WRITE_ACCESS_DENIED`.
-  - A Notification Forwarder on it takes every notification it receives as
-    coming by port 0, whichever router port it came by. Only an entry for port
-    0 in its `Port_Filter` counts, for all the router's networks, and one that
-    enables the router's own ports (1, 2 and on) forwards nothing. A confirmed
-    notification is acknowledged all the same, so its sender doesn't see the
-    loss. Leave `Port_Filter` unset on a device that routes until #2975 is
-    done; the notifications of every port are then forwarded.
+- `Network_Number` of the Network Port objects is read-only on a device that
+  routes: a write is answered with `WRITE_ACCESS_DENIED`. So a network is
+  renumbered in the router's configuration
+  ([#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975)).
 - Source Audit bindings name a Device by its network and address there, with
   `NodeBuilder::source_audit_routed_device_binding`. A link address names no
   one station on the port, so `NodeBuilder::source_audit_device_binding` is
@@ -14570,12 +14563,7 @@ notification when it is in service, its `Process_Identifier_Filter` is NULL
 or equals the notification's process identifier, its `Local_Forwarding_Only`
 is FALSE or the notification is the device's own, and, for a received
 notification, its `Port_Filter` (absent unless configured with
-`set_port_filter`) enables Port_ID 0, the server's one port. A device that
-routes numbers its ports from 1, but the server still judges every received
-notification by the entry for port 0, so a filter for the real ports forwards
-nothing: leave `Port_Filter` unset there until
-[#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975) is done. The
-forwarder sends a copy to
+`set_port_filter`) enables Port_ID 0, the server's one port. It sends a copy to
 each `Recipient_List` destination whose days, times and transitions admit the
 notification and to each live `Subscribed_Recipients` entry, confirmed or not
 as the destination asks. A forwarder that cannot serve
