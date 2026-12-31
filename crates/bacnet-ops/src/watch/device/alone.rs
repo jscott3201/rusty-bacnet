@@ -249,10 +249,12 @@ impl Alone {
         row
     }
 
-    /// `rows` as read, with no value for the properties that never answer.
-    pub(super) fn fill(&self, rows: &mut Vec<RawRow>) {
-        let mute = self.mute.iter().map(|mute| mute.property.0);
-        rows.extend(mute.map(|property| (property, Err(PropertyError::NoValue))));
+    /// `rows` as read, with no value for the properties that never answer, of
+    /// those that the point `shows` ([`jobs::shows`]): the hub's own stay out.
+    pub(super) fn fill(&self, rows: &mut Vec<RawRow>, shows: impl Fn(Asked) -> bool) {
+        let mute = self.mute.iter().map(|mute| mute.property);
+        let mute = mute.filter(|asked| shows(*asked));
+        rows.extend(mute.map(|(property, _)| (property, Err(PropertyError::NoValue))));
     }
 }
 

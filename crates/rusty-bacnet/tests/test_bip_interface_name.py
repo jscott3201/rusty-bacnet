@@ -8,7 +8,6 @@ import unittest
 
 import rusty_bacnet as rb
 from port_retry import lost_to_another_socket, rerun_on_lost_port
-from test_share_port_by_address import free_port
 
 
 @functools.cache
@@ -34,7 +33,7 @@ class NamedBipInterfaceTests(unittest.IsolatedAsyncioTestCase):
             return rb.BipEndpoint(instance, interface=interface, port=port,
                                   broadcast_address="127.255.255.255", share_port_by_address=True)
 
-        named = endpoint(2614, loopback_name(), free_port())
+        named = endpoint(2614, loopback_name(), 0)
         async with named:
             address = await named.local_address()
             ip, port = address.split(":")
