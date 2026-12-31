@@ -16202,40 +16202,45 @@ reading only teaches the time.
 - **Not without a cue.** Where every point of a device is subscribed and
   `check_every` isn't set, no such poll goes. If the device restarts and sends
   neither an I-Am nor a restart notification, the hub tells nothing until one of
-  the cues below has it ask. If the device gives the time in polls, `check_every`
-  finds the restart, and so do polls. Of the two kinds of device that don't (see
-  "In polls"), neither finds one that nothing announces, however often they go.
-  One that refuses to say which device it is does give it in polls once the
-  points name its instance (`exactly`), so watch it so: without that, nothing in
-  the answer would prove whose time it is. A call of `read_again` finds the
-  restart of either kind, so make one when the host has its own reason to doubt
-  the device. For a device that is asked once an hour (see "In polls") a call
-  finds it no sooner. The points are subscribed again at their renewal in any
-  case.
+  the cues below has it ask. If the device gives the time in polls,
+  `check_every` finds the restart, and so do polls. Of the two kinds of device
+  that don't (see "In polls"), neither finds one that nothing announces, however
+  often they go. One that refuses to say which device it is does give it in
+  polls once the points name its instance (`exactly`), so watch it so: without
+  that, nothing in the answer would prove whose time it is. A call of
+  `read_again` finds the restart of either kind, so make one when the host has
+  its own reason to doubt the device; "Alone" has the one exception. For a
+  device that is asked once an hour (see "In polls") a call finds it no sooner.
+  The points are subscribed again at their renewal in any case.
 - **Alone.** The time is read once by ReadProperty as the first point is
   subscribed. With none subscribed, and where the polls don't ask for it, it is
   read once after the first poll that is answered, when no value waits for that.
-  So the first restart that is announced is told too. Of a device that answered
-  the time with an error in that poll, or left the poll unanswered, the hourly
-  read is the first. It is read alone again after an I-Am for the points'
-  instance at their address, a restart notification from there or a call of
-  `read_again`, if no poll that asks for it is due within a minute: where every
-  point is subscribed, polls or checks are far apart, the device takes
-  ReadProperty only, it refused within the hour to say which device it is and
-  the points name its address alone, the first point of the next poll is read
-  property by property, or the polls go without the time as they fail without it
-  too. For a device that is asked once an hour (see "In polls") no cue has the
-  time read: the hourly read serves them all. So its restarts are told up to an
-  hour late, and two in that hour as one. In a simulated device whose first
-  request fits only without the time, and which announced a restart every 37
-  minutes, those told one by one came 4 to 32 minutes late, and the rest only
-  with the next one. An announcement's read waits up to 10 s, a part set by the
-  device's address and the hub, so devices answering one Who-Is are asked one
-  after another. A minute after a restart the time is read once more, by a poll
-  or alone. Two reads for such cues are a minute apart at the least, then two,
-  up to a lifetime, and a minute again after a restart; what comes in between
-  shares the next. So forged announcements cost a read at that pace and tell
-  nothing. A read whose answer is lost goes again after the wait.
+  So the first restart that is announced is told too. The exception is a device
+  that refuses to say which it is, whose address had no row in the discovery
+  table as its points were added, and whose points are all polled: the hub
+  doesn't know which instance to ask for, so it tells no restart of it,
+  announced or not, and finds none for a call. Watch it by its instance
+  (`exactly`), or subscribe one of its points. Of a device that answered the
+  time with an error in that poll, or left the poll unanswered, the hourly read
+  is the first. It is read alone again after an I-Am for the points' instance at
+  their address, a restart notification from there or a call of `read_again`, if
+  no poll that asks for it is due within a minute: where every point is
+  subscribed, polls or checks are far apart, the device takes ReadProperty only,
+  it refused within the hour to say which device it is and the points name its
+  address alone, the first point of the next poll is read property by property,
+  or the polls go without the time as they fail without it too. For a device
+  that is asked once an hour (see "In polls") no cue has the time read: the
+  hourly read serves them all. So its restarts are told up to an hour late, and
+  two in that hour as one. In a simulated device whose first request fits only
+  without the time, and which announced a restart every 37 minutes, those told
+  one by one came 4 to 32 minutes late, and the rest only with the next one. An
+  announcement's read waits up to 10 s, a part set by the device's address and
+  the hub, so devices answering one Who-Is are asked one after another. A minute
+  after a restart the time is read once more, by a poll or alone. Two reads for
+  such cues are a minute apart at the least, then two, up to a lifetime, and a
+  minute again after a restart; what comes in between shares the next. So forged
+  announcements cost a read at that pace and tell nothing. A read whose answer
+  is lost goes again after the wait.
 - **The subscriptions.** The device's subscribed points are read and subscribed
   again at once, and those polled after a failure (`NoAnswer`, `Full`, `Lapsed`,
   `Missing`) tried again, rather than at their next renewal or retry. Within

@@ -645,7 +645,9 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   (#3343). In a watch without its `instance` its polls don't bring the time
   then. The restarts that it announces are told all the same, but one that
   nothing announces is found by no poll, only by `read_again`. So give the watch
-  the `instance`: its polls ask then.
+  the `instance`: its polls ask then. With `subscribe=False`, and if the client
+  had not heard from the device before its points were added, the watch finds
+  none of its restarts without the `instance`, not even an announced one.
 - Some restarts can't be told, and the points are subscribed again at their
   renewal: those of a device without that property, or without a clock that
   moves. A device whose restart time moves by itself, as it works it out anew for

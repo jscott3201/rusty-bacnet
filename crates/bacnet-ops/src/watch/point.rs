@@ -177,7 +177,9 @@ pub struct Moved {
 /// is. Watched by its address alone, its polls don't give the time (#3343): a
 /// restart that it announces is told at once, but one that nothing announces
 /// only after such a call. Name its instance ([`Binding::Exactly`]) to have the
-/// polls find that too.
+/// polls find that too. If the discovery table had no instance for its address
+/// as the points were added, and none of them is subscribed, none of its
+/// restarts is told without that.
 ///
 /// A device whose first request of a poll fits only without the time is asked
 /// for it once an hour, and for no cue. So its restarts are told up to an hour

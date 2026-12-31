@@ -12,10 +12,12 @@
 //! ([`asked`]). It is read alone once when the points are first subscribed.
 //! With none subscribed, and where the polls lack it, it is read alone once in
 //! the gap after the first that is answered (#3343), so that the first restart
-//! that is announced is told too. After that it is read alone for a cue, where
-//! no poll asks for it soon ([`cues`]). A read finding no such Device object
-//! learns nothing, and asks the device its name. A restart notification's own
-//! time isn't taken.
+//! that is announced is told too. The points' instance has to be known for
+//! that: it isn't where the device refuses to say it, the discovery table had
+//! none as they were added, and each is polled. After that it is read alone for
+//! a cue, where no poll asks for it soon ([`cues`]). A read finding no such
+//! Device object learns nothing, and asks the device its name. A restart
+//! notification's own time isn't taken.
 //!
 //! A device that takes ReadPropertyMultiple and doesn't say which it is, and
 //! that is watched by its address alone, gives the time in no poll. So a restart
