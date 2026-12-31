@@ -252,8 +252,9 @@ and `pickle`.
 #### Routed devices and a client on a router
 
 A client on a link reaches a device behind a router by naming its network:
-`"2:1234"` or `"2:0x05"`, or a `discover(scope=2)` row. The typed calls by
-`address` reach stations on the client's own network only.
+`"2:1234"` or `"2:0x05"`, or a `discover(scope=2)` row. A typed call reads an
+`address` string as a station on the client's own network; thirteen of them take
+a [`RoutedTarget`](#routed-targets) there for a station behind a router.
 
 A client on a router's application (`BACnetClient.router`, or the client of a
 [node there](#a-node-on-the-router)) is on each of the
@@ -526,7 +527,7 @@ showing them, since a device can put control characters in its names.
 
 ### Watching
 
-#### `watch(points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None) -> Watch`
+#### `watch(points, *, instance=None, lifetime_ms=None, poll_interval_ms=None, subscribe=None) -> Watch`
 
 Watches points of the device and hands out their changes as an async
 iterator of `WatchUpdate`s. Each item of `points` is what `read_many`
@@ -815,7 +816,9 @@ What this leaves: a read moves a following handle once its old address
 misses one identity question (about 24 s at the default timers; about 3
 to 6 s for a routed address with no row) while another address names the
 instance, and later writes go to the new place. A routed device's path
-through its router is #2823. A first placement takes a station answering as
+through its router changes only after two checks of the client's own, about a
+minute apart, both find the router silent and the same single other router
+answering; an I-Am alone doesn't move it. A first placement takes a station answering as
 the instance while the device itself hasn't claimed it by the time the
 claims are asked (#2824): a device absent or silent, one slower than the
 settle time (and than 3 seconds after the placement), or one
@@ -1266,7 +1269,7 @@ Three keyword-only options, Rust's `RouterOptions`, apply at each start
   wire, so only its directly attached networks are reachable. Each decision is
   counted under `counters()["control"]`.
 
-Another policy raises `ValueError`, and a flag that isn't a `bool` `TypeError`.
+A flag that isn't a `bool` raises `TypeError`, and another policy `ValueError`.
 So does `"hardened"` beside `remote_table_updates=True` or
 `next_hop_rejects=True`: with no authorizer it denies every routing-table
 update and every reject, so neither option could ever apply.
@@ -1307,9 +1310,10 @@ router = BACnetRouter([
     BipRouterPort(5, interface=networks[5], broadcast_address="198.51.100.255"),
 ], application=True)
 node = BACnetNode.router(router, 2071, device_name="Router device")
-# One Network Port object for each router port.
-for number, address in networks.items():
-    node.server.add_bip_network_port(number, f"Network {number}",
+# One Network Port object for each router port. Its instance is the port's
+# Port ID: 1 for the first port, 2 for the second.
+for port_id, (number, address) in enumerate(networks.items(), start=1):
+    node.server.add_bip_network_port(port_id, f"Network {number}",
                                      network_number=number, ip_address=address)
 node.server.add_analog_input(0, "Supply temperature", 62, 18.5)
 
@@ -1331,9 +1335,18 @@ limit from the router. `silent=True` in the Device's place gives a node that
 answers no Who-Is. Give the Device's Network Ports with
 `node.server.add_bip_network_port`, one per router port as above:
 `network_number`, `network_port_instance` and `registered_network_port`
-describe a node's one Network Port and raise `ValueError` here.
+describe a node's one Network Port and raise `ValueError` here. Each object's
+instance is the Port ID of its port (Clause 12.56.1), as routing-table messages
+number it, and not the network number, which goes in `network_number=`. Port IDs
+count from 1 in the order the router was given its ports, so a port's is its
+`index` in `router.ports()` plus 1.
 `local_address()` is the first router port's `"ip:port"`; `router.ports()` has
 the others.
+
+One limit holds for a Device on a router today: Network_Number of its Network
+Port objects is read-only. A write is answered with WRITE_ACCESS_DENIED, so
+renumber a network in the router's configuration
+([#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975)).
 
 The client sends every request through the router's table, so it names each
 device by its network, as a routed device, even on a directly attached
@@ -2204,7 +2217,9 @@ A `WritePolicy` copies and pickles as `WritePolicy()` and the
 `allow_priorities` call that makes an equal policy (#2561).
 
 A high-level [`Value`](#value) copies and pickles too, from its octets, text
-and data (#2561).
+and data (#2561). So do the small value classes `BitString`, `RoutedTarget`,
+`Multicast`, `PropertyReadContext`, `PropertyDecodeResult`, `FrameSummary`,
+`FieldNode` and `IAmArrival`.
 
 The other classes (`DiscoveredDevice`, `CovNotification`,
 `CovNotificationMultiple`, the high-level
@@ -2474,7 +2489,7 @@ An explicit interface that is not loopback has a related exposure: with
 route, so if `interface` is not the default-route address the broadcast
 can leave through another interface, and its echo comes back from an
 address that is not the device's own. Pass that interface's subnet
-broadcast address; #2691 tracks deriving it.
+broadcast address: it is not worked out from `interface`.
 
 ### Sharing a port by address
 
@@ -2483,8 +2498,8 @@ whatever `interface` says, so two devices on two addresses of one host can't
 both use 47808. With the keyword-only `share_port_by_address=True`, each binds
 its own `interface` address instead and gets only the unicast sent there, so
 several devices on one host share the port (#1538). It needs an explicit
-`interface`; `start()` fails otherwise, and another transport raises
-`ValueError`.
+`interface`; `start()` fails otherwise. Only the `bip` constructors take the
+keyword; on another link it is a `TypeError`.
 
 With `port=0` the system picks a free port, and the device takes unicast on
 its `interface` address only (#3153). On macOS and the BSDs the port is still
@@ -2523,8 +2538,9 @@ A B/IP `BACnetClient`, `BACnetServer` or `BACnetNode.bip` is a normal B/IP
 node by default. The keyword-only `bbmd=` makes it a BBMD, and `foreign_device=`
 registers it with a BBMD on another subnet as a foreign device, so its
 broadcasts, Who-Is among them, reach that subnet (#938). Each takes a typed
-object; giving both, `bbmd=` on another transport, or `foreign_device=` on
-SC or MS/TP raises `ValueError` (B/IPv6 foreign devices are below).
+object, and giving both raises `ValueError`. A constructor of a link that has no
+such mode doesn't take the keyword and raises `TypeError`: `bbmd=` is for `bip`
+alone, `foreign_device=` for `bip` and `ipv6` (B/IPv6 foreign devices are below).
 
 ```python
 from rusty_bacnet import BACnetClient, BACnetServer, Bbmd, ForeignDevice
@@ -2691,12 +2707,13 @@ async with BACnetClient.bip(interface="192.0.2.20", multicast=group) as client:
 
 `Multicast` refuses a group in 224.0.0.0/24, the block reserved for local
 network control. Two `Multicast` values with the same settings compare and
-hash equal. The owner's constructor raises ValueError for a bad group or
-TTL (OverflowError for an integer out of range), for `interface="0.0.0.0"`
-(the group is joined on the interface, which must be explicit), for
-`share_port_by_address=True`, for `port=0` without `Multicast(port=...)`
-(a picked port has nothing the group could share), on another transport,
-and with `foreign_device=`. With `bbmd=` the owner is the BBMD that serves
+hash equal. `Multicast` itself raises ValueError for a bad group or TTL
+(OverflowError for an integer out of range). The owner's constructor raises
+ValueError for `interface="0.0.0.0"` (the group is joined on the interface,
+which must be explicit), for `share_port_by_address=True`, for `port=0` without
+`Multicast(port=...)` (a picked port has nothing the group could share), and
+with `foreign_device=`; a constructor of another link doesn't take `multicast=`
+and raises TypeError. With `bbmd=` the owner is the BBMD that serves
 the group (Annex J.8.3): broadcasts from the group go on to its BDT peers
 and foreign devices, and theirs come back through the group. Its own BDT
 row must have the mask 255.255.255.255 (a `Bbmd()` without its own row
@@ -4884,8 +4901,8 @@ answers, so the call returns once the request is sent.
     constructed one given as `bytes` or as the same octets in
     `PropertyValue.application_data(...)`: a context-0 lighting command, or
     Addendum 135-2020ca's context-1 xy colour or context-2 colour command
-    (#1474). Anything else, such as a
-    `PropertyValue.list(...)`, raises `ValueError`, and a value of another
+    (#1474). Anything else, such as a `PropertyValue.list(...)` of several
+    values, raises `ValueError`, and a value of another
     type, a list of ints included, raises `TypeError`.
 - `inhibit_delay`: optional Boolean. TRUE skips the execution delays of Channels whose
   `Allow_Group_Delay_Inhibit` is TRUE.
@@ -5237,7 +5254,7 @@ server = BACnetServer.bip(
     port=47808,
     broadcast_address="255.255.255.255",
     # the server's own keywords, the same on every link, with their defaults:
-    device_name="My BACnet Device",
+    device_name="BACnet Device",
     registered_network_port=None, # see "Registered B/IP Network Port"
     # request admission limits: see "Request admission limits"
     segmentation_supported=Segmentation.SEGMENTED_BOTH, # full-server capabilities
@@ -6114,8 +6131,7 @@ the configured text, or none when the entry is empty. An Alert Enrollment
 serves them as well, with Event_Message_Texts (#1865); the server doesn't
 send alerts yet, so its rows only hold what is written.
 
-An Audit Log's `storage_path` is application-owned and produces two sibling
-snapshot files with `.slot0` and `.slot1` suffixes. Reuse the same path when
+An Audit Log's `storage_path` is application-owned. Reuse the same path when
 reopening that Audit Log; the server does not infer a global or
 working-directory location.
 
@@ -6304,8 +6320,8 @@ production. `Member_Of` identifies the intended parent; AuditNotification has no
 target-log parameter, so the receiving Device's sink selection decides which log
 actually receives it. Configure that sink consistently and use an **acyclic hierarchy**.
 
-With a parent configured, local/property reads expose `Member_Of` as the existing
-context-tagged `PropertyValue.application_data` bytes, `Delete_On_Forward` as false,
+With a parent configured, local/property reads expose `Member_Of` as a `tagged`
+value holding the reference's context-tagged octets, `Delete_On_Forward` as false,
 `Issue_Confirmed_Notifications` as true, and `Reliability`; these properties remain
 read-only over BACnet. An unresolved binding or local-address alias retains the
 Rust `CONFIGURATION_ERROR` / no-forward behavior. Delivery failure never rolls back
@@ -6492,7 +6508,14 @@ binding is still held after a stop, so adding it again raises `ValueError`
 (`duplicate configured Device identifier`).
 
 ```python
-server.configure_audit_reporters([{"instance": 1, "audit_level": "audit_all"}])
+server.add_audit_reporter(1, "Target Reporter")
+server.add_binary_value(1, "Target")
+server.configure_audit_reporters([{
+    "instance": 1,
+    "audit_level": "audit_all",
+    "auditable_operations": 1 << AuditOperation.WRITE,
+    "issue_confirmed_notifications": False,
+}])
 server.configure_audit_recipient({"kind": "device", "object_identifier": parent_device})
 await server.start()
 await server.stop()
@@ -7391,9 +7414,9 @@ Access_Event_Tag, Access_Event_Time, Access_Event_Credential and
 Access_Event_Authentication_Factor on an Access Point; Update_Time on a
 Credential Data Input; and Requested_Shed_Level, Start_Time, Shed_Duration
 and Duty_Window on a Load Control. A Load Control runs a client's shed
-request on the Device clock (#2464), but the binding has no route yet for
-the application that sheds the loads, so a request runs SHED_NON_COMPLIANT
-from its Start_Time to its end. While a door's Out_Of_Service is TRUE,
+request on the Device clock (#2464), through the application's `shed`
+callable; without one the request runs SHED_NON_COMPLIANT from its Start_Time
+to its end (see [Building Control](#building-control)). While a door's Out_Of_Service is TRUE,
 clients can write its Door_Status, Lock_Status and Door_Alarm_State to simulate it (Table 12-30
 footnote 1); returning it to service brings back the door's own values. A
 door's Secured_Status follows its command, Door_Status and Lock_Status,
@@ -7529,10 +7552,10 @@ puts back the Reliability the object had before.
 #### Measurement & File
 
 ```python
-server.add_accumulator(instance=1, name="kWh Meter", units=70)      # 70 = kilowatt-hours
-# Present_Value x 10**-2 in units, and one count per 100 pulses.
+server.add_accumulator(instance=1, name="kWh Meter", units=19)      # 19 = kilowatt-hours
+# units 80 = cubic meters: Present_Value x 10**-2 of them, one count per 100 pulses.
 server.add_accumulator(instance=2, name="Gas Meter", units=80, scale=-2, prescale=(1, 100))
-server.add_pulse_converter(instance=1, name="Pulse Count", units=95) # 95 = counts
+server.add_pulse_converter(instance=1, name="Pulse Count", units=95) # 95 = no units
 server.add_file(instance=1, name="Config File", file_type="text/plain")
 server.set_file_data(instance=1, data=b"mode=occupied\n")
 
@@ -7820,7 +7843,7 @@ remain outside this registration contract.
 
 ### Local Network Number controls
 
-Three Python owners consume the two local nonrouter controls automatically, one per transport: `BACnetServer`, `BACnetNode` and `BACnetClient`. `BACnetServer` and `BACnetClient` own them on `.bip` (NORMAL B/IP), `.ipv6` (normal multicast or foreign B/IPv6), `.sc` and `.mstp`; a `BACnetNode` owns them on its link. Python's B/IP owners take `bbmd=` and `foreign_device=` for those two modes, and its B/IPv6 client and server take `foreign_device=` (#1941); the Ethernet paragraph below describes a Rust-only mode. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects.
+Three Python owners consume the two local nonrouter controls automatically, one per transport: `BACnetServer`, `BACnetNode` and `BACnetClient`. `BACnetServer` and `BACnetClient` own them on `.bip` (NORMAL B/IP), `.ipv6` (normal multicast or foreign B/IPv6), `.sc` and `.mstp`; a `BACnetNode` owns them on those same four links. A client or node on a router has none, since the router is the one that answers there. Python's B/IP owners take `bbmd=` and `foreign_device=` for those two modes, and its B/IPv6 owners take `foreign_device=` (#1941); the Ethernet paragraph below describes a Rust-only mode. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects.
 
 An owner without a configured number takes one by one rule, the same for the full server, the node and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on a node or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it.
 
@@ -7832,13 +7855,13 @@ Standalone clients start UNKNOWN on transports that opt into local nonrouter Num
 
 Once `BACnetClient` has learned its network's number, a device its table holds as routed through a network with that number is on the client's own network (#1358). `read_property_from_device`, `write_property_to_device` and the other `_from_device` and `_to_device` methods send to it as a local request: a unicast to the device's own address with no DNET, not through the router it was heard through. Only an answer from that address completes the request. One a router relays back with that number as its SNET and that address as its SADR completes nothing, since any station on the link could send it (#2831); it is counted in `off_path_answer_drops()`. While the number is unknown, these requests go through the router as before.
 
-SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization is a native router policy (`ControlAuthContext::sending_peer_principal`, #518) with no Python binding. A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
+SC starts UNKNOWN whatever the Device's objects say: a BACnet/SC Network Port (`add_sc_network_port`, or the one `BACnetNode.sc` makes) serves its `network_number`, but it can't be the `registered_network_port`, so it gives the controls no configured number. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization is a native router policy (`ControlAuthContext::sending_peer_principal`, #518) with no Python binding. A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
 
 B/IP BBMD and configured foreign-mode owners without a registered Network Port start UNKNOWN; a registered port in either mode reports its configured number as above. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. The Rust node's Number wire tests cover a BBMD node's admission and Original-Broadcast replies, a foreign-device node's forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and a node's requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled node tests separately prove held-send cancellation and resumed stop.
 
-B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (`add_bip6_network_port` with `registered_network_port`, #1579), which then supplies configured authority as on B/IP. Normal mode learns admitted OriginalBroadcast announcements and answers by multicast OriginalBroadcast on the selected link. In configured foreign-device mode (Rust, or Python's `foreign_device=`, #1941), an admitted Forwarded-NPDU from the configured BBMD is a logical broadcast despite its unicast UDP hop; replies use DBTN to that BBMD. A different BBMD endpoint cannot teach. Unicast NNI, routed controls and malformed payloads remain ineligible. Existing selected-link, source-address, destination/interface and VMAC checks still apply. There is no new IPv6 endpoint builder or number setter.
+B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (`add_bip6_network_port` with `registered_network_port`, #1579), which then supplies configured authority as on B/IP. Normal mode learns admitted OriginalBroadcast announcements and answers by multicast OriginalBroadcast on the selected link. In configured foreign-device mode (Rust, or Python's `foreign_device=`, #1941), an admitted Forwarded-NPDU from the configured BBMD is a logical broadcast despite its unicast UDP hop; replies use DBTN to that BBMD. A different BBMD endpoint cannot teach. Unicast NNI, routed controls and malformed payloads remain ineligible. Existing selected-link, source-address, destination/interface and VMAC checks still apply. A node runs on B/IPv6 as `BACnetNode.ipv6`. The configured number comes from the registered port; a standalone Python client has no setting for it.
 
-Linux Ethernet full servers and standalone Rust clients start UNKNOWN with no configured Ethernet Network Port authority. The AF_PACKET receive path admits only the bound MAC and all-FF broadcast, before UI, XID or TEST handling; only all-FF is a logical group. This is the local single-link admission policy, not an additional quoted Clause 7 mandate. Existing self-source refusal remains. Actual isolated Docker Ethernet tests independently inspect destination/source, 802.3 length, LLC bytes, exact learned reply flag zero and padding, and verify stop/drop raw-FD release plus canceled transport-stop resumption. No privileged host interface or physical LAN is involved. The [opt-in fixture](../crates/bacnet-integration-tests/tests/ethernet_network_numbers/README.md) requires Linux and CAP_NET_RAW and is excluded from ordinary CI. There is no Ethernet endpoint builder or Python Ethernet API in this slice.
+Linux Ethernet full servers and standalone Rust clients start UNKNOWN with no configured Ethernet Network Port authority. The AF_PACKET receive path admits only the bound MAC and all-FF broadcast, before UI, XID or TEST handling; only all-FF is a logical group. This is the local single-link admission policy, not an additional quoted Clause 7 mandate. Existing self-source refusal remains. Actual isolated Docker Ethernet tests independently inspect destination/source, 802.3 length, LLC bytes, exact learned reply flag zero and padding, and verify stop/drop raw-FD release plus canceled transport-stop resumption. No privileged host interface or physical LAN is involved. The [opt-in fixture](../crates/bacnet-integration-tests/tests/ethernet_network_numbers/README.md) requires Linux and CAP_NET_RAW and is excluded from ordinary CI. There is no Python Ethernet API, and no Ethernet link spec for a Rust node (`Prebuilt` takes the transport).
 
 MS/TP uses the same unregistered UNKNOWN state through the Python full server's `AnyTransport` adapter, a `BACnetNode.mstp` node and a `BACnetClient.mstp` client, with no configured MS/TP Network Port API. Rust LoopbackSerial tests cover the full-server, shared-endpoint and standalone-client owners in Tokio and DedicatedThread modes, independently decoding broadcast standard frames and checking application progress and cancellation. Installed Python regression checks preserve the existing construction surface; they do not establish physical serial or RS-485 timing qualification. See the [MS/TP Number evidence](rust-api.md#local-network-number-controls).
 
@@ -8687,7 +8710,7 @@ except OSError as e:
 `BacnetStateError` derives from both `BacnetError` and `RuntimeError`, so `except RuntimeError` and `except BacnetError` around a call both catch it. The bindings' own lifecycle checks raise it as the Rust stack's do (#2819), with the messages they always gave (`"client not started — use 'async with'"`, `"server not started"`, `"router not started or already closing"` and the rest). They raised a plain `RuntimeError` before, so `except RuntimeError` is unaffected, but `except BacnetError` now catches them too: a loop that retries on `BacnetError` should let `BacnetStateError` through (or retry only its `"not_connected"`, a link waiting for its hub), or it retries a client that isn't running forever.
 
 - `"not_running"`: a client, server, node, router or hub called before its start, or after its stop (each starts again from there);
-- `"already_started"`: a second start, or what only a component not started yet takes: adding objects or configuring a server once its start has begun. A server's `add_device_binding`, `configure_audit_reporters`, `configure_audit_recipient` and `configure_audit_log_parent` stay refused after its stop too, since its first start consumed that configuration: a stopped server answers `"not_running"` to `local_address()` but `"already_started"` to those;
+- `"already_started"`: a second start, or what only a component not started yet takes: adding objects or configuring a server once its start has begun. After its stop a server takes both again, for its next start (see [Audit configuration across runs](#audit-configuration-across-runs));
 - `"stopping"`: a stop under way, or a stop that failed and awaits another `stop()`: a client called while its `stop()` runs or after one that failed (until a `stop()` succeeds), a router a `close()` was asked of;
 - `"closed"`: a `routing_table()` query whose client stopped under it, a router whose cleanup failed, or whose `BACnetRouter` is gone, for a stack still on it.
 
@@ -9015,14 +9038,14 @@ I-Am from another network, `source_network` and `source_address` are its SNET
 and SADR (Clause 6.2.2), and `link_source` is the router that put them there
 (Clause 6.5.4): the next hop back, which a node may take as that network's
 router (Clause 6.5.3). `broadcast` is a link broadcast, or a network one (a DNET
-of 65535 or an empty DADR) however the link carried it. Three accessors say it
-in the scanner's terms:
+of 65535 or an empty DADR) however the link carried it.
+`destination_network` and `destination_address` are the DNET and DADR carried
+by the observed NPDU, both `None` without a destination; a broadcast on a
+numbered network or on every network has an empty address (`b""`). Three
+accessors say it in the scanner's terms:
 
 - `device_address`: the device as `device()` takes it, `link_source` for one
   on this link, `"5:0x07"` for one behind a router;
-- `destination_network` and `destination_address`: DNET and DADR carried by
-  the observed NPDU. Both are `None` without a destination. A broadcast on
-  a numbered network or on every network has an empty address (`b""`).
 - `next_hop_router`: `link_source` when routed, else None;
 - `forwarding_bbmd`: `link_sender` when `forwarded`, else None.
 
@@ -9320,6 +9343,10 @@ class, and logs at most once every 10 seconds (#2640).
 | `answer_full_drops` | answers; one that belongs to no open request may not take the last quarter of the answer queue (64 slots at the default capacity, 4 at 16) |
 | `policy_full_drops` | malformed or refused APDUs |
 | `number_control_full_drops` | What-Is-Network-Number and Network-Number-Is messages |
+| `ingress_policy` | malformed or refused APDUs the node took off that queue; no role gets them and nothing is sent back |
+| `no_server_role` | requests that came while the node had no server, as a silent node never has |
+| `no_client_role` | answers to one of the client's requests that came after the client had gone |
+| `unclaimed_terminal` | answers that belong to no open request, such as one that came after its call gave up |
 | `client_seat_apdus`, `client_seat_full_drops`, `client_seat_control_full_drops` | what the client was handed, and what its queue refused: APDUs, and network controls. Copies of unconfirmed requests fill at most half of that queue, confirmed requests to the client all but its last quarter, and answers to its own requests all of it, so a burst of I-Ams from its own discovery shuts out neither |
 | `server_seat_apdus`, `server_seat_full_drops` | the same for the server |
 | `server_seat_unclaimed_cov_notifications` | confirmed COV notifications the server acknowledged while no client was attached (#3029); a `BACnetNode` has its client for its whole run, so this stays 0 |
@@ -9419,7 +9446,9 @@ node.server.add_audit_reporter(
 - **An address as `audit_recipient`** follows the same rule on each link, so a
   node on BACnet/SC or MS/TP takes one too, unlike `BACnetServer`, whose
   address recipients are B/IP only: its `mac_address` is another node's VMAC or
-  station, on network 0 or one the node's network number may name.
+  station, on network 0 or one the node's network number may name. A
+  [node on a router](#a-node-on-the-router) takes none: its recipient is a
+  Device.
 - **When keywords are refused.** Construction raises `ValueError` for anything
   it can check, each naming its keyword: an identifier that isn't a concrete
   Audit Reporter, a recipient or binding without a Reporter, a recipient the
@@ -9883,7 +9912,7 @@ print(status["outcomes"]["unicast_no_target"])
 The snapshot also names the hub's key-exchange policy and counts its
 sessions by kind; see [SC key exchange](#sc-key-exchange).
 
-The nested `ScHubOutcomeCounts` typed dictionary has eighteen integer fields:
+The nested `ScHubOutcomeCounts` typed dictionary has nineteen integer fields:
 `uuid_replacements`, `vmac_collision_rejections`,
 `registered_capacity_rejections`, `source_handshake_accept_drops` (#2914),
 `total_active_accept_drops`,
@@ -9891,7 +9920,9 @@ The nested `ScHubOutcomeCounts` typed dictionary has eighteen integer fields:
 `websocket_upgrade_refusals`, `connect_timeouts`,
 `unicast_no_target`, `unicast_target_limit`, `unicast_send_timeout`,
 `unicast_send_error`, `heartbeat_retirements`, `key_exchange_refusals`,
-`peer_chain_refusals` (see [SC peer chain limit](#sc-peer-chain-limit)), and
+`peer_chain_refusals` (see [SC peer chain limit](#sc-peer-chain-limit)),
+`authentication_refusals` (clients refused under the hub's `authentication`
+policy, #2872; see [SC authentication policy](#sc-authentication-policy)), and
 `control_rate_drops` (network-layer messages over `control_rate_limit`, #2034).
 `websocket_upgrade_refusals` (#2888) counts upgrade requests the hub refused:
 one that offers no BACnet/SC hub subprotocol, or one that is not a valid
@@ -9938,7 +9969,7 @@ addr = await hub.address()  # "127.0.0.1:47900"
 Get the hub's WebSocket URL.
 
 ```python
-url = await hub.url()  # "wss://127.0.0.1:47900"
+url = await hub.url()  # "wss://localhost:47900"
 ```
 
 ### Complete SC Example
@@ -10401,7 +10432,7 @@ budgets are delivered, not blanket-deferred. See the
 and [service budget index](request-admission.md#delivered-service-budgets) for
 the completed scope, configuration/migration links and precise exclusions.
 This acceptance is not a general fairness, all-configurations availability,
-total-work or whole-memory guarantee; #522 remains separate and open.
+total-work or whole-memory guarantee.
 
 `await server.request_admission_counters()` returns a stable typed dictionary
 of independent active/admitted/overload/shutdown counters, including the

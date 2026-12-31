@@ -732,7 +732,10 @@ A router has one Network Port per router port, so
 `registered_network_port`, which describe a node's one Network
 Port, raise ValueError, even at their defaults. Add each to
 `node.server` before the start, with
-`add_bip_network_port(..., network_number=...)`.
+`add_bip_network_port(port_id, name, network_number=...)`. Its
+instance is the Port ID of its router port, not the network number:
+the port's `index` in `router.ports()` plus 1, so 1 for the first
+port the router was given.
 
 `audit_device_bindings` takes a Device by its network and address,
 as a `RoutedTarget` or `"5:0x0a000002bac0"`: a link address
