@@ -1,7 +1,7 @@
 ---
 section: Added
 ---
-- A BACnet/SC hub records its clients' connections and, like a direct
-  listener, the last connection requests it refused. `ScHub::port_status`
-  lends them to the device's Network Port (`ScHubFunction`) for the hub
-  function rows of Addendum cc, reachable once revision 24 opens (#2852).
+- A BACnet/SC port can serve its device's own hub: `ScHub::port_status` lends
+  the port the hub's records, and its rows show the hub's clients and the last
+  connections it refused. Such a port refuses writes to its certificate Files
+  (#2852).
