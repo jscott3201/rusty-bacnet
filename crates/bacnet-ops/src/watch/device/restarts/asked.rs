@@ -34,6 +34,11 @@
 //! ask before was lost too, in a poll or alone. A first one goes once more
 //! after [`AGAIN`].
 //!
+//! **Of the wrong instance**, an answer says nothing of the device's time. So
+//! where it has no such Device object, or no answer named that instance and it
+//! has no such property, the hour until the next ask is that instance's only.
+//! Once the points have another, that one is asked as it was due.
+//!
 //! **The first reading** goes in such a gap too, after the first poll that is
 //! answered, if that didn't bring the time and no subscription had it read. So
 //! it does if that poll was failed or too large only with the time, as the
@@ -83,6 +88,17 @@ enum Asked {
     Out(Instant),
 }
 
+/// An instance that a read alone showed to have no time to give, as far as
+/// that is known: it may not be the device's.
+#[derive(Debug, Clone, Copy)]
+struct Without {
+    instance: u32,
+    /// It isn't due before that. Another instance is.
+    until: Instant,
+    /// Nor does a cue have it read.
+    uncued: bool,
+}
+
 /// How the device answers for its time.
 #[derive(Debug, Default)]
 pub(super) struct Answers {
@@ -91,9 +107,8 @@ pub(super) struct Answers {
     /// The asks in a row that say nothing of it, in polls and alone.
     lost: u32,
     asked: Asked,
-    /// An instance that points name, but no answer did, and that has no such
-    /// property: no cue has that read until then.
-    absent: Option<(u32, Instant)>,
+    /// The last such instance.
+    without: Option<Without>,
 }
 
 impl Answers {
@@ -107,25 +122,33 @@ impl Answers {
         !matches!(self.asked, Asked::Out(_))
     }
 
-    /// Whether it may be read of device `instance`, as far as that is known.
-    pub(super) fn may_have(&self, instance: u32) -> bool {
-        let absent = |(of, until)| of == instance && until > Instant::now();
-        !self.absent.is_some_and(absent)
+    /// What is known of device `instance` in that.
+    fn without(&self, instance: u32) -> Option<Without> {
+        self.without.filter(|without| without.instance == instance)
     }
 
-    /// When it is asked alone whether a cue waits or not.
-    fn due(&self) -> Option<Instant> {
-        match self.asked {
-            Asked::Rides => None,
-            Asked::Aside(due) | Asked::Late(due) | Asked::Out(due) => Some(due),
-        }
+    /// Whether a cue may have it read of device `instance`, as far as that is
+    /// known.
+    pub(super) fn may_have(&self, instance: u32) -> bool {
+        let without = self.without(instance);
+        !without.is_some_and(|without| without.uncued && without.until > Instant::now())
+    }
+
+    /// When device `instance` is asked for it alone, whether a cue waits or not.
+    fn due(&self, instance: u32) -> Option<Instant> {
+        let due = match self.asked {
+            Asked::Rides => return None,
+            Asked::Aside(due) | Asked::Late(due) | Asked::Out(due) => due,
+        };
+        let without = self.without(instance);
+        Some(without.map_or(due, |without| due.max(without.until)))
     }
 
     /// The device gave it, in a poll if `polled`. Alone, that doesn't bring it
     /// back to the polls before its hour is over.
     pub(super) fn given(&mut self, polled: bool) {
         self.polled |= polled;
-        (self.lost, self.absent) = (0, None);
+        (self.lost, self.without) = (0, None);
         let now = Instant::now();
         self.asked = match self.asked {
             Asked::Aside(_) if !polled => Asked::Aside(now + REMEMBERED_FOR),
@@ -165,8 +188,25 @@ impl Answers {
     /// read no more within the hour, for a cue or as it was due.
     pub(super) fn refused_by(&mut self, instance: u32) {
         self.lost = 0;
-        self.absent = Some((instance, Instant::now() + REMEMBERED_FOR));
-        self.again(REMEMBERED_FOR);
+        self.lacks(instance, true);
+    }
+
+    /// The device has no Device object `instance`: that isn't due again within
+    /// the hour. A cue still has it read at its pace, as the device may only
+    /// have been away.
+    pub(super) fn not_there(&mut self, instance: u32) {
+        self.lacks(instance, false);
+    }
+
+    /// Device `instance` has no time to give for an hour, not even for a cue
+    /// if `uncued`. The hour is its own: as soon as the points have another,
+    /// that one is asked as it was due.
+    fn lacks(&mut self, instance: u32, uncued: bool) {
+        self.without = Some(Without {
+            instance,
+            until: Instant::now() + REMEMBERED_FOR,
+            uncued,
+        });
     }
 
     pub(super) fn leave_out(&mut self) {
@@ -283,10 +323,10 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.restarts.first == First::Due {
             return self.watched().map(|_| Instant::now());
         }
-        let due = self.restarts.answers.due()?;
+        let due = self.restarts.answers.due(self.watched()?)?;
         let polls = || self.reads_any() && self.polls_name_device();
         let wanted = self.restarts.cues.any() || self.time_moves() || polls();
-        (wanted && self.watched().is_some()).then_some(due)
+        wanted.then_some(due)
     }
 
     /// The job that reads the time alone in the gap after a poll.

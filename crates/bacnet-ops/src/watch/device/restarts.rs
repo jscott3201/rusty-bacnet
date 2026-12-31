@@ -203,8 +203,9 @@ impl<T: TransportPort + 'static> Device<T> {
     /// What came of reading device `instance`'s Time_Of_Device_Restart alone,
     /// as `told_by` made the hub look, and what the probes after found if
     /// nothing came. A read finding no such Device object learns nothing, and
-    /// asks the device its name. One finding no such property, of an instance
-    /// that no answer named, says so of that instance only.
+    /// asks the device its name. Without a cue, that instance isn't read again
+    /// within the hour. One finding no such property, of an instance that no
+    /// answer named, says so of that instance only.
     pub(super) fn timed(
         &mut self,
         (instance, told_by): (u32, ToldBy),
@@ -227,7 +228,10 @@ impl<T: TransportPort + 'static> Device<T> {
                 self.cue_lost(false);
                 self.judged(why);
             }
-            Restart::NoDevice => self.name_device(),
+            Restart::NoDevice => {
+                self.restarts.answers.not_there(instance);
+                self.name_device();
+            }
             // Of an instance no answer named (a forged row's, say): it may
             // not be the device's, so only its own reads are off.
             Restart::Absent if self.known() != Some(instance) => {

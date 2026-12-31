@@ -16,10 +16,10 @@ async fn a_loss_only_puts_off_a_read_that_was_due() {
         assert_eq!((answers.rides(), answers.serve_cues()), (false, aside));
         let due = Instant::now() + REMEMBERED_FOR;
         answers.again(AGAIN);
-        assert_eq!(answers.due(), Some(due), "aside: {aside}");
+        assert_eq!(answers.due(1), Some(due), "aside: {aside}");
         tokio::time::advance(REMEMBERED_FOR).await;
         answers.again(AGAIN);
-        assert_eq!(answers.due(), Some(due + AGAIN), "aside: {aside}");
+        assert_eq!(answers.due(1), Some(due + AGAIN), "aside: {aside}");
     }
 }
 
@@ -34,7 +34,7 @@ async fn what_brings_the_time_back_is_what_kept_it_out() {
     tokio::time::advance(minute).await;
     answers.given(false);
     assert!(!answers.rides() && answers.serve_cues());
-    assert_eq!(answers.due(), Some(Instant::now() + REMEMBERED_FOR));
+    assert_eq!(answers.due(1), Some(Instant::now() + REMEMBERED_FOR));
     answers.polls_go();
     assert!(answers.rides());
     answers.refused();
@@ -68,7 +68,7 @@ async fn a_poll_that_a_call_had_go_counts_as_a_read_alone_if_none_had_the_time()
             assert_eq!(answers.serve_cues(), !out, "{what}");
             assert_eq!(answers.rides(), !late && !out, "{what}");
             let due = (out || late).then(|| Instant::now() + REMEMBERED_FOR);
-            assert_eq!(answers.due(), due, "{what}");
+            assert_eq!(answers.due(1), due, "{what}");
             for (then, second) in losses.into_iter().enumerate() {
                 let mut again = Answers { ..answers };
                 second(&mut again);

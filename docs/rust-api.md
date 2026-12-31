@@ -16266,9 +16266,10 @@ reading only teaches the time.
   and subscribes them again, and leaves the subscriptions if it didn't.
 
 A read finding no such Device object learns nothing and asks the device its
-name. One finding no such property, of an instance that no answer named, has no
-cue read that instance's time for an hour, and no other's, so a forged row can't
-turn restart reads off. An announcement for another device than the points' is
+name. Without a cue, that instance is read again an hour later. One finding no
+such property, of an instance that no answer named, has no cue read that
+instance's time for an hour, and no other's, so a forged row can't turn restart
+reads off. An announcement for another device than the points' is
 ignored. All of these reads go through the device's gate and the client's rate.
 A burst of announcements the hub's receiver fell behind on makes each device's
 scheduler read the discovery table at its address, which sends nothing.
