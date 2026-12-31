@@ -124,10 +124,11 @@
 //! What this leaves: a read moves a following handle once its old address
 //! misses one identity question (about 24 s at the default timers; about 3
 //! to 6 s for a routed address with no row) while another address names
-//! the instance, and later writes go to the new place. A routed device's
-//! path through its router is #2823. Nothing in BACnet/IP is
-//! authenticated, so a station answering the client's question as the
-//! instance at its own address, while the device itself hasn't claimed it
+//! the instance, and later writes go to the new place. The router a routed
+//! device is reached through is not the handle's to change: the client moves
+//! it by its own checks, two of them a minute apart (#2823). Nothing in
+//! BACnet/IP is authenticated, so a station answering the client's question
+//! as the instance at its own address, while the device itself hasn't claimed it
 //! by the time the claims are asked, can't be told from the device having
 //! moved there, and is placed. That class takes in: a device absent, or
 //! silent to the Who-Is; one slower to answer it than the settle time,

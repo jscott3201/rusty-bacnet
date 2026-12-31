@@ -15091,9 +15091,10 @@ address and found another device there (#2795). What this leaves: a read
 moves a following handle once its old address misses one identity question
 (about 24 s at the default timers; about 3 to 6 s for a routed address with
 no row) while another address names the instance, and later writes go to
-the new place. A routed device's path through its router is #2823. Nothing
-in BACnet/IP is authenticated, so a station answering the client's question
-as the instance at its own address, while the device itself hasn't claimed
+the new place. The router a routed device is reached through is not the
+handle's to change: the client moves it by its own checks, two of them a
+minute apart (#2823). Nothing in BACnet/IP is authenticated, so a station
+answering the client's question as the instance at its own address, while the device itself hasn't claimed
 it by the time the claims are asked, can't be told from the device having
 moved there, and is placed (#2824). That class takes in a device absent or
 silent to the Who-Is; one slower to answer it than the settle time, and
@@ -16374,7 +16375,7 @@ row constants.
 | `watch::Point { device: u32, .. }`, `Copy` | `watch::Point { device: DeviceAddress, .. }`, `Clone`, from `Device::point`; entries, schedulers and subscription targets key on the address, never an instance lookup |
 | `watch::Point { device: DeviceAddress, .. }` | `watch::Point { device: Binding, .. }`: `Binding::At(address)`, or `Binding::Follows { instance, network }`, which the hub follows; `Device::point` picks by the handle (#2795) |
 | a following handle's points pinned at its address, given up with `Why::Moved` | following its instance: `Update::{at, instance, moved}`, `Snapshot::moved`, `Lease::at` |
-| a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); a routed device's path is #2823; a new handle is placed only where a device answered as its instance (#2795, #2824) |
+| a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); the router of a routed device changes by the client's own checks or a registration by hand (#2823); a new handle is placed only where a device answered as its instance (#2795, #2824) |
 | `watch::{Hub, Lease, Changes, Snapshot, Samples, Sample, WatchOptions, Reads, Backoff, Fallback, MissingDevice, Lifetime, HubStats, renewal_margin, first, POINT_PROPERTIES, MISSING, MIN_POLL, POLL_FLOOR, MAX_ROWS, MAX_SAMPLES}` | the same names under `watch::hub` |
 | `watch::{State, Source}` (the snapshot's) | `watch::hub::{Phase, Source}`; `watch::State` is the update's one state with its reason |
 | a point whose instance two addresses claim failing its start as ambiguous | two points, one an address |
