@@ -178,6 +178,7 @@ impl State {
                     at: choice.at,
                     since: None,
                     before: choice.before,
+                    given: choice.given,
                 });
             }
             let Some(entry) = self.entries.get_mut(&id) else {
@@ -201,6 +202,7 @@ impl State {
                     at: since,
                     since: Some(since),
                     before: choice.before,
+                    given: choice.given,
                 });
             }
             self.is_absent(id, None, after);
@@ -734,7 +736,11 @@ impl State {
         let lane = self.lanes.get(&network);
         let (could, could_there) = (could(&mut lanes.clone()), could(&mut lane.into_iter()));
         let waits_there = lane.is_some_and(|lane| self.others_wait(lane));
+        let row = self.all.renewals;
         self.all.takes(now, key.rank, could, waits);
+        if self.chosen.is_some_and(|chosen| chosen.given) {
+            self.all.renewals = row;
+        }
         let lane = self.lane(network);
         lane.rate.takes(now, key.rank, could_there, waits_there);
         if let (Some(path), Some(gate)) = (lane.path.as_deref_mut(), &entry.gate) {

@@ -7,8 +7,10 @@ use std::ops::Range;
 use tokio::task::JoinSet;
 
 use super::hub::{HubAsk, Whom};
+use super::path::Note;
 use super::path::random_tests::Rng;
 use super::queue_random_tests::seeds;
+use super::renewal_tests::due_now;
 use super::tests::at;
 use super::unit_tests::{SECOND, ms};
 use super::*;
@@ -22,8 +24,13 @@ pub(super) enum Asks {
     Own,
     /// A hub's, every so often.
     Polls(Duration),
-    /// One to no device in particular, as a Who-Is to a network is.
-    ToNone,
+    /// One to no device in particular, as a Who-Is to a network is, so long
+    /// after the last one went.
+    ToNone(Duration),
+    /// Renewals of subscriptions, none of them urgent.
+    Renewals,
+    /// The same, none of which is answered for as long as an answer takes.
+    Unanswered,
 }
 
 /// How long the requests of a task waited: units for their first one. For
@@ -169,10 +176,23 @@ async fn goes_on(
                 tokio::time::sleep(ms(up_to(answer))).await;
                 drop(turn);
             }
-            Asks::ToNone => {
+            Asks::ToNone(pause) => {
                 task.locked().since = Some(asked);
                 limits.without_turn(Some(network)).await.unwrap();
                 task.locked().goes();
+                tokio::time::sleep(pause).await;
+            }
+            Asks::Renewals | Asks::Unanswered => {
+                task.locked().since = Some(asked);
+                let gate = limits.device_gate(&device);
+                let turn = limits.renewal(due_now(&limits, 3_600 * SECOND), &gate);
+                let turn = turn.await.unwrap();
+                task.locked().goes();
+                tokio::time::sleep(ms(up_to(answer))).await;
+                if let (Asks::Unanswered, Some(path)) = (asks, turn.path.as_deref()) {
+                    path.note(Note::Unanswered(Instant::now()));
+                }
+                drop(turn);
             }
             Asks::Polls(every) => {
                 let hub = HubAsk {
@@ -206,7 +226,7 @@ const SIMPLE: [(Asks, u32, u64, u64, u64); 5] = [
     // than an interval older than the 30 s without the unit's turns.
     (Asks::Polls(EVERY), 30, 150, 2_050, 35_000),
     (Asks::Own, 4, 50, 2_150, 1_450),
-    (Asks::ToNone, 2, 0, 2_150, 1_450),
+    (Asks::ToNone(Duration::ZERO), 2, 0, 2_150, 1_450),
 ];
 
 /// The least load that kept a unit waiting without an end.

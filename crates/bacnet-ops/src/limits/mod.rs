@@ -96,6 +96,7 @@ pub const METER_WINDOW_SECS: u64 = 10;
 /// since a subscription that isn't renewed in time ends ([`renewals`](Self::renewals),
 /// #3241). They need `subscriptions / (lifetime - margin)` places a second, and
 /// can have three quarters of the rate beside requests that always wait, three
+/// fifths if some of those always wait behind the renewals' own router, three
 /// eighths beside one unit ([`together`](Self::together)) that goes on for
 /// longer than the margin, and three fifths beside short units that follow
 /// each other. A host should stay well below that: what renewals take is
@@ -444,6 +445,11 @@ impl RequestLimits {
     /// unit, there or elsewhere, is through and all that it owes is paid, and
     /// such requests pile up if they come more often than units begin there.
     ///
+    /// Beside [`renewals`](Self::renewals) of subscriptions it waits for the
+    /// one place in four that is the others', in line with those to any
+    /// network (#3321). On a network with a rate of its own it goes
+    /// before the renewals there that came after it.
+    ///
     /// A request to a device takes a [`turn`](Self::turn), and a later one in
     /// the same turn takes it [`again`](Self::again).
     ///
@@ -572,6 +578,9 @@ mod queue_random_tests;
 
 #[cfg(test)]
 mod renewal_tests;
+
+#[cfg(test)]
+mod renewal_row_tests;
 
 #[cfg(test)]
 mod renewal_turns_tests;

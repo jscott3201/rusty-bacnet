@@ -29,6 +29,11 @@ pub(super) struct Choice {
     /// The number of the new unit that would have it, but for one that takes
     /// no turn and [goes before that](Lane::before_a_unit).
     pub(super) for_unit: Option<u64>,
+    /// It is the turn of a renewal or a unit on a network without a rate of
+    /// its own, and another goes: by the turns on the path, or as one that
+    /// takes none goes [before a new unit](Lane::before_a_unit). That ends no
+    /// row of renewals at the global rate (#3321).
+    pub(super) given: bool,
 }
 
 /// For a unit that is next on its network, who goes: itself, or one that is
@@ -52,6 +57,9 @@ pub(super) struct Others {
     /// Who goes at either, where the network's own rate or path has turns of
     /// its own of these.
     own: Option<Key>,
+    /// Who goes at a renewal's turn instead, where a path has turns and the
+    /// network no rate of its own: not one that takes no turn there (#3321).
+    best: Option<Key>,
 }
 
 impl Others {
@@ -62,6 +70,7 @@ impl Others {
             other: renewal.is_none().then_some(key),
             renewal,
             own: None,
+            best: None,
         }
     }
 
@@ -275,6 +284,7 @@ impl State {
                 other: oldest([other, stands]),
                 renewal,
                 own,
+                best: None,
             };
             let others = others.some();
             let other = others.map(|others| others.first());
@@ -294,6 +304,7 @@ impl State {
                 other: oldest([other, free, stands]),
                 renewal,
                 own,
+                best: best.filter(|_| lane.rate.interval.is_zero()),
             };
             others.some()
         };
@@ -423,7 +434,12 @@ impl State {
                         && rivals.all(|(there, _)| there == *network)
             };
             let first = || firsts.into_iter().find(goes);
-            later.or_else(first).map(|(_, unit)| unit.who).or(other)
+            let unit = later.or_else(first).map(|(network, unit)| {
+                let lane = self.lanes.get(&network);
+                let no_rate = lane.is_some_and(|lane| lane.rate.interval.is_zero());
+                (unit.who, no_rate)
+            });
+            unit.or(other)
         };
         let instead = |key: Key| match key.rank.is_units() {
             true => key,
@@ -433,7 +449,8 @@ impl State {
             let of_it = |found: &&Found| found.others.is_some_and(|others| others.first() == key);
             found.iter().find(of_it)?.lets
         };
-        let who = who.map(instead)?;
+        let (who, given) = who?;
+        let who = instead(who);
         let turnless = self.before_the_unit(who);
         let key = turnless.unwrap_or(who);
         Some(Choice {
@@ -443,6 +460,7 @@ impl State {
             before: before(key),
             owed,
             for_unit: turnless.map(|_| who.number),
+            given: given && !key.rank.is_units(),
         })
     }
 
@@ -456,8 +474,13 @@ impl State {
 
     /// Of `all` that are no unit's and could go, who does: a renewal or
     /// another, as the global rate has their turns, and where the network has
-    /// its own the one that this gives.
-    fn of_all(&self, all: impl Iterator<Item = Others> + Clone) -> Option<Key> {
+    /// its own the one that this gives. And whether that is another at a
+    /// renewal's turn, on a network without a rate of its own.
+    ///
+    /// One that takes no turn on the path there waits for a turn of the
+    /// others'. Older than the renewals each time, such ones would have every
+    /// second place, and that turn would never come (#3321).
+    fn of_all(&self, all: impl Iterator<Item = Others> + Clone) -> Option<(Key, bool)> {
         let others = all.clone().filter_map(|there| Some((there.other?, there)));
         let other = others.min_by_key(|(key, _)| (key.number, key.id));
         let renewals = all.filter_map(|there| Some((there.renewal?, there)));
@@ -466,7 +489,9 @@ impl State {
         let goes = in_turn(&self.all.renewals, first, second)?;
         let mut there = renewal.into_iter().chain(other);
         let (_, there) = there.find(|(key, _)| *key == goes)?;
-        there.own.or(Some(goes))
+        let best = there.best.filter(|_| goes.rank.is_renewal());
+        let given = best.is_some_and(|best| !best.rank.is_renewal());
+        Some((best.or(there.own).unwrap_or(goes), given))
     }
 
     /// Take the others out of what was `found` on the networks that a unit

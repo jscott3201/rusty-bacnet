@@ -9,6 +9,21 @@
 //! the network by that, and one with a rate or a path of its own who goes
 //! there. Behind a router a renewal that was left unanswered ends their row.
 //!
+//! **A renewal's turn at the global rate may go to another** behind the same
+//! router, as the path has its turns: after three renewals there, or after one
+//! that was left unanswered. So may a unit's place. Neither changes the row at
+//! the global rate, which only a place that was the others' turn ends: that
+//! goes to the oldest of all others, on any network. A request that takes no
+//! turn on the path waits for it too. Older than the renewals each time, such
+//! ones would have every second place, and the others' turn would never come
+//! (#3321).
+//!
+//! That is so only on a network without a rate of its own. One that has a rate
+//! gets few places, and nearly all come at a renewal's turn, so one without a
+//! turn goes there by its age, and each place of another ends the row. Where
+//! such rates reach the global one together, requests elsewhere can wait
+//! without an end (#3318).
+//!
 //! **Beside units** a renewal goes where another request would, and its place
 //! counts for nobody: it pays nothing of what units owe, and it isn't the one
 //! that goes after eight places of units in a row. What was next is next
@@ -60,7 +75,7 @@ fn in_a_row(rank: Rank) -> u32 {
 
 /// How many renewals went in a row, at a rate or on a path, since another
 /// that is no unit's did.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Renewals(u32);
 
 impl Renewals {
