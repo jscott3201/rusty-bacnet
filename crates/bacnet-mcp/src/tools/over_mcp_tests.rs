@@ -102,6 +102,35 @@ fn the_confirmation_says_when_values_differ_past_what_it_shows() {
     );
 }
 
+/// Present_Value's two lines, cut alike, say they differ too, where the
+/// slot written was empty and so differs plainly; and so do two values a
+/// zero width joiner apart.
+#[test]
+fn the_confirmation_says_when_present_values_differ_past_what_it_shows() {
+    let note = format!("  note: {}\n", bacnet_tool::safety::text::DIFFERS_UNSHOWN);
+    let mut preview = at_16(ObjectType::CHARACTERSTRING_VALUE, Tier::T1);
+    let long = |last: char| format!("\"{}{last}\"", "w".repeat(99));
+    let mut says = |from: String, to: String| {
+        preview.items[0].effect = Effect::Changes { from, to };
+        let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+        assert!(shown.contains("\n  now:    NULL\n"), "{shown}");
+        shown.contains(&note)
+    };
+    assert!(says(long('a'), long('b')));
+    assert!(says("\"Fan 1\"".into(), "\"Fan\u{200d} 1\"".into()));
+    assert!(!says("\"a\"".into(), long('b')));
+}
+
+/// An old value that couldn't be read is `?`, never NULL, which would read
+/// as an empty slot.
+#[test]
+fn the_confirmation_shows_an_unread_old_value_as_a_question_mark() {
+    let mut preview = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
+    preview.items[0].commandable = false;
+    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+    assert!(shown.contains("\n  now:    ?\n  writes: 1\n"), "{shown}");
+}
+
 /// A Description of `text` as the planner keeps it: its octets, and the
 /// text made from them.
 fn description(text: &str) -> Stored {

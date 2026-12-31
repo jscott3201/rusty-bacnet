@@ -260,6 +260,7 @@ fn a_slot_is_named_apart_from_its_value() {
         if let Change::Write(preview) = &mut change {
             let item = &mut preview.items[0];
             (item.priority, item.occupancy) = (Some(12), occupancy);
+            item.commandable = true;
             item.before = before.map(|text| Stored {
                 bytes: vec![0x21, 7],
                 text: text.into(),
@@ -270,4 +271,37 @@ fn a_slot_is_named_apart_from_its_value() {
         assert_eq!(after(&shown, "  now:    "), now, "{shown}");
         assert_eq!(after(&shown, "  writes: "), "\"ok\"", "{shown}");
     }
+}
+
+/// An old value that couldn't be read shows as `?`, never as NULL, which
+/// would read as an empty slot.
+#[test]
+fn an_unread_old_value_is_a_question_mark() {
+    let mut app = connected_app();
+    ready(&mut app, true, Vec::new());
+    let mut change = write(Stored::null(), description("ok"));
+    if let Change::Write(preview) = &mut change {
+        preview.items[0].before = None;
+    }
+    let shown = shown(&mut app, change, FLOOR);
+    assert_eq!(after(&shown, "  now:    "), "?", "{shown}");
+}
+
+/// Two values a zero width joiner apart, which the screen keeps but draws
+/// as nothing, say they differ, in a write and in a revert.
+#[test]
+fn values_a_joiner_apart_say_they_differ() {
+    use bacnet_tool::safety::text::DIFFERS_UNSHOWN;
+    let mut app = connected_app();
+    ready(&mut app, true, Vec::new());
+    let (plain, joined) = (description("Fan 1"), description("Fan\u{200d} 1"));
+    for change in [
+        write(plain.clone(), joined.clone()),
+        revert(plain.clone(), joined),
+    ] {
+        let text = shown(&mut app, change, FLOOR);
+        assert!(text.contains(DIFFERS_UNSHOWN), "{text}");
+    }
+    let same = shown(&mut app, write(plain.clone(), plain), FLOOR);
+    assert!(!same.contains(DIFFERS_UNSHOWN), "{same}");
 }

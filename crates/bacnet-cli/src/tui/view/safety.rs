@@ -204,12 +204,8 @@ fn item_lines(item: &Planned, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     if text::item_differs_unshown(item, &shown) {
         lines.push(unshown(theme));
     }
-    let now = match (&item.before, item.occupancy, item.priority) {
-        (Some(before), ..) => before.text.as_str(),
-        (None, Occupancy::Empty, Some(_)) => "NULL",
-        (None, ..) => "?",
-    };
-    lines.extend(text::pair(text::WRITE, [now, &item.value.text], &shown).map(Line::raw));
+    let values = [text::replaced(item), &item.value.text];
+    lines.extend(text::pair(text::WRITE, values, &shown).map(Line::raw));
     match &item.effect {
         Effect::Changes { from, to } => lines.extend(
             text::pair(text::PRESENT_VALUE, [from, to], &shown)

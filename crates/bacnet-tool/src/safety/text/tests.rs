@@ -249,7 +249,8 @@ fn a_first_element_too_long_shows_its_size() {
     }
 }
 
-/// Two values shown alike differ unseen only if their bytes differ.
+/// Two values shown alike differ unseen only if their bytes differ; ones
+/// a zero width joiner apart, which draws nothing, are shown alike.
 #[test]
 fn values_shown_alike_can_differ_unseen() {
     let stored = |bytes: Vec<u8>, text: &str| Stored {
@@ -261,4 +262,7 @@ fn values_shown_alike_can_differ_unseen() {
     assert!(differs_unshown(&a, &b, cut));
     assert!(!differs_unshown(&a, &b, str::to_owned));
     assert!(!differs_unshown(&a, &stored(vec![1], "abce"), cut));
+    let joined = stored(vec![3], "abc\u{200d}d");
+    assert!(differs_unshown(&a, &joined, str::to_owned));
+    assert!(!differs_unshown(&b, &joined, str::to_owned));
 }

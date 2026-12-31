@@ -55,3 +55,17 @@ fn a_value_keeps_to_its_line() {
     let wide = "\u{4e2d}".repeat(40);
     assert_eq!(shown(&wide, 10).chars().count(), 35, "34 wide and the mark");
 }
+
+/// Two values a zero width joiner apart, which a terminal draws as
+/// nothing, are shown alike, so the confirmation says they differ.
+#[test]
+fn values_a_joiner_apart_differ_unshown() {
+    let value = |last: u8, text: &str| bacnet_tool::safety::Stored {
+        bytes: vec![last],
+        text: text.into(),
+    };
+    let (plain, joined) = (value(1, "\"Fan 1\""), value(2, "\"Fan\u{200d} 1\""));
+    let cut = |text: &str| shown(text, text::WRITE[0].len());
+    assert!(text::differs_unshown(&plain, &joined, cut));
+    assert!(!text::differs_unshown(&plain, &value(2, "\"Fan 2\""), cut));
+}
