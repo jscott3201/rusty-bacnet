@@ -393,7 +393,7 @@ class LifetimeTests(Lab):
         updates, lines = [], []
 
         def point(update: WatchUpdate) -> tuple:
-            return update.object_id, update.property_id
+            return update.object_id, update.property_id, update.array_index
 
         async def recorded(watch: Watch):
             async for update in watch:
@@ -407,8 +407,10 @@ class LifetimeTests(Lab):
         scope = {"print": lambda *words: lines.append(words)}
         exec("async def loop(watch):\n" + textwrap.indent(block[1], "    "), scope)
         self.relay.restarts = 7
-        first = [(AI, PropertyIdentifier.PRESENT_VALUE), (AI2, PropertyIdentifier.PRESENT_VALUE)]
-        later = (AI, PropertyIdentifier.OBJECT_NAME)
+        first = [(AI, PropertyIdentifier.PRESENT_VALUE, None), (AI2, PropertyIdentifier.PRESENT_VALUE, None)]
+        # Two elements of one property, and another property of the same object.
+        elements = [(AI, PropertyIdentifier.PROPERTY_LIST, index) for index in (1, 2)]
+        later = [*elements, (AI, PropertyIdentifier.OBJECT_NAME, None)]
         said = "restarted: check what you commanded there"
         async with client() as c:
             dev = await c.device(self.address)
@@ -418,23 +420,23 @@ class LifetimeTests(Lab):
             await self.device_restarts()
             await watch.read_again()
             await brought(first, lambda update: update.restarted is not None)
-            self.assertCountEqual(lines, [(*point, said) for point in first])
-            # Another point of an object, added since, has a count of its own.
-            await watch.add([later])
-            await brought([later], lambda u: subscribed(u) and u.restarted is None)
+            self.assertCountEqual(lines, [(*point[:2], said) for point in first])
+            # Points of an object there, added since, have counts of their own.
+            await watch.add([*elements, later[2][:2]])
+            await brought(later, lambda u: u.value is not None and u.restarted is None)
             self.relay.restarts += 1
             await watch.read_again()
-            told = [*first, later]
-            await until(lambda: len(lines) == 5, 15)
-            self.assertCountEqual(lines[2:], [(*point, said) for point in told])
+            told = [*first, *later]
+            await until(lambda: len(lines) == 7, 15)
+            self.assertCountEqual(lines[2:], [(*point[:2], said) for point in told])
             for _ in range(3):
                 updates.clear()
                 await watch.read_again()
-                await brought(told, lambda update: update.via == "check")
+                await brought(told, lambda update: update.via != "cov")
                 # Each later update has the restart too, and tells of no new one.
                 counts = {point(update): update.restarted.count for update in updates}
-                self.assertEqual(counts, {**dict.fromkeys(first, 2), later: 1})
-            self.assertEqual(len(lines), 5)
+                self.assertEqual(counts, {**dict.fromkeys(first, 2), **dict.fromkeys(later, 1)})
+            self.assertEqual(len(lines), 7)
             loop.cancel()
 
     async def polls(self, service: int, times: int = 3) -> None:
