@@ -686,6 +686,10 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     assert_eq!(client.max_segments, Some(65));
     assert_eq!(client.requests.segment_timeout(), ms(7300));
     assert_eq!(client.requests.apdu_timeout(), ms(1234));
+    // An identity that doesn't segment takes back the one set.
+    bacnet_endpoint::identity::apply_to_client_config(&unsegmented, &mut client);
+    assert!(!segment_timeout_is_set(&client.requests));
+    assert_eq!(client.requests.segment_timeout(), ms(1234));
 }
 
 /// A node starts with every segmentation mode its identity names (#2617);
