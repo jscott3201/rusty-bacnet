@@ -240,14 +240,14 @@ const ANSWERING: u8 = 5;
 /// and else once the ask of a silent one that is out is over. So no value
 /// gets older than an interval, the lost request and one such ask.
 async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices(
-    (requests, every, most, gone): (Requests, u32, u32, u8),
+    (requests, every, most, gone, rounds): (Requests, u32, u32, u8, Range<u8>),
 ) {
     let what = format!("{requests:?}, {gone} silent");
     let site = site_every(every * SECOND, ANSWERING + gone, requests).await;
     let leases: Vec<_> = (1..=ANSWERING).map(|n| site.lease(n, 1)).collect();
     let lost = silent(&site, ANSWERING + 1..ANSWERING + 1 + gone).await;
     // At different points of the silent ones' waits.
-    for i in 0..40 {
+    for i in rounds {
         let to = 1 + i % ANSWERING;
         site.device(to, |device| device.loses.next = 1);
         let from = Instant::now();
@@ -267,20 +267,25 @@ async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices(
 }
 
 /// The requests, the poll interval and the oldest a value may get, both in
-/// seconds, and how many devices are silent.
-const SILENT: [(Requests, u32, u32, u8); 4] = [
-    (REQUESTS[1], 5, 15, 1),
-    (REQUESTS[1], 5, 15, 30),
-    (REQUESTS[0], 10, 40, 1),
-    (REQUESTS[0], 10, 40, 30),
+/// seconds, how many devices are silent, and which of the 40 answers are lost:
+/// beside 30 devices in two halves, to share the time (#3323).
+const SILENT: [(Requests, u32, u32, u8, Range<u8>); 6] = [
+    (REQUESTS[1], 5, 15, 1, 0..40),
+    (REQUESTS[1], 5, 15, 30, 0..20),
+    (REQUESTS[1], 5, 15, 30, 20..40),
+    (REQUESTS[0], 10, 40, 1, 0..40),
+    (REQUESTS[0], 10, 40, 30, 0..20),
+    (REQUESTS[0], 10, 40, 30, 20..40),
 ];
 
 by_case!(
     no_value_gets_old_by_a_lost_answer_beside_silent_devices in SILENT:
     three_seconds_one,
     three_seconds_thirty,
+    three_seconds_thirty_2,
     defaults_one,
     defaults_thirty,
+    defaults_thirty_2,
 );
 
 /// The same with an application that reads one of 30 silent devices without
@@ -471,42 +476,53 @@ by_case!(
 /// A device loses every second answer for an hour, beside ten silent ones,
 /// with and without an application. Those are asked in turn all the same,
 /// each about as often as without it.
-#[tokio::test(start_paused = true)]
-async fn a_flaky_device_doesnt_hold_silent_ones_back() {
+async fn a_flaky_device_doesnt_hold_silent_ones_back((requests, reads): (Requests, &[u8])) {
     const HOUR: Duration = Duration::from_secs(3_600);
-    for requests in REQUESTS {
-        let one = Duration::from_secs(requests.0);
-        let budget = one * (u32::from(requests.1) + 1);
-        for reads in [vec![], vec![2, 2]] {
-            let what = format!("{requests:?}, {reads:?} read");
-            let site = site(12, requests).await;
-            let lease = site.lease(1, 1);
-            let gone = silent(&site, 3..13).await;
-            let app = App::reads(&site, &reads);
-            let losses = [true, false].into_iter().cycle();
-            site.device(1, |device| device.loses.then = losses.take(4_000).collect());
-            let from = Instant::now();
-            tokio::time::sleep(HOUR).await;
-            let asks = asks(&site.sent(from), one);
-            let asked = |n| asks.iter().filter(|to| **to == n).count();
-            let asked: Vec<_> = (3..13).map(asked).collect();
-            let (least, most) = (asked.iter().min().unwrap(), asked.iter().max().unwrap());
-            assert!(most - least <= 1, "{what}: {asked:?}");
-            // Each fourth has the whole budget, and three times as long is
-            // left after each.
-            let four = 10 * 4 * (3 * one + budget);
-            let alone = 4.0 * HOUR.as_secs_f32() / four.as_secs_f32();
-            let least = u16::try_from(*least).unwrap();
-            assert!(
-                f32::from(least) >= 0.8 * alone,
-                "{what}: {asked:?} of {alone}"
-            );
-            app.stop().await;
-            drop((lease, gone));
-            site.stop().await;
-        }
-    }
+    let one = Duration::from_secs(requests.0);
+    let budget = one * (u32::from(requests.1) + 1);
+    let what = format!("{requests:?}, {reads:?} read");
+    let site = site(12, requests).await;
+    let lease = site.lease(1, 1);
+    let gone = silent(&site, 3..13).await;
+    let app = App::reads(&site, reads);
+    let losses = [true, false].into_iter().cycle();
+    site.device(1, |device| device.loses.then = losses.take(4_000).collect());
+    let from = Instant::now();
+    tokio::time::sleep(HOUR).await;
+    let asks = asks(&site.sent(from), one);
+    let asked = |n| asks.iter().filter(|to| **to == n).count();
+    let asked: Vec<_> = (3..13).map(asked).collect();
+    let (least, most) = (asked.iter().min().unwrap(), asked.iter().max().unwrap());
+    assert!(most - least <= 1, "{what}: {asked:?}");
+    // Each fourth has the whole budget, and three times as long is
+    // left after each.
+    let four = 10 * 4 * (3 * one + budget);
+    let alone = 4.0 * HOUR.as_secs_f32() / four.as_secs_f32();
+    let least = u16::try_from(*least).unwrap();
+    assert!(
+        f32::from(least) >= 0.8 * alone,
+        "{what}: {asked:?} of {alone}"
+    );
+    app.stop().await;
+    drop((lease, gone));
+    site.stop().await;
 }
+
+/// The requests, and the device that each of the application's tasks reads.
+const FLAKY: [(Requests, &[u8]); 4] = [
+    (REQUESTS[0], &[]),
+    (REQUESTS[0], &[2, 2]),
+    (REQUESTS[1], &[]),
+    (REQUESTS[1], &[2, 2]),
+];
+
+by_case!(
+    a_flaky_device_doesnt_hold_silent_ones_back in FLAKY:
+    defaults,
+    defaults_read,
+    three_seconds,
+    three_seconds_read,
+);
 
 /// Units follow each other without a pause while a device and an object of
 /// another are silent, for so long that each is due for an ask with every

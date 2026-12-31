@@ -82,9 +82,9 @@ async fn run((seed, last): Run) {
     bench.stop().await;
 }
 
-/// Each fourth run from the one of number `fourth`, to share the time.
-fn many_are_watched(fourth: usize) {
-    passes(runs(&[], SEEDS, LAST).skip(fourth).step_by(4), run);
+/// Each sixth run from the one of number `first`, to share the time.
+fn many_are_watched(first: usize) {
+    passes(runs(&[], SEEDS, LAST).skip(first).step_by(6), run);
 }
 
 #[test]
@@ -105,4 +105,14 @@ fn many_instances_are_silent_at_random_3() {
 #[test]
 fn many_instances_are_silent_at_random_4() {
     many_are_watched(3);
+}
+
+#[test]
+fn many_instances_are_silent_at_random_5() {
+    many_are_watched(4);
+}
+
+#[test]
+fn many_instances_are_silent_at_random_6() {
+    many_are_watched(5);
 }
