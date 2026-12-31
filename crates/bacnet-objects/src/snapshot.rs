@@ -61,9 +61,8 @@
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind), never damage.
 //!
-//! [`journal`] is the format of the journal a durable log will keep beside
-//! its two slots (#2921): its header, transactions and replay. No backend
-//! writes one yet.
+//! [`journal`] is the format of the journal a durable log keeps beside its
+//! two slots (#2921): its header, transactions and replay.
 //!
 //! # Stability
 //!
