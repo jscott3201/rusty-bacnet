@@ -86,7 +86,7 @@ fn assert_same(left: &ServerSettings, right: &ServerSettings) {
     assert_eq!(left.clock_zone_writable, right.clock_zone_writable);
 }
 
-/// `BACnetServer(device_instance)`, made through Python so its signature's
+/// `BACnetServer.bip(device_instance)`, made through Python so its signature's
 /// defaults are the ones read, runs the Rust server's settings: what the
 /// default `ServerSettings` says, and what a node given no server
 /// keywords will run.
@@ -96,7 +96,7 @@ fn a_default_bacnet_server_runs_the_rust_servers_settings() {
     Python::attach(|py| {
         let made = py
             .get_type::<crate::server::BACnetServer>()
-            .call1((2617,))
+            .call_method1("bip", (2617,))
             .unwrap();
         let server = made
             .extract::<PyRef<'_, crate::server::BACnetServer>>()
@@ -110,7 +110,7 @@ fn a_default_bacnet_server_runs_the_rust_servers_settings() {
     });
 }
 
-/// Each keyword group raises what `BACnetServer()` raised for it before
+/// Each keyword group raises what `BACnetServer` raised for it before
 /// the parser was shared.
 #[test]
 fn each_group_refuses_as_bacnet_server_did() {

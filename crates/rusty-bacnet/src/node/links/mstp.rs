@@ -47,14 +47,12 @@ impl MstpLinkKeywords<'_> {
     /// Check the keywords, opening nothing.
     pub(crate) fn parse(self) -> PyResult<MstpLinkSettings> {
         crate::mstp_py::validate_mstp_config(
-            "",
-            Some(self.serial_port),
             self.baud,
             self.mac,
             self.max_master,
             self.max_info_frames,
         )?;
-        let echo = crate::mstp_py::port_echo("", self.echo, self.echo_grace_ms)?;
+        let echo = crate::mstp_py::port_echo(self.echo, self.echo_grace_ms)?;
         let config = self.timing.apply(MstpConfig {
             this_station: self.mac,
             max_master: self.max_master,

@@ -66,37 +66,33 @@ pub(crate) struct ScLinkSettings {
 impl ScLinkKeywords<'_> {
     /// Check the keywords, reading no file and dialing nothing.
     pub(crate) fn parse(self) -> PyResult<ScLinkSettings> {
-        let key_exchange = crate::tls::key_exchange_arg("key_exchange", self.key_exchange)?;
+        let key_exchange = crate::tls::key_exchange_arg(self.key_exchange)?;
         let tls = crate::tls::ScNodeTlsSettings {
             tls: crate::tls::ScTlsSettings {
                 key_exchange,
-                authentication: crate::tls::authentication_arg(
-                    ("authentication", self.authentication),
-                    ("key_exchange", key_exchange),
-                )?,
+                authentication: crate::tls::authentication_arg(self.authentication, key_exchange)?,
                 peer_chain_limit: crate::tls::peer_chain_limit_arg(self.peer_chain_limit)?,
             },
-            hub_name_check: crate::tls::hub_name_check_arg("hub_name_check", self.hub_name_check)?,
-            hub_key_pins: crate::tls::hub_key_pins_arg(
-                "hub_key_pins",
-                self.hub_key_pins.unwrap_or_default(),
-            )?,
+            hub_name_check: crate::tls::hub_name_check_arg(self.hub_name_check)?,
+            hub_key_pins: crate::tls::hub_key_pins_arg(self.hub_key_pins.unwrap_or_default())?,
         };
         crate::sc_reconnect::hub_options(
-            "",
-            "sc",
             self.reconnect.is_some(),
             self.failover_hub.as_deref(),
             self.connect_timeout_ms,
         )?;
         // Credential presence first (mirrors hub/client ordering).
-        let [ca_cert, client_cert, client_key] = crate::tls::required_sc_credentials(
-            "",
-            Some(self.ca_cert),
-            Some(self.client_cert),
-            Some(self.client_key),
-        )
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        for (keyword, path) in [
+            ("ca_cert", self.ca_cert),
+            ("client_cert", self.client_cert),
+            ("client_key", self.client_key),
+        ] {
+            if path.is_empty() {
+                return Err(PyValueError::new_err(format!(
+                    "{keyword} must be a nonempty path for SC mutual TLS"
+                )));
+            }
+        }
         // VMAC: length is RuntimeError (hub parity), reservation ValueError.
         let vmac = <[u8; 6]>::try_from(self.vmac)
             .map_err(|_| PyRuntimeError::new_err("vmac must be exactly 6 bytes"))?;
@@ -123,9 +119,9 @@ impl ScLinkKeywords<'_> {
             hub: self.hub.to_string(),
             vmac,
             device_uuid,
-            ca_cert: ca_cert.to_string(),
-            client_cert: client_cert.to_string(),
-            client_key: client_key.to_string(),
+            ca_cert: self.ca_cert.to_string(),
+            client_cert: self.client_cert.to_string(),
+            client_key: self.client_key.to_string(),
             heartbeat_interval: Duration::from_millis(interval),
             heartbeat_timeout: Duration::from_millis(timeout),
             reconnect: self.reconnect,
@@ -177,11 +173,7 @@ pub(crate) fn sc_link(
         hub_name_check,
         hub_key_pins,
         authentication,
-        npdu_admission_policy: crate::sc_npdu::policy(
-            "sc",
-            npdu_per_origin_limit,
-            control_rate_limit,
-        )?,
+        npdu_admission_policy: crate::sc_npdu::policy(npdu_per_origin_limit, control_rate_limit)?,
     }
     .parse()
 }
@@ -213,9 +205,9 @@ impl ScLinkSettings {
     /// RuntimeError when they can't be used.
     pub(crate) fn link(&self) -> PyResult<ScHubLink> {
         let tls = crate::tls::build_client_tls_config(
-            Some(&self.ca_cert),
-            Some(&self.client_cert),
-            Some(&self.client_key),
+            &self.ca_cert,
+            &self.client_cert,
+            &self.client_key,
             &self.tls,
         )
         .map_err(|error| PyRuntimeError::new_err(format!("TLS config error: {error}")))?;

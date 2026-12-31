@@ -44,7 +44,9 @@ pub(crate) fn ipv6_link(
     let interface = interface
         .parse::<Ipv6Addr>()
         .map_err(|error| PyValueError::new_err(format!("invalid IPv6 interface: {error}")))?;
-    let foreign_device = crate::bip_options::ip_modes("ipv6", None, foreign_device)?.bip6_foreign;
+    let foreign_device = foreign_device
+        .map(|foreign| crate::bip_options::bip6_foreign(&foreign))
+        .transpose()?;
     Ok(Ipv6Node {
         interface,
         port,

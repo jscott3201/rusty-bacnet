@@ -52,10 +52,9 @@ pub(crate) fn bip_link(
     foreign_device: Option<PyRef<'_, crate::bip_options::PyForeignDevice>>,
     multicast: Option<PyRef<'_, crate::bip_options::PyMulticast>>,
 ) -> PyResult<NodeLink> {
-    let mode = crate::bip_options::bip_mode("bip", bbmd, foreign_device)?;
+    let mode = crate::bip_options::bip_mode(bbmd, foreign_device)?;
     let interface = crate::bip_options::interface_ipv4(py, interface)?;
     let multicast = crate::bip_options::bip_multicast(
-        "bip",
         interface,
         port,
         share_port_by_address,

@@ -12,7 +12,7 @@ use crate::node::keywords::{
     ClientKeywords, DeviceKeywords, Given, RequestKeywords, ServerKeywords, refuse_on_silent,
 };
 use crate::node::source_audit::BindingAddress;
-use crate::sc_port::{NODE_KEYWORDS, ScPortKeywords};
+use crate::sc_port::ScPortKeywords;
 use crate::types::{PyObjectIdentifier, PySegmentation};
 
 /// The node every constructor makes from its link and the shared groups.
@@ -366,7 +366,7 @@ link_keywords!(
                 operational_certificate_file,
                 issuer_certificate_files,
                 certificate_signing_request_file,
-                ScPortKeywords::parse(NODE_KEYWORDS, port_change_policy, certificate_storage)?,
+                ScPortKeywords::parse(port_change_policy, certificate_storage)?,
             )
         },
     }

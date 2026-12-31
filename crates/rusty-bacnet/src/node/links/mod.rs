@@ -9,7 +9,7 @@
 //! its keywords are listed in [`link_keywords`], which `BACnetClient`'s and
 //! `BACnetServer`'s constructors use too (#2930).
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::link::{Bip6Link, BipLink, LinkNode, MstpLink, Prebuilt};
@@ -109,6 +109,15 @@ impl NodeLink {
         }
     }
 
+    /// The interface and UDP port of an IP link, `None` on other links.
+    pub(crate) fn ip_socket(&self) -> Option<(IpAddr, u16)> {
+        match self {
+            Self::Bip(link) => Some((link.interface.into(), link.port)),
+            Self::Ipv6(link) => Some((link.interface.into(), link.port)),
+            Self::Sc(_) | Self::Mstp(_) | Self::Router(_) => None,
+        }
+    }
+
     /// The VMAC a BACnet/SC Network Port of the node's has, `None` on other
     /// links.
     pub(crate) fn sc_vmac(&self) -> Option<[u8; 6]> {
@@ -120,7 +129,7 @@ impl NodeLink {
 
     /// The device UUID of a link that has one of its own: a BACnet/SC link
     /// and its Device share one.
-    pub(super) fn device_uuid(&self) -> Option<[u8; 16]> {
+    pub(crate) fn device_uuid(&self) -> Option<[u8; 16]> {
         match self {
             Self::Sc(link) => Some(link.settings.device_uuid()),
             Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) | Self::Router(_) => None,
@@ -173,7 +182,7 @@ impl NodeLink {
 
     /// The largest APDU the link can receive, which the identity's is
     /// resolved against.
-    pub(super) fn capacity(&self, instance: u32) -> u16 {
+    pub(crate) fn capacity(&self, instance: u32) -> u16 {
         match self {
             Self::Bip(link) => BipTransport::new(link.interface, link.port, link.broadcast)
                 .local_receive_apdu_capacity(),
