@@ -73,9 +73,13 @@ cache that later runs restore by exact key. The MSRV job's cache comes from the 
 
 The workflow sets `CARGO_INCREMENTAL=0` and drops native debug info from dev and
 test builds (`CARGO_PROFILE_{DEV,TEST}_DEBUG=0`) to cut codegen, link time and
-cache size. Optimization level, debug assertions, overflow checks and test
-selection keep their defaults, and there is no `RUSTFLAGS=-Dwarnings`: per-rule
-severity lives in `[workspace.lints]`.
+cache size. Debug assertions, overflow checks and test selection keep their
+defaults. So does the optimization level, except that `Cargo.toml` builds
+`bacnet-ops` at level 1 for tests (#3323). The `bacnet-cli` and `bacnet-mcp`
+tests of the [stack guard](#native-tests-macos-and-windows) therefore run an
+optimized `bacnet-ops`, which took 7 to 14 KiB less of the guard's 1,024 KiB in
+six CLI tests (December 2026, Linux on aarch64). There is no
+`RUSTFLAGS=-Dwarnings`: per-rule severity lives in `[workspace.lints]`.
 
 Tests run with [cargo-nextest](https://nexte.st), which gives each test its
 own process. Its settings live in [`.config/nextest.toml`](../.config/nextest.toml);
