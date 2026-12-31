@@ -94,16 +94,19 @@ impl One {
         assert!(read(&after) >= read(&before) + 2, "{after:?}");
     }
 
-    /// A call's read of the point.
-    async fn call(&self) {
+    /// A call's read of the point, which came `within` that: too soon for any
+    /// that the hub makes by itself, whose polls go 10 s apart.
+    async fn call(&self, within: Duration) {
+        // Clear of the hub's own polls.
+        tokio::time::sleep(3 * SECOND).await;
         let before = self.lease.snapshot();
         assert_eq!(self.control.read_again(), Ok(1));
-        // A request for the increment alone may be lost meanwhile.
-        tokio::time::sleep(60 * SECOND).await;
+        tokio::time::sleep(within).await;
         let after = self.lease.snapshot();
-        assert!(
-            after.checks + after.polls > before.checks + before.polls,
-            "{after:?}"
+        assert_eq!(
+            after.checks + after.polls,
+            before.checks + before.polls + 1,
+            "the call's read: {after:?}"
         );
     }
 
@@ -120,7 +123,7 @@ async fn an_unanswered_increment_that_only_the_checks_want_has_no_row() {
     one.has_only(&VALUE, "started");
     one.two_checks().await;
     one.has_only(&VALUE, "checked twice");
-    one.call().await;
+    one.call(SECOND).await;
     one.has_only(&VALUE, "read again");
     assert_eq!(one.lease.snapshot().state, Phase::Live);
     one.stop().await;
@@ -132,7 +135,9 @@ async fn an_unanswered_increment_that_only_a_call_wants_has_no_row() {
     let options = options(None, Reads::value());
     let mut one = One::start(options, object(ai(1)), |_| {}).await;
     for time in ["first call", "second call"] {
-        one.call().await;
+        // The first loses requests for the increment, and this hub reads nothing
+        // by itself.
+        one.call(CHECK).await;
         one.has_only(&VALUE, time);
     }
     one.stop().await;
@@ -149,7 +154,7 @@ async fn a_polled_point_has_no_row_of_the_hubs_own() {
     let polled = one.lease.snapshot();
     assert_eq!((polled.checks, polled.polls > 2), (0, true));
     one.has_only(&VALUE, "polled");
-    one.call().await;
+    one.call(SECOND).await;
     one.has_only(&VALUE, "read again");
     one.stop().await;
 }
@@ -198,8 +203,33 @@ async fn an_unanswered_increment_that_the_application_reads_has_its_row() {
             let has = values.as_ref().is_ok_and(|rows| rows.contains(&empty));
             assert!(has, "{case}: {values:?}");
         }
-        one.call().await;
+        one.call(SECOND).await;
         has_row(&one, "read again");
+        one.stop().await;
+    }
+}
+
+/// Nor is the name, which the application has from the first read, taken for one
+/// of the hub's own: each later check or poll says that it has no value.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_name_has_its_row_in_later_samples() {
+    let name = PropertyIdentifier::OBJECT_NAME;
+    for (refused, via) in [(false, Via::Check), (true, Via::Poll)] {
+        let nameless = |lab: &Lab| {
+            lab.silent(|silent| silent.every = Some(name));
+            lab.quirks.refuse_cov.store(refused, Ordering::Relaxed);
+        };
+        let options = options(Some(CHECK), Reads::value());
+        let mut one = One::start(options, object(ai(1)), nameless).await;
+        one.two_checks().await;
+        let samples = std::iter::from_fn(|| one.samples.try_next());
+        let samples: Vec<_> = samples.filter(|sample| sample.via == via).collect();
+        assert!(samples.len() >= 2, "{via:?}: {samples:?}");
+        let empty = (name, Err(PropertyError::NoValue));
+        for Sample { values, .. } in &samples {
+            let has = values.as_ref().is_ok_and(|rows| rows.contains(&empty));
+            assert!(has, "{via:?}: {values:?}");
+        }
         one.stop().await;
     }
 }
@@ -220,7 +250,7 @@ async fn a_point_that_watches_the_increment_keeps_its_row() {
     one.has_only(&rows, "started");
     one.two_checks().await;
     one.has_only(&rows, "checked twice");
-    one.call().await;
+    one.call(SECOND).await;
     one.has_only(&rows, "read again");
     let snapshot = one.lease.snapshot();
     assert!(snapshot.rows[0].1.is_ok(), "{snapshot:?}");
@@ -260,6 +290,7 @@ async fn a_read_for_a_call_that_becomes_the_check_due_shows_no_increment() {
     lab.note_reads();
     control.read_again().unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(lab.reads(from).len(), 1, "the call's read is out");
     let flags = (PropertyIdentifier::STATUS_FLAGS, vec![0x82, 0x04, 0x00]);
     lab.notify_values(lease.shared.process, LAB, ai(1), vec![flags]);
     tokio::time::sleep(SECOND).await;
