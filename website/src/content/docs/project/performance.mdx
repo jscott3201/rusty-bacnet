@@ -83,7 +83,7 @@ cargo build --release -p bacnet-benchmarks --bins
 ./target/release/stress-test mstp --reply small --duration 10
 ```
 
-There are nine Criterion suites (encoding, the portable codecs, ReadRange, and latency and throughput for BACnet/IP, BACnet/IPv6 and BACnet/SC) and a `stress-test` binary with scenarios for concurrent clients, database size, COV, segmentation, a mixed workload, routing, MS/TP, BBMD and device scans. <a href={`${repository}/blob/v${release}/Benchmarks.md#11-how-to-reproduce`}>Section 11</a> lists the exact command for every figure; the Docker and Python runs have their own sections.
+There are twelve Criterion suites (encoding, the portable codecs, ReadRange, event summaries, saving log records, the BACnet/SC hub's relay, and latency and throughput for BACnet/IP, BACnet/IPv6 and BACnet/SC) and a `stress-test` binary with scenarios for concurrent clients, database size, COV, segmentation, a mixed workload, routing, MS/TP, BBMD and device scans. <a href={`${repository}/blob/v${release}/Benchmarks.md#11-how-to-reproduce`}>Section 11</a> lists the exact command for every figure; the Docker and Python runs have their own sections.
 
 ## A later repeated comparison
 
