@@ -268,6 +268,26 @@ by_case!(
     but_at_a_rate_of_its_network,
 );
 
+/// A renewal that goes in a unit's place doesn't count in the renewals' row.
+/// Behind router 6 are units of one request, one after another, and between
+/// two of them several renewals go in units' places. After these and a unit
+/// the row starts at none, so it is a renewal's turn, also a local one's. If
+/// they counted, the row would be full each time and the local reader would
+/// go: the local renewals would have no more places, however long this runs.
+#[tokio::test(start_paused = true)]
+async fn renewals_in_units_places_take_no_turn_of_those_elsewhere() {
+    let mut lab = lab(&[]);
+    lab.add(2, Asks::Units(1), (6, 1..3), 50);
+    lab.add(9, Asks::Renewals, (6, 10..19), 10);
+    let renewals = lab.add(3, Asks::Renewals, (0, 10..13), 50);
+    lab.add(1, Asks::Own, (0, 1..2), 50);
+    for _ in 0..4 {
+        tokio::time::sleep(RUN).await;
+        let (longest, went) = of(&renewals);
+        assert!(longest <= 3 * SECOND, "{longest:?}, {went}");
+    }
+}
+
 /// What a reader elsewhere had without this it has still: every fourth place
 /// beside renewals alone, and one place later at the most where a request
 /// without a turn comes every five seconds. That one waits a second at most.
