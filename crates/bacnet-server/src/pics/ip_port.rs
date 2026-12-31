@@ -9,7 +9,7 @@ use bacnet_types::enums::NetworkPortCommand;
 
 /// The section's heading in both renderings; each port's block adds its
 /// instance.
-const HEADING: &str = "BACnet/IP Port Commands (Clause 12.56.14)";
+const HEADING: &str = "Network Port Commands (Clause 12.56.14)";
 
 /// The Command values one B/IP or B/IPv6 port carries out (#3014).
 /// [`Pics::ip_ports`](super::Pics::ip_ports) has one for each such port with

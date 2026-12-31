@@ -17424,7 +17424,7 @@ The port carries out two values, whether or not changes wait:
   than ReinitializeDevice does, which answers every failed check with PROPERTY /
   INVALID_CONFIGURATION_DATA. The verdict names no property, since several values
   together are often the cause. Before the first command it reads OBJECT / SUCCESS
-  with an unspecified time. A new registration, or the end of one, clears it.
+  with an unspecified time. A new registration clears it.
 - **DISCARD_CHANGES** drops every value that waits on this port, its multicast group
   too. The rows read what the transport works with again, and Changes_Pending reads
   FALSE. The transport, a stored BDT, other ports and the last verdict stay as they
