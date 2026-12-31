@@ -83,6 +83,37 @@ by_case!(
     beside_a_unit_of_four_hundred,
 );
 
+/// So many routers, and after how many ms their renewals go unanswered.
+const BESIDE_SHORT_UNITS: [(u16, u64); 2] = [(1, 50), (5, 300)];
+
+/// Behind each router two that take no turn, a reader, and three tasks whose
+/// renewals go unanswered, beside units of one request, one after another. One
+/// without a turn goes before a new unit there if one went before it already:
+/// that is a unit's place, and no turn of the others'. So the local reader has
+/// that after three renewals and a unit, and waits for each of the others once.
+async fn a_reader_elsewhere_has_its_turn_beside_short_units((routers, answer): (u16, u64)) {
+    let mut lab = lab(&[]);
+    for network in 6..6 + routers {
+        lab.add(1, Asks::Units(1), (network, 1..2), 50);
+        lab.add(2, OFTEN, (network, 1..2), 0);
+        lab.add(3, Asks::Unanswered, (network, 100..103), answer);
+        lab.add(1, Asks::Own, (network, 2..3), 50);
+    }
+    let reader = lab.add(1, Asks::Own, (0, 1..2), 50);
+    for _ in 0..4 {
+        tokio::time::sleep(RUN).await;
+        let (longest, went) = of(&reader);
+        let bound = (3 * u32::from(routers) + 1) * ms(500);
+        assert!(longest <= bound, "{longest:?}, {went}");
+    }
+}
+
+by_case!(
+    a_reader_elsewhere_has_its_turn_beside_short_units in BESIDE_SHORT_UNITS:
+    behind_one_router,
+    behind_five_routers,
+);
+
 /// A reader on the renewals' path has the path's turn after three of them,
 /// which may be a renewal's turn at the global rate. That costs none of the
 /// others theirs: the local reader waits for one of each before it.

@@ -29,9 +29,10 @@ pub(super) struct Choice {
     /// The number of the new unit that would have it, but for one that takes
     /// no turn and [goes before that](Lane::before_a_unit).
     pub(super) for_unit: Option<u64>,
-    /// It is the turn of a renewal or a unit, which the path of a network
-    /// without a rate of its own gives to another: that ends no row of
-    /// renewals at the global rate (#3321).
+    /// It is the turn of a renewal or a unit on a network without a rate of
+    /// its own, and another goes: by the turns on the path, or as one that
+    /// takes none goes [before a new unit](Lane::before_a_unit). That ends no
+    /// row of renewals at the global rate (#3321).
     pub(super) given: bool,
 }
 
@@ -436,7 +437,7 @@ impl State {
             let unit = later.or_else(first).map(|(network, unit)| {
                 let lane = self.lanes.get(&network);
                 let no_rate = lane.is_some_and(|lane| lane.rate.interval.is_zero());
-                (unit.who, no_rate && !unit.who.rank.is_units())
+                (unit.who, no_rate)
             });
             unit.or(other)
         };
@@ -459,7 +460,7 @@ impl State {
             before: before(key),
             owed,
             for_unit: turnless.map(|_| who.number),
-            given,
+            given: given && !key.rank.is_units(),
         })
     }
 
