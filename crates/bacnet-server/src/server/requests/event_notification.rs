@@ -59,17 +59,20 @@ pub(super) fn response<T: TransportPort + 'static>(
 impl<T: TransportPort + 'static> BACnetServer<T> {
     /// Log `notification`, a ConfirmedEventNotification from `source_mac`
     /// received for the first time, and offer it to the forwarders: after
-    /// its answer is sent.
+    /// its answer is sent. `ingress_network` is the router port's it came in
+    /// on, on a router.
     pub(super) async fn log_and_forward_received_event(
         services: &RequestServices<T>,
         source_mac: &[u8],
         source_network: &Option<NpduAddress>,
         local_network: Option<u16>,
+        ingress_network: Option<u16>,
         req: &bacnet_encoding::apdu::ConfirmedRequest,
         notification: ForwardedEventNotification,
     ) {
         let RequestServices {
             db,
+            network,
             event_suppressions,
             received_event_log,
             ..
@@ -78,13 +81,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let source = CanonicalPeer::from_source(source_mac, source_network.as_ref(), local_network);
         let (log, suppressions) = (received_event_log, event_suppressions);
         log_received_event_notification(db, log, suppressions, source, &req.service_request).await;
+        let attached = network.transport().attached_networks();
         // The dispatch loop drops a confirmed request that arrives by
         // broadcast (Clause 5.4.5.1), so this one was addressed to this
         // device alone.
         Self::forward_event_notification(
             &services.event_delivery(),
             vec![notification],
-            ForwardOrigin::Received(Reception::UNICAST),
+            ForwardOrigin::Received(Reception::confirmed(ingress_network, attached)),
         )
         .await;
     }

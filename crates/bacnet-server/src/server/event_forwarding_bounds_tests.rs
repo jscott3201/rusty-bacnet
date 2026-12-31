@@ -25,6 +25,7 @@ const REMOTE_MAC: [u8; 2] = [0x0E, 0x0F];
 const BROADCAST: Reception = Reception {
     group: true,
     global: false,
+    port: None,
 };
 
 /// A forwarder sending to the broadcast on this network and to a node on

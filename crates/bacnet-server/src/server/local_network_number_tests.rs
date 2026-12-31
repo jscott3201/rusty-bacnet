@@ -65,6 +65,7 @@ const PORT_IP: [u8; 4] = [127, 0, 0, 1];
 const BROADCAST: Reception = Reception {
     group: true,
     global: false,
+    port: None,
 };
 
 fn port_oid() -> ObjectIdentifier {
