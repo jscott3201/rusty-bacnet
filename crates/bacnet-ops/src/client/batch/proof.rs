@@ -104,6 +104,11 @@ impl Proof {
         Some(Self { device })
     }
 
+    /// The instance's Device object.
+    pub(crate) fn device(self) -> ObjectIdentifier {
+        self.device
+    }
+
     /// Whether `asked` of `object` is what the proof reads.
     pub(super) fn reads(self, object: ObjectIdentifier, asked: Asked) -> bool {
         object == self.device && asked == READS

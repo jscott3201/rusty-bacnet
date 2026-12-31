@@ -2,7 +2,7 @@
 //! the proof, and an exchange shows at the renewal at the latest.
 
 use super::super::hub::Source;
-use super::bench::{Cov, Site, World};
+use super::bench::{Cov, Since, Site, World};
 use super::*;
 
 /// One lifetime less the margin, in seconds: a renewal goes so often.
@@ -598,15 +598,15 @@ async fn a_restart_is_found_with_the_proof() {
     let device = super::super::test_lab::oid(bacnet_types::enums::ObjectType::DEVICE, N);
     for (other, notice) in [(false, false), (false, true), (true, false)] {
         let mut units = both();
-        units[0].restarted = Some(1);
-        units[1].restarted = Some(2);
+        units[0].restarted = Some(Since::Number(1));
+        units[1].restarted = Some(Since::Number(2));
         let (bench, mut seen) = live_together(units, 3, options()).await;
         // It has read the time it goes by.
         bench.announce(N);
         seen.after(400).await;
         bench.world(|world| {
             world.held.clear();
-            world.unit(N).restarted = Some(3);
+            world.unit(N).restarted = Some(Since::Number(3));
             world.put(Some(if other { OTHER } else { N }));
         });
         let from = Instant::now();

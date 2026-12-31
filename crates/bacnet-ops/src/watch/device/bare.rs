@@ -38,6 +38,7 @@ pub(super) fn bare(lab: &Lab) -> Device<TestTransport> {
         slot,
         locating: BTreeSet::new(),
         ids: Default::default(),
+        restarts: Default::default(),
         moves: Default::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),

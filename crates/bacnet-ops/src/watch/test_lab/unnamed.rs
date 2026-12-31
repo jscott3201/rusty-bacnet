@@ -2,9 +2,10 @@
 //! wildcard instance (#2833), and when it had it.
 
 use bacnet_services::rpm::ReadAccessResult;
-use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType};
+use bacnet_types::enums::{ErrorClass, ErrorCode};
 use tokio::time::Instant;
 
+use super::altered::own;
 use super::{READ_PROPERTY, RPM};
 use crate::device::test_bus::failure::{Failure, asks_name};
 
@@ -33,17 +34,14 @@ impl Unnamed {
         if alone { self.alone } else { self.polls }
     }
 
-    /// `results` of an answer, the question's failed if the device does so.
+    /// `results` of an answer, the question's failed if the device does so,
+    /// and its time of restart with it: it has no such object.
     pub(super) fn fail_row(&self, results: &mut [ReadAccessResult]) {
         let Some(error) = self.row else {
             return;
         };
-        // The question goes first, and the device answers it as itself.
-        let Some(first) = results.first_mut() else {
-            return;
-        };
-        if first.object_identifier.object_type() == ObjectType::DEVICE {
-            for element in &mut first.list_of_results {
+        for row in own(results) {
+            for element in &mut row.list_of_results {
                 (element.property_value, element.error) = (None, Some(error));
             }
         }

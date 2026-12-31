@@ -107,7 +107,6 @@ pub(super) async fn once<T: TransportPort + 'static>(
     Found {
         probed: vec![there(inner, place, &[process], probes).await],
         asked: (vec![process], given_up),
-        rode: false,
         silent: Vec::new(),
         mute: Vec::new(),
         unasked: vec![process],

@@ -65,6 +65,9 @@ pub(crate) struct WatchRow {
     pub(crate) flags: Option<Health>,
     /// When the latest value arrived.
     pub(crate) updated: Option<Instant>,
+    /// When its device was last found to have restarted (#3233), as long as
+    /// the row is there: what was commanded there may be lost.
+    pub(crate) restarted: Option<Instant>,
     /// Recent numeric values, oldest first.
     pub(crate) history: VecDeque<f64>,
 }
@@ -108,6 +111,7 @@ impl WatchList {
             units: None,
             flags: None,
             updated: None,
+            restarted: None,
             history: VecDeque::new(),
         });
         Ok(self.next_id)
@@ -150,6 +154,11 @@ impl WatchList {
                     // them keeps what the first one found.
                     row.name = name.or(row.name.take());
                     row.units = units.or(row.units.take());
+                }
+            }
+            WatchEvent::Restarted { row, at } => {
+                if let Some(row) = self.row_mut(row) {
+                    row.restarted = Some(at);
                 }
             }
             WatchEvent::Samples(samples) => {

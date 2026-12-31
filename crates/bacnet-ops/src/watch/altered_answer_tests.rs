@@ -208,6 +208,16 @@ async fn what_a_poll_leaves_out_beside_the_flags_has_no_value() {
     }
 }
 
+/// The place of the result that names the device: the first or, if the poll
+/// asked for its time of restart, the second.
+fn question(results: &[ReadAccessResult]) -> usize {
+    let names = |result: &ReadAccessResult| {
+        let mut elements = result.list_of_results.iter();
+        elements.any(|element| element.property_identifier == ID)
+    };
+    results.iter().position(names).expect("the question's")
+}
+
 /// Take every element of `property` out of `results`.
 fn leave_out(results: &mut [ReadAccessResult], property: PropertyIdentifier) {
     for result in results {
@@ -400,8 +410,11 @@ async fn a_value_left_out_gives_way_to_a_newer_notification() {
 #[tokio::test(start_paused = true)]
 async fn a_poll_without_the_device_s_name_reads_its_points() {
     let without: [Alter; 2] = [
-        |results| drop(results.remove(0)),
-        |results| results[0].list_of_results.clear(),
+        |results| drop(results.remove(question(results))),
+        |results| {
+            let at = question(results);
+            results[at].list_of_results.clear();
+        },
     ];
     for altered in without {
         let lab = Lab::start(WatchOptions::default()).await;
@@ -428,7 +441,8 @@ async fn a_poll_without_the_device_s_name_reads_its_points() {
 #[tokio::test(start_paused = true)]
 async fn a_watch_of_the_device_object_beside_the_question_of_which_answers() {
     let orders: [Alter; 2] = [
-        |results| assert_eq!(results.len(), 2),
+        // The time of restart is asked for as well.
+        |results| assert_eq!(results.len(), 3),
         |results| results.reverse(),
     ];
     for watched in [PropertyIdentifier::OBJECT_NAME, ID] {
@@ -461,10 +475,13 @@ async fn another_device_s_answer_is_not_the_watched_device_s() {
     /// The lab device's results as device 9's.
     fn another(results: &mut [ReadAccessResult]) {
         let other = oid(ObjectType::DEVICE, 9);
-        results[0].object_identifier = other;
-        let own = &mut results[0].list_of_results[0];
+        let question = question(results);
+        for of_wildcard in &mut results[..=question] {
+            of_wildcard.object_identifier = other;
+        }
+        let own = &mut results[question].list_of_results[0];
         own.property_value = Some(encoded(&PropertyValue::ObjectIdentifier(other)));
-        let watched = &mut results[1].list_of_results[0];
+        let watched = &mut results[question + 1].list_of_results[0];
         watched.property_value = None;
         watched.error = Some((ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT));
     }

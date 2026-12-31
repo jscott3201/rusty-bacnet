@@ -157,6 +157,7 @@ __all__ = [
     "Watch",
     "WatchMove",
     "WatchReason",
+    "WatchRestart",
     "WatchUpdate",
     "WritePolicy",
     "WritePreview",
@@ -3808,7 +3809,20 @@ class Watch:
         once it answers. While another device answers for the watch's
         ``instance``, a call has it asked at most as often whether the right
         one is back; the points start again if it is, and have no update if
-        not. Nothing is sent for a point that is ``"gone"``. Raised: ``TypeError`` or
+        not. Nothing is sent for a point that is ``"gone"``. Whether the
+        device restarted is asked too: if so, its points are told
+        (``WatchUpdate.restarted``) and subscribed again, also where
+        another watch with other settings found it and this one, which only
+        subscribes, didn't. A device that doesn't give its restart time in
+        the same request is asked for it alone, once the wait since the last
+        such read is over: 60 s at first, and longer while the time stays
+        the same, up to the lifetime. But a device is asked once an hour,
+        and no call has it asked sooner, if it answered the time with an
+        error, if it fails a request that has the time in it or finds it too
+        large, but answers the same without it, or if it left two requests
+        for the time in a row unanswered, whether they had other values in
+        them or not. One that had is enough if the device never gave the
+        time with other values. Raised: ``TypeError`` or
         ``ValueError`` for a bad argument, ``BacnetStateError`` (``state``
         ``"closed"``, also a ``RuntimeError``) once the watch has ended."""
         ...
@@ -3884,6 +3898,19 @@ class WatchUpdate:
         move only: compare its ``count`` to tell a new one. The update a
         move makes is ``"starting"``, with the value read before; values
         from the new address follow."""
+        ...
+
+    @property
+    def restarted(self) -> Optional[WatchRestart]:
+        """The latest restart of the point's device that the watch found
+        (#3233): what was commanded there may be lost. Each point of the
+        device has an update that brings it, and it stays set in every later
+        one: a ``count`` that differs from the last one seen for the point
+        tells a new restart. A point that another watch with the same
+        settings already holds has its last restart in the first update: the
+        ``count`` to compare with, and news only for what was commanded
+        before its ``timestamp``. None before any, and always from a device
+        whose restarts can't be told."""
         ...
 
     @property
@@ -4120,6 +4147,59 @@ class WatchMove:
     def timestamp(self) -> float:
         """When the watch took the move, as POSIX seconds by the wall
         clock, as ``time.time()``."""
+        ...
+
+    def __repr__(self) -> str: ...
+
+
+@final
+class WatchRestart:
+    """A restart of a watched point's device, as the watch took it (#3233):
+    the device's Time_Of_Device_Restart, which the watch read itself, isn't
+    the one it read before. Frozen; refuses ``copy`` and ``pickle``.
+
+    Not every restart is told. A device whose points are all subscribed isn't
+    polled, and one that takes no ReadPropertyMultiple isn't asked by its
+    polls: such a device is asked only after it announced itself or sent a
+    restart notification, or after ``Watch.read_again``. So is one that
+    doesn't say which device it is, in a watch without its ``instance``, and
+    that up to an hour later. A device whose polls
+    fit only without its restart time is asked for it once an hour, so its
+    restarts are told up to an hour late, and two in that hour as one. A
+    device without that property, or without a clock that moves, tells of
+    none. One whose restart time moves by itself, as it works it out anew for
+    each answer, is taken to have restarted at the first four such changes,
+    and tells of nothing after them until the time stays the same. A device
+    that corrects its restart time once its clock was set tells of one too
+    many."""
+
+    @property
+    def count(self) -> int:
+        """How many restarts the watch has taken for the point, this one
+        included: one that differs from the last one seen tells a new
+        restart."""
+        ...
+
+    @property
+    def timestamp(self) -> float:
+        """When the watch learnt of it, as POSIX seconds by the wall clock,
+        as ``time.time()``."""
+        ...
+
+    @property
+    def told_by(self) -> Literal["poll", "i-am", "restart-notification", "other"]:
+        """What made the watch look: ``"poll"`` (nothing but the watch
+        itself: a poll, a read that ``Watch.read_again`` asked for, or one
+        that goes by itself later), ``"i-am"`` (the device announced
+        itself) or ``"restart-notification"``. An announcement alone is no
+        restart, as any station can send one. ``"other"`` for one this
+        version doesn't name."""
+        ...
+
+    @property
+    def at(self) -> BACnetTimeStamp:
+        """When the device restarted, as it says itself: by its own clock,
+        which may be wrong, or as a sequence number."""
         ...
 
     def __repr__(self) -> str: ...

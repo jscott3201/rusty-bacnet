@@ -27,6 +27,7 @@ mod polled;
 mod random;
 mod renewals;
 mod replaced;
+mod restarted;
 mod silence;
 mod subscribed;
 mod times;

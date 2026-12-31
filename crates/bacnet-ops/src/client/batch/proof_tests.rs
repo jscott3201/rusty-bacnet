@@ -745,5 +745,5 @@ async fn riders_are_dropped_and_the_proof_is_not() {
     let (Isolated { read, .. }, sent) = read(link, &rows, true).await;
     assert_eq!(sent, [Proven(3), Alone, Proven(2)]);
     assert_eq!(keys(&read), [1, 2]);
-    assert!(read.riders_refused.is_some_and(|riders| riders.blamed));
+    assert!(read.riders_refused[0].blamed);
 }

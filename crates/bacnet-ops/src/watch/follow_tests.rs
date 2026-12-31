@@ -3,6 +3,7 @@
 //! throughout, once the hub's own reads say the device went; nothing an
 //! unsolicited frame says moves one. On the device tests' bus.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType};
@@ -54,6 +55,128 @@ async fn a_device_that_comes_back_is_followed_back() {
     until(&mut lab.watch, |u| u.state == State::Subscribed).await;
     lab.goes_on(51.0).await;
     lab.bus.unsilence(3);
+    lab.stop().await;
+}
+
+/// The device restarted as it moved, or didn't. Its time goes along with the
+/// following point, so that is told of a restart once the device is asked at
+/// station 3 (#3233). So it is if another point was there before it, which
+/// taught the hub the time.
+#[tokio::test(start_paused = true)]
+async fn a_restart_on_the_way_is_told_at_the_new_address() {
+    for (time, count) in [(1, None), (2, Some(1))] {
+        for known in [false, true] {
+            let what = format!("{time}, known there: {known}");
+            let mut lab = Lab::timed(Handle::Follows, Some(1)).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            lab.bus.restart_time(3, Some(time));
+            lab.servers.push(server(lab.bus.port(3), N, "moved").await);
+            let mut there = None;
+            if known {
+                let device = lab.client.device(at(3)).await.unwrap();
+                let watch = lab.client.watch([device.point("ai:1").unwrap()]);
+                let watch = there.insert(watch.unwrap());
+                until(watch, |u| u.state == State::Subscribed).await;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            lab.bus.i_am(3, N);
+            lab.bus.silence(2);
+            lab.tell(3);
+            let moved = |u: &Update| u.moved.is_some() && u.state == State::Subscribed;
+            let mut last = until(&mut lab.watch, moved).await;
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                last = ready(&mut lab.watch).unwrap_or(last);
+            }
+            let told = last.restarted.map(|restarted| restarted.count);
+            assert_eq!(told, count, "{what}");
+            lab.bus.unsilence(2);
+            drop(there);
+            lab.stop().await;
+        }
+    }
+}
+
+/// A pinned and a following point are at station 2. The device goes to station
+/// 3, restarts there or not, and comes back. Of one restart each of them is told
+/// once, whichever way that came: the following point at station 3, and the
+/// pinned one once the device is back (#3233). Subscribed, that one has the time
+/// read then. Polled, as the device lacks its object, it is told as the other
+/// brings the time along.
+#[tokio::test(start_paused = true)]
+async fn a_restart_elsewhere_is_told_once_to_each_point_at_the_return() {
+    for (time, count) in [(1, 0), (2, 1)] {
+        for (object, subscribed) in [("ai:1", true), ("ai:2", false)] {
+            let what = format!("{time}, {object}");
+            let mut lab = Lab::timed(Handle::Follows, Some(1)).await;
+            let pinned = lab.client.device(at(2)).await.unwrap();
+            let stays = lab.client.watch([pinned.point(object).unwrap()]);
+            let mut stays = stays.unwrap();
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let state = std::iter::from_fn(|| ready(&mut stays))
+                .last()
+                .unwrap()
+                .state;
+            assert_eq!(state == State::Subscribed, subscribed, "{what}: {state:?}");
+            lab.bus.restart_time(3, Some(time));
+            let mut follows = move_to_three(&mut lab).await;
+            let mut counts = [BTreeSet::new(), BTreeSet::new()];
+            let counted = |u: &Update| u.restarted.as_ref().map_or(0, |told| told.count);
+            for second in 0..700 {
+                if second == 100 {
+                    assert_eq!((&follows.at, counted(&follows)), (&at(3), count), "{what}");
+                    lab.bus.restart_time(2, Some(time));
+                    lab.bus.silence(3);
+                    lab.bus.unsilence(2);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                while let Some(update) = ready(&mut lab.watch) {
+                    counts[0].insert(counted(&update));
+                    follows = update;
+                }
+                while let Some(update) = ready(&mut stays) {
+                    counts[1].insert(counted(&update));
+                }
+            }
+            assert_eq!(
+                (follows.at, follows.state),
+                (at(2), State::Subscribed),
+                "{what}"
+            );
+            let last = counts.map(|counts| counts.last().copied());
+            assert_eq!(last, [Some(count); 2], "{what}");
+            drop((stays, pinned));
+            lab.bus.unsilence(3);
+            lab.stop().await;
+        }
+    }
+}
+
+/// The device gives another time with each answer, and is found to before it
+/// moves (#3233): the point is told of four restarts in all, and of none more
+/// by the times that it gives where it is then.
+#[tokio::test(start_paused = true)]
+async fn a_time_that_moves_by_itself_goes_along_as_such() {
+    let mut lab = Lab::timed(Handle::Follows, Some(0)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    lab.bus.i_am(2, N);
+    let mut told = None;
+    for time in 1..=60 {
+        for station in [2, 3] {
+            lab.bus.restart_time(station, Some(time));
+        }
+        if time == 30 {
+            assert_eq!(told, Some(4));
+            move_to_three(&mut lab).await;
+        }
+        lab.bus.i_am(if time < 30 { 2 } else { 3 }, N);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        while let Some(update) = ready(&mut lab.watch) {
+            told = update.restarted.map(|restarted| restarted.count);
+        }
+    }
+    assert_eq!(told, Some(4));
+    lab.bus.unsilence(2);
     lab.stop().await;
 }
 

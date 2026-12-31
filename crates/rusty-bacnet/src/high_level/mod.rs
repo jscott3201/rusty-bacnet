@@ -192,6 +192,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<watch_update::PyWatchUpdate>()?;
     m.add_class::<watch_update::PyWatchReason>()?;
     m.add_class::<watch_update::PyWatchMove>()?;
+    m.add_class::<watch_update::PyWatchRestart>()?;
     sc_port_steps::register(m)?;
     sc_port_errors::register(m)?;
     errors::register(m)

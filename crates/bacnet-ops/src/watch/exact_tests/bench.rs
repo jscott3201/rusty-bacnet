@@ -44,7 +44,7 @@ mod unit;
 
 pub(super) use asks::Asks;
 use asks::asks;
-pub(super) use unit::{Cov, Rpm, Unit};
+pub(super) use unit::{Cov, Rpm, Since, Timed, Unit};
 
 /// The instance the points name, the right device's.
 pub(super) const N: u32 = 700;
@@ -100,6 +100,8 @@ pub(super) struct Went {
     /// The instance of the device that was there.
     pub(super) to: Option<u32>,
     pub(super) asks: Asks,
+    /// It asked for the device's time of restart beside that, as a poll does.
+    pub(super) timed: bool,
     /// Nothing answered it.
     pub(super) lost: bool,
     /// When its answer came here, if one did.
@@ -145,6 +147,8 @@ pub(super) struct World {
     notes: VecDeque<Bytes>,
     /// What becomes of the request that is met.
     pub(super) turn: Turn,
+    /// That asks for the time of restart too ([`Went::timed`]).
+    pub(super) timed: bool,
     /// For [`N`], and each other instance a test adds: another device than its
     /// answered a ReadProperty for a value, and no proof since. Were that one
     /// back now, nothing would show it: the limit of ReadProperty.
@@ -166,6 +170,7 @@ impl World {
             count: 0,
             notes: VecDeque::new(),
             turn: Turn::default(),
+            timed: false,
             unseen: BTreeMap::from([(N, false)]),
         }
     }
@@ -248,10 +253,21 @@ impl World {
         if kind >> 4 != 0 {
             return None;
         }
-        let asks = asks(service, data);
-        self.turn = Turn::default();
-        let goes = meets.as_mut().is_none_or(|meets| meets(self, &asks));
+        let (asks, timed) = asks(service, data);
+        (self.turn, self.timed) = (Turn::default(), timed);
+        let mut goes = meets.as_mut().is_none_or(|meets| meets(self, &asks));
         let there = self.there;
+        let unit = there.map(|there| &self.units[there]);
+        let takes = unit.and_then(|unit| match (timed, asks.is_time()) {
+            (true, _) => Some(unit.timed),
+            (_, true) => Some(unit.time_alone),
+            _ => None,
+        });
+        match takes {
+            Some(Timed::Fails(failure)) => self.turn.fails = Some(failure),
+            Some(Timed::Ignores) => goes = false,
+            _ => {}
+        }
         let at = Instant::now();
         let to = there.map(|there| self.units[there].instance);
         let answer = there.filter(|_| goes);
@@ -283,6 +299,7 @@ impl World {
             at,
             to,
             asks,
+            timed,
             lost,
             answered: (!lost).then(|| at + self.turn.late),
             proof,
@@ -299,7 +316,8 @@ impl World {
         let whole = match asks {
             Asks::Proof(asked) if *asked == of => false,
             Asks::Batch(Some(asked), objects) if *asked == of => {
-                let asked = objects.iter().map(|(_, count)| count).sum::<usize>() + 1;
+                let asked = objects.iter().map(|(_, count)| count).sum::<usize>();
+                let asked = asked + 1 + usize::from(self.timed);
                 let unknown = unit.rpm == Rpm::AllOrNothing && !has(unit, device);
                 unit.rpm == Rpm::Refuses || asked > unit.most || unknown
             }
@@ -444,6 +462,12 @@ impl World {
         property: PropertyIdentifier,
     ) -> (ObjectIdentifier, Result<BytesMut, (ErrorClass, ErrorCode)>) {
         let is_device = object.object_type() == ObjectType::DEVICE;
+        let is_time = property == PropertyIdentifier::TIME_OF_DEVICE_RESTART;
+        let own = unit.times.get(&object.instance_number()).copied();
+        let restarted = own.or(unit.restarted).filter(|_| is_device && is_time);
+        if let Some(since) = restarted.filter(|_| unit.tells) {
+            return (object, Ok(since.encoded()));
+        }
         if is_device && unit.unclear {
             return (object, Err((ErrorClass::DEVICE, ErrorCode::OTHER)));
         }
@@ -463,10 +487,7 @@ impl World {
             PropertyIdentifier::PRESENT_VALUE => {
                 primitives::encode_app_real(&mut value, self.next(unit));
             }
-            PropertyIdentifier::TIME_OF_DEVICE_RESTART if unit.restarted.is_some() => {
-                let at = unit.restarted.unwrap();
-                primitives::encode_app_unsigned(&mut value, at.into());
-            }
+            _ if restarted.is_some() => value = restarted.unwrap().encoded(),
             PropertyIdentifier::STATUS_FLAGS => {
                 primitives::encode_app_bit_string(&mut value, 4, &[0]);
             }

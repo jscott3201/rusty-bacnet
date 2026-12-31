@@ -367,6 +367,12 @@ fn forwards(
             }
             return false;
         }
+        if service == READ_PROPERTY
+            && let Ok(asked) = ReadPropertyRequest::decode(&apdu[4..])
+            && asked.property_identifier == PropertyIdentifier::TIME_OF_DEVICE_RESTART
+        {
+            quirks.timed.lock().unwrap().push(Instant::now());
+        }
         if quirks.muted.load(Ordering::Relaxed)
             || quirks.silent.lock().unwrap().takes(service, &apdu[4..])
         {

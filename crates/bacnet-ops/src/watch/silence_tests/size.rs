@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::super::hub::{Hub, Lease};
 use super::super::test_lab::{Place, RP, RPM, ai};
-use super::{Case, EVERY, LONG, REQUESTS, TICK, live, values};
+use super::{Case, EVERY, LONG, REQUESTS, TICK, live, polled_once, values};
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -22,6 +22,10 @@ pub(super) const ROW: usize = 5 + 2 + 2 * 2;
 /// The octets of the row that asks which device it is, which rides with a
 /// poll's first request.
 pub(super) const NAME: usize = 5 + 2 + 2;
+
+/// Those and the ones that ask for its time of restart, which a watch's first
+/// poll does before that.
+pub(super) const RIDERS: usize = 2 * NAME;
 
 /// The device drops every request above a size, one that takes one halving
 /// and ones that take several: all points stay live and are read in each
@@ -42,7 +46,7 @@ async fn a_size_the_device_drops_is_found_with_every_point_live() {
             let case = Case::start(16, values(), requests).await;
             let leases = case.watch(16);
             let all: Vec<&Lease> = leases.iter().collect();
-            tokio::time::sleep(EVERY / 2).await;
+            polled_once().await;
             case.lab.silent(|silent| silent.above = Some(above));
             let from = Instant::now();
             // Six late polls at most.
@@ -92,7 +96,9 @@ async fn single_losses_leave_the_request_size() {
             assert!(oldest <= EVERY + case.budget + case.one, "{oldest:?}");
             let after = Instant::now();
             live(&all, minute).await;
-            assert_eq!(case.sent(after), normal, "{requests:?}");
+            // But for the time of restart, once an hour.
+            let sent = case.sent(after) - case.lab.timed(after).len();
+            assert_eq!(sent, normal, "{requests:?}");
         }
         assert_eq!(case.lab.client.rpm_limit(&case.lab.at), None);
         drop(leases);
@@ -107,9 +113,9 @@ async fn a_size_learnt_holds_for_every_hub_of_the_client() {
     for requests in [REQUESTS[1], REQUESTS[3]] {
         let case = Case::start(16, values(), requests).await;
         let leases = case.watch(16);
-        tokio::time::sleep(EVERY / 2).await;
+        polled_once().await;
         case.lab
-            .silent(|silent| silent.above = Some(NAME + 2 * ROW));
+            .silent(|silent| silent.above = Some(RIDERS + 2 * ROW));
         tokio::time::sleep(EVERY * 8).await;
         assert!(case.lab.client.rpm_limit(&case.lab.at).is_some());
         let other = Hub::new(case.lab.client.clone(), values()).unwrap();
@@ -143,7 +149,7 @@ async fn a_size_learnt_is_tested_an_hour_later() {
             case.lab.rest();
             let leases = case.watch(16);
             let all: Vec<&Lease> = leases.iter().collect();
-            tokio::time::sleep(EVERY / 2).await;
+            polled_once().await;
             case.lab
                 .silent(|silent| silent.above = Some(NAME + 8 * ROW));
             live(&all, 3 * (EVERY + case.budget + case.one)).await;
@@ -160,7 +166,7 @@ async fn a_size_learnt_is_tested_an_hour_later() {
             let lost = case.lab.lost(from);
             let expected = if takes { 0 } else { attempts as usize };
             assert_eq!(lost.len(), expected, "{lost:?}");
-            assert_eq!(case.lab.sent(RP, from), 0);
+            assert_eq!(case.lab.sent(RP, from), case.lab.timed(from).len());
             let after = Instant::now();
             live(&all, 6 * EVERY).await;
             // One request a poll again, or the two that it took.
@@ -189,7 +195,9 @@ async fn an_unanswered_identity_row_is_left_out() {
             let leases = case.watch(3);
             let all: Vec<&Lease> = leases.iter().collect();
             // The first reads are lost with it, and it is asked alone twice.
-            tokio::time::sleep(EVERY * 2 + 2 * case.budget + 2 * case.one).await;
+            // The first poll is lost with it too, as it asks for the time of
+            // restart as well.
+            tokio::time::sleep(EVERY * 2 + 3 * case.budget + 2 * case.one).await;
             let from = Instant::now();
             let oldest = live(&all, HOUR / 6).await;
             assert!(oldest <= EVERY + TICK, "{requests:?} {oldest:?}");
@@ -258,7 +266,7 @@ async fn a_size_that_takes_longer_comes_back() {
         case.lab.rest();
         let leases = case.watch(16);
         let all: Vec<&Lease> = leases.iter().collect();
-        tokio::time::sleep(EVERY / 2).await;
+        polled_once().await;
         let above = NAME + 8 * ROW;
         case.lab.silent(|silent| silent.above = Some(above));
         live(&all, 3 * (EVERY + case.budget + case.one)).await;
@@ -277,8 +285,12 @@ async fn a_size_that_takes_longer_comes_back() {
             None,
             "{requests:?}"
         );
-        // Nothing was lost, and nothing more was asked than the test.
-        assert_eq!((case.lab.lost(from), case.lab.sent(RP, from)), (vec![], 0));
+        // Nothing was lost, and nothing more was asked than the test, and the
+        // time of restart.
+        assert_eq!(case.lab.lost(from), []);
+        let timed = case.lab.timed(from).len();
+        assert_eq!(case.lab.sent(RP, from), timed);
+        assert_eq!(timed, if all_slow { 2 } else { 1 }, "each attempt of one");
         live(&all, 6 * EVERY).await;
         assert_eq!(
             case.lab.client.rpm_limit(&case.lab.at),
