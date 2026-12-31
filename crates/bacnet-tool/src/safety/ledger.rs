@@ -44,7 +44,8 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use serde::{Deserialize, Serialize};
 
-use super::{FrontEnd, NULL, Planned, Stored, WriteSpec};
+use super::audit::utc_now;
+use super::{FrontEnd, NULL, Planned, Stored, WriteSpec, run_id};
 
 mod check;
 mod fold;
@@ -393,11 +394,19 @@ impl Entry {
 /// A later release that adds a key to it must raise [`VERSION`]: this
 /// release refuses a key it doesn't know, and refuses a file of another
 /// version for its format, before reading anything else.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LedgerFile {
-    version: u32,
+    #[serde(rename = "version")]
+    _version: u32,
     entries: Vec<Entry>,
+}
+
+/// [`LedgerFile`] as it is written, its entries borrowed.
+#[derive(Serialize)]
+struct Written<'a> {
+    version: u32,
+    entries: &'a [Entry],
 }
 
 /// The position of the newest of `found` (positions and entries), in the
@@ -658,6 +667,43 @@ impl Ledger {
         id
     }
 
+    /// [`begin`](Self::begin) each of `items`, one preview's writes, for
+    /// this run from now: their entries' ids, in order.
+    pub(crate) fn begin_all(
+        &mut self,
+        items: &[Planned],
+        place: Place,
+        writer: &Origin,
+    ) -> Vec<u64> {
+        let at = utc_now();
+        items
+            .iter()
+            .map(|item| self.begin(item, run_id(), &at, place, writer))
+            .collect()
+    }
+
+    /// Why [`save_recorded`](Self::save_recorded) would refuse this ledger
+    /// once `items`, one preview's writes by `writer`, are recorded in it,
+    /// if it would. They are recorded in a copy of it, which is checked as
+    /// the save checks: what [`begin`](Self::begin) drops, merges and
+    /// numbers depends on the entries it is given, so a part of them could
+    /// give another answer. One item it can't record refuses them all, as
+    /// the save does. Asked when writes are planned, before anyone confirms
+    /// them (#3332).
+    pub(crate) fn recordable(
+        &self,
+        items: &[Planned],
+        place: Place,
+        writer: &Origin,
+    ) -> Result<(), String> {
+        let mut copy = Self {
+            path: PathBuf::new(),
+            entries: self.entries.clone(),
+        };
+        copy.begin_all(items, place, writer);
+        copy.text(check::RECORD_LIMIT).map(drop)
+    }
+
     /// An element write by `writer` that [`begin`](Self::begin) left to
     /// that writer's whole entry ([`COVERED`]) was applied: fold its value
     /// into what that entry says was written, so a revert's read first finds
@@ -814,9 +860,9 @@ impl Ledger {
             }
             Err(why) => return Err(format!("the ledger would not load again: {why}")),
         }
-        let text = serde_json::to_string_pretty(&LedgerFile {
+        let text = serde_json::to_string_pretty(&Written {
             version: VERSION,
-            entries: self.entries.clone(),
+            entries: &self.entries,
         })
         .map_err(|e| format!("cannot encode the ledger: {e}"))?;
         if text.len() as u64 > limit {
@@ -837,6 +883,9 @@ impl Ledger {
 
 #[cfg(test)]
 mod load_tests;
+
+#[cfg(test)]
+mod recordable_tests;
 
 #[cfg(test)]
 mod hostile_tests;

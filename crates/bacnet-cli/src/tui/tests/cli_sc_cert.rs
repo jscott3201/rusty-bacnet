@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::io::BufRead;
 use std::sync::Arc;
 
+use bacnet_objects::color::ColorTemperatureObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device_identity::build_database_with_extra;
 use bacnet_objects::file::FileObject;
@@ -110,10 +111,15 @@ async fn a_step_goes_at_a_terminal_once_read_for() {
 }
 
 /// Network Port 2 as a device at revision 24 shows it to the port read: a
-/// BACnet/SC port naming Files 5 to 7, with changes `pending` or none.
+/// BACnet/SC port naming Files 5 to 7, with changes `pending` or none. Its
+/// SC_Primary_Hub_URI takes a write, as the library's own port's doesn't.
 struct ScPort {
     pending: bool,
+    primary_hub: String,
 }
+
+/// The primary hub [`ScPort`] starts with.
+pub(super) const PRIMARY_HUB: &str = "wss://old.example:4443";
 
 impl BACnetObject for ScPort {
     fn object_identifier(&self) -> ObjectIdentifier {
@@ -142,6 +148,9 @@ impl BACnetObject for ScPort {
             (P::OPERATIONAL_CERTIFICATE_FILE, None) => Ok(file(5)),
             (P::ISSUER_CERTIFICATE_FILES, None) => Ok(PropertyValue::List(vec![file(6), file(7)])),
             (P::CHANGES_PENDING, None) => Ok(PropertyValue::Boolean(self.pending)),
+            (P::SC_PRIMARY_HUB_URI, None) => {
+                Ok(PropertyValue::CharacterString(self.primary_hub.clone()))
+            }
             _ => Err(Error::protocol(
                 ErrorClass::PROPERTY,
                 ErrorCode::UNKNOWN_PROPERTY,
@@ -150,11 +159,15 @@ impl BACnetObject for ScPort {
     }
     fn write_property(
         &mut self,
-        _: P,
+        property: P,
         _: Option<u32>,
-        _: PropertyValue,
+        value: PropertyValue,
         _: Option<u8>,
     ) -> Result<(), Error> {
+        if let (P::SC_PRIMARY_HUB_URI, PropertyValue::CharacterString(uri)) = (property, value) {
+            self.primary_hub = uri;
+            return Ok(());
+        }
         Err(Error::protocol(
             ErrorClass::PROPERTY,
             ErrorCode::WRITE_ACCESS_DENIED,
@@ -181,6 +194,12 @@ impl BACnetObject for ScPort {
             row(P::CHANGES_PENDING, required),
             row(P::OPERATIONAL_CERTIFICATE_FILE, optional),
             row(P::ISSUER_CERTIFICATE_FILES, optional),
+            PropertyMetadata::new(
+                P::SC_PRIMARY_HUB_URI,
+                optional,
+                None,
+                PropertyWriteCapability::Always,
+            ),
         ])
     }
 }
@@ -189,21 +208,33 @@ impl BACnetObject for ScPort {
 /// names and File 8, which it doesn't, each holding `old`, taking
 /// ReinitializeDevice with [`PASSWORD`], its port behaving as `quirks` say.
 pub(super) async fn sc_site(pending: bool, quirks: Quirks) -> Site {
-    let identity = lab_identity(LAB).with_protocol_revision(ProtocolRevision::R24);
-    let mut objects: Vec<Box<dyn BACnetObject>> = vec![Box::new(ScPort { pending })];
-    for instance in 5..=8 {
-        let mut file = FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
-        file.set_data(b"old".to_vec());
-        objects.push(Box::new(file));
-    }
-    let database: ObjectDatabase = build_database_with_extra(&identity, objects).unwrap();
+    let database = Some(sc_database(pending));
     let server = Server {
-        database: Some(database),
+        database,
         password: Some(PASSWORD),
         quirks,
         ..Server::lab(100, LAB)
     };
     Site::start_with(vec![server], ClientLimits::default()).await
+}
+
+/// [`sc_site`]'s device, which has a Color Temperature object too.
+pub(super) fn sc_database(pending: bool) -> ObjectDatabase {
+    let identity = lab_identity(LAB).with_protocol_revision(ProtocolRevision::R24);
+    let port = ScPort {
+        pending,
+        primary_hub: PRIMARY_HUB.into(),
+    };
+    let mut objects: Vec<Box<dyn BACnetObject>> = vec![
+        Box::new(port),
+        Box::new(ColorTemperatureObject::new(1, "CT-1").unwrap()),
+    ];
+    for instance in 5..=8 {
+        let mut file = FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
+        file.set_data(b"old".to_vec());
+        objects.push(Box::new(file));
+    }
+    build_database_with_extra(&identity, objects).unwrap()
 }
 
 /// No source but the command line: the tests give `--password` a value.

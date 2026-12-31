@@ -18,7 +18,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use super::super::certs::{self, CertFiles};
 use super::super::ledger::{Entry, Ledger, Origin, Place};
 use super::super::plan::{self, PRE_READ, PreRead};
-use super::super::{Preview, WriteSpec, tiers};
+use super::super::{Gate, Preview, WriteSpec, tiers};
 use super::{Caller, Unplanned};
 
 /// Read what `specs` need and plan them, the slots the writer `ledger`
@@ -30,6 +30,13 @@ use super::{Caller, Unplanned};
 /// [`Caller::cert_files`]: such a write to one of them, or to any File
 /// when they can't be learned, is for a person only (#3117). Stops once
 /// the caller goes.
+///
+/// Writes the ledger couldn't record are refused here, before anyone is
+/// asked to confirm them ([`Unplanned::Unrecordable`], #3332), by the check
+/// the save makes just before a write goes: one it can't record refuses
+/// a whole batch, as the save does. A blocked change, or one for a person
+/// only that `caller` isn't, is left to that refusal, which the front end
+/// makes.
 pub async fn prepare<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
@@ -39,6 +46,29 @@ pub async fn prepare<T: TransportPort + 'static>(
     dangerous: bool,
     ledger: Option<(&Ledger, &Origin)>,
 ) -> Result<Preview, Unplanned> {
+    let (preview, place) = read(client, rate, caller, specs, batch, dangerous, ledger).await?;
+    let refused =
+        matches!(preview.gate, Gate::Blocked(_)) || for_a_person(caller, &preview).is_some();
+    if let Some((ledger, writer)) = ledger.filter(|_| !refused)
+        && let Err(why) = ledger.recordable(&preview.items, place, writer)
+    {
+        let preview = Box::new(preview);
+        return Err(Unplanned::Unrecordable { preview, why });
+    }
+    Ok(preview)
+}
+
+/// The reads and the plan of [`prepare`], and how `ledger` places the
+/// writes, without asking whether it can record them.
+pub(super) async fn read<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    rate: &RequestLimits,
+    caller: &dyn Caller,
+    specs: &[WriteSpec],
+    batch: bool,
+    dangerous: bool,
+    ledger: Option<(&Ledger, &Origin)>,
+) -> Result<(Preview, Place), Unplanned> {
     let refused = |why: &str| Unplanned::Refused(why.into());
     let first = specs.first().ok_or_else(|| refused("nothing to write"))?;
     let (address, device) = (&first.address, first.device);
@@ -112,7 +142,8 @@ pub async fn prepare<T: TransportPort + 'static>(
     let ours = |spec: &WriteSpec, priority, now: &[u8]| {
         ledger.is_some_and(|(l, writer)| l.owns(spec, priority, now, place, writer))
     };
-    plan::preview(specs, &reads, ours, dangerous, batch).map_err(Unplanned::Refused)
+    let preview = plan::preview(specs, &reads, ours, dangerous, batch);
+    Ok((preview.map_err(Unplanned::Refused)?, place))
 }
 
 /// Raise each of `specs` that reaches a File's contents to a person only
