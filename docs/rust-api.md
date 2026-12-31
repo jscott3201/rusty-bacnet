@@ -16290,13 +16290,15 @@ reading only teaches the time.
   and subscribes them again, and leaves the subscriptions if it didn't.
 
 A read finding no such Device object learns nothing and asks the device its
-name. Without a cue, that instance is read again an hour later. One finding no
-such property, of an instance that no answer named, has no cue read that
+name. Without a cue, that instance isn't read again within the hour. One finding
+no such property, of an instance that no answer named, has no cue read that
 instance's time for an hour, and no other's, so a forged row can't turn restart
-reads off. An announcement for another device than the points' is
-ignored. All of these reads go through the device's gate and the client's rate.
-A burst of announcements the hub's receiver fell behind on makes each device's
-scheduler read the discovery table at its address, which sends nothing.
+reads off. The hub remembers only the last such instance of a device: another
+one found so, or an answer with the time, ends that hour. An announcement for
+another device than the points' is ignored. All of these reads go through the
+device's gate and the client's rate. A burst of announcements the hub's receiver
+fell behind on makes each device's scheduler read the discovery table at its
+address, which sends nothing.
 
 `CovSupport` (`Unknown`, `NotOffered`, `Offered`, `Accepted`, `Refused`;
 `#[non_exhaustive]`) says what is known of COV: `device.cov_support()` for
