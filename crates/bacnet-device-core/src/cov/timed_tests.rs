@@ -117,22 +117,22 @@ pub(super) fn store(n: usize, payload: usize) -> (TimedStore, TimedStore) {
 /// Somewhere the count of dropped changes can be read: the histories
 /// themselves, whose counts these tests never take, or a store of them.
 pub(super) trait DroppedCount {
-    fn changes_dropped(&self) -> u64;
+    fn changes_dropped(&self) -> u32;
 }
 
 impl DroppedCount for TimedHistories {
-    fn changes_dropped(&self) -> u64 {
+    fn changes_dropped(&self) -> u32 {
         self.counts.changes_dropped
     }
 }
 
 impl DroppedCount for TimedStore {
-    fn changes_dropped(&self) -> u64 {
+    fn changes_dropped(&self) -> u32 {
         self.lock().counts.changes_dropped
     }
 }
 
-pub(super) fn dropped(counted: &impl DroppedCount) -> u64 {
+pub(super) fn dropped(counted: &impl DroppedCount) -> u32 {
     counted.changes_dropped()
 }
 

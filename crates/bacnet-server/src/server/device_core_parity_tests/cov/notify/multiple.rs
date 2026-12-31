@@ -12,6 +12,7 @@
 //! Contexts report in key order on both sides, so that first notification
 //! is the same one, which the test checks too.
 use super::*;
+use bacnet_objects::value_types::CharacterStringValueObject;
 use bacnet_services::cov_multiple::{
     CovReference, CovSubscriptionSpecification, SubscribeCOVPropertyMultipleRequest,
 };
@@ -70,14 +71,16 @@ impl CovParity {
     /// [`Self::start_multiple`] under `policy`.
     async fn start_multiple_under(policy: CovPolicy) -> Self {
         let cov = Self::start(policy).await;
-        // Start installs the system clock; serve the fixed one.
-        cov.parity
-            .server
-            .database()
-            .write()
-            .await
-            .set_clock_reader(Some(Arc::new(FixedClock)));
+        cov.serve_fixed_clock().await;
         cov
+    }
+
+    /// Start installs the system clock in the server's database; serve the
+    /// fixed one.
+    async fn serve_fixed_clock(&self) {
+        let database = self.parity.server.database();
+        let mut database = database.write().await;
+        database.set_clock_reader(Some(Arc::new(FixedClock)));
     }
 
     /// The device changes AI-1's Present_Value itself on both sides. With
@@ -185,6 +188,37 @@ async fn unconfirmed_multiple_reports_match() {
     assert_eq!(cov.advance("past the delay", delay + 2).await, 0);
     cov.read_list("two contexts", P::ACTIVE_COV_MULTIPLE_SUBSCRIPTIONS)
         .await;
+    cov.stop().await;
+}
+
+/// The two counts of the timestamped histories: a text too large for any
+/// notification to the subscriber is lost from the change in each of two
+/// timestamped contexts, and left out of the untimestamped one's report.
+#[tokio::test(start_paused = true)]
+async fn a_value_too_large_for_any_notification_counts_the_same_on_both_sides() {
+    let mut cov = CovParity::start_from(CovPolicy::default(), |identity| {
+        let text = CharacterStringValueObject::new(1, "CSV-1").unwrap();
+        database_with(identity, vec![Box::new(text)])
+    })
+    .await;
+    cov.serve_fixed_clock().await;
+    let a = direct(1);
+    let text = oid(ObjectType::CHARACTERSTRING_VALUE, 1);
+    let timing = Some((300, DELAY));
+    cov.max_apdu = 206;
+    for (process, timestamped) in [(1, true), (2, true), (3, false)] {
+        let body = multiple(process, false, &[(text, timestamped)], timing);
+        let (reply, initial) = cov.exchange("subscribed", &a, MULTIPLE, &body).await;
+        assert!(matches!(reply, Apdu::SimpleAck(_)), "{reply:?}");
+        assert_eq!(initial, 1, "the initial report");
+    }
+    cov.max_apdu = 1476;
+    let value = PropertyValue::CharacterString("x".repeat(300).as_str().into());
+    cov.write("too large", &a, text, PV, value).await;
+    cov.same_tables("too large").await;
+    let counts = cov.parity.reporter.take_counters().cov;
+    assert_eq!(counts.timed_changes_dropped, 2);
+    assert_eq!(counts.untimed_references_oversized, 1);
     cov.stop().await;
 }
 

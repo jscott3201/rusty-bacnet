@@ -405,7 +405,7 @@ pub struct Summary {
     /// The reporter's counts: subscriptions created, cancelled, purged and
     /// refused for capacity; notifications sent, confirmed and
     /// unconfirmed; resends, failures and reports owed.
-    pub counts: [u64; 10],
+    pub counts: [u32; 10],
     /// Calls that failed where the scenario expects success: building the
     /// database or the reporter, or encoding a request. Zero in a good run.
     pub errors: u8,
@@ -794,7 +794,7 @@ pub fn run(apdus: &[&[u8]; crate::objects::REQUESTS], requests: &[Request; STEPS
     }
     device.until(at(EXPIRY_AT), &mut summary);
     summary.left = device.reporter.table().len();
-    let counters = device.reporter.counters();
+    let counters = device.reporter.take_counters();
     let cov = &counters.cov;
     summary.counts = [
         cov.subscriptions_created,

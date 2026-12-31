@@ -446,7 +446,7 @@ fn running_out_of_generations_refuses_the_whole_request() {
     let db = database(Some(&clock), 3);
     let (mut table, mut histories) = capped(100, 100);
     subscribe(&mut table, &mut histories, &db, first(1, 1), T0).unwrap();
-    table.take_counts();
+    let _ = table.take_counts();
     table.take_fenced();
     // One generation left, and the request needs two.
     table.generation = u64::MAX - 1;

@@ -10172,7 +10172,9 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   its deadline (`FlightTiming`: the retry cycle plus one timeout). After each
   change the host takes `take_fenced()`, a `Fenced` naming the tokens whose
   worker should stop, the references removed or owed a fresh look and the
-  contexts refreshed, and `take_counts()`. The entries sit in one vector
+  contexts refreshed, and `take_counts()`, a `CovCounters` of `u32` counts
+  since the last take, which the host adds to its own totals (#2999); the
+  live subscriptions are `len()`. The entries sit in one vector
   sorted with the monitored object first. `evaluate` decides what a change
   of one object reports to its ordinary and Single subscriptions: it
   compares each with the newest observation decided for it, that of an
@@ -10289,7 +10291,10 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   ids, now)` matches a SimpleACK, Error, Reject or Abort by invoke ID and
   peer; `next_deadline` and `on_deadline` run lifetimes, abandoned reports,
   timeouts (resent with the same invoke ID while retries last, then failed)
-  and the looks owed. The host reports each send through `delivered`.
+  and the looks owed. The host reports each send through `delivered`. Every
+  call takes a `now` earlier than the latest one passed in as that latest
+  one (#2999), so a clock that steps back shortens no lifetime and moves no
+  deadline earlier.
   The `Responder` runs no DeleteObject, and `handle` rejects it as an
   unrecognized service, so a host that serves it takes the request before
   `handle` and lists the service in its own Protocol_Services_Supported.
@@ -10301,7 +10306,11 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   handed out is the host's to send. Until then an object created again
   under its identifier would report to the old subscriptions.
   `ReportConfig` holds the `CovPolicy`, the outbox and the confirmed
-  timing; `ReporterCounters` what it counted. Build the database with
+  timing. `take_counters()` returns the `ReporterCounters`, `u32` counts
+  since the last take that saturate between takes, and starts again from
+  zero: add each take to totals of your own. `counters()` looks without
+  taking, and the live subscriptions are `table().len()` (#2999). Build
+  the database with
   `report::SERVICES`, which adds the subscribe services to the
   `Responder`'s. With `cov-multiple` (#2320) the `Reporter` answers
   SubscribeCOVPropertyMultiple too, on the steps `bacnet-server` runs
@@ -10334,7 +10343,7 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   passed and returns the next deadline still ahead; `next_deadline()` asks
   for the earliest without acting, and `take_moved()` says whether one may
   have moved earlier, for a host that sleeps until it. The histories log
-  nothing: `take_counts()` gives what was dropped or left out, and
+  nothing: `take_counts()` drains what was dropped or left out, and
   `take_drops()` a `Dropped` report per drop, each saying whether it is
   its context's first for that cause, the one worth a warning. Pass every
   call the same monotonic timeline as the table's. `bacnet-server` keeps
@@ -11453,8 +11462,11 @@ client.write_property_multiple(&mac, specs).await?;
 The subscription types below live in `bacnet_device_core::cov` since #2303
 ([bacnet-device-core](#bacnet-device-core)); `bacnet_server::cov` keeps the
 server's `CovSubscriptionTable`, `AtomicCovCounters` and the in-flight
-tracker, and `bacnet_server::server` no longer re-exports `CovPolicy` or
-`CovCounters`.
+tracker, and `bacnet_server::server` no longer re-exports `CovPolicy`.
+`bacnet_server::cov::CovCounters` is what `BACnetServer::cov_counters()`
+returns: `u64` totals since the server started, with the subscriptions held
+now. `bacnet_device_core::cov::CovCounters` is another type, the core's
+drained `u32` counts (#2999).
 
 Single-property `subscribe_cov_property` requires a `std::num::NonZeroU32`
 lifetime in seconds; 28,800 seconds and the full positive `u32` range are

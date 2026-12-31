@@ -13,6 +13,8 @@ use bacnet_types::constructed::{BACnetDestination, BACnetRecipient};
 use bacnet_types::enums::UnconfirmedServiceChoice;
 use bacnet_types::primitives::Time;
 
+#[path = "reporter_event_clock_tests.rs"]
+mod clock;
 #[cfg(feature = "event-enrollment")]
 #[path = "reporter_enrollment_tests.rs"]
 mod enrollment;

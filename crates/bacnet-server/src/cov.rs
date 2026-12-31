@@ -631,7 +631,7 @@ impl CovSubscriptionTable {
             self.revisits
                 .forget_owed(published.iter().map(CovSubscriptionSnapshot::key));
         }
-        self.counters.add(&counts);
+        self.counters.add(&counts, self.core.len());
         bacnet_device_core::cov::timed::follow_table(
             &mut self.timed.lock(),
             &self.core,
@@ -650,7 +650,7 @@ impl CovSubscriptionTable {
         if fenced.is_empty() && !counted(&counts) {
             return;
         }
-        self.counters.add(&counts);
+        self.counters.add(&counts, self.core.len());
         self.wake(fenced);
     }
 
@@ -725,11 +725,30 @@ impl CovSubscriptionTable {
 /// cancelled, purged or refused. The live count changes only with one of
 /// those.
 fn counted(counts: &bacnet_device_core::cov::CovCounters) -> bool {
-    counts.notifications_throttled_fanout != 0
-        || counts.subscriptions_created != 0
-        || counts.subscriptions_cancelled != 0
-        || counts.subscriptions_purged != 0
-        || counts.subscriptions_rejected_quota != 0
-        || counts.subscriptions_rejected_capacity != 0
-        || counts.subscriptions_rejected_indefinite != 0
+    // Taken apart, so a new count can't be left out: one missing here would
+    // be lost, taken from the table and never added.
+    let bacnet_device_core::cov::CovCounters {
+        notifications_throttled_fanout,
+        subscriptions_created,
+        subscriptions_cancelled,
+        subscriptions_purged,
+        subscriptions_rejected_quota,
+        subscriptions_rejected_capacity,
+        subscriptions_rejected_indefinite,
+        // The table never makes these: it sends nothing and holds no
+        // timestamped history.
+        notifications_sent: _,
+        notifications_confirmed: _,
+        notifications_unconfirmed: _,
+        notification_bytes_sent: _,
+        timed_changes_dropped: _,
+        untimed_references_oversized: _,
+    } = *counts;
+    notifications_throttled_fanout != 0
+        || subscriptions_created != 0
+        || subscriptions_cancelled != 0
+        || subscriptions_purged != 0
+        || subscriptions_rejected_quota != 0
+        || subscriptions_rejected_capacity != 0
+        || subscriptions_rejected_indefinite != 0
 }

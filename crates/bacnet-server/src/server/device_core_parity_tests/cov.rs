@@ -12,7 +12,7 @@
 //! subscription.
 use super::*;
 use crate::runtime_clock;
-use bacnet_device_core::cov::{CovCounters, CovPolicy};
+use bacnet_device_core::cov::CovPolicy;
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_objects::command_source::{CommandDeviceBinding, CommandOrigin};
 
@@ -192,29 +192,61 @@ impl CovParity {
         let server: Vec<_> = table.entries().map(shape).collect();
         let core: Vec<_> = self.parity.reporter.table().entries().map(shape).collect();
         assert_eq!(server, core, "{what}: the subscriptions, server then core");
-        let total = &self.parity.reporter.counters().cov;
-        let server = table.counters().snapshot();
-        let subscription_counts = |c: &CovCounters| {
-            [
-                c.subscriptions_active,
-                c.subscriptions_created,
-                c.subscriptions_cancelled,
-                c.subscriptions_purged,
-                c.subscriptions_rejected_quota,
-                c.subscriptions_rejected_capacity,
-                c.subscriptions_rejected_indefinite,
-            ]
-        };
-        assert_eq!(
-            subscription_counts(&server),
-            subscription_counts(total),
-            "{what}: the counts, server then core"
+        same_counts(
+            what,
+            table.counters().snapshot(),
+            self.parity.reporter.counters().cov,
+            self.parity.reporter.table().len(),
         );
     }
 
     async fn stop(mut self) {
         self.parity.server.stop().await.unwrap();
     }
+}
+
+/// Every count the two types share is the same. The core's is taken apart
+/// field by field, so a count added to it has to be compared here too.
+fn same_counts(
+    what: &str,
+    server: crate::cov::CovCounters,
+    core: bacnet_device_core::cov::CovCounters,
+    live: usize,
+) {
+    let bacnet_device_core::cov::CovCounters {
+        subscriptions_created,
+        subscriptions_rejected_quota,
+        subscriptions_rejected_capacity,
+        subscriptions_rejected_indefinite,
+        subscriptions_cancelled,
+        subscriptions_purged,
+        notifications_sent,
+        notifications_confirmed,
+        notifications_unconfirmed,
+        notification_bytes_sent,
+        notifications_throttled_fanout,
+        timed_changes_dropped,
+        untimed_references_oversized,
+    } = core;
+    let expected = crate::cov::CovCounters {
+        subscriptions_active: live as u64,
+        subscriptions_created: u64::from(subscriptions_created),
+        subscriptions_rejected_quota: u64::from(subscriptions_rejected_quota),
+        subscriptions_rejected_capacity: u64::from(subscriptions_rejected_capacity),
+        subscriptions_rejected_indefinite: u64::from(subscriptions_rejected_indefinite),
+        subscriptions_cancelled: u64::from(subscriptions_cancelled),
+        subscriptions_purged: u64::from(subscriptions_purged),
+        notifications_sent: u64::from(notifications_sent),
+        notifications_confirmed: u64::from(notifications_confirmed),
+        notifications_unconfirmed: u64::from(notifications_unconfirmed),
+        notification_bytes_sent: u64::from(notification_bytes_sent),
+        notifications_throttled_fanout: u64::from(notifications_throttled_fanout),
+        timed_changes_dropped: u64::from(timed_changes_dropped),
+        untimed_references_oversized: u64::from(untimed_references_oversized),
+        // Only the server holds a notification back for a busy peer.
+        notifications_throttled_peer: server.notifications_throttled_peer,
+    };
+    assert_eq!(server, expected, "{what}: the counts, server then core");
 }
 
 /// The parity fixture, a Life Safety Point, whose Mode is readable but not
