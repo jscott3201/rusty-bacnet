@@ -214,3 +214,34 @@ async fn lost_polls_have_the_property_asked_no_more_often() {
         bench.stop().await;
     }
 }
+
+/// The device has no such property and doesn't say which it is, and then does
+/// both, as one that was still starting. Once a poll had the time, a restart
+/// that it announces is told at once, and not with the next poll, minutes later.
+#[tokio::test(start_paused = true)]
+async fn once_it_gave_the_time_a_cue_has_it_read_again() {
+    let every = WatchOptions {
+        poll_every: Duration::from_secs(300),
+        ..polls()
+    };
+    let unit = Unit::new(N).with(|unit| (unit.unnamed, unit.steady) = (true, true));
+    let bench = Bench::start(vec![unit], Some(N), every).await;
+    let from = Instant::now();
+    let mut told = Told::new(&bench, By::Address, 2);
+    told.after(320).await;
+    are_about(&alone(&bench, from), &[300], "it has none");
+    bench.world(|world| {
+        let unit = world.unit(N);
+        (unit.unnamed, unit.restarted) = (false, Some(Since::Number(1)));
+    });
+    bench.announce(N);
+    told.after(300).await;
+    assert_eq!(told.all_told(2, 0), None);
+    assert_eq!(alone(&bench, from).len(), 1, "the poll had it");
+    bench.world(restart);
+    bench.announce(N);
+    told.after(12).await;
+    assert_eq!(told.all_told(2, 1).unwrap().told_by, ToldBy::IAm);
+    drop(told);
+    bench.stop().await;
+}

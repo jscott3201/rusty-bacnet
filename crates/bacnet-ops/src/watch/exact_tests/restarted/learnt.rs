@@ -6,6 +6,7 @@ use bacnet_types::enums::{AbortReason, ObjectType, PropertyIdentifier};
 
 use super::super::super::test_cases::by_case;
 use super::super::bench::Timed;
+use super::calls::read_again;
 use super::cues::{alone, are_about, three_of_each};
 use super::*;
 use crate::device::test_bus::failure::Failure;
@@ -184,6 +185,38 @@ async fn the_first_reading_has_no_other_poll_too_large() {
             drop(told);
             bench.stop().await;
         }
+    }
+}
+
+/// The first poll goes for a call, and for half a minute the device answers
+/// nothing that asks for the time. The read alone after that waits as for any
+/// call, and doesn't go right after the poll to be lost too: so the time is
+/// learnt, and the first restart that is announced is told.
+#[tokio::test(start_paused = true)]
+async fn after_a_lost_call_the_first_reading_waits() {
+    for by in By::BOTH {
+        let every = WatchOptions {
+            poll_every: Duration::from_secs(300),
+            ..polls()
+        };
+        let bench = Bench::start(vec![booted(1)], Some(N), every).await;
+        let mut told = Told::new(&bench, by, 2);
+        told.after(100).await;
+        let from = Instant::now();
+        bench.meets(move |world, asks| {
+            let about = world.timed || asks.is_time();
+            !about || from.elapsed() > Duration::from_secs(30)
+        });
+        read_again(&told);
+        told.after(100).await;
+        are_about(&alone(&bench, from), &[60], &format!("{by:?}"));
+        bench.world(restart);
+        bench.announce(N);
+        // Two minutes after that read, the second wait.
+        told.after(90).await;
+        assert_eq!(told.all_told(2, 1).unwrap().told_by, ToldBy::IAm);
+        drop(told);
+        bench.stop().await;
     }
 }
 
