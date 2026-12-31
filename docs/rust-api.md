@@ -6429,6 +6429,8 @@ writes in the same file, with the same rules:
   `device_storage_path` ([The Device's storage](#the-devices-storage-2730));
 - Color and Color Temperature, with Present_Value and a written default,
   through `with_output_persistence`;
+- Load Control, beside its request, through
+  `LoadControlObject::with_persistence` (#2479);
 - the Audit Log, in the images and journal it keeps on its `LogStorage`,
   beside its records, Enable and Buffer_Size (#2407, #2921).
 
@@ -6449,7 +6451,8 @@ the others have no setter) until the type's clear drops it:
   they keep;
 - `clear_written_description` on Notification Class, Notification
   Forwarder, Access Rights, Device, Lighting Output, Binary Lighting Output,
-  Color, Color Temperature and Audit Log, which drops the Description alone.
+  Color, Color Temperature, Load Control and Audit Log, which drops the
+  Description alone.
   A colour object's `clear_written_default` leaves it in place.
 
 Each clear saves before it returns, keeps what was written when the save
@@ -6459,8 +6462,8 @@ are: it waits for its save. The text served stays until the setter or a
 write changes it. A log's `written_reporting().description`, and the
 `description` field of `TimerWriteConfig`, `ChannelWriteConfig`,
 `LogReportingSettings`, `NotificationClassSnapshot`, `ForwarderSnapshot`,
-`AccessRightsSnapshot`, `TagsSnapshot`, `ColorOutputSnapshot` and
-`AuditLogSnapshot`, and an Audit Log's `written_description()`, show what is
+`AccessRightsSnapshot`, `TagsSnapshot`, `ColorOutputSnapshot`,
+`LoadControlSnapshot` and `AuditLogSnapshot`, and an Audit Log's `written_description()`, show what is
 saved. `AuditLogSnapshot` gained the field: a struct literal of it now sets
 `description` (`None` for none).
 
@@ -6493,13 +6496,16 @@ build refuses one with it as an unknown version:
 - `RBNCLR03` (`snapshot::color::MAGIC_WITH_DESCRIPTION`): the Description
   between the header and version 2's body. Versions 1 to 3 all load, and
   the file's cap rises from 64 octets to 16,452;
-- the Audit Log's slot, schema version 4 of `RBALOG01`
-  (`snapshot::audit_log::VERSION_WITH_DESCRIPTION`, #2407): the Description,
-  its length in four octets and its UTF-8, after the completed receipts.
-  Versions 1 to 4 all load.
+- the Audit Log's slot: 0.16 wrote schema version 4 of `RBALOG01`
+  (`snapshot::audit_log::VERSION_WITH_DESCRIPTION`, #2407) for a snapshot
+  with a Description; this build writes version 5
+  (`snapshot::audit_log::VERSION_JOURNALED`, #2921) for every image, and
+  reads versions 1 to 5.
 
-Once a clear leaves no Description saved, the next save writes the older
-version again.
+A Load Control's file has a place for it in each version of its format.
+
+Once a clear leaves no Description saved, the next save of a one-file format
+writes the older version again. The logs and the Audit Log keep theirs.
 
 An endpoint node's server, a full server (#2617), keeps it the same way.
 
@@ -6992,10 +6998,10 @@ framing, through the shared `bacnet-encoding` codecs.
   Event_Parameters algorithm of the 2020 standard is modeled (#2090) and
   round-trips; a body under one of their tags that doesn't follow its form is
   refused with INVALID_DATA_TYPE, and a string in a character set the stack
-  can't convert with CHARACTER_SET_NOT_SUPPORTED. Only an alternative under
-  an unassigned tag (23 and up) is kept as opaque bytes. Omitted, deprecated
-  and reserved choices, or trailing bytes after a framed element, are
-  rejected. The server runs five of them (out-of-range, floating-limit,
+  can't convert with CHARACTER_SET_NOT_SUPPORTED. An alternative under a tag
+  the 2020 standard doesn't assign (7, deprecated; 12, reserved; 23 and up) is
+  kept as opaque bytes (#2483). The two choices left out on purpose (6 and
+  19), and trailing bytes after a framed element, are rejected. The server runs five of them (out-of-range, floating-limit,
   change-of-value, change-of-state and change-of-bitstring); the others
   are stored and served but produce no transition, and an unset
   Time_Delay_Normal reads back their time delay. Event_Parameters never set
@@ -7795,7 +7801,7 @@ covered by [the external-crate tests](../crates/bacnet-server/tests/event_enroll
 | `TrendLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
 | `TrendLogMultipleObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
 | `EventLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
-| `AuditLogObject` | `::new(instance, name, buffer_size, persistence)` |
+| `AuditLogObject` | `::new(instance, name, buffer_size, storage, lock)`, `::with_file(instance, name, buffer_size, base_path, lock)` |
 | `AuditReporterObject` | `::new(instance, name)` |
 
 `TrendLogObject::add_record`, `TrendLogMultipleObject::add_record`, and
@@ -13172,38 +13178,17 @@ whole under the existing local inclusion policy.
 use bacnet_services::audit::{
     AuditLogQueryAck, AuditLogQueryRequest, AuditNotificationRequest,
 };
-use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
-use bytes::BytesMut;
 
-let notification_request: AuditNotificationRequest = /* build typed request */;
-let mut service_data = BytesMut::new();
-notification_request.try_encode(&mut service_data)?;
-client.confirmed_request(
-    &mac,
-    ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-    &service_data,
-).await?;
+let notification: AuditNotificationRequest = /* build typed request */;
+client.confirmed_audit_notification(&mac, &notification).await?;
+client.unconfirmed_audit_notification(&mac, &notification).await?;
 
-client.unconfirmed_request(
-    &mac,
-    UnconfirmedServiceChoice::UNCONFIRMED_AUDIT_NOTIFICATION,
-    &service_data,
-).await?;
-
-let query_request: AuditLogQueryRequest = /* build typed request */;
-let mut query_data = BytesMut::new();
-query_request.try_encode(&mut query_data)?;
-let raw_ack = client.confirmed_request(
-    &mac,
-    ConfirmedServiceChoice::AUDIT_LOG_QUERY,
-    &query_data,
-).await?;
-let query_ack = AuditLogQueryAck::decode(&raw_ack)?;
+let query: AuditLogQueryRequest = /* build typed request */;
+let ack: AuditLogQueryAck = client.audit_log_query(&mac, &query).await?;
 ```
 
-These remain generic-client examples. The bundled server executes
-AuditLogQuery against the retained in-memory snapshot of an explicitly backed
-`AuditLogObject`, returning newest-first typed records through the existing
+The bundled server executes AuditLogQuery against the records an
+`AuditLogObject` retains, returning newest-first typed records through the existing
 ComplexACK segmentation path. ConfirmedAuditNotification and
 UnconfirmedAuditNotification receipt are available only when the server is
 configured with exactly one `audit_notification_sink` and a `ServerPolicy`
@@ -13214,7 +13199,7 @@ peer-reported payload; only the confirmed context has an invoke ID. Accepted
 lists merge or create records atomically through the sink's durable backend.
 For the built-in `AuditLogObject`, a successful confirmed receipt also stores
 its complete exact-request identity and Unix UTC completion timestamp in that
-same snapshot transaction. The 60-second / 256-entry receipt list survives a reopen;
+same journal transaction. The 60-second / 256-entry receipt list survives a reopen;
 retained duplicates are discarded before authorization without a SimpleACK
 replay. Entries expire at 60 seconds, and a stored future timestamp fails open
 rather than suppressing indefinitely. The general process-local confirmed-
