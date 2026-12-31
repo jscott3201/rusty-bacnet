@@ -798,6 +798,10 @@ Arguments:
 - `<TARGET>`: Target device. Required.
 - `<OBJECT>`: Object specifier (type:instance or type,instance). Required.
 
+Options:
+
+- `--profile <NAME>`: The profile whose transport sends it and whose audit log records it first. A File on a device whose Network Ports can't be read goes only with one, from a person at a terminal (#3130); transport flags are refused with it.
+
 ### bacnet time-sync
 
 Synchronize time with a device.
