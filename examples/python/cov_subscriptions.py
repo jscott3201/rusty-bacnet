@@ -53,7 +53,7 @@ async def main():
                 for v in notif.values:
                     pid = v["property_id"]
                     val = v["value"]
-                    print(f"    {pid}: {val.value if val else 'N/A'}")
+                    print(f"    {pid!r}: {val.value if val else 'N/A'}")
 
         listener = asyncio.create_task(listen_for_changes())
 

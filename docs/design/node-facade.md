@@ -534,9 +534,15 @@ constructor calls), the docs and the website pages, and
 `test_endpoint_stub_parity.py` becomes a node parity test. The flat
 `BACnetClient(...)` and `BACnetServer(...)` constructors take the same
 per-link classmethods in PR 13 (#2930), reusing the link keyword groups
-`BACnetNode` defines, so Python users see one grammar. #2930 says the enum
-model (six `IntEnum` types beside about 21 classes with `from_raw` and
-`to_raw`) is settled in that change too, so PR 13 carries it.
+`BACnetNode` defines, so Python users see one grammar.
+
+#2930 settled the enum model too, in a pull request of its own beside the
+constructors. All 21 Python enumerations are `enum.IntEnum` classes, built at
+import from the names in `bacnet-types` on one base; 15 of them were classes
+whose members weren't ints. An argument that takes one of the 15 still takes
+only a member of that class, and one that takes an enum or an int (`units`,
+`polarity`, an error class and code pair) refuses a member of another class.
+`docs/python-api.md`, "Enums", has the rules and the migration table.
 
 ## 9. Migration
 
@@ -677,7 +683,7 @@ depend on this note. Each PR is green alone.
 | 11 | Python `BACnetNode` (`.bip`, `.ipv6`, `.sc`, `.mstp`) beside the endpoint classes; `mutation_policy="read_only"`; `password_throttle` and the missing server keywords | nothing yet | 2, 5b, 10 |
 | 7 | a node on the router's one application port; `BACnetNode.router`; `application: bool`; the Python and website changes of §7 (Docs validation gate) | `into_application_ports`, `RouterApplicationPorts`, `application_transactions.rs`, the `Side` split; Python's two `application` strings and `BACnetServer(router=...)` | 5b, 11 |
 | 12 | Python tests, docs and website moved to `BACnetNode` | `BipEndpoint`, `ScEndpoint`, `MstpEndpoint`, `EndpointStatus` and their modules | 7 (both edit the stub and the router tests) |
-| 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods; the enum model | the flat constructors' link keywords and `transport=` | 12 |
+| 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods; in a second pull request, one enum shape: all 21 classes are `IntEnum` | the flat constructors' link keywords and `transport=`; the 15 enum classes that weren't ints | 12 |
 | 14a | #2928: `ClientBuilder<L>`, `ServerBuilder<L>`, `on_node()`, `ServiceBudgets`, the server's timers in `RequestSettings` with the two default changes, a node's TLS algorithms in its PICS ([request-settings.md](request-settings.md) §9); the per-link builders as wrappers | the link fields of `ClientConfig` and `ServerConfig`; the server's two timer fields; the seven budget fields; the old builders' own build paths; `SeatedServerBuilder`, `SeatedClientBuilder` | 13, 9c (#2929) |
 | 14b | callers and the counts harness moved to the new builders | `BipClientBuilder`, `Bip6ClientBuilder`, `ScClientBuilder`, `BipServerBuilder`, `ScServerBuilder`, the generic builders over a transport; every `bip_builder()`, `bip6_builder()`, `sc_builder()` and `generic_builder()` | 14a |
 

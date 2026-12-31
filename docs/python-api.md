@@ -1390,7 +1390,80 @@ used.
 
 ## Enums
 
-All enums have class-level named constants, plus `from_raw(int)` and `to_raw()` for raw access, and a `name` property: the constant's name (`EventState.HIGH_LIMIT.name == "HIGH_LIMIT"`), or `None` for a number without one (#2080). They support `==`, `hash()`, and `repr()`, and `copy.copy`, `copy.deepcopy` and `pickle`, which rebuild a value with `from_raw(value.to_raw())` (#1456). Six of them, `EngineeringUnits`, `ErrorClass`, `ErrorCode`, `RejectReason`, `AbortReason` and `Polarity`, are `enum.IntEnum` classes whose members are ints ([below](#intenum-classes)).
+All 21 enumerations are `enum.IntEnum` classes (#1816, #2580, #2930). A member
+is an `int`: it compares equal to its number, hashes like it and passes wherever
+an `int` does, so an enumerated value read from a device compares with the
+member that names it. The classes iterate, and `EventState["HIGH_LIMIT"]` looks a
+member up by name.
+
+```python
+value = await client.read_property(address, ai1, PropertyIdentifier.EVENT_STATE)
+if value.value == EventState.HIGH_LIMIT:            # value.value is a plain int
+    ...
+PropertyValue.enumerated(EventState.HIGH_LIMIT)     # the same as enumerated(3)
+[state.name for state in EventState]                # every named state
+```
+
+Every class also has `from_raw(int)` and `to_raw()`, and a member's `name` is the
+constant's name (`"HIGH_LIMIT"`). Members copy and pickle (#1456).
+
+**A value without a name**, such as a proprietary object type or error code, is a
+pseudo-member: `ObjectType(200)` and `ObjectType.from_raw(200)` give an
+`ObjectType` equal to 200 whose `name` is `None` and whose repr is
+`ObjectType(200)`. So whatever the number, an attribute documented as a class is
+an instance of it: an object identifier's type, a raised error's class, code and
+reason, the error pairs in read and audit results. Pseudo-members aren't cached:
+two `ErrorCode(300)` calls give equal values (`==` holds) but not the same object
+(`is` doesn't). Whether `300 in ErrorCode` is true depends on the Python version,
+so test a value with `ErrorCode(300)` or by comparing numbers instead. A number
+outside the field's range raises `ValueError`: 0 to 255 for `Segmentation` and
+the reject and abort reasons, 0 to 65535 for the error class and code, and 0 to
+4294967295 for the rest.
+
+**What an argument takes** depends on what it is for:
+
+| The argument is | It takes | It refuses with `TypeError` |
+|---|---|---|
+| an enum: an object type, a property, a state to set | a member of that class | a plain `int`, and a member of any other class |
+| an enum or a number: `units` (each of a Loop's five too), `polarity`, an `(ErrorClass, ErrorCode)` pair | a member of that class, or an `int` | a member of any other class: `units=ObjectType.DEVICE` isn't unit 8 |
+| a number: an instance, a priority, a bit mask | any `int`, so a member counts as its number: `1 << AuditOperation.WRITE` | |
+
+A `polarity=` argument other than NORMAL or REVERSE, negative included, raises
+`BacnetProtocolError` VALUE_OUT_OF_RANGE, as the object would.
+
+**Four things to know about members that are ints:**
+
+- `str()` and an f-string give the number, as for any `IntEnum`. For the name use
+  `.name`, or `!r`: `f"{ObjectType.DEVICE!r}"` is `ObjectType.DEVICE`.
+- A member whose number is 0 is false (`ObjectType.ANALOG_INPUT`,
+  `EventState.NORMAL`, `EnableDisable.ENABLE`). Test `is not None`, not truth.
+- Members of different classes are equal when their numbers are:
+  `ObjectType.DEVICE == PropertyIdentifier.ALL`. Don't mix classes as keys of one
+  dict or set.
+- Where a value is documented as a number (an event's `new_state`, a log
+  record's `notify_type`), it is a plain `int`: `EventState(n)` names it.
+
+```python
+ec = ErrorClass.PROPERTY            # == 2
+ev = ErrorCode.UNKNOWN_PROPERTY     # == 32
+server.add_analog_input(1, "Zone Temp", units=EngineeringUnits.DEGREES_FAHRENHEIT)
+assert ErrorCode.from_raw(300) == 300 and ErrorCode.from_raw(300).name is None
+```
+
+### Migration: one enum shape (#2930)
+
+`EngineeringUnits`, `ErrorClass`, `ErrorCode`, `RejectReason`, `AbortReason` and
+`Polarity` were `IntEnum` classes already. The other 15 were classes whose
+members weren't ints. **The first three rows raise no error**, so look for them:
+
+| Before | Now |
+|---|---|
+| `str(ObjectType.DEVICE)` and `f"{ObjectType.DEVICE}"` give `ObjectType.DEVICE` | `8`: use `.name` or `!r` |
+| every member is true | a member with number 0 is false: test `is not None` |
+| members of different classes are never equal, nor equal to an `int` | equal when their numbers are: don't mix classes as keys of one dict or set |
+| `from_raw` raises `OverflowError` out of range and `TypeError` for something that isn't a number | `ValueError` for both |
+| the repr of an unnamed value is `ObjectType.200` | `ObjectType(200)` |
+| `units=`, `polarity=` and error pairs take a member of any `IntEnum` class by its number, so a swapped `(ErrorCode, ErrorClass)` pair passes | `TypeError` for a member of another class |
 
 ### ObjectType
 
@@ -1398,8 +1471,8 @@ BACnet object types (u32). Constants include `ANALOG_INPUT`, `ANALOG_OUTPUT`, `A
 
 ```python
 ot = ObjectType.ANALOG_INPUT
-ot = ObjectType.from_raw(0)
-raw = ot.to_raw()  # 0
+ot = ObjectType(0)   # the same member
+ot == 0              # True
 ```
 
 ### PropertyIdentifier
@@ -1408,38 +1481,6 @@ BACnet property identifiers (u32). Constants include `PRESENT_VALUE`, `OBJECT_NA
 
 ```python
 pid = PropertyIdentifier.PRESENT_VALUE
-```
-
-### IntEnum classes
-
-`EngineeringUnits`, `ErrorClass`, `ErrorCode`, `RejectReason`,
-`AbortReason` and `Polarity` are `enum.IntEnum` classes (#1816, #2580). A
-member is an `int`: it compares equal to its number and hashes like it, so
-code that passes or compares plain ints keeps working. The `units=` and
-`polarity=` arguments of the object constructors and `set_polarity_local`
-take a member or an int, and a raised error's `error_class`, `error_code`
-and `reason` are members.
-
-A value without a name, such as a proprietary error code or unit, is a
-pseudo-member: `ErrorCode(300)` and `ErrorCode.from_raw(300)` give an
-`ErrorCode` equal to 300 whose `name` is `None` and whose repr is
-`ErrorCode(300)`. So a raised error's attributes, the error pairs in read
-and audit results, a trend log record's failure datum, a router cleanup
-failure's error fields and an SC `nak` event's class and code (#2025) are
-instances of their classes whatever the value. Pseudo-members aren't cached: two `ErrorCode(300)` calls give
-equal values (`==` holds) but not the same object (`is` doesn't). Whether
-`300 in ErrorCode` is true depends on the Python version, so test a value with
-`ErrorCode(300)` or by comparing numbers instead. A number outside the field's range (0 to 255 for the reasons, 0 to
-65535 for the error class and code) raises `ValueError`. A `polarity=`
-argument other than NORMAL or REVERSE, negative included, raises
-`BacnetProtocolError` VALUE_OUT_OF_RANGE instead, as the object would. `str()` of a member
-is its number, as for any `IntEnum`; `repr()` names it (`ErrorClass.PROPERTY`).
-
-```python
-ec = ErrorClass.PROPERTY            # == 2
-ev = ErrorCode.UNKNOWN_PROPERTY     # == 32
-server.add_analog_input(1, "Zone Temp", units=EngineeringUnits.DEGREES_FAHRENHEIT)
-assert ErrorCode.from_raw(300) == 300 and ErrorCode.from_raw(300).name is None
 ```
 
 ### EnableDisable
@@ -1476,7 +1517,7 @@ For `BACnetServer.set_reliability_local` (#2469). Constants: `NO_FAULT_DETECTED`
 
 ```python
 fault = Reliability.NO_SENSOR
-assert fault.to_raw() == 1
+assert fault == 1
 ```
 
 ### EventState
@@ -2272,12 +2313,12 @@ async for notification in notifications:
     if notification.kind == "object":
         print(notification.monitored_object_identifier)
         for v in notification.values:
-            print(f"  {v['property_id']}: {v['value']}")
+            print(f"  {v['property_id']!r}: {v['value']}")
     else:
         for obj in notification.objects:
             for v in obj["values"]:
                 print(f"  {obj['monitored_object_identifier']} "
-                      f"{v['property_id']}: {v['value']}")
+                      f"{v['property_id']!r}: {v['value']}")
 ```
 
 One that falls behind the client's COV channel loses the oldest
@@ -3478,10 +3519,10 @@ for obj in results:
     print(f"Object: {obj['object_id']}")
     for prop in obj['results']:
         if prop['value'] is not None:
-            print(f"  {prop['property_id']}: {prop['value'].value}")
+            print(f"  {prop['property_id']!r}: {prop['value'].value}")
         elif prop['error'] is not None:
             ec, ev = prop['error']
-            print(f"  {prop['property_id']}: ERROR {ec} {ev}")
+            print(f"  {prop['property_id']!r}: ERROR {ec} {ev}")
 ```
 
 Return format: `list[dict]` where each dict has:
@@ -3668,7 +3709,7 @@ async for notif in notifications:
         continue  # a CovNotificationMultiple
     print(f"Object {notif.monitored_object_identifier} changed:")
     for v in notif.values:
-        print(f"  {v['property_id']}: {v['value']}")
+        print(f"  {v['property_id']!r}: {v['value']}")
 ```
 
 ---
@@ -4779,7 +4820,7 @@ and `TO_NORMAL`.
 
 ```python
 for alarm in await client.get_alarm_summary("192.168.1.100:47808"):
-    print(alarm["object_id"], alarm["alarm_state"], alarm["acknowledged_transitions"].names)
+    print(alarm["object_id"], alarm["alarm_state"].name, alarm["acknowledged_transitions"].names)
 ```
 
 #### `get_enrollment_summary(address, acknowledgment_filter=AcknowledgmentFilter.ALL, event_state_filter=None, event_type_filter=None, min_priority=None, max_priority=None, notification_class_filter=None) -> list[dict]`
@@ -4958,8 +4999,8 @@ Audit request models before transport; the native client helpers remain the
 only service encoder, transaction coordinator, and strict query-ACK decoder.
 The mapping objects, wrapper values, and address string are not modified.
 
-`AuditOperation` is the one Audit runtime wrapper. Its named constants are the
-standard operations 0 through 15. `AuditOperation.from_raw()` remains lossless,
+`AuditOperation` is the one Audit runtime class. Its named members are the
+standard operations 0 through 15. `AuditOperation.from_raw()` takes any number,
 but request mappings accept only standard operations 0..15 or proprietary
 operations 32..63; reserved 16..31 and values above 63 are rejected.
 
@@ -5043,7 +5084,7 @@ ack = await client.audit_log_query_typed(
         "query_parameters": {
             "kind": "by_target",
             "target_device_identifier": ObjectIdentifier(ObjectType.DEVICE, 100),
-            "operations": 1 << AuditOperation.WRITE.to_raw(),
+            "operations": 1 << AuditOperation.WRITE,
             "successful_actions_only": 1,  # successes-only (was True pre-RB-02)
         },
         "requested_count": 100,
@@ -6324,7 +6365,7 @@ child.add_analog_value(1, "Writable target")
 child.configure_audit_recipient({"kind": "device", "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
 child.configure_audit_reporters([{
     "instance": 1, "audit_level": "audit_all",
-    "auditable_operations": 1 << AuditOperation.WRITE.to_raw(),
+    "auditable_operations": 1 << AuditOperation.WRITE,
     "issue_confirmed_notifications": True,
     "monitored_objects": [ObjectIdentifier(ObjectType.ANALOG_VALUE, 1)],
     "audit_priority_filter": 1 << 7,  # priority 8 only; omit for all priorities
@@ -6354,7 +6395,7 @@ child.add_device_binding(9, await parent.local_address())
   treats Present_Value writes as operational (suppressed), other property writes,
   implemented list/file writes and CREATE/DELETE as configuration operations.
 - `auditable_operations` is a required non-Boolean integer mask, not a list or
-  an operation ordinal: WRITE is `1 << AuditOperation.WRITE.to_raw()` (`2`).
+  an operation ordinal: WRITE is `1 << AuditOperation.WRITE` (`2`).
   Bits 0–15 are standard operations; bits 32–63 are preserved proprietary positions.
   Reserved bits 16–31 raise `ValueError`, and negatives and u64 overflow
   `OverflowError` (#1360); wrong types, including bool, raise `TypeError`. Accepting a bit does not implement its source.
@@ -8222,11 +8263,8 @@ The result is `EnableDisable.ENABLE` or `EnableDisable.DISABLE_INITIATION`,
 the same class `device_communication_control` takes. The server refuses the
 deprecated `DISABLE`, so `comm_state()` never returns it.
 
-- `EnableDisable` doesn't compare equal to an `int`, and it is truthy in both
-  states, so `if await server.comm_state():` can't tell them apart. Compare
-  with the constants; `state.to_raw()` gives the number.
-- Like every enum class here, it can be copied with `copy.copy` and
-  `copy.deepcopy` and pickled; each rebuilds the value with `from_raw`.
+`EnableDisable.ENABLE` is 0, so it is false and `DISABLE_INITIATION` is true.
+Compare with the members rather than test the state's truth.
 
 `comm_state()` raises `RuntimeError` before start and after stop.
 
@@ -8728,7 +8766,7 @@ async def client_example():
         for obj in results:
             for prop in obj["results"]:
                 if prop["value"]:
-                    print(f"  {prop['property_id']}: {prop['value'].value}")
+                    print(f"  {prop['property_id']!r}: {prop['value'].value}")
 
         # Subscribe to COV notifications
         await client.subscribe_cov(addr, 1, ai1, confirmed=True, lifetime=300)
@@ -8740,7 +8778,7 @@ async def client_example():
                 if notif.kind != "object":
                     continue  # a CovNotificationMultiple
                 for v in notif.values:
-                    print(f"COV: {v['property_id']} = {v['value']}")
+                    print(f"COV: {v['property_id']!r} = {v['value']}")
 
         listener = asyncio.create_task(listen())
         await asyncio.sleep(30)
@@ -9314,7 +9352,7 @@ node = BACnetNode.bip(
     audit_device_bindings=[(logger, "192.168.1.20:47808")])
 node.server.add_audit_reporter(
     1, "Source", audit_level="audit_all",
-    auditable_operations=1 << AuditOperation.WRITE.to_raw(),
+    auditable_operations=1 << AuditOperation.WRITE,
     issue_confirmed_notifications=True)
 ```
 
