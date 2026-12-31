@@ -2604,8 +2604,8 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   use is refused: without an SC port, on another link, on a silent node, a
   policy below 24, and a callable beside a `mutation_policy` that refuses
   every write. A second SC port at 24 is refused as it is added, since an
-  added object can't be removed. `ScEndpoint` stays at 23, with a message
-  that names `BACnetNode.sc`.
+  added object can't be removed. `ScEndpoint` stayed at 23, with a message
+  that named `BACnetNode.sc`, until #3192 removed it.
 - *Python reads the start's decision* with
   `BACnetServer.sc_port_activation()`, a dict; a node's server has it too.
 - *A port added late.* No publication reaches a port added to a database

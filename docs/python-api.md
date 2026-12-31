@@ -9515,7 +9515,10 @@ device to its peers**, so set them first:
 | `sc_hub=`, `sc_vmac=`, `sc_device_uuid=`, `mstp_mac=`, `mstp_baud=` and the like | the same without the prefix: `hub=`, `vmac=`, `device_uuid=`, `mac=`, `baud=` |
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server`: the same two objects across restarts |
-| `endpoint.add_*(...)`, `present_value=` among its keywords | `node.server.add_*(...)`, with the same keywords |
+| a client or server kept past `close()` raises `BacnetStateError` with `state` `"closed"`, for good | `"not_running"`, and it works again once the node restarts: change code that branches on `"closed"` |
+| `endpoint.add_*(...)`, `present_value=` among its keywords | `node.server.add_*(...)`, with the same keywords, except `add_audit_reporter` |
+| `add_audit_reporter(...)` needs `audit_level=` and `auditable_operations=` for every Reporter | only the Reporter `source_audit_reporter` names takes them, and needs them. Any other one given them, or `issue_confirmed_notifications=True`, is a `ValueError`: add it by instance and name alone |
+| `source_audit_reporter=` without a `mutation_policy`; a Reporter it names that was never added is a `BacnetError` at start | give `mutation_policy` `"read_only"`, `"deny_all"` or a callable: without one the constructor raises `ValueError`. The missing Reporter is a `ValueError` at start |
 | `endpoint.frames()`, `i_am_arrivals()`, `read_bdt()`, `read_fdt()`, `foreign_registration()`, `connection_events()`, `connection_status()`, `sc_peer_info()` | the same calls on `node.client` |
 | `status()`, an `EndpointStatus` | `status()`, a `NodeStatus` with the same keys |
 | the client's own `stop()` ends the client role alone | refused: the node stops both roles at `close()` |

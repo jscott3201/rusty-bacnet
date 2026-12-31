@@ -11,6 +11,11 @@
 //! future isn't done is still wanted, and a second one beside it is
 //! refused.
 //!
+//! The next read may take a cancelled read's late answer, since the
+//! transport matches an answer by peer and operation. That is harmless for a
+//! read, the same table from the same BBMD, and it is why the table writes
+//! are not given up this way: a success result names no operation.
+//!
 //! The done callbacks reach the kept reads through a [`Weak`]: a future
 //! that never completes holds its callback, and the callback must not keep
 //! the reads, and so the future itself, alive.

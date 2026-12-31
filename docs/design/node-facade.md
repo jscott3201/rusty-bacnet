@@ -576,8 +576,11 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | `ScEndpoint`'s `network_port_instance` default of 2 | 1, as on every link; pass 2 to keep it |
 | `max_apdu` default of 480 on `MstpEndpoint`, 1476 elsewhere | not given, the link's own limit: 480 on MS/TP, 1476 there with `extended_frames=True` and on the other links |
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
+| a client or server kept past `close()`: `state` `"closed"`, for good | `"not_running"`, and it works again once the node restarts |
 | `client.stop()` on an endpoint's client, then a fresh `await endpoint.client()` | RuntimeError; the node stops both roles |
 | `endpoint.add_*(...)` | `node.server.add_*(...)` |
+| `add_audit_reporter(...)` needs `audit_level=` and `auditable_operations=` for every Reporter | only for the Reporter `source_audit_reporter` names; any other one given them is a `ValueError` |
+| `source_audit_reporter=` without a `mutation_policy`; `BacnetError` at start for a Reporter never added | a `mutation_policy` that decides writes is required (`ValueError`); `ValueError` at start for the Reporter |
 | `present_value=` on `endpoint.add_*(...)` | the same keyword on `node.server.add_*(...)`, new on eight `BACnetServer` builders in PR 12 |
 | `endpoint.read_bdt(...)`, `.read_fdt(...)`, `.frames()`, `.i_am_arrivals()`, `.foreign_registration()` | the same call on `node.client` |
 | a cancelled `endpoint.read_bdt(...)` or `.read_fdt(...)` frees its request at once | the same on `node.client` and on a standalone `BACnetClient`, since PR 12 |
