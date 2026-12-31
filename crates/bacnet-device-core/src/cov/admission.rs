@@ -3,6 +3,7 @@
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
+use crate::counters::bump;
 use crate::cov::{CovRecipient, MultipleContextKey, SubscriberEndpoint};
 use bacnet_time::Instant;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
@@ -247,7 +248,7 @@ impl CovTable {
             .ok()
             .and_then(|count| self.generation.checked_add(count));
         let Some(last) = last else {
-            self.counts.subscriptions_rejected_capacity += 1;
+            bump(&mut self.counts.subscriptions_rejected_capacity);
             return Err(Error::protocol(
                 ErrorClass::RESOURCES,
                 ErrorCode::NO_SPACE_TO_ADD_LIST_ELEMENT,
@@ -305,7 +306,7 @@ impl CovTable {
                 if new_indefinite {
                     *self.peer_indefinite_counts.or_default(peer) += 1;
                 }
-                self.counts.subscriptions_created += 1;
+                bump(&mut self.counts.subscriptions_created);
             }
         }
         snapshot
@@ -325,7 +326,7 @@ impl CovTable {
         // that takes none answers that the lifetime is outside the range it
         // supports, the code Clause 13.14.1.3.1 gives (#2317).
         if is_indefinite && !self.policy.allow_indefinite_subscriptions {
-            self.counts.subscriptions_rejected_indefinite += 1;
+            bump(&mut self.counts.subscriptions_rejected_indefinite);
             return Err(Error::protocol(
                 ErrorClass::SERVICES,
                 ErrorCode::VALUE_OUT_OF_RANGE,
@@ -368,7 +369,7 @@ impl CovTable {
             debug_assert!(self.policy.allow_indefinite_subscriptions);
             let current_indefinite = self.peer_indefinite_counts.get(peer).copied().unwrap_or(0);
             if current_indefinite + new_indefinite > self.policy.max_indefinite_per_peer {
-                self.counts.subscriptions_rejected_indefinite += 1;
+                bump(&mut self.counts.subscriptions_rejected_indefinite);
                 return Err(Error::protocol(
                     ErrorClass::RESOURCES,
                     ErrorCode::NO_SPACE_TO_ADD_LIST_ELEMENT,
@@ -414,8 +415,8 @@ impl CovTable {
     /// Count a refusal at `cap` and build its error.
     fn refuse_new(&mut self, cap: Cap) -> Error {
         match cap {
-            Cap::Peer => self.counts.subscriptions_rejected_quota += 1,
-            Cap::Table => self.counts.subscriptions_rejected_capacity += 1,
+            Cap::Peer => bump(&mut self.counts.subscriptions_rejected_quota),
+            Cap::Table => bump(&mut self.counts.subscriptions_rejected_capacity),
         }
         Error::protocol(
             ErrorClass::RESOURCES,

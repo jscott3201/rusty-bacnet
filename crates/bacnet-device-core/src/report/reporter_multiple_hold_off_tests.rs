@@ -233,3 +233,23 @@ fn a_context_made_again_in_a_hold_off_starts_without_the_hold_off() {
     let (at, _, _) = device.next_report();
     assert_eq!(at, secs(1 + DELAY), "the backstop, on time");
 }
+
+/// The clock rule (#2999) on the COV-multiple path: a part reported unsent
+/// with an early stamp waits the context's whole Max_Notification_Delay
+/// from the latest time.
+#[test]
+fn an_unsent_part_stamped_early_waits_its_delay_from_the_latest_time() {
+    let mut device = Device::new(OutboxLimits::default());
+    let objects = [(ai(), false), (ai2(), false)];
+    // Two parts to a 50-octet subscriber.
+    device.subscribe_delayed(1, false, &objects, (50, DELAY as u32), secs(100));
+    let (first, _) = device.pop(secs(100)).expect("the first part");
+    device
+        .reporter
+        .delivered(first.token, Delivery::Sent, &mut device.ids, secs(100));
+    let (second, _) = device.pop(secs(100)).expect("the second part");
+    device
+        .reporter
+        .delivered(second.token, Delivery::NotSent, &mut device.ids, secs(0));
+    assert_eq!(device.reporter.next_deadline(), Some(secs(100 + DELAY)));
+}

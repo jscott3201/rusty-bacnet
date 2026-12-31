@@ -497,17 +497,17 @@ pub struct TimedHistories {
 }
 
 /// What the histories counted since their host last took the counts
-/// ([`TimedHistories::take_counts`]).
+/// ([`TimedHistories::take_counts`]). Each count saturates between takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TimedCounts {
     /// Pending timestamped changes discarded while their reference stayed
     /// subscribed: evicted on overflow of the context's bound, superseded by
     /// a newer delivered change, or, once per change, losing a value too
     /// large for any notification to the subscriber.
-    pub changes_dropped: u64,
+    pub changes_dropped: u32,
     /// Untimestamped references a report left out because their values alone
     /// exceed one notification to the subscriber (#1066).
-    pub untimed_oversized: u64,
+    pub untimed_oversized: u32,
 }
 
 impl TimedHistories {
@@ -533,7 +533,9 @@ impl TimedHistories {
         }
     }
 
-    /// What was counted since the last call.
+    /// What was counted since the last call; the counts then start again
+    /// from zero.
+    #[must_use = "the counts are gone once taken; add them to your totals"]
     pub fn take_counts(&mut self) -> TimedCounts {
         core::mem::take(&mut self.counts)
     }

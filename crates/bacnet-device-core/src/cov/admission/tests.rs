@@ -55,6 +55,18 @@ fn an_indefinite_subscription_the_policy_refuses_is_out_of_range() {
     );
 }
 
+/// The table's counts are drained: taken once, then zero, and a count at
+/// the maximum stays there until taken.
+#[test]
+fn the_counts_are_taken_once_and_stay_at_the_maximum_until_then() {
+    let mut table = CovTable::new(CovPolicy::default());
+    table.counts.subscriptions_created = u32::MAX;
+    table.subscribe(indefinite(1), Instant::ZERO).unwrap();
+    assert_eq!(table.take_counts().subscriptions_created, u32::MAX);
+    assert_eq!(table.take_counts(), CovCounters::default(), "taken once");
+    assert_eq!(table.len(), 1, "the live count is the table's length");
+}
+
 /// The per-peer indefinite cap is a resource limit.
 #[test]
 fn the_per_peer_indefinite_cap_has_no_space() {

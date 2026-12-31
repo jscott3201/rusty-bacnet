@@ -18,11 +18,12 @@ use super::confirmed::ConfirmedTable;
 use super::outbox::Outbox;
 use super::{InvokeIds, NotifyService, ReportConfig, ReporterCounters};
 use crate::clock::{Basis, DeviceClock, Zone};
+use crate::counters::bump;
 use crate::cov::active::ActiveCovOverlay;
 use crate::cov::life_safety::{LifeSafetyCovSnapshots, is_life_safety_object};
 use crate::cov::{
-    CovCounters, CovNotificationKind, CovReport, CovSubscriptionKey, CovSubscriptionSnapshot,
-    CovTable, Delivery, Evaluation, EventBudget, FlightTiming, SubscriberEndpoint, Token, evaluate,
+    CovNotificationKind, CovReport, CovSubscriptionKey, CovSubscriptionSnapshot, CovTable,
+    Delivery, Evaluation, EventBudget, FlightTiming, SubscriberEndpoint, Token, evaluate,
 };
 use crate::reply::{self, SEGMENTED, emit};
 use crate::responder::{Access, Inbound, Outcome, Responder, Written};
@@ -63,6 +64,12 @@ pub use local::LocalValue;
 /// [`next_deadline`](Self::next_deadline) comes ([`on_deadline`](Self::on_deadline)).
 /// It sends what [`pop`](Self::pop) hands out, and reports how each send
 /// ended ([`delivered`](Self::delivered)).
+///
+/// A `now` earlier than the latest one passed in is taken as that latest
+/// one by every call, so a clock that steps back holds the reporter's
+/// lifetimes, timeouts and deadlines still until it catches up. Meanwhile an
+/// event's recipient windows are judged at that latest time, so they run
+/// ahead of the Device's Local_Time, which reads the host's clock as it is.
 #[derive(Debug)]
 pub struct Reporter {
     responder: Responder,
@@ -99,7 +106,7 @@ pub struct Reporter {
     /// Life Safety values the host captured before changing them.
     snapshots: LifeSafetyCovSnapshots,
     counters: ReporterCounters,
-    /// The latest `now` the host gave.
+    /// The latest `now` the host gave ([`observe_time`](Self::observe_time)).
     last: Instant,
     /// The COV-multiple path: its timestamped histories, and the reports
     /// going out.
@@ -202,6 +209,15 @@ impl Reporter {
         self.responder.set_zone(db, zone)
     }
 
+    /// The time a call given `now` runs at, noted as the latest: `now`, or
+    /// the latest one seen when that is later. Every entry point that takes
+    /// a `now` and may change something calls it first and goes on with what
+    /// it returns.
+    fn observe_time(&mut self, now: Instant) -> Instant {
+        self.last = self.last.max(now);
+        self.last
+    }
+
     /// Run `request` from `peer` against `db`, writing any answer to `out`
     /// for the host to send before anything [`pop`](Self::pop) hands out.
     ///
@@ -222,7 +238,7 @@ impl Reporter {
         now: Instant,
         out: &mut BytesMut,
     ) -> Written {
-        self.last = now;
+        let now = self.observe_time(now);
         let apdu = request.apdu.clone();
         #[cfg(feature = "event-reporting")]
         if let Some(written) = self.event_service(db, &request, now, out) {
@@ -280,7 +296,7 @@ impl Reporter {
     /// object's intrinsic reporting is evaluated first, as after a write,
     /// and its event notifications queued ahead of the COV ones.
     pub fn changed(&mut self, db: &mut ObjectDatabase, objects: &[ObjectIdentifier], now: Instant) {
-        self.last = now;
+        let now = self.observe_time(now);
         let snapshots = core::mem::take(&mut self.snapshots);
         self.after_change(db, objects, &snapshots, Tail::Host, now);
     }
@@ -370,7 +386,7 @@ impl Reporter {
         ids: &mut dyn InvokeIds,
         now: Instant,
     ) -> bool {
-        self.last = now;
+        let now = self.observe_time(now);
         self.release(ids);
         let ours = |service| {
             service == NotifyService::Cov.confirmed()
@@ -424,6 +440,7 @@ impl Reporter {
     /// and look again at the
     /// references owed one.
     pub fn on_deadline(&mut self, db: &mut ObjectDatabase, ids: &mut dyn InvokeIds, now: Instant) {
+        let now = self.observe_time(now);
         self.expire_and_time_out(ids, now);
         #[cfg(feature = "event-reporting")]
         self.event_deadline(db, now);
@@ -449,6 +466,7 @@ impl Reporter {
                 "the event path's deadlines need on_deadline",
             ));
         }
+        let now = self.observe_time(now);
         self.expire_and_time_out(ids, now);
         self.look_owed(db, now);
         Ok(())
@@ -457,7 +475,6 @@ impl Reporter {
     /// Expire lifetimes and abandoned reports, and time out unanswered
     /// notifications, at `now`.
     fn expire_and_time_out(&mut self, ids: &mut dyn InvokeIds, now: Instant) {
-        self.last = now;
         self.release(ids);
         self.table.expire(now);
         self.settle();
@@ -525,7 +542,7 @@ impl Reporter {
         ids: &mut dyn InvokeIds,
         now: Instant,
     ) {
-        self.last = now;
+        let now = self.observe_time(now);
         self.release(ids);
         if self.confirmed.holds(token) {
             if outcome == Delivery::Sent {
@@ -556,20 +573,32 @@ impl Reporter {
     /// the host runs itself. Without the `cov-multiple` feature
     /// Active_COV_Multiple_Subscriptions is the Device's own: the reporter
     /// then runs no SubscribeCOVPropertyMultiple, so its table holds no
-    /// reference that list would show.
+    /// reference that list would show. It stores no time, but a `now`
+    /// before the latest one given is read as that one here too.
     pub fn overlay<'a>(
         &'a self,
         db: &'a ObjectDatabase,
         now: Instant,
     ) -> ActiveCovOverlay<'a, { cfg!(feature = "cov-multiple") }> {
-        ActiveCovOverlay::new(&self.table, db, self.device, now)
+        ActiveCovOverlay::new(&self.table, db, self.device, now.max(self.last))
     }
 
-    /// What this reporter has counted.
+    /// The counts since the counters were last taken, which then start
+    /// again from zero: add them to your own totals, as wide as you need.
+    /// Each is a `u32` that saturates between takes.
+    #[must_use = "the counts are gone once taken; add them to your totals"]
+    pub fn take_counters(&mut self) -> ReporterCounters {
+        core::mem::take(&mut self.counters)
+    }
+
+    /// The counts since the counters were last taken, as
+    /// [`take_counters`](Self::take_counters) would return them, without
+    /// taking them: for a look between takes. A reporter whose counters are
+    /// never taken counts from its start. The live subscriptions are
+    /// [`table`](Self::table)`().len()`.
+    #[must_use]
     pub fn counters(&self) -> ReporterCounters {
-        let mut counters = self.counters.clone();
-        counters.cov.subscriptions_active = self.table.len() as u64;
-        counters
+        self.counters
     }
 
     /// SubscribeCOV or SubscribeCOVProperty: the reply, then the first
@@ -768,7 +797,7 @@ impl Reporter {
         }
         for (key, hopeless) in refused {
             if hopeless {
-                self.counters.owed += 1;
+                bump(&mut self.counters.owed);
             } else {
                 self.owe(key);
             }
@@ -814,7 +843,7 @@ impl Reporter {
     /// nothing to report.
     fn owe(&mut self, key: CovSubscriptionKey) {
         if !self.owed.contains(&key) {
-            self.counters.owed += 1;
+            bump(&mut self.counters.owed);
             self.owed.push(key);
         }
     }
@@ -823,7 +852,7 @@ impl Reporter {
     /// notification's end is only counted: nothing waits on it.
     fn end_confirmed(&mut self, token: Token, outcome: Delivery, now: Instant) {
         if outcome == Delivery::Failed {
-            self.counters.failed += 1;
+            bump(&mut self.counters.failed);
         }
         if token.is_event() {
             return;
@@ -854,7 +883,7 @@ impl Reporter {
     /// SubscribeCOVPropertyMultiple service, which does that itself.
     fn settle_after(&mut self, follow: bool) {
         let counts = self.table.take_counts();
-        add(&mut self.counters.cov, &counts);
+        self.counters.cov.add(&counts);
         let fenced = self.table.take_fenced();
         #[cfg(feature = "cov-multiple")]
         self.settle_multiple(&fenced, follow);
@@ -939,17 +968,6 @@ enum Tail {
     /// distributed already.
     #[cfg(feature = "event-reporting")]
     Committed,
-}
-
-/// Add `counts`, one table mutation's, to the running `total`.
-fn add(total: &mut CovCounters, counts: &CovCounters) {
-    total.subscriptions_created += counts.subscriptions_created;
-    total.subscriptions_cancelled += counts.subscriptions_cancelled;
-    total.subscriptions_purged += counts.subscriptions_purged;
-    total.subscriptions_rejected_quota += counts.subscriptions_rejected_quota;
-    total.subscriptions_rejected_capacity += counts.subscriptions_rejected_capacity;
-    total.subscriptions_rejected_indefinite += counts.subscriptions_rejected_indefinite;
-    total.notifications_throttled_fanout += counts.notifications_throttled_fanout;
 }
 
 /// Captures each Life Safety object a write is about to change.

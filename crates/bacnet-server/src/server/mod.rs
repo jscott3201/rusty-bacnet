@@ -63,11 +63,10 @@ use crate::audit_notification::{
     AuditNotificationAuthorizationContext, MAX_AUDIT_NOTIFICATION_BYTES, MAX_AUDIT_NOTIFICATIONS,
     UnconfirmedAuditNotificationAuthorizationContext,
 };
-use crate::cov::CovSubscriptionTable;
+use crate::cov::{CovCounters, CovSubscriptionTable};
 use crate::life_safety::LifeSafetyOperationAuthorizationContext;
 use crate::{handlers, runtime_clock};
-use bacnet_device_core::cov::CovNotificationKind;
-use bacnet_device_core::cov::{CovCounters, CovPolicy};
+use bacnet_device_core::cov::{CovNotificationKind, CovPolicy};
 use bacnet_device_core::cov::{CovSubscription, CovSubscriptionSnapshot};
 use bacnet_device_core::event::GetEventInformationBudget;
 use bacnet_network::router_learning::{RouterLearning, RouterReports};
