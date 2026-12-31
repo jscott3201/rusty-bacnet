@@ -12,7 +12,7 @@ RECIPIENT = {
 
 
 def target_audit_server(instance):
-    server = rb.BACnetServer(instance, interface="127.0.0.1", port=0)
+    server = rb.BACnetServer.bip(instance, interface="127.0.0.1", port=0)
     server.add_audit_reporter(1, "reporter")
     server.configure_audit_reporters([
         {"instance": 1, "audit_level": "audit_all", "auditable_operations": 0,
@@ -48,8 +48,8 @@ class DeviceAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     address = await server.local_address()
                     device = rb.ObjectIdentifier(rb.ObjectType.DEVICE, instance)
-                    async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                               apdu_timeout_ms=1000) as client:
+                    async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                                   apdu_timeout_ms=1000) as client:
                         self.assertEqual(
                             await client.read_property(address, device, P.AUDIT_LEVEL), level)
                         self.assertEqual(
@@ -59,13 +59,13 @@ class DeviceAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
                     await server.stop()
 
     async def test_a_device_without_target_audit_serves_neither(self):
-        server = rb.BACnetServer(8145, interface="127.0.0.1", port=0)
+        server = rb.BACnetServer.bip(8145, interface="127.0.0.1", port=0)
         await server.start()
         try:
             address = await server.local_address()
             device = rb.ObjectIdentifier(rb.ObjectType.DEVICE, 8145)
-            async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                       apdu_timeout_ms=1000) as client:
+            async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                           apdu_timeout_ms=1000) as client:
                 for prop in (P.AUDIT_LEVEL, P.AUDITABLE_OPERATIONS):
                     with self.subTest(property=prop):
                         with self.assertRaises(rb.BacnetProtocolError) as caught:

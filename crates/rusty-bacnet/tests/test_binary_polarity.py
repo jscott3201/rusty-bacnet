@@ -50,7 +50,7 @@ def stub_methods() -> dict[str, ast.FunctionDef]:
 
 
 def make_server() -> BACnetServer:
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=503_080,
         device_name="Binary Polarity Test",
         interface="127.0.0.1",
@@ -146,7 +146,7 @@ class BinaryPolarityTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1",
                 port=0,
                 broadcast_address="127.0.0.1",

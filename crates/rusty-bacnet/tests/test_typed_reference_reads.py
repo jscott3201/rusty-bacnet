@@ -16,8 +16,8 @@ TREND = ObjectIdentifier(O.TREND_LOG, 1)
 
 class NativeReferenceReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_unset_trend_log_reads_as_one_typed_property_reference(self):
-        server = BACnetServer(9499, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(9499, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_trend_log(1, "Log")
         await server.start()
         try:
@@ -168,8 +168,8 @@ class PeerReferenceReadTests(unittest.IsolatedAsyncioTestCase):
 
 @asynccontextmanager
 async def native_server():
-    server = BACnetServer(9499, interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(9499, interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_analog_input(7, "Input", present_value=21.5)
     server.add_trend_log(1, "Log")
     server.add_averaging(1, "Average")
@@ -179,7 +179,7 @@ async def native_server():
     server.add_escalator(1, "Escalator")
     await server.start()
     try:
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             yield server, client, await server.local_address()
     finally:
         await server.stop()

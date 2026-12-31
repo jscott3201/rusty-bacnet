@@ -39,12 +39,12 @@ OPEN_PERIOD = ((255, 255, 255, 255), (255, 255, 255, 255))
 
 @asynccontextmanager
 async def running(build):
-    server = BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
     server.add_analog_value(1, "Setpoint")
     build(server)
     await server.start()
     try:
-        async with BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             yield server, client, await server.local_address()
     finally:
         await server.stop()
@@ -147,7 +147,7 @@ class TypedConstructionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second, first)
 
     def test_shapes_are_checked_and_the_objects_refuse_what_bacnet_does_not_allow(self):
-        server = BACnetServer(DEVICE, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0)
         for keywords, error in [
             ({"weekly_schedule": [[]] * 6}, ValueError),
             ({"weekly_schedule": "week"}, TypeError),

@@ -27,7 +27,7 @@ def make_node(device_instance: int, device_name: str, port: int) -> BACnetNode:
         port=port,
         broadcast_address="127.255.255.255",
         # By default any peer may write to a node and set its clock, as with
-        # BACnetServer(). These two keep its peers to reading.
+        # BACnetServer. These two keep its peers to reading.
         mutation_policy="read_only",
         time_sync_policy={"enabled": False},
     )

@@ -74,7 +74,7 @@ from rusty_bacnet import BACnetServer
 
 
 async def main():
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Local BACnet lab",
         interface="127.0.0.1",

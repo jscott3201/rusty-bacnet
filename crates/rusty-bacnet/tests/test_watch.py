@@ -72,13 +72,13 @@ GUIDE = Path(__file__).resolve().parents[3] / "website/src/content/docs/guides/o
 def client(**keywords) -> BACnetClient:
     defaults = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                 "apdu_timeout_ms": 1000}
-    return BACnetClient(**{**defaults, **keywords})
+    return BACnetClient.bip(**{**defaults, **keywords})
 
 
 async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
     """A device with two analog inputs, AI 1 reading ``value``."""
-    server = BACnetServer(instance, f"Watched {instance}", interface="127.0.0.1", port=0,
-                          broadcast_address="127.0.0.1")
+    server = BACnetServer.bip(instance, device_name=f"Watched {instance}", interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
     server.add_analog_input(1, "Zone Temp", EngineeringUnits.DEGREES_CELSIUS, value)
     server.add_analog_input(2, "Supply Temp", EngineeringUnits.DEGREES_CELSIUS, 12.0)
     await server.start()
@@ -910,7 +910,7 @@ class ArgumentTests(Lab):
         c = client()
         self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms, c.watch_subscribe),
                          (300_000, 10_000, True))
-        parameters = inspect.signature(BACnetClient).parameters
+        parameters = inspect.signature(BACnetClient.bip).parameters
         self.assertEqual([parameters[name].default for name in
                           ("watch_lifetime_ms", "watch_poll_interval_ms", "watch_subscribe")],
                          [300_000, 10_000, True])

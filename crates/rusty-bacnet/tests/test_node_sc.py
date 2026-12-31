@@ -2,7 +2,7 @@
 connection, through a hub of the test's own.
 
 A BACnet/SC client on the same hub is the peer. The server is
-``BACnetServer()``'s: a peer's write is taken by default and denied under
+``BACnetServer.bip()``'s: a peer's write is taken by default and denied under
 ``mutation_policy="read_only"``. The link dials at each start, so a start
 that is cancelled, or that ``close()`` meets, while it waits for the hub
 gives the objects back.

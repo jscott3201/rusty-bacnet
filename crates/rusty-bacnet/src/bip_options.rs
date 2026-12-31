@@ -1,4 +1,4 @@
-//! Constructor checks for B/IP-only options, and the B/IP mode options
+//! The value classes of the B/IP options and their checks: the mode options
 //! (`bbmd=` and `foreign_device=`, #938; B/IPv6 `foreign_device=`, #1941).
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
@@ -13,29 +13,6 @@ use bacnet_transport::bip6::{Bip6ForeignBbmd, Bip6ForeignDeviceConfig};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-
-/// `share_port_by_address` (#1538) binds a B/IP interface address, so it
-/// means nothing on another transport: refuse the keyword `name` there
-/// rather than ignore it.
-pub(crate) fn only_on_bip(name: &str, set: bool, transport: &str) -> PyResult<()> {
-    if set && transport != "bip" {
-        return Err(PyValueError::new_err(format!(
-            "{name} applies only to transport='bip'"
-        )));
-    }
-    Ok(())
-}
-
-/// `share_wildcard_port` shares a B/IP port (#2366) or a B/IPv6 one
-/// (#2385): refuse it on any other transport rather than ignore it.
-pub(crate) fn share_wildcard_port(set: bool, transport: &str) -> PyResult<()> {
-    if set && !matches!(transport, "bip" | "ipv6") {
-        return Err(PyValueError::new_err(
-            "share_wildcard_port applies only to transport='bip' and transport='ipv6'",
-        ));
-    }
-    Ok(())
-}
 
 /// The shortest renewal interval, in seconds: the transport's pacing floor.
 const MIN_RENEWAL_SECS: f64 = 0.1;
@@ -444,11 +421,10 @@ pub(crate) fn interface_ipv4(py: Python<'_>, interface: &str) -> PyResult<Ipv4Ad
         .map_err(|error| PyValueError::new_err(format!("invalid interface: {error}")))
 }
 
-/// The group the `multicast=` keyword asks for: only on B/IP, with an
-/// explicit interface, and not for a foreign device. A BBMD with a group
+/// The group the `multicast=` keyword asks for: only with an explicit
+/// interface, and not for a foreign device. A BBMD with a group
 /// serves it (Annex J.8.3).
 pub(crate) fn bip_multicast(
-    transport: &str,
     interface: Ipv4Addr,
     port: u16,
     share_port_by_address: bool,
@@ -458,11 +434,6 @@ pub(crate) fn bip_multicast(
     let Some(multicast) = multicast else {
         return Ok(None);
     };
-    if transport != "bip" {
-        return Err(PyValueError::new_err(
-            "multicast applies only to transport='bip'",
-        ));
-    }
     if matches!(mode, BipMode::Foreign(_)) {
         return Err(PyValueError::new_err(
             "multicast can't be combined with foreign_device: a foreign device broadcasts \
@@ -488,74 +459,41 @@ pub(crate) fn bip_multicast(
     Ok(Some(multicast.multicast))
 }
 
-/// The modes the `bbmd=` and `foreign_device=` keywords ask for.
-pub(crate) struct IpModes {
-    /// The B/IP mode: normal unless the transport is B/IP.
-    pub(crate) bip: BipMode,
-    /// A B/IPv6 foreign-device registration (#1941).
-    pub(crate) bip6_foreign: Option<Bip6ForeignDeviceConfig>,
-}
-
-/// The modes the `bbmd=` and `foreign_device=` keywords ask for: one of
-/// them at most; `bbmd` only on B/IP, and `foreign_device` on B/IP or
-/// B/IPv6 with a BBMD of the transport's family.
-pub(crate) fn ip_modes(
-    transport: &str,
+/// The mode the `bbmd=` and `foreign_device=` keywords of a B/IP link or
+/// router port ask for: one of them at most, and a foreign device's BBMD an
+/// IPv4 one.
+pub(crate) fn bip_mode(
     bbmd: Option<PyRef<'_, PyBbmd>>,
     foreign_device: Option<PyRef<'_, PyForeignDevice>>,
-) -> PyResult<IpModes> {
-    if bbmd.is_some() && transport != "bip" {
-        return Err(PyValueError::new_err(
-            "bbmd applies only to transport='bip'",
-        ));
-    }
-    if foreign_device.is_some() && !matches!(transport, "bip" | "ipv6") {
-        return Err(PyValueError::new_err(
-            "foreign_device applies only to transport='bip' or 'ipv6'",
-        ));
-    }
-    let bip = match (bbmd, foreign_device) {
-        (Some(_), Some(_)) => {
-            return Err(PyValueError::new_err(
-                "bbmd and foreign_device are mutually exclusive: a B/IP node can't be both",
-            ));
-        }
-        (Some(bbmd), None) => BipMode::Bbmd(bbmd.options.clone()),
-        (None, Some(foreign)) => match (&foreign.registration, transport) {
-            (Registration::Bip(config), "bip") => BipMode::Foreign(config.clone()),
-            (Registration::Bip6(config), "ipv6") => {
-                return Ok(IpModes {
-                    bip: BipMode::Normal,
-                    bip6_foreign: Some(config.clone()),
-                });
-            }
-            // A host name serves either transport (#2365).
-            (Registration::Bip(config), _) if config.bbmd.address().is_none() => {
-                return Ok(IpModes {
-                    bip: BipMode::Normal,
-                    bip6_foreign: Some(bip6_named(config)?),
-                });
-            }
-            (Registration::Bip(_), _) => {
-                return Err(PyValueError::new_err(format!(
-                    "transport='ipv6' needs a B/IPv6 BBMD ('ip', '[ip]:port' or a host name), \
-                     not {}",
-                    foreign.bbmd()
-                )));
-            }
-            (Registration::Bip6(_), _) => {
-                return Err(PyValueError::new_err(format!(
-                    "transport='bip' needs an IPv4 BBMD ('ip' or 'ip:port'), not {}",
-                    foreign.bbmd()
-                )));
-            }
+) -> PyResult<BipMode> {
+    match (bbmd, foreign_device) {
+        (Some(_), Some(_)) => Err(PyValueError::new_err(
+            "bbmd and foreign_device are mutually exclusive: a B/IP link can't be both",
+        )),
+        (Some(bbmd), None) => Ok(BipMode::Bbmd(bbmd.options.clone())),
+        (None, Some(foreign)) => match &foreign.registration {
+            Registration::Bip(config) => Ok(BipMode::Foreign(config.clone())),
+            Registration::Bip6(_) => Err(PyValueError::new_err(format!(
+                "a B/IP link needs an IPv4 BBMD ('ip' or 'ip:port'), not {}",
+                foreign.bbmd()
+            ))),
         },
-        (None, None) => BipMode::Normal,
-    };
-    Ok(IpModes {
-        bip,
-        bip6_foreign: None,
-    })
+        (None, None) => Ok(BipMode::Normal),
+    }
+}
+
+/// The registration the `foreign_device=` keyword of a B/IPv6 link asks for
+/// (#1941): with a B/IPv6 BBMD, or one named by a host name, which serves
+/// either link (#2365).
+pub(crate) fn bip6_foreign(foreign: &PyForeignDevice) -> PyResult<Bip6ForeignDeviceConfig> {
+    match &foreign.registration {
+        Registration::Bip6(config) => Ok(config.clone()),
+        Registration::Bip(config) if config.bbmd.address().is_none() => bip6_named(config),
+        Registration::Bip(_) => Err(PyValueError::new_err(format!(
+            "a B/IPv6 link needs a B/IPv6 BBMD ('ip', '[ip]:port' or a host name), not {}",
+            foreign.bbmd()
+        ))),
+    }
 }
 
 /// A `ForeignDevice` naming its BBMD by host name, for a B/IPv6 owner
@@ -577,16 +515,6 @@ fn bip6_named(config: &ForeignDeviceConfig) -> PyResult<Bip6ForeignDeviceConfig>
         },
         ttl: config.ttl,
     })
-}
-
-/// The B/IP mode for a B/IP-only owner (a node or a router port): see
-/// [`ip_modes`].
-pub(crate) fn bip_mode(
-    transport: &str,
-    bbmd: Option<PyRef<'_, PyBbmd>>,
-    foreign_device: Option<PyRef<'_, PyForeignDevice>>,
-) -> PyResult<BipMode> {
-    ip_modes(transport, bbmd, foreign_device).map(|modes| modes.bip)
 }
 
 /// The NAT setting the `nat_global_address` and `nat_private_ranges`

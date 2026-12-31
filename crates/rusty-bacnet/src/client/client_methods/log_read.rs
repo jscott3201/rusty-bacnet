@@ -25,7 +25,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let request = crate::read_range::request(
             &object_id,
             &property_id,
@@ -73,7 +73,7 @@ impl BACnetClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let address = routed::Address::of(address)?;
         let inner = self.inner.clone();
-        let peers = PeerAddresses::for_transport(&self.transport_type);
+        let peers = PeerAddresses::for_transport(self.transport_type);
         let (log, cursor) = crate::log_records::page_request(&object_id, cursor.as_ref())?;
 
         crate::py_async::future_into_py(py, async move {

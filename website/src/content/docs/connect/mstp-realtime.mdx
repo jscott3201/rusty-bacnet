@@ -35,7 +35,7 @@ Two settings shape how fast the token goes round:
 - **Max_Master** is the highest address a master polls when it looks for other masters. Each master periodically polls the addresses between itself and the next master, and every poll to an empty address costs a wait. Number the masters closely, without large gaps, and set Max_Master to the highest master's address. A master whose address is above the others' Max_Master is never polled, so it never joins the ring.
 - **Max_Info_Frames** is how many frames a station sends each time it holds the token. With 1, the default, a station sends one frame per token rotation, however many it has waiting. A router or a busy supervisor may need more; every frame it sends lengthens the rotation for everyone else.
 
-The CLI takes them as `--mstp-max-master` (default 127) and `--mstp-max-info-frames` (default 1, up to 255), and Python as `mstp_max_master` and `mstp_max_info_frames`. The [receive-only monitor](#diagnose-with-the-receive-only-monitor) shows each master's Max_Master as its polls reveal it and flags one that leaves a station out.
+The CLI takes them as `--mstp-max-master` (default 127) and `--mstp-max-info-frames` (default 1, up to 255), and Python as `max_master` and `max_info_frames`. The [receive-only monitor](#diagnose-with-the-receive-only-monitor) shows each master's Max_Master as its polls reveal it and flags one that leaves a station out.
 
 ## Choose the serial path
 
@@ -47,7 +47,7 @@ The stack has three ways to switch an RS-485 transceiver between sending and rec
 | Kernel RS-485: the UART driver toggles RTS | Linux | Rust (`enable_kernel_rs485`) | The kernel switches direction itself; the call reads the settings back and fails on a mismatch, and puts the earlier settings back when setup fails |
 | GPIO pin, as on Raspberry Pi RS-485 hats | Linux | Rust, with the `serial-gpio` feature (`GpioDirectionPort`) | Switches back to receive once the port reports the frame has left; after a failed drain, once the frame can have left; after a write or drain that hangs, at its time limit; and at once when the port is dropped, as a stop does |
 
-The CLI and the Python bindings use neither Linux-only path: they expect an adapter that switches direction by itself. A transceiver whose receiver stays on while it sends returns every frame to the station; declare it (Python `mstp_echo=True`, Rust `Echo::full()`), or the station mistakes its own token for its successor's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#mstp-serial-rs-485`}>Rust API guide</a> covers all three paths and echo.
+The CLI and the Python bindings use neither Linux-only path: they expect an adapter that switches direction by itself. A transceiver whose receiver stays on while it sends returns every frame to the station; declare it (Python `echo=True`, Rust `Echo::full()`), or the station mistakes its own token for its successor's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#mstp-serial-rs-485`}>Rust API guide</a> covers all three paths and echo.
 
 ## Cut the USB adapter's delay
 
@@ -62,7 +62,7 @@ The setting lasts until the adapter is unplugged; a udev rule makes it permanent
 
 One lab report with USB adapters ([#707](https://github.com/jscott3201/rusty-bacnet/issues/707), open) found 38400 and 76800 baud working; at 19200 baud confirmed requests got no answer while the token still circulated, and at 9600 even passive listening decoded badly. That report predates the longer default timeouts above. Where the trunk allows, prefer 38400 or 76800 baud until there is more evidence.
 
-On Windows the port can't report when a frame has left, so by default the station adds 4 ms to each frame's time on the wire before it starts its timers (Python `mstp_transmit_latency_pad_ms`). Linux and macOS wait for the port to drain instead.
+On Windows the port can't report when a frame has left, so by default the station adds 4 ms to each frame's time on the wire before it starts its timers (Python `transmit_latency_pad_ms`). Linux and macOS wait for the port to drain instead.
 
 ## Give the token loop its own CPU (Linux)
 

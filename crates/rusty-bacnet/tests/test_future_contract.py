@@ -66,8 +66,8 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unit_only_stop_results_are_none_without_starting(self):
         owners = (
-            ("BACnetClient", rb.BACnetClient(interface="127.0.0.1", port=0)),
-            ("BACnetServer", rb.BACnetServer(865, interface="127.0.0.1", port=0)),
+            ("BACnetClient", rb.BACnetClient.bip(interface="127.0.0.1", port=0)),
+            ("BACnetServer", rb.BACnetServer.bip(865, interface="127.0.0.1", port=0)),
             ("ScHub", rb.ScHub("127.0.0.1:0", "unused-cert", "unused-key",
                                b"\x02\x00\x00\x00\x00\x01", ca_cert="unused-ca",
                                device_uuid=b"\x01" * 16)),
@@ -77,12 +77,12 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await self.future_result(name, "stop", owner.stop()))
 
     async def test_client_native_future_and_installed_signature(self):
-        async with rb.BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             result = await self.future_result("BACnetClient", "discovered_devices", client.discovered_devices())
             self.assertEqual(result, [])
 
     async def test_server_hub_node_role_and_context_futures(self):
-        server = rb.BACnetServer(858, interface="127.0.0.1", port=0)
+        server = rb.BACnetServer.bip(858, interface="127.0.0.1", port=0)
         endpoint = rb.BACnetNode.bip(device_instance=859, interface="127.0.0.1", port=0)
         hub = rb.ScHub("127.0.0.1:0", "unused-cert", "unused-key", b"\x02\x00\x00\x00\x00\x01",
                        ca_cert="unused-ca", device_uuid=b"\x01" * 16)
@@ -110,9 +110,9 @@ class NativeFutureTests(unittest.IsolatedAsyncioTestCase):
             await hub.stop()
 
     async def test_context_and_future_resolving_to_async_iterator(self):
-        server = rb.BACnetServer(860, interface="127.0.0.1", port=0)
+        server = rb.BACnetServer.bip(860, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "future-sensor", present_value=1.0)
-        client = rb.BACnetClient(interface="127.0.0.1", port=0)
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0)
         try:
             await server.start()
             entered = await self.future_result("BACnetClient", "__aenter__", client.__aenter__())

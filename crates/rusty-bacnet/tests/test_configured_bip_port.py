@@ -10,7 +10,7 @@ from rusty_bacnet import (
 
 class ConfiguredBipPortTests(unittest.IsolatedAsyncioTestCase):
     def test_constructor_validation_and_greenfield_api(self):
-        server = BACnetServer(2867, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2867, interface="127.0.0.1", port=0)
         self.assertFalse(hasattr(server, "add_network_port"))
         signature = inspect.signature(server.add_bip_network_port)
         self.assertEqual(signature.parameters["ip_address"].kind, inspect.Parameter.KEYWORD_ONLY)
@@ -29,14 +29,14 @@ class ConfiguredBipPortTests(unittest.IsolatedAsyncioTestCase):
                 BACnetNode.bip(2867, interface="127.0.0.1", port=0, network_port_instance=instance)
 
     async def test_real_bip_reads_snapshot_and_refuses_activation_writes(self):
-        server = BACnetServer(2867, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2867, interface="127.0.0.1", port=0)
         server.add_bip_network_port(1, "configured", ip_address="192.0.2.10", udp_port=0,
                                    network_number=42, apdu_length=51,
                                    dns_servers=["192.0.2.53", "198.51.100.53"])
         oid = ObjectIdentifier(ObjectType.NETWORK_PORT, 1)
         await server.start()
         try:
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 address = await server.local_address()
                 for prop, expected in (
                     (P.NETWORK_TYPE, V.enumerated(5)), (P.PROTOCOL_LEVEL, V.enumerated(2)),

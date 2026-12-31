@@ -32,7 +32,7 @@ def calls(client, request, address="invalid-address"):
 
 class WpmValidationTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_whole_request_synchronously_before_start_or_address(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for case, request in enumerate(invalid_requests()):
             for method, call in enumerate(calls(client, request)):
                 with self.subTest(case=case, method=method):
@@ -48,7 +48,7 @@ class WpmValidationTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, address)
                 for request in invalid_requests():
                     for call in calls(client, request, address):
@@ -58,10 +58,10 @@ class WpmValidationTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(asyncio.get_running_loop().sock_recvfrom(peer, 2048), .1)
 
     async def test_valid_priorities_and_noncommandable_null_keep_state(self):
-        server = BACnetServer(9123, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9123, interface="127.0.0.1", port=0)
         await server.start()
         try:
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 address = await server.local_address()
                 await client.add_device(9123, address)
                 for priority in (None, *range(1, 17)):
@@ -80,7 +80,7 @@ class WpmValidationTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.add_device(9123, address)
                 for value, encoded in ((PropertyValue.null(), b"\0"), (PropertyValue.list([]), b"")):
                     request = [(OID, [(PropertyIdentifier.from_raw(600), value, 16, 0)])]

@@ -159,7 +159,7 @@ asyncio.run(main())
 - The node is on each of the router's networks, so a plain `discover()` asks every one of them and no network beyond; `scope="global"` or a network number widen or narrow it. Every device is on a numbered network: use the `_from_device` methods, or name one with a `RoutedTarget`.
 - The device answers at the router's address on the network a request came from. A local broadcast from the node, such as its I-Am or an event notification to a local-broadcast recipient, goes to each of the router's networks, isolated ports included; a recipient that names one network's number reaches that network alone.
 - Each start of the router makes one port, for one node or one client. Once it is taken, another start on it raises `RuntimeError`, also when the first one failed or its node has closed: restart the router, with `close()` and `start()`. Close the node before the router, as `async with router, node` does.
-- `BACnetNode.router(router, silent=True)` runs no device and answers no Who-Is. `BACnetClient(transport="router", router=router)` is a client alone on the port.
+- `BACnetNode.router(router, silent=True)` runs no device and answers no Who-Is. `BACnetClient.router(router)` is a client alone on the port.
 
 ## Read the contracts
 

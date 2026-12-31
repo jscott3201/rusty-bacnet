@@ -115,8 +115,8 @@ class ScNodeLinkTests(ClientScFixture):
         reconnect = ScReconnect(initial_delay_ms=50, max_delay_ms=50, max_retries=1)
         endpoint = self.endpoint(relay.url, failover_hub=failover_url,
                                  connect_timeout_ms=3_000, reconnect=reconnect)
-        client = self.client(relay.url, apdu_timeout_ms=3_000, sc_failover_hub=failover_url,
-                             sc_connect_timeout_ms=3_000, reconnect=reconnect)
+        client = self.client(relay.url, apdu_timeout_ms=3_000, failover_hub=failover_url,
+                             connect_timeout_ms=3_000, reconnect=reconnect)
         for method in (endpoint.client.connection_events, endpoint.client.connection_status,
                        endpoint.status, endpoint.broadcast_i_am):
             with self.assertRaisesRegex(RuntimeError, "not started|not running") as caught:

@@ -136,17 +136,12 @@ impl super::BACnetServer {
         reserved: Vec<(bacnet_types::enums::ObjectType, u32, String)>,
         source_reporter: Option<bacnet_types::primitives::ObjectIdentifier>,
     ) -> Self {
-        let mut server = Self::unconfigured(ServerHost::Node(session), identity.instance());
+        let mut server =
+            Self::unconfigured(ServerHost::Node(session), link.clone(), identity.instance());
         server.protocol_revision = identity.protocol_revision();
-        server.transport_type = link.transport().to_string();
         server.device_name = identity.name().to_string();
         server.segmentation_supported = identity.segmentation();
         server.apdu_segment_timeout_ms = identity.apdu_segment_timeout_ms();
-        if let Some(broadcast) = link.bip_broadcast() {
-            server.broadcast_address = broadcast.to_string();
-        }
-        // What `add_sc_network_port` gives the port it adds.
-        server.sc_vmac = link.sc_vmac().map(|vmac| vmac.to_vec());
         server.settings = settings;
         server.reserved = reserved;
         server.source_reporter = source_reporter;
@@ -160,8 +155,13 @@ impl super::BACnetServer {
         &self.inner
     }
 
-    /// A server on `host` with every start setting at its default.
-    pub(crate) fn unconfigured(host: ServerHost, device_instance: u32) -> Self {
+    /// A server on `host` and `link` with every other start setting at its
+    /// default.
+    pub(crate) fn unconfigured(
+        host: ServerHost,
+        link: crate::node::NodeLink,
+        device_instance: u32,
+    ) -> Self {
         use std::sync::atomic::AtomicBool;
         Self {
             registered_network_port: None,
@@ -172,38 +172,7 @@ impl super::BACnetServer {
             segmentation_supported: bacnet_types::enums::Segmentation::SEGMENTED_BOTH,
             apdu_segment_timeout_ms: 5000,
             device_name: String::new(),
-            transport_type: "bip".into(),
-            interface: std::net::Ipv4Addr::UNSPECIFIED,
-            port: 0,
-            broadcast_address: String::new(),
-            share_port_by_address: false,
-            share_wildcard_port: false,
-            bip_mode: Default::default(),
-            bip6_foreign: None,
-            multicast: None,
-            sc_hub: None,
-            sc_vmac: None,
-            sc_device_uuid: [0; 16],
-            sc_npdu_admission_policy: Default::default(),
-            sc_ca_cert: None,
-            sc_client_cert: None,
-            sc_client_key: None,
-            sc_heartbeat_interval_ms: None,
-            sc_heartbeat_timeout_ms: None,
-            sc_reconnect: None,
-            sc_tls: Default::default(),
-            ipv6_interface: None,
-            mstp: crate::mstp_py::MstpOptions {
-                serial_port: None,
-                baud: 38_400,
-                mac: 1,
-                max_master: 127,
-                max_info_frames: 1,
-                extended_frames: false,
-                echo: false,
-                echo_grace_ms: None,
-                timing: crate::mstp_py::MstpTiming::default(),
-            },
+            link,
             settings: super::ServerSettings::default(),
             device_storage: None,
             audit: Default::default(),

@@ -180,10 +180,13 @@ mod tests {
     use std::borrow::Cow;
 
     fn test_server() -> BACnetServer {
-        let mut server = BACnetServer::unconfigured(crate::server::ServerHost::own(), 1);
+        Python::initialize();
+        let link = Python::attach(|py| {
+            let any = "0.0.0.0";
+            crate::node::links::bip_link(py, any, 0, any, false, false, None, None, None).unwrap()
+        });
+        let mut server = BACnetServer::unconfigured(crate::server::ServerHost::own(), link, 1);
         server.device_name = "Test Device".into();
-        server.interface = std::net::Ipv4Addr::UNSPECIFIED;
-        server.broadcast_address = "255.255.255.255".into();
         server
     }
 

@@ -1,4 +1,4 @@
-//! The shared server-keyword parser (#2617): `BACnetServer()`'s defaults
+//! The shared server-keyword parser (#2617): `BACnetServer`'s defaults
 //! are the Rust server's, each keyword group refuses what the constructor
 //! refused before the parser was shared, and `mutation_policy="read_only"`
 //! is the read-only stance, not `"deny_all"`.
@@ -17,7 +17,7 @@ use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier
 use bacnet_types::primitives::ObjectIdentifier;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 
-/// The server keywords at `BACnetServer()`'s defaults, `mutation_policy`
+/// The server keywords at `BACnetServer`'s defaults, `mutation_policy`
 /// as given.
 fn args<'a, 'py>(mutation_policy: MutationSetting) -> ServerKeywordArgs<'a, 'py> {
     ServerKeywordArgs {
@@ -86,7 +86,7 @@ fn assert_same(left: &ServerSettings, right: &ServerSettings) {
     assert_eq!(left.clock_zone_writable, right.clock_zone_writable);
 }
 
-/// `BACnetServer(device_instance)`, made through Python so its signature's
+/// `BACnetServer.bip(device_instance)`, made through Python so its signature's
 /// defaults are the ones read, runs the Rust server's settings: what the
 /// default `ServerSettings` says, and what a node given no server
 /// keywords will run.
@@ -96,7 +96,7 @@ fn a_default_bacnet_server_runs_the_rust_servers_settings() {
     Python::attach(|py| {
         let made = py
             .get_type::<crate::server::BACnetServer>()
-            .call1((2617,))
+            .call_method1("bip", (2617,))
             .unwrap();
         let server = made
             .extract::<PyRef<'_, crate::server::BACnetServer>>()
@@ -110,7 +110,7 @@ fn a_default_bacnet_server_runs_the_rust_servers_settings() {
     });
 }
 
-/// Each keyword group raises what `BACnetServer()` raised for it before
+/// Each keyword group raises what `BACnetServer` raised for it before
 /// the parser was shared.
 #[test]
 fn each_group_refuses_as_bacnet_server_did() {
@@ -210,7 +210,7 @@ fn each_group_refuses_as_bacnet_server_did() {
         ];
         for (case, given, expected) in cases {
             let Err(error) = given.parse() else {
-                panic!("{case}: refused by BACnetServer(), so by the shared parser");
+                panic!("{case}: refused by BACnetServer, so by the shared parser");
             };
             assert!(expected(error, py), "{case}");
         }

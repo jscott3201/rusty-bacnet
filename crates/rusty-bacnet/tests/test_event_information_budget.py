@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue
 
 
 class EventInformationConstructorTests(unittest.TestCase):
     def test_positive_keyword_only_defaults_and_installed_stub(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, default in [("event_information_max_objects", 4096),
                               ("event_information_max_returned_summaries", 256),
                               ("event_information_max_service_ack_bytes", 16384)]:
@@ -27,11 +28,9 @@ class EventInformationConstructorTests(unittest.TestCase):
                                      (1 << 200, OverflowError), (1.5, TypeError)]:
                     with self.subTest(name=name, transport=transport, value=value):
                         with self.assertRaises(error):
-                            BACnetServer(123, transport=transport, **{name: value})
+                            on_link(BACnetServer, transport)(123, **{name: value})
                 positive: dict[str, Any] = {name: (1 << (8 * struct.calcsize("P"))) - 1}
-                BACnetServer(123, transport=transport, **positive,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **positive)
 
 
 def summary_oids(ack):
@@ -90,8 +89,8 @@ class EventInformationNativeTests(unittest.IsolatedAsyncioTestCase):
                                  ({"event_information_max_service_ack_bytes": 3}, 1),
                                  ({"event_information_max_service_ack_bytes": 4}, None),
                                  ({}, None)]:
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", **policy)
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", **policy)
             server.add_notification_class(0, "NC")
             alarms = "event_information_max_objects" in policy
             for instance in range(1, 3) if alarms else []:
@@ -120,9 +119,9 @@ class EventInformationNativeTests(unittest.IsolatedAsyncioTestCase):
                 sock.close()
 
     async def test_native_active_event_pages_without_gaps(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1",
-                              event_information_max_returned_summaries=2)
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1",
+                                  event_information_max_returned_summaries=2)
         server.add_notification_class(0, "NC")
         for instance in range(1, 6):
             server.add_analog_input(instance, f"AI-{instance}")

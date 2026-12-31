@@ -1,6 +1,7 @@
 """Installed Python contract for the SC ingress quota and owned drop snapshots."""
 import ast
 import asyncio
+import functools
 import inspect
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import sys
 import unittest
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetClient, BACnetServer, ScReconnect
 from sc_client_fixture import ClientScFixture
 from test_node_stub_parity import (
@@ -17,60 +19,49 @@ from test_node_stub_parity import (
 
 
 class ScNpduOptionsTests(unittest.TestCase):
+    # Nothing here reads a file or dials: `on_link`'s paths name none.
     def test_keyword_only_defaults_bounds_and_pre_io_errors(self):
         for api, args in [(BACnetClient, ()), (BACnetServer, (3000,))]:
+            build = functools.partial(on_link(api, "sc"), *args)
             with self.subTest(api=api.__name__):
-                parameter = inspect.signature(api).parameters["sc_npdu_per_origin_limit"]
+                parameter = inspect.signature(api.sc).parameters["npdu_per_origin_limit"]
                 self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
                 self.assertIsNone(parameter.default)
-                api(*args)
-                api(*args, sc_npdu_per_origin_limit=None)
                 for value in [0, 257]:
-                    # No credentials, file lookup or network start can mask quota validation.
+                    # No refusal of an empty path can mask the quota's.
                     with self.assertRaisesRegex(ValueError, "per-origin limit"):
-                        api(*args, transport="sc", sc_npdu_per_origin_limit=value)
+                        build(npdu_per_origin_limit=value, ca_cert="")
                 for value in [-1, 1 << 128]:
                     with self.assertRaises(OverflowError):
-                        api(*args, transport="sc", sc_npdu_per_origin_limit=value)
+                        build(npdu_per_origin_limit=value)
                 for value in [1.5, "1"]:
                     with self.assertRaises(TypeError):
-                        api(*args, transport="sc", sc_npdu_per_origin_limit=value)
-                for transport in ["bip", "ipv6", "mstp", "unknown"]:
-                    with self.assertRaisesRegex(ValueError, "only.*sc"):
-                        api(*args, transport=transport, sc_npdu_per_origin_limit=1)
-                for value in [1, 32, 256]:
-                    # Valid quota passes construction without reading nonexistent files.
-                    api(*args, transport="sc", sc_npdu_per_origin_limit=value,
-                        sc_ca_cert="/not/a/ca", sc_client_cert="/not/a/cert",
-                        sc_client_key="/not/a/key", sc_device_uuid=b"a" * 16)
+                        build(npdu_per_origin_limit=value)
+                for value in [None, 1, 32, 256]:
+                    build(npdu_per_origin_limit=value)
 
-    def test_control_rate_limit_is_sc_only_and_checked_before_io(self):
+    def test_control_rate_limit_is_checked_before_io(self):
         # #1969: (burst, per_second), validated with the native rules.
         for api, args in [(BACnetClient, ()), (BACnetServer, (3000,))]:
+            build = functools.partial(on_link(api, "sc"), *args)
             with self.subTest(api=api.__name__):
-                parameter = inspect.signature(api).parameters["sc_control_rate_limit"]
+                parameter = inspect.signature(api.sc).parameters["control_rate_limit"]
                 self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
                 self.assertIsNone(parameter.default)
-                api(*args, sc_control_rate_limit=None)
                 for value in [(0, 1), (1, 0), (4097, 1), (0, 0)]:
                     with self.assertRaisesRegex(ValueError, "control-message rate"):
-                        api(*args, transport="sc", sc_control_rate_limit=value)
+                        build(control_rate_limit=value, ca_cert="")
                 for value in [(-1, 1), (1, 1 << 40)]:
                     with self.assertRaises(OverflowError):
-                        api(*args, transport="sc", sc_control_rate_limit=value)
+                        build(control_rate_limit=value)
                 for value in [5, ("1", 1)]:
                     with self.assertRaises(TypeError):
-                        api(*args, transport="sc", sc_control_rate_limit=value)
+                        build(control_rate_limit=value)
                 for value in [(1,), (1, 2, 3)]:
                     with self.assertRaisesRegex(ValueError, "length 2"):
-                        api(*args, transport="sc", sc_control_rate_limit=value)
-                for transport in ["bip", "ipv6", "mstp"]:
-                    with self.assertRaisesRegex(ValueError, "sc_control_rate_limit.*only.*sc"):
-                        api(*args, transport=transport, sc_control_rate_limit=(1, 1))
-                for value in [(1, 1), (256, 32), (4096, 1 << 31)]:
-                    api(*args, transport="sc", sc_control_rate_limit=value,
-                        sc_ca_cert="/not/a/ca", sc_client_cert="/not/a/cert",
-                        sc_client_key="/not/a/key", sc_device_uuid=b"a" * 16)
+                        build(control_rate_limit=value)
+                for value in [None, (1, 1), (256, 32), (4096, 1 << 31)]:
+                    build(control_rate_limit=value)
 
     def test_installed_stub_required_shape_and_future_signatures(self):
         path = Path(rusty_bacnet.__file__).with_suffix(".pyi")
@@ -89,13 +80,13 @@ class ScNpduOptionsTests(unittest.TestCase):
             self.assertIsInstance(node, ast.FunctionDef)
             self.assertEqual(ast.unparse(node.returns), "Awaitable[ScNpduDropCounts]")
             self.assertEqual(runtime_arg_kinds(api.sc_npdu_drop_counts), stub_arg_kinds(node))
-            method = stub_method(classes[api.__name__], "__new__")
-            self.assertEqual(runtime_arg_kinds(api), stub_arg_kinds(method))
+            method = stub_method(classes[api.__name__], "sc")
+            self.assertEqual(runtime_arg_kinds(api.sc), stub_arg_kinds(method))
             arg = next(arg for arg in method.args.kwonlyargs
-                       if arg.arg == "sc_npdu_per_origin_limit")
+                       if arg.arg == "npdu_per_origin_limit")
             self.assertEqual(ast.unparse(arg.annotation), "int | None")
             arg = next(arg for arg in method.args.kwonlyargs
-                       if arg.arg == "sc_control_rate_limit")
+                       if arg.arg == "control_rate_limit")
             self.assertEqual(ast.unparse(arg.annotation), "tuple[int, int] | None")
 
     def test_real_tls_bursts_in_fresh_single_worker_runtime(self):
@@ -148,7 +139,7 @@ class ScControlRateWireTests(ClientScFixture):
         # A burst of 2 refilling at 1 a second. The 12 frames go out in one
         # write and are processed promptly, so 10 are over budget, 9 if a
         # refill lands while they are read.
-        limited = await self.control_flood({"sc_control_rate_limit": (2, 1)}, 12)
+        limited = await self.control_flood({"control_rate_limit": (2, 1)}, 12)
         self.assertGreaterEqual(limited["control_rate_drops"], 9, limited)
         self.assertLessEqual(limited["control_rate_drops"], 10, limited)
         self.assertEqual((limited["fairness_drops"], limited["full_drops"]), (0, 0))
@@ -156,8 +147,8 @@ class ScControlRateWireTests(ClientScFixture):
 
 class ScNpduLifecycleTests(ClientScFixture):
     async def test_non_sc_lifecycle_and_future_contract(self):
-        for node in [BACnetClient("127.0.0.1", 0),
-                     BACnetServer(3000, interface="127.0.0.1", port=0)]:
+        for node in [BACnetClient.bip(interface="127.0.0.1", port=0),
+                     BACnetServer.bip(3000, interface="127.0.0.1", port=0)]:
             self.addAsyncCleanup(self.stop_server, node)
             before = node.sc_npdu_drop_counts()
             self.assertIsInstance(before, asyncio.Future)

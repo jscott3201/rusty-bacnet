@@ -172,7 +172,7 @@ class MstpConstructorTests(unittest.TestCase):
             BACnetNode.mstp(1, "/tmp/nonexistent")  # type: ignore[misc]
 
     def test_echo_keywords_follow_the_client_rules(self):
-        # #1663: as BACnetClient's mstp_echo and mstp_echo_grace_ms (#1653).
+        # #1663: as BACnetClient's echo and echo_grace_ms (#1653).
         for kwargs in ({}, {"echo": True}, {"echo": True, "echo_grace_ms": 60}):
             with self.subTest(**kwargs):
                 BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)

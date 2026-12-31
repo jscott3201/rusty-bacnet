@@ -1,8 +1,5 @@
 use super::super::*;
 use bacnet_objects::object_profile::TagsPersistence;
-use bacnet_transport::link::{LinkNode, ScHubLink};
-use bacnet_transport::port::TransportPort;
-use bacnet_transport::sc::ScHubDialer;
 
 /// The ValueError for an object the database refuses: a duplicate name, or
 /// another refusal such as the reserved instance 4194303 (#2171).
@@ -32,8 +29,8 @@ impl BACnetServer {
         let inner = self.inner.owned("start()")?;
         crate::logging_bridge::refresh_at_start(py);
         // What the start takes and the settings it starts with, read now.
-        // Its checks run first, before the Device file, TLS or the serial
-        // port are touched, and take the registrations: what any later step
+        // Its checks run first, before the Device file or the link is
+        // touched, and take the registrations: what any later step
         // refuses, dropping the start gives back (#2748). What the Rust
         // server's builder would refuse about the registered port is
         // checked with them, while the registrations are still here.
@@ -53,14 +50,12 @@ impl BACnetServer {
             .with_apdu_segment_timeout_ms(self.apdu_segment_timeout_ms)
             // The UUID the SC link connects with, all zero on other links
             // (#2852).
-            .with_device_uuid(self.sc_device_uuid);
+            .with_device_uuid(self.link.device_uuid().unwrap_or_default());
         identity.validate().map_err(to_py_err)?;
         // Load the Device's file once before the startup future, so one
         // that can't be loaded raises here and the registrations go back
-        // for the next start (#2730). The Device loads it again as it is built,
-        // after the transport is prepared: its identity needs the link's
-        // receive capacity first, and a file of at most 1 MiB is cheap to
-        // read twice.
+        // for the next start (#2730). The Device loads it again as it is
+        // built: a file of at most 1 MiB is cheap to read twice.
         let device_storage = match &self.device_storage {
             Some(storage) => {
                 storage.load(identity.device_oid()).map_err(to_py_err)?;
@@ -78,116 +73,17 @@ impl BACnetServer {
             .map_err(to_py_err)?;
             builder = builder.registered_network_port(oid);
         }
-        // Local TLS failures must leave pending registrations available for retry.
-        // Load on each start, not in the constructor, so repaired files are used.
-        let sc_tls_config = if self.transport_type == "sc" {
-            Some(
-                crate::tls::build_client_tls_config(
-                    self.sc_ca_cert.as_deref(),
-                    self.sc_client_cert.as_deref(),
-                    self.sc_client_key.as_deref(),
-                    &self.sc_tls,
-                )
-                .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?,
-            )
-        } else {
-            None
-        };
-        // MS/TP serial open is synchronous: one that fails gives the
-        // registrations back here, before the startup future.
-        let mut mstp_transport: Option<AnyTransport> = if self.transport_type == "mstp" {
-            Some(crate::mstp_py::build_mstp_transport(&self.mstp)?)
-        } else {
-            None
-        };
-
         let device_instance = self.device_instance;
-        let transport_type = self.transport_type.clone();
-        let interface = self.interface;
-        let port = self.port;
-        let broadcast_str = self.broadcast_address.clone();
-        let share_port_by_address = self.share_port_by_address;
-        let share_wildcard_port = self.share_wildcard_port;
-        let bip_mode = self.bip_mode.clone();
-        let bip6_foreign = self.bip6_foreign.clone();
-        let multicast = self.multicast;
-        let sc_hub = self.sc_hub.clone();
-        let sc_vmac = self.sc_vmac.clone();
-        let sc_device_uuid = self.sc_device_uuid;
-        let sc_npdu_admission_policy = self.sc_npdu_admission_policy;
-        let sc_heartbeat_ms = (self.sc_heartbeat_interval_ms, self.sc_heartbeat_timeout_ms);
-        let sc_reconnect = self.sc_reconnect.clone();
-        let ipv6_interface = self.ipv6_interface.clone();
+        let link = self.link.clone();
 
         // The Audit routes, sink and settings, before the objects are
         // taken from the claim: a binding refused here gives them back.
         let builder = taken.builder(builder)?;
 
         let future = async move {
-            // Prepare non-SC transports locally before constructing our Device.
-            let prepared_transport: Option<AppTransport> = match transport_type.as_str() {
-                "bip" => {
-                    let broadcast: Ipv4Addr = broadcast_str
-                        .parse()
-                        .map_err(|e| PyRuntimeError::new_err(format!("invalid broadcast: {e}")))?;
-                    let mut bip = BipTransport::new(interface, port, broadcast);
-                    bip.set_share_port_by_address(share_port_by_address);
-                    bip.set_share_wildcard_port(share_wildcard_port);
-                    bip.set_mode(bip_mode);
-                    bip.set_multicast(multicast)
-                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-                    Some(AnyTransport::Bip(Box::new(bip)).into())
-                }
-                "ipv6" => {
-                    let iface_str = ipv6_interface.as_deref().unwrap_or("::");
-                    let interface: std::net::Ipv6Addr = iface_str.parse().map_err(|e| {
-                        PyRuntimeError::new_err(format!("invalid IPv6 interface: {e}"))
-                    })?;
-                    // A B/IPv6 device's VMAC is its device instance
-                    // (Clauses U.1.3, H.7.2), so peers can name it by
-                    // instance; startup fails if another node on the
-                    // link already uses it.
-                    let mut bip6 = Bip6Transport::new(interface, port, Some(device_instance));
-                    bip6.set_share_wildcard_port(share_wildcard_port);
-                    if let Some(foreign) = bip6_foreign {
-                        bip6.register_as_foreign_device(foreign);
-                    }
-                    Some(AnyTransport::Bip6(bip6).into())
-                }
-                // SC can only be constructed after its dial; defer that I/O.
-                "sc" => None,
-                "mstp" => Some(
-                    mstp_transport
-                        .take()
-                        .ok_or_else(|| PyRuntimeError::new_err("MS/TP transport was not prepared"))?
-                        .into(),
-                ),
-                // A server's transport until #3191.
-                "router" => {
-                    return Err(PyRuntimeError::new_err(
-                        "unknown transport: 'router'. Use BACnetNode.router for a device on a \
-                         BACnetRouter's application",
-                    ));
-                }
-                other => {
-                    return Err(PyRuntimeError::new_err(format!(
-                        "unknown transport: '{other}'. Use 'bip', 'ipv6', 'sc' or 'mstp'"
-                    )));
-                }
-            };
-
-            let local_capacity =
-                match &prepared_transport {
-                    Some(transport) => transport.local_receive_apdu_capacity(),
-                    // SC defers construction too. Its receive declaration
-                    // is owned by ScTransport and available before opening a socket.
-                    None => bacnet_transport::sc::ScTransport::<
-                        bacnet_transport::sc_tls::TlsWebSocket,
-                    >::LOCAL_RECEIVE_APDU_CAPACITY,
-                };
-
-            // Validate the generated Device before SC I/O.
-            let identity = identity.resolve(local_capacity).map_err(to_py_err)?;
+            let identity = identity
+                .resolve(link.capacity(device_instance))
+                .map_err(to_py_err)?;
             let claimed = identity.protocol_revision();
             let config = DeviceConfig {
                 identity,
@@ -206,52 +102,14 @@ impl BACnetServer {
 
             let built: Vec<Box<dyn BACnetObject + Send>> = vec![Box::new(device)];
 
-            let transport = match prepared_transport {
-                Some(transport) => transport,
-                None => {
-                    let hub_url = sc_hub.ok_or_else(|| {
-                        PyRuntimeError::new_err("sc_hub is required for SC transport")
-                    })?;
-                    let vmac_bytes = sc_vmac.ok_or_else(|| {
-                        PyRuntimeError::new_err("sc_vmac is required for SC transport")
-                    })?;
-                    if vmac_bytes.len() != 6 {
-                        return Err(PyRuntimeError::new_err("sc_vmac must be exactly 6 bytes"));
-                    }
-                    let mut vmac = [0u8; 6];
-                    vmac.copy_from_slice(&vmac_bytes);
-
-                    let tls_config = sc_tls_config
-                        .ok_or_else(|| PyRuntimeError::new_err("SC TLS config was not prepared"))?;
-
-                    let mut link = ScHubLink::new(
-                        ScHubDialer::new(&hub_url, tls_config),
-                        vmac,
-                        sc_device_uuid,
-                    )
-                    .npdu_admission_policy(sc_npdu_admission_policy);
-                    if sc_heartbeat_ms != (None, None) {
-                        let (interval, timeout) = sc_heartbeat_ms;
-                        let ms = |given: Option<u64>, default| {
-                            std::time::Duration::from_millis(given.unwrap_or(default))
-                        };
-                        // Left out, each is the transport's own default.
-                        link = link.heartbeat(ms(interval, 30_000), ms(timeout, 60_000));
-                    }
-                    if let Some(reconnect) = sc_reconnect {
-                        link = link.reconnect(reconnect);
-                    }
-                    let vmac = [bacnet_types::MacAddr::from_slice(&vmac)];
-                    let node = LinkNode::device(device_instance)
-                        .with_device_uuid(sc_device_uuid)
-                        .with_sc_port_macs(&vmac);
-                    // Before the dial: what a claim of 24 needs, and the
-                    // certificates the server's storage holds (#2852).
-                    let start = taken.sc_port_start(&builder, &built, claimed);
-                    let open = crate::sc_port::open(link, node, Some(start)).await?;
-                    AnyTransport::Sc(Box::new(open.transport)).into()
-                }
-            };
+            // The link's own files and I/O, on each start: a TLS file or a
+            // serial port that can't be used, or a hub that can't be
+            // reached, gives the registrations back for the next one. A
+            // BACnet/SC link is first given what a claim of 24 needs, and
+            // the certificates the server's storage holds (#2852).
+            let start = taken.sc_port_start(&builder, &built, claimed);
+            let opened = link.open(Some(device_instance), Some(start)).await?;
+            let (transport, _) = opened.transport(Some(device_instance))?;
 
             // Move pending objects into the database. Each was checked
             // against the Device and the others when it was added, so the
@@ -320,12 +178,12 @@ impl BACnetServer {
     /// station; for SC: the hex-encoded VMAC.
     fn local_address<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
-        let transport_type = self.transport_type.clone();
+        let transport = self.link.transport();
         crate::py_async::future_into_py(py, async move {
             let guard = inner.read().await;
             let srv = guard.server()?;
             let mac = srv.local_mac();
-            match transport_type.as_str() {
+            match transport {
                 "bip" => {
                     if mac.len() < 6 {
                         return Err(PyRuntimeError::new_err(format!(
@@ -333,7 +191,7 @@ impl BACnetServer {
                             mac.len()
                         )));
                     }
-                    let ip = Ipv4Addr::new(mac[0], mac[1], mac[2], mac[3]);
+                    let ip = std::net::Ipv4Addr::new(mac[0], mac[1], mac[2], mac[3]);
                     let port = u16::from_be_bytes([mac[4], mac[5]]);
                     Ok(format!("{ip}:{port}"))
                 }
@@ -529,7 +387,9 @@ impl BACnetServer {
 #[cfg(test)]
 mod capacity_tests {
     use super::*;
+    use bacnet_transport::any::AnyTransport;
     use bacnet_transport::mstp::{LoopbackSerial, MstpConfig, MstpTransport};
+    use bacnet_transport::port::TransportPort;
     #[tokio::test]
     async fn binding_generated_mstp_device_matches_local_480_before_io() {
         let (serial, _peer) = LoopbackSerial::pair();

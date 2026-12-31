@@ -25,7 +25,7 @@ within the limits retains ordinary ComplexACK encoding and segmentation.
 Python adds keyword-only constructor arguments:
 
 ```python
-server = BACnetServer(
+server = BACnetServer.bip(
     123,
     rpm_max_result_elements=256,
     rpm_max_service_ack_bytes=16384,
@@ -46,7 +46,7 @@ full server, which takes the budget of the builder given to
 role's own limit,
 `SessionConfig::read_work_limit` and the endpoint builders'
 `read_work_limit(...)`, is gone. Python's `BACnetNode` takes the budget by
-`BACnetServer()`'s keywords, `rpm_max_result_elements` and
+`BACnetServer.bip()`'s keywords, `rpm_max_result_elements` and
 `rpm_max_service_ack_bytes`.
 
 

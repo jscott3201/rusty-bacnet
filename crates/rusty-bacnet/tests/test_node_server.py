@@ -141,9 +141,9 @@ class NodeServerWireTests(unittest.IsolatedAsyncioTestCase):
         # alone (#2617).
         async with endpoint() as owner:
             address = await owner.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    broadcast_address="127.0.0.1",
-                                    apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        broadcast_address="127.0.0.1",
+                                        apdu_timeout_ms=2000) as client:
                 found = await client.discover(scope=address, low=INSTANCE, high=INSTANCE,
                                               wait=2)
             self.assertEqual([row.instance for row in found], [INSTANCE])

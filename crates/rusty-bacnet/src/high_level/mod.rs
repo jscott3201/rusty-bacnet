@@ -103,7 +103,7 @@ pub(crate) fn resolve_scope_arg(scope: Option<&Bound<'_, PyAny>>) -> PyResult<Re
 
 /// A refusal as Python shows it: where the operations core says only
 /// which link reaches an address (it names no front end's option), the
-/// keyword that picks that link here.
+/// constructor for that link here.
 pub(crate) fn link_hint(reason: String) -> String {
     use bacnet_ops::target::{NEEDS_BIP6, NEEDS_MSTP};
     let transport = match () {
@@ -111,7 +111,7 @@ pub(crate) fn link_hint(reason: String) -> String {
         () if reason.ends_with(NEEDS_MSTP) => "mstp",
         () => return reason,
     };
-    format!("{reason} (BACnetClient(transport='{transport}'))")
+    format!("{reason} (BACnetClient.{transport})")
 }
 
 /// Why a router's application can't reach the station a local address

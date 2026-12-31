@@ -92,7 +92,7 @@ class ErrorPairInputTests(unittest.TestCase):
     TypeError. Both are refused before anything is sent."""
 
     def test_audit_result_range_and_type(self) -> None:
-        client = BACnetClient()
+        client = BACnetClient.bip()
         device = lambda instance: {  # noqa: E731
             "kind": "device",
             "object_identifier": ObjectIdentifier(ObjectType.DEVICE, instance),
@@ -119,7 +119,7 @@ class ErrorPairInputTests(unittest.TestCase):
 
 class IntEnumApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_units_take_a_member_or_an_int(self) -> None:
-        server = BACnetServer(9873, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9873, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "Member", units=EngineeringUnits.DEGREES_CELSIUS)
         server.add_analog_input(2, "Int", units=62)
         server.add_analog_value(3, "Unnamed", units=EngineeringUnits.from_raw(1000))
@@ -139,7 +139,7 @@ class IntEnumApiTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
     async def test_a_raised_error_carries_members(self) -> None:
-        server = BACnetServer(9874, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9874, interface="127.0.0.1", port=0)
         await server.start()
         try:
             missing = ObjectIdentifier(ObjectType.ANALOG_INPUT, 99)

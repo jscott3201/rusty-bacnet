@@ -13,7 +13,7 @@ from rusty_bacnet import BACnetClient, BACnetServer, EngineeringUnits
 
 
 async def main():
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Example HVAC Controller",
         interface="127.0.0.1",
@@ -29,8 +29,8 @@ async def main():
     await server.start()
     address = await server.local_address()
 
-    async with BACnetClient(interface="127.0.0.1", port=0,
-                            broadcast_address="127.0.0.1") as client:
+    async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                broadcast_address="127.0.0.1") as client:
         ahu = await client.device(address)
 
         # The whole device, with the values: one summary, the Object_List,

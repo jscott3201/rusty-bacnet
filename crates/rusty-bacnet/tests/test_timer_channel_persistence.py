@@ -63,7 +63,7 @@ class TimerChannelStorageTests(unittest.IsolatedAsyncioTestCase):
         self.directory = Path(directory.name)
 
     def build(self, clear: bool = False) -> BACnetServer:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=DEVICE_INSTANCE,
             device_name="Storage Test",
             interface="127.0.0.1",
@@ -112,7 +112,7 @@ class TimerChannelStorageTests(unittest.IsolatedAsyncioTestCase):
                 (await server.read_property(oid, prop)).value for oid, prop in SERVED
             ]
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 for oid, prop, index, value in WRITES:

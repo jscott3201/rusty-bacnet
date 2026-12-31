@@ -123,7 +123,7 @@ class VendorReadTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 read = asyncio.ensure_future(
                     client.read_property(address, VENDOR_OBJECT, VENDOR_PROPERTY))
                 wire, remote = await asyncio.wait_for(loop.sock_recvfrom(peer, 2048), 2)

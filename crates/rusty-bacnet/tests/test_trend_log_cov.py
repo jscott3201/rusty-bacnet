@@ -118,7 +118,7 @@ class TrendLogStubContractTests(unittest.TestCase):
 
 class TrendLogConfigurationTests(unittest.TestCase):
     def test_bad_settings_are_refused_before_start(self) -> None:
-        server = BACnetServer(1_480_000, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(1_480_000, interface="127.0.0.1", port=0)
         for keywords, code in [
             ({"logging_type": "triggered", "log_interval": 100}, ErrorCode.WRITE_ACCESS_DENIED),
             ({"client_cov_increment": -1.0}, ErrorCode.VALUE_OUT_OF_RANGE),
@@ -148,7 +148,7 @@ class TrendLogCovLiveServerTests(unittest.TestCase):
         asyncio.run(self._exercise())
 
     async def _exercise(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             1_480_001,
             interface="127.0.0.1",
             port=0,
@@ -167,7 +167,7 @@ class TrendLogCovLiveServerTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
 

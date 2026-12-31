@@ -263,10 +263,10 @@ class HubMtlsTests(MtlsFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 3)
         url, address = await hub.url(), await hub.address()
-        server = BACnetServer(3000, "MTLS server", transport="sc", sc_hub=url,
-                              sc_device_uuid=SERVER_UUID,
-                              sc_vmac=b"\x02\0\0\0\0\2", sc_ca_cert=self.path("site.pem"),
-                              sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"))
+        server = BACnetServer.sc(3000, device_name="MTLS server", hub=url,
+                                 device_uuid=SERVER_UUID,
+                                 vmac=b"\x02\0\0\0\0\2", ca_cert=self.path("site.pem"),
+                                 client_cert=self.path("server.pem"), client_key=self.path("server.key"))
         self.addAsyncCleanup(self.stop_server, server)
         server.add_analog_input(0, "AI-0", 64, 72.5)
         await asyncio.wait_for(server.start(), 5)
@@ -292,54 +292,39 @@ class HubMtlsTests(MtlsFixture):
         self.assertEqual(await asyncio.to_thread(self.websocket, address, "client"), "TLSv1.3")
         await barrier()
 
+
 class NodeCredentialTests(unittest.TestCase):
-    def test_sc_constructor_requires_each_credential(self):
-        # Genuine baseline RED: both existing APIs accepted missing credentials.
+    def test_the_sc_constructor_requires_each_credential(self):
         # This does not claim a bypass of the now-mandatory hub verification.
-        fields = ("sc_ca_cert", "sc_client_cert", "sc_client_key")
+        fields = ("ca_cert", "client_cert", "client_key")
         omitted = object()
+        link = dict(hub="wss://localhost:1", vmac=b"\x02\0\0\0\0\2", device_uuid=SERVER_UUID)
         for api, args in [(BACnetClient, ()), (BACnetServer, (3000,))]:
             for values in itertools.product((omitted, None, "", "placeholder.pem"), repeat=3):
                 kwargs = {name: value for name, value in zip(fields, values) if value is not omitted}
                 with self.subTest(api=api.__name__, credentials=kwargs):
                     if all(value == "placeholder.pem" for value in values):
-                        api(*args, transport="sc", sc_device_uuid=SERVER_UUID, **kwargs)
+                        # A path is not read before the start.
+                        api.sc(*args, **link, **kwargs)
+                    elif omitted in values or None in values:
+                        # Left out, Python names it; None is no path.
+                        with self.assertRaisesRegex(
+                                TypeError, "required keyword.*(cert|key)|'None' is not"):
+                            api.sc(*args, **link, **kwargs)
                     else:
-                        with self.assertRaisesRegex(ValueError, "sc_.*(cert|key)"):
-                            api(*args, transport="sc", **kwargs)
-
-    def test_non_sc_credentials_remain_optional_and_unread(self):
-        for api, args in [(BACnetClient, ()), (BACnetServer, (3000,))]:
-            for transport in ("bip", "ipv6", "mstp"):
-                for value in (None, "", "not-a-real-file.pem"):
-                    with self.subTest(api=api.__name__, transport=transport, value=value):
-                        api(*args, transport=transport, sc_ca_cert=value,
-                            sc_client_cert=value, sc_client_key=value)
-
-    def test_sc_positional_defaults_and_following_slots(self):
-        for api in (BACnetClient, BACnetServer):
-            params = inspect.signature(api).parameters
-            for name in ("sc_ca_cert", "sc_client_cert", "sc_client_key",
-                         "sc_heartbeat_interval_ms", "sc_heartbeat_timeout_ms", "ipv6_interface"):
-                self.assertIsNone(params[name].default)
-                self.assertEqual(params[name].kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        # Nonexistent paths are allowed until startup, including positional SC use.
-        BACnetClient("0.0.0.0", 0, "255.255.255.255", 6000, "sc", "wss://localhost:1",
-                     b"\x02\0\0\0\0\2", "ca.pem", "cert.pem", "key.pem", 30000, 60000, "::1",
-                     sc_device_uuid=CLIENT_UUID)
-        BACnetServer(3000, "SC", "0.0.0.0", 0, "255.255.255.255", "sc", "wss://localhost:1",
-                     b"\x02\0\0\0\0\2", "ca.pem", "cert.pem", "key.pem", 30000, 60000, "::1",
-                     "dcc-password", "reinit-password", sc_device_uuid=SERVER_UUID)
+                        with self.assertRaisesRegex(
+                                ValueError, "^(ca_cert|client_cert|client_key) must be a nonempty"):
+                            api.sc(*args, **link, **kwargs)
 
 
 class NodeMtlsTests(MtlsFixture):
     def node(self, api, url, **overrides):
-        kwargs = dict(transport="sc", sc_hub=url, sc_vmac=b"\x02\0\0\0\0\2",
-                      sc_device_uuid=SERVER_UUID,
-                      sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-                      sc_client_key=self.path("server.key"))
+        kwargs = dict(hub=url, vmac=b"\x02\0\0\0\0\2",
+                      device_uuid=SERVER_UUID,
+                      ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+                      client_key=self.path("server.key"))
         kwargs.update(overrides)
-        return api(*((3000,) if api is BACnetServer else ()), **kwargs)
+        return api.sc(*((3000,) if api is BACnetServer else ()), **kwargs)
 
     async def start_node(self, node):
         if isinstance(node, BACnetServer):
@@ -350,9 +335,9 @@ class NodeMtlsTests(MtlsFixture):
     async def test_invalid_local_files_do_not_dial_or_drain(self):
         cases = []
         for field, label, read_error in [
-            ("sc_ca_cert", "CERTIFICATE", "the CA bundle"),
-            ("sc_client_cert", "CERTIFICATE", "the certificate chain"),
-            ("sc_client_key", "PRIVATE KEY", "the private key"),
+            ("ca_cert", "CERTIFICATE", "the CA bundle"),
+            ("client_cert", "CERTIFICATE", "the certificate chain"),
+            ("client_key", "PRIVATE KEY", "the private key"),
         ]:
             for kind, contents in [("empty", ""), ("garbage", "not PEM"),
                                    ("bad-base64", f"-----BEGIN {label}-----\n%%%\n-----END {label}-----\n"),
@@ -362,7 +347,7 @@ class NodeMtlsTests(MtlsFixture):
                 cases.append(({field: self.path(name)}, "TLS config error:"))
             cases.extend([({field: self.path("does-not-exist.pem")}, f"can't read {read_error} file"),
                           ({field: str(self.root)}, f"can't read {read_error} file")])
-        cases.append(({"sc_client_key": self.path("client.key")},
+        cases.append(({"client_key": self.path("client.key")},
                       "the private key doesn't belong to the chain's leaf certificate"))
         for api in (BACnetClient, BACnetServer):
             for overrides, message in cases:
@@ -397,15 +382,15 @@ class NodeMtlsTests(MtlsFixture):
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 3)
         paths = {name: self.path(f"retry-{name}.pem") for name in
-                 ("sc_ca_cert", "sc_client_cert", "sc_client_key")}
+                 ("ca_cert", "client_cert", "client_key")}
         node = self.node(BACnetServer, await hub.url(), **paths)
         self.addAsyncCleanup(self.stop_server, node)
         pending_count = getattr(node, "_pending_registration_count")
         node.add_analog_input(0, "Preserved AI", 64, 72.5)
         # Construction did not read these still-missing files. Repeated failures
         # cannot consume registrations; each start reloads repaired credentials.
-        for field, source in [("sc_ca_cert", "site.pem"), ("sc_client_cert", "server.pem"),
-                              ("sc_client_key", "client.key")]:
+        for field, source in [("ca_cert", "site.pem"), ("client_cert", "server.pem"),
+                              ("client_key", "client.key")]:
             with self.assertRaisesRegex(RuntimeError, "TLS config error:"):
                 await self.start_node(node)
             self.assertEqual(pending_count(), 1)
@@ -414,7 +399,7 @@ class NodeMtlsTests(MtlsFixture):
             await self.start_node(node)
         self.assertEqual(pending_count(), 1)
         node.add_binary_input(1, "Added after failure")
-        Path(paths["sc_client_key"]).write_bytes((self.root / "server.key").read_bytes())
+        Path(paths["client_key"]).write_bytes((self.root / "server.key").read_bytes())
         await self.start_node(node)
         self.assertEqual(pending_count(), 0)
         self.assertEqual(await asyncio.to_thread(self.websocket, await hub.address(), "client",
@@ -543,7 +528,7 @@ class NodeMtlsTests(MtlsFixture):
         await asyncio.wait_for(hub.start(), 3)
         key = self.root / "retry-client.key"
         key.write_text("not a key")
-        node = self.node(BACnetClient, await hub.url(), sc_client_key=str(key))
+        node = self.node(BACnetClient, await hub.url(), client_key=str(key))
         self.addAsyncCleanup(self.stop_server, node)
         with self.assertRaisesRegex(RuntimeError, "TLS config error:"):
             await self.start_node(node)
@@ -596,8 +581,8 @@ class NodeMtlsTests(MtlsFixture):
                         listener.bind(("127.0.0.1", 0))
                         listener.listen()
                         node = self.node(api, f"wss://localhost:{listener.getsockname()[1]}",
-                                         sc_client_cert=self.path(f"{local}.pem"),
-                                         sc_client_key=self.path(f"{local}.key"))
+                                         client_cert=self.path(f"{local}.pem"),
+                                         client_key=self.path(f"{local}.key"))
                         peer = asyncio.create_task(asyncio.to_thread(
                             self.rejected_tls_peer, listener, cert, trust, version))
                         try:
@@ -614,11 +599,11 @@ class NodeIdentityMtlsTests(MtlsFixture):
     """Real native nodes, independent wire bytes, and intended hub replacement."""
     def node(self, api, url, uuid, vmac=None):
         server = api is BACnetServer
-        node = api(*((3000,) if server else ()), transport="sc", sc_hub=url,
-                   sc_vmac=vmac or b"\x02\0\0\0\0" + bytes([4 if server else 2]),
-                   sc_device_uuid=uuid, sc_ca_cert=self.path("site.pem"),
-                   sc_client_cert=self.path("server.pem" if server else "client.pem"),
-                   sc_client_key=self.path("server.key" if server else "client.key"))
+        node = api.sc(*((3000,) if server else ()), hub=url,
+                      vmac=vmac or b"\x02\0\0\0\0" + bytes([4 if server else 2]),
+                      device_uuid=uuid, ca_cert=self.path("site.pem"),
+                      client_cert=self.path("server.pem" if server else "client.pem"),
+                      client_key=self.path("server.key" if server else "client.key"))
         self.addAsyncCleanup(self.stop_server, node)
         if server:
             node.add_analog_input(0, "Identity AI", 64, 72.5)

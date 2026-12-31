@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer
 
 
 class AtomicWriteFileConstructorTests(unittest.TestCase):
     def test_defaults_keyword_only_stub_and_positive_validation(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, default in [
             ("atomic_write_file_max_stream_payload_octets", 16384),
             ("atomic_write_file_max_records", 256),
@@ -29,11 +30,9 @@ class AtomicWriteFileConstructorTests(unittest.TestCase):
                                      (1 << 200, OverflowError), (1.5, TypeError), ("2", TypeError)]:
                     with self.subTest(name=name, transport=transport, value=value):
                         with self.assertRaises(error):
-                            BACnetServer(123, transport=transport, **{name: value})
+                            on_link(BACnetServer, transport)(123, **{name: value})
                 positive: dict[str, Any] = {name: (1 << (8 * struct.calcsize("P"))) - 1}
-                BACnetServer(123, transport=transport, **positive,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **positive)
 
 
 def unsigned(value):
@@ -68,8 +67,8 @@ class AtomicWriteFileNativeTests(unittest.IsolatedAsyncioTestCase):
                 for routed in [False, True]:
                     for segmented in [False, True]:
                         with self.subTest(record=record, policy=policy, count=len(payload), routed=routed, segmented=segmented):
-                            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                                  broadcast_address="127.0.0.1", **policy)
+                            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                                      broadcast_address="127.0.0.1", **policy)
                             server.add_file(1, "file")
                             if record:
                                 server.set_file_access_method(1, "record")

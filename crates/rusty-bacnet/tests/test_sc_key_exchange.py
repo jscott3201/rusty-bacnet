@@ -4,8 +4,7 @@ import inspect
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort,
-    ScHub, ScReconnect,
+    BACnetClient, BACnetNode, BACnetServer, BacnetTransportError, ScHub, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -29,18 +28,16 @@ def colons(vmac):
 
 class KeyExchangeKeywordTests(unittest.TestCase):
     """Construction reads no file and dials nothing."""
-    # Each class, its keyword, its default, and settings for BACnet/SC. The
-    # classes that also run other transports default to None, so a policy
-    # given off BACnet/SC can be refused (KeyExchangeOffScTests).
+    # Each class, its keyword, its default, and settings for BACnet/SC.
     CASES = (
-        (BACnetClient, "sc_key_exchange", None, dict(
-            transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
-            sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-            sc_client_key="/no/key")),
-        (BACnetServer, "sc_key_exchange", None, dict(
-            device_instance=1, transport="sc", sc_hub="wss://localhost:1",
-            sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
-            sc_client_cert="/no/cert", sc_client_key="/no/key")),
+        (BACnetClient.sc, "key_exchange", "prefer-hybrid", dict(
+            hub="wss://localhost:1", vmac=b"\x02\0\0\0\0\2",
+            device_uuid=b"a" * 16, ca_cert="/no/ca", client_cert="/no/cert",
+            client_key="/no/key")),
+        (BACnetServer.sc, "key_exchange", "prefer-hybrid", dict(
+            device_instance=1, hub="wss://localhost:1",
+            vmac=b"\x02\0\0\0\0\4", device_uuid=b"b" * 16, ca_cert="/no/ca",
+            client_cert="/no/cert", client_key="/no/key")),
         (BACnetNode.sc, "key_exchange", "prefer-hybrid", dict(
             device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
             ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
@@ -52,7 +49,7 @@ class KeyExchangeKeywordTests(unittest.TestCase):
 
     def test_every_sc_class_takes_the_three_names_and_refuses_any_other(self):
         for cls, keyword, default, settings in self.CASES:
-            with self.subTest(cls=cls.__name__):
+            with self.subTest(cls=cls.__qualname__):
                 parameter = inspect.signature(cls).parameters[keyword]
                 self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
                 self.assertEqual(parameter.default, default)
@@ -65,41 +62,8 @@ class KeyExchangeKeywordTests(unittest.TestCase):
                     self.assertTrue(message.startswith(f"{keyword} must be one of"), message)
                     for policy in POLICIES:
                         self.assertIn(f"'{policy}'", message)
-                if default is None:
-                    # None is the default policy on BACnet/SC; the dial
-                    # tests read "prefer-hybrid" back from a default client.
+                with self.assertRaises(TypeError):
                     cls(**settings, **{keyword: None})
-                else:
-                    with self.assertRaises(TypeError):
-                        cls(**settings, **{keyword: None})
-
-
-class KeyExchangeOffScTests(unittest.TestCase):
-    """A policy given off BACnet/SC would do nothing, so any name is
-    refused, the default's included, as the other SC-only keywords are;
-    None, the default, is not. Every transport the classes take besides
-    'sc' is covered: B/IP, B/IPv6, MS/TP and a router's application."""
-
-    def test_a_policy_on_another_transport_is_refused(self):
-        port = BipRouterPort(1, interface="127.0.0.1", port=0)
-        links = [("bip", {}), ("ipv6", {}), ("mstp", {})]
-        router = {"router": BACnetRouter([port], application=True)}
-        for cls, settings, transports in (
-                (BACnetClient, {}, [*links, ("router", router)]),
-                (BACnetServer, {"device_instance": 1}, links)):
-            for transport, extra in transports:
-                keywords = dict(settings, transport=transport, **extra)
-                with self.subTest(cls=cls.__name__, transport=transport):
-                    cls(**keywords)
-                    cls(**keywords, sc_key_exchange=None)
-                    for policy in POLICIES:
-                        with self.assertRaises(ValueError) as caught:
-                            cls(**keywords, sc_key_exchange=policy)
-                        self.assertEqual(str(caught.exception),
-                                         "sc_key_exchange applies only to transport='sc'")
-                    # A name that is none of the three is refused first.
-                    with self.assertRaisesRegex(ValueError, "must be one of"):
-                        cls(**keywords, sc_key_exchange="hybrid")
 
 
 class KeyExchangeTests(ClientScFixture):
@@ -185,13 +149,13 @@ class KeyExchangeTests(ClientScFixture):
         hub = self.sc_hub()
         await asyncio.wait_for(hub.start(), 5)
         url = await hub.url()
-        client = self.client(url, sc_key_exchange="classical-only")
+        client = self.client(url, key_exchange="classical-only")
         await asyncio.wait_for(client.__aenter__(), 5)
-        server = BACnetServer(
-            3000, transport="sc", sc_hub=url, sc_vmac=b"\x02\0\0\0\0\4",
-            sc_device_uuid=mtls.SERVER_UUID, sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
-            sc_key_exchange="classical-only")
+        server = BACnetServer.sc(
+            3000, hub=url, vmac=b"\x02\0\0\0\0\4",
+            device_uuid=mtls.SERVER_UUID, ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem"), client_key=self.path("server.key"),
+            key_exchange="classical-only")
         self.addAsyncCleanup(self.stop_server, server)
         await asyncio.wait_for(server.start(), 5)
         endpoint = BACnetNode.sc(
@@ -242,13 +206,13 @@ class KeyExchangeTests(ClientScFixture):
         self.assertTrue(hint.startswith("Key-exchange policy hybrid-required: "), hint)
         self.assertIn("A station on the network path can cause the same failure", hint)
         self.assertTrue(hint.endswith(NEVER_LOWER), hint)
-        for lower in ("classical-only", "prefer-hybrid", "sc_key_exchange"):
+        for lower in ("classical-only", "prefer-hybrid", "key_exchange"):
             self.assertNotIn(lower, hint)
 
     async def test_a_refused_dial_raises_with_the_typed_cause_and_the_hint(self):
         hub = self.sc_hub(key_exchange="classical-only")
         await asyncio.wait_for(hub.start(), 5)
-        client = self.client(await hub.url(), sc_key_exchange="hybrid-required")
+        client = self.client(await hub.url(), key_exchange="hybrid-required")
         with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(client.__aenter__(), 5)
         error = caught.exception
@@ -258,8 +222,8 @@ class KeyExchangeTests(ClientScFixture):
         self.assertEqual(await hub.sessions(), [])
 
         # Any other failed dial has no such cause.
-        other = self.client(await hub.url(), sc_ca_cert=self.path("foreign.pem"),
-                            sc_vmac=b"\x02\0\0\0\0\7")
+        other = self.client(await hub.url(), ca_cert=self.path("foreign.pem"),
+                            vmac=b"\x02\0\0\0\0\7")
         with self.assertRaises(BacnetTransportError) as caught:
             await asyncio.wait_for(other.__aenter__(), 5)
         self.assertIsNone(caught.exception.sc_key_exchange_failure)
@@ -269,7 +233,7 @@ class KeyExchangeTests(ClientScFixture):
         first = self.sc_hub()
         await asyncio.wait_for(first.start(), 5)
         relay = await self.relay(await first.url())
-        client = self.client(relay.url, sc_key_exchange="hybrid-required",
+        client = self.client(relay.url, key_exchange="hybrid-required",
                              reconnect=ScReconnect(initial_delay_ms=20, max_delay_ms=20))
         await asyncio.wait_for(client.__aenter__(), 5)
         events = await client.connection_events()

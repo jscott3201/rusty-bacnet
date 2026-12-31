@@ -24,7 +24,7 @@ class RoutingTableTests(unittest.IsolatedAsyncioTestCase):
         self.ports = await self.router.ports()
         # The client is a foreign device on network 1, so the router is a
         # station on its own link.
-        self.client = rb.BACnetClient(
+        self.client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             foreign_device=rb.ForeignDevice(self.ports[0].address, ttl=60))
         await self.client.__aenter__()
@@ -205,7 +205,7 @@ class RoutingTableTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(sock.close)
         port_number = sock.getsockname()[1]
         mac = bytes([127, 0, 0, 1]) + port_number.to_bytes(2, "big")
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         await client.__aenter__()
         self.addAsyncCleanup(self.cleanup, client.stop)
 

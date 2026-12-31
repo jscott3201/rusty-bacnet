@@ -257,7 +257,7 @@ pub(super) fn write_denied(denied: &WriteDenied) -> PyErr {
     let error = BacnetWriteDeniedError::new_err(format!(
         "not sent: the client's write policy refuses priority {priority} ({}) for the \
          {what} of {} {}{index}; allow it with \
-         BACnetClient(write_policy=WritePolicy().allow_priorities([{priority}]))",
+         the client's write_policy=WritePolicy().allow_priorities([{priority}])",
         priority.purpose(),
         object_label(target.object),
         kebab(target.property),

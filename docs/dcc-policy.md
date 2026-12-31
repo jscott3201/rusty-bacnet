@@ -26,9 +26,7 @@ alongside `.dcc_password(...)` on the generic, B/IP or SC builder. Exhaustive
 The default is DenyAll, even for applications already setting `dcc_password`.
 
 Python: pass `dcc_policy="require_password"` alongside `dcc_password=...` to
-`BACnetServer`. The new argument is keyword-only; existing positional password
-and ReinitializeDevice arguments retain their positions. Exact lower-case values
-above are accepted; unknown strings raise `ValueError`, nonstrings `TypeError`.
+one of `BACnetServer`'s constructors. Exact lower-case values above are accepted; unknown strings raise `ValueError`, nonstrings `TypeError`.
 RequirePassword with absent or empty configuration fails before startup/dial
 (Python constructor: `ValueError`; Rust startup/build: configuration error).
 Under every policy, a configured `dcc_password` (or `reinit_password`) that is

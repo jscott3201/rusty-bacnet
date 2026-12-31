@@ -102,7 +102,7 @@ def installed_stub_method(name: str) -> ast.FunctionDef:
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=503_316,
         device_name="Access Rights Rules Test",
         interface="127.0.0.1",
@@ -165,7 +165,7 @@ class AccessRightsRulesTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 await self._read_back(server, client, address)
@@ -211,7 +211,7 @@ class AccessRightsRulesTests(unittest.TestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(
+            async with BACnetClient.bip(
                 interface="127.0.0.1", port=0, apdu_timeout_ms=2000
             ) as client:
                 await self._write_back(server, client, address)

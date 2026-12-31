@@ -8,12 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer
 
 
 class RpmConstructorTests(unittest.TestCase):
     def test_defaults_keyword_only_stub_and_ranges(self):
-        signature = inspect.signature(BACnetServer)
+        signature = inspect.signature(BACnetServer.bip)
         for name, default in [("rpm_max_result_elements", 256), ("rpm_max_service_ack_bytes", 16384)]:
             parameter = signature.parameters[name]
             self.assertEqual(parameter.default, default)
@@ -25,12 +26,10 @@ class RpmConstructorTests(unittest.TestCase):
                     with self.subTest(name=name, transport=transport, value=value):
                         with self.assertRaises(error):
                             invalid: dict[str, Any] = {name: value}
-                            BACnetServer(123, transport=transport, **invalid)
+                            on_link(BACnetServer, transport)(123, **invalid)
                 # Configuration is not used as an allocation capacity or a semaphore limit.
                 positive: dict[str, Any] = {name: (1 << (8 * struct.calcsize("P"))) - 1}
-                BACnetServer(123, transport=transport, **positive,
-                             sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                             sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                on_link(BACnetServer, transport)(123, **positive)
 
 
 class RpmNativeTests(unittest.IsolatedAsyncioTestCase):
@@ -40,8 +39,8 @@ class RpmNativeTests(unittest.IsolatedAsyncioTestCase):
             ({"rpm_max_service_ack_bytes": 7}, 1),  # BUFFER_OVERFLOW
             ({"rpm_max_result_elements": 2, "rpm_max_service_ack_bytes": 25}, None),
         ]:
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", **policy)
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", **policy)
             server.add_analog_input(1, "AI", present_value=72.5)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind(("127.0.0.1", 0))

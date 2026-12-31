@@ -42,7 +42,7 @@ suitable `..Default::default()` update.
 ```python
 from rusty_bacnet import BACnetServer
 
-server = BACnetServer(
+server = BACnetServer.bip(
     123,
     atomic_write_file_max_stream_payload_octets=8192,
     atomic_write_file_max_records=128,

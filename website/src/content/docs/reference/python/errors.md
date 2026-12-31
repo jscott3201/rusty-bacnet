@@ -353,7 +353,7 @@ Attributes:
 Raised when the client's `write_policy` refuses the priority a
 `write` or `relinquish` names (#2561): 1, 2, 5 or 6 by default.
 Nothing was sent. The message says how to allow it:
-`BACnetClient(write_policy=WritePolicy().allow_priorities([n]))`.
+`BACnetClient.bip(write_policy=WritePolicy().allow_priorities([n]))`.
 
 Attributes:
 priority: The priority refused, 1 to 16.
@@ -588,7 +588,7 @@ Attributes:
 - `strerror: str | None`
 - `sc_untrusted_peer: ScUntrustedPeerInfo | None`: Untrusted certificate evidence from the actual failed outbound TLS attempt. None when unavailable at the verification observation point. This is not an authenticated peer or a history of background reconnect failures.
 - `sc_key_exchange_failure: ScKeyExchangeFailure | None`: Set when a BACnet/SC dial was refused by this end's key-exchange policy (#2871); None otherwise. The message ends with its `hint`.
-- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `sc_peer_chain_limit` (#2891, #2889); None otherwise.
+- `sc_peer_chain_refusal: ScPeerChainRefusal | None`: Set when a BACnet/SC dial was refused because the peer presented more certificates than this end's `peer_chain_limit` (#2891, #2889); None otherwise.
 
 ## BacnetStateError
 

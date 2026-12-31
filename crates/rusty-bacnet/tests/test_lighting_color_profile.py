@@ -22,8 +22,8 @@ TAGS = [{"name": "zone", "value": PropertyValue.unsigned(3)},
 
 def new_server():
     # Colour objects, trims and colour links came with revision 24 (#2846).
-    return BACnetServer(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                        protocol_revision=24)
+    return BACnetServer.bip(DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
+                            protocol_revision=24)
 
 
 @asynccontextmanager
@@ -223,7 +223,7 @@ class ValueSourceAndProfileTests(unittest.IsolatedAsyncioTestCase):
                 profile_location="https://example.com/room.json")
         server.add_analog_value(2, "Untagged")
         server.add_analog_value(3, "Empty", tags=[])
-        async with running(server), BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with running(server), BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             address = await server.local_address()
             for oid, _, _ in builders:
                 with self.subTest(oid=oid):
@@ -283,7 +283,7 @@ class ValueSourceAndProfileTests(unittest.IsolatedAsyncioTestCase):
         server = new_server()
         server.add_binary_input(1, "Writable tags", tags=TAGS[:1])
         oid = ObjectIdentifier(O.BINARY_INPUT, 1)
-        async with running(server), BACnetClient(interface="127.0.0.1", port=0) as client:
+        async with running(server), BACnetClient.bip(interface="127.0.0.1", port=0) as client:
             address = await server.local_address()
             full = await server.read_property(oid, P.TAGS)
             await client.write_property(address, oid, P.TAGS, PropertyValue.list([]))

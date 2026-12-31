@@ -1,5 +1,5 @@
-//! `BACnetNode.router(...)`'s link: a `BACnetRouter`'s own application port
-//! (#3191). The node's Device is then the router's, at the router's address
+//! The link of the `.router(...)` constructors: a `BACnetRouter`'s own
+//! application port (#2071, #3191). The node's Device is then the router's, at the router's address
 //! on each of its networks.
 
 use bacnet_endpoint::link::Prebuilt;
@@ -30,11 +30,17 @@ impl RouterNode {
     }
 }
 
-/// The link `router` names, refused when the router has no application
-/// port.
-pub(super) fn router_link(router: &PyBACnetRouter) -> PyResult<NodeLink> {
+/// The reader of a router's link keywords: it has none, `router` itself
+/// being the constructor's first argument.
+pub(crate) fn no_keywords(_py: Python<'_>) -> PyResult<()> {
+    Ok(())
+}
+
+/// The link of `stack`, "client" or "node", on `router`: refused when the
+/// router has no application port.
+pub(crate) fn router_link(router: &PyBACnetRouter, stack: &str) -> PyResult<NodeLink> {
     Ok(NodeLink::Router(Box::new(RouterNode {
-        application: router.application_for("node")?,
+        application: router.application_for(stack)?,
         networks: router.networks(),
     })))
 }

@@ -11,13 +11,13 @@ from rusty_bacnet import (
 
 class ReadPropertyCorrelationTests(unittest.IsolatedAsyncioTestCase):
     async def test_device_alias_against_bundled_server_both_clients(self):
-        server = BACnetServer(9123, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9123, interface="127.0.0.1", port=0)
         endpoint = BACnetNode.bip(device_instance=9124, interface="127.0.0.1", port=0)
         await server.start()
         await endpoint.start()
         try:
             role = endpoint.client
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 for reader in (role, client):
                     for instance in (4194303, 9123):
                         with self.subTest(reader=type(reader).__name__, instance=instance):
@@ -45,7 +45,7 @@ class ReadPropertyCorrelationTests(unittest.IsolatedAsyncioTestCase):
             loop = asyncio.get_running_loop()
             try:
                 role = endpoint.client
-                async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
+                async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                     for reader in (role, client):
                         for kind, requested, reported_kind, reported, fault in (
                             (ObjectType.DEVICE, 4194303, ObjectType.DEVICE, 10, None),

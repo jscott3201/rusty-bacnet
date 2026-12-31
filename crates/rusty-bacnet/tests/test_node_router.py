@@ -129,8 +129,8 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
 
     async def peer(self, port):
         """A client on `port`'s network, a foreign device of its BBMD."""
-        client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000,
-                                 foreign_device=rb.ForeignDevice(port.address, ttl=60))
+        client = rb.BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000,
+                                     foreign_device=rb.ForeignDevice(port.address, ttl=60))
         await client.__aenter__()
         self.addAsyncCleanup(cleanup, client.stop)
         await accepted_registration(client)
@@ -138,8 +138,8 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
 
     async def device(self, instance, port, value):
         """A server with AI-0 at `value` on `port`'s network."""
-        server = rb.BACnetServer(instance, interface="127.0.0.1", port=0,
-                                 foreign_device=rb.ForeignDevice(port.address, ttl=60))
+        server = rb.BACnetServer.bip(instance, interface="127.0.0.1", port=0,
+                                     foreign_device=rb.ForeignDevice(port.address, ttl=60))
         server.add_analog_input(0, f"Sensor {instance}", 62, value)
         await server.start()
         self.addAsyncCleanup(cleanup, server.stop)
@@ -232,7 +232,7 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_stack_per_router_start(self):
         router = router_on(1)
         owner = hosted(router)
-        client = rb.BACnetClient(transport="router", router=router)
+        client = rb.BACnetClient.router(router)
         # Nothing is taken from a router that doesn't run.
         with self.assertRaisesRegex(rb.BacnetStateError, "start the router before"):
             await owner.start()
@@ -258,7 +258,7 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_client_leaves_none_for_a_node(self):
         router = router_on(1)
         await self.started(router)
-        async with rb.BACnetClient(transport="router", router=router):
+        async with rb.BACnetClient.router(router):
             await self.refused_as_taken(hosted(router).start)
 
     async def test_a_configuration_fault_leaves_the_port(self):
@@ -354,7 +354,7 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
                 await router.start()
                 await asyncio.wait_for(owner.start(), 10)
                 [port] = await router.ports()
-                async with rb.BACnetClient(interface="127.0.0.1", port=0) as peer:
+                async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as peer:
                     value = await peer.read_property(port.address, AI0, PV)
                 self.assertAlmostEqual(value.value, 42.25)
                 await asyncio.wait_for(owner.close(), 10)

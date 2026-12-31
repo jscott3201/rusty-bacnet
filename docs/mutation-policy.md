@@ -301,8 +301,8 @@ SERVICES / SERVICE_REQUEST_DENIED.
 
 ## Python configuration
 
-`BACnetServer(..., mutation_policy="permissive")` selects the same native default.
-Set the keyword-only option to `"deny_all"` to deny valid inbound WriteProperty,
+`mutation_policy="permissive"`, on any of `BACnetServer`'s constructors, selects
+the same native default. Set it to `"deny_all"` to deny valid inbound WriteProperty,
 WritePropertyMultiple, CreateObject, DeleteObject, AddListElement,
 RemoveListElement, AtomicWriteFile, SubscribeCOV, SubscribeCOVProperty and
 SubscribeCOVPropertyMultiple decisions through the existing Rust gate. Denials
@@ -364,8 +364,8 @@ which a device with a BACnet/SC port can once it has what
 [the claim needs](rust-api.md#the-claimed-protocol_revision-2846) (#2852). Below
 24 the port has no such rows and no certificate Files.
 
-Python's form is `sc_port_change_policy` on `BACnetServer` and
-`port_change_policy` on `BACnetNode.sc`: `"deny_all"`, the default, or a callable
+Python's form is `port_change_policy` on `BACnetServer.sc` and
+`BACnetNode.sc`: `"deny_all"`, the default, or a callable
 that gets an `ScPortChangeContext`. A Python server has no direct BACnet/SC
 listener, so its requests carry no principal: a callable that goes by
 `source_mac` trusts the hub, and every node the hub admits, with the device's

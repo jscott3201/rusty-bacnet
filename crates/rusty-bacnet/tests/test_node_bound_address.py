@@ -63,7 +63,7 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
         for full in (False, True):
             with self.subTest(full_server=full):
                 if full:
-                    owner = BACnetServer(788, interface="127.0.0.1", port=0, registered_network_port=2)
+                    owner = BACnetServer.bip(788, interface="127.0.0.1", port=0, registered_network_port=2)
                     owner.add_bip_network_port(1, "unrelated", ip_address="127.0.0.1", udp_port=11)
                     owner.add_bip_network_port(2, "selected", ip_address="127.0.0.1", udp_port=0)
                 else:
@@ -73,7 +73,7 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     address = await owner.local_address()
                     udp = int(address.rsplit(":", 1)[1])
-                    async with BACnetClient(interface="127.0.0.1", port=0) as client:
+                    async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                         self.assertEqual(await client.read_property(address, wildcard, P.OBJECT_IDENTIFIER), V.object_identifier(concrete))
                         self.assertEqual(await client.read_property(address, wildcard, P.BACNET_IP_UDP_PORT), V.unsigned(udp))
                         self.assertEqual(await client.read_property(address, concrete, P.MAC_ADDRESS), V.octet_string(bytes([127, 0, 0, 1]) + udp.to_bytes(2, "big")))
@@ -92,7 +92,7 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(selected=selected), self.assertRaises(ValueError):
                 BACnetNode.bip(789, interface="127.0.0.1", port=0, registered_network_port=selected)
             with self.assertRaises(ValueError):
-                BACnetServer(789, registered_network_port=selected)
+                BACnetServer.bip(789, registered_network_port=selected)
         with self.assertRaises(ValueError):
             BACnetNode.bip(789, port=0, registered_network_port=1)
         with self.assertRaises(ValueError):

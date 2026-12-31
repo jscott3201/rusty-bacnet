@@ -52,7 +52,7 @@ class FullTableTests(unittest.IsolatedAsyncioTestCase):
 
         self.peer = RawPeer(handle)
         self.addCleanup(self.peer.close)
-        self.client = rb.BACnetClient(
+        self.client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", apdu_timeout_ms=2000,
             foreign_device=rb.ForeignDevice(self.peer.address, ttl=60))
         await self.client.__aenter__()
@@ -244,7 +244,7 @@ class UnsentWhoIsTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_refused_who_is_is_not_called_a_dropped_answer(self):
         # A foreign device whose BBMD's name never resolves holds its first
         # broadcasts for good, and refuses the ones past its room for them.
-        client = rb.BACnetClient(
+        client = rb.BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             foreign_device=rb.ForeignDevice("bbmd.invalid", ttl=60))
         await client.__aenter__()

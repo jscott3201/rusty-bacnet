@@ -1,5 +1,5 @@
-//! The BACnet/SC link of `BACnetNode.sc(...)` (#2617), and its keywords'
-//! reader.
+//! The BACnet/SC link of the `.sc(...)` constructors (#2617, #2930), and its
+//! keywords' reader.
 
 use std::time::Duration;
 
@@ -66,37 +66,33 @@ pub(crate) struct ScLinkSettings {
 impl ScLinkKeywords<'_> {
     /// Check the keywords, reading no file and dialing nothing.
     pub(crate) fn parse(self) -> PyResult<ScLinkSettings> {
-        let key_exchange = crate::tls::key_exchange_arg("key_exchange", self.key_exchange)?;
+        let key_exchange = crate::tls::key_exchange_arg(self.key_exchange)?;
         let tls = crate::tls::ScNodeTlsSettings {
             tls: crate::tls::ScTlsSettings {
                 key_exchange,
-                authentication: crate::tls::authentication_arg(
-                    ("authentication", self.authentication),
-                    ("key_exchange", key_exchange),
-                )?,
+                authentication: crate::tls::authentication_arg(self.authentication, key_exchange)?,
                 peer_chain_limit: crate::tls::peer_chain_limit_arg(self.peer_chain_limit)?,
             },
-            hub_name_check: crate::tls::hub_name_check_arg("hub_name_check", self.hub_name_check)?,
-            hub_key_pins: crate::tls::hub_key_pins_arg(
-                "hub_key_pins",
-                self.hub_key_pins.unwrap_or_default(),
-            )?,
+            hub_name_check: crate::tls::hub_name_check_arg(self.hub_name_check)?,
+            hub_key_pins: crate::tls::hub_key_pins_arg(self.hub_key_pins.unwrap_or_default())?,
         };
         crate::sc_reconnect::hub_options(
-            "",
-            "sc",
             self.reconnect.is_some(),
             self.failover_hub.as_deref(),
             self.connect_timeout_ms,
         )?;
         // Credential presence first (mirrors hub/client ordering).
-        let [ca_cert, client_cert, client_key] = crate::tls::required_sc_credentials(
-            "",
-            Some(self.ca_cert),
-            Some(self.client_cert),
-            Some(self.client_key),
-        )
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        for (keyword, path) in [
+            ("ca_cert", self.ca_cert),
+            ("client_cert", self.client_cert),
+            ("client_key", self.client_key),
+        ] {
+            if path.is_empty() {
+                return Err(PyValueError::new_err(format!(
+                    "{keyword} must be a nonempty path for SC mutual TLS"
+                )));
+            }
+        }
         // VMAC: length is RuntimeError (hub parity), reservation ValueError.
         let vmac = <[u8; 6]>::try_from(self.vmac)
             .map_err(|_| PyRuntimeError::new_err("vmac must be exactly 6 bytes"))?;
@@ -123,9 +119,9 @@ impl ScLinkKeywords<'_> {
             hub: self.hub.to_string(),
             vmac,
             device_uuid,
-            ca_cert: ca_cert.to_string(),
-            client_cert: client_cert.to_string(),
-            client_key: client_key.to_string(),
+            ca_cert: self.ca_cert.to_string(),
+            client_cert: self.client_cert.to_string(),
+            client_key: self.client_key.to_string(),
             heartbeat_interval: Duration::from_millis(interval),
             heartbeat_timeout: Duration::from_millis(timeout),
             reconnect: self.reconnect,
@@ -135,6 +131,62 @@ impl ScLinkKeywords<'_> {
             npdu_admission_policy: self.npdu_admission_policy,
         })
     }
+}
+
+/// The BACnet/SC link keywords, checked without I/O.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sc_link(
+    _py: Python<'_>,
+    hub: &str,
+    vmac: Vec<u8>,
+    device_uuid: Vec<u8>,
+    ca_cert: &str,
+    client_cert: &str,
+    client_key: &str,
+    heartbeat_interval_ms: u64,
+    heartbeat_timeout_ms: u64,
+    reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
+    failover_hub: Option<String>,
+    connect_timeout_ms: Option<u64>,
+    key_exchange: &str,
+    peer_chain_limit: usize,
+    hub_name_check: &str,
+    hub_key_pins: Option<Vec<String>>,
+    authentication: &str,
+    npdu_per_origin_limit: Option<usize>,
+    control_rate_limit: Option<(u32, u32)>,
+) -> PyResult<ScLinkSettings> {
+    ScLinkKeywords {
+        hub,
+        vmac: &vmac,
+        device_uuid,
+        ca_cert,
+        client_cert,
+        client_key,
+        heartbeat_interval_ms,
+        heartbeat_timeout_ms,
+        reconnect: reconnect.map(|options| options.config.clone()),
+        failover_hub,
+        connect_timeout_ms,
+        key_exchange,
+        peer_chain_limit,
+        hub_name_check,
+        hub_key_pins,
+        authentication,
+        npdu_admission_policy: crate::sc_npdu::policy(npdu_per_origin_limit, control_rate_limit)?,
+    }
+    .parse()
+}
+
+/// The link of a client or a server of its own: `settings`, with nothing to
+/// say of a Network Port, which a server adds itself.
+pub(crate) fn sc_only_link(settings: ScLinkSettings) -> NodeLink {
+    NodeLink::Sc(Box::new(ScNode {
+        settings,
+        profile: ScPortProfile::default(),
+        certificate_files: Default::default(),
+        port: ScPortKeywords::default(),
+    }))
 }
 
 impl ScLinkSettings {
@@ -153,9 +205,9 @@ impl ScLinkSettings {
     /// RuntimeError when they can't be used.
     pub(crate) fn link(&self) -> PyResult<ScHubLink> {
         let tls = crate::tls::build_client_tls_config(
-            Some(&self.ca_cert),
-            Some(&self.client_cert),
-            Some(&self.client_key),
+            &self.ca_cert,
+            &self.client_cert,
+            &self.client_key,
             &self.tls,
         )
         .map_err(|error| PyRuntimeError::new_err(format!("TLS config error: {error}")))?;
@@ -191,6 +243,42 @@ pub(crate) struct ScNode {
 }
 
 impl ScNode {
+    /// The link of a node, whose Device's Network Port has the certificate
+    /// Files named here and whose server lets peers change it as `port`
+    /// says.
+    pub(super) fn with_port(
+        settings: ScLinkSettings,
+        operational_certificate_file: Option<u32>,
+        issuer_certificate_files: Option<(u32, u32)>,
+        certificate_signing_request_file: Option<u32>,
+        port: ScPortKeywords,
+    ) -> PyResult<NodeLink> {
+        let profile = crate::sc_identity::port_profile(
+            operational_certificate_file,
+            issuer_certificate_files,
+            certificate_signing_request_file,
+        )?;
+        Ok(NodeLink::Sc(Box::new(Self {
+            settings,
+            profile,
+            port,
+            certificate_files: [
+                (
+                    "operational_certificate_file",
+                    operational_certificate_file.is_some(),
+                ),
+                (
+                    "issuer_certificate_files",
+                    issuer_certificate_files.is_some(),
+                ),
+                (
+                    "certificate_signing_request_file",
+                    certificate_signing_request_file.is_some(),
+                ),
+            ],
+        })))
+    }
+
     /// Read the TLS files, then dial the hub, for the Device `instance` and
     /// its `server` or for none: the unstarted transport and its handles.
     pub(super) async fn open(
@@ -207,41 +295,4 @@ impl ScNode {
         };
         crate::sc_port::open(self.settings.link()?, node, server).await
     }
-}
-
-/// The BACnet/SC link keywords of `BACnetNode.sc`: the link's own, the
-/// Device's certificate Files, and `port`, what
-/// its server lets peers change of them.
-pub(super) fn sc_link(
-    keywords: ScLinkKeywords<'_>,
-    operational_certificate_file: Option<u32>,
-    issuer_certificate_files: Option<(u32, u32)>,
-    certificate_signing_request_file: Option<u32>,
-    port: ScPortKeywords,
-) -> PyResult<NodeLink> {
-    let settings = keywords.parse()?;
-    let profile = crate::sc_identity::port_profile(
-        operational_certificate_file,
-        issuer_certificate_files,
-        certificate_signing_request_file,
-    )?;
-    Ok(NodeLink::Sc(Box::new(ScNode {
-        settings,
-        profile,
-        port,
-        certificate_files: [
-            (
-                "operational_certificate_file",
-                operational_certificate_file.is_some(),
-            ),
-            (
-                "issuer_certificate_files",
-                issuer_certificate_files.is_some(),
-            ),
-            (
-                "certificate_signing_request_file",
-                certificate_signing_request_file.is_some(),
-            ),
-        ],
-    })))
 }

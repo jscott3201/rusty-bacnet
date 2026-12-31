@@ -35,14 +35,14 @@ def invalid_write_groups():
 
 class WriteGroupTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_arguments_raise_before_address_and_start(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for group, priority, change_list in invalid_write_groups():
             with self.subTest(group=group, priority=priority, change_list=change_list):
                 with self.assertRaises(ValueError):
                     client.write_group("invalid-address", group, priority, change_list)
 
     async def test_out_of_range_integers_overflow(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for channel in (-1, 65536):
             with self.assertRaises(OverflowError):
                 client.write_group("invalid-address", 1, 8, [(channel, None, REAL_72)])
@@ -50,20 +50,20 @@ class WriteGroupTests(unittest.IsolatedAsyncioTestCase):
             client.write_group("invalid-address", 1 << 32, 8, [(5, None, REAL_72)])
 
     async def test_object_identifier_channel_is_rejected(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         oid = ObjectIdentifier(ObjectType.CHANNEL, 5)
         with self.assertRaises(TypeError):
             client.write_group("invalid-address", 1, 8, [(oid, None, REAL_72)])
 
     async def test_a_value_is_bytes_or_a_property_value(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for value in ("72.0", 72.0, None, list(REAL_72), tuple(REAL_72)):
             with self.subTest(value=value):
                 with self.assertRaises(TypeError):
                     client.write_group("invalid-address", 1, 8, [(5, None, value)])
 
     async def test_destination_arguments(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         entry = [(5, None, REAL_72)]
         # An address and a network together, or network 0, are refused at once.
         with self.assertRaises(ValueError):
@@ -90,7 +90,7 @@ class WriteGroupTests(unittest.IsolatedAsyncioTestCase):
         # pins which destination each form picks, and the bacnet-client
         # WriteGroup tests pin each destination's NPDU. test_exact_wire_bytes
         # below pins the unicast bytes.
-        async with BACnetClient(
+        async with BACnetClient.bip(
             interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
         ) as client:
             for network in (None, 5, 65535):
@@ -105,7 +105,7 @@ class WriteGroupTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.write_group(address, 1, 8, [(5, None, REAL_72)])
                 packet, _ = await asyncio.wait_for(loop.sock_recvfrom(peer, 2048), 2)
                 # Unconfirmed-Request APDU, service choice 10, then the service data.
@@ -133,7 +133,7 @@ class WriteGroupTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 await client.write_group(address, 1, 8, [(5, None, PropertyValue.real(72.0))])
                 packet, _ = await asyncio.wait_for(loop.sock_recvfrom(peer, 2048), 2)
                 self.assertEqual(
@@ -185,20 +185,20 @@ class WriteGroupTests(unittest.IsolatedAsyncioTestCase):
 
 class WhoAmITests(unittest.IsolatedAsyncioTestCase):
     async def test_all_three_arguments_are_required(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaises(TypeError):
             client.who_am_i()
         with self.assertRaises(TypeError):
             client.who_am_i(260, "M")
 
     async def test_vendor_id_must_fit_unsigned16(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         for vendor_id in (-1, 65536):
             with self.assertRaises(OverflowError):
                 client.who_am_i(vendor_id, "M", "S")
 
     async def test_valid_call_needs_a_started_client(self):
-        client = BACnetClient(interface="127.0.0.1", port=0)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0)
         with self.assertRaises(RuntimeError):
             await client.who_am_i(260, "M", "S")
 

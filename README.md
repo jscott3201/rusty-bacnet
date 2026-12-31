@@ -50,7 +50,7 @@ from rusty_bacnet import BACnetServer
 
 
 async def main():
-    server = BACnetServer(
+    server = BACnetServer.bip(
         device_instance=1234,
         device_name="Local BACnet lab",
         interface="127.0.0.1",
@@ -85,7 +85,7 @@ from rusty_bacnet import BACnetClient
 
 
 async def main():
-    async with BACnetClient(
+    async with BACnetClient.bip(
         interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
     ) as client:
         device = await client.device("127.0.0.1:47808")
@@ -199,7 +199,7 @@ from rusty_bacnet import BACnetClient, ObjectIdentifier, ObjectType
 
 async def main():
     sensor = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
-    async with BACnetClient(
+    async with BACnetClient.bip(
         interface="127.0.0.1", port=0, broadcast_address="127.0.0.1"
     ) as client:
         notifications = await client.cov_notifications()

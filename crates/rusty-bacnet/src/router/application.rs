@@ -2,8 +2,8 @@
 //!
 //! The router's `application=` keyword, a bool, says at construction
 //! whether it has one. Each start then makes a fresh port and parks it in
-//! the session, and the one stack on it, a `BACnetClient` built with
-//! `router=` or a `BACnetNode.router(...)`, takes it when it starts. A port
+//! the session, and the one stack on it, a
+//! `BACnetClient.router(...)` or a `BACnetNode.router(...)`, takes it when it starts. A port
 //! goes once per router start: stopping the router ends it, and a restarted
 //! router makes another.
 
@@ -84,24 +84,6 @@ impl super::PyBACnetRouter {
         Ok(RouterApplication {
             owner: self.lifecycle.clone(),
         })
-    }
-}
-
-/// The `router=` keyword of `BACnetClient`: given exactly when
-/// `transport='router'`. `ValueError` before any I/O otherwise.
-pub(crate) fn client_router(
-    transport: &str,
-    router: Option<PyRef<'_, super::PyBACnetRouter>>,
-) -> PyResult<Option<RouterApplication>> {
-    match (transport, router) {
-        ("router", None) => Err(PyValueError::new_err(
-            "transport='router' needs router=BACnetRouter(...)",
-        )),
-        ("router", Some(router)) => router.application_for("client").map(Some),
-        (_, Some(_)) => Err(PyValueError::new_err(
-            "router applies only to transport='router'",
-        )),
-        (_, None) => Ok(None),
     }
 }
 

@@ -6,6 +6,7 @@ import sys
 import unittest
 
 from port_retry import rerun_on_lost_port
+from link_fixture import on_link
 from rusty_bacnet import BACnetClient, BACnetNode, BACnetServer
 
 
@@ -19,8 +20,8 @@ def holder(family=socket.AF_INET):
 def owners(port, share):
     """A client, a server and a node on 127.0.0.1 at ``port``."""
     return [
-        BACnetClient(interface="127.0.0.1", port=port, share_wildcard_port=share),
-        BACnetServer(2366, interface="127.0.0.1", port=port, share_wildcard_port=share),
+        BACnetClient.bip(interface="127.0.0.1", port=port, share_wildcard_port=share),
+        BACnetServer.bip(2366, interface="127.0.0.1", port=port, share_wildcard_port=share),
         BACnetNode.bip(2367, interface="127.0.0.1", port=port, share_wildcard_port=share),
     ]
 
@@ -28,10 +29,10 @@ def owners(port, share):
 def ipv6_owners(port, share):
     """A B/IPv6 client and server on ::1 at ``port``."""
     return [
-        BACnetClient(transport="ipv6", ipv6_interface="::1", port=port,
-                     ipv6_device_instance=2385, share_wildcard_port=share),
-        BACnetServer(2386, transport="ipv6", ipv6_interface="::1", port=port,
-                     share_wildcard_port=share),
+        BACnetClient.ipv6(interface="::1", port=port,
+                          device_instance=2385, share_wildcard_port=share),
+        BACnetServer.ipv6(2386, interface="::1", port=port,
+                          share_wildcard_port=share),
     ]
 
 
@@ -41,16 +42,10 @@ def start_of(owner):
 
 
 class ShareWildcardPortTests(unittest.IsolatedAsyncioTestCase):
-    def test_only_b_ip_and_b_ipv6_take_it(self):
+    def test_b_ipv6_takes_it(self):
         # Accepted, and nothing binds before a start.
-        BACnetServer(2360, transport="ipv6", share_wildcard_port=True)
-        BACnetClient(transport="ipv6", share_wildcard_port=True)
-        for transport in ("sc", "mstp"):
-            with self.subTest(transport=transport):
-                with self.assertRaisesRegex(ValueError, "share_wildcard_port"):
-                    BACnetServer(2360, transport=transport, share_wildcard_port=True)
-                with self.assertRaisesRegex(ValueError, "share_wildcard_port"):
-                    BACnetClient(transport=transport, share_wildcard_port=True)
+        BACnetServer.ipv6(2360, interface="::", share_wildcard_port=True)
+        BACnetClient.ipv6(interface="::", share_wildcard_port=True)
 
     async def test_a_held_port_fails_the_start_and_says_why(self):
         # A claiming owner's error names the keyword; a sharing one's says

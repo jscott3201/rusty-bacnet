@@ -45,8 +45,8 @@ class NodePointBuilders(unittest.IsolatedAsyncioTestCase):
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
         address = await owner.local_address()
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                    foreign_device=rb.ForeignDevice(address, ttl=60, renewal=10)) as peer:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0,
+                                       foreign_device=rb.ForeignDevice(address, ttl=60, renewal=10)) as peer:
             await accepted_registration(peer)
             for kind, typ, tag, initial in POINTS:
                 with self.subTest(kind=kind):
@@ -132,7 +132,7 @@ class NodePointBuilders(unittest.IsolatedAsyncioTestCase):
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
         address = await owner.local_address()
-        async with rb.BACnetClient(interface="127.0.0.1", port=0) as peer:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as peer:
             for instance in (1, 2):
                 for kind, typ, tag, initial in POINTS:
                     if kind.endswith("_value"):
@@ -172,6 +172,6 @@ class NodePointBuilders(unittest.IsolatedAsyncioTestCase):
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
         address = await owner.local_address()
-        async with rb.BACnetClient(interface="127.0.0.1", port=0) as peer:
+        async with rb.BACnetClient.bip(interface="127.0.0.1", port=0) as peer:
             value = await peer.read_property(address, rb.ObjectIdentifier(O.ANALOG_INPUT, 1), P.PRESENT_VALUE)
             self.assertEqual(value.value, 2.5)

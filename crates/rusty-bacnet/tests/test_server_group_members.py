@@ -44,7 +44,7 @@ def stub_add_group(class_name: str) -> ast.FunctionDef:
 
 
 def make_server(**keywords: int) -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         9286,
         interface="127.0.0.1",
         port=0,
@@ -113,7 +113,7 @@ class ServerGroupWireTests(unittest.IsolatedAsyncioTestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 # One result per member, as read_property_multiple of the
                 # members gives them (#1310); no members is an empty list.
                 group = ObjectIdentifier(ObjectType.GROUP, 1)
@@ -148,7 +148,7 @@ class ServerGroupWireTests(unittest.IsolatedAsyncioTestCase):
         await server.start()
         try:
             address = await server.local_address()
-            async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000) as client:
                 for instance in (1, 2):
                     group = ObjectIdentifier(ObjectType.GROUP, instance)
                     try:

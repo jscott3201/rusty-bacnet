@@ -456,7 +456,7 @@ that name or address, or dial
 a name it already carries.
 
 Where neither is possible, `--sc-hub-name-check off` (`hub_name_check = "off"`
-in a profile, `sc_hub_name_check="off"` in Python,
+in a profile, `hub_name_check="off"` in Python,
 `ScNodeTlsConfig::with_hub_name_check(ScHubNameCheck::Off)` in Rust) drops the
 name part for hub dials only; extended key usage, trust, dates and signatures
 are still checked, and direct connections keep their checks. Each hub

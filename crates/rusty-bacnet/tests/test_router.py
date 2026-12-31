@@ -181,13 +181,13 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         clients=[]; servers=[]
         oid=rb.ObjectIdentifier(rb.ObjectType.ANALOG_INPUT,0)
         for n,p in zip((1,5,7),ports):
-            server=rb.BACnetServer(185800+n,interface="127.0.0.1",port=0,
-                                  foreign_device=rb.ForeignDevice(p.address,ttl=60))
+            server=rb.BACnetServer.bip(185800+n,interface="127.0.0.1",port=0,
+                                       foreign_device=rb.ForeignDevice(p.address,ttl=60))
             server.add_analog_input(0,f"Network {n} temperature",62,10.25+n)
             await server.start();self.addAsyncCleanup(self.cleanup, server.stop)
             await accepted_registration(server);servers.append(server)
-            client=rb.BACnetClient(interface="127.0.0.1",port=0,
-                                  foreign_device=rb.ForeignDevice(p.address,ttl=60))
+            client=rb.BACnetClient.bip(interface="127.0.0.1",port=0,
+                                       foreign_device=rb.ForeignDevice(p.address,ttl=60))
             await client.__aenter__();self.addAsyncCleanup(self.cleanup, client.stop)
             await accepted_registration(client);clients.append(client)
         [all_routes]=await clients[0].discover_routers(wait=1.5)

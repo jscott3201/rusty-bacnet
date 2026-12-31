@@ -2,9 +2,8 @@
 //! Protocol_Revision 24 (#2852): the two keywords that configure it, and
 //! the open of its link.
 //!
-//! `BACnetServer(sc_port_change_policy=..., sc_certificate_storage=...)`
-//! and `BACnetNode.sc(port_change_policy=..., certificate_storage=...)`
-//! take the same values ([`ScPortKeywords`]). The policy is a callable
+//! `BACnetServer.sc` and `BACnetNode.sc` both take `port_change_policy=`
+//! and `certificate_storage=` ([`ScPortKeywords`]). The policy is a callable
 //! that receives a frozen `ScPortChangeContext` and returns a bool, or
 //! `"deny_all"`, which is also what a server given none runs: a peer
 //! changes nothing. The callable stands in for the Rust
@@ -40,17 +39,16 @@ use crate::mutation_policy::{MutationSetting, PolicyCallable, provenance_kind};
 #[path = "sc_port_tests.rs"]
 mod tests;
 
-/// The keywords' names on `BACnetServer`: the policy's, then the storage's.
-pub(crate) const SERVER_KEYWORDS: [&str; 2] = ["sc_port_change_policy", "sc_certificate_storage"];
+/// The policy's keyword.
+const POLICY: &str = "port_change_policy";
 
-/// Their names on `BACnetNode.sc`, whose link keywords take no prefix.
-pub(crate) const NODE_KEYWORDS: [&str; 2] = ["port_change_policy", "certificate_storage"];
+/// The storage's keyword.
+const STORAGE: &str = "certificate_storage";
 
 /// The two keywords as given. Left out, peers change nothing and nothing
 /// is stored.
 #[derive(Clone, Default)]
 pub(crate) struct ScPortKeywords {
-    names: [&'static str; 2],
     /// Whether the policy was given, `"deny_all"` included.
     policy_given: bool,
     policy: Option<Arc<PolicyCallable>>,
@@ -58,23 +56,19 @@ pub(crate) struct ScPortKeywords {
 }
 
 impl ScPortKeywords {
-    /// Read them, `names` being what the class calls them. The storage's
-    /// path is resolved against the current directory now, as
+    /// Read them. The storage's path is resolved against the current directory now, as
     /// `device_storage_path` is; nothing is opened.
     pub(crate) fn parse(
-        names: [&'static str; 2],
         policy: Option<&Bound<'_, PyAny>>,
         storage: Option<String>,
     ) -> PyResult<Self> {
-        let expected = || format!("{} must be 'deny_all' or a callable", names[0]);
+        let expected = || format!("{POLICY} must be 'deny_all' or a callable");
         let callable = match policy {
             None => None,
             Some(value) => match value.cast::<PyString>() {
                 Ok(name) if name.to_str()? == "deny_all" => None,
                 Ok(_) => return Err(PyValueError::new_err(expected())),
-                Err(_) if value.is_callable() => {
-                    Some(Arc::new(PolicyCallable::new(value, names[0])))
-                }
+                Err(_) if value.is_callable() => Some(Arc::new(PolicyCallable::new(value, POLICY))),
                 Err(_) => return Err(PyTypeError::new_err(expected())),
             },
         };
@@ -84,7 +78,6 @@ impl ScPortKeywords {
             FileScPortPersistence::new(path).map(Arc::new)
         });
         Ok(Self {
-            names,
             policy_given: policy.is_some(),
             policy: callable,
             storage: storage.transpose().map_err(to_py_err)?,
@@ -93,10 +86,9 @@ impl ScPortKeywords {
 
     /// Each keyword with whether it was given.
     pub(crate) fn given(&self) -> [(&'static str, bool); 2] {
-        let [policy, storage] = self.names;
         [
-            (policy, self.policy_given),
-            (storage, self.storage.is_some()),
+            (POLICY, self.policy_given),
+            (STORAGE, self.storage.is_some()),
         ]
     }
 
@@ -108,16 +100,15 @@ impl ScPortKeywords {
         claimed: ProtocolRevision,
         mutation: &MutationSetting,
     ) -> PyResult<()> {
-        let name = self.names[0];
         if self.policy_given && claimed < ProtocolRevision::R24 {
             return Err(PyValueError::new_err(format!(
-                "{name} needs protocol_revision=24 or later: below it no peer can change the \
+                "{POLICY} needs protocol_revision=24 or later: below it no peer can change the \
                  BACnet/SC port"
             )));
         }
         if self.policy.is_some() && mutation.refuses_every_write() {
             return Err(PyValueError::new_err(format!(
-                "{name} would never be asked: mutation_policy refuses every write it would \
+                "{POLICY} would never be asked: mutation_policy refuses every write it would \
                  decide"
             )));
         }
@@ -195,7 +186,7 @@ fn kind_name(kind: ScPortChangeKind) -> &'static str {
     }
 }
 
-/// One change to a BACnet/SC port a Python `sc_port_change_policy` callable
+/// One change to a BACnet/SC port a Python `port_change_policy` callable
 /// is asked to allow: a frozen copy of the redacted Rust context.
 #[pyclass(
     name = "ScPortChangeContext",

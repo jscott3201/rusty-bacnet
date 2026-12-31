@@ -18,7 +18,7 @@ NO_ROOM = ObjectIdentifier(ObjectType.POSITIVE_INTEGER_VALUE, 4_194_303)
 
 
 def make_server() -> BACnetServer:
-    return BACnetServer(
+    return BACnetServer.bip(
         device_instance=503_023,
         device_name="Machine Room Test",
         interface="127.0.0.1",

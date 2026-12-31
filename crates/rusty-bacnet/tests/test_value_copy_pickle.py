@@ -326,8 +326,8 @@ class TypedReadCopyPickleTests(unittest.IsolatedAsyncioTestCase):
     copy with their element production and octets."""
 
     async def test_typed_reads_copy_and_pickle(self) -> None:
-        server = BACnetServer(9500, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(9500, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "AI-1")
         server.add_schedule(1, "SCHED-1")
         server.add_calendar(1, "CAL-1")
@@ -396,8 +396,8 @@ class TypedReadCopyPickleTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0))
             peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
-            async with BACnetClient(interface="127.0.0.1", port=0,
-                                    apdu_timeout_ms=2000) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                        apdu_timeout_ms=2000) as client:
                 read = asyncio.ensure_future(
                     client.read_property(address, AI_1, P.EVENT_TIME_STAMPS, 1))
                 wire, remote = await asyncio.wait_for(loop.sock_recvfrom(peer, 2048), 2)
@@ -434,8 +434,8 @@ class OtherClassTests(unittest.IsolatedAsyncioTestCase):
         self.assert_refused(rusty_bacnet.ScHubCertificateBinding(
             uuid=bytes(range(1, 17)), allowed_vmacs=[bytes(range(1, 7))],
             leaf_sha256=[bytes(range(1, 33))]))
-        server = BACnetServer(9502, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(9502, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_analog_input(1, "AI-1")
         self.assert_refused(server)
         await server.start()
@@ -456,8 +456,8 @@ class OtherClassTests(unittest.IsolatedAsyncioTestCase):
         self.assert_refused(endpoint.client)
         self.assert_refused(endpoint.server)
         address = await server.local_address()
-        async with BACnetClient(interface="127.0.0.1", port=0,
-                                apdu_timeout_ms=2000) as client:
+        async with BACnetClient.bip(interface="127.0.0.1", port=0,
+                                    apdu_timeout_ms=2000) as client:
             self.assert_refused(client)
             notifications = await client.cov_notifications()
             self.assert_refused(notifications)

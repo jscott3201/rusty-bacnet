@@ -64,15 +64,14 @@ async def main() -> None:
     args = parse_args()
     from rusty_bacnet import BACnetServer
 
-    server = BACnetServer(
+    server = BACnetServer.mstp(
         device_instance=args.instance,
         device_name=args.name,
-        transport="mstp",
         serial_port=args.serial,
-        mstp_baud=args.baud,
-        mstp_mac=args.mac,
-        mstp_max_master=args.max_master,
-        mstp_max_info_frames=args.max_info_frames,
+        baud=args.baud,
+        mac=args.mac,
+        max_master=args.max_master,
+        max_info_frames=args.max_info_frames,
     )
     server.add_analog_input(instance=1, name="Zone Temp", units=62, present_value=72.5)
     server.add_binary_input(instance=1, name="Occupancy")

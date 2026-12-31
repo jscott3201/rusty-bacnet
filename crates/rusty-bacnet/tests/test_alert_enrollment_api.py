@@ -64,7 +64,7 @@ class AlertEnrollmentApiTests(unittest.TestCase):
         self.assertEqual(ast.unparse(annotation), "ObjectIdentifier")
 
     def test_object_identifier_is_converted_and_missing_or_wrong_sources_fail(self) -> None:
-        server = BACnetServer(
+        server = BACnetServer.bip(
             device_instance=420_808,
             device_name="Alert Enrollment Artifact Test",
             port=0,
@@ -83,8 +83,8 @@ class AlertEnrollmentReportingOptionTests(unittest.IsolatedAsyncioTestCase):
     async def test_reporting_options_are_served_and_written(self) -> None:
         # Table 12-61 lists the message texts and the inhibit pair (#1865).
         P = PropertyIdentifier
-        server = BACnetServer(9601, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1")
+        server = BACnetServer.bip(9601, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1")
         server.add_alert_enrollment(1, "AE-1", ObjectIdentifier(ObjectType.ANALOG_INPUT, 7))
         await server.start()
         try:

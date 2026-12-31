@@ -1792,7 +1792,7 @@ Usage:
 
 ```python
 policy = WritePolicy().allow_priorities([1])
-async with BACnetClient(write_policy=policy) as client:
+async with BACnetClient.bip(write_policy=policy) as client:
     await client.relinquish("192.168.1.100:47808", oid, 1)
 ```
 
@@ -2038,16 +2038,15 @@ def __anext__(self) -> Awaitable[NetworkReport]
 ## ForeignDevice
 
 A foreign-device registration, for the `foreign_device=` keyword of
-`BACnetClient`, `BACnetServer` and `BACnetNode.bip` (B/IP), and of
-`BACnetClient` and `BACnetServer` with `transport="ipv6"` and
-`BACnetNode.ipv6` (#1941).
+`.bip` (B/IP) and `.ipv6` (B/IPv6) on `BACnetClient`,
+`BACnetServer` and `BACnetNode` (#1941).
 
 `bbmd` names a B/IP BBMD as `"ip"`, `"host"` or either with
 `":port"`, or a B/IPv6 one as `"ip"`, `"[ip]"` or `"[ip]:port"`
 (port 47808 by default; an IPv6 port needs the brackets, since
 `"2001:db8::10:4780"` is read as a bare address); the owner's
-transport must match, else its constructor raises ValueError. A host
-name (#2308) serves either transport (B/IPv6 since #2365): it is looked
+link must match, else its constructor raises ValueError. A host
+name (#2308) serves either link (B/IPv6 since #2365): it is looked
 up when the owner starts and again alongside its registrations; one
 that doesn't resolve still starts the owner, whose registration waits,
 tried again every 30 seconds. A B/IPv6 owner bound to `::` picks its
@@ -2067,7 +2066,7 @@ OverflowError for an integer out of range.
 The owner registers at start and renews on its own. Its broadcasts go
 through the BBMD; on B/IP the first few wait for the first registration
 to be answered, and `foreign_registration()` reports how it goes. A
-B/IPv6 client needs `ipv6_device_instance`: a B/IPv6 foreign device
+B/IPv6 client needs `device_instance`: a B/IPv6 foreign device
 uses its instance's VMAC. While a B/IPv6 one waits for its BBMD's name,
 its broadcasts raise BacnetError.
 
@@ -2833,7 +2832,7 @@ Keys:
 `class Bip6ForeignRegistrationStatus(TypedDict)`
 
 A B/IPv6 foreign device's registration, as `foreign_registration()`
-reports it on a `transport="ipv6"` owner (#2365). `bbmd` is the
+reports it on a B/IPv6 owner (#2365). `bbmd` is the
 address in use, `"[ip]:port"`, or
 None while a host name hasn't resolved yet, when `waiting_for_bbmd` is
 true. `bbmd_name` is the host name the BBMD is known by,

@@ -53,7 +53,7 @@ from rusty_bacnet import BACnetClient, Multicast
 
 async def main():
     group = Multicast("239.255.66.1", ttl=2)
-    async with BACnetClient(interface="192.0.2.20", multicast=group) as client:
+    async with BACnetClient.bip(interface="192.0.2.20", multicast=group) as client:
         devices = await client.discover(wait=3.0)
         print([device.instance for device in devices])
 
@@ -80,7 +80,7 @@ A BBMD with a group serves it (J.8.3): broadcasts from the group go on to its BD
 ```python
 from rusty_bacnet import BACnetServer, Bbmd, Multicast
 
-server = BACnetServer(
+server = BACnetServer.bip(
     1234, interface="192.0.2.10",
     bbmd=Bbmd(["192.0.2.10:47808", "198.51.100.2:47808"], accept_foreign_devices=True),
     multicast=Multicast("239.255.66.1"),

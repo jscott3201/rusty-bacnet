@@ -1,4 +1,4 @@
-//! Validation and budget assembly for the `BACnetServer` constructor: the
+//! Validation and budget assembly for the `BACnetServer` constructors: the
 //! registered Network Port range, the DCC policy, and the
 //! request-admission and per-service budgets. Each check raises ValueError.
 //! The DCC and budget keywords are server keywords, which
@@ -11,14 +11,17 @@ use pyo3::prelude::*;
 use super::super::server;
 
 /// Reject a registered Network Port instance outside 1..255, or one given for
-/// a transport other than B/IP or B/IPv6.
-pub(super) fn registered_network_port(port: Option<u32>, transport: &str) -> PyResult<()> {
+/// a link other than B/IP or B/IPv6.
+pub(super) fn registered_network_port(
+    port: Option<u32>,
+    link: &crate::node::NodeLink,
+) -> PyResult<()> {
     if port.is_some_and(|instance| !(1..=255).contains(&instance)) {
         return Err(PyValueError::new_err(
             "registered_network_port must be 1..255",
         ));
     }
-    if port.is_some() && !matches!(transport, "bip" | "ipv6") {
+    if port.is_some() && !matches!(link.transport(), "bip" | "ipv6") {
         return Err(PyValueError::new_err(
             "registered_network_port requires B/IP or B/IPv6",
         ));

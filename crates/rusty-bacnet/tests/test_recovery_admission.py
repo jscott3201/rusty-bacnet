@@ -4,6 +4,7 @@ import socket
 import unittest
 from typing import Any
 
+from link_fixture import on_link
 from rusty_bacnet import BACnetServer, EnableDisable
 
 
@@ -13,34 +14,28 @@ class RecoveryConstructorTests(unittest.TestCase):
             for global_limit, reserve in [(64, 64), (64, 65), (1, 4), (4, 4)]:
                 with self.subTest(transport=transport, global_limit=global_limit, reserve=reserve):
                     with self.assertRaisesRegex(ValueError, "confirmed_recovery_reserve"):
-                        BACnetServer(123, transport=transport, max_confirmed_in_flight=global_limit,
-                                     confirmed_recovery_reserve=reserve)
+                        on_link(BACnetServer, transport)(123, max_confirmed_in_flight=global_limit,
+                                                         confirmed_recovery_reserve=reserve)
             for reserve in [0, 4]:
                 for value, error in [(0, ValueError), (-1, OverflowError), (1 << 200, OverflowError)]:
                     with self.subTest(transport=transport, reserve=reserve, value=value):
                         with self.assertRaises(error):
-                            BACnetServer(123, transport=transport, confirmed_recovery_reserve=reserve,
-                                         max_recovery_in_flight_per_peer=value)
+                            on_link(BACnetServer, transport)(123, confirmed_recovery_reserve=reserve,
+                                                             max_recovery_in_flight_per_peer=value)
             for reserve in [-1, 1 << 200]:
                 with self.assertRaises(OverflowError):
-                    BACnetServer(123, transport=transport, confirmed_recovery_reserve=reserve)
+                    on_link(BACnetServer, transport)(123, confirmed_recovery_reserve=reserve)
             for name in ["confirmed_recovery_reserve", "max_recovery_in_flight_per_peer"]:
                 with self.assertRaises(TypeError):
                     invalid: dict[str, Any] = {name: 1.5}
-                    BACnetServer(123, transport=transport, **invalid)
-            BACnetServer(123, transport=transport, max_confirmed_in_flight=1, confirmed_recovery_reserve=0,
-                         sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                         sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
-            BACnetServer(123, transport=transport, max_confirmed_in_flight=2, confirmed_recovery_reserve=1,
-                         sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                         sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+                    on_link(BACnetServer, transport)(123, **invalid)
+            on_link(BACnetServer, transport)(123, max_confirmed_in_flight=1, confirmed_recovery_reserve=0)
+            on_link(BACnetServer, transport)(123, max_confirmed_in_flight=2, confirmed_recovery_reserve=1)
             # Independent quotas accept recovery peer > ordinary peer; Rust
             # barrier tests prove simultaneous 1+3 holding, not this constructor.
-            BACnetServer(123, transport=transport, max_confirmed_in_flight=8,
-                         confirmed_recovery_reserve=3, max_confirmed_in_flight_per_peer=1,
-                         max_recovery_in_flight_per_peer=3,
-                         sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                         sc_ca_cert="ca.pem", sc_client_cert="cert.pem", sc_client_key="key.pem")
+            on_link(BACnetServer, transport)(123, max_confirmed_in_flight=8,
+                                             confirmed_recovery_reserve=3, max_confirmed_in_flight_per_peer=1,
+                                             max_recovery_in_flight_per_peer=3)
 
 
 class RecoveryNativeTests(unittest.IsolatedAsyncioTestCase):
@@ -49,11 +44,11 @@ class RecoveryNativeTests(unittest.IsolatedAsyncioTestCase):
         # Rust held-transport barriers prove 60/4 and same-peer 16+1 saturation;
         # sequential UDP replies cannot prove simultaneous independent quotas.
         for reserve in [0, 1]:
-            server = BACnetServer(123, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", dcc_password="required",
-                                  dcc_policy="require_password",
-                                  max_confirmed_in_flight=2, confirmed_recovery_reserve=reserve,
-                                  max_recovery_in_flight_per_peer=1)
+            server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1", dcc_password="required",
+                                      dcc_policy="require_password",
+                                      max_confirmed_in_flight=2, confirmed_recovery_reserve=reserve,
+                                      max_recovery_in_flight_per_peer=1)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.bind(("127.0.0.1", 0))
             sock.setblocking(False)

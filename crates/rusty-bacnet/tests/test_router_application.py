@@ -43,26 +43,26 @@ class RouterApplicationSurfaceTests(unittest.TestCase):
                     rb.BACnetRouter(ports, application=gone)
         with self.assertRaises(TypeError):
             rb.BACnetRouter(ports, True)  # keyword only
-        with self.assertRaisesRegex(ValueError, "needs router="):
-            rb.BACnetClient(transport="router")
+        with self.assertRaisesRegex(TypeError, "missing 1 required positional.*'router'"):
+            rb.BACnetClient.router()
         # A router has a port, so its application has a network to be on.
         with self.assertRaisesRegex(ValueError, "between 1 and 255 ports"):
             rb.BACnetRouter([], application=True)
-        with self.assertRaisesRegex(ValueError, "only to transport='router'"):
-            rb.BACnetClient(router=router)
+        with self.assertRaisesRegex(TypeError, "unexpected keyword"):
+            rb.BACnetClient.bip(router=router)
         with self.assertRaisesRegex(
                 ValueError, r"a client on the router needs BACnetRouter\(..., application=True\)"):
-            rb.BACnetClient(transport="router", router=rb.BACnetRouter(ports))
+            rb.BACnetClient.router(rb.BACnetRouter(ports))
         # A timeout of 60 seconds or more is as good as another.
-        rb.BACnetClient(transport="router", router=router, apdu_timeout_ms=60000)
-        rb.BACnetClient(transport="router", router=router, apdu_timeout_ms=600000)
+        rb.BACnetClient.router(router, apdu_timeout_ms=60000)
+        rb.BACnetClient.router(router, apdu_timeout_ms=600000)
 
 
 class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def device(self, instance, bbmd_address, value):
         """A server with one analog input, a foreign device of `bbmd_address`."""
-        server = rb.BACnetServer(instance, interface="127.0.0.1", port=0,
-                                 foreign_device=rb.ForeignDevice(bbmd_address, ttl=60))
+        server = rb.BACnetServer.bip(instance, interface="127.0.0.1", port=0,
+                                     foreign_device=rb.ForeignDevice(bbmd_address, ttl=60))
         server.add_analog_input(0, f"Sensor {instance}", 62, value)
         await server.start()
         self.addAsyncCleanup(cleanup, server.stop)
@@ -70,7 +70,7 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
         return server
 
     async def router_client(self, router, **kw):
-        client = rb.BACnetClient(transport="router", router=router, apdu_timeout_ms=2000, **kw)
+        client = rb.BACnetClient.router(router, apdu_timeout_ms=2000, **kw)
         await client.__aenter__()
         self.addAsyncCleanup(cleanup, client.stop)
         return client
@@ -235,20 +235,20 @@ class RouterApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_server_runs_on_a_router_only_in_a_node(self):
         router = rb.BACnetRouter([bbmd_port(1)], application=True)
         with self.assertRaisesRegex(TypeError, "unexpected keyword"):
+            rb.BACnetServer.bip(1, router=router)
+        self.assertFalse(hasattr(rb.BACnetServer, "router"))
+        with self.assertRaisesRegex(TypeError, r"on a BACnetRouter is a BACnetNode\.router\("):
             rb.BACnetServer(1, router=router)
-        with self.assertRaisesRegex(
-                RuntimeError, "unknown transport: 'router'. Use BACnetNode.router"):
-            await rb.BACnetServer(1, transport="router").start()
 
     async def test_one_client_per_router_start(self):
         router = rb.BACnetRouter([bbmd_port(1)], application=True)
-        client = rb.BACnetClient(transport="router", router=router)
+        client = rb.BACnetClient.router(router)
         with self.assertRaisesRegex(RuntimeError, "router not started"):
             await client.__aenter__()
         await router.start()
         self.addAsyncCleanup(cleanup, router.close)
         await client.__aenter__()
-        second = rb.BACnetClient(transport="router", router=router)
+        second = rb.BACnetClient.router(router)
         with self.assertRaisesRegex(RuntimeError, "already taken.*restart the router"):
             await second.__aenter__()
         await client.stop()

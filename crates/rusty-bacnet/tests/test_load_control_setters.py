@@ -66,7 +66,7 @@ class Shedder:
 
 
 def server():
-    return BACnetServer(503202, interface="127.0.0.1", port=0)
+    return BACnetServer.bip(503202, interface="127.0.0.1", port=0)
 
 
 def assert_code(case, raised, error_class, code):
@@ -105,7 +105,7 @@ class SetterTests(unittest.IsolatedAsyncioTestCase):
         async def stop(owner):
             await owner.stop()
         self.addAsyncCleanup(stop, node)
-        client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await client.__aenter__()
         self.addAsyncCleanup(stop, client)
         return node, client, await node.local_address()
@@ -231,7 +231,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 1, "LC-1", shed_levels=[(1, "lights"), (2, "chillers")],
                 shed=first.shed, stop=first.stop, storage_path=path)
             await node.start()
-            client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+            client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
             await client.__aenter__()
             try:
                 async with asyncio.timeout(10):
@@ -288,7 +288,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 return node
 
             node = await serve()
-            client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+            client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
             await client.__aenter__()
             try:
                 async with asyncio.timeout(10):
@@ -331,7 +331,7 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 return node
 
             node = await serve()
-            client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+            client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
             await client.__aenter__()
             try:
                 async with asyncio.timeout(10):

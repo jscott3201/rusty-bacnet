@@ -12,7 +12,7 @@ from rusty_bacnet import (
 
 class NodeRpmTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_results_shared_with_standalone_and_profile_preflight(self):
-        server = BACnetServer(9123, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(9123, interface="127.0.0.1", port=0)
         endpoint = BACnetNode.bip(device_instance=9124, interface="127.0.0.1", port=0)
         await server.start()
         await endpoint.start()
@@ -23,7 +23,7 @@ class NodeRpmTests(unittest.IsolatedAsyncioTestCase):
                         (PropertyIdentifier.OBJECT_NAME, None)])]
         try:
             role = endpoint.client
-            async with BACnetClient(interface="127.0.0.1", port=0) as client:
+            async with BACnetClient.bip(interface="127.0.0.1", port=0) as client:
                 expected = await client.read_property_multiple(await server.local_address(), specs)
                 actual = await role.read_property_multiple(await server.local_address(), specs)
                 self.assertEqual(actual, expected)

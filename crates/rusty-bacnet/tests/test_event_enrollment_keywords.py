@@ -99,7 +99,7 @@ class KeywordStorageTests(unittest.IsolatedAsyncioTestCase):
         clear: bool = False,
         storage: bool = True,
     ) -> BACnetServer:
-        server = BACnetServer(2_426_001, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_426_001, interface="127.0.0.1", port=0)
         kept = {"storage_path": str(self.file), "clear_written_reporting": clear}
         server.add_event_enrollment(
             1,
@@ -204,7 +204,7 @@ class KeywordStorageTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
     async def start_long(self, event_parameters: PropertyValue) -> BACnetServer:
-        server = BACnetServer(2_426_005, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_426_005, interface="127.0.0.1", port=0)
         server.add_event_enrollment(
             1, "EE-1", event_parameters=event_parameters, storage_path=str(self.file)
         )
@@ -219,7 +219,7 @@ class KeywordStorageTests(unittest.IsolatedAsyncioTestCase):
 class KeywordRefusalTests(unittest.TestCase):
     def assert_refused(self, code: ErrorCode, **keywords) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            server = BACnetServer(2_426_002, interface="127.0.0.1", port=0)
+            server = BACnetServer.bip(2_426_002, interface="127.0.0.1", port=0)
             path = Path(directory) / "ee-1"
             with self.assertRaises(BacnetProtocolError) as raised:
                 server.add_event_enrollment(1, "EE-1", storage_path=str(path), **keywords)
@@ -239,7 +239,7 @@ class KeywordRefusalTests(unittest.TestCase):
         )
         # A reference naming a Device that isn't one.
         with self.assertRaises(ValueError):
-            BACnetServer(2_426_006, interface="127.0.0.1", port=0).add_event_enrollment(
+            BACnetServer.bip(2_426_006, interface="127.0.0.1", port=0).add_event_enrollment(
                 1,
                 "EE-1",
                 object_property_reference={
@@ -248,7 +248,7 @@ class KeywordRefusalTests(unittest.TestCase):
                     "device_identifier": ObjectIdentifier(ObjectType.ANALOG_INPUT, 2),
                 },
             )
-        server = BACnetServer(2_426_003, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_426_003, interface="127.0.0.1", port=0)
         for delay in (-1, 2**32):
             with self.subTest(delay=delay), self.assertRaises(OverflowError):
                 server.add_event_enrollment(1, "EE-1", time_delay_normal=delay)
@@ -260,7 +260,7 @@ class KeywordDetectionTests(unittest.IsolatedAsyncioTestCase):
         OUT_OF_RANGE keyword goes to HIGH_LIMIT on the server's first pass,
         and the one left on the default parameters stays NORMAL."""
         analog = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
-        server = BACnetServer(2_426_007, interface="127.0.0.1", port=0)
+        server = BACnetServer.bip(2_426_007, interface="127.0.0.1", port=0)
         server.add_analog_input(1, "AI", present_value=50.0)
         server.add_event_enrollment(
             1,

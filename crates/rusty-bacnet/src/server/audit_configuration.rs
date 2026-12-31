@@ -293,9 +293,9 @@ impl BACnetServer {
         let mac = crate::types::parse_address(address)?;
         let _pending = self.lock_pending();
         self.check_forwarding_configuration()?;
-        if self.transport_type != "bip" {
+        if self.link.bip_broadcast().is_none() {
             return Err(PyValueError::new_err(
-                "device bindings require BACnetServer transport='bip' (IPv4)",
+                "device bindings need a B/IP (IPv4) link",
             ));
         }
         if mac.len() != 6 {
@@ -404,16 +404,12 @@ impl BACnetServer {
         &self,
         recipient: &bacnet_types::constructed::BACnetRecipient,
     ) -> PyResult<()> {
-        let broadcast = if self.transport_type == "bip" {
-            Some(
-                self.broadcast_address
-                    .parse::<std::net::Ipv4Addr>()
-                    .map_err(|_| PyValueError::new_err("invalid configured broadcast address"))?,
-            )
-        } else {
-            None
-        };
-        validate_audit_recipient(recipient, self.device_instance, broadcast, "recipient")
+        validate_audit_recipient(
+            recipient,
+            self.device_instance,
+            self.link.bip_broadcast(),
+            "recipient",
+        )
     }
 }
 

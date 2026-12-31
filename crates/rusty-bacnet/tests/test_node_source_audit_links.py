@@ -201,7 +201,7 @@ class RoutedBindingTests(unittest.IsolatedAsyncioTestCase):
         """A confirmed Reporter bound to a Device at 5:0xFF has no route to it
         (CONFIGURATION_ERROR) unless the binding is marked one station
         (#2738), when it reads NO_FAULT_DETECTED."""
-        client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await client.__aenter__()
         try:
             for binding, reliability in (("5:0xff", 10), (RoutedTarget(5, b"\xff"), 10),
@@ -239,7 +239,7 @@ class RoutedBindingTests(unittest.IsolatedAsyncioTestCase):
         owner = bip_node(audit_device_bindings=[(LOGGER, "5:0x7f000001bac0")])
         owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
                                         auditable_operations=RESET)
-        client = BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
+        client = BACnetClient.bip(interface="127.0.0.1", port=0, apdu_timeout_ms=2000)
         await client.__aenter__()
         try:
             async with owner:
@@ -309,20 +309,20 @@ class ScSessionTests(unittest.IsolatedAsyncioTestCase):
         url = await hub.url()
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        sink = BACnetServer(2358, transport="sc", sc_hub=url, sc_vmac=sink_vmac,
-                            sc_device_uuid=bytes.fromhex("5c1d2e3f40514263748596a7b8c9dae0"),
-                            sc_ca_cert=self.path("site.pem"),
-                            sc_client_cert=self.path("sink.pem"),
-                            sc_client_key=self.path("sink.key"))
+        sink = BACnetServer.sc(2358, hub=url, vmac=sink_vmac,
+                               device_uuid=bytes.fromhex("5c1d2e3f40514263748596a7b8c9dae0"),
+                               ca_cert=self.path("site.pem"),
+                               client_cert=self.path("sink.pem"),
+                               client_key=self.path("sink.key"))
         sink.add_audit_log(1, "sink", str(Path(directory.name) / "audit"), buffer_size=32)
         sink.configure_audit_notification_sink(1, policy="allow_all")
         await asyncio.wait_for(sink.start(), 10)
         self.addAsyncCleanup(self.stop, sink)
-        client = BACnetClient(transport="sc", sc_hub=url, sc_vmac=b"\x02\x00\x00\x00\x00\x0d",
-                              sc_device_uuid=bytes.fromhex("6d2e3f40516273849506a7b8c9daebf1"),
-                              sc_ca_cert=self.path("site.pem"),
-                              sc_client_cert=self.path("client.pem"),
-                              sc_client_key=self.path("client.key"), apdu_timeout_ms=2000)
+        client = BACnetClient.sc(hub=url, vmac=b"\x02\x00\x00\x00\x00\x0d",
+                                 device_uuid=bytes.fromhex("6d2e3f40516273849506a7b8c9daebf1"),
+                                 ca_cert=self.path("site.pem"),
+                                 client_cert=self.path("client.pem"),
+                                 client_key=self.path("client.key"), apdu_timeout_ms=2000)
         await asyncio.wait_for(client.__aenter__(), 10)
         self.addAsyncCleanup(self.stop, client)
 

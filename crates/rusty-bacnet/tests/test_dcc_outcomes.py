@@ -16,11 +16,11 @@ FIELDS = {f"{name}_total" for name in (
 
 class DccOutcomeTests(unittest.IsolatedAsyncioTestCase):
     async def test_counter_lifetime_shape_and_independence(self):
-        server = BACnetServer(123, interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1", dcc_password="sentinel")
-        other = BACnetServer(124, interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1", dcc_policy="legacy_permissive",
-                             dcc_password="sentinel")
+        server = BACnetServer.bip(123, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", dcc_password="sentinel")
+        other = BACnetServer.bip(124, interface="127.0.0.1", port=0,
+                                 broadcast_address="127.0.0.1", dcc_policy="legacy_permissive",
+                                 dcc_password="sentinel")
         with self.assertRaisesRegex(RuntimeError, "^server not started$"):
             await server.dcc_outcome_counters()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
