@@ -426,9 +426,6 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
                     .push_back(WatchEvent::Source { row: id, source });
             }
         }
-        for id in gone {
-            self.remove(id);
-        }
         for id in pinned {
             self.pin(id);
         }
@@ -439,6 +436,11 @@ impl<'s, T: TransportPort + 'static> State<'s, T> {
         }
         if let Some(notice) = self.restarts.told(restarts, Instant::now()) {
             self.outbox.push_back(WatchEvent::Notice(notice));
+        }
+        // After that, so that the next notice names no device whose last row
+        // was told of its restart just now.
+        for id in gone {
+            self.remove(id);
         }
         if !samples.is_empty() {
             samples.sort_by_key(|(_, sample)| sample.at);

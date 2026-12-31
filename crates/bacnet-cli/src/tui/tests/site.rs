@@ -97,6 +97,9 @@ pub(super) struct Quirks {
     /// Refuse to say which device this is: the wildcard instance is no
     /// object there.
     pub(super) nameless: bool,
+    /// Name this device, asked for that alone, and be no other: another one
+    /// took the address of the served one.
+    pub(super) names: Option<u8>,
 }
 
 struct Port {
@@ -332,6 +335,16 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                     alone && npdu.ends_with(&[0x19, 203])
                 });
                 let named = npdu.windows(4).any(|octets| octets == WILDCARD_DEVICE);
+                // Object_Identifier (75) of a Device object, read alone.
+                let another = port.quirks.names.filter(|_| {
+                    let alone = service == ConfirmedServiceChoice::READ_PROPERTY.to_raw();
+                    alone && npdu.ends_with(&[0x19, 75])
+                });
+                let its = |device: &u8| named || npdu.ends_with(&[*device, 0x19, 75]);
+                let nameless = match another {
+                    Some(device) => !its(&device),
+                    None => read && named && port.quirks.nameless,
+                };
                 let refused = (port.quirks.refuse_state_text && state_text)
                     || (port.quirks.refuse_object_name && object_name);
                 let answer = if (rpm && port.quirks.refuse_rpm) || (cov && port.quirks.refuse_cov) {
@@ -341,14 +354,20 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                     Some(vec![
                         0x01, 0x00, 0x50, invoke_id, service, 0x91, 2, 0x91, 32,
                     ])
-                } else if let Some(restarts) = restarts {
-                    // A ComplexACK of what was asked with a sequence number.
+                } else if let Some(value) = restarts
+                    .map(|restarts| vec![0x3E, 0x19, restarts, 0x3F])
+                    .or(another
+                        .filter(its)
+                        .map(|device| vec![0x3E, 0xC4, 0x02, 0, 0, device, 0x3F]))
+                {
+                    // A ComplexACK of what was asked with a sequence number,
+                    // or with the identifier of a Device object.
                     let asked = &npdu[npdu.len() - 7..];
                     let mut answer = vec![0x01, 0x00, 0x30, invoke_id, service];
                     answer.extend_from_slice(asked);
-                    answer.extend_from_slice(&[0x3E, 0x19, restarts, 0x3F]);
+                    answer.extend_from_slice(&value);
                     Some(answer)
-                } else if read && named && port.quirks.nameless {
+                } else if nameless {
                     // Error PDU: class OBJECT (1), code UNKNOWN_OBJECT (31).
                     Some(vec![
                         0x01, 0x00, 0x50, invoke_id, service, 0x91, 1, 0x91, 31,
