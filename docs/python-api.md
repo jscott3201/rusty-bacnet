@@ -1427,7 +1427,11 @@ the reject and abort reasons, 0 to 65535 for the error class and code, and 0 to
 | an enum: an object type, a property, a state to set | a member of that class | a plain `int`, and a member of any other class |
 | an enum or a number: `units` (each of a Loop's five too), `polarity`, an `(ErrorClass, ErrorCode)` pair | a member of that class, or an `int` | a member of any other class: `units=ObjectType.DEVICE` isn't unit 8 |
 | a number: an instance, a priority, a bit mask | any `int`, so a member counts as its number: `1 << AuditOperation.WRITE` | one `AuditOperation` as a whole audit mask: WRITE (1) would select READ |
-| a value to write: `value=` of a `Device`'s `write` and `preview_write` | text, a `PropertyValue` or a number, so a member of any class is written as its number, whatever the property expects: pass `PropertyValue.enumerated(member)` or the value's text | |
+| a value to write: `value=` of a `Device`'s `write` and `preview_write` | text, a `PropertyValue` or a number, so a member of any class is written as its number, whatever the property expects, and `PropertyValue.enumerated(member)` doesn't check the class either. Text (`"degrees-celsius"`) is read for the property's datatype: it is the checked form | |
+
+Combine operations in a mask as `(1 << a) | (1 << b)`:
+`AuditOperation.WRITE | AuditOperation.DELETE` is a plain `int` made of the two
+numbers, not a mask of the two operations, and raises no error.
 
 A `polarity=` argument other than NORMAL or REVERSE, negative included, raises
 `BacnetProtocolError` VALUE_OUT_OF_RANGE, as the object would.
