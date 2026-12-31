@@ -1066,7 +1066,8 @@ the last minute that still have a row, the last first. The device's rows keep
 the log has the time that the device gives. The list asks for that time as it
 subscribes, after the device announces itself (a Who-Is has it do so) or sends
 a restart notification, and with its polls by ReadPropertyMultiple; a restart
-that none of these finds isn't shown.
+that none of these finds isn't shown. A device whose polls fit only without that
+time is asked once an hour instead, so its restarts show up to an hour late.
 Routed rows subscribe too (#1790). A device that refuses COV is polled instead: one
 ReadPropertyMultiple per device for up to 16 rows (asked again a row at a
 time when the answer would be too large), a point every

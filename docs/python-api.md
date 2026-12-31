@@ -602,9 +602,11 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   ReadPropertyMultiple, the call is a cue: the time is read alone once the wait
   since the last such read is over, 60 s at first and longer while the time
   stays the same, up to the lifetime. So a restart may be told that much after
-  the values. A device that answered the time with an error, or left requests
-  for it unanswered (two in a row, or one if it never gave the time with other
-  values), is asked once an hour, and no call has it asked sooner. Watches with
+  the values. A device that answered the time with an error is asked once an
+  hour, and no call has it asked sooner. So is any device whose request fits only
+  without the time: it finds the request with it too large, or fails it, but
+  answers the same without it, or it left such requests unanswered (two in a row,
+  or one if it never gave the time with other values). Watches with
   different settings share nothing of what they find, so call this on one that
   only subscribes when another, or anything else, saw the device restart. An
   application that never stops calling has its devices polled without a pause
@@ -625,8 +627,9 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   `read_again`, and a minute after a restart. An announcement alone tells
   nothing, as any station can send one, and has the time read at most once a
   minute, then less often. Each poll asks too, if the device takes
-  ReadPropertyMultiple and gives the time in it; the polls of one that takes none
-  never do.
+  ReadPropertyMultiple and gives the time in it; the polls of one that takes
+  none never do. The restarts of a device that is asked once an hour (see
+  `read_again` above) are told up to an hour late, and two in that hour as one.
   **A device whose points are all subscribed isn't polled. If it restarts and
   doesn't announce that, the watch tells nothing** until one of those has it ask.
   Call `read_again` when the application has its own reason to doubt the device.

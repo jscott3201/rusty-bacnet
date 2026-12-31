@@ -173,6 +173,10 @@ pub struct Moved {
 /// every point of such a device polled the hub knows no time to compare with
 /// until the first of these cues: that one only teaches it.
 ///
+/// A device whose first request of a poll fits only without the time is asked
+/// for it once an hour, and for no cue. So its restarts are told up to an hour
+/// late, and two in that hour as one.
+///
 /// Nor can it tell every restart. A device without that property, or
 /// without a clock that moves, gives none: its points are subscribed again at
 /// their renewal. One whose restart time moves by itself, as it works it out
