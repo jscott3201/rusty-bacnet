@@ -82,7 +82,7 @@ pub(super) fn is_check(update: &Update) -> bool {
 /// Wait, a quarter second at a time, until `lease`'s snapshot passes
 /// `test`; past a subscription's lifetime and then some, by the paused
 /// clock, fail.
-async fn watching(lease: &Lease, test: fn(&Snapshot) -> bool) {
+pub(super) async fn watching(lease: &Lease, test: fn(&Snapshot) -> bool) {
     let bound = WatchOptions::default().lifetime.duration() + Duration::from_secs(10);
     let wait = async {
         while !test(&lease.snapshot()) {

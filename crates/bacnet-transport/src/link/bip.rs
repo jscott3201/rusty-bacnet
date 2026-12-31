@@ -62,7 +62,8 @@ impl BipLink {
     }
 
     /// Bind the interface address itself, so nodes on other addresses of
-    /// this host can share the port; off by default. See
+    /// this host can share the port; off by default. With port 0
+    /// the system picks one free on that address. See
     /// [`BipTransport::set_share_port_by_address`].
     pub fn share_port_by_address(mut self, enabled: bool) -> Self {
         self.share_port_by_address = enabled;
