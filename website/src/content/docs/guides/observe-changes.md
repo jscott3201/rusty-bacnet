@@ -51,7 +51,7 @@ async for update in watch:
     point = (update.object_id, update.property_id, update.array_index)
     if update.restarted and update.restarted.count != seen.get(point):
         seen[point] = update.restarted.count
-        print(update.object_id, update.property_id, "restarted: check what you commanded there")
+        print(update.object_id, repr(update.property_id), "restarted: check what you commanded there")
 ```
 
 `restarted.at` is when the device says it restarted: a time by its own clock, or a sequence number.
