@@ -18,6 +18,8 @@ use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{ErrorClass, ErrorCode, UnconfirmedServiceChoice};
 use bacnet_types::primitives::{Date, Time};
 
+#[path = "reporter_multiple_counts_tests.rs"]
+mod counts;
 #[path = "reporter_multiple_hold_off_tests.rs"]
 mod hold_off;
 

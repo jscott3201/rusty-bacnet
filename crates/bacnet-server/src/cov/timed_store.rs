@@ -79,16 +79,21 @@ impl DerefMut for TimedGuard<'_> {
 impl Drop for TimedGuard<'_> {
     fn drop(&mut self) {
         let counts = self.histories.take_counts();
+        // Taken apart, so a new count can't be left out.
+        let TimedCounts {
+            changes_dropped,
+            untimed_oversized,
+        } = counts;
         let counters = &self.shared.counters;
-        if counts.changes_dropped != 0 {
+        if changes_dropped != 0 {
             counters
                 .timed_changes_dropped
-                .fetch_add(u64::from(counts.changes_dropped), Ordering::Relaxed);
+                .fetch_add(u64::from(changes_dropped), Ordering::Relaxed);
         }
-        if counts.untimed_oversized != 0 {
+        if untimed_oversized != 0 {
             counters
                 .untimed_references_oversized
-                .fetch_add(u64::from(counts.untimed_oversized), Ordering::Relaxed);
+                .fetch_add(u64::from(untimed_oversized), Ordering::Relaxed);
         }
         let drops = self.histories.take_drops();
         for dropped in &drops {

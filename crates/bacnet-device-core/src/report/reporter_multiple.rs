@@ -45,7 +45,9 @@ use crate::cov::multiple_report::{
     Carried, Gathering, Reading, Report, Source, begin_confirmed, by_context, carried, hold_off,
     in_turn, part_token,
 };
-use crate::cov::timed::{ClaimId, Settlement, TimedClaim, TimedHistories, follow_table};
+use crate::cov::timed::{
+    ClaimId, Settlement, TimedClaim, TimedCounts, TimedHistories, follow_table,
+};
 use crate::cov::timed_capture::TimedCapture;
 use crate::cov::{
     BeginRefusal, CovNotificationKind, CovSubscriptionKey, CovSubscriptionSnapshot, Delivery,
@@ -681,13 +683,14 @@ impl Reporter {
     /// Take what the histories counted and dropped since the last call.
     fn multiple_counts(&mut self) {
         let histories = &mut self.multiple.histories;
-        let counts = histories.take_counts();
+        // Taken apart, so a new count can't be left out.
+        let TimedCounts {
+            changes_dropped,
+            untimed_oversized,
+        } = histories.take_counts();
         let cov = &mut self.counters.cov;
-        add(&mut cov.timed_changes_dropped, counts.changes_dropped);
-        add(
-            &mut cov.untimed_references_oversized,
-            counts.untimed_oversized,
-        );
+        add(&mut cov.timed_changes_dropped, changes_dropped);
+        add(&mut cov.untimed_references_oversized, untimed_oversized);
         histories.take_drops();
         histories.take_moved();
     }

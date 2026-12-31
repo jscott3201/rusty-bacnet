@@ -44,7 +44,10 @@ shape of a new crate, and section 4 the CI it adds.
    holds the timers still instead of failing (`MasterCore`, and
    `Router::clock` in `bacnet-router-core`, which both crates test in
    `tests/clock_rule.rs`; `report::Reporter::observe_time` in
-   `bacnet-device-core`, tested in `report/reporter_clock_tests.rs`).
+   `bacnet-device-core`, tested in `report/reporter_clock_tests.rs`). A host
+   whose tick counter wraps widens it before it gives a core the time: the
+   wrap is a step back, which freezes the core's timers until the clock
+   passes the latest time seen.
 3. **One time type.** Every core takes `bacnet-time`'s `Instant` and
    `Duration`, and the three link and network cores re-export them, so one
    firmware loop feeds an MS/TP port, a B/IP port and a router the same

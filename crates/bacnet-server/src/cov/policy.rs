@@ -158,28 +158,43 @@ impl AtomicCovCounters {
     /// and notifications cut off at their budget), and take the number of
     /// subscriptions `active` after it.
     pub(crate) fn add(&self, counts: &CoreCounters, active: usize) {
+        // Taken apart, so a new count can't be left out.
+        let CoreCounters {
+            subscriptions_created,
+            subscriptions_rejected_quota,
+            subscriptions_rejected_capacity,
+            subscriptions_rejected_indefinite,
+            subscriptions_cancelled,
+            subscriptions_purged,
+            notifications_throttled_fanout,
+            // The table makes none of these: the server counts what it sends
+            // where it sends it, and the histories' guard adds theirs.
+            notifications_sent: _,
+            notifications_confirmed: _,
+            notifications_unconfirmed: _,
+            notification_bytes_sent: _,
+            timed_changes_dropped: _,
+            untimed_references_oversized: _,
+        } = *counts;
         for (counter, count) in [
-            (&self.subscriptions_created, counts.subscriptions_created),
+            (&self.subscriptions_created, subscriptions_created),
             (
                 &self.subscriptions_rejected_quota,
-                counts.subscriptions_rejected_quota,
+                subscriptions_rejected_quota,
             ),
             (
                 &self.subscriptions_rejected_capacity,
-                counts.subscriptions_rejected_capacity,
+                subscriptions_rejected_capacity,
             ),
             (
                 &self.subscriptions_rejected_indefinite,
-                counts.subscriptions_rejected_indefinite,
+                subscriptions_rejected_indefinite,
             ),
-            (
-                &self.subscriptions_cancelled,
-                counts.subscriptions_cancelled,
-            ),
-            (&self.subscriptions_purged, counts.subscriptions_purged),
+            (&self.subscriptions_cancelled, subscriptions_cancelled),
+            (&self.subscriptions_purged, subscriptions_purged),
             (
                 &self.notifications_throttled_fanout,
-                counts.notifications_throttled_fanout,
+                notifications_throttled_fanout,
             ),
         ] {
             if count != 0 {

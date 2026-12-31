@@ -67,7 +67,9 @@ pub use local::LocalValue;
 ///
 /// A `now` earlier than the latest one passed in is taken as that latest
 /// one by every call, so a clock that steps back holds the reporter's
-/// lifetimes, timeouts and deadlines still until it catches up.
+/// lifetimes, timeouts and deadlines still until it catches up. Meanwhile an
+/// event's recipient windows are judged at that latest time, so they run
+/// ahead of the Device's Local_Time, which reads the host's clock as it is.
 #[derive(Debug)]
 pub struct Reporter {
     responder: Responder,
