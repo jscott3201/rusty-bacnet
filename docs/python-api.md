@@ -1426,7 +1426,8 @@ the reject and abort reasons, 0 to 65535 for the error class and code, and 0 to
 |---|---|---|
 | an enum: an object type, a property, a state to set | a member of that class | a plain `int`, and a member of any other class |
 | an enum or a number: `units` (each of a Loop's five too), `polarity`, an `(ErrorClass, ErrorCode)` pair | a member of that class, or an `int` | a member of any other class: `units=ObjectType.DEVICE` isn't unit 8 |
-| a number: an instance, a priority, a bit mask | any `int`, so a member counts as its number: `1 << AuditOperation.WRITE` | |
+| a number: an instance, a priority, a bit mask | any `int`, so a member counts as its number: `1 << AuditOperation.WRITE` | one `AuditOperation` as a whole audit mask: WRITE (1) would select READ |
+| a value to write: `value=` of a `Device`'s `write` and `preview_write` | text, a `PropertyValue` or a number, so a member of any class is written as its number, whatever the property expects: pass `PropertyValue.enumerated(member)` or the value's text | |
 
 A `polarity=` argument other than NORMAL or REVERSE, negative included, raises
 `BacnetProtocolError` VALUE_OUT_OF_RANGE, as the object would.
@@ -1461,7 +1462,7 @@ members weren't ints. **The first three rows raise no error**, so look for them:
 | `str(ObjectType.DEVICE)` and `f"{ObjectType.DEVICE}"` give `ObjectType.DEVICE` | `8`: use `.name` or `!r` |
 | every member is true | a member with number 0 is false: test `is not None` |
 | members of different classes are never equal, nor equal to an `int` | equal when their numbers are: don't mix classes as keys of one dict or set |
-| `from_raw` raises `OverflowError` out of range and `TypeError` for something that isn't a number | `ValueError` for both |
+| `from_raw` raises `OverflowError` out of range and `TypeError` for something that isn't a number | `ValueError` for both; a float equal to a member's number is taken (`from_raw(8.0)`) |
 | the repr of an unnamed value is `ObjectType.200` | `ObjectType(200)` |
 | `units=`, `polarity=` and error pairs take a member of any `IntEnum` class by its number, so a swapped `(ErrorCode, ErrorClass)` pair passes | `TypeError` for a member of another class |
 
@@ -5072,7 +5073,8 @@ optional corrected Unsigned64 cursor (0..=2**64-1). Query parameters use
 rejected with `TypeError` (use 1 for the old `True`, 0 for the old `False`);
 3 to 255 raises `ValueError`, and an integer outside unsigned8 `OverflowError`. Optional fields follow the
 installed `AuditLogQueryByTargetInput` and `AuditLogQueryBySourceInput`
-definitions. `operations` is an integer bit mask:
+definitions. `operations` is an integer bit mask (`1 << AuditOperation.WRITE`; the
+bare member is a `TypeError`):
 bits 0..15 and 32..63 are permitted, while reserved bits 16..31, negative
 values, and masks wider than 64 bits are rejected.
 
@@ -6395,7 +6397,8 @@ child.add_device_binding(9, await parent.local_address())
   treats Present_Value writes as operational (suppressed), other property writes,
   implemented list/file writes and CREATE/DELETE as configuration operations.
 - `auditable_operations` is a required non-Boolean integer mask, not a list or
-  an operation ordinal: WRITE is `1 << AuditOperation.WRITE` (`2`).
+  an operation ordinal: WRITE is `1 << AuditOperation.WRITE` (`2`), and the bare
+  member is a `TypeError`.
   Bits 0–15 are standard operations; bits 32–63 are preserved proprietary positions.
   Reserved bits 16–31 raise `ValueError`, and negatives and u64 overflow
   `OverflowError` (#1360); wrong types, including bool, raise `TypeError`. Accepting a bit does not implement its source.
@@ -6531,7 +6534,8 @@ creation-time keyword arguments on `add_analog_value` and `add_binary_value`:
 Validation occurs before registration, with no I/O. Invalid names and reserved
 operation bits raise ValueError; a mask outside its integer type (negative, past
 unsigned64 for `auditable_operations` or past 65535 for `audit_priority_filter`)
-raises OverflowError (#1360); noninteger masks, including bool, raise TypeError. A
+raises OverflowError (#1360); noninteger masks, including bool, and a bare
+`AuditOperation` raise TypeError. A
 start that gives the registrations back gives the typed policy back with them.
 These options provision readable optional rows; they do not enable a target
 Reporter. The target
