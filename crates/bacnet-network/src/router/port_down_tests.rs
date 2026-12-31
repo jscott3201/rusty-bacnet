@@ -4,16 +4,21 @@
 //! a stop is told before a port that is down, and that before a full queue.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use bacnet_npdu::{Address, Mac};
 use bacnet_router_core::PortId;
-use bacnet_test_support::bounded;
+use bacnet_test_support::{bounded, spin_until};
 use bacnet_transport::port::TransportPort;
+use bacnet_transport::test_transport::{StartMode, TestTransport};
 use bacnet_types::error::{Error, Lifecycle};
 
 use super::priority_harness::*;
 use super::send_queue::CAPACITY;
-use super::{BACnetRouter, OriginateFailure, Request, RouterStopFailure};
+use super::{
+    BACnetRouter, OriginateFailure, Request, RouterOptions, RouterPort, RouterStopFailure,
+};
 
 /// A Who-Is, which may go to one station or to all.
 const WHO_IS: [u8; 2] = [0x10, 0x08];
@@ -110,8 +115,8 @@ async fn a_dead_port_is_named_and_the_others_work() {
 }
 
 /// Through the application port a dead port is a transport failure that
-/// names it, not this side's closed state, so a client counts the send as
-/// attempted. A broadcast's other copies still go.
+/// names it, not this side's closed state, so a client's source audit counts
+/// the send as attempted. A broadcast's other copies still go.
 #[tokio::test]
 async fn the_application_port_fails_the_send_as_the_links() {
     let (mut router, apdus, mut peers) = start(3).await;
@@ -278,6 +283,81 @@ async fn a_stop_is_told_before_a_dead_port_and_a_full_queue() {
     router.stop().await.unwrap_err();
 }
 
+/// A router with no port left fails every send as stopped, though no one
+/// stopped it. The links' receive queues close as they stop, as real links'
+/// do: a dead port's dispatch then ends, and with the last one the queues
+/// go. While another port is left, the dead one is still named.
+#[tokio::test]
+async fn with_no_port_left_every_send_fails_as_stopped() {
+    for count in [1, 2] {
+        // The ports up to this one panic in their next send.
+        let dead = Arc::new(AtomicU8::new(0));
+        let ports = (1..=count).map(|mac| {
+            let dead = dead.clone();
+            let link = TestTransport::builder()
+                .local_mac(&[mac])
+                .start(StartMode::Fresh(16))
+                .on_send(move |_| {
+                    assert!(dead.load(Ordering::SeqCst) < mac, "the test's link panics");
+                    async { Ok(()) }
+                })
+                .build();
+            RouterPort::new(link, u16::from(mac) * 1000)
+        });
+        let started = BACnetRouter::start(ports.collect(), RouterOptions::new())
+            .await
+            .unwrap();
+        let mut router = started.router;
+        let port = router.application_port(started.apdus);
+        for mac in 1..=count {
+            let network = u16::from(mac) * 1000;
+            dead.store(mac, Ordering::SeqCst);
+            assert_eq!(router.originate(&to_port(network)), Ok(()));
+            let workers = router.lifecycle.workers.as_ref().unwrap();
+            let dispatch = &workers.dispatch[usize::from(mac) - 1];
+            spin_until("the dead port's dispatch to end", async || {
+                dispatch.is_finished()
+            })
+            .await;
+            let expected = if mac < count {
+                down(network)
+            } else {
+                OriginateFailure::Stopped
+            };
+            assert_eq!(router.originate(&to_port(network)), Err(expected));
+            both_fail(&router, &port, expected).await;
+        }
+        assert!(!port.closed_on_purpose());
+        router.stop().await.unwrap_err();
+    }
+}
+
+/// Send from another thread until a send fails other than for a full queue.
+/// Returns once one was taken, with the thread's task, which gives that
+/// failure.
+///
+/// The two tests below race this thread against a stop in real time. A
+/// paused clock can't stand in: there is no timer to move, and it would run
+/// the send and the stop in turn, never one inside the other.
+async fn send_until_refused(router: &BACnetRouter) -> tokio::task::JoinHandle<OriginateFailure> {
+    let (outputs, shared) = (router.outputs.clone(), router.shared.clone());
+    let (sent, begun) = tokio::sync::oneshot::channel();
+    let sender = tokio::task::spawn_blocking(move || {
+        let mut sent = Some(sent);
+        loop {
+            match super::originate::originate(&outputs, &shared, &global()) {
+                Ok(()) | Err(OriginateFailure::QueueFull) => {}
+                Err(failure) => return failure,
+            }
+            if let Some(sent) = sent.take() {
+                let _ = sent.send(());
+            }
+        }
+    });
+    bounded(begun).await.unwrap();
+    sender
+}
+
 /// Sends from another thread all through a stop: each is taken, or refused
 /// for a full queue until the stop closes it, and then as stopped. None
 /// ever reads as a dead port, since the stop signals before a queue closes.
@@ -285,22 +365,21 @@ async fn a_stop_is_told_before_a_dead_port_and_a_full_queue() {
 async fn no_send_during_a_stop_reads_as_a_dead_port() {
     for round in 0..200 {
         let (mut router, _apdus, _peers) = start(2).await;
-        let (outputs, shared) = (router.outputs.clone(), router.shared.clone());
-        let (sent, begun) = tokio::sync::oneshot::channel();
-        let sender = tokio::task::spawn_blocking(move || {
-            let mut sent = Some(sent);
-            loop {
-                match super::originate::originate(&outputs, &shared, &global()) {
-                    Ok(()) | Err(OriginateFailure::QueueFull) => {}
-                    Err(failure) => return failure,
-                }
-                if let Some(sent) = sent.take() {
-                    let _ = sent.send(());
-                }
-            }
-        });
-        bounded(begun).await.unwrap();
+        let sender = send_until_refused(&router).await;
         router.stop().await.unwrap();
+        let failure = bounded(sender).await.unwrap();
+        assert_eq!(failure, OriginateFailure::Stopped, "round {round}");
+    }
+}
+
+/// The same through a drop on a thread with no runtime, which can't run the
+/// stop: the workers' own drop signals the senders.
+#[tokio::test]
+async fn no_send_during_a_drop_reads_as_a_dead_port() {
+    for round in 0..50 {
+        let (router, _apdus, _peers) = start(2).await;
+        let sender = send_until_refused(&router).await;
+        std::thread::spawn(move || drop(router)).join().unwrap();
         let failure = bounded(sender).await.unwrap();
         assert_eq!(failure, OriginateFailure::Stopped, "round {round}");
     }
