@@ -16687,7 +16687,8 @@ device by itself. Of several instances that a watch names at one address (see
   no turn goes there before the renewals that came after it, also in their
   place, and each such place starts the count of three again for all networks.
   So beside renewals and such requests on networks whose own rates together
-  reach the global one, requests elsewhere can wait without an end. Keep the sum
+  reach the global one, requests elsewhere can wait without an end, one that
+  takes no turn on a network without a rate of its own among them. Keep the sum
   of the networks' own rates below the global rate (#3318). A read there that
   goes in a unit's place, as what the last unit owes is paid, starts that count
   again too. So a request without a turn on another network can wait the longer,
