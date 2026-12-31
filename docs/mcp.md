@@ -639,8 +639,9 @@ so it takes back that one change and nothing another commander did.
   and refuses File_Size to the Files they name as `person-only`, after
   that read and before anything is asked or sent; a batch holding one is
   refused whole. When the Files can't be learned (the device silent, an
-  Abort, its Error, a port of a vendor's network type, or an SC port that
-  names no Files), every File's File_Size there is refused the same way,
+  Abort, its Error, a port of a vendor's network type, an SC port that
+  names no Files, or an Object_List or a reference that doesn't decode),
+  every File's File_Size there is refused the same way,
   saying the server couldn't learn whether the File holds a certificate.
   Such a File has no path over MCP at all: no plan covers it, and a
   person's approval at an attached TUI doesn't either. A device with no

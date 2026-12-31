@@ -609,23 +609,48 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         Ok(list)
     }
 
+    /// [`object_list`](Self::object_list), and whether all that was read
+    /// decoded as object identifiers. When it didn't, the list may miss
+    /// objects the device has: a value that doesn't decode gives none, and
+    /// one of another datatype is left out. For a caller that takes an
+    /// object's absence from the list as the device's word (#3130).
+    pub async fn object_list_checked(
+        &self,
+        progress: impl FnMut(u32, u32),
+    ) -> Result<(ListRead, bool), Halt> {
+        let (mut list, stopped, decoded) = self.object_list_parts(progress).await?;
+        list.stopped = stopped.map(|stop| stop.to_string());
+        Ok((list, decoded))
+    }
+
     /// [`object_list`](Self::object_list), with the error an
     /// element-by-element read stopped on beside the list, whose `stopped`
     /// is left `None`.
     pub(crate) async fn object_list_until(
         &self,
-        mut progress: impl FnMut(u32, u32),
+        progress: impl FnMut(u32, u32),
     ) -> Result<(ListRead, Option<ListStop>), Halt> {
+        let (list, stopped, _) = self.object_list_parts(progress).await?;
+        Ok((list, stopped))
+    }
+
+    /// The list, its `stopped` left `None`, where an element-by-element
+    /// read of it stopped, and whether all that was read decoded.
+    async fn object_list_parts(
+        &self,
+        mut progress: impl FnMut(u32, u32),
+    ) -> Result<(ListRead, Option<ListStop>, bool), Halt> {
         let device = self.device_object()?;
         let list = PropertyIdentifier::OBJECT_LIST;
         let whole = match self.rp(device, list, None).await {
             Ok(data) => {
+                let (objects, decoded) = identifiers(&data);
                 let read = ListRead {
-                    objects: identifiers(&data),
+                    objects,
                     indexed: false,
                     stopped: None,
                 };
-                return Ok((read, None));
+                return Ok((read, None, decoded));
             }
             // Element 0 would only fail the same way.
             Err(Halt::Device(error))
@@ -654,10 +679,15 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             return Err(Halt::Device(too_many(total)));
         }
         let mut objects = Vec::with_capacity(total as usize);
-        let mut stopped = None;
+        let (mut stopped, mut decoded) = (None, true);
         for index in 1..=total {
             match self.rp(device, list, Some(index)).await {
-                Ok(data) => objects.extend(identifiers(&data)),
+                Ok(data) => {
+                    let (element, whole) = identifiers(&data);
+                    // An element is one identifier.
+                    decoded &= whole && element.len() == 1;
+                    objects.extend(element);
+                }
                 // Keep what was read rather than lose the whole list.
                 Err(Halt::Device(error)) => {
                     stopped = Some(ListStop {
@@ -676,7 +706,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             indexed: true,
             stopped: None,
         };
-        Ok((read, stopped))
+        Ok((read, stopped, decoded))
     }
 }
 
@@ -746,14 +776,21 @@ fn too_many(total: u32) -> Error {
     )
 }
 
-/// The object identifiers in an application-tagged value.
-fn identifiers(data: &[u8]) -> Vec<ObjectIdentifier> {
-    decode_all(data)
-        .unwrap_or_default()
+/// The object identifiers in an application-tagged value, and whether they
+/// are all it holds: false when it doesn't decode, which gives none, or
+/// holds a value of another datatype, which is left out.
+fn identifiers(data: &[u8]) -> (Vec<ObjectIdentifier>, bool) {
+    let Some(values) = decode_all(data) else {
+        return (Vec::new(), false);
+    };
+    let held = values.len();
+    let objects: Vec<_> = values
         .into_iter()
         .filter_map(|value| match value {
             PropertyValue::ObjectIdentifier(object) => Some(object),
             _ => None,
         })
-        .collect()
+        .collect();
+    let whole = objects.len() == held;
+    (objects, whole)
 }

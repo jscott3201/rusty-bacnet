@@ -50,7 +50,7 @@ pub(crate) async fn judged<T: TransportPort + 'static>(
     }
     let rate = RequestLimits::new(0);
     let named = certs::read(client, &rate, &to.address, to.instance).await;
-    certs::judged(object, named.as_deref().map_err(|why| *why))
+    certs::judged(object, named.as_deref())
 }
 
 /// Where a request refused for a person only stood.
