@@ -93,10 +93,15 @@ impl PassiveBip {
     /// a datagram was read and dropped, because it was cut short or has no
     /// usable address metadata. On Windows the system reports the one cut
     /// short itself, with `WSAEMSGSIZE` (10040). Receiving can go on after
-    /// either.
+    /// either. A read that a signal interrupted is not reported: the socket
+    /// is read again.
     pub async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddrV4)> {
         loop {
-            let datagram = self.receiver.recv_from(&self.socket, buffer).await?;
+            let datagram = match self.receiver.recv_from(&self.socket, buffer).await {
+                // It took nothing off the socket (#3182).
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                received => received?,
+            };
             let std::net::SocketAddr::V4(peer) = datagram.peer else {
                 continue;
             };
@@ -116,3 +121,7 @@ impl PassiveBip {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "passive_tests.rs"]
+mod tests;

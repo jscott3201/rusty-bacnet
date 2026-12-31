@@ -37,6 +37,11 @@ async fn lab(segments: bool) -> Lab {
 
 /// A client that states `max_segments` in its requests.
 async fn lab_stating(segments: bool, max_segments: Option<u8>) -> Lab {
+    lab_timed(segments, max_segments, TSEG_MS).await
+}
+
+/// A client with a segment timeout of `segment_timeout_ms`.
+async fn lab_timed(segments: bool, max_segments: Option<u8>, segment_timeout_ms: u64) -> Lab {
     let (input, rx) = mpsc::channel(512);
     let transport = TestTransport::builder()
         .local_mac(&CLIENT)
@@ -50,7 +55,7 @@ async fn lab_stating(segments: bool, max_segments: Option<u8>) -> Lab {
         } else {
             Segmentation::SEGMENTED_TRANSMIT
         })
-        .apdu_segment_timeout_ms(TSEG_MS)
+        .apdu_segment_timeout_ms(segment_timeout_ms)
         .max_segments(max_segments)
         .build()
         .await

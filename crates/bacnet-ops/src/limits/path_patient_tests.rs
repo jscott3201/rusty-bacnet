@@ -10,6 +10,7 @@ use super::super::unit_tests::{SECOND, ms};
 use super::super::*;
 use super::doubt_tests::{DOUBT, SILENT};
 use super::tests::{nothing_left, there};
+use crate::watch::test_cases::by_case;
 
 /// The application's tasks, and a hub's, until they are stopped.
 struct Tasks {
@@ -78,9 +79,8 @@ impl Tasks {
 /// behind it. The device's own readers wait for one such ask on the path and
 /// for that to their device, and for each other. All of those asks stay
 /// within a quarter of the path's time.
-#[tokio::test(start_paused = true)]
-async fn one_goes_though_the_application_reads_the_device() {
-    for (silent, rate, same, others) in grid() {
+async fn one_goes_though_the_application_reads_the_device(silent: u32) {
+    for (rate, same, others) in grid() {
         for asks in [DOUBT, SILENT] {
             let what = format!("{silent} silent, rate {rate}, {same} and {others}: {asks:?}");
             let limits = Arc::new(RequestLimits::new(rate));
@@ -113,13 +113,15 @@ async fn one_goes_though_the_application_reads_the_device() {
     }
 }
 
-/// How many silent devices, which rate, and how many tasks read the device
-/// asked and others.
-fn grid() -> impl Iterator<Item = (u32, u32, u32, u32)> {
-    let silent = [0, 1, 4].into_iter();
-    let rated = silent.flat_map(|silent| [0, 10].map(|rate| (silent, rate)));
-    rated.flat_map(|(silent, rate)| {
-        (1..=3).flat_map(move |same| (0..=4).map(move |others| (silent, rate, same, others)))
+/// How many silent devices.
+const ASKED: [u32; 3] = [0, 1, 4];
+
+by_case!(one_goes_though_the_application_reads_the_device in ASKED: none, one, four);
+
+/// Which rate, and how many tasks read the device asked and others.
+fn grid() -> impl Iterator<Item = (u32, u32, u32)> {
+    [0, 10].into_iter().flat_map(|rate| {
+        (1..=3).flat_map(move |same| (0..=4).map(move |others| (rate, same, others)))
     })
 }
 
