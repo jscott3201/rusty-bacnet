@@ -268,7 +268,7 @@ pub(crate) async fn delete_unrecorded<T: TransportPort + 'static>(
     object: ObjectIdentifier,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(why) = judged(client, to, object).await {
+    if let Some(why) = judged(client, &to.address, to.instance, object).await {
         let refusal = person_only(Request::DeleteObject, object, why, Profile::None);
         return Err(Box::new(refusal));
     }

@@ -634,7 +634,7 @@ pub(crate) async fn unrecorded<T: TransportPort + 'static>(
     format: OutputFormat,
 ) -> Result<(), Box<dyn StdError>> {
     let file = asked.file()?;
-    if let Some(why) = judged(client, to, file).await {
+    if let Some(why) = judged(client, &to.address, to.instance, file).await {
         let refusal = person_only(Request::FileWrite, file, why, Profile::None);
         return Err(Box::new(refusal));
     }

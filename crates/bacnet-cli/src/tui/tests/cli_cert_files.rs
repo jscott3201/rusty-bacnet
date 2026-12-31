@@ -12,7 +12,7 @@ use std::path::Path;
 
 use bacnet_ops::DeviceAddress;
 use bacnet_tool::safety::audit::testing::{fail_records, write_records};
-use bacnet_tool::safety::certs::{CERTIFICATE_FILE, SILENT};
+use bacnet_tool::safety::certs::{CERTIFICATE_FILE, REFUSED, SILENT};
 use bacnet_tool::safety::{Outcome, Tier};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
@@ -287,6 +287,50 @@ async fn file_write_confirmed_reads_the_ports_again() {
     assert_eq!(file_writes(&site), 0, "nothing sent");
     let refused = vec![("file-write".to_string(), "refused".to_string())];
     assert_eq!(recorded(dir.path()), refused);
+    client.stop().await.unwrap();
+    site.stop().await;
+}
+
+/// Given an address alone, the ports are read again by the instance the
+/// person confirmed: this device answers for its Object_List by its own
+/// instance only, so its port names File 5 after the prompt alone, and
+/// nothing is sent. File 8 goes, its records naming the address and that
+/// instance.
+#[tokio::test(start_paused = true)]
+async fn file_write_reads_the_ports_again_by_the_instance_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("new.txt");
+    std::fs::write(&input, b"new").unwrap();
+    let input = input.to_str().unwrap();
+    let quirks = Quirks {
+        refuse_wildcard_list: true,
+        ..Quirks::default()
+    };
+    let site = sc_site(false, quirks).await;
+    let client = one_shot(&site).await;
+    let workspace = workspace(dir.path(), false);
+    let desk = open(&workspace, "file-write", "ops".into()).unwrap();
+    let to = Destination {
+        instance: None,
+        ..lab()
+    };
+
+    let mut typed = Typed::new(true, &["100", "100"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, into(5, input), &mut typed)).await;
+    let refusal = refused(sent.unwrap_err());
+    assert_eq!(refusal.reason, Reason::PersonOnly);
+    assert!(typed.prompts[0].contains(REFUSED), "{:?}", typed.prompts);
+    assert_eq!(file_writes(&site), 0, "nothing sent");
+
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, into(8, input), &mut typed)).await;
+    assert_eq!(sent.unwrap().1.outcome, Outcome::Ack);
+    assert_eq!(file_writes(&site), 1);
+    let records = audit(dir.path());
+    assert_eq!(records.len(), 3, "{records:?}");
+    for record in records {
+        assert_eq!(record["address"], "10.0.0.100:47808", "{record}");
+        assert_eq!(record["device"], LAB, "{record}");
+    }
     client.stop().await.unwrap();
     site.stop().await;
 }

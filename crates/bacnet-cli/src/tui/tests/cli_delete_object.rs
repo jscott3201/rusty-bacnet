@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use bacnet_client::client::BACnetClient;
 use bacnet_tool::safety::Outcome;
 use bacnet_tool::safety::audit::testing::{fail_records, write_records};
-use bacnet_tool::safety::certs::SILENT;
+use bacnet_tool::safety::certs::{REFUSED, SILENT};
 use bacnet_tool::safety::desk::Desk;
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::ObjectType;
@@ -128,9 +128,10 @@ fn is_named(refusal: &Refusal) {
     assert!(refusal.missing.is_empty(), "no flag lets it go");
     let message = &refusal.message;
     assert!(
-        message.contains("a BACnet/SC port of this device names it"),
+        message.contains("while a BACnet/SC port of this device names it"),
         "{message}"
     );
+    assert!(message.contains("`bacnet sc-cert stage`"), "{message}");
     assert!(message.ends_with("; nothing was sent"), "{message}");
 }
 
@@ -291,6 +292,67 @@ async fn a_confirmed_deletion_reads_the_ports_again() {
     lab.stop().await;
 }
 
+/// Given an address alone, the ports are read again by the instance the
+/// person confirmed: this device answers for its Object_List by its own
+/// instance only, so its port names File 5 after the prompt alone, and
+/// nothing is sent. File 8 goes. Every record names the address and that
+/// instance, one not confirmed too.
+#[tokio::test(start_paused = true)]
+async fn the_ports_are_read_again_by_the_instance_confirmed() {
+    let quirks = Quirks {
+        refuse_wildcard_list: true,
+        ..Quirks::default()
+    };
+    let site = Lab::new(quirks).await;
+    let to = Destination {
+        instance: None,
+        ..lab()
+    };
+    let mut typed = Typed::new(true, &["100", "99", "100"]);
+    let sent = site.on_profile_to(&to, file(5), &mut typed).await;
+    is_named(&refused(sent.unwrap_err()));
+    assert!(typed.prompts[0].contains(REFUSED), "{:?}", typed.prompts);
+    let sent = site.on_profile_to(&to, file(8), &mut typed).await;
+    assert_eq!(refused(sent.unwrap_err()).reason, Reason::NotConfirmed);
+    assert_eq!(deletions(&site.site), 0, "nothing sent");
+
+    let sent = site.on_profile_to(&to, file(8), &mut typed).await;
+    assert_eq!(sent.unwrap(), Outcome::Ack);
+    assert_eq!(deletions(&site.site), 1);
+    let expected = pairs(&[
+        ("delete-object", "refused"),
+        ("declined", ""),
+        ("sending", ""),
+        ("delete-object", "ack"),
+    ]);
+    assert_eq!(recorded(site.dir.path()), expected);
+    for record in audit(site.dir.path()) {
+        assert_eq!(record["address"], "10.0.0.100:47808", "{record}");
+        assert_eq!(record["device"], LAB, "{record}");
+    }
+    site.stop().await;
+}
+
+/// Given an address alone, off a terminal, for a File no port names: the
+/// instance isn't read, and the records name the address.
+#[tokio::test(start_paused = true)]
+async fn a_deletion_by_address_records_the_address() {
+    let site = Lab::new(Quirks::default()).await;
+    let to = Destination {
+        instance: None,
+        ..lab()
+    };
+    let mut piped = Typed::new(false, &[]);
+    let sent = site.on_profile_to(&to, file(8), &mut piped).await;
+    assert_eq!(sent.unwrap(), Outcome::Ack);
+    let records = audit(site.dir.path());
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in records {
+        assert_eq!(record["address"], "10.0.0.100:47808", "{record}");
+    }
+    site.stop().await;
+}
+
 /// Given an address alone, at a terminal, the device's instance is read
 /// before the prompt; when that fails too nothing is asked or sent, and the
 /// audit log says it was not sent.
@@ -357,44 +419,72 @@ fn parsed(args: &'static [&'static str]) -> Cli {
     })
 }
 
+/// The command `args`, through the one-shot dispatch, on `lab`'s profile.
+/// The lab's site is stopped after, and its folder kept for the caller.
+async fn dispatched(
+    lab: Lab,
+    args: &'static [&'static str],
+) -> (Result<(), String>, usize, tempfile::TempDir) {
+    let mut cli = parsed(args);
+    let transport =
+        TransportArgs::from_cli(&cli, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST).unwrap();
+    cli.write_profile = Some(Box::new(WriteProfile {
+        workspace: lab.workspace,
+        args: transport,
+        desk: Mutex::new(Some(lab.desk)),
+    }));
+    let client = Arc::new(lab.client);
+    let ran = boxed(|| crate::execute_command(&client, &cli, OutputFormat::Json)).await;
+    let ran = ran.map_err(|error| error.to_string());
+    let sent = deletions(&lab.site);
+    client.stop().await.unwrap();
+    lab.site.stop().await;
+    (ran, sent, lab.dir)
+}
+
 /// The command itself, through the one-shot dispatch: `delete-object` of a
-/// File the port names is refused, and with a profile loaded a deletion
-/// goes through its audit log.
+/// File the port names is refused.
 #[tokio::test(start_paused = true)]
-async fn the_command_judges_the_file_and_uses_its_profile() {
-    let Lab {
-        dir,
-        site,
-        client,
-        workspace,
-        desk,
-    } = Lab::new(Quirks::default()).await;
+async fn the_command_judges_the_file() {
+    let Lab { site, client, .. } = Lab::new(Quirks::default()).await;
     let client = Arc::new(client);
-    let json = OutputFormat::Json;
     let named = parsed(&["bacnet", "delete-object", "10.0.0.100:47808", "file:5"]);
-    let ran = boxed(|| crate::execute_command(&client, &named, json)).await;
+    let ran = boxed(|| crate::execute_command(&client, &named, OutputFormat::Json)).await;
     is_named(&refused(ran.unwrap_err()));
     assert_eq!(deletions(&site), 0, "nothing sent");
+    client.stop().await.unwrap();
+    site.stop().await;
+}
 
-    let mut other = parsed(&[
+/// With a profile loaded the command goes through its audit log, and a
+/// deletion the device refuses is the command's error, never a success.
+#[tokio::test(start_paused = true)]
+async fn the_command_uses_its_profile() {
+    let file = &[
         "bacnet",
         "delete-object",
         "10.0.0.100:47808",
         "file:8",
         "--profile",
         "lab",
-    ]);
-    let args = TransportArgs::from_cli(&other, Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST).unwrap();
-    other.write_profile = Some(Box::new(WriteProfile {
-        workspace,
-        args,
-        desk: Mutex::new(Some(desk)),
-    }));
-    let ran = boxed(|| crate::execute_command(&client, &other, json)).await;
-    ran.unwrap();
-    assert_eq!(deletions(&site), 1);
+    ];
+    let (ran, sent, dir) = dispatched(Lab::new(Quirks::default()).await, file).await;
+    assert_eq!((ran, sent), (Ok(()), 1));
     let expected = pairs(&[("sending", ""), ("delete-object", "ack")]);
     assert_eq!(recorded(dir.path()), expected);
-    client.stop().await.unwrap();
-    site.stop().await;
+
+    let device = &[
+        "bacnet",
+        "delete-object",
+        "10.0.0.100:47808",
+        "device:100",
+        "--profile",
+        "lab",
+    ];
+    let (ran, sent, dir) = dispatched(Lab::new(Quirks::default()).await, device).await;
+    let error = ran.unwrap_err();
+    assert!(error.starts_with("delete-object: error "), "{error}");
+    assert_eq!(sent, 1);
+    let expected = pairs(&[("sending", ""), ("delete-object", "error")]);
+    assert_eq!(recorded(dir.path()), expected);
 }

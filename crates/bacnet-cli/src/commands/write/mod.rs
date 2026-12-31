@@ -39,8 +39,9 @@ use crate::transport::TransportArgs;
 pub(crate) use profile::WriteProfile;
 
 /// Load the profile a `write`, `writem`, `sc-cert`, `file-write` or
-/// `delete-object` names into `cli` before anything is sent (`profile::load`); refused without the `tui`
-/// feature, which holds the profiles. Any other command is left alone.
+/// `delete-object` names into `cli` before anything is sent
+/// (`profile::load`); refused without the `tui` feature, which holds the
+/// profiles. Any other command is left alone.
 pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
     #[cfg(feature = "tui")]
     {

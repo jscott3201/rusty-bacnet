@@ -57,6 +57,8 @@ pub(super) struct Recorded<'a, T: TransportPort + 'static> {
     client: &'a BACnetClient<T>,
     desk: &'a Desk,
     to: &'a Destination,
+    /// The device's instance, once it is known.
+    device: Option<u32>,
     request: Request,
     object: ObjectIdentifier,
     caller: OneShot,
@@ -65,8 +67,9 @@ pub(super) struct Recorded<'a, T: TransportPort + 'static> {
 }
 
 impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
-    /// `request` to `object`, with `fields` on its records, from a person
-    /// when `confirm` is one.
+    /// `request` to `object`, from a person when `confirm` is one, its
+    /// records holding `fields`, the target's address and, once known, the
+    /// device's instance.
     pub(super) fn new(
         client: &'a BACnetClient<T>,
         (workspace, desk): (&Workspace, &'a Desk),
@@ -75,6 +78,7 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
         mut fields: Value,
         confirm: &dyn Confirm,
     ) -> Self {
+        fields["address"] = json!(to.address.to_string());
         if let Some(device) = to.instance {
             fields["device"] = json!(device);
         }
@@ -82,6 +86,7 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
             client,
             desk,
             to,
+            device: to.instance,
             request,
             object,
             caller: OneShot {
@@ -98,7 +103,7 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
     /// as a File they name; else why it is for a person only
     /// ([`confirm`](Self::confirm)), if it is.
     pub(super) async fn judge(&self) -> Result<Option<&'static str>, Box<dyn Error>> {
-        let why = judged(self.client, self.to, self.object).await;
+        let why = judged(self.client, &self.to.address, self.device, self.object).await;
         if why == Some(certs::CERTIFICATE_FILE) {
             return Err(self.person_only(certs::CERTIFICATE_FILE).await);
         }
@@ -108,8 +113,8 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
     /// Have a person confirm the request, which is for a person only for
     /// `why`: refused off a terminal; at one, `what` it does is shown with
     /// the reason, and the device instance typed, which `--yes` never
-    /// stands in for. The ports are then read again, as the wait may have
-    /// been long, and a File they now name is refused as in
+    /// stands in for. The ports are then read again, by that instance, as
+    /// the wait may have been long, and a File they now name is refused as in
     /// [`judge`](Self::judge). Unlearnable again, it goes: the person has
     /// just confirmed that.
     pub(super) async fn confirm(
@@ -125,13 +130,15 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
         let style = AddressStyle::of(self.client.transport());
         let address = &self.to.address;
         let rate = RequestLimits::new(0);
-        let device = match self.to.instance {
+        let device = match self.device {
             Some(device) => device,
             None => match instance(self.client, &rate, address, style).await {
                 Ok(device) => device,
                 Err(why) => return Err(self.unread(why).await),
             },
         };
+        // From here on: on the records, and for the read after the prompt.
+        self.device = Some(device);
         self.fields["device"] = json!(device);
         let at = address.styled(style);
         // The prompt shows the reason; `confirm_tier` shows it only off a

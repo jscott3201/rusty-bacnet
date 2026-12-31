@@ -81,6 +81,10 @@ pub(super) struct Quirks {
     /// Swallow this many confirmed requests, retries included, then
     /// answer: a device that was away for a while.
     pub(super) swallow_first: u8,
+    /// Fail a ReadProperty of Object_List by the wildcard instance with an
+    /// OBJECT / UNKNOWN_OBJECT error, as a device that answers it for its
+    /// own instance alone.
+    pub(super) refuse_wildcard_list: bool,
     /// How long frames take to reach this port: a slow device, whose
     /// requests stay outstanding that long.
     pub(super) latency: Duration,
@@ -300,6 +304,11 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                 let object_name = [[0x09, 77], [0x19, 77]]
                     .iter()
                     .any(|tag| npdu.windows(2).any(|pair| pair == tag));
+                // The wildcard Device as an RP's [0], then Object_List (76)
+                // as its [1].
+                let wildcard_list = [0x0C, 0x02, 0x3F, 0xFF, 0xFF, 0x19, 76];
+                let no_list = port.quirks.refuse_wildcard_list
+                    && npdu.windows(7).any(|octets| octets == wildcard_list);
                 let refused = (port.quirks.refuse_state_text && state_text)
                     || (port.quirks.refuse_object_name && object_name);
                 let answer = if (rpm && port.quirks.refuse_rpm) || (cov && port.quirks.refuse_cov) {
@@ -321,7 +330,7 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                 } else if port.quirks.abort_first == Some(service) {
                     port.quirks.abort_first = None;
                     Some(vec![0x01, 0x00, 0x71, invoke_id, OUT_OF_RESOURCES])
-                } else if rpm && port.quirks.fail_rpm {
+                } else if (rpm && port.quirks.fail_rpm) || no_list {
                     // Error PDU: class OBJECT (1), code UNKNOWN_OBJECT (31).
                     Some(vec![
                         0x01, 0x00, 0x50, invoke_id, service, 0x91, 1, 0x91, 31,

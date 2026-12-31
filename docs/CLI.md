@@ -512,9 +512,10 @@ T3 and goes only at a terminal, once the device instance is typed: there
 refused (`person-only`), as is a `writem` that holds one. Before a
 File_Size write the CLI reads the device's Network Ports to learn which
 Files they name (#3117). When it can't learn them (the device silent, an
-Abort, its Error, a port of a vendor's network type, or an SC port that
-names no Files), every File's File_Size there is for a person only, and
-the message says why; a device with no SC port leaves its Files at T3.
+Abort, its Error, a port of a vendor's network type, an SC port that
+names no Files, or an Object_List or a reference that doesn't decode),
+every File's File_Size there is for a person only, and the message says
+why; a device with no SC port leaves its Files at T3.
 Before, `--accept-tier t3` off a terminal sent File_Size to any File; it
 no longer does for these. A write the planner
 refuses, or one at priority 6 on a profile that isn't `dangerous`, is
@@ -2871,16 +2872,20 @@ Before it deletes a File, `delete-object` reads the device's Network Ports
 (#3130), as [`file-write`](#file-transfer) does. A File a BACnet/SC port
 keeps a certificate or signing request in is refused (`person-only`, `tier`
 `T3`), at a terminal too: without it the port's next validation can fail.
-Change the port's reference to the File first; then it can be deleted. When
-the CLI can't learn which Files the ports name, any File there goes from a
-person alone: with `--profile NAME` at a terminal, once the reason is shown
-and the device instance typed (`--yes` doesn't stand in for it). The ports
-are then read again, and a File they now name is refused as above. Off a
-terminal it is refused with the reason, and so is a run without `--profile`
-(`missing` is `["--profile"]`), which leaves no audit log to record it in.
-Any other File is deleted on `--allow-write`, and an object that isn't a
-File with nothing read; either is recorded when `--profile` is given. The
-ledger lists no deletion, since nothing could put the object back.
+It can't be deleted while the port names it, and which Files a port names
+is the device's to set, so changing or removing the port is for the
+device's own configuration tool. To replace a certificate, use
+`bacnet sc-cert stage`. When the CLI can't learn which Files the ports
+name, any other File there goes from a person alone: with `--profile NAME`
+at a terminal, once the reason is shown and the device instance typed
+(`--yes` doesn't stand in for it). The ports are then read again, and a
+File they now name is refused as above. Off a terminal it is refused with
+the reason, and so is a run without `--profile` (`missing` is
+`["--profile"]`), which leaves no audit log to record it in. Any other File
+is deleted on `--allow-write`, and an object that isn't a File with nothing
+read; either is recorded when `--profile` is given, with the target's
+address and, once known, its instance. The ledger lists no deletion, since
+nothing could put the object back.
 
 ### File Transfer
 
@@ -2934,15 +2939,17 @@ it sends nothing: it is refused (`person-only`, `tier` `T3`), naming
 `bacnet sc-cert stage`, which writes a port's certificate Files on a
 profile, at a terminal, recorded first. When it can't learn which Files
 the ports name (the device silent, an Abort, its Error, a port of a
-vendor's network type, or an SC port that names no Files), any File there
-goes from a person alone: with `--profile NAME` at a terminal, once the
-reason is shown and the device instance typed (`--yes` doesn't stand in
-for it). The ports are then read again, and a File they now name is
-refused as above. Off a terminal it is refused with the reason (`person-only`),
-and so is a run without `--profile` (`missing` is `["--profile"]`), which
-leaves no audit log to record it in. On a device whose ports name no
-Files it is sent as before, recorded when `--profile` is given; the
-ledger doesn't list it, since the File's old contents aren't read.
+vendor's network type, an SC port that names no Files, or an Object_List or
+a reference that doesn't decode), any other File there goes from a person
+alone: with `--profile NAME` at a terminal, once the reason is shown and
+the device instance typed (`--yes` doesn't stand in for it). The ports are
+then read again, and a File they now name is refused as above. Off a
+terminal it is refused with the reason (`person-only`), and so is a run
+without `--profile` (`missing` is `["--profile"]`), which leaves no audit
+log to record it in. On a device whose ports name no Files it is sent as
+before, recorded when `--profile` is given, with the target's address and,
+once known, its instance; the ledger doesn't list it, since the File's old
+contents aren't read.
 
 ### Network and Routing
 
