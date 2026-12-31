@@ -274,12 +274,15 @@ port, which `local_address()` reports.
 
 `share_port_by_address` binds the interface address itself, so
 nodes on other addresses of this host can share the port. It needs
-an explicit interface and a nonzero port; broadcasts and unicast are
-still handled in the order they arrived. `share_wildcard_port`
-shares an explicitly requested port with other sockets on this host
-that bind it the same way: each unicast then reaches only one of
-them. By default the node claims its port, and `start()` raises
-when another socket holds it.
+an explicit interface. With `port=0` the node opens a free port,
+which `local_address()` reports, and takes unicast on that
+interface address only; on macOS and the BSDs a receive-only
+broadcast socket still binds `0.0.0.0` on the port, and drops
+unicast. Broadcasts and unicast are still handled in the order they
+arrived. `share_wildcard_port` shares an explicitly requested port
+with other sockets on this host that bind it the same way: each
+unicast then reaches only one of them. By default the node claims its
+port, and `start()` raises when another socket holds it.
 
 `bbmd` / `foreign_device` (at most one, else ValueError): run
 the node as a BBMD, or register it as a foreign device (#938).

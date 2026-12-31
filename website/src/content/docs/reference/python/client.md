@@ -326,9 +326,12 @@ opens.
 
 `share_port_by_address` (B/IP only, default False): bind the
 interface address itself, so clients and devices on other addresses
-of this host can share the port. Needs an explicit interface and a
-nonzero port; broadcasts and unicast are still handled in the order
-they arrived.
+of this host can share the port. Needs an explicit interface. With
+`port=0` the client opens a free port and takes unicast on that
+interface address only; on macOS and the BSDs a receive-only
+broadcast socket still binds `0.0.0.0` on the port, and drops
+unicast. Broadcasts and unicast are still handled in the order they
+arrived.
 
 `share_wildcard_port` (B/IP and B/IPv6 only, default False): share
 an explicitly requested port with other sockets on this host that
