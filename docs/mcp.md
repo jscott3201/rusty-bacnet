@@ -1004,15 +1004,17 @@ one still waiting `budget + 15 s` later returns `refused: rate-limited` if
 it sent nothing, else `timeout`.
 
 So every network has a rate of its own, by default as high as the global one.
-One busy network can then fill the global rate, and requests to the others can
-wait without an end: beside renewals of watches, when requests that take no
-turn, as a Who-Is, go to the same network behind a router
-([how renewals wait](rust-api.md#the-renewals-of-subscriptions)). With two tasks
-that renewed and four that asked so, a reader of a local device had no place in
-five minutes. What helps is a `network_rate` so far below `max_rate` that the
-networks that are busy at once stay below it together: at 15 of 20 the same
-reader had ten places a second. In the TUI this holds while an agent is
-attached; without one no network has a rate of its own there.
+One busy network behind a router can then fill the global rate beside renewals
+of watches, and requests to the others can wait without an end
+([how renewals wait](rust-api.md#the-renewals-of-subscriptions)). It takes more
+requests without a turn there, as a Who-Is, than the agent's 5 a second: a higher
+`principal_rate`, or a person's own in the TUI beside the agent's. Or it takes
+renewals that go unanswered beside a watch's polls there. With two tasks that
+renewed and 12 requests without a turn a second, a reader of a local device had
+no place in five minutes; with 5 it had nearly three a second. What helps is a
+`network_rate` so far below `max_rate` that the networks that are busy at once
+stay below it together: at 15 of 20 the first reader had ten a second. In the TUI
+this holds while an agent is attached; without one no network has its own rate.
 
 ## Operation
 
