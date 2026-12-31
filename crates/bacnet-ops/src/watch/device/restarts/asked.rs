@@ -14,11 +14,11 @@
 //! | does so in a poll that only a call had go | is out of the polls for an hour, as they may be why, and read alone for a cue. After two such in a row it is left out |
 //! | fails or finds too large the same request without it too | isn't why. It is set aside |
 //!
-//! **The losses are counted** in a row, in polls and alone, and any answer ends
-//! the row. A read alone is left out for the second, and so is a call's poll. For
-//! one of the device's own polls it is the second too, or the first if the device
-//! never gave the time in a poll. A poll is the device's own if one would have
-//! gone within a minute without the call.
+//! **The losses are counted** in a row, in polls and alone, and any answer with
+//! the time ends the row. The second leaves the time out, wherever it was lost.
+//! So does the first in a poll of the device's own, if the device never gave the
+//! time in one. A call's poll counts as the device's own if one would have gone
+//! within a minute without the call.
 //!
 //! A request left unanswered with the time says nothing of the size that the
 //! device takes, nor of its points ([`splits`](super::super::splits)): the next

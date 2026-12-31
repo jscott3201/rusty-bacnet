@@ -145,9 +145,9 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// A poll is taken in that found the device there. If it left the time
     /// unknown, that is read alone once, in the gap after it, for the first
-    /// restart to be told from it (#3343). A cue that waits has it read as well. Left out, it waits
-    /// for the hourly read, but not where the poll was only `unfit` with it: the
-    /// device may give it alone.
+    /// restart to be told from it (#3343). A cue that waits has it read as
+    /// well. Left out, it waits for the hourly read, but not where the poll was
+    /// only `unfit` with it: the device may give it alone.
     pub(super) fn time_unlearnt(&mut self, unfit: bool) {
         let Restarts { answers, cues, .. } = &self.restarts;
         let goes = unfit || (answers.serve_cues() && !cues.any());

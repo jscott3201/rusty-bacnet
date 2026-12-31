@@ -75,6 +75,18 @@ pub(in crate::watch) enum InPoll {
     Lost,
 }
 
+impl InPoll {
+    /// The same of a poll that asked which device answers too, and was given
+    /// no name: that the device doesn't give the time of the wildcard instance
+    /// says nothing of its own (#3343).
+    pub(super) fn of_no_name(self) -> Self {
+        match self {
+            Self::Refused | Self::Unfit => Self::Unasked,
+            time => time,
+        }
+    }
+}
+
 /// What came of the time in a poll: its row, taken from the `rows` read, or
 /// what became of its request, as the riders `refused` and what was `found` of
 /// an unanswered one say. It is of the device that the same answer names or
@@ -119,18 +131,6 @@ pub(in crate::watch) enum Restart {
     Failed,
     /// A device answered, and didn't prove to be that one (#3234).
     Unproven(Unproven),
-}
-
-impl InPoll {
-    /// The same of a poll that asked which device answers too, and was given
-    /// no name: that the device doesn't give the time of the wildcard instance
-    /// says nothing of its own (#3343).
-    pub(super) fn of_no_name(self) -> Self {
-        match self {
-            Self::Refused | Self::Unfit => Self::Unasked,
-            time => time,
-        }
-    }
 }
 
 impl Restart {

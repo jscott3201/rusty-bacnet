@@ -16192,7 +16192,7 @@ reading only teaches the time.
   instead is asked so after the first if it never answered one, and after two in
   a row if it did. A request that only a call had go counts there as a read of
   the time alone does: the device is asked once an hour after two in a row that
-  are lost, and after the first its requests are without the time for an hour.
+  are lost, and after the first its polls are without the time for an hour.
   Where the same request fails without the time too, as for a point that the
   device no longer has, the time isn't why: the polls go without it until the
   first request of one is answered whole, and it is read alone after a cue
@@ -16215,25 +16215,25 @@ reading only teaches the time.
   read once after the first poll that is answered, when no value waits for that.
   So the first restart that is announced is told too. Of a device that answered
   the time with an error in that poll, or left the poll unanswered, the hourly
-  read is the first. It is read alone again after an I-Am for the points' instance at
-  their address, a restart notification from there or a call of `read_again`, if
-  no poll that asks for it is due within a minute: where every point is
-  subscribed, polls or checks are far apart, the device takes ReadProperty only,
-  it refused within the hour to say which device it is and the points name its
-  address alone, the first point of the next poll is read property by property,
-  or the polls go without the time as they fail without it too. For a device
-  that is asked once an hour (see "In polls") no cue has the time read: the
-  hourly read serves them all. So its restarts are told up to an hour late, and
-  two in that hour as one. In a simulated device whose first request fits only
-  without the time, and which announced a restart every 37 minutes, those told
-  one by one came 4 to 32 minutes late, and the rest only with the next one. An
-  announcement's read waits up to 10 s, a part set by the device's address and
-  the hub, so devices answering one Who-Is are asked one after another. A minute
-  after a restart the time is read once more, by a poll or alone. Two reads for
-  such cues are a minute apart at the least, then two, up to a lifetime, and a
-  minute again after a restart; what comes in between shares the next. So forged
-  announcements cost a read at that pace and tell nothing. A read whose answer
-  is lost goes again after the wait.
+  read is the first. It is read alone again after an I-Am for the points'
+  instance at their address, a restart notification from there or a call of
+  `read_again`, if no poll that asks for it is due within a minute: where every
+  point is subscribed, polls or checks are far apart, the device takes
+  ReadProperty only, it refused within the hour to say which device it is and
+  the points name its address alone, the first point of the next poll is read
+  property by property, or the polls go without the time as they fail without it
+  too. For a device that is asked once an hour (see "In polls") no cue has the
+  time read: the hourly read serves them all. So its restarts are told up to an
+  hour late, and two in that hour as one. In a simulated device whose first
+  request fits only without the time, and which announced a restart every 37
+  minutes, those told one by one came 4 to 32 minutes late, and the rest only
+  with the next one. An announcement's read waits up to 10 s, a part set by the
+  device's address and the hub, so devices answering one Who-Is are asked one
+  after another. A minute after a restart the time is read once more, by a poll
+  or alone. Two reads for such cues are a minute apart at the least, then two,
+  up to a lifetime, and a minute again after a restart; what comes in between
+  shares the next. So forged announcements cost a read at that pace and tell
+  nothing. A read whose answer is lost goes again after the wait.
 - **The subscriptions.** The device's subscribed points are read and subscribed
   again at once, and those polled after a failure (`NoAnswer`, `Full`, `Lapsed`,
   `Missing`) tried again, rather than at their next renewal or retry. Within
@@ -16261,11 +16261,10 @@ reading only teaches the time.
 A read finding no such Device object learns nothing and asks the device its
 name. One finding no such property, of an instance that no answer named, has no
 cue read that instance's time for an hour, and no other's, so a forged row can't
-turn restart reads off. An announcement for another
-device than the points' is ignored. All of these reads go through the device's
-gate and the client's rate. A burst of announcements the hub's receiver fell
-behind on makes each device's scheduler read the discovery table at its address,
-which sends nothing.
+turn restart reads off. An announcement for another device than the points' is
+ignored. All of these reads go through the device's gate and the client's rate.
+A burst of announcements the hub's receiver fell behind on makes each device's
+scheduler read the discovery table at its address, which sends nothing.
 
 `CovSupport` (`Unknown`, `NotOffered`, `Offered`, `Accepted`, `Refused`;
 `#[non_exhaustive]`) says what is known of COV: `device.cov_support()` for
