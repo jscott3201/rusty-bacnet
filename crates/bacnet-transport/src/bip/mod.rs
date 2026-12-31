@@ -212,7 +212,12 @@ impl BipTransport {
     ///   binds its interface address's own socket. The transport claims the
     ///   port either way, so a second bind of it on this host fails; see
     ///   [`set_share_wildcard_port`](Self::set_share_wildcard_port).
-    /// - `broadcast_address`: Directed broadcast address (e.g., `255.255.255.255`)
+    /// - `broadcast_address`: Directed broadcast address (e.g., `255.255.255.255`).
+    ///   On Windows a node whose broadcast address is its own address, as on
+    ///   loopback, hears no broadcast sent there: Windows reports that the
+    ///   datagram arrived as unicast, and the transport drops a broadcast
+    ///   that came by unicast. Linux and macOS report only the destination,
+    ///   so there it is handed up. Reach such a node by unicast.
     pub fn new(interface: Ipv4Addr, port: u16, broadcast_address: Ipv4Addr) -> Self {
         let fanout_policy = FanoutPolicy::default();
         let fanout_limiter = Arc::new(std::sync::Mutex::new(fanout::FanoutRateLimiter::new(

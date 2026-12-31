@@ -2421,7 +2421,15 @@ For discovery on loopback, pass the loopback subnet's broadcast address,
   nothing, though nothing leaves the host either. The repository's tests
   on macOS pass `broadcast_address="127.0.0.1"` instead, which reaches one
   socket bound to that port.
-- **Windows:** not verified.
+- **Windows:** `127.255.255.255` hasn't been tested there, and
+  `broadcast_address="127.0.0.1"` is no substitute as it is on macOS. A
+  device whose broadcast address is its own address hears no broadcast sent
+  there, on any port and with or without `share_port_by_address` (#3153):
+  Windows reports that the datagram arrived as unicast, and the device drops
+  a broadcast that came by unicast. Linux and macOS report only the
+  destination, so there it is handed up. Reach such a device by unicast
+  instead: use its address, or `who_is(scope="127.0.0.1:47808")` to ask for
+  its I-Am.
 
 An explicit interface that is not loopback has a related exposure: with
 `255.255.255.255` the host still routes the broadcast by its default
