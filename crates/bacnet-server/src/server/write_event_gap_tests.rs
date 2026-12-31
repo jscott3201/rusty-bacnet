@@ -36,6 +36,10 @@ use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use tokio::sync::{Semaphore, mpsc};
 
+/// An Input's return to service, over the wire and through this harness.
+#[path = "input_return_to_service_tests.rs"]
+mod input_return_to_service_tests;
+
 /// How long a wait for notifications takes: their bound before the shared
 /// helpers (#2917), one period of the intrinsic sweep (1 s). The sweep
 /// commits transitions and sends their notifications by itself, so a longer

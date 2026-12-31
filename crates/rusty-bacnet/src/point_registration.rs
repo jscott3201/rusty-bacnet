@@ -53,12 +53,13 @@ pub(crate) struct Registration {
 /// `present_value` is the initial value. On a commandable object it sets
 /// Relinquish_Default and the priority array starts empty; on any other it
 /// sets Present_Value, checked as a local input is, so an Analog Input's
-/// NaN or infinity is refused. `None` keeps the type's default.
+/// NaN or infinity is refused. `None` keeps the type's default, and an
+/// Input then holds no value of the application's (#3156).
 #[derive(Clone, Debug)]
 pub(crate) enum RegistrationKind {
     AnalogInput {
         units: u32,
-        present_value: f32,
+        present_value: Option<f32>,
     },
     AnalogOutput {
         units: u32,
