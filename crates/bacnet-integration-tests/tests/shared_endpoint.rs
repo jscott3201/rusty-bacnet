@@ -126,7 +126,7 @@ async fn simultaneous_owners_get_distinct_ports_and_eof_also_stops_them() {
     let second = Interactive::start(&binary(), &[]).unwrap();
     let second_address = ready(&second).await;
     assert_ne!(first_address, second_address);
-    // No explicit input: finish closes the owned input sender, supplying EOF.
+    // No explicit input: finish sends an empty one, so the child reads EOF.
     let (first_output, second_output) = tokio::join!(first.finish(), second.finish());
     for (output, address) in [
         (first_output, first_address),
@@ -210,8 +210,9 @@ async fn dropped_cancelled_and_panicking_callers_reap_the_started_owner_and_rele
 }
 
 /// An owner going away drops the input's sender and asks for the kill, and
-/// the helper may see the first well before the second (#3328). Only `finish`
-/// ends the child's input, so the child is still there to be killed.
+/// the helper may see the first well before the second (#3328). An owner going
+/// away never ends the child's input (only `send_input` and `finish` do), so
+/// the child is still there to be killed.
 #[tokio::test]
 async fn an_input_dropped_before_the_kill_does_not_let_the_child_stop_by_itself() {
     let (mut child, stdout) = Process::start(&binary(), &[], true).unwrap();
