@@ -67,8 +67,9 @@ pub(crate) enum Profile {
 
 /// The refusal of `request` to `file` for a person only, saying `why`
 /// ([`judged`]). A File a BACnet/SC port names is refused wherever it was
-/// asked for: `sc-cert stage` writes a port's certificate Files, and none is
-/// deleted while the port names it. The references are read-only (Addendum
+/// asked for: `sc-cert stage` writes the certificate Files of a BACnet/SC
+/// port that names all three (`ScPortFiles::from_rows`), and none is
+/// deleted while a port names it. The references are read-only (Addendum
 /// 135-2020cc, Clauses 12.56.Y24 to 12.56.Y26), so no write from here
 /// changes them. Any other File, on a device whose ports couldn't be read,
 /// goes from a person at a terminal on a profile, whose audit log records
@@ -85,7 +86,9 @@ pub(crate) fn person_only(
         (true, Request::FileWrite, _) => (
             format!(
                 "is for a person only: {why}. A person stages a port's certificate with `bacnet \
-                 sc-cert stage --profile NAME` at a terminal, recorded first"
+                 sc-cert stage --profile NAME` at a terminal, recorded first; it takes a \
+                 BACnet/SC port that names all three certificate Files, and any other port needs \
+                 the device's own tool"
             ),
             vec![],
         ),
@@ -93,7 +96,9 @@ pub(crate) fn person_only(
             "can't be deleted while a BACnet/SC port of this device names it for a certificate, \
              or its signing request: without the File the port's next validation can fail. A \
              port's references are the device's to set, so its own configuration tool changes or \
-             removes the port. To replace a certificate, use `bacnet sc-cert stage`"
+             removes the port. To replace a certificate, use `bacnet sc-cert stage`, which \
+             takes a BACnet/SC port that names all three certificate Files; any other port needs \
+             the device's own tool"
                 .to_string(),
             vec![],
         ),

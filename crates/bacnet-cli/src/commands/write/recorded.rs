@@ -111,12 +111,15 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
     }
 
     /// Have a person confirm the request, which is for a person only for
-    /// `why`: refused off a terminal; at one, `what` it does is shown with
-    /// the reason, and the device instance typed, which `--yes` never
-    /// stands in for. The ports are then read again, by that instance, as
-    /// the wait may have been long, and a File they now name is refused as in
-    /// [`judge`](Self::judge). Unlearnable again, it goes: the person has
-    /// just confirmed that.
+    /// `why`: refused off a terminal. At one, the device is asked for its
+    /// own instance: the one given may be a discovery table's, which any
+    /// node's I-Am can fill, so nothing is sent when the device answers
+    /// with another. When it doesn't answer, the one given stands. Then
+    /// `what` the request does is shown with the reason, and the device
+    /// instance typed, which `--yes` never stands in for. The ports are
+    /// then read again, by that instance, as the wait may have been long,
+    /// and a File they now name is refused as in [`judge`](Self::judge).
+    /// Unlearnable again, it goes: the person has just confirmed that.
     pub(super) async fn confirm(
         &mut self,
         why: &'static str,
@@ -130,17 +133,24 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
         let style = AddressStyle::of(self.client.transport());
         let address = &self.to.address;
         let rate = RequestLimits::new(0);
-        let device = match self.device {
-            Some(device) => device,
-            None => match instance(self.client, &rate, address, style).await {
-                Ok(device) => device,
-                Err(why) => return Err(self.unread(why).await),
-            },
+        let own = instance(self.client, &rate, address, style).await;
+        let at = address.styled(style);
+        let device = match (self.device, own) {
+            (Some(given), Ok(own)) if own != given => {
+                let why = format!(
+                    "the device at {at} answers as device {own}, not as device {given}, which \
+                     it was taken for; nothing was sent. If device {own} is the one meant, name \
+                     it by that instance"
+                );
+                return Err(self.not_sent(why).await);
+            }
+            (_, Ok(own)) => own,
+            (Some(given), Err(_)) => given,
+            (None, Err(why)) => return Err(self.not_sent(why).await),
         };
         // From here on: on the records, and for the read after the prompt.
         self.device = Some(device);
         self.fields["device"] = json!(device);
-        let at = address.styled(style);
         // The prompt shows the reason; `confirm_tier` shows it only off a
         // terminal.
         let shown =
@@ -182,9 +192,9 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
             .await
     }
 
-    /// Record the request as not sent because a read failed, saying `why`,
-    /// and return `why` as the error, saying whether it was recorded.
-    async fn unread(&self, why: String) -> Box<dyn Error> {
+    /// Record the request as not sent, saying `why`, and return `why` as the
+    /// error, saying whether it was recorded.
+    async fn not_sent(&self, why: String) -> Box<dyn Error> {
         let command = self.request.command();
         let mut fields = self.fields.clone();
         fields["outcome"] = Outcome::NotSent(why.clone()).json();

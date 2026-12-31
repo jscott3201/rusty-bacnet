@@ -90,10 +90,10 @@ pub const ABORTED: &str = unlearned!("the read of its Network Ports ended in an 
 pub const TOO_LONG: &str = unlearned!(
     "the read of its Network Ports was too long for the device or the way to it, even in segments"
 );
-/// A BACnet/SC port names no certificate File.
+/// A BACnet/SC port doesn't name all its certificate Files.
 pub const UNNAMED: &str = unlearned!(
-    "a BACnet/SC port of the device names no certificate File, as a device at a revision before \
-     24 may not"
+    "a BACnet/SC port of the device doesn't name all its certificate Files, as a device at a \
+     revision before 24 may not"
 );
 /// A Network Port's network type is a vendor's.
 pub const VENDOR_TYPE: &str =
@@ -110,9 +110,10 @@ pub const UNDECODED: &str = unlearned!("a Network Port's network type didn't dec
 pub const ODD_LIST: &str =
     unlearned!("its Object_List didn't decode whole, or leaves out its Device object");
 /// A port's reference to its signing request's File was missing from the
-/// answer or didn't decode.
-pub const ODD_REQUEST: &str =
-    unlearned!("a Network Port's reference to its signing request's File didn't decode");
+/// answer, didn't decode or names an object that isn't a File.
+pub const ODD_REQUEST: &str = unlearned!(
+    "a Network Port's reference to its signing request's File didn't decode, or names no File"
+);
 /// Any other failure of the read.
 pub const FAILED: &str = unlearned!("the read of its Network Ports failed");
 /// A ledger entry kept without an address, so there is nowhere to read.
@@ -206,14 +207,14 @@ pub async fn read<T: TransportPort + 'static>(
         cancel: &cancel,
         rpm: true,
     };
-    let (list, decoded) = (reader.object_list_checked(|_, _| {}).await).map_err(halted)?;
+    let list = (reader.object_list(|_, _| {}).await).map_err(halted)?;
     let of_type = |wanted| {
         let objects = list.objects.iter().copied();
         objects.filter(move |object| object.object_type() == wanted)
     };
     let mut why = if list.stopped.is_some() {
         Some(PARTIAL_LIST)
-    } else if !decoded || of_type(ObjectType::DEVICE).next().is_none() {
+    } else if !list.decoded || of_type(ObjectType::DEVICE).next().is_none() {
         Some(ODD_LIST)
     } else {
         None
@@ -294,15 +295,20 @@ fn row(rows: &[RawRow], property: PropertyIdentifier) -> Option<&Result<Bytes, P
 }
 
 /// Why a port's `rows` leave its signing request's File unknown, when they
-/// do. Only an object identifier says which it is, and only the device's
-/// UNKNOWN_PROPERTY says the port has none: any other Error, an Abort, a
-/// value that doesn't decode or no answer says neither.
+/// do. Only a File's identifier says which it is (Addendum 135-2020cc,
+/// Clause 12.56.Y26), and only the device's UNKNOWN_PROPERTY says the port
+/// has none: any other Error, an Abort, a value that doesn't decode,
+/// another object or no answer says neither.
 /// [`ScPortFiles::from_rows`] reads each as naming none, which is right for
 /// `sc-cert`, which never writes it.
 fn signing_request_unread(rows: &[RawRow]) -> Option<&'static str> {
     match row(rows, PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE) {
         Some(Ok(value)) => match decode_all(value).as_deref() {
-            Some([PropertyValue::ObjectIdentifier(_)]) => None,
+            Some([PropertyValue::ObjectIdentifier(file)])
+                if file.object_type() == ObjectType::FILE =>
+            {
+                None
+            }
             _ => Some(ODD_REQUEST),
         },
         Some(Err(PropertyError::Remote(RemoteError::Error { code, .. })))

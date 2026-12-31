@@ -9,11 +9,14 @@
 //! time.
 
 use std::path::Path;
+use std::time::Duration;
 
+use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions, NetworkNumberSource};
 use bacnet_ops::DeviceAddress;
 use bacnet_tool::safety::audit::testing::{fail_records, write_records};
 use bacnet_tool::safety::certs::{CERTIFICATE_FILE, REFUSED, SILENT};
 use bacnet_tool::safety::{Outcome, Tier};
+use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -21,16 +24,27 @@ use super::cli_sc_cert::sc_site;
 use serde_json::Value;
 
 use super::cli_writes::{one_shot, refusal, request, workspace, wrote};
-use super::site::{Quirks, Site};
+use super::site::{Quirks, Site, hub_port};
 use super::writes::{LAB, LAB_MAC, audit, writes_sent};
 use crate::commands::file::{FileWrite, unrecorded};
 use crate::commands::write::desk::{Asked, open};
 use crate::commands::write::file_write::send;
 use crate::core::guard::tier_tests::Typed;
 use crate::core::guard::{Reason, Refusal};
-use crate::destination::Destination;
+use crate::destination::{Destination, resolve};
 use crate::heap::boxed;
 use crate::output::OutputFormat;
+
+/// The requests one read of a silent device sends: the first, and the
+/// client's three retries.
+pub(super) const REQUESTS: u8 = 4;
+
+/// The reads of a silent device before a person who doesn't confirm: its
+/// ports, whose first request ends them, and which device it is.
+pub(super) const DECLINED: u8 = 2;
+
+/// The same for a person who does, after which the ports are read again.
+pub(super) const CONFIRMED: u8 = DECLINED + 1;
 
 /// AtomicWriteFile's service choice.
 const ATOMIC_WRITE_FILE: u8 = 7;
@@ -156,6 +170,7 @@ async fn file_write_sends_nothing_to_a_certificate_file() {
             assert_eq!(refusal.tier, Some(Tier::T3));
             let message = &refusal.message;
             assert!(message.contains("sc-cert stage"), "{message}");
+            assert!(message.contains("names all three"), "{message}");
             assert!(message.contains(CERTIFICATE_FILE), "{message}");
         }
         assert!(piped.prompts.is_empty(), "not asked");
@@ -194,10 +209,8 @@ async fn file_write_where_the_ports_cant_be_read_goes_from_a_person() {
     let input = dir.path().join("new.txt");
     std::fs::write(&input, b"new").unwrap();
     let input = input.to_str().unwrap();
-    // Four requests a read, its retries included: seven reads, as each
-    // confirmed write reads the ports again.
     let quirks = Quirks {
-        swallow_first: 28,
+        swallow_first: REQUESTS * (1 + 1 + DECLINED + 2 * CONFIRMED),
         ..Quirks::default()
     };
     let site = sc_site(false, quirks).await;
@@ -263,9 +276,9 @@ async fn file_write_confirmed_reads_the_ports_again() {
     let input = dir.path().join("new.txt");
     std::fs::write(&input, b"new").unwrap();
     let input = input.to_str().unwrap();
-    // The first read alone: four requests, its retries included.
+    // The first read of the ports alone.
     let quirks = Quirks {
-        swallow_first: 4,
+        swallow_first: REQUESTS,
         ..Quirks::default()
     };
     let site = sc_site(false, quirks).await;
@@ -331,6 +344,59 @@ async fn file_write_reads_the_ports_again_by_the_instance_confirmed() {
         assert_eq!(record["address"], "10.0.0.100:47808", "{record}");
         assert_eq!(record["device"], LAB, "{record}");
     }
+    client.stop().await.unwrap();
+    site.stop().await;
+}
+
+/// A client whose discovery table has the lab device, at its address, as
+/// device 4242, which it isn't: any node's I-Am can say so. With it the
+/// destination it resolves for the station named by network and MAC, taken
+/// from that row with nothing asked of the device.
+pub(super) async fn misnamed(site: &Site) -> (BACnetClient<TestTransport>, Destination) {
+    let port = hub_port(&site.hub, [10, 0, 0, 3], Quirks::default());
+    // The target names the client's own network, so the site can answer.
+    let options = ClientOptions::default().with_network_number(NetworkNumberSource::Given(7));
+    let started = BACnetClient::start_with_options(ClientConfig::default(), port, options).await;
+    let client = started.unwrap();
+    client.add_device(4242, &LAB_MAC).await.unwrap();
+    let mac: String = LAB_MAC.iter().map(|b| format!("{b:02X}")).collect();
+    let before = site.hub.services_to(&LAB_MAC).len();
+    let to = resolve(&client, &format!("7:0x{mac}"), Duration::from_secs(1)).await;
+    let to = to.unwrap();
+    assert_eq!(to.instance, Some(4242), "the row's");
+    assert_eq!(site.hub.services_to(&LAB_MAC).len(), before, "not asked");
+    (client, to)
+}
+
+/// The error for [`misnamed`]'s device, which names both instances.
+pub(super) fn is_another_device(error: &str) {
+    assert!(error.contains("answers as device 100,"), "{error}");
+    assert!(error.contains("not as device 4242,"), "{error}");
+    assert!(error.contains("nothing was sent"), "{error}");
+}
+
+/// A discovery table that names the device wrongly doesn't get a File its
+/// port names written: read by that instance the ports can't be learned,
+/// so the device is asked which it is, and as it answers with another
+/// nothing is asked of the person or sent. It is recorded.
+#[tokio::test(start_paused = true)]
+async fn file_write_to_a_device_the_table_misnames_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("new.txt");
+    std::fs::write(&input, b"new").unwrap();
+    let input = input.to_str().unwrap();
+    let site = sc_site(false, Quirks::default()).await;
+    let (client, to) = misnamed(&site).await;
+    let workspace = workspace(dir.path(), false);
+    let desk = open(&workspace, "file-write", "ops".into()).unwrap();
+
+    let mut typed = Typed::new(true, &["4242"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, into(5, input), &mut typed)).await;
+    is_another_device(&sent.unwrap_err().to_string());
+    assert!(typed.prompts.is_empty(), "not asked");
+    assert_eq!(file_writes(&site), 0, "nothing sent");
+    let not_sent = vec![("file-write".to_string(), "not-sent".to_string())];
+    assert_eq!(recorded(dir.path()), not_sent);
     client.stop().await.unwrap();
     site.stop().await;
 }

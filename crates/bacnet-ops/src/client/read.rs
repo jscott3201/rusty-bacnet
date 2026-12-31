@@ -11,6 +11,7 @@
 //!   lacks, say), read element 0, which holds the length, and then each
 //!   element in turn (Clause 12.11.16).
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -242,6 +243,11 @@ pub struct ListRead {
     /// An element-by-element read stopped early, and why: `objects` holds
     /// the elements before it.
     pub stopped: Option<String>,
+    /// All that was read decoded as object identifiers, and no element was
+    /// one read before. When false, `objects` may miss some the device has:
+    /// a value that doesn't decode gives none, one of another datatype is
+    /// left out, and an element read twice stands where another belongs.
+    pub decoded: bool,
 }
 
 /// Reads one device, one request at a time, each with its turn at the
@@ -609,37 +615,13 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         Ok(list)
     }
 
-    /// [`object_list`](Self::object_list), and whether all that was read
-    /// decoded as object identifiers. When it didn't, the list may miss
-    /// objects the device has: a value that doesn't decode gives none, and
-    /// one of another datatype is left out. For a caller that takes an
-    /// object's absence from the list as the device's word (#3130).
-    pub async fn object_list_checked(
-        &self,
-        progress: impl FnMut(u32, u32),
-    ) -> Result<(ListRead, bool), Halt> {
-        let (mut list, stopped, decoded) = self.object_list_parts(progress).await?;
-        list.stopped = stopped.map(|stop| stop.to_string());
-        Ok((list, decoded))
-    }
-
     /// [`object_list`](Self::object_list), with the error an
     /// element-by-element read stopped on beside the list, whose `stopped`
     /// is left `None`.
     pub(crate) async fn object_list_until(
         &self,
-        progress: impl FnMut(u32, u32),
-    ) -> Result<(ListRead, Option<ListStop>), Halt> {
-        let (list, stopped, _) = self.object_list_parts(progress).await?;
-        Ok((list, stopped))
-    }
-
-    /// The list, its `stopped` left `None`, where an element-by-element
-    /// read of it stopped, and whether all that was read decoded.
-    async fn object_list_parts(
-        &self,
         mut progress: impl FnMut(u32, u32),
-    ) -> Result<(ListRead, Option<ListStop>, bool), Halt> {
+    ) -> Result<(ListRead, Option<ListStop>), Halt> {
         let device = self.device_object()?;
         let list = PropertyIdentifier::OBJECT_LIST;
         let whole = match self.rp(device, list, None).await {
@@ -649,8 +631,9 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
                     objects,
                     indexed: false,
                     stopped: None,
+                    decoded,
                 };
-                return Ok((read, None, decoded));
+                return Ok((read, None));
             }
             // Element 0 would only fail the same way.
             Err(Halt::Device(error))
@@ -679,13 +662,13 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             return Err(Halt::Device(too_many(total)));
         }
         let mut objects = Vec::with_capacity(total as usize);
-        let (mut stopped, mut decoded) = (None, true);
+        let (mut stopped, mut decoded, mut seen) = (None, true, HashSet::new());
         for index in 1..=total {
             match self.rp(device, list, Some(index)).await {
                 Ok(data) => {
                     let (element, whole) = identifiers(&data);
-                    // An element is one identifier.
-                    decoded &= whole && element.len() == 1;
+                    // An element is one identifier, and no other's.
+                    decoded &= whole && matches!(element[..], [object] if seen.insert(object));
                     objects.extend(element);
                 }
                 // Keep what was read rather than lose the whole list.
@@ -705,8 +688,9 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             objects,
             indexed: true,
             stopped: None,
+            decoded,
         };
-        Ok((read, stopped, decoded))
+        Ok((read, stopped))
     }
 }
 

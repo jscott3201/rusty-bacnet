@@ -21,7 +21,9 @@ use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 use clap::{CommandFactory, FromArgMatches};
 
-use super::cli_cert_files::{lab, recorded, refused};
+use super::cli_cert_files::{
+    CONFIRMED, DECLINED, REQUESTS, is_another_device, lab, misnamed, recorded, refused,
+};
 use super::cli_sc_cert::sc_site;
 use super::cli_writes::{self, av1, one_shot, workspace};
 use super::site::{Quirks, Site};
@@ -132,6 +134,7 @@ fn is_named(refusal: &Refusal) {
         "{message}"
     );
     assert!(message.contains("`bacnet sc-cert stage`"), "{message}");
+    assert!(message.contains("names all three"), "{message}");
     assert!(message.ends_with("; nothing was sent"), "{message}");
 }
 
@@ -218,10 +221,8 @@ async fn a_deletion_on_a_profile_is_recorded_first() {
 /// first, and not sent when that can't be. No DeleteObject goes before.
 #[tokio::test(start_paused = true)]
 async fn where_the_ports_cant_be_read_a_file_goes_from_a_person() {
-    // Four requests a read, its retries included: eight reads, as each
-    // confirmed deletion reads the ports again.
     let quirks = Quirks {
-        swallow_first: 32,
+        swallow_first: REQUESTS * (1 + 1 + 2 * DECLINED + 2 * CONFIRMED),
         ..Quirks::default()
     };
     let lab = Lab::new(quirks).await;
@@ -276,9 +277,9 @@ async fn where_the_ports_cant_be_read_a_file_goes_from_a_person() {
 /// now answers that its port names File 5, so nothing is sent.
 #[tokio::test(start_paused = true)]
 async fn a_confirmed_deletion_reads_the_ports_again() {
-    // The first read alone: four requests, its retries included.
+    // The first read of the ports alone.
     let quirks = Quirks {
-        swallow_first: 4,
+        swallow_first: REQUESTS,
         ..Quirks::default()
     };
     let lab = Lab::new(quirks).await;
@@ -290,6 +291,52 @@ async fn a_confirmed_deletion_reads_the_ports_again() {
     let expected = pairs(&[("delete-object", "refused")]);
     assert_eq!(recorded(lab.dir.path()), expected);
     lab.stop().await;
+}
+
+/// A discovery table that names the device wrongly doesn't get a File its
+/// port names deleted: read by that instance the ports can't be learned,
+/// so the device is asked which it is, and as it answers with another
+/// nothing is asked of the person or sent. It is recorded.
+#[tokio::test(start_paused = true)]
+async fn a_device_the_table_misnames_loses_no_file() {
+    let mut lab = Lab::new(Quirks::default()).await;
+    let (client, to) = misnamed(&lab.site).await;
+    std::mem::replace(&mut lab.client, client)
+        .stop()
+        .await
+        .unwrap();
+    let mut typed = Typed::new(true, &["4242"]);
+    let sent = lab.on_profile_to(&to, file(5), &mut typed).await;
+    is_another_device(&sent.unwrap_err().to_string());
+    assert!(typed.prompts.is_empty(), "not asked");
+    assert_eq!(deletions(&lab.site), 0, "nothing sent");
+    let expected = pairs(&[("delete-object", "not-sent")]);
+    assert_eq!(recorded(lab.dir.path()), expected);
+    lab.stop().await;
+}
+
+/// A device that doesn't say which it is keeps the instance it was given:
+/// the person is asked for that one, and the ports, read again, decide.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_doesnt_name_itself_keeps_the_instance_given() {
+    for (instance, goes) in [(5, false), (8, true)] {
+        // The first read of the ports and the question.
+        let quirks = Quirks {
+            swallow_first: REQUESTS * DECLINED,
+            ..Quirks::default()
+        };
+        let lab = Lab::new(quirks).await;
+        let mut typed = Typed::new(true, &["100"]);
+        let sent = lab.on_profile(file(instance), &mut typed).await;
+        let prompt = &typed.prompts[0];
+        assert!(prompt.contains("the device instance (100)"), "{prompt}");
+        match goes {
+            true => assert_eq!(sent.unwrap(), Outcome::Ack),
+            false => is_named(&refused(sent.unwrap_err())),
+        }
+        assert_eq!(deletions(&lab.site), usize::from(goes));
+        lab.stop().await;
+    }
 }
 
 /// Given an address alone, the ports are read again by the instance the

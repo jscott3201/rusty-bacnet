@@ -101,6 +101,8 @@ enum List {
     MalformedElement,
     /// The same, that element holding nothing.
     EmptyElement,
+    /// The same, that element the Device again.
+    SameElement,
 }
 
 /// What a port answers for its signing request's reference.
@@ -114,6 +116,8 @@ enum Request {
     Malformed,
     /// A Null.
     Odd,
+    /// An Analog Value.
+    OtherType,
     /// Nothing: the answer has no row for it.
     Missing,
 }
@@ -199,6 +203,10 @@ fn port_answer(
             }),
             Request::Malformed => Some(holds(MALFORMED.to_vec())),
             Request::Odd => Some(holds(encoded(&[PropertyValue::Null]))),
+            Request::OtherType => Some(holds(encoded(&[PropertyValue::ObjectIdentifier(object(
+                ObjectType::ANALOG_VALUE,
+                8,
+            ))]))),
             Request::Missing => None,
         },
         _ => Some(row),
@@ -264,10 +272,11 @@ fn object_list(
                 Ok([encoded(but_port), encoded(&[PropertyValue::Null])].concat())
             }
             List::NoDevice => Ok(encoded(&list)),
-            List::MalformedElement | List::EmptyElement => Err(refused),
+            List::MalformedElement | List::EmptyElement | List::SameElement => Err(refused),
         },
         (Device::Lists(List::MalformedElement), Some(6)) => Ok(MALFORMED.to_vec()),
         (Device::Lists(List::EmptyElement), Some(6)) => Ok(Vec::new()),
+        (Device::Lists(List::SameElement), Some(6)) => Ok(encoded(&list[..1])),
         (Device::PartList, None | Some(3..)) => Err(refused),
         (Device::PartList, Some(0)) => Ok(encoded(&[PropertyValue::Unsigned(6)])),
         (_, Some(0)) => Ok(encoded(&[PropertyValue::Unsigned(list.len() as u64)])),
@@ -537,7 +546,8 @@ fn judge(read: &Result<Vec<ObjectIdentifier>, Unlearned>, instance: u32) -> Opti
 /// An Object_List that doesn't decode whole, holds something other than
 /// an object identifier, or leaves out the Device object every device has,
 /// says nothing of the ports it leaves out: every File is for a person,
-/// never one no port names. So is one an element of which doesn't decode.
+/// never one no port names. So is one an element of which doesn't decode
+/// or repeats another.
 /// The Files a port it does hold names are known all the same.
 #[tokio::test(start_paused = true)]
 async fn an_object_list_that_says_less_is_no_answer() {
@@ -549,6 +559,7 @@ async fn an_object_list_that_says_less_is_no_answer() {
         (List::NoDevice, true),
         (List::MalformedElement, false),
         (List::EmptyElement, false),
+        (List::SameElement, false),
     ];
     for (list, holds_port) in cases {
         let read = read_of(Device::Lists(list)).await;
@@ -562,8 +573,8 @@ async fn an_object_list_that_says_less_is_no_answer() {
     }
 }
 
-/// Only an object identifier says which File holds the signing request,
-/// and only UNKNOWN_PROPERTY that there is none: any other answer leaves
+/// Only a File's identifier says which one holds the signing request, and
+/// only UNKNOWN_PROPERTY that there is none: any other answer leaves
 /// it unknown, so that a File no reference names may be it. The
 /// certificates' Files are known all the same.
 #[tokio::test(start_paused = true)]
@@ -582,6 +593,7 @@ async fn a_signing_request_s_reference_that_can_t_be_read_is_no_answer() {
         ),
         (Request::Malformed, Some(ODD_REQUEST)),
         (Request::Odd, Some(ODD_REQUEST)),
+        (Request::OtherType, Some(ODD_REQUEST)),
         (Request::Missing, Some(ODD_REQUEST)),
     ];
     for (request, why) in cases {
