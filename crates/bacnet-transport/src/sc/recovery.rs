@@ -66,7 +66,7 @@ pub(super) async fn give_up(
     conn: &Arc<Mutex<ScConnection>>,
     state_tx: &watch::Sender<ScConnectionState>,
 ) -> bool {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sc-tls"))]
     hook::reached(conn);
     let mut c = conn.lock().await;
     let gave_up = c.state != ScConnectionState::Disconnecting;
@@ -74,7 +74,7 @@ pub(super) async fn give_up(
         c.state = ScConnectionState::Disconnected;
         state_tx.send_replace(c.state);
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sc-tls"))]
     hook::decided(conn, gave_up);
     gave_up
 }
@@ -114,7 +114,8 @@ pub(super) async fn retire<W: WebSocketPort>(
 /// What a test waits on in [`give_up`]: that it is about to lock the
 /// connection, and what it decided under the lock. Keyed by the
 /// connection, so tests that run side by side don't see each other's.
-#[cfg(test)]
+/// The one test that waits needs `sc-tls`.
+#[cfg(all(test, feature = "sc-tls"))]
 pub(super) mod hook {
     use super::*;
     use tokio::sync::oneshot;

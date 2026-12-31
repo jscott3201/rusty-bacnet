@@ -79,6 +79,29 @@ enum Gate {
     Stopped,
 }
 
+// The record of a link closed on purpose costs the gate no room (#3160): a
+// larger gate grows every transport, and the futures that hold a node by
+// value until it starts. Checked when the crate's tests are built, without
+// running one, and not in a user's build: Rust promises no layout for these
+// types, and a size saving is not worth a build that stops (#3163).
+#[cfg(test)]
+const _: () = {
+    #[allow(dead_code)]
+    enum Before {
+        Open,
+        Aborted,
+        Stopping {
+            running: watch::Receiver<bool>,
+            aborted: bool,
+        },
+        Stopped,
+    }
+    assert!(
+        size_of::<StopGate>() == size_of::<Mutex<Before>>(),
+        "the closed-on-purpose record must not grow the stop gate"
+    );
+};
+
 impl Default for Gate {
     fn default() -> Self {
         Self::Open { closed: false }
@@ -255,6 +278,10 @@ impl Drop for Stopping<'_> {
             Gate::Stopping {
                 aborted, closed, ..
             } => (aborted, closed),
+            // Not reached: only `open` moves the gate out of `Stopping` while
+            // this is alive. `open` takes `&self`, so this holds by its
+            // callers alone: each is a transport's `start(&mut self)`, which
+            // can't run while a stop borrows the transport.
             _ => (false, false),
         };
         *gate = if self.finished {
