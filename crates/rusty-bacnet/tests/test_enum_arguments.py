@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import enum
 import inspect
+import socket
 import unittest
 from unittest import mock
 
@@ -24,10 +25,24 @@ from rusty_bacnet import (
     ReinitializedState, Reliability, Segmentation, VTClass, enum_name,
 )
 
-PEER = "127.0.0.1:47999"  # nothing is sent: each call is refused as it is made
+PEER = ""  # a port this module holds: see setUpModule
 AI1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 DEVICE = ObjectIdentifier(ObjectType.DEVICE, 1)
 P = PropertyIdentifier
+
+
+def setUpModule() -> None:
+    """Hold a port for ``PEER``, so that what is sent there reaches no one.
+
+    Most calls here are refused as they are made, but the ones that are taken
+    are sent. To a port number written here they could land on a socket of
+    another test module, since a port taken with 0 can be any (#2930).
+    """
+    global PEER
+    held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    unittest.addModuleCleanup(held.close)
+    held.bind(("127.0.0.1", 0))
+    PEER = f"127.0.0.1:{held.getsockname()[1]}"
 
 
 def server() -> BACnetServer:
