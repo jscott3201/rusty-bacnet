@@ -67,6 +67,10 @@ fn only_a_port_shared_on_request_opts_into_address_reuse() {
         not(any(target_os = "linux", target_os = "android"))
     ));
     assert_eq!(reuses(SocketRole::Address), macos_or_bsd);
+    // Nowhere on a port the OS picks (#3153): Linux, macOS and the BSDs then
+    // pick one that no wildcard socket holds. Whether Windows does isn't
+    // documented.
+    assert!(!reuses(SocketRole::PickedAddress));
     assert!(reuses(SocketRole::BroadcastListener));
     assert!(!BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST).requested_port);
     assert!(BipTransport::new(Ipv4Addr::LOCALHOST, 0xBAC0, Ipv4Addr::BROADCAST).requested_port);
@@ -167,13 +171,15 @@ fn sharing_the_port_by_address_binds_the_interface_address() {
 }
 
 #[test]
-fn sharing_the_port_by_address_needs_an_address_and_a_port() {
-    for plan in [
-        plan(Ipv4Addr::UNSPECIFIED, 0xBAC0, true),
-        plan(Ipv4Addr::LOCALHOST, 0, true),
-    ] {
+fn sharing_the_port_by_address_needs_an_address() {
+    // On any port: port 0 is one the OS picks (#3153), so the text asks for
+    // an address alone.
+    for port in [0xBAC0, 0] {
+        let plan = plan(Ipv4Addr::UNSPECIFIED, port, true);
         let refused = socket::bind(plan).err().expect("refused");
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{plan:?}");
+        let shown = refused.to_string();
+        assert!(shown.ends_with("an explicit interface address"), "{shown}");
     }
 }
 
