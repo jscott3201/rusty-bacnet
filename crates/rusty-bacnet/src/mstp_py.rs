@@ -285,8 +285,10 @@ mod tests {
             let inspect = py.import("inspect").unwrap();
             let owners = [
                 (
-                    py.get_type::<crate::client::BACnetClient>().into_any(),
-                    "mstp_baud",
+                    py.get_type::<crate::client::BACnetClient>()
+                        .getattr("mstp")
+                        .unwrap(),
+                    "baud",
                 ),
                 (
                     py.get_type::<crate::server::BACnetServer>().into_any(),

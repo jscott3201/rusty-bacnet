@@ -46,7 +46,7 @@ async fn cancelling_native_wait_keeps_subscription_until_iterator_drop() {
     assert_eq!(tap.counters().subscribers, 0);
 }
 
-/// `Frame.link` is the `transport=` token, and a link no Python owner runs
+/// `Frame.link` is the constructor's name, and a link no Python owner runs
 /// reads as the documented fallback.
 #[test]
 fn every_link_reads_as_its_transport_token() {

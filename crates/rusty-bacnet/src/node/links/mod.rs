@@ -12,19 +12,21 @@
 use std::net::Ipv4Addr;
 
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::link::{Bip6Link, BipLink, MstpLink, Prebuilt};
+use bacnet_endpoint::link::{Bip6Link, BipLink, LinkNode, MstpLink, Prebuilt};
 use bacnet_network::router::RouterApplicationPort;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bip6::{Bip6Transport, Bip6Vmac};
 use bacnet_transport::port::TransportPort;
-use bacnet_transport::sc::ScTransport;
+use bacnet_transport::sc::{ScEvent, ScTransport};
 use bacnet_transport::sc_tls::TlsWebSocket;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use tokio::sync::broadcast;
 
 use super::class::{NodeConfig, Served, open};
 use super::running::{Running, Session};
 use super::source_audit::AuditLink;
+use crate::app_transport::AppTransport;
 use crate::client::ClientInner;
 
 mod bip;
@@ -42,14 +44,16 @@ pub(crate) mod sc;
 pub(crate) mod test_serial;
 
 pub(crate) use bip::bip_link;
-pub(crate) use ipv6::ipv6_link;
+pub(crate) use ipv6::{Ipv6Node, ipv6_link};
 pub(crate) use mstp::mstp_link;
-pub(crate) use sc::sc_link;
+pub(crate) use router::{no_keywords, router_link};
+pub(crate) use sc::{sc_link, sc_only_link};
 
 /// The largest APDU any link carries, which a node accepts unless told.
 const MAX_APDU: u16 = 1476;
 
-/// A node's link, validated at construction.
+/// The link of a node, or of a client or server of its own (#2930),
+/// validated at construction.
 #[derive(Clone)]
 pub(crate) enum NodeLink {
     // Boxed, all but the small one: a B/IP link's mode holds its BBMD
@@ -73,8 +77,8 @@ pub(crate) enum OpenedLink {
 }
 
 impl NodeLink {
-    /// The link's name, as `status()` gives it and as `BACnetClient`'s
-    /// `transport` names it.
+    /// The link's name, as `status()` gives it and as its constructor is
+    /// called.
     pub(crate) fn transport(&self) -> &'static str {
         match self {
             Self::Bip(_) => "bip",
@@ -347,6 +351,35 @@ impl NodeLink {
 }
 
 impl OpenedLink {
+    /// The unstarted transport of a client or server of its own, `instance`
+    /// giving a B/IPv6 one its VMAC, and on BACnet/SC a receiver of the
+    /// link's events, subscribed before anything starts it.
+    pub(crate) fn transport(
+        self,
+        instance: Option<u32>,
+    ) -> PyResult<(AppTransport, Option<broadcast::Receiver<ScEvent>>)> {
+        let node = instance.map_or_else(LinkNode::silent, LinkNode::device);
+        let opened = match self {
+            Self::Bip(link) => link
+                .open_now(node)
+                .map(|open| (open.transport.into(), None)),
+            Self::Ipv6(link) => link
+                .open_now(node)
+                .map(|open| (open.transport.into(), None)),
+            Self::Sc(link) => link.open_now(node).map(|open| {
+                let events = open.handles.sc.map(|link| link.connection_events());
+                (open.transport.into(), events)
+            }),
+            Self::Mstp(link) => link
+                .open_now(node)
+                .map(|open| (open.transport.into(), None)),
+            Self::Router(link) => link
+                .open_now(node)
+                .map(|open| (open.transport.into(), None)),
+        };
+        opened.map_err(crate::errors::to_py_err)
+    }
+
     /// The Rust node for one start, on this link.
     pub(crate) async fn build(
         self,

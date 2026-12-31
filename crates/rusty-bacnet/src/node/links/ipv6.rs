@@ -17,6 +17,11 @@ pub(crate) struct Ipv6Node {
 }
 
 impl Ipv6Node {
+    /// Whether the link registers as a foreign device.
+    pub(crate) fn is_foreign_device(&self) -> bool {
+        self.foreign_device.is_some()
+    }
+
     /// The link these settings describe.
     pub(super) fn link(&self) -> Bip6Link {
         let link =

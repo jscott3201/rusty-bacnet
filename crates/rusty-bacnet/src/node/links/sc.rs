@@ -186,6 +186,17 @@ pub(crate) fn sc_link(
     .parse()
 }
 
+/// The link of a client or a server of its own: `settings`, with nothing to
+/// say of a Network Port, which a server adds itself.
+pub(crate) fn sc_only_link(settings: ScLinkSettings) -> NodeLink {
+    NodeLink::Sc(Box::new(ScNode {
+        settings,
+        profile: ScPortProfile::default(),
+        certificate_files: Default::default(),
+        port: ScPortKeywords::default(),
+    }))
+}
+
 impl ScLinkSettings {
     /// The VMAC the link is configured with. A hub's refusal of it as a
     /// duplicate can change the one the link connects with.
