@@ -167,9 +167,9 @@ pub struct Moved {
 /// [`read_again`](super::WatchControl::read_again), and in its polls and check
 /// reads, if the device takes ReadPropertyMultiple and gives the time in it,
 /// and says which device it is when asked or has its instance named by the
-/// points ([`Binding::Exactly`](super::Binding::Exactly)). So where every point
-/// of a device is subscribed, a restart that it doesn't announce isn't found
-/// until such a call, though the points are subscribed again at their renewal.
+/// points ([`Binding::Exactly`]). So where every point of a device is
+/// subscribed, a restart that it doesn't announce isn't found until such a
+/// call, though the points are subscribed again at their renewal.
 /// [`check_every`](super::WatchSettings::check_every) finds it too, but not for
 /// a device whose polls don't ask. With every point of such a device polled the
 /// hub knows no time to compare with until the first of these cues: that one
