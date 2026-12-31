@@ -35,7 +35,8 @@
 //! answered, if that didn't bring the time and no subscription had it read. So
 //! it does if that poll was failed or too large only with the time, as the
 //! device may give it alone. The polls stay without it then, until the hour is
-//! over.
+//! over. If that reading brings nothing, it goes again as the hourly one does,
+//! and has the time ride again once it is answered.
 //!
 //! **Set aside**, it costs no poll the request that would fail again, and is
 //! read alone for a cue ([`cues`](super::cues)), and an hour after its last
@@ -130,8 +131,9 @@ impl Answers {
         };
     }
 
-    /// It is asked alone now, as its hour is over.
-    fn goes_alone(&mut self) {
+    /// Its hour is over: it is asked alone now, or was for the first reading,
+    /// which brought none.
+    pub(super) fn goes_alone(&mut self) {
         if let Asked::Aside(due) | Asked::Late(due) | Asked::Out(due) = &mut self.asked {
             *due = (*due).min(Instant::now());
         }
@@ -286,9 +288,10 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.restarts.first == First::Due {
             // If it is lost, it goes again as for any cue.
             self.restarts.cues.own();
+        } else {
+            self.restarts.answers.goes_alone();
         }
         self.restarts.cues.asked();
-        self.restarts.answers.goes_alone();
         Some(self.read_time((instance, ToldBy::Poll), true))
     }
 

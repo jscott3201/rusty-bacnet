@@ -155,6 +155,38 @@ async fn a_lost_first_reading_goes_again() {
     }
 }
 
+/// The polls fit only without the time. It is read alone right after the first,
+/// and stays out of the polls for the hour all the same: one an hour fails for
+/// it, and no more. If that first reading is lost, it goes again after the wait
+/// and not with the hour.
+#[tokio::test(start_paused = true)]
+async fn the_first_reading_has_no_other_poll_too_large() {
+    for by in By::BOTH {
+        for loses in [false, true] {
+            let what = format!("{by:?}, loses: {loses}");
+            let bench = Bench::start(vec![Lacks::Fit.unit()], Some(N), polls()).await;
+            let from = Instant::now();
+            let mut lose = loses;
+            bench.meets(move |_, asks| !(asks.is_time() && std::mem::take(&mut lose)));
+            let mut told = Told::new(&bench, by, 2);
+            told.after(2 * HOUR + 100).await;
+            let sent = bench.sent(from).into_iter();
+            let failed = sent.filter(|went| went.timed && !went.asks.is_time());
+            let failed: Vec<_> = failed.map(|went| (went.at - from).as_secs()).collect();
+            let reads = alone(&bench, from);
+            match loses {
+                false => {
+                    are_about(&failed, &[10, 10 + HOUR, 20 + 2 * HOUR], &what);
+                    are_about(&reads, &[10, 10 + HOUR, 10 + 2 * HOUR], &what);
+                }
+                true => are_about(&reads, &[10, 70, 80 + HOUR], &what),
+            }
+            drop(told);
+            bench.stop().await;
+        }
+    }
+}
+
 /// One of three points is subscribed, and the others are polled: the first
 /// subscription and the first poll have it read once between them.
 #[tokio::test(start_paused = true)]

@@ -208,7 +208,11 @@ impl<T: TransportPort + 'static> Device<T> {
         probed: Option<Probed<u32>>,
     ) {
         self.restarts.cues.read();
-        self.restarts.first = First::Asked;
+        let first = std::mem::replace(&mut self.restarts.first, First::Asked);
+        if first == First::Due && !matches!(time, Restart::At(_)) {
+            // Left out, no cue has it read again: its hour does.
+            self.restarts.answers.goes_alone();
+        }
         if matches!(time, Restart::NoDevice | Restart::Absent | Restart::At(_)) {
             self.restarts.cues.served();
         }
