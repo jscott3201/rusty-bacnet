@@ -1269,7 +1269,7 @@ Three keyword-only options, Rust's `RouterOptions`, apply at each start
   wire, so only its directly attached networks are reachable. Each decision is
   counted under `counters()["control"]`.
 
-Another policy raises `ValueError`, and a flag that isn't a `bool` `TypeError`.
+A flag that isn't a `bool` raises `TypeError`, and another policy `ValueError`.
 So does `"hardened"` beside `remote_table_updates=True` or
 `next_hop_rejects=True`: with no authorizer it denies every routing-table
 update and every reject, so neither option could ever apply.
@@ -9342,6 +9342,10 @@ class, and logs at most once every 10 seconds (#2640).
 | `answer_full_drops` | answers; one that belongs to no open request may not take the last quarter of the answer queue (64 slots at the default capacity, 4 at 16) |
 | `policy_full_drops` | malformed or refused APDUs |
 | `number_control_full_drops` | What-Is-Network-Number and Network-Number-Is messages |
+| `ingress_policy` | malformed or refused APDUs the node took off that queue; no role gets them and nothing is sent back |
+| `no_server_role` | requests that came while the node had no server, as a silent node never has |
+| `no_client_role` | answers to one of the client's requests that came after the client had gone |
+| `unclaimed_terminal` | answers that belong to no open request, such as one that came after its call gave up |
 | `client_seat_apdus`, `client_seat_full_drops`, `client_seat_control_full_drops` | what the client was handed, and what its queue refused: APDUs, and network controls. Copies of unconfirmed requests fill at most half of that queue, confirmed requests to the client all but its last quarter, and answers to its own requests all of it, so a burst of I-Ams from its own discovery shuts out neither |
 | `server_seat_apdus`, `server_seat_full_drops` | the same for the server |
 | `server_seat_unclaimed_cov_notifications` | confirmed COV notifications the server acknowledged while no client was attached (#3029); a `BACnetNode` has its client for its whole run, so this stays 0 |
@@ -9441,7 +9445,9 @@ node.server.add_audit_reporter(
 - **An address as `audit_recipient`** follows the same rule on each link, so a
   node on BACnet/SC or MS/TP takes one too, unlike `BACnetServer`, whose
   address recipients are B/IP only: its `mac_address` is another node's VMAC or
-  station, on network 0 or one the node's network number may name.
+  station, on network 0 or one the node's network number may name. A
+  [node on a router](#a-node-on-the-router) takes none: its recipient is a
+  Device.
 - **When keywords are refused.** Construction raises `ValueError` for anything
   it can check, each naming its keyword: an identifier that isn't a concrete
   Audit Reporter, a recipient or binding without a Reporter, a recipient the
