@@ -356,6 +356,8 @@ impl BACnetServer {
     }
 
     /// Test seam for verifying that fallible startup leaves registrations intact.
+    // Hidden because it is the Python suite's own hook, not part of the API or
+    // the stub (#3189).
     #[doc(hidden)]
     fn _pending_registration_count(&self) -> PyResult<usize> {
         Ok(self.lock_pending().len())

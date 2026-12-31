@@ -21,7 +21,7 @@ bytes = "1"
 libfuzzer-sys = "0.4"
 
 # The seeds module builds its frames with ops-core's decode builders (the
-# hidden `test-support` feature, not a stable API) and the stack's own
+# `test-support` feature, not a stable API) and the stack's own
 # encoders. Dev-dependencies only, so the target builds without them.
 [dev-dependencies]
 bacnet-encoding = { path = "../../bacnet-encoding" }

@@ -29,9 +29,10 @@ bacnet-time = { workspace = true }
 proptest.workspace = true
 
 [package.metadata.docs.rs]
-# Every feature, and a bare-metal target too, so the docs show AllocQueues
-# and the crate without std; --cfg docsrs labels feature-gated items.
-all-features = true
+# `alloc`, and a bare-metal target too, so the docs show AllocQueues and the
+# crate without std; --cfg docsrs labels feature-gated items. `inspect` is
+# left out: its one method is a test and fuzz hook, not an API to use.
+features = ["alloc"]
 targets = ["x86_64-unknown-linux-gnu", "thumbv7em-none-eabihf"]
 rustdoc-args = ["--cfg", "docsrs"]
 
