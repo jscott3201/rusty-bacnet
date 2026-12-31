@@ -8760,8 +8760,8 @@ Rust when the transport hands the frame over, not when Python reads it:
   reads it. A clock adjustment can move it either way; order frames by
   `monotonic`.
 
-`direction` is `"inbound"` or `"outbound"`. `link` is the link as the
-`transport=` argument spells it, `"bip"`, `"ipv6"`, `"sc"` or `"mstp"`, and
+`direction` is `"inbound"` or `"outbound"`. `link` is the name of the
+link's constructor, `"bip"`, `"ipv6"`, `"sc"` or `"mstp"`, and
 `"other"` for a link no Python owner runs. `local_address` (this node, as the
 subscription began) and `peer` (the other end) use one form per link:
 

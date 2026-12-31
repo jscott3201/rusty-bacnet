@@ -14,7 +14,7 @@ Use the [result template](mstp-qualification-result.json) for each campaign.
   unused, isolated test network assignment; this document supplies no default.
 - A device's port uses standard frames by default, at most 501 NPDU octets and
   480 advertised APDU octets. `MstpConfig::extended_frames` (Python
-  `mstp_extended_frames`) raises those to 1497 and 1476, and `BACnetRouter` turns
+  `extended_frames`) raises those to 1497 and 1476, and `BACnetRouter` turns
   it on for every MS/TP port it routes, so record the setting for each cell. A
   routed ReadProperty experiment is diagnostic evidence, **not a conformant MS/TP
   router claim**. On Linux the dedicated thread can run under `SCHED_FIFO` and be
