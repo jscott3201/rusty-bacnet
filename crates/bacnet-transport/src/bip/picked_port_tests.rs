@@ -26,8 +26,14 @@ fn bound_to(transport: &BipTransport) -> SocketAddr {
 
 /// Two transports on 127.0.0.1 start at once: each gets a port of its own,
 /// reports it wherever a requested port shows, and hears only what is sent
-/// to it, unicast and broadcast. A loopback interface may name itself as its
-/// broadcast address, which every OS delivers.
+/// to it.
+///
+/// Their broadcast address is their own address, so an Original-Broadcast
+/// sent there is unicast on the wire. Linux and macOS report only the
+/// destination, which is the broadcast address, and it is handed up. Windows
+/// says besides whether a datagram came as a broadcast (`MSG_BCAST` of
+/// `WSARecvMsg`), and this one didn't, so it is dropped, and counted, as any
+/// broadcast function sent by unicast is.
 #[tokio::test]
 async fn two_transports_on_one_address_each_get_a_port_of_their_own() {
     let local = Ipv4Addr::LOCALHOST;
@@ -40,38 +46,65 @@ async fn two_transports_on_one_address_each_get_a_port_of_their_own() {
     assert_ne!(ports[0], ports[1]);
     let peer = UdpSocket::bind((local, 0)).await.unwrap();
     let peer_port = peer.local_addr().unwrap().port();
+    let broadcast = (BvlcFunction::ORIGINAL_BROADCAST_NPDU, 0x20, true);
+    let unicast = (BvlcFunction::ORIGINAL_UNICAST_NPDU, 0x10, false);
 
-    for (node, port) in nodes.iter().zip(ports) {
+    // The mark tells the two transports' datagrams apart.
+    for (i, (node, port)) in (0..).zip(nodes.iter().zip(ports)) {
         assert_ne!(port, 0);
         let own = SocketAddrV4::new(local, port);
         assert_eq!(bound_to(&node.transport), SocketAddr::V4(own));
         assert_eq!(node.address(), own);
         assert_eq!(node.transport.bip_port().unwrap().endpoint, own);
         assert_eq!(node.transport.bip_broadcast_endpoint(), Some(own));
-        // The mark tells the two transports' datagrams apart.
-        let mark = |kind: u8| npdu(kind + u8::from(port == ports[1]));
-        for (function, kind) in [
-            (BvlcFunction::ORIGINAL_UNICAST_NPDU, 0x10),
-            (BvlcFunction::ORIGINAL_BROADCAST_NPDU, 0x20),
-        ] {
-            let datagram = frame(function, &mark(kind));
+        // The unicast goes last: once it is handed up, the broadcast before
+        // it was handed up or dropped.
+        for (function, kind, _) in [broadcast, unicast] {
+            let datagram = frame(function, &npdu(kind + i));
             peer.send_to(&datagram, own).await.unwrap();
         }
         let to = encode_bip_mac(local.octets(), peer_port);
-        node.transport.send_unicast(&mark(0x30), &to).await.unwrap();
+        node.transport
+            .send_unicast(&npdu(0x30 + i), &to)
+            .await
+            .unwrap();
         let mut buf = [0; 64];
         let (_, from) = bounded(peer.recv_from(&mut buf)).await.unwrap();
         assert_eq!(from, SocketAddr::V4(own));
     }
-    for (i, node) in nodes.iter_mut().enumerate() {
-        for (kind, group) in [(0x10, false), (0x20, true)] {
-            let received = node.next().await;
-            assert_eq!(received.npdu.as_ref(), npdu(kind + i as u8));
-            assert_eq!(received.link_layer_group, group);
+    let os_reports_broadcasts = cfg!(windows);
+    let handed_up = if os_reports_broadcasts {
+        vec![unicast]
+    } else {
+        vec![broadcast, unicast]
+    };
+    for (i, node) in (0..).zip(&mut nodes) {
+        for &(function, kind, group) in &handed_up {
+            let expected = format!("transport {i}'s {function:?} marked {:#04x}", kind + i);
+            let received = node.next_of(&expected).await;
+            assert_eq!(received.npdu.as_ref(), npdu(kind + i), "{expected}");
+            assert_eq!(received.link_layer_group, group, "{expected}");
         }
-        assert!(node.rx.try_recv().is_err());
+        assert!(node.rx.try_recv().is_err(), "transport {i} heard more");
+        let counted = ReceiveCounters {
+            destination_mismatch: u64::from(os_reports_broadcasts),
+            ..Default::default()
+        };
+        assert_eq!(node.transport.receive_counters(), counted, "transport {i}");
         node.transport.stop().await.unwrap();
     }
+}
+
+/// A subnet broadcast reaches a transport on the port the OS picked, on
+/// every OS. Skipped where a requested port's test is.
+#[tokio::test]
+async fn a_subnet_broadcast_reaches_a_picked_port() {
+    let (route, subnet) = match route_and_subnet() {
+        Ok(addresses) => addresses,
+        Err(why) => return eprintln!("skipped: {why}"),
+    };
+    let node = started(on_any_port(route, subnet)).await;
+    takes_a_subnet_broadcast(node, subnet).await;
 }
 
 /// Broadcasts to the subnet and to 255.255.255.255 reach the listeners on

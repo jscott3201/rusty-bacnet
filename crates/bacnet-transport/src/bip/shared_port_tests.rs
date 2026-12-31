@@ -38,10 +38,26 @@ impl Node {
     }
 
     async fn next(&mut self) -> ReceivedNpdu {
-        timeout(Duration::from_secs(2), self.rx.recv())
-            .await
-            .unwrap_or_else(|_| panic!("{} timed out waiting for an NPDU", self.address()))
-            .expect("receive channel closed")
+        self.next_of("an NPDU").await
+    }
+
+    /// The next NPDU handed up, which should be `expected`. A failure names
+    /// the transport and `expected`, and shows its receive counters, which
+    /// tell a datagram that was dropped from one that never came.
+    async fn next_of(&mut self, expected: &str) -> ReceivedNpdu {
+        let received = timeout(Duration::from_secs(2), self.rx.recv()).await;
+        let failed = |how| {
+            let counters = self.transport.receive_counters();
+            panic!(
+                "{} {how} waiting for {expected}: {counters:?}",
+                self.address()
+            )
+        };
+        match received {
+            Ok(Some(received)) => received,
+            Ok(None) => failed("closed its channel"),
+            Err(_) => failed("timed out"),
+        }
     }
 }
 
@@ -324,25 +340,41 @@ async fn an_address_and_port_are_not_shared_twice() {
 /// broadcast-capable interface for it, or where the host can't send one.
 #[tokio::test]
 async fn a_subnet_broadcast_reaches_a_transport_sharing_its_port_by_address() {
-    let Some(route) = crate::local_addresses::route_ipv4().filter(|ip| !ip.is_loopback()) else {
-        return eprintln!("skipped: no default-route IPv4 address");
+    let (route, subnet) = match route_and_subnet() {
+        Ok(addresses) => addresses,
+        Err(why) => return eprintln!("skipped: {why}"),
     };
-    let Some(subnet) = crate::local_addresses::subnet_broadcast(route) else {
-        return eprintln!("skipped: {route} has no subnet broadcast address");
-    };
-    let [mut node] = start_on_one_port([route], [subnet], |_, _, _| {}).await;
-    let peer = UdpSocket::bind(SocketAddrV4::new(route, 0)).await.unwrap();
+    let [node] = start_on_one_port([route], [subnet], |_, _, _| {}).await;
+    takes_a_subnet_broadcast(node, subnet).await;
+}
+
+/// The default-route address and its subnet's broadcast address, or why
+/// there is none.
+fn route_and_subnet() -> Result<(Ipv4Addr, Ipv4Addr), String> {
+    let route = crate::local_addresses::route_ipv4()
+        .filter(|ip| !ip.is_loopback())
+        .ok_or("no default-route IPv4 address")?;
+    let subnet = crate::local_addresses::subnet_broadcast(route)
+        .ok_or_else(|| format!("{route} has no subnet broadcast address"))?;
+    Ok((route, subnet))
+}
+
+/// Send `subnet` a broadcast on the port of `node`, which must hand it up,
+/// and stop it. Skipped where the host can't send one.
+async fn takes_a_subnet_broadcast(mut node: Node, subnet: Ipv4Addr) {
+    let own = node.address();
+    let peer = UdpSocket::bind((*own.ip(), 0)).await.unwrap();
     peer.set_broadcast(true).unwrap();
     let broadcast = frame(BvlcFunction::ORIGINAL_BROADCAST_NPDU, &npdu(7));
-    let to = SocketAddrV4::new(subnet, node.address().port());
+    let to = SocketAddrV4::new(subnet, own.port());
     if let Err(e) = peer.send_to(&broadcast, to).await {
         node.transport.stop().await.unwrap();
         return eprintln!("skipped: this host can't send to {to}: {e}");
     }
-    let received = node.next().await;
+    let received = node.next_of("the subnet broadcast").await;
     assert_eq!(received.npdu.as_ref(), npdu(7));
     assert!(received.link_layer_group);
-    eprintln!("ran: a broadcast to {to} reached the transport on {route}");
+    eprintln!("ran: a broadcast to {to} reached the transport on {own}");
     node.transport.stop().await.unwrap();
 }
 
