@@ -79,10 +79,9 @@ impl RequestSettings {
     }
 
     /// The segment timeout not set again, so it follows the APDU timeout.
-    /// For a node, whose identity may state none (#2928); not for
-    /// applications.
-    #[doc(hidden)]
-    pub const fn without_segment_timeout(mut self) -> Self {
+    /// For a node, whose identity may state none (#2928):
+    /// [`host::without_segment_timeout`](crate::host::without_segment_timeout).
+    pub(crate) const fn without_segment_timeout(mut self) -> Self {
         self.segment_timeout = None;
         self
     }
@@ -114,9 +113,9 @@ impl RequestSettings {
     }
 
     /// Whether a segment timeout was set. For a node, whose identity also
-    /// states one, until one holder remains (#2928); not for applications.
-    #[doc(hidden)]
-    pub const fn segment_timeout_is_set(&self) -> bool {
+    /// states one, until one holder remains (#2928):
+    /// [`host::segment_timeout_is_set`](crate::host::segment_timeout_is_set).
+    pub(crate) const fn segment_timeout_is_set(&self) -> bool {
         self.segment_timeout.is_some()
     }
 

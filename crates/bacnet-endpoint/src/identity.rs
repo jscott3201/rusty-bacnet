@@ -88,7 +88,7 @@ pub(crate) fn apply_segmentation(
     // held is replaced: the Device's when it segments, none (the APDU
     // timeout) when it does not. Every other setting is kept as it is.
     config.requests = if mode == Segmentation::NO_SEGMENTATION {
-        config.requests.without_segment_timeout()
+        bacnet_types::host::without_segment_timeout(config.requests)
     } else {
         config
             .requests

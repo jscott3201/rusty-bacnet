@@ -1126,7 +1126,7 @@ why:
 - **Windows reparse points that are not links.** A file can be a reparse
   point without being a link: deduplicated, compressed by the system, a
   cloud file's placeholder. Opened as itself it would be its stub. So
-  `durable::open_as_itself` looks at what the first open got: a symbolic
+  `bacnet_types::host::open_as_itself` looks at what the first open got: a symbolic
   link or a junction (what std's `FileType::is_symlink` reports) is
   refused as above; any other file carrying the reparse attribute is
   closed and opened again the ordinary way; the rest is used as opened.
@@ -1174,8 +1174,8 @@ is closed (§16.1) or dropped:
 A second opener is refused with `Error::InvalidConfig` naming the base
 path, before it measures or creates anything, however often it asks. A
 file system without locks is recognized by
-`bacnet_types::durable::lock_unsupported` (#3045's rule; public but
-hidden, for this). Then the `LockPolicy` given to
+`bacnet_types::host::lock_unsupported` (#3045's rule; in the `host`
+module for this). Then the `LockPolicy` given to
 `FileLogStorage::new` decides: `Require` refuses the open with
 `Error::InvalidConfig`; `WarnIfUnsupported` logs a warning and goes on
 with the registry alone. Storage has no default. Maintainer decision
@@ -1211,7 +1211,7 @@ application's to leave alone.
   the copy's name, which never replaces anything, then the directory. A
   number found taken at that moment is passed over for the next. Where
   the file system has no hard links (FAT and exFAT, on the SD cards of
-  embedded gateways; recognized by `durable::link_unsupported`, and only
+  embedded gateways; recognized by `host::link_unsupported`, and only
   then) the copy is written to `<copy>.partial`, created new,
   synchronized, renamed to the copy's name once nothing holds it, and
   the directory synchronized. A power loss inside that leaves a
@@ -1256,7 +1256,7 @@ Every backend is the same engine (`storage/engine.rs`) over a private
 read, create, write at an offset, append, truncate, sync, sync the
 names, keep or remove a copy. The engine alone decides their order.
 `FileLogStorage` supplies files, `MemoryLogStorage` vectors, and
-`FaultyLogStorage` (hidden, behind `test-support`) vectors with a model
+`FaultyLogStorage` (behind `test-support`) vectors with a model
 of durability laid over them:
 
 - A part's octets are durable as of its last sync; a part created since

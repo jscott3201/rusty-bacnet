@@ -13,7 +13,7 @@ use bacnet_objects::property_metadata::{
 };
 use bacnet_objects::traits::BACnetObject;
 use bacnet_tool::safety::certs::{CERTIFICATE_FILE, UNADDRESSED};
-use bacnet_tool::safety::ledger::{FILE, Ledger, Origin, Place, VERSION};
+use bacnet_tool::safety::ledger::{FILE, Ledger, Origin, Place, VERSION, testing};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
 use bacnet_types::enums::{
     ConfirmedServiceChoice, ErrorClass, ErrorCode, NetworkType, ObjectType, PropertyIdentifier as P,
@@ -264,7 +264,8 @@ fn file_entry(dir: &std::path::Path, instance: u32) -> u64 {
         person_only: None,
     };
     let mut ledger = Ledger::open(dir).unwrap();
-    let id = ledger.begin(
+    let id = testing::begin(
+        &mut ledger,
         &item,
         run_id(),
         "t",

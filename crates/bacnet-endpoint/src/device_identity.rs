@@ -7,6 +7,7 @@ use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use bacnet_types::data_link::DataLink;
 use bacnet_types::error::{Error, Refusal};
+use bacnet_types::host::segment_timeout_is_set;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -142,7 +143,7 @@ pub(super) fn segment_timeout_agrees(
     requests: bacnet_types::request_settings::RequestSettings,
 ) -> Result<(), Error> {
     let stated = Duration::from_millis(identity.apdu_segment_timeout_ms());
-    if requests.segment_timeout_is_set() && requests.segment_timeout() != stated {
+    if segment_timeout_is_set(&requests) && requests.segment_timeout() != stated {
         return Err(segment_timeouts_differ(requests.segment_timeout(), stated));
     }
     Ok(())

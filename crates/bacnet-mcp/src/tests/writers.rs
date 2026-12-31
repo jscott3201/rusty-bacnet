@@ -6,7 +6,7 @@
 use bacnet_objects::multistate::MultiStateValueObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_tool::safety::desk::{NEWER_FIRST, OVERTAKEN};
-use bacnet_tool::safety::ledger::{Ledger, Origin, Place};
+use bacnet_tool::safety::ledger::{Ledger, Origin, Place, testing};
 use bacnet_tool::safety::{Planned, Stored, run_id};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -182,8 +182,8 @@ async fn set(
     now: &[&str],
 ) -> u64 {
     let mut ledger = Ledger::open(dir).unwrap();
-    let id = ledger.begin(item, run_id(), "t", Place::default(), writer);
-    ledger.finish(id, Some(true), &[]);
+    let id = testing::begin(&mut ledger, item, run_id(), "t", Place::default(), writer);
+    testing::finish(&mut ledger, id, Some(true), &[]);
     ledger.save().unwrap();
     device_texts(lab, now).await;
     id
@@ -295,7 +295,7 @@ async fn an_agents_element_write_after_the_persons_is_an_entry_of_its_own() {
 
     // The person's revert, as it leaves the ledger and the device.
     let mut ledger = Ledger::open(dir.path()).unwrap();
-    ledger.finish(theirs, Some(false), &[]);
+    testing::finish(&mut ledger, theirs, Some(false), &[]);
     ledger.save().unwrap();
     device_texts(&lab, &["W1", "Q", "W3"]).await;
     // Still out of order: the agent's own `[2]` comes first.

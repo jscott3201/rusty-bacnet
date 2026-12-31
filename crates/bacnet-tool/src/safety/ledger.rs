@@ -60,8 +60,9 @@ pub const FILE: &str = "ledger.json";
 /// entry already covers: no entry, so settling it changes nothing.
 pub(crate) const COVERED: u64 = 0;
 
-/// How [`Ledger::begin`] and the ledger's slot check place a write's
-/// device among the entries (#2560).
+/// How recording a write and the ledger's slot check place a write's
+/// device among the entries (#2560). The desk makes one for each preview it
+/// records; outside this crate only `testing`'s functions take one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Place {
     /// The client's own network's number, once known: an address kept in
@@ -574,8 +575,7 @@ impl Ledger {
     /// the oldest pre-image and the oldest place in the revert order, and
     /// reverting newest first ends with it. Otherwise the two are kept
     /// apart.
-    #[doc(hidden)]
-    pub fn begin(
+    pub(crate) fn begin(
         &mut self,
         planned: &Planned,
         run: &str,
@@ -716,8 +716,7 @@ impl Ledger {
     /// a write to it only while no other writer's entry came after it, and
     /// the writer's own element entries after it, for other elements,
     /// revert first, before its read finds the array as it wrote it.
-    #[doc(hidden)]
-    pub fn covered(&mut self, planned: &Planned, place: Place, writer: &Origin) {
+    pub(crate) fn covered(&mut self, planned: &Planned, place: Place, writer: &Origin) {
         let Some(index) = planned.spec.index else {
             return;
         };
@@ -735,8 +734,7 @@ impl Ledger {
 
     /// Settle entry `id`: applied, refused (put `backup`'s version of it
     /// back, or drop it if it is new), or unknown.
-    #[doc(hidden)]
-    pub fn finish(&mut self, id: u64, applied: Option<bool>, backup: &[Entry]) {
+    pub(crate) fn finish(&mut self, id: u64, applied: Option<bool>, backup: &[Entry]) {
         match applied {
             Some(false) => {
                 let failed = self.entries.iter().find(|e| e.id == id).cloned();
@@ -878,6 +876,44 @@ impl Ledger {
     fn publish(&self, text: &str) -> Result<(), String> {
         super::file::publish(&self.path, text, false)
             .map_err(|e| format!("cannot save {}: {e}", self.path.display()))
+    }
+}
+
+/// A seam for other crates' tests (the `test-support` feature): record
+/// writes in a ledger as the desk does, without a desk or a device, to set
+/// up what an earlier run or another front end left. Not a stable API:
+/// outside tests only the [desk](super::desk) records a write.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
+    use super::{Entry, Ledger, Origin, Place, Planned};
+
+    /// Record `planned` in `ledger` as a write by `writer`, of the run
+    /// `run` and at the time `at`, that is being sent. The entry's id, or 0
+    /// when the writer's entry for the whole array covers it and nothing is
+    /// recorded.
+    pub fn begin(
+        ledger: &mut Ledger,
+        planned: &Planned,
+        run: &str,
+        at: &str,
+        place: Place,
+        writer: &Origin,
+    ) -> u64 {
+        ledger.begin(planned, run, at, place, writer)
+    }
+
+    /// Settle entry `id` of `ledger`: applied, refused (its version in
+    /// `backup`, the entries before [`begin`], comes back, or it goes if
+    /// it has none there), or unknown.
+    pub fn finish(ledger: &mut Ledger, id: u64, applied: Option<bool>, backup: &[Entry]) {
+        ledger.finish(id, applied, backup);
+    }
+
+    /// `planned`, an element write by `writer` that [`begin`] left to the
+    /// writer's entry for the whole array, was applied: fold it into that
+    /// entry.
+    pub fn covered(ledger: &mut Ledger, planned: &Planned, place: Place, writer: &Origin) {
+        ledger.covered(planned, place, writer);
     }
 }
 

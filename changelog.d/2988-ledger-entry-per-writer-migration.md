@@ -5,5 +5,5 @@ section: Migration notes
   loads only when empty: revert its entries with that release first, or by
   hand from the file. A file naming a writer no release writes is refused
   too. In Rust, pass the writer's `Origin` (`Origin::tui()` or
-  `Origin::mcp(principal)`) to `Ledger::begin`, `covered` and
-  `desk::prepare`; `McpServer::new` refuses a principal no entry may name.
+  `Origin::mcp(principal)`) to `desk::prepare`; `McpServer::new` refuses a
+  principal no entry may name.

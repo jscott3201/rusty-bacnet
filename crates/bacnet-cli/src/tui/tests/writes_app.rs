@@ -11,7 +11,7 @@ use super::*;
 use crate::tui::app::Overlay;
 use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Entry, State};
+use crate::tui::safety::ledger::{Entry, State, testing};
 use crate::tui::safety::{Change, Level, SafetyCommand, SafetyEvent, Stored};
 
 fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
@@ -347,14 +347,15 @@ fn an_agents_entries_are_listed_and_marked_as_mcp() {
         person_only: None,
     };
     let mut ledger = Ledger::open(dir.path()).unwrap();
-    let id = ledger.begin(
+    let id = testing::begin(
+        &mut ledger,
         &planned,
         "mcp-run",
         "2026-10-29T12:00:00.000Z",
         bacnet_tool::safety::ledger::Place::default(),
         &Origin::mcp("agent-user"),
     );
-    ledger.finish(id, Some(true), &[]);
+    testing::finish(&mut ledger, id, Some(true), &[]);
     ledger.save().unwrap();
     let file = std::fs::read_to_string(dir.path().join("ledger.json")).unwrap();
     assert!(file.contains("\"front_end\": \"mcp\""), "{file}");

@@ -78,11 +78,11 @@ event-enrollment = ["event-reporting"]
 # `zone-writes`. `std` turns it on; an image built on `alloc` leaves it off
 # unless a peer writes its zone, which keeps the path out of its flash.
 zone-writes = ["bacnet-objects/zone-writes"]
-# Hidden hooks for hosts' own tests (the COV table's generation counter, so
-# bacnet-server's table tests reach generation exhaustion, an event payload
-# built without a projection, and GetEventInformation within a byte budget).
-# bacnet-server turns it on for its tests only, through a dev-dependency;
-# never enable it in a product build.
+# Hooks for hosts' own tests, not a stable API (the COV table's generation
+# counter, so bacnet-server's table tests reach generation exhaustion, an
+# event payload built without a projection, and GetEventInformation within a
+# byte budget). bacnet-server turns it on for its tests only, through a
+# dev-dependency; never enable it in a product build.
 test-support = []
 
 # The release that first publishes this crate. Until the website names that

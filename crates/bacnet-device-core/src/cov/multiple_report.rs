@@ -61,7 +61,6 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 pub use super::multiple_chunks::Part;
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub use super::multiple_chunks::cov_multiple_datetime;
 use super::multiple_chunks::{
     Envelope, ReportContent, Split, request_limit, split, untimed_octets,

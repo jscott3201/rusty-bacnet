@@ -254,7 +254,8 @@ module at its old path. Its graph has no Tokio, transport or client, which
 - **Shared helpers.** Three helpers that were crate-private in `bacnet-ops`
   have callers in both crates now, so they are public, documented API
   of this crate: `format::{unit_symbol, is_binary, is_multistate}`. The
-  crate has no hidden item but the `test-support` frame builders. Helpers
+  crate has no hidden item; its frame builders for tests are behind
+  `test-support`. Helpers
   only the client uses stayed crate-private in `bacnet-ops`.
 
 Later steps, none planned in detail:

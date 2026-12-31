@@ -1,5 +1,6 @@
 //! Frames for the decode and capture tests, built with the stack's own
-//! encoders.
+//! encoders. A test hook, behind the `test-support` feature: outside the
+//! stable API, never in a product build.
 
 use bacnet_bip_codec::ipv6::{Bip6Vmac, Bvll6};
 use bacnet_bip_codec::{BvlcResultCode, Bvll};

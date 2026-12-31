@@ -12,10 +12,15 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// One malformed control message and the refusal each receiver answers with.
 pub struct InvalidControl {
+    /// What is wrong with it, for a failed assertion's text.
     pub name: &'static str,
+    /// The message's octets.
     pub wire: Vec<u8>,
+    /// The BVLC-Result NAK a hub sends back; `None` when it stays silent.
     pub nak: Option<Vec<u8>>,
+    /// The BVLC-Result NAK a node sends back; `None` when it stays silent.
     pub node_nak: Option<Vec<u8>>,
 }
 
@@ -49,6 +54,7 @@ fn case(
     }
 }
 
+/// Malformed Heartbeat-Requests for a receiver whose VMAC is `local`.
 pub fn invalid_heartbeats(local: [u8; 6]) -> Vec<InvalidControl> {
     let mut cases = vec![
         case("explicit source", 8, &[0x22; 6], Some([0x22; 6]), 0, 0x50),
@@ -135,6 +141,7 @@ pub fn invalid_heartbeats(local: [u8; 6]) -> Vec<InvalidControl> {
     cases
 }
 
+/// Malformed Disconnect-Requests for a receiver whose VMAC is `local`.
 pub fn invalid_disconnects(local: [u8; 6]) -> Vec<InvalidControl> {
     let mut cases = invalid_heartbeats(local);
     // Literal recipient expectations for all source/destination combinations.

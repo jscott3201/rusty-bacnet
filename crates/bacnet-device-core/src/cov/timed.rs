@@ -873,7 +873,6 @@ impl TimedHistories {
     /// for leak tests. A test hook, behind the `test-support` feature for a
     /// host's own tests.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn held(&self) -> (usize, usize) {
         let timed = self
             .histories
@@ -884,10 +883,10 @@ impl TimedHistories {
     }
 
     /// The octets a notification to `context` spends outside its items, and
-    /// those it has for items, as last admitted. A hook for a host's tests of
-    /// what its admissions size, behind the `test-support` feature.
+    /// those it has for items, as last admitted. A test hook, behind the
+    /// `test-support` feature: a host's tests check what its admissions
+    /// size with it.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn sizing_for_test(&self, context: &MultipleContextKey) -> Option<(usize, usize)> {
         self.terms
             .get(context)

@@ -11,6 +11,7 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 use bacnet_types::MacAddr;
+use bacnet_types::host::segment_timeout_is_set;
 use bytes::{Bytes, BytesMut};
 use std::sync::Mutex as StdMutex;
 use tokio::time::{Duration, Instant};
@@ -303,7 +304,7 @@ async fn an_endpoint_with_an_identity_keeps_its_interval() {
     assert_eq!(before.min_request_interval(), Duration::from_millis(50));
     assert_eq!(before.apdu_timeout(), Duration::from_millis(100));
     assert_eq!(before.apdu_retries(), 0);
-    assert!(!before.segment_timeout_is_set());
+    assert!(!segment_timeout_is_set(&before));
     let mut node = builder()
         .device(identity)
         .server(crate::read_only_server())

@@ -26,7 +26,7 @@ paths-ignore:
   - "**/*_tests.rs"
   - "**/test_*.rs"
   - "**/*_test_*.rs"
-  # bacnet-ops's decode fixtures: built only for tests and the doc-hidden
+  # bacnet-ops's decode fixtures: built only for tests and the
   # test-support feature.
   - crates/bacnet-ops/src/decode/testing.rs
   # Tests of the repository scripts.

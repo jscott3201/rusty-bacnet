@@ -375,8 +375,9 @@ out. What an unset one means is private, so it can change without a
 signature changing: in PR 4 it is the APDU timeout, as the client has
 today; in 14a it becomes 5 s for every holder (decision of 2026-12-06). A
 `segment_timeout_is_set()` serves the node's two-holder rule (§8) and goes
-with it. It is `pub` and hidden from the docs, not crate-private as the
-draft had it: the rule is checked in `bacnet-endpoint`, another crate.
+with it. It is a function of `bacnet_types::host` (#3189), outside semver,
+not crate-private as the draft had it: the rule is checked in
+`bacnet-endpoint`, another crate.
 
 ### 4.2 Fields, defaults and checks
 
@@ -560,7 +561,7 @@ details settled in the build:
 - `apply_segmentation` (`endpoint/identity.rs`) replaces whatever segment
   timeout a client's settings held and keeps every other setting as it is:
   the identity's when the Device segments, none when it does not
-  (`without_segment_timeout`, hidden from the docs beside
+  (`without_segment_timeout`, in `bacnet_types::host` beside
   `segment_timeout_is_set`, both gone with the second holder in 14a). The
   two-holder refusal is made at the
   session's start, before the identity is prepared, so a refused session
