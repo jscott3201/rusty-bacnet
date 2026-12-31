@@ -1274,7 +1274,12 @@ broadcast. A send to an `ip:port` names no one of the router's networks: it
 raises `BacnetError`. A request to a
 network the router doesn't know yet raises `BacnetTransportError` with errno
 `ENETUNREACH`, and the router starts looking for it; once the route is
-learned, a retry goes. Audit bindings name a Device the same way: an
+learned, a retry goes. If one port of the running router has failed for good,
+a send to that port's network raises `BacnetTransportError` with errno
+`ENETDOWN` and names the network (#2875): the other ports still work, and only
+a new router brings that one back. `BacnetStateError` means that the router
+itself is closed, or that none of its ports is left, though no one closed it.
+Audit bindings name a Device the same way: an
 `audit_device_bindings` address is a `RoutedTarget` or
 `"network:0xMAC"` text, and another one, or an `audit_recipient` that is an
 address, raises `ValueError`.
@@ -8471,7 +8476,7 @@ All BACnet errors are raised as Python exceptions:
 | `BacnetReadBackError` | The device acknowledged a `relinquish`, which took effect, but the read after it failed; `written` is the relinquish and `__cause__` the read's error. Not a `BacnetTimeoutError` |
 | `BacnetNoPriorityArrayError` | A `BacnetProtocolError` (PROPERTY / UNKNOWN_PROPERTY): the device says the object has no Priority_Array. `object_id` is the object, and `written` the NULL a `relinquish` sent first (None from `priority_array`) |
 | `BacnetScPortError` | A step on a BACnet/SC port's certificates failed (#2852); its subclasses say what the step did: `BacnetNotScPortError` and `BacnetNoCertificateFilesError` (not such a port), `BacnetOtherDeviceError` and `BacnetCertificateUnsendableError` (nothing sent), `BacnetFileEmptiedError` (the File empty), `BacnetFileMayBeEmptyError` (not known; `emptied` says whether File_Size 0 was confirmed), `BacnetVerdictUnreadError` (the verdict's read failed) and `BacnetScPortRefusedError` (the application's own call refused; `reason` says why). `__cause__` is the request's own error. Not a `BacnetTimeoutError` (see [A BACnet/SC port's certificates](#a-bacnetsc-ports-certificates)) |
-| `BacnetTransportError` | A socket or I/O failure: a bind or listen that fails (B/IP, B/IPv6, `ScHub.start`), a failed SC dial. Also an `OSError` |
+| `BacnetTransportError` | A socket or I/O failure: a bind or listen that fails (B/IP, B/IPv6, `ScHub.start`), a failed SC dial, a router-application client's send to a network whose router port is down (#2875). Also an `OSError` |
 | `BacnetStateError` | A call refused for the state its component was in (#1833): a client, server, endpoint, router or hub called before its start, while or after it stops, or started twice (#2819); a send on a transport that isn't started or has stopped, a router-application client's router closed, a channel closed under the call, a BACnet/SC node whose hub isn't connected. Nothing was done, and the link didn't fail. Also a `RuntimeError`. `state` is `"not_running"` (not started, or stopped and able to start again), `"closed"` (stopped for good), `"stopping"` (a stop under way, a stop that failed and awaits another `stop()`, or an abort waiting for it), `"already_started"` (a second start, or a change only a component not started yet takes, such as adding objects) or `"not_connected"`. A request that went out before the client or its link stopped under it raises `BacnetError` instead, whose message says the device may have carried it out (a `write_bdt` or `delete_fdt_entry` may have changed the table) |
 | `BacnetRouterCloseError` | A `BACnetRouter`'s cleanup failed; `failures` holds a tuple of `RouterCleanupFailure` records (see [B/IP router](#bip-router)) |
 

@@ -113,13 +113,17 @@ pub(super) struct Workers {
     pub senders: Vec<(u16, JoinHandle<Vec<RouterStopFailure>>)>,
     pub aging: JoinHandle<()>,
     pub limits: Vec<JoinHandle<()>>,
+    /// Set before anything else a stop does, so a send that meets a queue
+    /// the stop closed finds it set
+    /// ([`Outputs::stopping`](super::dispatch::Outputs::stopping), #2875).
     pub stop_senders: watch::Sender<bool>,
 }
 
 impl Workers {
     async fn stop(mut self) -> Result<(), RouterStopError> {
         // Signal every sender before awaiting any worker, so a pending send
-        // cannot block another port's cleanup.
+        // cannot block another port's cleanup, and before any queue closes
+        // (see `stop_senders`).
         self.stop_senders.send_replace(true);
         for task in &self.dispatch {
             task.abort();

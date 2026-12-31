@@ -250,6 +250,7 @@ impl Harness {
             send_txs: self.txs.clone(),
             local_tx: self.local_tx.clone(),
             local_control: LocalControl::new(control, Arc::new(AtomicU64::new(0))),
+            stop_signal: tokio::sync::watch::channel(false).1,
         });
         self.ports = (0..self.networks.len())
             .map(|port| PortDispatch {
