@@ -355,7 +355,8 @@ class LifetimeTests(Lab):
 
     async def device_restarts(self) -> None:
         """The device restarts, once the watch knows the time of its last one:
-        it reads that after the points' subscriptions."""
+        it reads that by itself after the points' subscriptions, or the first
+        poll."""
         await until(lambda: self.relay.restarts_read > 0, what="the first restart time")
         self.relay.restarts += 1
 
@@ -457,24 +458,21 @@ class LifetimeTests(Lab):
             self.assertEqual(self.relay.restarts_read, 0)
 
     async def test_polls_by_read_property_find_no_restart(self) -> None:
-        # Nor does the first call: until then the watch has no time to compare
-        # with.
+        # The restart time is read by itself once, after the first poll. So the
+        # first call finds a restart that no poll did.
         self.relay.refuse_rpm = True
         self.relay.restarts = 7
         async with client() as c:
             dev = await c.device(self.address)
             watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.device_restarts()
             await self.polls(READ_PROPERTY)
-            self.relay.restarts += 1
-            await self.polls(READ_PROPERTY)
-            self.assertEqual(self.relay.restarts_read, 0)
+            self.assertEqual(self.relay.restarts_read, 1)
+            called = time.time()
             await watch.read_again()
-            await until(lambda: self.relay.restarts_read == 1)
-            await self.polls(READ_PROPERTY)
-            await watch.read_again()
-            asked = time.time()
-            update = await next_where(watch, lambda update: (update.timestamp or 0) >= asked)
-            self.assertIsNone(update.restarted)
+            update = await next_where(watch, lambda update: update.restarted is not None)
+            self.assertEqual((update.restarted.count, update.restarted.told_by), (1, "poll"))
+            self.assertGreaterEqual(update.restarted.timestamp, called)
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:
