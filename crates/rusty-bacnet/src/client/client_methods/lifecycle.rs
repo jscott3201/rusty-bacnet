@@ -180,6 +180,7 @@ impl BACnetClient {
         let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         Ok(Self {
             inner: Arc::new(state::ClientState::default()),
+            table_reads: Default::default(),
             transport_type: transport.to_string(),
             interface,
             port,

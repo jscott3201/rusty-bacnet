@@ -408,7 +408,7 @@ async fn admitted<G>(inner: &ClientInner, guard: impl Future<Output = G>) -> PyR
     }
 }
 
-fn not_started(inner: &ClientInner) -> pyo3::PyErr {
+pub(super) fn not_started(inner: &ClientInner) -> pyo3::PyErr {
     match inner.owner {
         // Its endpoint started it; once stopped it is done (#2617).
         Owner::Endpoint => lifecycle_error(

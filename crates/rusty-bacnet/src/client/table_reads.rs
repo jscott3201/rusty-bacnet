@@ -1,4 +1,4 @@
-//! The BBMD table reads a `BipEndpoint` has started (#2612).
+//! The BBMD table reads a `BACnetClient` has started (#2612, #3192).
 //!
 //! Cancelling a read's asyncio future aborts its Rust task, but the task
 //! drops its request later, on a runtime thread, and asyncio runs the
@@ -8,8 +8,8 @@
 //! kept here, by table and BBMD, until its done callback forgets it, and a
 //! new read first gives up and forgets each kept read whose future is done
 //! or whose event loop is closed, so it can never complete. A read whose
-//! future isn't done is still wanted, and a second one beside it is refused
-//! as `BACnetClient`'s is.
+//! future isn't done is still wanted, and a second one beside it is
+//! refused.
 //!
 //! The done callbacks reach the kept reads through a [`Weak`]: a future
 //! that never completes holds its callback, and the callback must not keep
@@ -24,11 +24,11 @@ use pyo3::intern;
 use pyo3::prelude::*;
 
 /// Which table a read reads, and the BBMD's B/IP MAC.
-pub(super) type TableKey = (Table, [u8; 6]);
+pub(crate) type TableKey = (Table, [u8; 6]);
 
-/// The two tables an endpoint reads.
+/// The two tables a client reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Table {
+pub(crate) enum Table {
     Bdt,
     Fdt,
 }
@@ -63,16 +63,16 @@ fn lock(reads: &Mutex<Reads>) -> MutexGuard<'_, Reads> {
     reads.locked()
 }
 
-/// The reads one endpoint has started; clones share them.
+/// The reads one client has started; clones share them.
 #[derive(Clone, Default)]
-pub(super) struct TableReads(Arc<Mutex<Reads>>);
+pub(crate) struct TableReads(Arc<Mutex<Reads>>);
 
 impl TableReads {
     /// Number a new read, first giving up and forgetting every kept read
     /// whose future is done, cancelled most often, or can't complete
     /// because its event loop is closed. Python runs with the lock released,
     /// and the forgotten reads are dropped after it.
-    pub(super) fn begin(&self, py: Python<'_>) -> PyResult<(u64, BvlcGiveUp)> {
+    pub(crate) fn begin(&self, py: Python<'_>) -> PyResult<(u64, BvlcGiveUp)> {
         let kept: Vec<(TableKey, u64, Py<PyAny>)> = lock(&self.0)
             .started
             .iter()
@@ -110,7 +110,7 @@ impl TableReads {
 
     /// Keep read `id` of `key` until its done callback, or a later
     /// [`begin`](Self::begin), forgets it.
-    pub(super) fn started(
+    pub(crate) fn started(
         &self,
         key: TableKey,
         id: u64,
@@ -127,7 +127,7 @@ impl TableReads {
 
     /// What read `id`'s done callback runs: give it up, if it still runs,
     /// and forget it.
-    pub(super) fn on_done(
+    pub(crate) fn on_done(
         &self,
         key: TableKey,
         id: u64,

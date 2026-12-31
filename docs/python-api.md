@@ -2677,11 +2677,21 @@ raises `BacnetBvlcNakError` with the code in `result_code`; no answer raises
 `BacnetBvlcUnexpectedResponseError` with the `expected` and `got` BVLC
 function codes. A second request to the same peer while one is in flight is
 refused locally with `BacnetError`, as is any request on a non-B/IP client.
+A cancelled `read_bdt` or `read_fdt` gives its request up at once, so the same
+read can start again in the same turn of the event loop, and one left on an
+event loop that has closed holds up no later read (#3192).
 A bad address raises `ValueError` before anything is sent. A request made
 while the client's link is stopped raises `BacnetStateError`, with nothing
 sent; one the client's stop cuts off after it went out raises `BacnetError`
 whose message says the device may have carried it out, so after a cut-off
 `write_bdt` or `delete_fdt_entry` read the table again (#1833).
+
+On a `BACnetNode`, `node.client` has the same five, sent through the node's
+own socket beside its device's answers. A table read that the node's `close()`
+cuts off raises `BacnetStateError` with `state` `"not_running"`, as a read
+after the close does: a read changes nothing at the BBMD. A standalone
+client's `stop()` waits for a table read under way, up to its three seconds,
+and the read ends with its own result.
 
 ```python
 from rusty_bacnet import BacnetBvlcNakError, BacnetTimeoutError

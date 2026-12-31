@@ -4,17 +4,67 @@
 //! seconds for its answer; a failure raises what
 //! [`crate::errors::bvlc_exchange_err`] makes of it.
 
+use std::future::Future;
+
+use bacnet_transport::bip::{BvlcExchangeError, BvlcTableReader};
+use bacnet_transport::port::TransportPort;
+use bacnet_types::error::{Error, Lifecycle};
+
 use super::super::*;
-use crate::bip_options::{bdt_entry, bdt_row, parse_address};
+use crate::bip_options::{bdt_entry, bdt_row, bip_mac, fdt_rows, parse_address};
+use crate::client::state::{Owner, not_started};
+use crate::client::table_reads::{Table, TableKey};
 use crate::errors::bvlc_exchange_err;
 
-/// The six-octet B/IP MAC of `"ip"` or `"ip:port"`.
-fn bip_mac(text: &str, what: &str) -> PyResult<[u8; 6]> {
-    let address = parse_address(text, what)?;
-    let mut mac = [0u8; 6];
-    mac[..4].copy_from_slice(&address.ip().octets());
-    mac[4..].copy_from_slice(&address.port().to_be_bytes());
-    Ok(mac)
+/// A table read's failure on `inner`. A node's `close()` stops the link
+/// under a read, which then raises what a read after the close does (#2612),
+/// `BacnetStateError` with `state` `"not_running"` (#2819): the B/IP
+/// transport reports one refused before it went as not running, and one
+/// whose wait the stop dropped after it went as cut off (#1833). A read
+/// changes nothing at the BBMD, so neither has anything more to say. A
+/// standalone client's stop waits for its reads, so none is cut off.
+fn table_read_error(inner: &ClientInner, error: BvlcExchangeError) -> PyErr {
+    match &error {
+        BvlcExchangeError::Transport(
+            Error::State(Lifecycle::NotRunning, _) | Error::RequestCutOff { .. },
+        ) if inner.owner() == Owner::Node => not_started(inner),
+        _ => bvlc_exchange_err(error),
+    }
+}
+
+impl BACnetClient {
+    /// Start the read of `key`'s table that `read` sends, as an asyncio
+    /// future of what `rows` makes of its answer. A cancelled read gives its
+    /// request up before the same read starts again (#2612); see
+    /// [`table_reads`](crate::client::table_reads).
+    fn read_table<'py, F, R, T>(
+        &self,
+        py: Python<'py>,
+        key: TableKey,
+        read: impl FnOnce(BvlcTableReader) -> F + Send + 'static,
+        rows: impl FnOnce(R) -> PyResult<T> + Send + 'static,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        F: Future<Output = Result<R, BvlcExchangeError>> + Send + 'static,
+        R: Send + 'static,
+        T: for<'p> IntoPyObject<'p> + Send + 'static,
+    {
+        let (id, give_up) = self.table_reads.begin(py)?;
+        let inner = self.inner.clone();
+        let reads = give_up.clone();
+        let future = async move {
+            let client = started(&inner).await?;
+            let bip = client.transport().as_bip().map_err(to_py_err)?;
+            let table = read(bip.bvlc_table_reader().with_give_up(&reads))
+                .await
+                .map_err(|error| table_read_error(&inner, error))?;
+            rows(table)
+        };
+        let on_done = self.table_reads.on_done(key, id, give_up.clone());
+        let future = crate::py_async::future_into_py_on_done(py, future, on_done)?;
+        self.table_reads.started(key, id, &future, give_up);
+        Ok(future)
+    }
 }
 
 #[pymethods]
@@ -23,15 +73,12 @@ impl BACnetClient {
     /// `("ip:port", "mask")` rows.
     fn read_bdt<'py>(&self, py: Python<'py>, address: String) -> PyResult<Bound<'py, PyAny>> {
         let target = bip_mac(&address, "address")?;
-        let inner = self.inner.clone();
-        crate::py_async::future_into_py(py, async move {
-            let rows = started(&inner)
-                .await?
-                .read_bdt(&target)
-                .await
-                .map_err(bvlc_exchange_err)?;
-            Ok(rows.iter().map(bdt_row).collect::<Vec<_>>())
-        })
+        self.read_table(
+            py,
+            (Table::Bdt, target),
+            move |reader| async move { reader.read_bdt(&target).await },
+            |rows| Ok(rows.iter().map(bdt_row).collect::<Vec<_>>()),
+        )
     }
 
     /// Ask the BBMD at `address` to take `entries` (rows as `Bbmd(bdt=)`
@@ -65,26 +112,12 @@ impl BACnetClient {
     /// entry with `address` (`"ip:port"`), `ttl` and `seconds_remaining`.
     fn read_fdt<'py>(&self, py: Python<'py>, address: String) -> PyResult<Bound<'py, PyAny>> {
         let target = bip_mac(&address, "address")?;
-        let inner = self.inner.clone();
-        crate::py_async::future_into_py(py, async move {
-            let entries = started(&inner)
-                .await?
-                .read_fdt(&target)
-                .await
-                .map_err(bvlc_exchange_err)?;
-            crate::py_async::attach(|py| {
-                let list = pyo3::types::PyList::empty(py);
-                for entry in entries {
-                    let dict = PyDict::new(py);
-                    let at = std::net::SocketAddrV4::new(Ipv4Addr::from(entry.ip), entry.port);
-                    dict.set_item("address", at.to_string())?;
-                    dict.set_item("ttl", entry.ttl)?;
-                    dict.set_item("seconds_remaining", entry.seconds_remaining)?;
-                    list.append(dict)?;
-                }
-                Ok(list.into_any().unbind())
-            })
-        })
+        self.read_table(
+            py,
+            (Table::Fdt, target),
+            move |reader| async move { reader.read_fdt(&target).await },
+            |entries: Vec<_>| crate::py_async::attach(|py| fdt_rows(py, &entries)),
+        )
     }
 
     /// Ask the BBMD at `address` to delete the Foreign Device Table entry

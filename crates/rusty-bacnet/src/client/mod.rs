@@ -282,6 +282,8 @@ async fn send_who_has(
 #[pyclass(name = "BACnetClient", module = "rusty_bacnet")]
 pub struct BACnetClient {
     inner: ClientInner,
+    /// The BBMD table reads started on this client.
+    table_reads: table_reads::TableReads,
     transport_type: String,
     // BIP config
     interface: std::net::Ipv4Addr,
@@ -369,6 +371,7 @@ mod handles;
 mod routed;
 mod seated;
 mod state;
+pub(crate) mod table_reads;
 mod watches;
 
 pub(crate) use handles::DeviceTie;

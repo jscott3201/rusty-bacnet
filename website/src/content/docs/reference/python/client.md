@@ -1962,7 +1962,15 @@ own data only. Observation time is not certificate validation time.
 def read_bdt(self, address: str) -> Awaitable[list[tuple[str, str]]]
 ```
 
-Read a BBMD's Broadcast Distribution Table as `("ip:port", "mask")` rows.
+Read the Broadcast Distribution Table of the BBMD at `address`
+(`"ip"` or `"ip:port"`) as `("ip:port", "mask")` rows. A NAK
+raises BacnetBvlcNakError with its `result_code` (0x0020 from a
+node that is no BBMD), no answer within 3 seconds
+BacnetTimeoutError, and a bad address ValueError before I/O. The same
+read beside one still running is refused; a cancelled read gives its
+request up, so the same read can start again at once. On a node's
+client, a read that the node's `close()` cuts off raises
+BacnetStateError (`not_running`).
 
 ### BACnetClient.write_bdt
 
@@ -1986,7 +1994,9 @@ with `PropertyValue.bdt(rows)` instead (#2710).
 def read_fdt(self, address: str) -> Awaitable[list[FdtEntry]]
 ```
 
-Read a BBMD's Foreign Device Table.
+Read the Foreign Device Table of the BBMD at `address`, with
+the errors of `read_bdt`, whose cancelled reads also free their
+request at once.
 
 ### BACnetClient.delete_fdt_entry
 

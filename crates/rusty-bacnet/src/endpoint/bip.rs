@@ -181,7 +181,7 @@ pub struct PyBipEndpoint {
     frames: std::sync::Arc<crate::frames::FrameSubscriptions>,
     config: BipEndpointConfig,
     /// The BBMD table reads started, for `read_bdt` and `read_fdt` (#2612).
-    table_reads: super::table_reads::TableReads,
+    table_reads: crate::client::table_reads::TableReads,
 }
 
 impl PyBipEndpoint {
@@ -451,7 +451,7 @@ impl PyBipEndpoint {
         Ok(Self {
             lifecycle: Lifecycle::new().with_close_observer(move || observer.close()),
             frames,
-            table_reads: super::table_reads::TableReads::default(),
+            table_reads: crate::client::table_reads::TableReads::default(),
             config: BipEndpointConfig {
                 interface: interface_ip,
                 port,
@@ -727,7 +727,7 @@ impl PyBipEndpoint {
         let inner = self.lifecycle.session.clone();
         // A cancelled read gives its request up before the same read
         // starts again (#2612).
-        let key = (super::table_reads::Table::Bdt, target);
+        let key = (crate::client::table_reads::Table::Bdt, target);
         let (id, give_up) = self.table_reads.begin(py)?;
         let reads = give_up.clone();
         let read = async move {
@@ -756,7 +756,7 @@ impl PyBipEndpoint {
     fn read_fdt<'py>(&self, py: Python<'py>, address: String) -> PyResult<Bound<'py, PyAny>> {
         let target = crate::bip_options::bip_mac(&address, "address")?;
         let inner = self.lifecycle.session.clone();
-        let key = (super::table_reads::Table::Fdt, target);
+        let key = (crate::client::table_reads::Table::Fdt, target);
         let (id, give_up) = self.table_reads.begin(py)?;
         let reads = give_up.clone();
         let read = async move {

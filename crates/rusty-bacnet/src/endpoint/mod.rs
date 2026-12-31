@@ -18,7 +18,6 @@ mod common;
 mod mstp;
 mod sc;
 mod server_role;
-mod table_reads;
 
 pub(crate) use bip::PyBipEndpoint;
 pub(crate) use mstp::PyMstpEndpoint;

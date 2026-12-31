@@ -17,6 +17,7 @@ impl BACnetClient {
     pub(crate) fn seated(transport: &str, owner: state::Owner) -> Self {
         Self {
             inner: Arc::new(state::ClientState::seated(owner)),
+            table_reads: Default::default(),
             transport_type: transport.to_string(),
             interface: std::net::Ipv4Addr::UNSPECIFIED,
             port: 0,
