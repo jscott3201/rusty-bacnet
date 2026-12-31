@@ -96,10 +96,9 @@ pub fn handle_get_event_information_configured(
 
 /// [`handle_get_event_information_configured`] reading every object of the
 /// database instead of the ones its event index gives, and so with no
-/// object limit: the reference a host's tests hold the index to. Behind
-/// the `test-support` feature.
+/// object limit. A test hook, behind the `test-support` feature: the
+/// reference a host's tests hold the index to.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub fn handle_get_event_information_configured_reading_every_object(
     db: &ObjectDatabase,
     service_data: &[u8],

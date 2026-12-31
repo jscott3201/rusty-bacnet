@@ -490,7 +490,6 @@ impl CovTable {
     /// exhaustion through it and
     /// [`set_generation_for_test`](Self::set_generation_for_test).
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub fn generation_for_test(&self) -> u64 {
         self.generation
     }
@@ -498,7 +497,6 @@ impl CovTable {
     /// Make `generation` the last generation issued. A test hook, see
     /// [`generation_for_test`](Self::generation_for_test).
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub fn set_generation_for_test(&mut self, generation: u64) {
         self.generation = generation;
     }
