@@ -36,7 +36,7 @@ impl BACnetClient {
     /// Start the read of `key`'s table that `read` sends, as an asyncio
     /// future of what `rows` makes of its answer. A cancelled read gives its
     /// request up before the same read starts again (#2612); see
-    /// [`table_reads`](crate::client::table_reads).
+    /// [`table_reads`].
     fn read_table<'py, F, R, T>(
         &self,
         py: Python<'py>,
