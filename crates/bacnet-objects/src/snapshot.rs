@@ -22,7 +22,11 @@
 //!
 //! A backend that keeps two copies, as the log and Audit Log file backends
 //! keep two slots, gets the file backend's choice between them from
-//! [`log::newest`] and [`audit_log::newest`].
+//! [`log::newest`] and [`audit_log::newest`]. Those choose between whole
+//! images. A log that keeps a [`journal`] beside its slots is read with
+//! [`log::recover`] or [`audit_log::recover`], which also replay the
+//! journal; `audit_log::newest` refuses the image of such a log (version 5)
+//! as an unknown version, and `log::newest` cannot tell one.
 //!
 //! | Module | Snapshot | Tag | Versions read (written) | File backend |
 //! | --- | --- | --- | --- | --- |
