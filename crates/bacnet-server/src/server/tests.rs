@@ -712,7 +712,7 @@ async fn bip_builder_hands_its_wildcard_sharing_choice_to_the_transport() {
     server.stop().await.unwrap();
 }
 
-/// With port 0 the builder opens a port on its interface alone, and the
+/// With port 0 the builder opens a port on its interface address, and the
 /// server reports it (#3153).
 #[tokio::test]
 async fn bip_builder_shares_a_port_the_system_picks_by_address() {

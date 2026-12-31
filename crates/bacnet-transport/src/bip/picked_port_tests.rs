@@ -1,5 +1,5 @@
 //! A transport that shares its port by address and asks for port 0 (#3153):
-//! the OS picks the port, and only the interface address holds it.
+//! the OS picks the port, and unicast is taken on the interface address only.
 
 use super::*;
 use bacnet_test_support::bounded;
@@ -276,6 +276,26 @@ async fn a_start_gives_up_after_a_bounded_number_of_ports() {
     let node = started(transport).await;
     assert_ne!(node.address().port(), 0);
     node.transport.stop().await.unwrap();
+}
+
+/// Only a held port is tried elsewhere: a listener that can't bind for
+/// another reason ends the start on the first port, with its own error. The
+/// broadcast address is one no interface has, and no netmask is known to
+/// refuse it by. Linux only: elsewhere no listener binds that address.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_listener_refused_for_another_reason_is_not_retried() {
+    let ports = hold_the_next_listeners(0);
+    let broadcast = Ipv4Addr::new(198, 51, 100, 255);
+    let plan = on_any_port(Ipv4Addr::LOCALHOST, broadcast).bind_plan();
+    let refused = socket::bind(plan).err().expect("no interface has it");
+    assert_eq!(ports.take().len(), 1);
+    assert_eq!(refused.kind(), std::io::ErrorKind::AddrNotAvailable);
+    let shown = refused.to_string();
+    assert!(
+        shown.contains("could not bind the B/IP broadcast listener"),
+        "{shown}"
+    );
 }
 
 /// A requested port isn't swapped for another: its listener's refusal is the

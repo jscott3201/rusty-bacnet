@@ -2372,9 +2372,12 @@ several devices on one host share the port (#1538). It needs an explicit
 `interface`; `start()` fails otherwise, and another transport raises
 `ValueError`.
 
-With `port=0` the system picks a free port, and only the `interface` address
-holds it (#3153). So a simulated device in a test can listen on 127.0.0.1
-alone, and tests can run side by side without choosing ports:
+With `port=0` the system picks a free port, and the device takes unicast on
+its `interface` address only (#3153). On macOS and the BSDs the port is still
+open on every interface: the receive-only broadcast socket binds `0.0.0.0` on
+it, and a unicast that reaches it is dropped. So a simulated device in a test
+can answer on 127.0.0.1 alone, and tests can run side by side without choosing
+ports:
 
 ```python
 server = BACnetServer(

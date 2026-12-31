@@ -67,8 +67,9 @@ fn only_a_port_shared_on_request_opts_into_address_reuse() {
         not(any(target_os = "linux", target_os = "android"))
     ));
     assert_eq!(reuses(SocketRole::Address), macos_or_bsd);
-    // Nowhere on a port the OS picks, which it then picks free of wildcard
-    // sockets too (#3153).
+    // Nowhere on a port the OS picks (#3153): Linux, macOS and the BSDs then
+    // pick one that no wildcard socket holds. Whether Windows does isn't
+    // documented.
     assert!(!reuses(SocketRole::PickedAddress));
     assert!(reuses(SocketRole::BroadcastListener));
     assert!(!BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST).requested_port);

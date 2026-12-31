@@ -21,8 +21,8 @@
 //!   and needing an explicit interface: the socket binds
 //!   `interface:port`, so transports on different addresses of one host can
 //!   share one port, each getting only its own unicast (#1538). On port 0
-//!   the OS picks the port, and the transport holds it on its interface
-//!   address only ([`bind_picked_port`], #3153). Every send
+//!   the OS picks the port, one free on the interface address
+//!   ([`bind_picked_port`], #3153). Every send
 //!   leaves from that socket, so its source is the interface address. The
 //!   configured broadcast address must be the interface's subnet broadcast
 //!   or 255.255.255.255 (or, on a loopback interface, the interface itself,
@@ -251,12 +251,14 @@ impl super::BipTransport {
     /// (#1538). Off by default: the transport binds `0.0.0.0`. Call it before
     /// `start()`, which fails unless the interface is an explicit address.
     ///
-    /// With port 0 the OS picks the port, and the transport holds it on the
-    /// interface address only, not on every interface (#3153): its
+    /// With port 0 the OS picks the port, and the transport takes unicast on
+    /// the interface address only (#3153): its
     /// [`local_mac`](crate::port::TransportPort::local_mac) has the port once
-    /// it has started. When another socket holds that port where a broadcast
-    /// listener binds, the start tries other ports, 8 at most. A restart
-    /// binds the same port again.
+    /// it has started. On macOS and the BSDs the port is still open on every
+    /// interface: the receive-only broadcast listener binds `0.0.0.0` on it,
+    /// and the transport drops a unicast that reaches it. When another socket
+    /// holds that port where a broadcast listener binds, the start tries
+    /// other ports, 8 at most. A restart binds the same port again.
     ///
     /// In this mode every send leaves from the interface address. On Linux,
     /// macOS and the BSDs, broadcasts arrive on separate receive-only
@@ -545,8 +547,10 @@ pub(super) fn bind(plan: BindPlan) -> io::Result<BoundSockets> {
 ///
 /// On Linux a listener shares its address with any socket that also set
 /// `SO_REUSEADDR` there, so the port can be one that a transport sharing by
-/// address already has on another address. Both then hear the broadcasts to
-/// it, as two that asked for one port do.
+/// address already has on another address. When both addresses are on one
+/// interface, both transports then hear the broadcasts to it, as two that
+/// asked for one port do; on different interfaces each keeps only what
+/// arrived on its own.
 fn bind_picked_port(mut plan: BindPlan) -> io::Result<BoundSockets> {
     // The address sockets of the ports that failed, open until the start is
     // over, so the OS can't pick one of those ports again.

@@ -294,7 +294,7 @@ async fn bip_builder_shares_the_port_by_address_only_with_an_address() {
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
 }
 
-/// With port 0 the builder opens a port on its interface alone, and the
+/// With port 0 the builder opens a port on its interface address, and the
 /// client reports it (#3153).
 #[tokio::test]
 async fn bip_builder_shares_a_port_the_system_picks_by_address() {

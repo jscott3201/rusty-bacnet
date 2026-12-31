@@ -189,7 +189,7 @@ async fn bip_build_any_keeps_bbmd_policy_and_shared_address_validation() {
     }
 }
 
-/// Port 0 by address opens a port on the interface alone, which the client
+/// Port 0 by address opens a port on the interface address, which the client
 /// reports and sends from (#3153).
 #[tokio::test]
 async fn bip_builders_preserve_shared_address_and_broadcast_endpoint() {

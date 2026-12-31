@@ -238,9 +238,12 @@ impl PyBipEndpoint {
     ///     share_port_by_address: Keyword-only (default False). Bind the
     ///         interface address itself, so endpoints on other addresses of
     ///         this host can share the port; needs an explicit interface.
-    ///         With port 0 the endpoint opens a free port on that interface
-    ///         alone, which local_address() reports. Broadcasts and unicast
-    ///         are still handled in the order they arrived.
+    ///         With port 0 the endpoint opens a free port, which
+    ///         local_address() reports, and takes unicast on that interface
+    ///         address only; on macOS and the BSDs a receive-only broadcast
+    ///         socket still binds 0.0.0.0 on the port, and drops unicast.
+    ///         Broadcasts and unicast are still handled in the order they
+    ///         arrived.
     ///     share_wildcard_port: Keyword-only (default False). Share an
     ///         explicitly requested port with other sockets on this host
     ///         that bind it the same way. By default the endpoint claims

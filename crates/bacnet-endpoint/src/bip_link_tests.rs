@@ -39,7 +39,7 @@ async fn the_builder_shares_the_port_by_address_only_with_an_address() {
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
 }
 
-/// With port 0 the node opens a port on its interface alone, and reports it
+/// With port 0 the node opens a port on its interface address, and reports it
 /// (#3153).
 #[tokio::test]
 async fn the_builder_shares_a_port_the_system_picks_by_address() {

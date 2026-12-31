@@ -1,5 +1,5 @@
 """share_port_by_address: devices on two addresses of one host share a port (#1538),
-and port 0 opens one on the interface address alone (#3153)."""
+and port 0 opens one the system picks (#3153)."""
 import asyncio
 import socket
 import sys
@@ -49,7 +49,7 @@ class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
                     self.assertRaisesRegex(Exception, "explicit interface address"):
                 await asyncio.wait_for(start(), 10)
 
-    async def test_port_zero_opens_a_port_on_the_interface_alone(self):
+    async def test_port_zero_opens_a_port_on_the_interface_address(self):
         # Each owner gets a port of its own and reports it, and a client on
         # port 0 reads through it. A loopback interface may name itself as
         # its broadcast address.
