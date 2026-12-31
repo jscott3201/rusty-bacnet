@@ -201,8 +201,6 @@ async fn the_line_under_the_table_names_a_row_that_restarted() {
     assert!(is_cov(&sources[0]) && !is_cov(&sources[1]), "{sources:?}");
     let before = watch_screen(&mut site, 80, 24);
     assert!(!before.contains("noticed"), "{before}");
-    // Polled by ReadProperty, the first announcement only teaches its time.
-    site.hub.announce(&SECOND_MAC, SECOND);
     site.run_for(Duration::from_secs(120)).await;
     restart(&site, &LAB_MAC, LAB);
     restart(&site, &SECOND_MAC, SECOND);
@@ -269,9 +267,6 @@ async fn a_device_given_up_in_the_tick_of_its_restart_leaves_the_notice() {
     // It says that it is device 100, asked after an announcement of another.
     site.hub.quirks(&LAB_MAC, |quirks| quirks.nameless = false);
     site.hub.announce(&LAB_MAC, OTHER.into());
-    site.run_for(Duration::from_secs(700)).await;
-    // Polled by ReadProperty, the first announcement only teaches its time.
-    site.hub.announce(&LAB_MAC, LAB);
     site.run_for(Duration::from_secs(700)).await;
     let times = |site: &Site| {
         let service = ConfirmedServiceChoice::READ_PROPERTY;

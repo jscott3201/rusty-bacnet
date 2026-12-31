@@ -542,11 +542,11 @@ impl WatchControl {
     /// is read alone once the wait since the last such read is over, 60 s at
     /// first and longer while the time stays the same, up to the lifetime. But
     /// a device is asked once an hour, and no call has it asked sooner, if it
-    /// answered the time with an error, if it fails a request that has the time
-    /// in it or finds it too large, but answers the same without it, or if it
-    /// left two requests for the time in a row unanswered, whether they had
-    /// other values in them or not. One that had is enough if the device never
-    /// gave the time in a poll.
+    /// answered the time of its own Device object with an error, if it fails a
+    /// request that has the time in it or finds it too large, but answers the
+    /// same without it, or if it left two requests for the time in a row
+    /// unanswered, whether they had other values in them or not. One poll that
+    /// no call asked for is enough if the device never gave the time in one.
     ///
     /// Hubs of one client share nothing of what they find: if another hub, or
     /// anything else, saw the device restart, call this here for a watch that

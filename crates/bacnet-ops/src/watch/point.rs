@@ -171,15 +171,13 @@ pub struct Moved {
 /// subscribed, a restart that it doesn't announce isn't found until such a
 /// call, though the points are subscribed again at their renewal.
 /// [`check_every`](super::WatchSettings::check_every) finds it too, but not for
-/// a device whose polls don't ask. With every point of such a device polled the
-/// hub knows no time to compare with until the first of these cues: that one
-/// only teaches it.
+/// a device whose polls don't give the time.
 ///
-/// A device that takes ReadPropertyMultiple but refuses to say which device it
-/// is, watched by its address alone, refuses the time in the same request. For
-/// an hour after that no cue has it read, so a restart that it announces may be
-/// told up to an hour late. That is so once any of its points is polled or
-/// checked, or `read_again` was called.
+/// A device that takes ReadPropertyMultiple may refuse to say which device it
+/// is. Watched by its address alone, its polls don't give the time (#3343): a
+/// restart that it announces is told at once, but one that nothing announces
+/// only after such a call. Name its instance ([`Binding::Exactly`]) to have the
+/// polls find that too.
 ///
 /// A device whose first request of a poll fits only without the time is asked
 /// for it once an hour, and for no cue. So its restarts are told up to an hour
@@ -192,7 +190,9 @@ pub struct Moved {
 /// changes. After those the hub tells nothing, and subscribes nothing again
 /// before its renewal, whether the device announces itself or not, until two
 /// readings an hour apart agree. A device that corrects its restart time once
-/// its clock was set gives one too many.
+/// its clock was set gives one too many. Two units with the same instance
+/// at one address, a fault of the installation, can't be told apart: each change
+/// between them is taken for a restart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Restarted {
     /// How many restarts the hub has taken for the point, this one included:

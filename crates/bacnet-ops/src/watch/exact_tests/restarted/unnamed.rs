@@ -1,0 +1,142 @@
+//! A device that takes ReadPropertyMultiple and doesn't say which device it is
+//! (#3343): the error that a poll has for its time, asked of the wildcard
+//! instance as the question is, says nothing of the time.
+
+use super::super::super::test_cases::by_case;
+use super::calls::read_again;
+use super::cues::{alone, are_about};
+use super::*;
+
+const HOUR: u64 = 3600;
+
+/// How the points are watched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Polled,
+    Subscribed,
+    /// And read each 30 s.
+    Checked,
+    /// One of the two, and the other is polled.
+    Both,
+}
+
+impl Way {
+    const ALL: [Self; 4] = [Self::Polled, Self::Subscribed, Self::Checked, Self::Both];
+
+    fn options(self) -> WatchOptions {
+        match self {
+            Self::Polled => polls(),
+            Self::Subscribed => options(),
+            Self::Checked => WatchOptions {
+                check_every: Some(Duration::from_secs(30)),
+                ..options()
+            },
+            Self::Both => WatchOptions {
+                max_subscriptions: Some(1),
+                ..options()
+            },
+        }
+    }
+}
+
+/// What tells the hub to look.
+#[derive(Debug, Clone, Copy)]
+enum Cue {
+    Says(Says),
+    Call,
+}
+
+/// Acceptance: the device restarts after each of these waits, in seconds, with
+/// its `cue`, and each restart is told: within the spread of an announcement, or
+/// at once for a call. The polls ask again which device it is once an hour, and
+/// it refuses them the time beside that.
+async fn each_restart_is_told_at_once((cue, waits): (Cue, &[u64])) {
+    for way in Way::ALL {
+        let what = format!("{way:?}, {cue:?}");
+        let unit = booted(1).with(|unit| (unit.unnamed, unit.steady) = (true, true));
+        let bench = Bench::start(vec![unit], Some(N), way.options()).await;
+        bench.renews_together();
+        let begun = Instant::now();
+        let mut told = Told::new(&bench, By::Address, 2);
+        for (count, wait) in (1..).zip(waits) {
+            told.after(*wait).await;
+            bench.world(restart);
+            let soon = match cue {
+                Cue::Says(says) => {
+                    says.send(&bench);
+                    12
+                }
+                Cue::Call => {
+                    read_again(&told);
+                    1
+                }
+            };
+            told.after(soon).await;
+            assert_eq!(told.restarts()[&1].len() as u64, count, "{what}");
+            told.all_told(2, count);
+        }
+        let polls = bench.sent(begun).into_iter().filter(|went| went.timed);
+        let hours = usize::try_from(begun.elapsed().as_secs() / HOUR).unwrap();
+        assert!(polls.count() <= hours + 1, "{what}");
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+/// Twelve, ten minutes apart.
+const OFTEN: &[u64] = &[600; 12];
+/// By whenever the question went last.
+const SELDOM: &[u64] = &[3000, 3700, 5400];
+
+const CASES: [(Cue, &[u64]); 6] = [
+    (Cue::Says(Says::IAm), OFTEN),
+    (Cue::Says(Says::Restarted), OFTEN),
+    (Cue::Call, OFTEN),
+    (Cue::Says(Says::IAm), SELDOM),
+    (Cue::Says(Says::Restarted), SELDOM),
+    (Cue::Call, SELDOM),
+];
+
+by_case!(each_restart_is_told_at_once in CASES:
+    announced,
+    notified,
+    called,
+    announced_seldom,
+    notified_seldom,
+    called_seldom,
+);
+
+/// Acceptance: one that has no such property either is asked for it alone once
+/// an hour and no more, whatever says that it restarted.
+async fn without_the_property_it_is_asked_once_an_hour(way: Way) {
+    for cues in [false, true] {
+        let unit = Unit::new(N).with(|unit| (unit.unnamed, unit.steady) = (true, true));
+        let bench = Bench::start(vec![unit], Some(N), way.options()).await;
+        bench.renews_together();
+        let from = Instant::now();
+        let mut told = Told::new(&bench, By::Address, 2);
+        for _ in 0..30 {
+            if cues {
+                bench.announce(N);
+            }
+            told.after(360).await;
+        }
+        // Before the first cue: with the first subscription, or poll.
+        let first = if way == Way::Polled { 10 } else { 0 };
+        let hourly = [first, first + HOUR, first + 2 * HOUR];
+        let expected = if cues { &hourly[..] } else { &hourly[..1] };
+        let what = format!("{way:?}, cues: {cues}");
+        are_about(&alone(&bench, from), expected, &what);
+        drop(told);
+        bench.stop().await;
+    }
+}
+
+const WAYS: [Way; 4] = Way::ALL;
+
+by_case!(without_the_property_it_is_asked_once_an_hour in WAYS:
+    polled,
+    subscribed,
+    checked,
+    both,
+);

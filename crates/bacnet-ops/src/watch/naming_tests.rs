@@ -62,12 +62,12 @@ async fn a_restart_read_of_a_forged_instance_names_nothing_other_error() {
 #[tokio::test(start_paused = true)]
 async fn a_missing_device_object_leaves_restart_detection_on() {
     let lab = Lab::start(WatchOptions::default()).await;
+    *lab.quirks.restart_time.lock().unwrap() = Some(1);
     lab.announce(LAB + 1);
     settle().await;
     let lease = subscribed(&lab).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(lease.shared.confirmed(), Some(LAB));
-    *lab.quirks.restart_time.lock().unwrap() = Some(1);
     lab.announce(LAB);
     tokio::time::sleep(Duration::from_secs(20)).await;
     tokio::time::sleep(Duration::from_secs(301)).await;
@@ -253,12 +253,12 @@ async fn a_wildcard_refuser_on_a_forged_row_is_repointed_own_identifier() {
 async fn a_forged_instances_missing_restart_time_leaves_detection_on() {
     let lab = Lab::start(WatchOptions::default()).await;
     lab.quirks.deny_missing.store(true, Ordering::Relaxed);
+    *lab.quirks.restart_time.lock().unwrap() = Some(1);
     lab.announce(LAB + 1);
     settle().await;
     let lease = subscribed(&lab).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(lease.shared.confirmed(), Some(LAB));
-    *lab.quirks.restart_time.lock().unwrap() = Some(1);
     lab.announce(LAB);
     tokio::time::sleep(Duration::from_secs(321)).await;
     *lab.quirks.restart_time.lock().unwrap() = Some(2);

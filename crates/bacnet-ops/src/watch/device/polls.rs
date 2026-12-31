@@ -63,6 +63,7 @@ use tokio::time::Instant;
 
 use super::super::Why;
 use super::super::hub::{MISSING, Phase, Source};
+use super::super::jobs::time::InPoll;
 use super::super::jobs::{self, IDENTITY_ROW, Polled};
 use super::super::options::WatchOptions;
 use super::super::sample::Via;
@@ -129,7 +130,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// last check disagreed is read again without waiting for its next, but
     /// not before a notification of what that read found has had a poll
     /// interval to come.
-    fn check_due(&self, row: &Row) -> Option<Instant> {
+    pub(super) fn check_due(&self, row: &Row) -> Option<Instant> {
         check_due(&self.inner.options, row)
     }
 
@@ -282,7 +283,8 @@ impl<T: TransportPort + 'static> Device<T> {
         let every = self.inner.options.poll_every;
         self.schedule.ended(now, every);
         let unreachable = polled.unreachable();
-        if (!polled.rows.is_empty() || polled.answered.is_some()) && unproven.is_none() {
+        let answered = (!polled.rows.is_empty() || polled.answered.is_some()) && unproven.is_none();
+        if answered {
             self.answered();
         }
         let found = polled.found.take();
@@ -316,6 +318,7 @@ impl<T: TransportPort + 'static> Device<T> {
         // Before the values, so that a point has one update of both.
         let device = self.slot.exact.or(polled.answered);
         let is_there = there.filter(|there| !there || unproven.is_none());
+        let unfit = polled.time == InPoll::Unfit;
         self.time_polled(std::mem::take(&mut polled.time), device, is_there);
         let seq = &self.inner.registry.seq;
         let Polled {
@@ -403,6 +406,8 @@ impl<T: TransportPort + 'static> Device<T> {
             && let Some(error) = stopped
         {
             self.went_silent(&error);
+        } else if answered && there == Some(true) {
+            self.time_unlearnt(unfit);
         }
     }
 

@@ -9,10 +9,24 @@
 //! a device that restarts while it is away is told of once it is back.
 //!
 //! The time is asked for in each poll that says which device answers
-//! ([`asked`]). It is read alone once when the points are first subscribed,
-//! and after a cue where no poll asks for it soon ([`cues`]). A read finding
-//! no such Device object learns nothing, and asks the device its name. A
-//! restart notification's own time isn't taken.
+//! ([`asked`]). It is read alone once when the points are first subscribed.
+//! With none subscribed, and where the polls lack it, it is read alone once in
+//! the gap after the first that is answered (#3343), so that the first restart
+//! that is announced is told too. After that it is read alone for a cue, where
+//! no poll asks for it soon ([`cues`]). A read finding no such Device object
+//! learns nothing, and asks the device its name. A restart notification's own
+//! time isn't taken.
+//!
+//! A device that takes ReadPropertyMultiple and doesn't say which it is, and
+//! that is watched by its address alone, gives the time in no poll. So a restart
+//! that it doesn't announce is found by a call only. A poll could ask for the
+//! time of the instance that it is known by, but nothing in the answer would
+//! prove whose that is. That is what watching an instance at an address is for
+//! ([`exact`](super::exact)).
+//!
+//! As the time is kept for each instance, units of different ones that answer
+//! in turn at an address tell of no restart. Two of the same instance can't be
+//! told apart: each change between them is a restart.
 //!
 //! A following point takes the time along as its device moves, so a restart on
 //! the way is told as the device is first asked where it is then. Where other
@@ -55,9 +69,11 @@ use reading::Reading;
 pub(super) struct Restarts {
     /// The time of each instance that points name here.
     known: BTreeMap<u32, Known>,
-    /// It was asked for at the first subscription since the points were last
-    /// given up, or read since.
+    /// It was read since the points were last given up, or asked for alone:
+    /// at the first subscription, or after the first poll without it.
     learnt: bool,
+    /// That is still to go, in the gap after a poll.
+    first: bool,
     /// How the device answers for it.
     answers: Answers,
     /// What has it read alone.
@@ -116,6 +132,20 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
+    /// A poll was answered and is taken in. If it left the time unknown, and
+    /// the next will too, that is read alone once, in the gap after it, for the
+    /// first restart to be told from it (#3343). A cue that waits has it read as
+    /// well. Left out, it waits for the hourly read, but not where the poll was
+    /// only `unfit` with it: the device may give it alone.
+    pub(super) fn time_unlearnt(&mut self, unfit: bool) {
+        let Restarts { answers, cues, .. } = &self.restarts;
+        let goes = unfit || (answers.serve_cues() && !cues.any());
+        let unknown = !self.restarts.learnt && self.watched().is_some();
+        if goes && unknown && !self.asks_time_soon(Instant::now()) {
+            (self.restarts.learnt, self.restarts.first) = (true, true);
+        }
+    }
+
     /// Some of the points were given up for another device, or for the move
     /// of theirs. With the last of them goes what the device was to be asked
     /// or to be subscribed for, but not the time it last gave.
@@ -159,8 +189,8 @@ impl<T: TransportPort + 'static> Device<T> {
     /// What came of reading device `instance`'s Time_Of_Device_Restart alone,
     /// as `told_by` made the hub look, and what the probes after found if
     /// nothing came. A read finding no such Device object learns nothing, and
-    /// asks the device its name; one finding no such property is kept only for
-    /// an instance an answer named.
+    /// asks the device its name. One finding no such property, of an instance
+    /// that no answer named, says so of that instance only.
     pub(super) fn timed(
         &mut self,
         (instance, told_by): (u32, ToldBy),
@@ -168,6 +198,7 @@ impl<T: TransportPort + 'static> Device<T> {
         probed: Option<Probed<u32>>,
     ) {
         self.restarts.cues.read();
+        self.restarts.first = false;
         if matches!(time, Restart::NoDevice | Restart::Absent | Restart::At(_)) {
             self.restarts.cues.served();
         }
@@ -180,13 +211,19 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             Restart::NoDevice => self.name_device(),
             // Of an instance no answer named (a forged row's, say): it may
-            // not be the device's, so it doesn't turn restart reads off.
-            Restart::Absent if self.known() != Some(instance) => {}
+            // not be the device's, so only its own reads are off.
+            Restart::Absent if self.known() != Some(instance) => {
+                self.restarts.answers.refused_by(instance);
+            }
             Restart::Absent => self.restarts.answers.refused(),
             Restart::At(raw) => {
                 self.restarts.answers.given(false);
                 self.took_time(instance, &raw, told_by);
             }
+        }
+        // The device named itself another meanwhile: that one's isn't known.
+        if self.watched().is_some_and(|watched| watched != instance) {
+            self.restarts.cues.own();
         }
     }
 
@@ -229,7 +266,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let now = Reading::of(raw);
         let names = |row: &Row| row.shared.identity() == Some(instance);
         let restarts = &mut self.restarts;
-        restarts.learnt = true;
+        (restarts.learnt, restarts.first) = (true, false);
         // As many as the points name, whatever the device calls itself.
         let rows = &self.rows;
         restarts.known.retain(|known, _| {

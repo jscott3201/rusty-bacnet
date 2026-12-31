@@ -16,9 +16,11 @@ use crate::watch::{Restarted, State, ToldBy, Update, Via, Watch};
 
 mod calls;
 mod cues;
+mod learnt;
 mod moving;
 mod polled;
 mod refused;
+mod unnamed;
 
 /// What the points name of their device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,6 +423,55 @@ async fn a_restart_while_another_device_was_there_is_told_when_it_is_back() {
         assert_eq!(restarted.at, BACnetTimeStamp::SequenceNumber(2), "{by:?}");
         drop(told);
         bench.stop().await;
+    }
+}
+
+/// Acceptance: two devices answer in turn at the address, 20 s each, and the
+/// points name that alone. Each has a time of its own, and neither restarts:
+/// no point is told of any in an hour, whether the devices give the time in
+/// polls or alone, and whether they announce themselves or not.
+#[tokio::test(start_paused = true)]
+async fn two_devices_in_turn_at_an_address_tell_of_no_restart() {
+    let kinds = [
+        (Rpm::Takes, false),
+        (Rpm::Takes, true),
+        (Rpm::Refuses, false),
+    ];
+    for (rpm, unnamed) in kinds {
+        for announce in [false, true] {
+            let what = format!("{rpm:?}, unnamed: {unnamed}, announce: {announce}");
+            let other = Unit::new(OTHER).with(|unit| unit.restarted = Some(Since::Number(7)));
+            let units = [booted(1), other].map(|unit| {
+                unit.with(|unit| (unit.rpm, unit.unnamed, unit.steady) = (rpm, unnamed, true))
+            });
+            let every = WatchOptions {
+                poll_every: Duration::from_secs(5),
+                poll_floor: Duration::from_secs(1),
+                ..polls()
+            };
+            let bench = Bench::start(units.to_vec(), Some(N), every).await;
+            let from = Instant::now();
+            let mut told = Told::new(&bench, By::Address, 2);
+            for there in [N, OTHER].repeat(90) {
+                bench.world(|world| world.put(Some(there)));
+                if announce {
+                    bench.announce(there);
+                }
+                told.after(20).await;
+            }
+            assert_eq!(told.all_told(2, 0), None, "{what}");
+            // Where neither polls nor the devices name the second one, it is
+            // asked for nothing by its instance.
+            let sent = bench.sent(from);
+            let gave = |of| {
+                let mut sent = sent.iter().filter(|went| went.to == Some(of));
+                sent.any(|went| went.timed || went.asks.is_time())
+            };
+            let named = announce || (rpm == Rpm::Takes && !unnamed);
+            assert_eq!((gave(N), gave(OTHER)), (true, named), "{what}");
+            drop(told);
+            bench.stop().await;
+        }
     }
 }
 
