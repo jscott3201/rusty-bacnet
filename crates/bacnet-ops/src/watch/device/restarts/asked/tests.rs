@@ -57,7 +57,7 @@ async fn what_brings_the_time_back_is_what_kept_it_out() {
 async fn a_poll_that_a_call_had_go_counts_as_a_read_alone_if_none_had_the_time() {
     use Answers as A;
     type Loss = fn(&mut Answers);
-    let losses: [Loss; 3] = [A::lost_in_poll, A::lost_in_call, A::lost_alone];
+    let losses: [Loss; 3] = [A::lost_in_poll, A::lost_beside, A::lost_alone];
     for polled in [false, true] {
         for (nth, first) in losses.into_iter().enumerate() {
             let mut answers = Answers::default();
@@ -76,7 +76,7 @@ async fn a_poll_that_a_call_had_go_counts_as_a_read_alone_if_none_had_the_time()
                 let mut again = Answers { ..answers };
                 again.given(true);
                 assert!(again.rides(), "{what}");
-                again.lost_in_call();
+                again.lost_beside();
                 assert!(again.serve_cues(), "{what}: the first in a row anew");
             }
         }

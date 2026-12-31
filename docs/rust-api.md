@@ -16193,10 +16193,12 @@ reading only teaches the time.
   one, and after two in a row if it did. If it never answered one, a request
   that only a call had go counts there as a read of the time alone does: the
   device is asked once an hour after two in a row that are lost, and after the
-  first its polls are without the time for an hour. Where the same request fails
-  without the time too, as for a point that the device no longer has, the time
-  isn't why: the polls go without it until the first request of one is answered
-  whole, and it is read alone after a cue meanwhile.
+  first its polls are without the time for an hour. So does any request to a
+  device that refused to say which it is the last time, watched by its address.
+  Where the same request fails without the time too, as for a point that the
+  device no longer has, the time isn't why: the polls go without it until the
+  first request of one is answered whole, and it is read alone after a cue
+  meanwhile.
 - **Not without a cue.** Where every point of a device is subscribed and
   `check_every` isn't set, no such poll goes. If the device restarts and sends
   neither an I-Am nor a restart notification, the hub tells nothing until one of

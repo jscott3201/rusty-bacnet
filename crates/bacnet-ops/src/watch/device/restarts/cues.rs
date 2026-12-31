@@ -25,9 +25,9 @@
 //! that went after it came. Lost or unclear, the cue stays for the next.
 //!
 //! **While the time is left out** ([`asked`](super::asked)) no cue has it read,
-//! and the hourly read serves it. Set aside, or lost in a call's poll, it is read
-//! for one. An instance that no answer named, and that has no such property, is
-//! read for none for an hour.
+//! and the hourly read serves it. Set aside, or lost in a poll that counts as a
+//! read alone, it is read for one. An instance that no answer named, and that
+//! has no such property, is read for none for an hour.
 //!
 //! **A silent device** is read for a cue all the same, as its answer ends the
 //! silence. A point's instance has its proof for that

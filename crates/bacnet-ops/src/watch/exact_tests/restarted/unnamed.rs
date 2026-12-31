@@ -140,3 +140,52 @@ by_case!(without_the_property_it_is_asked_once_an_hour in WAYS:
     checked,
     both,
 );
+
+/// Acceptance, where an answer is lost: the device leaves one poll that asks the
+/// question unanswered, the next one after an announcement, or the `hourly` one.
+/// Each restart that it announces is told all the same: the first after the
+/// wait, if it was that poll's, and the others at once.
+async fn a_lost_poll_with_the_question_silences_none((way, hourly): (Way, bool)) {
+    let unit = booted(1).with(|unit| (unit.unnamed, unit.steady) = (true, true));
+    let bench = Bench::start(vec![unit], Some(N), way.options()).await;
+    bench.renews_together();
+    let begun = Instant::now();
+    let (from, first) = match hourly {
+        true => (HOUR / 2, HOUR + 100),
+        false => (0, 100),
+    };
+    let mut lose = true;
+    bench.meets(move |world, _| {
+        let due = world.timed && begun.elapsed() >= Duration::from_secs(from);
+        !(due && std::mem::take(&mut lose))
+    });
+    let mut told = Told::new(&bench, By::Address, 2);
+    told.after(first).await;
+    for count in 1..=3 {
+        bench.world(restart);
+        bench.announce(N);
+        let waits = !hourly && count == 1;
+        told.after(if waits { 80 } else { 12 }).await;
+        let restarted = told.all_told(2, count).unwrap();
+        assert_eq!(restarted.told_by, ToldBy::IAm);
+        told.after(200).await;
+    }
+    let lost = bench.sent(begun).iter().filter(|went| went.lost).count();
+    assert_eq!(lost, 1, "the poll with the question");
+    drop(told);
+    bench.stop().await;
+}
+
+const LOST: [(Way, bool); 4] = [
+    (Way::Polled, false),
+    (Way::Polled, true),
+    (Way::Checked, true),
+    (Way::Both, true),
+];
+
+by_case!(a_lost_poll_with_the_question_silences_none in LOST:
+    next_polled,
+    hourly_polled,
+    hourly_checked,
+    hourly_both,
+);

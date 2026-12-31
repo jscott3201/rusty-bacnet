@@ -546,7 +546,8 @@ impl WatchControl {
     /// request that has the time in it or finds it too large, but answers the
     /// same without it, or if it left two requests for the time in a row
     /// unanswered, whether they had other values in them or not. One poll that
-    /// no call asked for is enough if the device never gave the time in one.
+    /// no call asked for is enough if the device never gave the time in one,
+    /// unless it refuses to say which device it is and the points don't either.
     ///
     /// Hubs of one client share nothing of what they find: if another hub, or
     /// anything else, saw the device restart, call this here for a watch that

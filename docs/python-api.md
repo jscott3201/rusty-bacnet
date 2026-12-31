@@ -607,7 +607,8 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   fails a request that has the time in it or finds it too large, but answers the
   same without it, or if it left two requests for the time in a row unanswered,
   whether they had other values in them or not. One poll that no call asked for
-  is enough if the device never gave the time with other values. Watches with
+  is enough if the device never gave the time with other values, unless it
+  refuses to say which device it is and the watch has no `instance`. Watches with
   different settings share nothing of what they find, so call this on one that
   only subscribes when another, or anything else, saw the device restart. An
   application that never stops calling has its devices polled without a pause

@@ -11,14 +11,17 @@
 //! | answers it with an error, or fails or finds too large a request that it answers without it | is left out |
 //! | does either beside the question, and doesn't say which device it is | counts as not asked: it was asked of the wildcard instance, and the device has none (#3343) |
 //! | leaves a request with it unanswered, and answers something else after that | is in the next poll all the same, if the device ever answered it in one: that may have been one lost answer. After two such polls in a row, or one if it never did, it is left out |
-//! | does so in a poll that only a call had go, and never answered it in one | is out of the polls for an hour, as they may be why, and read alone for a cue. After two such in a row it is left out |
+//! | does so in a poll that only a call had go, or beside the question it refused the last time, and never answered it in a poll | is out of the polls for an hour, as they may be why, and read alone for a cue. After two such in a row it is left out |
 //! | fails or finds too large the same request without it too | isn't why. It is set aside |
 //!
 //! **The losses are counted** in a row, in polls and alone, and any answer with
 //! the time ends the row. The second leaves the time out, wherever it was lost.
 //! So does the first in a poll of the device's own, if the device never gave the
 //! time in one. A call's poll counts as the device's own if one would have gone
-//! within a minute without the call.
+//! within a minute without the call. No poll counts so of a device that is watched
+//! by its address and refused the question the last time: the time went beside
+//! that, to be refused with it, so its loss says no more than that of a read
+//! alone.
 //!
 //! A request left unanswered with the time says nothing of the size that the
 //! device takes, nor of its points ([`splits`](super::super::splits)): the next
@@ -74,7 +77,7 @@ enum Asked {
     Rides,
     /// Alone, for a cue and then: the polls fail without it too.
     Aside(Instant),
-    /// The same: a poll that went for a call was lost with it.
+    /// The same: a poll that counts as a read alone was lost with it.
     Late(Instant),
     /// Alone then, and not before.
     Out(Instant),
@@ -176,10 +179,11 @@ impl Answers {
         }
     }
 
-    /// The same of a poll that only a call had go. If no poll ever gave the
-    /// time, it counts as a read alone, and the next polls are without it, as it
-    /// may be why.
-    fn lost_in_call(&mut self) {
+    /// The same of a poll that says less of the device's own: only a call had
+    /// it go, or the device didn't say which it is when it was last asked. If
+    /// no poll ever gave the time, this counts as a read alone, and the next
+    /// polls are without it, as it may be why.
+    fn lost_beside(&mut self) {
         if self.polled {
             return self.lost_in_poll();
         }
@@ -247,9 +251,10 @@ impl<T: TransportPort + 'static> Device<T> {
             (InPoll::Lost, _) => {
                 self.cue_lost(there == Some(false));
                 let own = !self.calls.called || self.polls_soon(Instant::now());
+                let named = self.exact.is_some() || !self.line.unsaid();
                 match there {
-                    Some(true) if own => self.restarts.answers.lost_in_poll(),
-                    Some(true) => self.restarts.answers.lost_in_call(),
+                    Some(true) if own && named => self.restarts.answers.lost_in_poll(),
+                    Some(true) => self.restarts.answers.lost_beside(),
                     _ => {}
                 }
             }

@@ -757,7 +757,8 @@ impl PyWatch {
     /// large, but answers the same without it, or if it left two requests for
     /// the time in a row unanswered, whether they had other values in them or
     /// not. One poll that no call asked for is enough if the device never gave
-    /// the time with other values. Raised when the call is made: TypeError or
+    /// the time with other values, unless it refuses to say which device it is
+    /// and the watch has no `instance`. Raised when the call is made: TypeError or
     /// ValueError for a bad argument, RuntimeError once the watch has ended.
     #[pyo3(signature = (points=None))]
     fn read_again<'py>(
