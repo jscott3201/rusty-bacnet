@@ -106,7 +106,7 @@ class RoutedCovWireTests(unittest.IsolatedAsyncioTestCase):
         self.target = rb.RoutedTarget(5, STATION, router=self.router.address)
 
     async def run_both(self, scenario):
-        """`scenario` on a standalone client, then on an endpoint's."""
+        """`scenario` on a standalone client, then on a node's."""
         for kind in ("standalone", "endpoint"):
             with self.subTest(client=kind):
                 self.wire.requests.clear()
@@ -116,12 +116,12 @@ class RoutedCovWireTests(unittest.IsolatedAsyncioTestCase):
                                                apdu_timeout_ms=2000) as client:
                         await scenario(client)
                 else:
-                    endpoint = rb.BipEndpoint(NEAR, interface="127.0.0.1", port=0,
-                                              broadcast_address="127.0.0.1",
-                                              apdu_timeout_ms=2000)
+                    endpoint = rb.BACnetNode.bip(NEAR, interface="127.0.0.1", port=0,
+                                                 broadcast_address="127.0.0.1",
+                                                 apdu_timeout_ms=2000)
                     await asyncio.wait_for(endpoint.start(), 10)
                     try:
-                        await scenario(await endpoint.client())
+                        await scenario(endpoint.client)
                     finally:
                         await finish(endpoint.close)
 
@@ -230,7 +230,7 @@ class RoutedCovWireTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LearnedCovRouteTests(unittest.IsolatedAsyncioTestCase):
-    """A RoutedTarget with no router: the endpoint is a foreign device of a
+    """A RoutedTarget with no router: the node is a foreign device of a
     raw BBMD that is also the router, so its Who-Is shows on the wire."""
 
     async def asyncSetUp(self):
@@ -255,13 +255,13 @@ class LearnedCovRouteTests(unittest.IsolatedAsyncioTestCase):
 
         self.bbmd = RawPeer(handle)
         self.addCleanup(self.bbmd.close)
-        self.endpoint = rb.BipEndpoint(
+        self.endpoint = rb.BACnetNode.bip(
             NEAR + 30, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             apdu_timeout_ms=2000, foreign_device=rb.ForeignDevice(self.bbmd.address, ttl=60))
         await asyncio.wait_for(self.endpoint.start(), 10)
         self.addAsyncCleanup(finish, self.endpoint.close)
-        await accepted_registration(self.endpoint)
-        self.role = await self.endpoint.client()
+        await accepted_registration(self.endpoint.client)
+        self.role = self.endpoint.client
 
     async def test_the_subscription_learns_the_route_and_the_cancel_reuses_it(self):
         target = rb.RoutedTarget(5, STATION)

@@ -1,5 +1,5 @@
 """The claimed Protocol_Revision (#2846, #2847): ``protocol_revision`` on
-``BACnetServer`` and the endpoints is 22 unless given, 23 or 24. A value off
+``BACnetServer`` and ``BACnetNode`` is 22 unless given, 23 or 24. A value off
 that ladder is refused at the constructor, an object or property a later
 revision added at its ``add_*`` call, and the Device's Protocol_Revision and
 Protocol_Object_Types_Supported follow the claim on the wire."""
@@ -7,9 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rusty_bacnet import (BACnetClient, BacnetProtocolError, BACnetServer, BipEndpoint, ErrorCode,
-                          MstpEndpoint, ObjectIdentifier, ObjectType, PropertyIdentifier,
-                          ScEndpoint)
+from rusty_bacnet import (BACnetClient, BACnetNode, BacnetProtocolError, BACnetServer, ErrorCode,
+                          ObjectIdentifier, ObjectType, PropertyIdentifier)
 
 P = PropertyIdentifier
 DEVICE = 2_846_001
@@ -25,14 +24,17 @@ SC = {
 }
 UUID = bytes.fromhex("8e62ac46d7084226913776a32b619315")
 
+# As BACnetNode.sc names them.
+NODE_SC = {name.removeprefix("sc_"): value for name, value in SC.items()}
+
 CONSTRUCTORS = {
     "BACnetServer": lambda **claim: BACnetServer(
         DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", **claim),
-    "BipEndpoint": lambda **claim: BipEndpoint(
+    "bip node": lambda **claim: BACnetNode.bip(
         DEVICE, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1", **claim),
-    "MstpEndpoint": lambda **claim: MstpEndpoint(
+    "mstp node": lambda **claim: BACnetNode.mstp(
         DEVICE, serial_port="/tmp/nonexistent", **claim),
-    "ScEndpoint": lambda **claim: ScEndpoint(DEVICE, sc_device_uuid=UUID, **SC, **claim),
+    "sc node": lambda **claim: BACnetNode.sc(DEVICE, device_uuid=UUID, **NODE_SC, **claim),
     "BACnetServer on SC": lambda **claim: BACnetServer(
         DEVICE, transport="sc", sc_device_uuid=UUID, **SC, **claim),
 }
@@ -44,8 +46,7 @@ class ClaimKeywordTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(build().protocol_revision, 22)
                 self.assertEqual(build(protocol_revision=23).protocol_revision, 23)
-                if name != "ScEndpoint":
-                    self.assertEqual(build(protocol_revision=24).protocol_revision, 24)
+                self.assertEqual(build(protocol_revision=24).protocol_revision, 24)
 
     def test_a_value_off_the_ladder_is_refused_naming_the_ladder(self):
         for name, build in CONSTRUCTORS.items():
@@ -72,28 +73,23 @@ class ClaimKeywordTests(unittest.TestCase):
 
     def test_the_keyword_is_keyword_only(self):
         import inspect
-        for cls in (BACnetServer, BipEndpoint, MstpEndpoint, ScEndpoint):
+        for cls in (BACnetServer, BACnetNode.bip, BACnetNode.mstp, BACnetNode.sc):
             with self.subTest(cls.__name__):
                 parameters = inspect.signature(cls).parameters
                 self.assertIs(parameters["protocol_revision"].kind,
                               inspect.Parameter.KEYWORD_ONLY)
-                # The signature help() prints states the default itself.
-                self.assertEqual(parameters["protocol_revision"].default, 22)
-                self.assertIn("protocol_revision=22", cls.__text_signature__)
+                if cls is BACnetServer:
+                    # The signature help() prints states the default itself.
+                    # A node's prints "...": a silent node refuses the
+                    # keyword even at 22, so whether it was given counts.
+                    self.assertEqual(parameters["protocol_revision"].default, 22)
+                    self.assertIn("protocol_revision=22", cls.__text_signature__)
                 # As many positional arguments as the constructor has
                 # parameters reaches past the last positional one, so the
                 # call is refused for its count before any value is read.
                 with self.assertRaises(TypeError) as raised:
                     cls(*([DEVICE] * len(parameters)))
                 self.assertIn("positional", str(raised.exception))
-
-    def test_a_secure_connect_endpoint_stops_at_23(self):
-        with self.assertRaises(ValueError) as raised:
-            CONSTRUCTORS["ScEndpoint"](protocol_revision=24)
-        text = str(raised.exception)
-        self.assertIn("protocol_revision 23 at most", text)
-        self.assertIn("BACnetNode.sc", text)
-
 
 class NewerThanTheClaimTests(unittest.TestCase):
     """What revision 24 added, on servers claiming less and claiming it."""
@@ -229,12 +225,12 @@ class ClaimOnTheWireTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await server.stop()
 
-    async def test_an_endpoint_and_its_server_state_the_endpoints_claim(self):
+    async def test_a_node_and_its_server_state_the_nodes_claim(self):
         for claim, expected, length in (({}, 22, 63), ({"protocol_revision": 24}, 24, 65)):
             with self.subTest(expected):
-                async with CONSTRUCTORS["BipEndpoint"](**claim) as endpoint:
+                async with CONSTRUCTORS["bip node"](**claim) as endpoint:
                     self.assertEqual(endpoint.protocol_revision, expected)
-                    server = await endpoint.server()
+                    server = endpoint.server
                     self.assertEqual(server.protocol_revision, expected)
                     revision, types, _ = await self.read_claim(
                         await endpoint.local_address())

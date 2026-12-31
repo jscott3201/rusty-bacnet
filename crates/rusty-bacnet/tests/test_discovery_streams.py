@@ -16,7 +16,7 @@ from rusty_bacnet import (
 )
 from bvll_peer import RawPeer, bvll, mac
 from test_bip_modes import accepted_registration
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 

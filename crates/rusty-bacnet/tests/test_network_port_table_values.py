@@ -23,13 +23,13 @@ FDT4_ROWS = [dict(address="192.0.2.3:47808", ttl=60, seconds_remaining=50)]
 
 class NetworkPortTableTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.endpoint = rb.BipEndpoint(
+        self.endpoint = rb.BACnetNode.bip(
             2690, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             apdu_timeout_ms=2000, apdu_retries=0,
         )
         await self.endpoint.start()
         self.addAsyncCleanup(self.close_endpoint)
-        self.client = await self.endpoint.client()
+        self.client = self.endpoint.client
         self.peer = RawPeer(self.reply)
         self.addCleanup(self.peer.close)
 

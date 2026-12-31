@@ -1,11 +1,9 @@
-"""An endpoint's mutation_policy (#2617), over real B/IP.
+"""A node's mutation_policy (#2617), over real B/IP.
 
-The endpoint's full server takes ``mutation_policy`` as ``BACnetServer``
-takes it: ``"permissive"``, ``"deny_all"`` or a callable that decides each
-mutation of every object with the MutationContext and fail-closed rules of
-a server's callable. Without one the server is read-only. It replaces the
-0.15.0 ``device_write_policy``, which decided writes to the local Device
-alone.
+The node's full server takes ``mutation_policy`` as ``BACnetServer`` takes
+it: ``"permissive"``, the default, ``"read_only"``, ``"deny_all"`` or a
+callable that decides each mutation of every object with the MutationContext
+and fail-closed rules of a server's callable.
 """
 
 import asyncio
@@ -16,8 +14,8 @@ import unittest
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BacnetProtocolError,
-    BipEndpoint,
     ErrorClass,
     ErrorCode,
     MutationContext,
@@ -59,11 +57,11 @@ class UnraisableCapture:
         sys.unraisablehook = self.previous
 
 
-class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
+class NodeMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def serve(self, **keywords):
-        endpoint = BipEndpoint(INSTANCE, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1", **keywords)
-        endpoint.add_analog_input(1, "AI-1")
+        endpoint = BACnetNode.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", **keywords)
+        endpoint.server.add_analog_input(1, "AI-1")
         await endpoint.start()
 
         async def close():
@@ -102,7 +100,7 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(BacnetProtocolError) as caught:
                 await client.subscribe_cov(address, 1, AI1, confirmed=False, lifetime=60)
             self.assert_denied(caught)
-            server = await endpoint.server()
+            server = endpoint.server
             self.assertEqual(await server.read_property(AI1, OUT_OF_SERVICE),
                              PropertyValue.boolean(False))
         services = [context.service for context in policy.contexts]
@@ -120,7 +118,7 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(10):
             await client.write_property(address, AI1, OUT_OF_SERVICE,
                                         PropertyValue.boolean(True))
-            server = await endpoint.server()
+            server = endpoint.server
             self.assertEqual(await server.read_property(AI1, OUT_OF_SERVICE),
                              PropertyValue.boolean(True))
 
@@ -138,10 +136,8 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
             # Reads are answered.
             self.assertIsInstance(await self.description(client, address), str)
 
-    async def test_without_a_policy_the_device_is_read_only(self):
-        # The 0.15.0 default (no device_write_policy: no WriteProperty) holds
-        # for the full server: no peer writes, even the Device (#2617).
-        _, client, address = await self.serve()
+    async def test_with_read_only_no_peer_writes_even_the_device(self):
+        _, client, address = await self.serve(mutation_policy="read_only")
         async with asyncio.timeout(10):
             before = await self.description(client, address)
             with self.assertRaises(BacnetProtocolError) as caught:
@@ -152,7 +148,7 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_blocked_callable_stalls_neither_another_peer_nor_close(self):
         # #2050: the callable waits on another thread, as one calling
-        # run_coroutine_threadsafe(...).result() would. The endpoint's
+        # run_coroutine_threadsafe(...).result() would. The node's
         # server asks it off the request's task (#2032), so another peer's
         # read and close() both go ahead meanwhile, and the write it held
         # is never made.
@@ -203,9 +199,9 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
         ]
         for name, policy, raised in cases:
             with self.subTest(name), UnraisableCapture() as capture:
-                endpoint = BipEndpoint(INSTANCE, interface="127.0.0.1", port=0,
-                                       broadcast_address="127.0.0.1",
-                                       mutation_policy=policy)
+                endpoint = BACnetNode.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1",
+                                          mutation_policy=policy)
                 await endpoint.start()
                 try:
                     async with BACnetClient(interface="127.0.0.1", port=0,
@@ -228,25 +224,25 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("mutation_policy", str(capture.seen[0].exc_value))
 
     def test_the_keywords_are_the_servers(self):
-        for owner in ("BipEndpoint", "ScEndpoint", "MstpEndpoint"):
-            import rusty_bacnet
-            parameters = inspect.signature(getattr(rusty_bacnet, owner)).parameters
-            with self.subTest(owner=owner):
+        for owner in (BACnetNode.bip, BACnetNode.sc, BACnetNode.mstp):
+            parameters = inspect.signature(owner).parameters
+            with self.subTest(owner=owner.__name__):
                 for keyword in ("mutation_policy", "cov_policy", "time_sync_policy"):
                     self.assertIs(parameters[keyword].kind, inspect.Parameter.KEYWORD_ONLY)
+                for keyword in ("cov_policy", "time_sync_policy"):
                     self.assertIsNone(parameters[keyword].default)
                 for gone in ("device_write_policy", "cov", "services"):
                     self.assertNotIn(gone, parameters)
         with self.assertRaisesRegex(ValueError, "mutation_policy must be"):
-            BipEndpoint(INSTANCE, mutation_policy="allow")
+            BACnetNode.bip(INSTANCE, mutation_policy="allow")
         with self.assertRaisesRegex(TypeError, "mutation_policy must be"):
-            BipEndpoint(INSTANCE, mutation_policy=1)
+            BACnetNode.bip(INSTANCE, mutation_policy=1)
         with self.assertRaisesRegex(TypeError, "device_write_policy"):
-            BipEndpoint(INSTANCE, device_write_policy=lambda context: True)
+            BACnetNode.bip(INSTANCE, device_write_policy=lambda context: True)
         # time_sync_policy is read as BACnetServer's is.
         with self.assertRaisesRegex(TypeError,
                                     r"^time_sync_policy got an unexpected key 'enable'$"):
-            BipEndpoint(INSTANCE, time_sync_policy={"enable": True})
+            BACnetNode.bip(INSTANCE, time_sync_policy={"enable": True})
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Registration, command defaults and discovery of points on one shared endpoint."""
+"""Registration, command defaults and discovery of points on one node's server."""
 
 import asyncio
 import socket
@@ -26,22 +26,22 @@ POINTS = (
 )
 
 
-def endpoint(**options):
-    return rb.BipEndpoint(2688, device_name="Point host", interface="127.0.0.1",
-                          port=0, broadcast_address="127.0.0.1", **options)
+def point_host(**options):
+    return rb.BACnetNode.bip(2688, device_name="Point host", interface="127.0.0.1",
+                             port=0, broadcast_address="127.0.0.1", **options)
 
 
 async def finish(method):
     await method()
 
 
-class EndpointPointBuilders(unittest.IsolatedAsyncioTestCase):
+class NodePointBuilders(unittest.IsolatedAsyncioTestCase):
     async def test_nine_points_are_served_with_initial_values_and_empty_priorities(self):
-        owner = endpoint(mutation_policy="permissive", bbmd=rb.Bbmd(accept_foreign_devices=True))
+        owner = point_host(mutation_policy="permissive", bbmd=rb.Bbmd(accept_foreign_devices=True))
         for kind, _, _, initial in POINTS:
             args = (4,) if kind.startswith("multistate") else ()
             options = {"polarity": 1} if kind == "binary_input" else {}
-            getattr(owner, "add_" + kind)(1, kind, *args, present_value=initial, **options)
+            getattr(owner.server, "add_" + kind)(1, kind, *args, present_value=initial, **options)
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
         address = await owner.local_address()
@@ -71,7 +71,7 @@ class EndpointPointBuilders(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await read(P.PRESENT_VALUE), present)
                     self.assertEqual((await read(P.PRIORITY_ARRAY)).value, [None] * 16)
 
-            frames = await owner.frames()
+            frames = await owner.client.frames()
             found = await peer.who_has_replies("multistate_output", scope=address, wait=1)
             self.assertEqual([(row.object_identifier, row.object_name) for row in found],
                              [(rb.ObjectIdentifier(O.MULTI_STATE_OUTPUT, 1), "multistate_output")])
@@ -85,7 +85,7 @@ class EndpointPointBuilders(unittest.IsolatedAsyncioTestCase):
                     if {("inbound", "whohas"), ("outbound", "ihave")} <= seen:
                         break
                 else:
-                    self.fail("endpoint closed the frame stream during discovery")
+                    self.fail("the node closed the frame stream during discovery")
             await frames.aclose()
             final = await peer.read_property(address, rb.ObjectIdentifier(O.ANALOG_OUTPUT, 1), P.PRESENT_VALUE)
             self.assertEqual(final.value, 21.5)
@@ -96,38 +96,38 @@ class EndpointPointBuilders(unittest.IsolatedAsyncioTestCase):
             probe.bind((host, int(port)))
 
     async def test_omitted_binary_input_does_not_seed_a_physical_state(self):
-        owner = endpoint()
-        owner.add_binary_input(1, "Unsampled", polarity=1)
-        owner.add_binary_input(2, "Sampled", polarity=1, present_value=0)
+        owner = point_host()
+        owner.server.add_binary_input(1, "Unsampled", polarity=1)
+        owner.server.add_binary_input(2, "Sampled", polarity=1, present_value=0)
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
-        server = await owner.server()
+        server = owner.server
         for instance, expected in ((1, 0), (2, 1)):
             oid = rb.ObjectIdentifier(O.BINARY_INPUT, instance)
             await server.set_polarity_local(oid, 0)
             value = await server.read_property(oid, P.PRESENT_VALUE)
             self.assertEqual(value.value, expected)
 
-    def test_identity_reservations_follow_the_endpoint_transport(self):
-        sc = rb.ScEndpoint(2688, sc_hub="wss://localhost:1", sc_ca_cert="ca.pem",
-                           sc_client_cert="client.pem", sc_client_key="key.pem",
-                           sc_vmac=bytes.fromhex("020000000001"),
-                           sc_device_uuid=bytes.fromhex("0123456789abcdef0123456789abcdef"))
-        mstp = rb.MstpEndpoint(2688, serial_port="unused")
-        for owner, port_name in ((endpoint(), "port-1"), (sc, "port-2")):
+    def test_identity_reservations_count_the_links_network_port(self):
+        sc = rb.BACnetNode.sc(2688, hub="wss://localhost:1", ca_cert="ca.pem",
+                              client_cert="client.pem", client_key="key.pem",
+                              vmac=bytes.fromhex("020000000001"),
+                              device_uuid=bytes.fromhex("0123456789abcdef0123456789abcdef"))
+        mstp = rb.BACnetNode.mstp(2688, serial_port="unused")
+        for owner in (point_host(), sc):
             with self.assertRaisesRegex(ValueError, "duplicate object name"):
-                owner.add_multistate_value(1, port_name, 2)
-        mstp.add_multistate_value(1, "port-1", 2)
+                owner.server.add_multistate_value(1, "port-1", 2)
+        mstp.server.add_multistate_value(1, "port-1", 2)
         with self.assertRaisesRegex(ValueError, "duplicate object name"):
-            mstp.add_multistate_value(2, "BACnet Device", 2)
+            mstp.server.add_multistate_value(2, "BACnet Device", 2)
 
     async def test_noncommandable_values_get_their_logical_input(self):
-        owner = endpoint()
+        owner = point_host()
         for instance, access in enumerate(("writable", "read_only"), 1):
             for kind, _, _, initial in POINTS:
                 if kind.endswith("_value"):
                     args = (4,) if kind.startswith("multistate") else ()
-                    getattr(owner, "add_" + kind)(instance, f"{kind} {access}", *args,
+                    getattr(owner.server, "add_" + kind)(instance, f"{kind} {access}", *args,
                                                   present_value=initial, present_value_access=access)
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
@@ -141,13 +141,13 @@ class EndpointPointBuilders(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((value.tag, value.value), (tag, initial))
 
     async def test_invalid_initial_values_and_duplicate_keys_refuse_only_that_registration(self):
-        owner = endpoint(network_port_instance=31)
-        owner.add_group(7, "Members")
-        owner.add_audit_reporter(8, "Recorder", audit_level="none", auditable_operations=0)
-        owner.add_analog_input(1, "Original", 62, 2.5)
+        owner = point_host(network_port_instance=31)
+        owner.server.add_group(7, "Members")
+        owner.server.add_audit_reporter(8, "Recorder")
+        owner.server.add_analog_input(1, "Original", 62, 2.5)
         invalid = (rb.BacnetError, ValueError)
         for kind, _, _, _ in POINTS:
-            register = getattr(owner, "add_" + kind)
+            register = getattr(owner.server, "add_" + kind)
             with self.subTest(kind=kind):
                 if kind.startswith("analog"):
                     for value in (float("nan"), float("inf"), float("-inf")):
@@ -162,13 +162,13 @@ class EndpointPointBuilders(unittest.IsolatedAsyncioTestCase):
                             register(2, kind, count, present_value=value)
         for name in ("Point host", "port-31", "Members", "Recorder", "Original"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "duplicate object name"):
-                owner.add_binary_output(1, name)
+                owner.server.add_binary_output(1, name)
         with self.assertRaisesRegex(ValueError, "duplicate object identifier"):
-            owner.add_analog_input(1, "Another name")
+            owner.server.add_analog_input(1, "Another name")
         for instance in (4194303, 4194304):
             with self.subTest(instance=instance), self.assertRaisesRegex(invalid, "instance"):
-                owner.add_binary_output(instance, "Out of range")
-        self.assertEqual(owner._pending_registration_count(), 3)
+                owner.server.add_binary_output(instance, "Out of range")
+        self.assertEqual(owner.server._pending_registration_count(), 3)
         await owner.start()
         self.addAsyncCleanup(finish, owner.close)
         address = await owner.local_address()

@@ -4,7 +4,7 @@ import inspect
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort, ScEndpoint,
+    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort,
     ScHub, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
@@ -41,10 +41,10 @@ class KeyExchangeKeywordTests(unittest.TestCase):
             device_instance=1, transport="sc", sc_hub="wss://localhost:1",
             sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
             sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "sc_key_exchange", "prefer-hybrid", dict(
-            device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
-            sc_device_uuid=b"c" * 16)),
+        (BACnetNode.sc, "key_exchange", "prefer-hybrid", dict(
+            device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+            ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
+            device_uuid=b"c" * 16)),
         (ScHub, "key_exchange", "prefer-hybrid", dict(
             listen="127.0.0.1:0", cert="/no/cert", key="/no/key", vmac=mtls.HUB_VMAC,
             ca_cert="/no/ca", device_uuid=mtls.HUB_UUID)),
@@ -181,7 +181,7 @@ class KeyExchangeTests(ClientScFixture):
 
     async def test_each_class_hands_its_policy_to_the_transport(self):
         # The hub sees what every dialler's policy led to: a classical-only
-        # client, server and endpoint each end on a classical group.
+        # client, server and node each end on a classical group.
         hub = self.sc_hub()
         await asyncio.wait_for(hub.start(), 5)
         url = await hub.url()
@@ -194,11 +194,11 @@ class KeyExchangeTests(ClientScFixture):
             sc_key_exchange="classical-only")
         self.addAsyncCleanup(self.stop_server, server)
         await asyncio.wait_for(server.start(), 5)
-        endpoint = ScEndpoint(
-            device_instance=4105, sc_hub=url, sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
-            sc_key_exchange="classical-only")
+        endpoint = BACnetNode.sc(
+            device_instance=4105, hub=url, vmac=ENDPOINT_VMAC,
+            ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"), device_uuid=b"\x5e" * 16,
+            key_exchange="classical-only")
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         await asyncio.wait_for(endpoint.start(), 10)
 

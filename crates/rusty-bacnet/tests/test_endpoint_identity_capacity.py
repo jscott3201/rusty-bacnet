@@ -1,8 +1,8 @@
-"""Generated Python endpoint Devices use the link-resolved shared identity."""
+"""Generated Python node Devices use the link-resolved shared identity."""
 import asyncio
 import unittest
 
-from rusty_bacnet import BipEndpoint, ObjectIdentifier, ObjectType, PropertyIdentifier, ScEndpoint
+from rusty_bacnet import BACnetNode, ObjectIdentifier, ObjectType, PropertyIdentifier
 from test_sc_hub_mtls import MtlsFixture, SERVER_UUID, CLIENT_UUID
 
 CASES = ((999, 999), (1474, 1474), (65535, 1476))
@@ -12,14 +12,14 @@ CAPACITY = PropertyIdentifier.MAX_APDU_LENGTH_ACCEPTED
 
 class BipIdentityCapacityTests(unittest.IsolatedAsyncioTestCase):
     async def test_generated_device_matches_resolved_capacity(self):
-        reader = BipEndpoint(device_instance=1721, interface="127.0.0.1", port=0,
-                             broadcast_address="127.0.0.1")
+        reader = BACnetNode.bip(device_instance=1721, interface="127.0.0.1", port=0,
+                                broadcast_address="127.0.0.1")
         async with reader:
-            client = await reader.client()
+            client = reader.client
             for requested, effective in CASES:
                 with self.subTest(requested=requested):
-                    target = BipEndpoint(device_instance=1720, interface="127.0.0.1", port=0,
-                                         broadcast_address="127.0.0.1", max_apdu=requested)
+                    target = BACnetNode.bip(device_instance=1720, interface="127.0.0.1", port=0,
+                                            broadcast_address="127.0.0.1", max_apdu=requested)
                     async with target:
                         self.assertEqual((await target.status())["max_apdu"], effective)
                         value = await asyncio.wait_for(client.read_property(
@@ -31,13 +31,13 @@ class BipIdentityCapacityTests(unittest.IsolatedAsyncioTestCase):
 class ScIdentityCapacityTests(MtlsFixture):
     def endpoint(self, hub_url, instance, raw=1476):
         server = instance == 1720
-        return ScEndpoint(
-            device_instance=instance, sc_hub=hub_url,
-            sc_vmac=b"\x02\0\0\0\0" + bytes([2 if server else 3]),
-            sc_device_uuid=SERVER_UUID if server else CLIENT_UUID,
-            sc_ca_cert=self.path("site.pem"),
-            sc_client_cert=self.path("server.pem" if server else "client.pem"),
-            sc_client_key=self.path("server.key" if server else "client.key"),
+        return BACnetNode.sc(
+            device_instance=instance, hub=hub_url,
+            vmac=b"\x02\0\0\0\0" + bytes([2 if server else 3]),
+            device_uuid=SERVER_UUID if server else CLIENT_UUID,
+            ca_cert=self.path("site.pem"),
+            client_cert=self.path("server.pem" if server else "client.pem"),
+            client_key=self.path("server.key" if server else "client.key"),
             max_apdu=raw,
         )
 
@@ -52,7 +52,7 @@ class ScIdentityCapacityTests(MtlsFixture):
                     reader = self.endpoint(url, 1721)
                     async with target, reader:
                         self.assertEqual((await target.status())["max_apdu"], effective)
-                        client = await reader.client()
+                        client = reader.client
                         value = await asyncio.wait_for(client.read_property(
                             "02:00:00:00:00:02", DEVICE, CAPACITY), 3)
                         self.assertEqual(value.value, effective)

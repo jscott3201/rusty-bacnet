@@ -1,7 +1,7 @@
-"""The BACnetClient on an endpoint's socket (#2617 steps 2 and 3).
+"""The BACnetClient on a node's socket (#2617 steps 2 and 3).
 
-`await endpoint.client()` returns the standalone class running on the
-endpoint session's one address, so a virtual device served by the endpoint
+`node.client` is the standalone class running on the node's one address, so a
+virtual device served by the node
 and a scanner's discovery, reads, file reads, BBMD table reads, COV and frame
 observation all share one socket. Loopback only; broadcasts go to
 127.0.0.1, since the macOS runner has no route to 255.255.255.255.
@@ -35,8 +35,8 @@ async def finish(method):
 def endpoint(**keywords):
     options = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                "apdu_timeout_ms": 2000, "apdu_retries": 0, **keywords}
-    owner = rb.BipEndpoint(ENDPOINT, device_name="Scanner", **options)
-    owner.add_analog_input(instance=1, name="Virtual temperature", units=62, present_value=21.5)
+    owner = rb.BACnetNode.bip(ENDPOINT, device_name="Scanner", **options)
+    owner.server.add_analog_input(instance=1, name="Virtual temperature", units=62, present_value=21.5)
     return owner
 
 
@@ -71,23 +71,17 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(finish, server.stop)
         return server, await server.local_address()
 
-    async def test_one_client_object_per_session(self):
-        client = await self.endpoint.client()
+    async def test_one_client_object_for_the_nodes_life(self):
+        client = self.endpoint.client
         self.assertIs(type(client), rb.BACnetClient)
-        # The same live object, however often it is asked for.
-        self.assertIs(await self.endpoint.client(), client)
-        self.assertIs(await self.endpoint.client(), client)
-        # async with only enters it: it is started already, and exit stops it.
-        async with client as entered:
-            self.assertIs(entered, client)
-        with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
-            await client.who_is()
-        # Once stopped, it stays stopped; the endpoint hands out a fresh one.
-        with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
-            await client.__aenter__()
-        fresh = await self.endpoint.client()
-        self.assertIsNot(fresh, client)
-        self.assertIs(await self.endpoint.client(), fresh)
+        self.assertIs(self.endpoint.client, client)
+        # The node starts and stops it: async with and stop() are refused,
+        # and the client keeps running.
+        for call in (client.__aenter__, client.stop):
+            with self.subTest(call=call.__name__):
+                with self.assertRaisesRegex(RuntimeError, "is a node's"):
+                    await call()
+        self.assertIsNone(await client.who_is())
 
     async def test_the_device_answers_while_its_client_asks_on_one_address(self):
         _, peer_address = await self.server(PEER)
@@ -99,7 +93,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
 
         raw_peer = RawPeer(raw)
         self.addCleanup(raw_peer.close)
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         async with rb.BACnetClient(interface="127.0.0.1", port=0,
                                    broadcast_address="127.0.0.1") as other:
             served = [other.read_property(self.local, AI_1, P.PRESENT_VALUE) for _ in range(5)]
@@ -109,7 +103,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results[:5], [rb.PropertyValue.real(21.5)] * 5)
         self.assertEqual(results[5:10], [rb.PropertyValue.real(float(PEER))] * 5)
         self.assertEqual(results[10], rb.PropertyValue.real(4.5))
-        # The client's request left from the endpoint's own socket.
+        # The client's request left from the node's own socket.
         self.assertEqual({"%s:%d" % source for source in heard}, {self.local})
         status = await self.endpoint.status()
         self.assertEqual(status["active_leases"], 0)
@@ -120,7 +114,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_directed_and_by_range_keeps_duplicate_instances(self):
         _, first = await self.server(TWIN)
         _, second = await self.server(TWIN)  # the same instance at another address
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         [row] = await client.discover(scope=first, wait=0.5)
         self.assertEqual((row.address, row.instance, row.duplicate), (first, TWIN, False))
         [row] = await client.discover(scope=second, low=TWIN, high=TWIN, wait=0.5)
@@ -137,7 +131,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         device = await client.device(second)
         self.assertEqual((await device.read(AI_1, P.PRESENT_VALUE)).value,
                          rb.PropertyValue.real(float(TWIN)))
-        # A local Who-Is goes out on the endpoint's link too.
+        # A local Who-Is goes out on the node's link too.
         self.assertIsNone(await client.who_is(low=TWIN, high=TWIN))
 
     async def test_file_reads_keep_short_and_empty_blocks_and_empty_records(self):
@@ -150,7 +144,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(server.start(), 10)
         self.addAsyncCleanup(finish, server.stop)
         address = await server.local_address()
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         stream = rb.ObjectIdentifier(O.FILE, 1)
         first = await client.atomic_read_file(address, stream, "stream", start_position=0,
                                               requested_octet_count=8)
@@ -180,15 +174,13 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(empty, {"access_method": "stream", "end_of_file": True,
                                  "start_position": 10, "data": b""})
 
-    async def test_bbmd_tables_and_the_legacy_writes_on_the_endpoint_socket(self):
+    async def test_bbmd_tables_and_the_legacy_writes_on_the_nodes_socket(self):
         _, bbmd = await self.server(PEER, bbmd=rb.Bbmd(
             bdt=[("127.0.0.2:47808", "255.255.255.0")], accept_foreign_devices=True,
             management_acl=["127.0.0.1"]))
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         rows = await asyncio.wait_for(client.read_bdt(bbmd), 10)
         self.assertIn(("127.0.0.2:47808", "255.255.255.0"), rows)
-        # The endpoint's own table reads stay, and see the same table.
-        self.assertEqual(rows, await self.endpoint.read_bdt(bbmd))
         self.assertIsNone(await client.register_foreign_device_bvlc(bbmd, 60))
         [entry] = await client.read_fdt(bbmd)
         self.assertEqual(entry["address"], self.local)
@@ -198,7 +190,7 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(refused.exception.result_code, 0x0010)
 
         # An older BBMD still takes Write-BDT and Delete-FDT-Entry: the
-        # legacy writes stay on the endpoint's client as on a standalone one.
+        # legacy writes stay on the node's client as on a standalone one.
         def older(datagram, source):
             if datagram[:2] in (b"\x81\x01", b"\x81\x08"):  # Write-BDT, Delete-FDT-Entry
                 return [bvll(0x00, b"\x00\x00")]
@@ -213,13 +205,13 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(write[4:10], mac(old.address))
         self.assertEqual(delete[:2], b"\x81\x08")
         self.assertEqual("%s:%d" % source, self.local)
-        # SC-only calls refuse plainly on a B/IP endpoint's client.
+        # SC-only calls refuse plainly on a B/IP node's client.
         with self.assertRaisesRegex(RuntimeError, "SC client"):
             await client.connection_status()
 
-    async def test_cov_notifications_reach_the_endpoints_client(self):
+    async def test_cov_notifications_reach_the_nodes_client(self):
         server, address = await self.server(PEER)
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         notifications = await client.cov_notifications()
         await client.subscribe_cov(address, 1, AI_1, confirmed=False, lifetime=60)
         await client.subscribe_cov(address, 2, AI_1, confirmed=True, lifetime=60)
@@ -233,10 +225,10 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
                     break
         self.assertEqual(delivered, {(1, "unconfirmed"), (2, "confirmed")})
 
-    async def test_frames_are_the_endpoints_and_end_with_it(self):
-        client = await self.endpoint.client()
+    async def test_frames_are_the_nodes_and_end_with_it(self):
+        client = self.endpoint.client
         mine = await client.frames(capacity=16)
-        its = await self.endpoint.frames(capacity=16)
+        its = await client.frames(capacity=16)
         peer = silent_peer(self)
         with self.assertRaises(rb.BacnetError):
             await client.read_property(peer.address, AI_1, P.PRESENT_VALUE)
@@ -253,55 +245,8 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
                     while True:
                         await frames.__anext__()
 
-    async def test_client_stop_ends_the_role_alone(self):
-        client = await self.endpoint.client()
-        await client.stop()
-        await client.stop()  # twice is fine
-        async with rb.BACnetClient(interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1") as other:
-            self.assertEqual(await other.read_property(self.local, AI_1, P.PRESENT_VALUE),
-                             rb.PropertyValue.real(21.5))
-        # The server role answers on: its own read sees the object.
-        server = await self.endpoint.server()
-        self.assertEqual(await server.read_property(AI_1, P.PRESENT_VALUE),
-                         rb.PropertyValue.real(21.5))
-        fresh = await self.endpoint.client()
-        _, peer_address = await self.server(PEER)
-        self.assertEqual(await fresh.read_property(peer_address, AI_1, P.PRESENT_VALUE),
-                         rb.PropertyValue.real(float(PEER)))
-
-    async def test_a_client_still_stopping_is_not_replaced(self):
-        client = await self.endpoint.client()
-        peer = silent_peer(self)
-        # A read in flight holds the stop until it ends.
-        read = asyncio.ensure_future(client.read_property(peer.address, AI_1, P.PRESENT_VALUE))
-        async with asyncio.timeout(5):
-            while not peer.received:
-                await asyncio.sleep(0.01)
-        stop = asyncio.ensure_future(client.stop())
-        # The stop is admitted once the client refuses new work.
-        async with asyncio.timeout(5):
-            while True:
-                try:
-                    await client.who_is()
-                except RuntimeError as error:
-                    self.assertIn("closing", str(error))
-                    # A stop under way (#2819).
-                    self.assertIsInstance(error, rb.BacnetStateError)
-                    self.assertEqual(error.state, "stopping")
-                    break
-                await asyncio.sleep(0.01)
-        with self.assertRaisesRegex(RuntimeError, "stopping") as caught:
-            await self.endpoint.client()
-        self.assertIsInstance(caught.exception, rb.BacnetStateError)
-        self.assertEqual(caught.exception.state, "stopping")
-        read.cancel()
-        await asyncio.gather(read, return_exceptions=True)
-        await asyncio.wait_for(stop, 5)
-        self.assertIsNot(await self.endpoint.client(), client)
-
     async def test_cancelled_station_discovery_releases_the_shared_client(self):
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         loop = asyncio.get_running_loop()
         received = asyncio.Queue()
 
@@ -324,10 +269,9 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
                 await pending
             await client.who_is(scope=target)
             self.assertEqual(await received.get(), (datagram, source))
-            await client.stop()
 
     async def test_cancelling_a_call_in_flight_leaves_the_client_usable(self):
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         peer = silent_peer(self)
         read = asyncio.ensure_future(client.read_property(peer.address, AI_1, P.PRESENT_VALUE))
         async with asyncio.timeout(5):
@@ -348,8 +292,8 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await client.read_property(peer_address, AI_1, P.PRESENT_VALUE),
                          rb.PropertyValue.real(float(PEER)))
 
-    async def test_endpoint_close_with_calls_in_flight_stops_the_client_first(self):
-        client = await self.endpoint.client()
+    async def test_a_close_with_calls_in_flight_stops_the_client_first(self):
+        client = self.endpoint.client
         peer = silent_peer(self)
         reads = [asyncio.ensure_future(client.read_property(peer.address, AI_1, P.PRESENT_VALUE))
                  for _ in range(3)]
@@ -365,34 +309,31 @@ class FullClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(rb.BacnetError, "after it went out, and the device may have carried it out"):
                 await asyncio.wait_for(read, 1)
         self.assertLess(loop.time() - started, 1.5)
-        with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
             await client.who_is()
-        with self.assertRaisesRegex(RuntimeError, "not started"):
-            await self.endpoint.client()
 
-    async def test_a_restarted_endpoint_hands_out_a_new_client(self):
-        client = await self.endpoint.client()
+    async def test_between_runs_the_client_sends_nothing_and_a_restart_brings_it_back(self):
+        client = self.endpoint.client
         await asyncio.wait_for(self.endpoint.close(), 10)
-        await asyncio.wait_for(self.endpoint.start(), 10)
-        fresh = await self.endpoint.client()
-        self.assertIsNot(fresh, client)
-        _, peer_address = await self.server(PEER)
-        self.assertEqual(await fresh.read_property(peer_address, AI_1, P.PRESENT_VALUE),
-                         rb.PropertyValue.real(float(PEER)))
-        # The old client stays stopped on the new session, and sends nothing.
         peer = silent_peer(self)
         for call in (lambda: client.read_property(peer.address, AI_1, P.PRESENT_VALUE),
                      lambda: client.who_is(),
                      lambda: client.read_bdt(peer.address)):
-            with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
+            with self.assertRaisesRegex(RuntimeError, "the node is not running"):
                 await asyncio.wait_for(call(), 5)
+        await asyncio.wait_for(self.endpoint.start(), 10)
+        self.assertIs(self.endpoint.client, client)
+        _, peer_address = await self.server(PEER)
+        self.assertEqual(await client.read_property(peer_address, AI_1, P.PRESENT_VALUE),
+                         rb.PropertyValue.real(float(PEER)))
+        # Nothing the refused calls asked for went out with the new run.
         await asyncio.sleep(0.2)
         self.assertEqual(peer.received, [])
 
 
-class AuditedEndpointTests(unittest.IsolatedAsyncioTestCase):
-    """An endpoint with a source Audit Reporter audits its client's reads
-    and writes (#2617 step 3), each request owned by the endpoint once
+class AuditedNodeTests(unittest.IsolatedAsyncioTestCase):
+    """A node with a source Audit Reporter audits its client's reads
+    and writes (#2617 step 3), each request owned by the node once
     admitted, so a caller that is cancelled loses neither it nor its
     record."""
 
@@ -409,11 +350,11 @@ class AuditedEndpointTests(unittest.IsolatedAsyncioTestCase):
         sink_device = rb.ObjectIdentifier(O.DEVICE, SINK)
         # A recipient on 127.0.0.1 can't share the link's broadcast address.
         self.endpoint = endpoint(
-            broadcast_address="127.255.255.255",
+            broadcast_address="127.255.255.255", mutation_policy="read_only",
             source_audit_reporter=rb.ObjectIdentifier(O.AUDIT_REPORTER, 1),
             audit_recipient={"kind": "device", "object_identifier": sink_device},
             audit_device_bindings=[(sink_device, self.sink_address)])
-        self.endpoint.add_audit_reporter(
+        self.endpoint.server.add_audit_reporter(
             1, "Source", audit_level="audit_all",
             auditable_operations=(1 << rb.AuditOperation.READ.to_raw())
             | (1 << rb.AuditOperation.WRITE.to_raw()),
@@ -422,7 +363,7 @@ class AuditedEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(finish, self.endpoint.close)
 
     async def records(self, count):
-        """The sink's records of this endpoint's operations, once there are
+        """The sink's records of this node's operations, once there are
         `count` of them."""
         query = {"audit_log": rb.ObjectIdentifier(O.AUDIT_LOG, 1),
                  "query_parameters": {"kind": "by_source", "successful_actions_only": 0,
@@ -446,7 +387,7 @@ class AuditedEndpointTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(target.start(), 10)
         self.addAsyncCleanup(finish, target.stop)
         address = await target.local_address()
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         self.assertIs(type(client), rb.BACnetClient)
         self.assertEqual(await client.read_property(address, AI_1, P.PRESENT_VALUE),
                          rb.PropertyValue.real(12.5))
@@ -468,14 +409,14 @@ class AuditedEndpointTests(unittest.IsolatedAsyncioTestCase):
         heard = []
         peer = RawPeer(lambda datagram, source: heard.append((datagram, source)))
         self.addCleanup(peer.close)
-        client = await self.endpoint.client()
+        client = self.endpoint.client
         read = asyncio.ensure_future(client.read_property(peer.address, AI_1, P.PRESENT_VALUE))
         async with asyncio.timeout(5):
             while not heard:
                 await asyncio.sleep(0.01)
         read.cancel()
         await asyncio.gather(read, return_exceptions=True)
-        # The answer comes after its caller went away: the endpoint still
+        # The answer comes after its caller went away: the node still
         # takes it and records the read.
         datagram, source = heard[0]
         peer.send(read_property_ack(datagram, 1.5), source)

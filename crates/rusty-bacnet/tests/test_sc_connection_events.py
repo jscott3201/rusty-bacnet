@@ -9,7 +9,7 @@ import unittest
 import rusty_bacnet
 from rusty_bacnet import BACnetClient, BACnetServer, ScEvent, ScLinkStatus, ScReconnect
 from sc_client_fixture import ClientScFixture, mtls
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 

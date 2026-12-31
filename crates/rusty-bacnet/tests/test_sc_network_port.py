@@ -1,4 +1,4 @@
-"""The BACnet/SC Network Port a Python server or endpoint registers (#2852):
+"""The BACnet/SC Network Port a Python server or node registers (#2852):
 its certificate File keywords and their refusals, a hosted ScHub lent as its
 hub function, and, once started, the port's MAC_Address from the link, its
 Network_Type below protocol revision 24 and the Device_UUID the link
@@ -7,8 +7,8 @@ import asyncio
 import unittest
 
 from rusty_bacnet import (
-    BACnetServer, BacnetProtocolError, BacnetStateError, ObjectIdentifier, ObjectType,
-    PropertyIdentifier as P, PropertyValue as V, ScEndpoint,
+    BACnetNode, BACnetServer, BacnetProtocolError, BacnetStateError, ObjectIdentifier,
+    ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 from test_sc_hub_mtls import MtlsFixture, SERVER_UUID
 
@@ -18,11 +18,11 @@ PORT = ObjectIdentifier(ObjectType.NETWORK_PORT, 2)
 
 def endpoint(**overrides):
     # Construction reads no file and dials nothing, so these paths pass.
-    settings = dict(device_instance=1, sc_hub="wss://localhost:1", sc_vmac=VMAC,
-                    sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-                    sc_client_key="/no/key", sc_device_uuid=b"a" * 16)
+    settings = dict(device_instance=1, hub="wss://localhost:1", vmac=VMAC,
+                    ca_cert="/no/ca", client_cert="/no/cert",
+                    client_key="/no/key", device_uuid=b"a" * 16)
     settings.update(overrides)
-    return ScEndpoint(**settings)
+    return BACnetNode.sc(**settings)
 
 
 class CertificateFileKeywordTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class CertificateFileKeywordTests(unittest.TestCase):
                                    certificate_signing_request_file=13)
         self.assertEqual(server._pending_registration_count(), 1)
 
-    def test_the_endpoint_checks_the_instances(self):
+    def test_the_node_checks_the_instances(self):
         with self.assertRaisesRegex(ValueError, "File instance 4194300 is named for two"):
             endpoint(operational_certificate_file=4194300)
         endpoint(operational_certificate_file=10, issuer_certificate_files=(11, 12),

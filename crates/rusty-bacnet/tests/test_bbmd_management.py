@@ -14,7 +14,7 @@ from rusty_bacnet import (
     BacnetError, BacnetTimeoutError, Bbmd,
 )
 from bvll_peer import RawPeer
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 

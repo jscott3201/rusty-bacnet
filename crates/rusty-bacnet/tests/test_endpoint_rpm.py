@@ -1,19 +1,19 @@
-"""RPM from an endpoint's client (#2617), the standalone profile on the
-endpoint's socket: ordered results and independent ACK vectors."""
+"""RPM from a node's client (#2617), the standalone profile on the
+node's socket: ordered results and independent ACK vectors."""
 import asyncio
 import socket
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, BacnetError,
+    BACnetClient, BACnetNode, BACnetServer, BacnetError,
     ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue,
 )
 
 
-class EndpointRpmTests(unittest.IsolatedAsyncioTestCase):
+class NodeRpmTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_results_shared_with_standalone_and_profile_preflight(self):
         server = BACnetServer(9123, interface="127.0.0.1", port=0)
-        endpoint = BipEndpoint(device_instance=9124, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9124, interface="127.0.0.1", port=0)
         await server.start()
         await endpoint.start()
         oid = ObjectIdentifier(ObjectType.DEVICE, 9123)
@@ -22,7 +22,7 @@ class EndpointRpmTests(unittest.IsolatedAsyncioTestCase):
                         (PropertyIdentifier.OBJECT_NAME, 2),
                         (PropertyIdentifier.OBJECT_NAME, None)])]
         try:
-            role = await endpoint.client()
+            role = endpoint.client
             async with BACnetClient(interface="127.0.0.1", port=0) as client:
                 expected = await client.read_property_multiple(await server.local_address(), specs)
                 actual = await role.read_property_multiple(await server.local_address(), specs)
@@ -46,11 +46,11 @@ class EndpointRpmTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await endpoint.close()
             await server.stop()
-        with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
             await role.read_property_multiple("127.0.0.1:47808", [(oid, [(PropertyIdentifier.OBJECT_NAME, None)])])
 
     async def test_independent_ordered_ack_errors_and_corruption(self):
-        endpoint = BipEndpoint(device_instance=9125, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9125, interface="127.0.0.1", port=0)
         await endpoint.start()
         oid = ObjectIdentifier(ObjectType.DEVICE, 10)
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
@@ -59,7 +59,7 @@ class EndpointRpmTests(unittest.IsolatedAsyncioTestCase):
             address = f"127.0.0.1:{peer.getsockname()[1]}"
             loop = asyncio.get_running_loop()
             try:
-                role = await endpoint.client()
+                role = endpoint.client
                 for fault in (None, "wrong_index", "missing", "extra", "reorder", "wrong_object", "malformed"):
                     with self.subTest(fault=fault):
                         task = asyncio.ensure_future(role.read_property_multiple(address, [

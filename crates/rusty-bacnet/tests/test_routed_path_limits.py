@@ -20,7 +20,7 @@ import unittest
 import rusty_bacnet as rb
 from bvll_peer import RawPeer, bvll, mac
 from test_endpoint_routed import answer, finish, request_of
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 
@@ -218,12 +218,12 @@ class RoutedPathLimitWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(segmented(first))
         self.assertEqual(len(first["apdu"]), learned - FORWARDED_NPCI)
 
-    async def test_the_endpoint_client_has_the_same_calls(self):
-        endpoint = rb.BipEndpoint(NEAR, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+    async def test_the_node_client_has_the_same_calls(self):
+        endpoint = rb.BACnetNode.bip(NEAR, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         await asyncio.wait_for(endpoint.start(), 10)
         self.addAsyncCleanup(finish, endpoint.close)
-        client = await endpoint.client()
+        client = endpoint.client
         await client.configure_routed_path_max_npdu(self.router.address, NETWORK, 128)
         first = await self.first_frame_of_a_long_write(client)
         self.assertEqual(len(first["apdu"]), 128 - FORWARDED_NPCI)

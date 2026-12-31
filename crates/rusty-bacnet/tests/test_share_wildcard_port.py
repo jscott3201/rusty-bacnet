@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from port_retry import rerun_on_lost_port
-from rusty_bacnet import BACnetClient, BACnetServer, BipEndpoint
+from rusty_bacnet import BACnetClient, BACnetNode, BACnetServer
 
 
 def holder(family=socket.AF_INET):
@@ -17,11 +17,11 @@ def holder(family=socket.AF_INET):
 
 
 def owners(port, share):
-    """A client, a server and an endpoint on 127.0.0.1 at ``port``."""
+    """A client, a server and a node on 127.0.0.1 at ``port``."""
     return [
         BACnetClient(interface="127.0.0.1", port=port, share_wildcard_port=share),
         BACnetServer(2366, interface="127.0.0.1", port=port, share_wildcard_port=share),
-        BipEndpoint(2367, interface="127.0.0.1", port=port, share_wildcard_port=share),
+        BACnetNode.bip(2367, interface="127.0.0.1", port=port, share_wildcard_port=share),
     ]
 
 

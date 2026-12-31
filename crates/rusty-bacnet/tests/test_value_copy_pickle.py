@@ -444,8 +444,8 @@ class OtherClassTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
         self.addAsyncCleanup(stop)
-        endpoint = rusty_bacnet.BipEndpoint(device_instance=9503, interface="127.0.0.1",
-                                            broadcast_address="127.0.0.1", port=0)
+        endpoint = rusty_bacnet.BACnetNode.bip(device_instance=9503, interface="127.0.0.1",
+                                               broadcast_address="127.0.0.1", port=0)
         self.assert_refused(endpoint)
         await endpoint.start()
 
@@ -453,8 +453,8 @@ class OtherClassTests(unittest.IsolatedAsyncioTestCase):
             await endpoint.close()
 
         self.addAsyncCleanup(close)
-        self.assert_refused(await endpoint.client())
-        self.assert_refused(await endpoint.server())
+        self.assert_refused(endpoint.client)
+        self.assert_refused(endpoint.server)
         address = await server.local_address()
         async with BACnetClient(interface="127.0.0.1", port=0,
                                 apdu_timeout_ms=2000) as client:

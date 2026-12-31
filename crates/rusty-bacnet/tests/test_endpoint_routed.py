@@ -1,10 +1,9 @@
 """Routed calls on BACnetClient (#2612, #2617): RoutedTarget, and
 read_property, read_property_multiple, read_range, read_log_page and
-write_property to a station behind a router, on the client from
-endpoint.client() and on a standalone one, through a real BACnetRouter and
+write_property to a station behind a router, on a node's client and on a
+standalone one, through a real BACnetRouter and
 against a raw peer playing the router so each request's NPDU can be read
-off the wire. The narrow endpoint client these ran on before #2617 is gone;
-every routed case it had is kept here on the full client.
+off the wire.
 
 The raw peer (bvll_peer) runs in a thread, since Windows' default event
 loop has no add_reader.
@@ -22,7 +21,7 @@ from pathlib import Path
 import rusty_bacnet as rb
 from bvll_peer import RawPeer, bvll, mac
 from test_bip_modes import accepted_registration
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 from test_read_log import FRAME, LOG, NOTIFICATIONS
@@ -238,7 +237,7 @@ def calls(client, to):
 class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
     """A raw peer is the router: every routed request names the station in
     its NPDU, and the answer relayed with SNET/SADR completes it, on the
-    endpoint's client and on a standalone one alike."""
+    node's client and on a standalone one alike."""
 
     STATION = b"\x0a"  # one-octet MAC, as an MS/TP station behind the router
 
@@ -255,11 +254,11 @@ class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
 
         self.router = RawPeer(handle)
         self.addCleanup(self.router.close)
-        self.endpoint = rb.BipEndpoint(NEAR, interface="127.0.0.1", port=0,
-                                       broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+        self.endpoint = rb.BACnetNode.bip(NEAR, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
         await asyncio.wait_for(self.endpoint.start(), 10)
         self.addAsyncCleanup(finish, self.endpoint.close)
-        self.role = await self.endpoint.client()
+        self.role = self.endpoint.client
         self.target = rb.RoutedTarget(5, self.STATION, router=self.router.address)
 
     async def test_directed_discovery_filters_replies_without_losing_other_arrivals(self):
@@ -451,10 +450,10 @@ class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.router.received, [])
 
     async def test_a_group_router_is_refused_before_anything_is_sent(self):
-        endpoint = rb.BipEndpoint(NEAR + 10, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.255.255.255", apdu_timeout_ms=2000)
+        endpoint = rb.BACnetNode.bip(NEAR + 10, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.255.255.255", apdu_timeout_ms=2000)
         async with endpoint:
-            role = await endpoint.client()
+            role = endpoint.client
             own = (await endpoint.local_address()).rsplit(":", 1)[1]
             # The configured broadcast (a loopback one counts at the link's
             # own port), the limited broadcast and a multicast group.
@@ -467,7 +466,7 @@ class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.wait_for(call(), 5)
             self.assertEqual((await endpoint.status())["active_leases"], 0)
 
-    async def test_the_endpoints_own_network_goes_direct_without_its_router(self):
+    async def test_the_nodes_own_network_goes_direct_without_its_router(self):
         station_requests = []
 
         def station(datagram, source):
@@ -477,12 +476,12 @@ class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
 
         peer = RawPeer(station)
         self.addCleanup(peer.close)
-        # A registered Network Port tells the endpoint its network: 7.
-        endpoint = rb.BipEndpoint(NEAR + 20, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.255.255.255", network_number=7,
-                                  registered_network_port=1, apdu_timeout_ms=2000)
+        # A registered Network Port tells the node its network: 7.
+        endpoint = rb.BACnetNode.bip(NEAR + 20, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.255.255.255", network_number=7,
+                                     registered_network_port=1, apdu_timeout_ms=2000)
         async with endpoint:
-            role = await endpoint.client()
+            role = endpoint.client
             for router in (self.router.address, None):
                 with self.subTest(router=router):
                     station_requests.clear()
@@ -497,7 +496,7 @@ class RoutedWireTests(unittest.IsolatedAsyncioTestCase):
 
 class LearnedRouteWireTests(unittest.IsolatedAsyncioTestCase):
     """A RoutedTarget with no router: the client uses the route it learns.
-    The endpoint is a foreign device of a raw BBMD that is also the router,
+    The node is a foreign device of a raw BBMD that is also the router,
     so its broadcasts reach the BBMD as Distribute-Broadcast-To-Network,
     where they can be read: the first call asks the station with one Who-Is,
     the station's I-Am relayed by the router gives the route, and every
@@ -527,13 +526,13 @@ class LearnedRouteWireTests(unittest.IsolatedAsyncioTestCase):
 
         self.bbmd = RawPeer(handle)
         self.addCleanup(self.bbmd.close)
-        self.endpoint = rb.BipEndpoint(
+        self.endpoint = rb.BACnetNode.bip(
             NEAR + 30, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
             apdu_timeout_ms=2000, foreign_device=rb.ForeignDevice(self.bbmd.address, ttl=60))
         await asyncio.wait_for(self.endpoint.start(), 10)
         self.addAsyncCleanup(finish, self.endpoint.close)
-        await accepted_registration(self.endpoint)
-        self.role = await self.endpoint.client()
+        await accepted_registration(self.endpoint.client)
+        self.role = self.endpoint.client
 
     async def test_the_first_call_learns_the_router_and_the_rest_reuse_it(self):
         target = rb.RoutedTarget(5, self.STATION)
@@ -663,7 +662,7 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
     def endpoint(**keywords):
         options = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.0.0.1",
                    "apdu_timeout_ms": 2000, **keywords}
-        return rb.BipEndpoint(NEAR, **options)
+        return rb.BACnetNode.bip(NEAR, **options)
 
     async def pages(self, role, address):
         records, cursor = [], None
@@ -700,7 +699,7 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_routed_reads_match_direct_ones(self):
         endpoint = self.endpoint()
         async with endpoint:
-            await self.match_direct_reads(await endpoint.client(), self.target)
+            await self.match_direct_reads(endpoint.client, self.target)
             self.assertEqual((await endpoint.status())["active_leases"], 0)
         # And on a standalone client.
         async with rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
@@ -710,8 +709,8 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_with_no_router_the_client_learns_the_route_through_the_router(self):
         endpoint = self.endpoint(foreign_device=rb.ForeignDevice(self.router_address, ttl=60))
         async with endpoint:
-            await accepted_registration(endpoint)
-            role = await endpoint.client()
+            await accepted_registration(endpoint.client)
+            role = endpoint.client
             await self.match_direct_reads(role, rb.RoutedTarget(5, self.far_address))
             [row] = [row for row in await role.discovered_devices()
                      if row.object_identifier.instance == FAR and row.source_network == 5]
@@ -722,8 +721,8 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
         endpoint = self.endpoint(apdu_timeout_ms=500, apdu_retries=0,
                                  foreign_device=rb.ForeignDevice(self.router_address, ttl=60))
         async with endpoint:
-            await accepted_registration(endpoint)
-            role = await endpoint.client()
+            await accepted_registration(endpoint.client)
+            role = endpoint.client
             # Through the router: it has no route to network 9, and its
             # reject (reason 1) ends the request at once (#2724).
             nowhere = rb.RoutedTarget(9, self.far_address, router=self.router_address)
@@ -741,7 +740,7 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_routed_reads_and_writes_are_audited_naming_the_station(self):
         # Restored from before #2617 on the full client (step 3): the
-        # endpoint's routed reads are recorded in the sink's Audit Log,
+        # node's routed reads are recorded in the sink's Audit Log,
         # naming the station, and so is a routed write, as a command at
         # the priority it was sent with.
         directory = tempfile.TemporaryDirectory()
@@ -756,12 +755,12 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
         sink_device = rb.ObjectIdentifier(O.DEVICE, SINK)
         # A recipient on 127.0.0.1 can't share the link's broadcast address.
         endpoint = self.endpoint(
-            broadcast_address="127.255.255.255",
+            broadcast_address="127.255.255.255", mutation_policy="read_only",
             source_audit_reporter=rb.ObjectIdentifier(O.AUDIT_REPORTER, 1),
             audit_recipient={"kind": "device", "object_identifier": sink_device},
             audit_device_bindings=[(sink_device, sink_address)],
             foreign_device=rb.ForeignDevice(self.router_address, ttl=60))
-        endpoint.add_audit_reporter(
+        endpoint.server.add_audit_reporter(
             1, "Source", audit_level="audit_all",
             auditable_operations=(1 << rb.AuditOperation.READ.to_raw())
             | (1 << rb.AuditOperation.WRITE.to_raw()),
@@ -771,8 +770,8 @@ class RoutedRouterTests(unittest.IsolatedAsyncioTestCase):
                                       "source_device_identifier": rb.ObjectIdentifier(O.DEVICE, NEAR)},
                  "requested_count": 32}
         async with endpoint, rb.BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1") as client:
-            await accepted_registration(endpoint)
-            role = await endpoint.client()
+            await accepted_registration(endpoint.client)
+            role = endpoint.client
             await role.read_property(self.target, AI_1, P.PRESENT_VALUE)
             # With no router the client learns the route; its read is
             # audited naming the same station.

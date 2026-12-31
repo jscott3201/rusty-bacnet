@@ -3,7 +3,7 @@
 A raw B/IP peer stands in for a router to network 9 whose route goes just
 after it delivered a write. Its reject names the network and no message, so
 ``reached_device`` is ``False`` only when nothing else the client sent there
-can have drawn it, and never on an endpoint, whose server sends there too.
+can have drawn it, and never on a node, whose server sends there too.
 """
 import asyncio
 import unittest
@@ -79,10 +79,10 @@ class RouterRefusalClaimTests(unittest.IsolatedAsyncioTestCase):
         await self.client.who_is(scope=9)
         self.assertIsNone((await self.refused()).reached_device)
 
-    async def test_a_lone_write_on_an_endpoint_may_have(self):
-        async with rb.BipEndpoint(3244, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1") as endpoint:
-            error = await self.refused(await endpoint.client())
+    async def test_a_lone_write_on_a_node_may_have(self):
+        async with rb.BACnetNode.bip(3244, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1") as endpoint:
+            error = await self.refused(endpoint.client)
         self.assertIsNone(error.reached_device)
         self.assertTrue(str(error).endswith("may have reached the device"))
 

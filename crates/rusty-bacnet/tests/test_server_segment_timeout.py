@@ -125,7 +125,7 @@ class SegmentWireTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
 
     async def test_the_default_segments_both_ways(self):
-        # As the Rust server and the endpoints do (#2617).
+        # As the Rust server and the nodes do (#2617).
         server = BACnetServer(123, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
         try:
             await server.start()

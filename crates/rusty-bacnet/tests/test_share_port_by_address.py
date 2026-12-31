@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, ObjectIdentifier, ObjectType,
+    BACnetClient, BACnetNode, BACnetServer, ObjectIdentifier, ObjectType,
     PropertyIdentifier as P, PropertyValue as V,
 )
 from port_retry import rerun_on_lost_port
@@ -44,7 +44,7 @@ class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
         server = BACnetServer(1102, interface="0.0.0.0", port=port, share_port_by_address=True)
         with self.assertRaises(Exception):
             await asyncio.wait_for(server.start(), 10)
-        endpoint = BipEndpoint(1103, interface="0.0.0.0", port=port, share_port_by_address=True)
+        endpoint = BACnetNode.bip(1103, interface="0.0.0.0", port=port, share_port_by_address=True)
         with self.assertRaises(Exception):
             await asyncio.wait_for(endpoint.start(), 10)
 

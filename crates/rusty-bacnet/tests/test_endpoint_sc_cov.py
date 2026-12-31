@@ -1,7 +1,7 @@
-"""The ScEndpoint's full server over a local hub (#2617): a client's
+"""A BACnet/SC node's full server over a local hub (#2617): a client's
 SubscribeCOV over BACnet/SC is answered and a ``set_present_value_local``
-on ``await endpoint.server()`` reaches it, its reads see the change, and
-its WriteProperty is denied by the read-only default; with
+on ``node.server`` reaches it, its reads see the change, and its
+WriteProperty is denied under ``mutation_policy="read_only"``; with
 ``mutation_policy="deny_all"`` the subscription is denied too.
 """
 import asyncio
@@ -9,8 +9,8 @@ import contextlib
 import unittest
 
 from rusty_bacnet import (
-    BacnetProtocolError, BACnetServer, ErrorClass, ErrorCode, ObjectIdentifier,
-    ObjectType, PropertyIdentifier, PropertyValue, ScEndpoint,
+    BacnetProtocolError, BACnetNode, BACnetServer, ErrorClass, ErrorCode, ObjectIdentifier,
+    ObjectType, PropertyIdentifier, PropertyValue,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -19,25 +19,25 @@ AI1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 PV = PropertyIdentifier.PRESENT_VALUE
 
 
-class ScEndpointServerTests(ClientScFixture):
+class ScNodeServerTests(ClientScFixture):
     @staticmethod
     async def close_endpoint(endpoint):
         # Called in the loop: `close()` makes its awaitable on the running loop.
         await asyncio.wait_for(endpoint.close(), 5)
 
     async def started(self, **keywords):
-        """An ScEndpoint with AI-1 and a client on one hub: the endpoint, the
-        client and the endpoint's address."""
+        """A BACnet/SC node with AI-1 and a client on one hub: the node, the
+        client and the node's address."""
         hub = self.hub()
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
         url = await hub.url()
-        endpoint = ScEndpoint(device_instance=4105, sc_hub=url, sc_vmac=VMAC,
-                              sc_ca_cert=self.path("site.pem"),
-                              sc_client_cert=self.path("server.pem"),
-                              sc_client_key=self.path("server.key"),
-                              sc_device_uuid=mtls.SERVER_UUID, **keywords)
-        endpoint.add_analog_input(1, "COV", present_value=10.0)
+        endpoint = BACnetNode.sc(device_instance=4105, hub=url, vmac=VMAC,
+                                 ca_cert=self.path("site.pem"),
+                                 client_cert=self.path("server.pem"),
+                                 client_key=self.path("server.key"),
+                                 device_uuid=mtls.SERVER_UUID, **keywords)
+        endpoint.server.add_analog_input(1, "COV", present_value=10.0)
         await asyncio.wait_for(endpoint.start(), 10)
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         client = self.client(url, apdu_timeout_ms=2000)
@@ -46,7 +46,7 @@ class ScEndpointServerTests(ClientScFixture):
 
     async def subscribed(self, endpoint, client, address):
         """Have the client subscribe to AI-1, then change it through the
-        endpoint's server: the two notifications."""
+        node's server: the two notifications."""
         notifications = asyncio.Queue()
         iterator = await client.cov_notifications()
 
@@ -58,7 +58,7 @@ class ScEndpointServerTests(ClientScFixture):
         try:
             await client.subscribe_cov(address, 7, AI1, confirmed=False, lifetime=60)
             first = await asyncio.wait_for(notifications.get(), 5)
-            server = await endpoint.server()
+            server = endpoint.server
             self.assertIsInstance(server, BACnetServer)
             await server.set_present_value_local(AI1, PropertyValue.real(33.0))
             second = await asyncio.wait_for(notifications.get(), 5)
@@ -69,7 +69,7 @@ class ScEndpointServerTests(ClientScFixture):
                 await listener
 
     async def test_a_client_hears_a_local_change_and_reads_it(self):
-        endpoint, client, address = await self.started()
+        endpoint, client, address = await self.started(mutation_policy="read_only")
         first, second = await self.subscribed(endpoint, client, address)
         for notification in (first, second):
             self.assertEqual(notification.subscriber_process_identifier, 7)
@@ -79,7 +79,7 @@ class ScEndpointServerTests(ClientScFixture):
         self.assertIn(PropertyValue.real(33.0), values)
         self.assertEqual(await client.read_property(address, AI1, PV),
                          PropertyValue.real(33.0))
-        # The read-only default denies the client's write.
+        # The read-only server denies the client's write.
         with self.assertRaises(BacnetProtocolError) as caught:
             await client.write_property(address, AI1, PropertyIdentifier.OUT_OF_SERVICE,
                                         PropertyValue.boolean(True))

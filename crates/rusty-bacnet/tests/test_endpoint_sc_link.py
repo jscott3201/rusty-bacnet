@@ -1,4 +1,4 @@
-"""ScEndpoint hub-connector events, link status, reconnect and failover (#1946)."""
+"""A BACnet/SC node's hub-connector events, link status, reconnect and failover (#1946)."""
 import ast
 import asyncio
 import inspect
@@ -6,11 +6,12 @@ import pickle
 import unittest
 
 from rusty_bacnet import (
-    BacnetStateError, ObjectIdentifier, ObjectType, PropertyIdentifier, ScEndpoint, ScEvent,
+    BACnetClient, BACnetNode, BacnetStateError, ObjectIdentifier, ObjectType,
+    PropertyIdentifier, ScEvent,
     ScLinkStatus, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
-from test_endpoint_stub_parity import (
+from test_node_stub_parity import (
     installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method,
 )
 
@@ -25,50 +26,50 @@ def link(status):
     return (status.state, status.active_hub, status.hub_vmac)
 
 
-class ScEndpointOptionTests(unittest.TestCase):
+class ScNodeOptionTests(unittest.TestCase):
     @staticmethod
     def kwargs(**overrides):
         # Construction reads no file and dials nothing, so these paths pass.
-        settings = dict(device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-                        sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
-                        sc_client_key="/no/key", sc_device_uuid=b"a" * 16)
+        settings = dict(device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+                        ca_cert="/no/ca", client_cert="/no/cert",
+                        client_key="/no/key", device_uuid=b"a" * 16)
         settings.update(overrides)
         return settings
 
     def test_options_are_named_and_checked_as_on_the_client(self):
-        for keyword in ("reconnect", "sc_failover_hub", "sc_connect_timeout_ms"):
-            parameter = inspect.signature(ScEndpoint).parameters[keyword]
+        for keyword in ("reconnect", "failover_hub", "connect_timeout_ms"):
+            parameter = inspect.signature(BACnetNode.sc).parameters[keyword]
             self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
             self.assertIsNone(parameter.default)
-        ScEndpoint(**self.kwargs(sc_failover_hub="wss://localhost:2",
-                                 reconnect=ScReconnect(), sc_connect_timeout_ms=500))
+        BACnetNode.sc(**self.kwargs(failover_hub="wss://localhost:2",
+                                    reconnect=ScReconnect(), connect_timeout_ms=500))
         with self.assertRaisesRegex(ValueError, "requires reconnect"):
-            ScEndpoint(**self.kwargs(sc_failover_hub="wss://localhost:2"))
+            BACnetNode.sc(**self.kwargs(failover_hub="wss://localhost:2"))
         with self.assertRaisesRegex(ValueError, "at least 1"):
-            ScEndpoint(**self.kwargs(sc_connect_timeout_ms=0))
+            BACnetNode.sc(**self.kwargs(connect_timeout_ms=0))
         with self.assertRaises(TypeError):
-            ScEndpoint(**self.kwargs(reconnect={}))
+            BACnetNode.sc(**self.kwargs(reconnect={}))
 
     def test_stub_matches_runtime(self):
-        endpoint = stub_classes(installed_stub())["ScEndpoint"]
+        client = stub_classes(installed_stub())["BACnetClient"]
         for name, returns in (("connection_events", "Awaitable[ScEventIterator]"),
                               ("connection_status", "Awaitable[ScLinkStatus]")):
             with self.subTest(method=name):
-                node = stub_method(endpoint, name)
+                node = stub_method(client, name)
                 self.assertEqual(ast.unparse(node.returns), returns)
-                self.assertEqual(runtime_arg_kinds(getattr(ScEndpoint, name)),
+                self.assertEqual(runtime_arg_kinds(getattr(BACnetClient, name)),
                                  stub_arg_kinds(node))
 
 
-class ScEndpointLinkTests(ClientScFixture):
+class ScNodeLinkTests(ClientScFixture):
     def endpoint(self, url, **overrides):
-        settings = dict(device_instance=ENDPOINT_INSTANCE, sc_hub=url, sc_vmac=ENDPOINT_VMAC,
-                        sc_ca_cert=self.path("site.pem"),
-                        sc_client_cert=self.path("server.pem"),
-                        sc_client_key=self.path("server.key"),
-                        sc_device_uuid=mtls.SERVER_UUID)
+        settings = dict(device_instance=ENDPOINT_INSTANCE, hub=url, vmac=ENDPOINT_VMAC,
+                        ca_cert=self.path("site.pem"),
+                        client_cert=self.path("server.pem"),
+                        client_key=self.path("server.key"),
+                        device_uuid=mtls.SERVER_UUID)
         settings.update(overrides)
-        endpoint = ScEndpoint(**settings)
+        endpoint = BACnetNode.sc(**settings)
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         return endpoint
 
@@ -97,7 +98,7 @@ class ScEndpointLinkTests(ClientScFixture):
         return seen, times
 
     async def read_endpoint(self, client):
-        """The endpoint's server role answers the client through the hub."""
+        """The node's server answers the client through the hub."""
         name = await asyncio.wait_for(client.read_property(
             ":".join(f"{b:02x}" for b in ENDPOINT_VMAC),
             ObjectIdentifier(ObjectType.DEVICE, ENDPOINT_INSTANCE),
@@ -110,16 +111,17 @@ class ScEndpointLinkTests(ClientScFixture):
         relay = await self.relay(await primary.url())
         # 3 s: a TLS handshake on a loaded Windows runner can pass 1 s, and
         # the first connect must reach the primary, not fall over.
-        options = dict(sc_failover_hub=await failover.url(), sc_connect_timeout_ms=3_000,
-                       reconnect=ScReconnect(initial_delay_ms=50, max_delay_ms=50,
-                                             max_retries=1))
-        endpoint = self.endpoint(relay.url, **options)
-        client = self.client(relay.url, apdu_timeout_ms=3_000, **options)
-        for method in (endpoint.connection_events, endpoint.connection_status,
+        failover_url = await failover.url()
+        reconnect = ScReconnect(initial_delay_ms=50, max_delay_ms=50, max_retries=1)
+        endpoint = self.endpoint(relay.url, failover_hub=failover_url,
+                                 connect_timeout_ms=3_000, reconnect=reconnect)
+        client = self.client(relay.url, apdu_timeout_ms=3_000, sc_failover_hub=failover_url,
+                             sc_connect_timeout_ms=3_000, reconnect=reconnect)
+        for method in (endpoint.client.connection_events, endpoint.client.connection_status,
                        endpoint.status, endpoint.broadcast_i_am):
-            with self.assertRaisesRegex(RuntimeError, "not started") as caught:
+            with self.assertRaisesRegex(RuntimeError, "not started|not running") as caught:
                 await method()
-            # The endpoint can start (#2819).
+            # The node can start (#2819).
             self.assertIsInstance(caught.exception, BacnetStateError)
             self.assertEqual(caught.exception.state, "not_running")
         await asyncio.wait_for(endpoint.start(), 10)
@@ -127,8 +129,8 @@ class ScEndpointLinkTests(ClientScFixture):
 
         # The first subscriber starts at the first connect (#1908); a later
         # one is a late subscriber, with nothing yet.
-        events = await endpoint.connection_events()
-        late = await endpoint.connection_events()
+        events = await endpoint.client.connection_events()
+        late = await endpoint.client.connection_events()
         first = await asyncio.wait_for(events.__anext__(), 10)
         self.assertEqual((first.kind, first.hub, first.hub_vmac), ON_PRIMARY)
         with self.assertRaises(asyncio.TimeoutError):
@@ -136,7 +138,7 @@ class ScEndpointLinkTests(ClientScFixture):
         client_events = await client.connection_events()
         self.assertEqual((await asyncio.wait_for(client_events.__anext__(), 10)).kind,
                          "connected")
-        status = await endpoint.connection_status()
+        status = await endpoint.client.connection_status()
         self.assertIsInstance(status, ScLinkStatus)
         self.assertEqual(link(status), ON_PRIMARY)
         self.assertEqual(link(await client.connection_status()), ON_PRIMARY)
@@ -159,7 +161,7 @@ class ScEndpointLinkTests(ClientScFixture):
             failed = [event for event in seen if event.kind == "connect_failed"]
             self.assertTrue(failed and all(event.cause == "dial_timeout" for event in failed),
                             seen)
-        self.assertEqual(link(await endpoint.connection_status()), on_failover)
+        self.assertEqual(link(await endpoint.client.connection_status()), on_failover)
         self.assertEqual(link(await client.connection_status()), on_failover)
         # The server role carries on through the failover hub.
         await self.read_endpoint(client)
@@ -170,7 +172,7 @@ class ScEndpointLinkTests(ClientScFixture):
             self.assertEqual([event.kind for event in seen][-2:],
                              ["primary_restored", "connected"], seen)
             self.assertEqual(seen[-1].hub, "primary")
-        self.assertEqual(link(await endpoint.connection_status()), ON_PRIMARY)
+        self.assertEqual(link(await endpoint.client.connection_status()), ON_PRIMARY)
         self.assertEqual(link(await client.connection_status()), ON_PRIMARY)
         await self.read_endpoint(client)
         self.assertEqual(events.missed, 0)
@@ -180,9 +182,9 @@ class ScEndpointLinkTests(ClientScFixture):
         with self.assertRaises(StopAsyncIteration):
             while True:
                 await asyncio.wait_for(events.__anext__(), 10)
-        for method in (endpoint.connection_events, endpoint.connection_status,
+        for method in (endpoint.client.connection_events, endpoint.client.connection_status,
                        endpoint.status, endpoint.broadcast_i_am):
-            with self.assertRaisesRegex(RuntimeError, "not started") as caught:
+            with self.assertRaisesRegex(RuntimeError, "not started|not running") as caught:
                 await method()
             # It starts again after its close (#2819).
             self.assertIsInstance(caught.exception, BacnetStateError)
@@ -195,10 +197,10 @@ class ScEndpointLinkTests(ClientScFixture):
         # connect to "localhost" spends about 2 s on a refused ::1 before
         # 127.0.0.1, inside this dial's TLS stage. Still well under the 10 s
         # default this test tells apart.
-        endpoint = self.endpoint(relay.url, sc_connect_timeout_ms=3_000, reconnect=ScReconnect(
+        endpoint = self.endpoint(relay.url, connect_timeout_ms=3_000, reconnect=ScReconnect(
             initial_delay_ms=50, max_delay_ms=50, max_retries=50))
         await asyncio.wait_for(endpoint.start(), 10)
-        events = await endpoint.connection_events()
+        events = await endpoint.client.connection_events()
         first = await asyncio.wait_for(events.__anext__(), 10)
         self.assertEqual(first.kind, "connected")
 
@@ -210,21 +212,21 @@ class ScEndpointLinkTests(ClientScFixture):
         self.assertEqual((seen[-1].cause, seen[-1].dial_stage), ("dial_timeout", "tls"))
         # The 3 s bound, not the 10 s default.
         self.assertLess(times[-1] - times[1], 8)
-        status = await endpoint.connection_status()
+        status = await endpoint.client.connection_status()
         self.assertEqual(status.active_hub, "primary")
         self.assertIsNone(status.hub_vmac)
 
         relay.resume()
         seen, _ = await self.until(events, "connected")
         self.assertEqual((seen[-1].hub, seen[-1].hub_vmac), ("primary", mtls.HUB_VMAC))
-        self.assertEqual(link(await endpoint.connection_status()), ON_PRIMARY)
+        self.assertEqual(link(await endpoint.client.connection_status()), ON_PRIMARY)
 
     async def test_without_the_options_a_lost_hub_stays_lost(self):
         hub = await self.started_hub()
         relay = await self.relay(await hub.url())
         endpoint = self.endpoint(relay.url)
         await asyncio.wait_for(endpoint.start(), 10)
-        events = await endpoint.connection_events()
+        events = await endpoint.client.connection_events()
         first = await asyncio.wait_for(events.__anext__(), 10)
         self.assertEqual((first.kind, first.hub, first.hub_vmac), ON_PRIMARY)
 
@@ -234,13 +236,13 @@ class ScEndpointLinkTests(ClientScFixture):
         # No reconnect attempt follows.
         with self.assertRaises(asyncio.TimeoutError):
             await asyncio.wait_for(events.__anext__(), 1)
-        status = await endpoint.connection_status()
+        status = await endpoint.client.connection_status()
         self.assertEqual((status.state, status.hub_vmac), ("disconnected", None))
 
         # A restart subscribes anew: its first caller sees its own connect.
         await asyncio.wait_for(endpoint.close(), 10)
         await asyncio.wait_for(endpoint.start(), 10)
-        again = await endpoint.connection_events()
+        again = await endpoint.client.connection_events()
         first = await asyncio.wait_for(again.__anext__(), 10)
         self.assertEqual((first.kind, first.hub), ("connected", "primary"))
 

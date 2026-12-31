@@ -6,8 +6,7 @@ WriteProperty, CreateObject and DeleteObject are denied with SERVICES /
 SERVICE_REQUEST_DENIED, while reads and the COV subscription services are
 answered, which ``"deny_all"`` would refuse. Time synchronization is not a
 mutation: ``time_sync_policy`` decides it, so a disabled policy beside
-``"read_only"`` is the endpoint classes' old default stance, and the clock
-is not set.
+``"read_only"`` leaves the clock alone too.
 """
 import asyncio
 import datetime

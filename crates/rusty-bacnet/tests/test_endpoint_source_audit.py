@@ -1,4 +1,4 @@
-"""A B/IP endpoint's source Audit Reporter (#2348): the session records the
+"""A B/IP node's source Audit Reporter (#2348): the node records the
 ReinitializeDevice operations it carries out and report_device_reset_local()
 calls through it, filtered by the Reporter's level and operations, and
 delivers them to the Device's Audit recipient (here, a server's Audit Log)."""
@@ -19,19 +19,20 @@ BACKUP = 1 << rb.AuditOperation.DEVICE_BACKUP.to_raw()
 
 
 def endpoint(destination, **overrides):
-    """A B/IP endpoint reporting to the sink Device at `destination`."""
+    """A B/IP node reporting to the sink Device at `destination`."""
     keywords = {
         "interface": "127.0.0.1", "port": 0, "broadcast_address": "127.255.255.255",
         "on_reinitialize": lambda request: None,
+        "mutation_policy": "read_only",
         "source_audit_reporter": REPORTER,
         "audit_recipient": {"kind": "device", "object_identifier": SINK_DEVICE},
         "audit_device_bindings": [(SINK_DEVICE, destination)],
     }
     keywords.update(overrides)
-    return rb.BipEndpoint(ENDPOINT, **keywords)
+    return rb.BACnetNode.bip(ENDPOINT, **keywords)
 
 
-class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
+class NodeSourceAuditWireTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -68,13 +69,13 @@ class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_peer_reset_and_a_local_reset_are_each_recorded(self):
         owner = endpoint(self.destination)
-        owner.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                 auditable_operations=RESET, issue_confirmed_notifications=True)
+        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                        auditable_operations=RESET, issue_confirmed_notifications=True)
         async with owner:
             address = await owner.local_address()
             await self.client.reinitialize_device(address, rb.ReinitializedState.WARMSTART)
             peer = await self.wait_for(1)
-            self.assertIsNone(await (await owner.server()).report_device_reset_local())
+            self.assertIsNone(await owner.server.report_device_reset_local())
             found = await self.wait_for(2)
         # The log lists the newest first: the local reset, then the peer's.
         found.reverse()
@@ -93,30 +94,29 @@ class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(found[1]["invoke_id"])
 
     async def test_a_policy_that_decides_writes_takes_a_source_reporter(self):
-        # The read-only default, "read_only", "deny_all" and a callable each
-        # decide every mutation, so the session takes the source Reporter
-        # beside them (#2617); "permissive" is refused
-        # (test_bad_keywords_are_refused).
+        # "read_only", "deny_all" and a callable each decide every mutation,
+        # so the node takes the source Reporter beside them (#2617);
+        # "permissive" is refused (test_bad_keywords_are_refused).
         policies = ("read_only", "deny_all", lambda context: False)
         for count, policy in enumerate(policies, start=1):
             with self.subTest(policy=policy):
                 owner = endpoint(self.destination, mutation_policy=policy)
-                owner.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                         auditable_operations=RESET,
-                                         issue_confirmed_notifications=True)
+                owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                                auditable_operations=RESET,
+                                                issue_confirmed_notifications=True)
                 async with owner:
-                    await (await owner.server()).report_device_reset_local()
+                    await owner.server.report_device_reset_local()
                     found = await self.wait_for(count)
                 self.assertEqual(found[0]["operation"], rb.AuditOperation.DEVICE_RESET)
 
     async def test_the_reporters_operations_filter_both_paths(self):
         owner = endpoint(self.destination)
-        owner.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                 auditable_operations=BACKUP, issue_confirmed_notifications=True)
+        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                        auditable_operations=BACKUP, issue_confirmed_notifications=True)
         async with owner:
             address = await owner.local_address()
             await self.client.reinitialize_device(address, rb.ReinitializedState.WARMSTART)
-            await (await owner.server()).report_device_reset_local()
+            await owner.server.report_device_reset_local()
             # A backup step passes the filter; it is the first record built.
             await self.client.reinitialize_device(address, rb.ReinitializedState.START_BACKUP)
             found = await self.wait_for(1)
@@ -127,34 +127,33 @@ class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_audit_level_none_records_nothing(self):
         owner = endpoint(self.destination)
-        owner.add_audit_reporter(1, "Source", audit_level="none",
-                                 auditable_operations=RESET | BACKUP,
-                                 issue_confirmed_notifications=True)
+        owner.server.add_audit_reporter(1, "Source", audit_level="none",
+                                        auditable_operations=RESET | BACKUP,
+                                        issue_confirmed_notifications=True)
         async with owner:
             address = await owner.local_address()
             await self.client.reinitialize_device(address, rb.ReinitializedState.WARMSTART)
-            await (await owner.server()).report_device_reset_local()
+            await owner.server.report_device_reset_local()
             await asyncio.sleep(0.3)
             self.assertEqual(await self.records(), [])
 
     async def test_an_unbound_device_recipient_reads_configuration_error(self):
         owner = endpoint(self.destination, audit_device_bindings=None)
-        owner.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                 auditable_operations=RESET)
+        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                        auditable_operations=RESET)
         async with owner:
-            await (await owner.server()).report_device_reset_local()
+            await owner.server.report_device_reset_local()
             address = await owner.local_address()
             reliability = await self.client.read_property(
                 address, REPORTER, rb.PropertyIdentifier.RELIABILITY)
             self.assertEqual(reliability.value, 10)  # CONFIGURATION_ERROR
             self.assertEqual(await self.records(), [])
         # A Reporter nothing selects starts and records nothing.
-        plain = rb.BipEndpoint(ENDPOINT, interface="127.0.0.1", port=0,
-                               broadcast_address="127.255.255.255")
-        plain.add_audit_reporter(1, "Unselected", audit_level="audit_all",
-                                 auditable_operations=RESET)
+        plain = rb.BACnetNode.bip(ENDPOINT, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255")
+        plain.server.add_audit_reporter(1, "Unselected")
         async with plain:
-            await (await plain.server()).report_device_reset_local()
+            await plain.server.report_device_reset_local()
             self.assertEqual(await self.records(), [])
 
     async def test_bad_keywords_are_refused(self):
@@ -176,7 +175,7 @@ class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
                                    (0, bytes.fromhex("ffffffffbac0")),
                                    (0, bytes.fromhex("7f0000010000")),
                                    (0, bytes.fromhex("bac0")),
-                                   # This endpoint's own subnet broadcast.
+                                   # This node's own subnet broadcast.
                                    (0, bytes.fromhex("7fffffffbac0")))),
             # Bindings take the recipient's address rule.
             *({"audit_device_bindings": [(device, address)]}
@@ -200,32 +199,32 @@ class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("audit_device_bindings[0]", str(raised.exception))
         # Whether the Reporter is in the database is known at start.
         owner = endpoint(destination)
-        owner.add_analog_value(1, "Not a Reporter")
-        with self.assertRaisesRegex(rb.BacnetError, "absent from the database"):
+        owner.server.add_analog_value(1, "Not a Reporter")
+        with self.assertRaisesRegex(ValueError, "was not added"):
             await owner.start()
         await owner.close()
         # Without a Reporter the local report stays a no-op.
-        async with rb.BipEndpoint(ENDPOINT, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.255.255.255") as plain:
-            self.assertIsNone(await (await plain.server()).report_device_reset_local())
+        async with rb.BACnetNode.bip(ENDPOINT, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.255.255.255") as plain:
+            self.assertIsNone(await plain.server.report_device_reset_local())
 
     def test_add_audit_reporter_checks_its_keywords(self):
         owner = endpoint(self.destination)
         with self.assertRaises(ValueError):
-            owner.add_audit_reporter(1, "Source", audit_level="sometimes",
-                                     auditable_operations=RESET)
+            owner.server.add_audit_reporter(1, "Source", audit_level="sometimes",
+                                            auditable_operations=RESET)
         with self.assertRaises(TypeError):
-            owner.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                     auditable_operations=True)
+            owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                            auditable_operations=True)
         with self.assertRaises(OverflowError):
-            owner.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                     auditable_operations=-1)
-        # No silent defaults: both are required.
-        with self.assertRaises(TypeError):
-            owner.add_audit_reporter(1, "Source")
-        with self.assertRaises(TypeError):
-            owner.add_audit_reporter(1, "Source", audit_level="audit_all")
-        self.assertEqual(owner._pending_registration_count(), 0)
+            owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                            auditable_operations=-1)
+        # No silent defaults: the source Reporter needs both.
+        with self.assertRaisesRegex(ValueError, "audit_level and auditable_operations"):
+            owner.server.add_audit_reporter(1, "Source")
+        with self.assertRaisesRegex(ValueError, "audit_level and auditable_operations"):
+            owner.server.add_audit_reporter(1, "Source", audit_level="audit_all")
+        self.assertEqual(owner.server._pending_registration_count(), 0)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
-"""WriteProperty from an endpoint's client (#2617): the BACnetClient on the
-endpoint's socket, its synchronous preflight and independent wire vectors.
-The narrow client's commandability= keyword went with it."""
+"""WriteProperty from a node's client (#2617): the BACnetClient on the
+node's socket, its synchronous preflight and independent wire vectors."""
 import asyncio
 import ast
 import inspect
@@ -9,21 +8,21 @@ import socket
 import unittest
 
 import rusty_bacnet
-from rusty_bacnet import (BACnetClient, BACnetServer, BipEndpoint,
+from rusty_bacnet import (BACnetClient, BACnetNode, BACnetServer,
                          BacnetProtocolError, ObjectIdentifier, ObjectType,
                          PropertyIdentifier, PropertyValue)
 
 
-class EndpointWriteTests(unittest.IsolatedAsyncioTestCase):
+class NodeWriteTests(unittest.IsolatedAsyncioTestCase):
     async def test_synchronous_preflight(self):
-        endpoint = BipEndpoint(device_instance=9180, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9180, interface="127.0.0.1", port=0)
         await endpoint.start()
         try:
-            role = await endpoint.client()
+            role = endpoint.client
             self.assertIsInstance(role, BACnetClient)
             args = ("not-an-address", ObjectIdentifier(ObjectType.ANALOG_VALUE, 7),
                     PropertyIdentifier.PRESENT_VALUE, PropertyValue.null())
-            # No commandability= any more: it went with the narrow client.
+            # It takes no commandability=.
             with self.assertRaises(TypeError):
                 role.write_property(*args, commandability="commandable")
             for priority in (0, 17, 255):
@@ -37,7 +36,7 @@ class EndpointWriteTests(unittest.IsolatedAsyncioTestCase):
             await endpoint.close()
 
     async def test_wire_value_priority_result_and_awaitable_contract(self):
-        endpoint = BipEndpoint(device_instance=9181, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9181, interface="127.0.0.1", port=0)
         await endpoint.start()
         oid = ObjectIdentifier(ObjectType.ANALOG_VALUE, 7)
         loop = asyncio.get_running_loop()
@@ -45,7 +44,7 @@ class EndpointWriteTests(unittest.IsolatedAsyncioTestCase):
             peer.bind(("127.0.0.1", 0)); peer.setblocking(False)
             address = f"127.0.0.1:{peer.getsockname()[1]}"
             try:
-                role = await endpoint.client()
+                role = endpoint.client
                 for _ in range(2):
                     for raw, priority, error in ((b"", None, False), (b"\x00", None, False),
                                                  (b"\x00" * 32, 8, False), (b"\x00" * 33, 8, False),
@@ -71,7 +70,7 @@ class EndpointWriteTests(unittest.IsolatedAsyncioTestCase):
                             if not task.done(): task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
                 await endpoint.close()
-                with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
+                with self.assertRaisesRegex(RuntimeError, "the node is not running"):
                     await role.write_property(address, oid, PropertyIdentifier.PRESENT_VALUE, PropertyValue.null())
             finally:
                 await endpoint.close()
@@ -80,10 +79,10 @@ class EndpointWriteTests(unittest.IsolatedAsyncioTestCase):
         server = BACnetServer(9182, interface="127.0.0.1", port=0)
         server.add_notification_class(1, "empty recipients")
         server.add_analog_value(7, "scalar")
-        endpoint = BipEndpoint(device_instance=9183, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9183, interface="127.0.0.1", port=0)
         await server.start(); await endpoint.start()
         try:
-            role = await endpoint.client(); address = await server.local_address()
+            role = endpoint.client; address = await server.local_address()
             self.assertIsNone(await role.write_property(address, ObjectIdentifier(ObjectType.NOTIFICATION_CLASS, 1),
                               PropertyIdentifier.RECIPIENT_LIST, PropertyValue.application_data(b"")))
             with self.assertRaises(BacnetProtocolError):

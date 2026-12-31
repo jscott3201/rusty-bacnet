@@ -1,20 +1,17 @@
-"""RB-19 Python endpoint ownership + migration (installed extension).
+"""``BACnetNode`` as one owner of one link (#2617, installed extension):
 
-Covers, on supported interpreters via maturin develop:
-- one B/IP endpoint receives + initiates through a single transport
-  (Rust-side single-bind assertion via bind-conflict + bidirectional reads);
-- I-Am/Device identity agreement (vendor + name + present-value);
-- concurrent client/server use (asyncio.gather, poll pattern, no callbacks);
-- cancellation (in-flight read cancel leaves endpoint usable) + idempotent close;
-- live role handle after owner close fails closed (the client with a
-  RuntimeError naming the endpoint, the server via BacnetError);
-- error propagation (protocol error attributes, unknown address timeout);
-- constructor validation (ValueError/RuntimeError/OverflowError split);
-- SC + MS/TP validation paths (no wire for MS/TP without hardware);
-- BIPv6/Ethernet have no endpoint owner (explicit, never mapped).
+- one B/IP node receives and initiates through one socket (a bind conflict
+  shows it, beside reads both ways);
+- its I-Am and Device agree on its identity;
+- its client and server work at the same time (asyncio.gather, no callbacks);
+- a cancelled read leaves it usable, and ``close()`` is idempotent;
+- its client and server refuse calls after the close, naming the node;
+- a protocol error keeps its attributes;
+- each constructor checks its keywords before any I/O;
+- a refused or cancelled start gives the objects back.
 
-Native-dependency/setup failures (missing openssl, serial hardware) are
-reported separately from protocol failures via skips/explicit asserts.
+Missing openssl or serial hardware is reported apart from protocol failures,
+by skips and explicit asserts.
 """
 
 from __future__ import annotations
@@ -34,14 +31,12 @@ from rusty_bacnet import (
     BacnetStateError,
     BacnetTransportError,
     BACnetClient,
+    BACnetNode,
     BACnetServer,
-    BipEndpoint,
     ScHub,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
-    ScEndpoint,
 )
 
 from openssl_fixture import require_openssl, site_authority
@@ -49,9 +44,9 @@ from port_retry import rerun_on_lost_port
 
 
 def address_port(address: str) -> int:
-    """The port of a started endpoint's "host:port" local address.
+    """The port of a started node's "host:port" local address.
 
-    Endpoints bind port 0 and report the port they got: B/IP binds the
+    Nodes here bind port 0 and report the port they got: B/IP binds the
     wildcard address, so a port probed free beforehand can be taken by the
     time it binds (#993).
     """
@@ -69,32 +64,11 @@ def bip_kwargs(**overrides):
     return args
 
 
-class EndpointSurfaceTests(unittest.TestCase):
-    """No BIPv6/Ethernet endpoint scope; roles expose no lifecycle."""
-
-    def test_no_bipv6_ethernet_endpoint_owner(self):
-        import rusty_bacnet
-
-        self.assertIsNone(getattr(rusty_bacnet, "Bipv6Endpoint", None))
-        self.assertIsNone(getattr(rusty_bacnet, "EthernetEndpoint", None))
-        self.assertIsNone(getattr(rusty_bacnet, "BacnetEndpoint", None))
-
-    def test_the_roles_are_the_standalone_classes(self):
-        # The client role is a BACnetClient and the server role a
-        # BACnetServer (#2617): the narrow classes are gone.
-        import rusty_bacnet
-
-        for gone in ("EndpointServer", "EndpointClient", "EndpointCov"):
-            self.assertIsNone(getattr(rusty_bacnet, gone, None), gone)
-
+class NodeSurfaceTests(unittest.TestCase):
     def test_no_python_callback_registry(self):
-        for cls in (BipEndpoint, ScEndpoint, MstpEndpoint):
-            names = [
-                name
-                for name in dir(cls)
-                if "callback" in name.lower() or name.startswith("on_")
-            ]
-            self.assertEqual(names, [], f"{cls.__name__} must not expose callbacks")
+        names = [name for name in dir(BACnetNode)
+                 if "callback" in name.lower() or name.startswith("on_")]
+        self.assertEqual(names, [])
 
 
 class BipConstructorTests(unittest.TestCase):
@@ -102,51 +76,50 @@ class BipConstructorTests(unittest.TestCase):
 
     def test_queue_capacity_zero_rejected(self):
         with self.assertRaisesRegex(ValueError, "queue_capacity"):
-            BipEndpoint(**bip_kwargs(port=0, queue_capacity=0))
+            BACnetNode.bip(**bip_kwargs(port=0, queue_capacity=0))
 
     def test_invalid_interface_rejected_before_bind(self):
         with self.assertRaises(ValueError):
-            BipEndpoint(**bip_kwargs(port=0, interface="not-an-ip"))
+            BACnetNode.bip(**bip_kwargs(port=0, interface="not-an-ip"))
 
     def test_invalid_broadcast_rejected_before_bind(self):
         with self.assertRaises(ValueError):
-            BipEndpoint(**bip_kwargs(port=0, broadcast_address="bogus"))
+            BACnetNode.bip(**bip_kwargs(port=0, broadcast_address="bogus"))
 
     def test_invalid_instance_rejected(self):
         with self.assertRaises(ValueError):
-            BipEndpoint(**bip_kwargs(port=0, device_instance=4_194_304))
+            BACnetNode.bip(**bip_kwargs(port=0, device_instance=4_194_304))
 
     def test_invalid_max_apdu_rejected(self):
         with self.assertRaisesRegex(ValueError, "max-APDU|APDU|apdu|invalid"):
-            BipEndpoint(**bip_kwargs(port=0, max_apdu=49))
+            BACnetNode.bip(**bip_kwargs(port=0, max_apdu=49))
 
     def test_non_table_max_apdu_declarations_accepted(self):
         for raw in (999, 1474):
             with self.subTest(max_apdu=raw):
-                endpoint = BipEndpoint(**bip_kwargs(port=0, max_apdu=raw))
+                endpoint = BACnetNode.bip(**bip_kwargs(port=0, max_apdu=raw))
                 self.assertEqual(endpoint.device_instance, 1001)
 
     def test_bad_uuid_length_rejected(self):
         with self.assertRaisesRegex(ValueError, "16 bytes"):
-            BipEndpoint(**bip_kwargs(port=0, device_uuid=b"\x01\x02"))
+            BACnetNode.bip(**bip_kwargs(port=0, device_uuid=b"\x01\x02"))
 
     def test_negative_vendor_raises_overflow(self):
         with self.assertRaises(OverflowError):
-            BipEndpoint(**bip_kwargs(port=0, vendor_id=-1))
+            BACnetNode.bip(**bip_kwargs(port=0, vendor_id=-1))
 
-    def test_default_vendor_preserves_compat_through_single_identity(self):
-        # Old BACnetServer hardcoded 555; the endpoint default preserves it
-        # through the single DeviceIdentity (no second identity).
-        endpoint = BipEndpoint(device_instance=1234, port=0)
+    def test_the_default_vendor_is_the_servers(self):
+        # BACnetServer's vendor, through the one DeviceIdentity.
+        endpoint = BACnetNode.bip(device_instance=1234, port=0)
         self.assertEqual(endpoint.vendor_id, 555)
         self.assertEqual(endpoint.device_instance, 1234)
 
     def test_pending_registrations_available_before_start(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
-        pending = getattr(endpoint, "_pending_registration_count")
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
+        pending = getattr(endpoint.server, "_pending_registration_count")
         self.assertEqual(pending(), 0)
-        endpoint.add_analog_input(instance=1, name="Zone", present_value=1.0)
-        endpoint.add_binary_value(instance=1, name="Override")
+        endpoint.server.add_analog_input(instance=1, name="Zone", present_value=1.0)
+        endpoint.server.add_binary_value(instance=1, name="Override")
         self.assertEqual(pending(), 2)
 
 
@@ -155,102 +128,100 @@ class MstpConstructorTests(unittest.TestCase):
 
     def test_missing_serial_rejected(self):
         with self.assertRaises(TypeError):
-            MstpEndpoint(device_instance=1)  # type: ignore[call-arg]
+            BACnetNode.mstp(device_instance=1)  # type: ignore[call-arg]
 
     def test_bad_baud_rejected(self):
-        with self.assertRaisesRegex(ValueError, "mstp_baud"):
-            MstpEndpoint(device_instance=1, serial_port="/tmp/nonexistent", mstp_baud=12345)
+        with self.assertRaisesRegex(ValueError, "baud"):
+            BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", baud=12345)
 
     def test_bad_mac_rejected(self):
-        with self.assertRaisesRegex(ValueError, "mstp_mac"):
-            MstpEndpoint(device_instance=1, serial_port="/tmp/nonexistent", mstp_mac=128)
+        with self.assertRaisesRegex(ValueError, "mac"):
+            BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", mac=128)
 
     def test_mac_above_max_master_rejected(self):
-        with self.assertRaisesRegex(ValueError, "mstp_mac"):
-            MstpEndpoint(
+        with self.assertRaisesRegex(ValueError, "mac"):
+            BACnetNode.mstp(
                 device_instance=1,
                 serial_port="/tmp/nonexistent",
-                mstp_mac=4,
-                mstp_max_master=3,
+                mac=4,
+                max_master=3,
             )
 
     def test_apdu_above_mstp_bound_rejected(self):
         with self.assertRaisesRegex(ValueError, "480"):
-            MstpEndpoint(
+            BACnetNode.mstp(
                 device_instance=1, serial_port="/tmp/nonexistent", max_apdu=1476
             )
 
     def test_extended_frames_lift_the_apdu_bound(self):
         # #1663: extended frames carry APDUs of up to 1476; the default is
         # unchanged.
-        with self.assertRaisesRegex(ValueError, "mstp_extended_frames=True"):
-            MstpEndpoint(
+        with self.assertRaisesRegex(ValueError, "extended_frames=True"):
+            BACnetNode.mstp(
                 device_instance=1, serial_port="/tmp/nonexistent", max_apdu=1476
             )
-        endpoint = MstpEndpoint(
+        endpoint = BACnetNode.mstp(
             device_instance=1,
             serial_port="/tmp/nonexistent",
             max_apdu=1476,
-            mstp_extended_frames=True,
+            extended_frames=True,
         )
         self.assertEqual(endpoint.device_instance, 1)
         with self.assertRaises(TypeError):
-            MstpEndpoint(  # type: ignore[misc]
-                1, "/tmp/nonexistent", "BACnet Device", 555, 38400, 1, 127, 1,
-                1476, None, None, None, 16, 6000, 0, 256, 0, True,
-            )
+            # Everything after device_instance is a keyword.
+            BACnetNode.mstp(1, "/tmp/nonexistent")  # type: ignore[misc]
 
     def test_echo_keywords_follow_the_client_rules(self):
         # #1663: as BACnetClient's mstp_echo and mstp_echo_grace_ms (#1653).
-        for kwargs in ({}, {"mstp_echo": True}, {"mstp_echo": True, "mstp_echo_grace_ms": 60}):
+        for kwargs in ({}, {"echo": True}, {"echo": True, "echo_grace_ms": 60}):
             with self.subTest(**kwargs):
-                MstpEndpoint(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
+                BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
         for kwargs, message in (
-            ({"mstp_echo": True, "mstp_echo_grace_ms": 0}, "at least 1"),
-            ({"mstp_echo_grace_ms": 25}, "needs mstp_echo=True"),
-            ({"mstp_echo_grace_ms": 0}, "needs mstp_echo=True"),
+            ({"echo": True, "echo_grace_ms": 0}, "at least 1"),
+            ({"echo_grace_ms": 25}, "needs echo=True"),
+            ({"echo_grace_ms": 0}, "needs echo=True"),
         ):
             with self.subTest(**kwargs):
                 with self.assertRaisesRegex(ValueError, message):
-                    MstpEndpoint(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
+                    BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
         for grace in (-1, 4_294_967_296):
             with self.subTest(grace=grace):
                 with self.assertRaises(OverflowError):
-                    MstpEndpoint(
+                    BACnetNode.mstp(
                         device_instance=1,
                         serial_port="/tmp/nonexistent",
-                        mstp_echo=True,
-                        mstp_echo_grace_ms=grace,
+                        echo=True,
+                        echo_grace_ms=grace,
                     )
 
     def test_timing_keywords_are_checked_at_construction(self):
         # #1654, #1655: the pad and the two timeouts, as for BACnetClient.
         for kwargs in (
-            {"mstp_transmit_latency_pad_ms": 0},
-            {"mstp_transmit_latency_pad_ms": 15},
-            {"mstp_usage_timeout_ms": 20, "mstp_reply_timeout_ms": 255},
-            {"mstp_usage_timeout_ms": 35, "mstp_reply_timeout_ms": 300},
+            {"transmit_latency_pad_ms": 0},
+            {"transmit_latency_pad_ms": 15},
+            {"usage_timeout_ms": 20, "reply_timeout_ms": 255},
+            {"usage_timeout_ms": 35, "reply_timeout_ms": 300},
         ):
             with self.subTest(**kwargs):
-                MstpEndpoint(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
+                BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
         for kwargs, field in (
-            ({"mstp_transmit_latency_pad_ms": 16}, "transmit_latency_pad"),
-            ({"mstp_usage_timeout_ms": 19}, "usage_timeout"),
-            ({"mstp_usage_timeout_ms": 36}, "usage_timeout"),
-            ({"mstp_reply_timeout_ms": 254}, "reply_timeout"),
-            ({"mstp_reply_timeout_ms": 301}, "reply_timeout"),
+            ({"transmit_latency_pad_ms": 16}, "transmit_latency_pad"),
+            ({"usage_timeout_ms": 19}, "usage_timeout"),
+            ({"usage_timeout_ms": 36}, "usage_timeout"),
+            ({"reply_timeout_ms": 254}, "reply_timeout"),
+            ({"reply_timeout_ms": 301}, "reply_timeout"),
         ):
             with self.subTest(**kwargs):
                 with self.assertRaisesRegex(ValueError, field):
-                    MstpEndpoint(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
+                    BACnetNode.mstp(device_instance=1, serial_port="/tmp/nonexistent", **kwargs)
         with self.assertRaises(OverflowError):
-            MstpEndpoint(
-                device_instance=1, serial_port="/tmp/nonexistent", mstp_usage_timeout_ms=-1
+            BACnetNode.mstp(
+                device_instance=1, serial_port="/tmp/nonexistent", usage_timeout_ms=-1
             )
 
     def test_queue_zero_rejected(self):
         with self.assertRaisesRegex(ValueError, "queue_capacity"):
-            MstpEndpoint(
+            BACnetNode.mstp(
                 device_instance=1, serial_port="/tmp/nonexistent", queue_capacity=0
             )
 
@@ -261,49 +232,49 @@ class ScConstructorTests(unittest.TestCase):
     def sc_kwargs(self, **overrides):
         args = {
             "device_instance": 1001,
-            "sc_hub": "wss://localhost:1",
-            "sc_vmac": b"\x02\x00\x00\x00\x00\x01",
-            "sc_ca_cert": "absent-ca.pem",
-            "sc_client_cert": "absent-cert.pem",
-            "sc_client_key": "absent-key.pem",
-            "sc_device_uuid": bytes.fromhex("8e62ac46d7084226913776a32b619315"),
+            "hub": "wss://localhost:1",
+            "vmac": b"\x02\x00\x00\x00\x00\x01",
+            "ca_cert": "absent-ca.pem",
+            "client_cert": "absent-cert.pem",
+            "client_key": "absent-key.pem",
+            "device_uuid": bytes.fromhex("8e62ac46d7084226913776a32b619315"),
         }
         args.update(overrides)
         return args
 
     def test_missing_uuid_rejected(self):
         kwargs = self.sc_kwargs()
-        del kwargs["sc_device_uuid"]
+        del kwargs["device_uuid"]
         with self.assertRaises(TypeError):
-            ScEndpoint(**kwargs)  # type: ignore[call-arg]
+            BACnetNode.sc(**kwargs)  # type: ignore[call-arg]
 
     def test_zero_uuid_rejected(self):
         with self.assertRaisesRegex(ValueError, "all zero"):
-            ScEndpoint(**self.sc_kwargs(sc_device_uuid=bytes(16)))
+            BACnetNode.sc(**self.sc_kwargs(device_uuid=bytes(16)))
 
     def test_short_uuid_rejected(self):
         with self.assertRaisesRegex(ValueError, "16 bytes"):
-            ScEndpoint(**self.sc_kwargs(sc_device_uuid=b"\x01\x02"))
+            BACnetNode.sc(**self.sc_kwargs(device_uuid=b"\x01\x02"))
 
     def test_vmac_length_is_runtime_error(self):
         with self.assertRaises(RuntimeError):
-            ScEndpoint(**self.sc_kwargs(sc_vmac=b"\x01\x02"))
+            BACnetNode.sc(**self.sc_kwargs(vmac=b"\x01\x02"))
 
     def test_reserved_vmac_rejected(self):
         with self.assertRaises(ValueError):
-            ScEndpoint(**self.sc_kwargs(sc_vmac=bytes(6)))
+            BACnetNode.sc(**self.sc_kwargs(vmac=bytes(6)))
 
     def test_missing_credentials_rejected(self):
         with self.assertRaises(ValueError):
-            ScEndpoint(**self.sc_kwargs(sc_ca_cert=""))
+            BACnetNode.sc(**self.sc_kwargs(ca_cert=""))
 
     def test_heartbeat_range_rejected(self):
         with self.assertRaises(ValueError):
-            ScEndpoint(**self.sc_kwargs(sc_heartbeat_interval_ms=999))
+            BACnetNode.sc(**self.sc_kwargs(heartbeat_interval_ms=999))
         with self.assertRaises(ValueError):
-            ScEndpoint(
+            BACnetNode.sc(
                 **self.sc_kwargs(
-                    sc_heartbeat_interval_ms=30000, sc_heartbeat_timeout_ms=30000
+                    heartbeat_interval_ms=30000, heartbeat_timeout_ms=30000
                 )
             )
 
@@ -314,8 +285,12 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await rerun_on_lost_port(self.concurrent_start_context_and_none_cleanup)
 
     async def concurrent_start_context_and_none_cleanup(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
-        results = await asyncio.gather(endpoint.start(), endpoint.start(), return_exceptions=True)
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
+
+        async def start():
+            await endpoint.start()
+
+        results = await asyncio.gather(start(), start(), return_exceptions=True)
         self.assertEqual(sum(result is None for result in results), 1)
         self.assertEqual(sum(isinstance(result, BacnetError) for result in results), 1)
         # The second start is a lifecycle refusal (#1833): BacnetStateError,
@@ -324,7 +299,6 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(refused, BacnetStateError)
         self.assertIsInstance(refused, RuntimeError)
         self.assertEqual(refused.state, "already_started")
-        self.assertEqual(str(refused), "endpoint already started")
         try:
             port = address_port(await endpoint.local_address())
             self.assertIs(await endpoint.__aenter__(), endpoint)
@@ -334,12 +308,12 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await endpoint.close())
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.bind(("0.0.0.0", port))
-        endpoint.add_analog_input(instance=9, name="Restart")
+        endpoint.server.add_analog_input(instance=9, name="Restart")
         self.assertIsNone(await endpoint.start())
         self.assertIsNone(await endpoint.close())
 
     async def test_context_exit_preserves_body_exception(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
         with self.assertRaisesRegex(ValueError, "body failure"):
             async with endpoint:
                 raise ValueError("body failure")
@@ -347,13 +321,13 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await endpoint.status()
 
     async def test_pre_start_accessors_fail_and_close_idempotent(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
         with self.assertRaisesRegex(RuntimeError, "not started"):
             await endpoint.status()
-        with self.assertRaisesRegex(RuntimeError, "not started"):
-            await endpoint.client()
-        with self.assertRaisesRegex(RuntimeError, "not started"):
-            await endpoint.server()
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
+            await endpoint.client.discovered_devices()
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
+            await endpoint.server.local_address()
         with self.assertRaisesRegex(RuntimeError, "not started"):
             await endpoint.broadcast_i_am()
         # Close before start is a safe no-op.
@@ -361,7 +335,7 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(endpoint.close(), 5)
 
     async def test_second_start_raises_without_rebinding(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
         await asyncio.wait_for(endpoint.start(), 10)
         try:
             with self.assertRaises(BacnetError):
@@ -370,20 +344,20 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(endpoint.close(), 5)
 
     async def test_add_after_start_rejected_and_pending_drained(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
-        endpoint.add_analog_input(instance=1, name="Zone", present_value=1.0)
-        pending = getattr(endpoint, "_pending_registration_count")
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
+        endpoint.server.add_analog_input(instance=1, name="Zone", present_value=1.0)
+        pending = getattr(endpoint.server, "_pending_registration_count")
         self.assertEqual(pending(), 1)
         await asyncio.wait_for(endpoint.start(), 10)
         try:
             self.assertEqual(pending(), 0)
-            with self.assertRaisesRegex(RuntimeError, "starting, running, or stopping"):
-                endpoint.add_analog_input(instance=2, name="Late")
+            with self.assertRaisesRegex(RuntimeError, "while the node runs"):
+                endpoint.server.add_analog_input(instance=2, name="Late")
         finally:
             await asyncio.wait_for(endpoint.close(), 5)
 
     async def test_context_manager_double_exit_safe(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0))
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0))
         async with endpoint:
             status = await endpoint.status()
             self.assertTrue(status["is_running"])
@@ -393,10 +367,10 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await endpoint.status()
 
     async def test_status_snapshot_keys_and_redaction(self):
-        endpoint = BipEndpoint(
+        endpoint = BACnetNode.bip(
             **bip_kwargs(port=0, device_instance=5555, vendor_id=99)
         )
-        endpoint.add_analog_input(instance=1, name="Zone", present_value=3.0)
+        endpoint.server.add_analog_input(instance=1, name="Zone", present_value=3.0)
         await asyncio.wait_for(endpoint.start(), 10)
         try:
             status = await endpoint.status()
@@ -440,25 +414,25 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
-    """One endpoint receives + initiates; single-bind assertion via conflict."""
+    """One node receives + initiates; single-bind assertion via conflict."""
 
     async def test_single_transport_receives_and_initiates(self):
-        first = BipEndpoint(
+        first = BACnetNode.bip(
             **bip_kwargs(port=0, device_instance=1001, device_name="Endpoint A")
         )
-        first.add_analog_input(instance=1, name="A-Temp", units=62, present_value=21.5)
-        second = BipEndpoint(
+        first.server.add_analog_input(instance=1, name="A-Temp", units=62, present_value=21.5)
+        second = BACnetNode.bip(
             **bip_kwargs(port=0, device_instance=1002, device_name="Endpoint B")
         )
-        second.add_analog_input(instance=1, name="B-Temp", units=62, present_value=99.0)
+        second.server.add_analog_input(instance=1, name="B-Temp", units=62, present_value=99.0)
         async with first:
             async with second:
                 addr_a = await first.local_address()
                 addr_b = await second.local_address()
                 self.assertNotEqual(addr_a, addr_b)
                 self.assertIsNone(await first.broadcast_i_am())
-                first_client = await first.client()
-                second_client = await second.client()
+                first_client = first.client
+                second_client = second.client
                 oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
                 a_reads_b, b_reads_a = await asyncio.gather(
                     asyncio.wait_for(
@@ -485,7 +459,7 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_bind_conflict_proves_one_socket(self):
         # A cancelled request's invoke ID is held for one APDU timeout
         # (#3037): a short one lets the probe's come back within the wait.
-        first = BipEndpoint(**bip_kwargs(port=0, device_instance=2001, apdu_timeout_ms=500))
+        first = BACnetNode.bip(**bip_kwargs(port=0, device_instance=2001, apdu_timeout_ms=500))
         second = None
         try:
             await asyncio.wait_for(first.start(), 10)
@@ -494,7 +468,7 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
                 peer.bind(("127.0.0.1", 0))
                 peer.setblocking(False)
-                client = await first.client()
+                client = first.client
                 probe = asyncio.ensure_future(client.read_property(
                     f"127.0.0.1:{peer.getsockname()[1]}",
                     ObjectIdentifier(ObjectType.DEVICE, 2001),
@@ -522,8 +496,8 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0)
 
             await asyncio.wait_for(wait_for_probe_release(), 5)
-            second = BipEndpoint(**bip_kwargs(port=port, device_instance=2002))
-            # Rust-side single-bind assertion: the first endpoint holds the
+            second = BACnetNode.bip(**bip_kwargs(port=port, device_instance=2002))
+            # Rust-side single-bind assertion: the first node holds the
             # one UDP bind, so a second bind on the same port must fail
             # (BacnetError via the transport mapping, never silent sharing).
             with self.assertRaises(BacnetError):
@@ -537,11 +511,11 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await first.close())
 
     async def test_identity_agreement_iam_device(self):
-        first = BipEndpoint(
+        first = BACnetNode.bip(
             **bip_kwargs(port=0, device_instance=3001, vendor_id=77)
         )
-        first.add_analog_input(instance=1, name="A", present_value=1.0)
-        second = BipEndpoint(
+        first.server.add_analog_input(instance=1, name="A", present_value=1.0)
+        second = BACnetNode.bip(
             **bip_kwargs(
                 port=0,
                 device_instance=3002,
@@ -549,11 +523,11 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 vendor_id=78,
             )
         )
-        second.add_analog_input(instance=7, name="B-Point", units=62, present_value=42.0)
+        second.server.add_analog_input(instance=7, name="B-Point", units=62, present_value=42.0)
         async with first:
             async with second:
                 addr_b = await second.local_address()
-                client = await first.client()
+                client = first.client
                 device_b = ObjectIdentifier(ObjectType.DEVICE, 3002)
                 name = await asyncio.wait_for(
                     client.read_property(
@@ -585,18 +559,18 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(second.broadcast_i_am(), 10)
 
     async def test_concurrent_client_server_use(self):
-        first = BipEndpoint(**bip_kwargs(port=0, device_instance=4001))
-        first.add_analog_input(instance=1, name="A", present_value=5.0)
-        second = BipEndpoint(**bip_kwargs(port=0, device_instance=4002))
-        second.add_analog_input(instance=1, name="B", present_value=6.0)
+        first = BACnetNode.bip(**bip_kwargs(port=0, device_instance=4001))
+        first.server.add_analog_input(instance=1, name="A", present_value=5.0)
+        second = BACnetNode.bip(**bip_kwargs(port=0, device_instance=4002))
+        second.server.add_analog_input(instance=1, name="B", present_value=6.0)
         async with first:
             async with second:
                 addr_a = await first.local_address()
                 addr_b = await second.local_address()
                 self.assertIsNone(await first.broadcast_i_am())
-                first_client = await first.client()
-                second_client = await second.client()
-                first_server = await first.server()
+                first_client = first.client
+                second_client = second.client
+                first_server = first.server
                 oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
                 async def read_a_to_b():
@@ -610,7 +584,7 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                     )
 
                 async def read_own():
-                    # The endpoint's server reads its own objects beside
+                    # The node's server reads its own objects beside
                     # the two network reads (#2617).
                     for _ in range(10):
                         value = await first_server.read_property(
@@ -630,17 +604,17 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(own)
 
     async def test_owner_close_with_live_handles_fails_closed(self):
-        first = BipEndpoint(**bip_kwargs(port=0, device_instance=5001))
-        first.add_analog_input(instance=1, name="A", present_value=1.0)
-        second = BipEndpoint(**bip_kwargs(port=0, device_instance=5002))
-        second.add_analog_input(instance=1, name="B", present_value=2.0)
+        first = BACnetNode.bip(**bip_kwargs(port=0, device_instance=5001))
+        first.server.add_analog_input(instance=1, name="A", present_value=1.0)
+        second = BACnetNode.bip(**bip_kwargs(port=0, device_instance=5002))
+        second.server.add_analog_input(instance=1, name="B", present_value=2.0)
         await asyncio.wait_for(first.start(), 10)
         await asyncio.wait_for(second.start(), 10)
         try:
             addr_b = await second.local_address()
-            live_client = await first.client()
+            live_client = first.client
             self.assertIsInstance(live_client, BACnetClient)
-            live_server = await first.server()
+            live_server = first.server
             self.assertIsInstance(live_server, BACnetServer)
             oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
             self.assertEqual(
@@ -649,7 +623,7 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
             )
             await asyncio.wait_for(first.close(), 5)
             # The close stopped the client on its link first (#2617).
-            with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
+            with self.assertRaisesRegex(RuntimeError, "the node is not running"):
                 await asyncio.wait_for(
                     live_client.read_property(
                         addr_b, oid, PropertyIdentifier.PRESENT_VALUE
@@ -657,28 +631,28 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                     10,
                 )
             # The close stopped the server too: its calls raise at once.
-            with self.assertRaisesRegex(RuntimeError, "came from is closed"):
+            with self.assertRaisesRegex(RuntimeError, "the node is not running"):
                 await asyncio.wait_for(
                     live_server.read_property(oid, PropertyIdentifier.PRESENT_VALUE), 5
                 )
-            # Owner borrows released at termination.
-            with self.assertRaisesRegex(RuntimeError, "not started"):
-                await first.client()
+            # They are the same two objects for the node's life.
+            self.assertIs(first.client, live_client)
+            self.assertIs(first.server, live_server)
         finally:
             await asyncio.wait_for(first.close(), 5)
             await asyncio.wait_for(second.close(), 5)
 
-    async def test_in_flight_cancellation_leaves_endpoint_usable(self):
-        first = BipEndpoint(
+    async def test_in_flight_cancellation_leaves_node_usable(self):
+        first = BACnetNode.bip(
             **bip_kwargs(port=0, device_instance=6001, apdu_timeout_ms=5000)
         )
-        first.add_analog_input(instance=1, name="A", present_value=1.0)
-        second = BipEndpoint(**bip_kwargs(port=0, device_instance=6002))
-        second.add_analog_input(instance=1, name="B", present_value=2.0)
+        first.server.add_analog_input(instance=1, name="A", present_value=1.0)
+        second = BACnetNode.bip(**bip_kwargs(port=0, device_instance=6002))
+        second.server.add_analog_input(instance=1, name="B", present_value=2.0)
         async with first:
             async with second:
                 addr_b = await second.local_address()
-                client = await first.client()
+                client = first.client
                 oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 
                 async def blackhole_read():
@@ -691,7 +665,7 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 pending.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await pending
-                # Lease released via RAII; endpoint still usable.
+                # Lease released via RAII; the node is still usable.
                 value = await asyncio.wait_for(
                     client.read_property(
                         addr_b, oid, PropertyIdentifier.PRESENT_VALUE
@@ -701,14 +675,14 @@ class BipFunctionalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(value.value, 2.0)
 
     async def test_error_propagation_protocol_attributes(self):
-        first = BipEndpoint(**bip_kwargs(port=0, device_instance=7001))
-        first.add_analog_input(instance=1, name="A", present_value=1.0)
-        second = BipEndpoint(**bip_kwargs(port=0, device_instance=7002))
-        second.add_analog_input(instance=1, name="B", present_value=2.0)
+        first = BACnetNode.bip(**bip_kwargs(port=0, device_instance=7001))
+        first.server.add_analog_input(instance=1, name="A", present_value=1.0)
+        second = BACnetNode.bip(**bip_kwargs(port=0, device_instance=7002))
+        second.server.add_analog_input(instance=1, name="B", present_value=2.0)
         async with first:
             async with second:
                 addr_b = await second.local_address()
-                client = await first.client()
+                client = first.client
                 missing = ObjectIdentifier(ObjectType.ANALOG_INPUT, 999)
                 with self.assertRaises(BacnetProtocolError) as ctx:
                     await asyncio.wait_for(
@@ -732,18 +706,18 @@ class FailedStartPreservationTests(unittest.IsolatedAsyncioTestCase):
     """
 
     async def test_bind_conflict_preserves_pending_and_retry_serves(self):
-        holder = BipEndpoint(**bip_kwargs(port=0, device_instance=9101))
+        holder = BACnetNode.bip(**bip_kwargs(port=0, device_instance=9101))
         await asyncio.wait_for(holder.start(), 10)
         port = address_port(await holder.local_address())
         try:
-            endpoint = BipEndpoint(**bip_kwargs(port=port, device_instance=9102))
-            endpoint.add_analog_output(
+            endpoint = BACnetNode.bip(**bip_kwargs(port=port, device_instance=9102))
+            endpoint.server.add_analog_output(
                 instance=1, name="Retry", units=62, present_value=7.5
             )
-            endpoint.add_analog_input(
+            endpoint.server.add_analog_input(
                 instance=1, name="Retry input", units=62, present_value=6.5
             )
-            pending = getattr(endpoint, "_pending_registration_count")
+            pending = getattr(endpoint.server, "_pending_registration_count")
             self.assertEqual(pending(), 2)
             with self.assertRaises(BacnetError):
                 await asyncio.wait_for(endpoint.start(), 10)
@@ -753,12 +727,12 @@ class FailedStartPreservationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(endpoint.start(), 10)
             try:
                 self.assertEqual(pending(), 0)
-                reader = BipEndpoint(
+                reader = BACnetNode.bip(
                     **bip_kwargs(port=0, device_instance=9103)
                 )
                 await asyncio.wait_for(reader.start(), 10)
                 try:
-                    rc = await reader.client()
+                    rc = reader.client
                     for object_type, expected in (
                         (ObjectType.ANALOG_OUTPUT, 7.5),
                         (ObjectType.ANALOG_INPUT, 6.5),
@@ -780,11 +754,11 @@ class FailedStartPreservationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(holder.close(), 5)
 
     async def test_duplicate_name_raises_value_error_and_preserves_pending(self):
-        endpoint = BipEndpoint(**bip_kwargs(port=0, device_instance=9201))
-        endpoint.add_analog_input(instance=1, name="Dupe", present_value=1.0)
+        endpoint = BACnetNode.bip(**bip_kwargs(port=0, device_instance=9201))
+        endpoint.server.add_analog_input(instance=1, name="Dupe", present_value=1.0)
         with self.assertRaisesRegex(ValueError, "duplicate object name"):
-            endpoint.add_analog_value(instance=2, name="Dupe")
-        pending = getattr(endpoint, "_pending_registration_count")
+            endpoint.server.add_analog_value(instance=2, name="Dupe")
+        pending = getattr(endpoint.server, "_pending_registration_count")
         self.assertEqual(pending(), 1)
         await asyncio.wait_for(endpoint.start(), 10)
         self.assertEqual(pending(), 0)
@@ -796,15 +770,15 @@ class FailedStartPreservationTests(unittest.IsolatedAsyncioTestCase):
         # on a held port: the start fails at the pre-drain bind pre-check
         # (or the cancel lands first) — either outcome must preserve pending
         # without depending on future-drop timing.
-        holder = BipEndpoint(**bip_kwargs(port=0, device_instance=9300))
+        holder = BACnetNode.bip(**bip_kwargs(port=0, device_instance=9300))
         await asyncio.wait_for(holder.start(), 10)
         port = address_port(await holder.local_address())
         try:
-            endpoint = BipEndpoint(**bip_kwargs(port=port, device_instance=9301))
-            endpoint.add_analog_input(
+            endpoint = BACnetNode.bip(**bip_kwargs(port=port, device_instance=9301))
+            endpoint.server.add_analog_input(
                 instance=1, name="Cancel", units=62, present_value=3.25
             )
-            pending = getattr(endpoint, "_pending_registration_count")
+            pending = getattr(endpoint.server, "_pending_registration_count")
             self.assertEqual(pending(), 1)
             # Cancel immediately: either the cancel lands first (parked
             # future, never drained) or the bind pre-check fails first —
@@ -823,12 +797,12 @@ class FailedStartPreservationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(endpoint.start(), 10)
             try:
                 self.assertEqual(pending(), 0)
-                reader = BipEndpoint(
+                reader = BACnetNode.bip(
                     **bip_kwargs(port=0, device_instance=9302)
                 )
                 await asyncio.wait_for(reader.start(), 10)
                 try:
-                    rc = await reader.client()
+                    rc = reader.client
                     oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
                     value = await asyncio.wait_for(
                         rc.read_property(
@@ -853,11 +827,11 @@ class MstpStartupTests(unittest.IsolatedAsyncioTestCase):
         path = str(
             Path(tempfile.gettempdir()) / "rusty-bacnet-nonexistent" / "serial"
         )
-        endpoint = MstpEndpoint(device_instance=8001, serial_port=path, mstp_mac=3)
+        endpoint = BACnetNode.mstp(device_instance=8001, serial_port=path, mac=3)
         # A serial port that fails to open is a transport error (#1833):
         # BacnetTransportError, an OSError naming the port, not a protocol
         # failure. Pending preserved.
-        endpoint.add_analog_input(instance=1, name="Pending serial")
+        endpoint.server.add_analog_input(instance=1, name="Pending serial")
         startup = endpoint.start()
         self.assertTrue(asyncio.isfuture(startup))
         with self.assertRaises(BacnetTransportError) as caught:
@@ -867,7 +841,7 @@ class MstpStartupTests(unittest.IsolatedAsyncioTestCase):
             caught.exception.strerror.startswith(f"Serial open failed for {path}: "),
             caught.exception.strerror,
         )
-        self.assertEqual(endpoint._pending_registration_count(), 1)
+        self.assertEqual(endpoint.server._pending_registration_count(), 1)
         self.assertIsNone(await asyncio.wait_for(endpoint.close(), 5))
 
 
@@ -883,8 +857,8 @@ def vmac_hex(vmac: bytes) -> str:
     return ":".join(f"{b:02x}" for b in vmac)
 
 
-class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
-    """One SC hub connection per endpoint handles both roles (real TLS hub)."""
+class ScNodeHubTests(unittest.IsolatedAsyncioTestCase):
+    """One SC hub connection per node handles both roles (real TLS hub)."""
 
     @classmethod
     def setUpClass(cls):
@@ -900,25 +874,25 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
     def make_endpoint(self, vmac: bytes, uuid: bytes, instance: int, **overrides: Any):
         args = {
             "device_instance": instance,
-            "sc_hub": self.hub_url,
-            "sc_vmac": vmac,
-            "sc_ca_cert": self.path("site.pem"),
-            "sc_client_cert": self.path(overrides.pop("cert", "a.pem")),
-            "sc_client_key": self.path(overrides.pop("key", "a.key")),
-            "sc_device_uuid": uuid,
+            "hub": self.hub_url,
+            "vmac": vmac,
+            "ca_cert": self.path("site.pem"),
+            "client_cert": self.path(overrides.pop("cert", "a.pem")),
+            "client_key": self.path(overrides.pop("key", "a.key")),
+            "device_uuid": uuid,
         }
         args.update(overrides)
-        return ScEndpoint(**args)
+        return BACnetNode.sc(**args)
 
     async def test_tls_setup_error_is_awaited_and_preserves_pending(self):
         self.hub_url = "wss://127.0.0.1:9"
         endpoint = self.make_endpoint(SC_A_VMAC, SC_A_UUID, 9050, cert="missing.pem")
-        endpoint.add_analog_input(instance=1, name="Pending TLS")
+        endpoint.server.add_analog_input(instance=1, name="Pending TLS")
         startup = endpoint.start()
         self.assertTrue(asyncio.isfuture(startup))
         with self.assertRaisesRegex(RuntimeError, "TLS config error"):
             await startup
-        self.assertEqual(endpoint._pending_registration_count(), 1)
+        self.assertEqual(endpoint.server._pending_registration_count(), 1)
         self.assertIsNone(await endpoint.close())
 
     async def test_close_joins_start_waiting_for_tls(self):
@@ -965,13 +939,13 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
         server = await asyncio.start_server(proxy, "127.0.0.1", 0)
         self.hub_url = f"wss://127.0.0.1:{server.sockets[0].getsockname()[1]}"
         endpoint = self.make_endpoint(SC_A_VMAC, SC_A_UUID, 9051)
-        endpoint.add_analog_input(instance=1, name="Held TLS")
+        endpoint.server.add_analog_input(instance=1, name="Held TLS")
         starting = asyncio.ensure_future(endpoint.start())
         closing = None
         try:
             await asyncio.wait_for(admitted.wait(), 5)
-            with self.assertRaisesRegex(RuntimeError, "starting, running, or stopping"):
-                endpoint.add_analog_input(instance=2, name="Too late")
+            with self.assertRaisesRegex(RuntimeError, r"start\(\) is in progress"):
+                endpoint.server.add_analog_input(instance=2, name="Too late")
             if cancel_waiter:
                 starting.cancel()
             closing = asyncio.ensure_future(endpoint.close())
@@ -984,7 +958,7 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
             else:
                 with self.assertRaisesRegex(RuntimeError, "startup cancelled by close"):
                     await asyncio.wait_for(starting, 5)
-            self.assertEqual(endpoint._pending_registration_count(), 1)
+            self.assertEqual(endpoint.server._pending_registration_count(), 1)
             with self.assertRaisesRegex(RuntimeError, "not started"):
                 await endpoint.status()
         finally:
@@ -998,7 +972,7 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*connections, return_exceptions=True)
             await hub.stop()
 
-    async def test_sc_endpoints_exchange_both_directions(self):
+    async def test_sc_nodes_exchange_both_directions(self):
         hub = ScHub(
             listen="127.0.0.1:0",
             cert=self.path("hub.pem"),
@@ -1013,20 +987,25 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
             first = self.make_endpoint(
                 SC_A_VMAC, SC_A_UUID, 9001, cert="a.pem", key="a.key"
             )
-            first.add_analog_input(instance=1, name="SC-A", present_value=11.0)
+            first.server.add_analog_input(instance=1, name="SC-A", present_value=11.0)
             second = self.make_endpoint(
                 SC_B_VMAC, SC_B_UUID, 9002, cert="b.pem", key="b.key"
             )
-            second.add_analog_input(instance=1, name="SC-B", present_value=22.0)
-            results = await asyncio.gather(first.start(), first.start(), return_exceptions=True)
+            second.server.add_analog_input(instance=1, name="SC-B", present_value=22.0)
+
+            async def start():
+                await first.start()
+
+            # The second of two overlapping starts is refused.
+            results = await asyncio.gather(start(), start(), return_exceptions=True)
             self.assertEqual(sum(result is None for result in results), 1, results)
             self.assertEqual(sum(isinstance(result, BacnetError) for result in results), 1, results)
             self.assertIs(await first.__aenter__(), first)
             await asyncio.wait_for(second.start(), 15)
             try:
                 self.assertIsNone(await first.broadcast_i_am())
-                first_client = await first.client()
-                second_client = await second.client()
+                first_client = first.client
+                second_client = second.client
                 oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
                 a_reads_b, b_reads_a = await asyncio.gather(
                     asyncio.wait_for(
@@ -1057,12 +1036,12 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(uuid_value.tag, "octet_string")
                 self.assertEqual(bytes(uuid_value.value), SC_B_UUID)
-                # The endpoint's client is a BACnetClient on the hub link
+                # The node's client is a BACnetClient on the hub link
                 # (#2617): its SC calls read that link, and the B/IP ones
                 # refuse plainly.
                 self.assertIsInstance(first_client, BACnetClient)
                 status = await first_client.connection_status()
-                self.assertEqual(status.state, (await first.connection_status()).state)
+                self.assertEqual(status.state, (await first.client.connection_status()).state)
                 with self.assertRaises(BacnetError):
                     await first_client.read_bdt("127.0.0.1:47808")
                 self.assertIn("client_seat_apdus", await first.status())
@@ -1073,8 +1052,8 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await asyncio.wait_for(hub.stop(), 5)
 
-    async def test_sc_endpoint_applies_its_read_work_limit(self):
-        """The SC owner passes read_work_limit to its session (#1250)."""
+    async def test_sc_node_applies_its_read_work_limit(self):
+        """The SC constructor passes rpm_max_result_elements to its session (#1250)."""
         hub = ScHub(
             listen="127.0.0.1:0",
             cert=self.path("hub.pem"),
@@ -1087,21 +1066,21 @@ class ScEndpointHubTests(unittest.IsolatedAsyncioTestCase):
         try:
             self.hub_url = await hub.url()
             server = self.make_endpoint(
-                SC_A_VMAC, SC_A_UUID, 9011, cert="a.pem", key="a.key", read_work_limit=2
+                SC_A_VMAC, SC_A_UUID, 9011, cert="a.pem", key="a.key", rpm_max_result_elements=2
             )
-            server.add_analog_input(instance=1, name="SC-AI")
+            server.server.add_analog_input(instance=1, name="SC-AI")
             ai = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
             pv = PropertyIdentifier.PRESENT_VALUE
             # Three rows, then two, against a limit of two.
-            server.add_group(1, "Three", [(ai, [(pv, None), (PropertyIdentifier.OBJECT_NAME, None)])])
-            server.add_group(2, "Two", [(ai, [(pv, None)])])
+            server.server.add_group(1, "Three", [(ai, [(pv, None), (PropertyIdentifier.OBJECT_NAME, None)])])
+            server.server.add_group(2, "Two", [(ai, [(pv, None)])])
             reader = self.make_endpoint(
                 SC_B_VMAC, SC_B_UUID, 9012, cert="b.pem", key="b.key"
             )
             await asyncio.wait_for(server.start(), 15)
             await asyncio.wait_for(reader.start(), 15)
             try:
-                client = await reader.client()
+                client = reader.client
                 with self.assertRaises(BacnetAbortError) as aborted:
                     await asyncio.wait_for(
                         client.read_property(

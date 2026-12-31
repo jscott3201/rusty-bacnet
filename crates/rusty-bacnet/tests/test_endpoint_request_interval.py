@@ -1,8 +1,7 @@
-"""The endpoint owners' ``min_request_interval_ms`` keyword (#1542).
+"""``BACnetNode``'s ``min_request_interval_ms`` keyword (#1542).
 
-Each owner takes it keyword-only, defaults to 0 and validates it at
-construction exactly as ``BACnetClient`` does. A real B/IP endpoint client
-then spaces its reads of one device by at least the interval.
+Each link's constructor takes it keyword-only, defaults to 0 and validates it
+exactly as ``BACnetClient`` does. A real B/IP node's client then spaces its reads of one device by at least the interval.
 """
 
 from __future__ import annotations
@@ -11,38 +10,37 @@ import asyncio
 import inspect
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
-    BipEndpoint,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
-    ScEndpoint,
 )
 
 HOUR_MS = 3_600_000
 
 # No I/O happens in a constructor, so placeholder addresses and paths serve.
-OWNERS: list[tuple[type, dict[str, Any]]] = [
-    (BipEndpoint, {"port": 0}),
+OWNERS: list[tuple[Callable[..., Any], dict[str, Any]]] = [
+    (BACnetNode.bip, {"port": 0}),
     (
-        ScEndpoint,
+        BACnetNode.sc,
         {
-            "sc_hub": "wss://localhost:1",
-            "sc_vmac": b"\x02\x00\x00\x00\x00\x01",
-            "sc_ca_cert": "ca.pem",
-            "sc_client_cert": "cert.pem",
-            "sc_client_key": "key.pem",
-            "sc_device_uuid": bytes.fromhex("8e62ac46d7084226913776a32b619315"),
+            "hub": "wss://localhost:1",
+            "vmac": b"\x02\x00\x00\x00\x00\x01",
+            "ca_cert": "ca.pem",
+            "client_cert": "cert.pem",
+            "client_key": "key.pem",
+            "device_uuid": bytes.fromhex("8e62ac46d7084226913776a32b619315"),
         },
     ),
-    (MstpEndpoint, {"serial_port": "/tmp/nonexistent"}),
+    (BACnetNode.mstp, {"serial_port": "/tmp/nonexistent"}),
 ]
 
 
@@ -58,18 +56,13 @@ def client_refusal(value: int) -> tuple[type, str]:
 class RequestIntervalConstructorTests(unittest.TestCase):
     def test_default_keyword_only_and_stub(self) -> None:
         stub = Path(rusty_bacnet.__file__).with_suffix(".pyi").read_text(encoding="utf-8")
-        # BACnetClient's, each owner's and BACnetNode's five constructors'.
-        self.assertEqual(stub.count("min_request_interval_ms: int = 0"), 1 + len(OWNERS) + 5)
-        for constructor in (rusty_bacnet.BACnetNode.bip, rusty_bacnet.BACnetNode.ipv6,
-                            rusty_bacnet.BACnetNode.sc, rusty_bacnet.BACnetNode.mstp,
-                            rusty_bacnet.BACnetNode.router):
+        # BACnetClient's and BACnetNode's five constructors'.
+        self.assertEqual(stub.count("min_request_interval_ms: int = 0"), 1 + 5)
+        for constructor in (BACnetNode.bip, BACnetNode.ipv6,
+                            BACnetNode.sc, BACnetNode.mstp,
+                            BACnetNode.router):
             with self.subTest(constructor=constructor.__name__):
                 parameter = inspect.signature(constructor).parameters["min_request_interval_ms"]
-                self.assertEqual(parameter.default, 0)
-                self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
-        for cls, _ in OWNERS:
-            with self.subTest(owner=cls.__name__):
-                parameter = inspect.signature(cls).parameters["min_request_interval_ms"]
                 self.assertEqual(parameter.default, 0)
                 self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
 
@@ -94,7 +87,7 @@ class RequestIntervalWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_reads_of_one_device_are_spaced_by_the_interval(self) -> None:
         target = BACnetServer(1_542_000, interface="127.0.0.1", port=0)
         target.add_analog_input(1, "AI-1", present_value=21.5)
-        endpoint = BipEndpoint(
+        endpoint = BACnetNode.bip(
             device_instance=1_542_001,
             interface="127.0.0.1",
             port=0,
@@ -103,7 +96,7 @@ class RequestIntervalWireTests(unittest.IsolatedAsyncioTestCase):
         await target.start()
         await endpoint.start()
         try:
-            role = await endpoint.client()
+            role = endpoint.client
             address = await target.local_address()
             oid = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
             # Python 3.12's Windows monotonic clock has coarse ticks; use the

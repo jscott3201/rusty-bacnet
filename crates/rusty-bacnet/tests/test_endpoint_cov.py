@@ -1,15 +1,15 @@
-"""COV on the Python endpoints' full server (#2617): it answers SubscribeCOV,
+"""COV on a ``BACnetNode``'s full server (#2617): it answers SubscribeCOV,
 SubscribeCOVProperty and SubscribeCOVPropertyMultiple as a standalone server
-does, and the changes the application makes through
-``await endpoint.server()`` reach the subscribers, as a peer's writes do when
-the endpoint's ``mutation_policy`` lets them. The read-only server, the
-default, takes the subscriptions; ``mutation_policy="deny_all"`` denies them.
+does, and the changes the application makes through ``node.server`` reach the
+subscribers, as a peer's writes do when the node's ``mutation_policy`` lets
+them. A read-only server takes the subscriptions;
+``mutation_policy="deny_all"`` denies them.
 ``cov_policy`` is read as ``BACnetServer``'s is.
 
 A raw B/IP socket plays the subscriber and the tests assert what crosses the
 wire: the replies, the first notification of each subscription and the ones
 a local change sends. The BACnetClient's own ``subscribe_cov`` is checked
-against the endpoint too.
+against the node too.
 """
 import asyncio
 import contextlib
@@ -19,8 +19,8 @@ import struct
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BipEndpoint, MstpEndpoint, ObjectIdentifier, ObjectType,
-    PropertyIdentifier, PropertyValue, Reliability, ScEndpoint,
+    BACnetClient, BACnetNode, ObjectIdentifier, ObjectType,
+    PropertyIdentifier, PropertyValue, Reliability,
 )
 
 AI1 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
@@ -46,11 +46,11 @@ NOTIFIED_AS = {
 }
 
 
-def endpoint(**keywords):
-    """A B/IP endpoint on loopback with AI-1 at 10.0."""
-    owner = BipEndpoint(503_900, interface="127.0.0.1", port=0,
-                        broadcast_address="127.0.0.1", **keywords)
-    owner.add_analog_input(1, "COV", present_value=10.0)
+def cov_node(**keywords):
+    """A B/IP node on loopback with AI-1 at 10.0."""
+    owner = BACnetNode.bip(503_900, interface="127.0.0.1", port=0,
+                           broadcast_address="127.0.0.1", **keywords)
+    owner.server.add_analog_input(1, "COV", present_value=10.0)
     return owner
 
 
@@ -67,7 +67,7 @@ def real(value):
 
 
 class Subscriber:
-    """A raw B/IP socket on loopback that talks to one endpoint."""
+    """A raw B/IP socket on loopback that talks to one node."""
 
     def __init__(self):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -80,7 +80,7 @@ class Subscriber:
         await loop.sock_sendto(self.sock, request(invoke_id, service, body), (ip, int(port)))
 
     async def apdu(self, timeout=2.0):
-        """The next APDU the endpoint sends, from a local, unrouted NPDU."""
+        """The next APDU the node sends, from a local, unrouted NPDU."""
         loop = asyncio.get_running_loop()
         data, _ = await asyncio.wait_for(loop.sock_recvfrom(self.sock, 2048), timeout)
         assert data[:2] == b"\x81\x0a", data.hex()
@@ -104,9 +104,9 @@ def notification(apdu):
     return apdu[1], apdu[3]
 
 
-class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
+class NodeCovWireTests(unittest.IsolatedAsyncioTestCase):
     async def test_with_deny_all_the_three_services_are_denied(self):
-        owner = endpoint(mutation_policy="deny_all")
+        owner = cov_node(mutation_policy="deny_all")
         subscriber = Subscriber()
         try:
             async with owner:
@@ -123,13 +123,13 @@ class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
             subscriber.close()
 
     async def test_each_subscription_hears_the_applications_changes(self):
-        # The read-only default takes the subscriptions (#2617).
-        owner = endpoint()
+        # The read-only stance takes the subscriptions (#2617).
+        owner = cov_node(mutation_policy="read_only")
         subscriber = Subscriber()
         try:
             async with owner:
                 to = await owner.local_address()
-                server = await owner.server()
+                server = owner.server
                 for invoke_id, (service, body) in enumerate(BODIES.items(), start=1):
                     with self.subTest(service=service):
                         await subscriber.send(to, invoke_id, service, body)
@@ -162,9 +162,9 @@ class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
             subscriber.close()
 
     async def test_the_cov_policy_caps_a_peers_subscriptions(self):
-        # The endpoint's cov_policy reaches its server: past the peer's
+        # The node's cov_policy reaches its server: past the peer's
         # quota of one, a subscription is refused for want of room.
-        owner = endpoint(cov_policy={"max_subscriptions_per_peer": 1})
+        owner = cov_node(cov_policy={"max_subscriptions_per_peer": 1})
         subscriber = Subscriber()
         try:
             async with owner:
@@ -177,15 +177,13 @@ class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
                 # An Error PDU, RESOURCES (3) / NO_SPACE_TO_ADD_LIST_ELEMENT (19).
                 self.assertEqual(await subscriber.apdu(),
                                  bytes.fromhex("50 02 05 91 03 91 13"))
-                counters = await (await owner.server()).cov_counters()
+                counters = await owner.server.cov_counters()
                 self.assertEqual(counters["subscriptions_rejected_quota"], 1)
         finally:
             subscriber.close()
 
     async def test_a_timestamped_reference_is_taken_with_the_servers_clock(self):
-        # The narrow endpoint had no clock and refused it; the full server
-        # has one (#2617).
-        owner = endpoint()
+        owner = cov_node()
         subscriber = Subscriber()
         try:
             async with owner:
@@ -199,10 +197,10 @@ class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
             subscriber.close()
 
     async def test_the_clients_subscribe_cov_hears_a_local_write(self):
-        owner = endpoint(cov_policy={"max_subscriptions_per_peer": 4})
+        owner = cov_node(cov_policy={"max_subscriptions_per_peer": 4})
         async with owner:
             address = await owner.local_address()
-            server = await owner.server()
+            server = owner.server
             async with BACnetClient(interface="127.0.0.1", port=0,
                                     broadcast_address="127.0.0.1",
                                     apdu_timeout_ms=2000) as client:
@@ -232,10 +230,9 @@ class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
                         await listener
 
     async def test_a_peers_write_the_policy_allows_notifies_the_subscribers(self):
-        # Network writes notify too, as on a standalone server: the narrow
-        # endpoint took no write to an object (#2617).
-        owner = endpoint(mutation_policy="permissive")
-        owner.add_analog_value(1, "Setpoint")
+        # Network writes notify too, as on a standalone server (#2617).
+        owner = cov_node(mutation_policy="permissive")
+        owner.server.add_analog_value(1, "Setpoint")
         async with owner:
             address = await owner.local_address()
             async with BACnetClient(interface="127.0.0.1", port=0,
@@ -265,9 +262,9 @@ class EndpointCovWireTests(unittest.IsolatedAsyncioTestCase):
                         await listener
 
 
-class EndpointCovKeywordTests(unittest.TestCase):
-    def test_each_endpoint_takes_a_keyword_only_cov_policy(self):
-        for owner in (BipEndpoint, ScEndpoint, MstpEndpoint):
+class NodeCovKeywordTests(unittest.TestCase):
+    def test_each_link_takes_a_keyword_only_cov_policy(self):
+        for owner in (BACnetNode.bip, BACnetNode.sc, BACnetNode.mstp):
             with self.subTest(owner=owner.__name__):
                 parameters = inspect.signature(owner).parameters
                 parameter = parameters["cov_policy"]
@@ -276,8 +273,8 @@ class EndpointCovKeywordTests(unittest.TestCase):
                 self.assertNotIn("cov", parameters)
 
     def test_invalid_cov_policies_fail_at_construction_as_on_the_server(self):
-        sc = (2490, "wss://localhost:1", bytes([2, 0, 0, 0, 0, 1]), "absent-ca.pem",
-              "absent.pem", "absent.key")
+        sc = dict(hub="wss://localhost:1", vmac=bytes([2, 0, 0, 0, 0, 1]),
+                  ca_cert="absent-ca.pem", client_cert="absent.pem", client_key="absent.key")
         for policy, error, message in [
             ([("max_subscriptions_global", 1)], TypeError, r"is not an instance of 'dict'"),
             ({"max_subscriptions": 1}, TypeError,
@@ -286,34 +283,31 @@ class EndpointCovKeywordTests(unittest.TestCase):
              r"max_subscriptions_global must be positive$"),
         ]:
             for owner in (
-                lambda policy: endpoint(cov_policy=policy),
-                lambda policy: MstpEndpoint(2490, "/tmp/nonexistent", cov_policy=policy),
-                lambda policy: ScEndpoint(*sc, sc_device_uuid=bytes([0x11] * 16),
-                                          cov_policy=policy),
+                lambda policy: cov_node(cov_policy=policy),
+                lambda policy: BACnetNode.mstp(2490, serial_port="/tmp/nonexistent", cov_policy=policy),
+                lambda policy: BACnetNode.sc(2490, **sc, device_uuid=bytes([0x11] * 16),
+                                             cov_policy=policy),
             ):
                 with self.subTest(policy=policy, owner=owner):
                     with self.assertRaisesRegex(error, message):
                         owner(policy)
 
 
-class EndpointLocalWriteTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_server_is_there_only_while_the_endpoint_runs(self):
-        owner = endpoint()
-        with self.assertRaisesRegex(RuntimeError, "endpoint not started"):
-            await owner.server()
+class NodeLocalWriteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_server_takes_changes_only_while_the_node_runs(self):
+        owner = cov_node()
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
+            await owner.server.set_present_value_local(AI1, PropertyValue.real(1.0))
         async with owner:
-            server = await owner.server()
-            await server.set_present_value_local(AI1, PropertyValue.real(1.0))
-        with self.assertRaisesRegex(RuntimeError, "came from is closed"):
-            await server.set_reliability_local(AI1, Reliability.NO_SENSOR)
-        with self.assertRaisesRegex(RuntimeError, "endpoint not started"):
-            await owner.server()
+            await owner.server.set_present_value_local(AI1, PropertyValue.real(1.0))
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
+            await owner.server.set_reliability_local(AI1, Reliability.NO_SENSOR)
 
     async def test_local_changes_are_refused_as_on_the_server(self):
         from rusty_bacnet import BacnetProtocolError, ErrorClass, ErrorCode
-        owner = endpoint()
+        owner = cov_node(mutation_policy="read_only")
         async with owner:
-            server = await owner.server()
+            server = owner.server
             missing = ObjectIdentifier(ObjectType.ANALOG_INPUT, 9)
             with self.assertRaises(BacnetProtocolError) as caught:
                 await server.set_present_value_local(missing, PropertyValue.real(1.0))

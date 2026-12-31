@@ -172,11 +172,11 @@ class ReturnedPropertyContextTests(unittest.IsolatedAsyncioTestCase):
     raw = bytes.fromhex("220002")
 
     async def asyncSetUp(self):
-        self.endpoint = rb.BipEndpoint(2618, interface="127.0.0.1", port=0,
-                                       broadcast_address="127.0.0.1", apdu_retries=0)
+        self.endpoint = rb.BACnetNode.bip(2618, interface="127.0.0.1", port=0,
+                                          broadcast_address="127.0.0.1", apdu_retries=0)
         await self.endpoint.start()
         self.addAsyncCleanup(self.close_endpoint)
-        self.client = await self.endpoint.client()
+        self.client = self.endpoint.client
         self.peer = RawPeer(self.reply)
         self.addCleanup(self.peer.close)
 

@@ -1,5 +1,5 @@
 """Installed ReadRange contract and real B/IP operations, on a standalone
-client and on the BACnetClient an endpoint hands out (#2617)."""
+client and on a node's (#2617)."""
 import asyncio
 import ast
 from pathlib import Path
@@ -8,23 +8,23 @@ import unittest
 
 import rusty_bacnet
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, BitString,
+    BACnetClient, BACnetNode, BACnetServer, BitString,
     BacnetProtocolError, ObjectIdentifier, ObjectType, PropertyIdentifier,
 )
 
 
-class EndpointReadRangeTests(unittest.IsolatedAsyncioTestCase):
+class NodeReadRangeTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_parser_wire_results_and_closed_handle(self):
         target = BACnetServer(9123, interface="127.0.0.1", port=0)
         target.add_analog_input(1, "AI-1")
         target.add_analog_input(2, "AI-2")
         target.add_trend_log(1, "Empty log")
         target.add_calendar(1, "CAL-1")
-        endpoint = BipEndpoint(device_instance=9124, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9124, interface="127.0.0.1", port=0)
         await target.start()
         await endpoint.start()
         try:
-            role = await endpoint.client()
+            role = endpoint.client
             self.assertIsInstance(role, BACnetClient)
             address = await target.local_address()
             # ReadRange reads a BACnetLIST, not an array such as Object_List:
@@ -73,8 +73,8 @@ class EndpointReadRangeTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaises(ValueError):
                             reader.read_range("not-an-address", oid, selector)
             await endpoint.close()
-            # The close stopped the client on the endpoint's link.
-            with self.assertRaisesRegex(RuntimeError, "ran on an endpoint"):
+            # The close stopped the node's client.
+            with self.assertRaisesRegex(RuntimeError, "the node is not running"):
                 await role.read_range(address, oid, pid)
         finally:
             await endpoint.close()

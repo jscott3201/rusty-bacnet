@@ -26,13 +26,13 @@ def loopback_name():
 
 
 class NamedBipInterfaceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_named_and_literal_endpoints_claim_the_same_socket(self):
+    async def test_named_and_literal_nodes_claim_the_same_socket(self):
         await rerun_on_lost_port(self.claim_and_rebind)
 
     async def claim_and_rebind(self):
         def endpoint(instance, interface, port):
-            return rb.BipEndpoint(instance, interface=interface, port=port,
-                                  broadcast_address="127.255.255.255", share_port_by_address=True)
+            return rb.BACnetNode.bip(instance, interface=interface, port=port,
+                                     broadcast_address="127.255.255.255", share_port_by_address=True)
 
         named = endpoint(2614, loopback_name(), free_port())
         async with named:
@@ -63,14 +63,14 @@ class NamedBipInterfaceTests(unittest.IsolatedAsyncioTestCase):
             await server.stop()
         self.assertEqual(rb.BipRouterPort(1, **options).interface, "127.0.0.1")
         multicast = rb.Multicast("239.192.1.14", port=47809)
-        for owner, args in ((rb.BACnetClient, ()), (rb.BACnetServer, (2614,)), (rb.BipEndpoint, (2614,))):
+        for owner, args in ((rb.BACnetClient, ()), (rb.BACnetServer, (2614,)), (rb.BACnetNode.bip, (2614,))):
             with self.subTest(owner=owner):
                 owner(*args, **options, multicast=multicast)
                 with self.assertRaisesRegex(ValueError, "unknown network interface"):
                     owner(*args, interface="__absent_nic__")
         with self.assertRaisesRegex(ValueError, "broadcast"):
-            rb.BipEndpoint(2614, interface=name, broadcast_address=name)
+            rb.BACnetNode.bip(2614, interface=name, broadcast_address=name)
         for mistyped in ("127.0.0.1/8", "10.0.0.300", "::1"):
             with self.subTest(interface=mistyped):
                 with self.assertRaisesRegex(ValueError, "not a valid IPv4 address"):
-                    rb.BipEndpoint(2614, interface=mistyped)
+                    rb.BACnetNode.bip(2614, interface=mistyped)

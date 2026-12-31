@@ -9,6 +9,7 @@ lifecycle is the node's: ``node.client`` and ``node.server`` are the same
 objects for its life, their own start and stop are refused, a close then a
 start serves the objects added since, and a refused start gives them back.
 """
+import ast
 import asyncio
 import datetime
 import socket
@@ -18,6 +19,7 @@ import rusty_bacnet as rb
 from rusty_bacnet import BACnetNode, ObjectIdentifier, ObjectType, PropertyIdentifier
 from test_endpoint_cov import DENIED, Subscriber
 from test_endpoint_server import REQUESTS, WRITE_PROPERTY
+from test_node_stub_parity import installed_stub, stub_classes
 from test_time_sync_policy import (
     TIME_SYNCHRONIZATION, UTC, UTC_TIME_SYNCHRONIZATION, time_sync_frame, udp_socket,
 )
@@ -78,7 +80,7 @@ class ConstructionTests(unittest.TestCase):
                     with self.assertRaisesRegex(TypeError, "unexpected keyword"):
                         constructor(1, **link, **keyword)
 
-    def test_the_endpoint_names_are_gone(self):
+    def test_the_old_names_of_two_keywords_are_refused(self):
         # `segmentation_supported` and `rpm_max_result_elements` take them.
         for keyword in ({"segmentation": None}, {"read_work_limit": 256}):
             with self.subTest(keyword=keyword):
@@ -370,14 +372,15 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(rb.BacnetError):
                 await quiet.broadcast_i_am()
 
-    async def test_status_has_the_endpoint_status_keys(self):
+    async def test_status_has_the_stubs_keys(self):
         async with node() as owner:
             status = await owner.status()
         self.assertEqual(status["device_instance"], INSTANCE)
         self.assertEqual(status["transport"], "bip")
         self.assertTrue(status["is_running"])
-        async with rb.BipEndpoint(1, **LOOPBACK) as endpoint:
-            self.assertEqual(set(status), set(await endpoint.status()))
+        stub = stub_classes(installed_stub())["NodeStatus"]
+        self.assertEqual(set(status), {row.target.id for row in stub.body
+                                       if isinstance(row, ast.AnnAssign)})
 
     async def test_an_ipv6_node_names_its_vmac(self):
         async with BACnetNode.ipv6(1234, interface="::1", port=0) as owner:
@@ -432,7 +435,7 @@ class NodeWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(DENIED, reply)
             self.assertEqual(await self.year_after_a_time_sync(owner, TIME_SYNCHRONIZATION, 2003),
                              2003)
-        # The endpoint classes' stance: read-only and time sync off.
+        # Read-only with time sync off changes nothing for any peer.
         async with node(mutation_policy="read_only",
                         time_sync_policy={"enabled": False}) as owner:
             self.assertNotEqual(

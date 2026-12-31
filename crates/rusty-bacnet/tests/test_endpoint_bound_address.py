@@ -3,12 +3,12 @@ import asyncio
 import socket
 import unittest
 
-from rusty_bacnet import BipEndpoint
+from rusty_bacnet import BACnetNode
 
 
 class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
     async def test_inactive_and_closed_address_refuse(self):
-        endpoint = BipEndpoint(device_instance=785, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=785, interface="127.0.0.1", port=0)
         with self.assertRaises(RuntimeError):
             await endpoint.local_address()
         await endpoint.start()
@@ -23,7 +23,7 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
         peer = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         peer.bind(("127.0.0.1", 0))
         peer.setblocking(False)
-        endpoint = BipEndpoint(device_instance=786, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=786, interface="127.0.0.1", port=0)
         try:
             await endpoint.start()
             address = await endpoint.local_address()
@@ -45,7 +45,7 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
             peer.close()
 
     async def test_unregistered_wildcard_interface_has_actual_address(self):
-        endpoint = BipEndpoint(device_instance=787, port=0)
+        endpoint = BACnetNode.bip(device_instance=787, port=0)
         try:
             await endpoint.start()
             address = await endpoint.local_address()
@@ -67,8 +67,8 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
                     owner.add_bip_network_port(1, "unrelated", ip_address="127.0.0.1", udp_port=11)
                     owner.add_bip_network_port(2, "selected", ip_address="127.0.0.1", udp_port=0)
                 else:
-                    owner = BipEndpoint(788, interface="127.0.0.1", port=0,
-                                        network_port_instance=2, registered_network_port=2)
+                    owner = BACnetNode.bip(788, interface="127.0.0.1", port=0,
+                                           network_port_instance=2, registered_network_port=2)
                 await owner.start()
                 try:
                     address = await owner.local_address()
@@ -90,10 +90,10 @@ class BoundAddressTests(unittest.IsolatedAsyncioTestCase):
         from rusty_bacnet import BACnetServer
         for selected in (0, 256, 4194303):
             with self.subTest(selected=selected), self.assertRaises(ValueError):
-                BipEndpoint(789, interface="127.0.0.1", port=0, registered_network_port=selected)
+                BACnetNode.bip(789, interface="127.0.0.1", port=0, registered_network_port=selected)
             with self.assertRaises(ValueError):
                 BACnetServer(789, registered_network_port=selected)
         with self.assertRaises(ValueError):
-            BipEndpoint(789, port=0, registered_network_port=1)
+            BACnetNode.bip(789, port=0, registered_network_port=1)
         with self.assertRaises(ValueError):
-            BipEndpoint(789, interface="127.0.0.1", port=0, registered_network_port=2)
+            BACnetNode.bip(789, interface="127.0.0.1", port=0, registered_network_port=2)

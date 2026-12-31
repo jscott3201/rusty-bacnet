@@ -1,10 +1,10 @@
-"""Endpoint object builders take the server builders' profile and Value
-keywords (#1867): endpoint-built objects serve Tags, Profile_Location,
-Profile_Name and Value_Source, and refuse the keywords the server refuses."""
+"""A node's objects take the profile and Value keywords (#1867): they serve
+Tags, Profile_Location, Profile_Name and Value_Source, and the builders refuse
+a bad keyword on each link."""
 import unittest
 
-from rusty_bacnet import (BACnetClient, BacnetProtocolError, BipEndpoint, ErrorCode,
-                          MstpEndpoint, ObjectIdentifier, ObjectType, PropertyIdentifier,
+from rusty_bacnet import (BACnetClient, BACnetNode, BacnetProtocolError, ErrorCode,
+                          ObjectIdentifier, ObjectType, PropertyIdentifier,
                           PropertyValue)
 
 P = PropertyIdentifier
@@ -16,22 +16,22 @@ PROFILE = {"tags": TAGS, "profile_name": "555-room",
            "profile_location": "https://example.com/room.json"}
 
 
-def bip_endpoint():
-    return BipEndpoint(device_instance=1867, interface="127.0.0.1", port=0,
-                       broadcast_address="127.255.255.255")
+def bip_node():
+    return BACnetNode.bip(device_instance=1867, interface="127.0.0.1", port=0,
+                          broadcast_address="127.255.255.255")
 
 
-class EndpointObjectProfileTests(unittest.IsolatedAsyncioTestCase):
-    async def test_endpoint_objects_serve_profile_rows_and_value_source(self):
-        endpoint = bip_endpoint()
-        endpoint.add_analog_input(1, "AI", **PROFILE)
-        endpoint.add_analog_value(1, "AV", present_value_access="writable",
-                                  value_source_tracking=True, **PROFILE)
-        endpoint.add_binary_input(1, "BI", **PROFILE)
-        endpoint.add_binary_value(1, "BV", present_value_access="read_only",
-                                  value_source_tracking=True, **PROFILE)
-        endpoint.add_analog_value(2, "Plain AV")
-        endpoint.add_binary_value(2, "Plain BV", present_value_access="writable")
+class NodeObjectProfileTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_nodes_objects_serve_profile_rows_and_value_source(self):
+        endpoint = bip_node()
+        endpoint.server.add_analog_input(1, "AI", **PROFILE)
+        endpoint.server.add_analog_value(1, "AV", present_value_access="writable",
+                                         value_source_tracking=True, **PROFILE)
+        endpoint.server.add_binary_input(1, "BI", **PROFILE)
+        endpoint.server.add_binary_value(1, "BV", present_value_access="read_only",
+                                         value_source_tracking=True, **PROFILE)
+        endpoint.server.add_analog_value(2, "Plain AV")
+        endpoint.server.add_binary_value(2, "Plain BV", present_value_access="writable")
         tagged = [ObjectIdentifier(O.ANALOG_INPUT, 1), ObjectIdentifier(O.ANALOG_VALUE, 1),
                   ObjectIdentifier(O.BINARY_INPUT, 1), ObjectIdentifier(O.BINARY_VALUE, 1)]
         tracked = tagged[1::2]
@@ -61,26 +61,26 @@ class EndpointObjectProfileTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(raised.exception.error_code,
                                          ErrorCode.UNKNOWN_PROPERTY.to_raw())
 
-    def test_builders_refuse_what_the_server_builders_refuse(self):
-        endpoints = [bip_endpoint(),
-                     MstpEndpoint(device_instance=1867, serial_port="/tmp/nonexistent")]
-        for endpoint in endpoints:
-            with self.subTest(endpoint=type(endpoint).__name__):
+    def test_the_builders_refuse_bad_keywords_on_each_link(self):
+        endpoints = {"bip": bip_node(),
+                     "mstp": BACnetNode.mstp(device_instance=1867, serial_port="/tmp/nonexistent")}
+        for link, endpoint in endpoints.items():
+            with self.subTest(link=link):
                 with self.assertRaises(ValueError):
-                    endpoint.add_analog_value(1, "AV", value_source_tracking=True)
+                    endpoint.server.add_analog_value(1, "AV", value_source_tracking=True)
                 with self.assertRaises(ValueError):
-                    endpoint.add_binary_value(1, "BV", present_value_access="commandable",
-                                              value_source_tracking=True)
+                    endpoint.server.add_binary_value(1, "BV", present_value_access="commandable",
+                                                     value_source_tracking=True)
                 with self.assertRaises(ValueError):
-                    endpoint.add_analog_value(1, "AV", present_value_access="sometimes")
+                    endpoint.server.add_analog_value(1, "AV", present_value_access="sometimes")
                 with self.assertRaises(BacnetProtocolError):
-                    endpoint.add_binary_input(1, "BI", profile_name="room")
+                    endpoint.server.add_binary_input(1, "BI", profile_name="room")
                 with self.assertRaises(TypeError):
-                    endpoint.add_analog_input(1, "AI", tags="zone")
+                    endpoint.server.add_analog_input(1, "AI", tags="zone")
                 with self.assertRaises(TypeError):
-                    endpoint.add_analog_input(1, "AI", 62, 0.0, None)
+                    endpoint.server.add_analog_input(1, "AI", 62, 0.0, None)
                 # Nothing refused was kept.
-                self.assertEqual(endpoint._pending_registration_count(), 0)
+                self.assertEqual(endpoint.server._pending_registration_count(), 0)
 
 
 if __name__ == "__main__":

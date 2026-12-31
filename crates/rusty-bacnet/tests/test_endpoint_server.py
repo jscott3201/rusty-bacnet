@@ -1,21 +1,19 @@
-"""``await endpoint.server()`` (#2617): the ``BACnetServer`` the endpoint's
-session owns, on its one address.
+"""``node.server`` (#2617): the ``BACnetServer`` of a ``BACnetNode``, on the
+node's one address.
 
 The read-only stance is checked on the wire with a raw B/IP socket, as raw
 PDUs: a peer's WriteProperty, CreateObject and DeleteObject are denied with
 SERVICES / SERVICE_REQUEST_DENIED and a TimeSynchronization leaves the clock
-alone, while reads and discovery are answered. With no client attached, the
-server acknowledges a confirmed COV notification and counts it (#3029).
-The handle's lifetime is the
-endpoint's: its ``start()`` and ``stop()`` are refused, the endpoint's close
-stops it, and a handle from before a restart never reaches the new server.
+alone, while reads and discovery are answered. Its lifetime is the node's:
+its own ``start()`` and ``stop()`` are refused, the node's close stops it, and
+after a restart it serves the new run's objects.
 """
 import asyncio
 import datetime
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, ObjectIdentifier, ObjectType,
+    BACnetClient, BACnetNode, BACnetServer, ObjectIdentifier, ObjectType,
     PropertyIdentifier, PropertyValue,
 )
 from test_endpoint_cov import DENIED, Subscriber
@@ -43,20 +41,20 @@ COV_NOTIFICATION = ("09 01 1c 02 00 00 05 2c 00 00 00 01 39 00"
 
 
 def endpoint(**keywords):
-    """A B/IP endpoint on loopback with AI-1 at 3.0."""
-    owner = BipEndpoint(INSTANCE, interface="127.0.0.1", port=0,
-                        broadcast_address="127.0.0.1", **keywords)
-    owner.add_analog_input(1, "AI 1", present_value=3.0)
+    """A B/IP node on loopback with AI-1 at 3.0."""
+    owner = BACnetNode.bip(INSTANCE, interface="127.0.0.1", port=0,
+                           broadcast_address="127.0.0.1", **keywords)
+    owner.server.add_analog_input(1, "AI 1", present_value=3.0)
     return owner
 
 
-class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
+class NodeServerWireTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.peer = Subscriber()
         self.addCleanup(self.peer.close)
 
     async def test_the_read_only_stance_denies_writes_creates_and_deletes(self):
-        async with endpoint() as owner:
+        async with endpoint(mutation_policy="read_only") as owner:
             to = await owner.local_address()
             for invoke_id, (service, body) in enumerate(REQUESTS.items(), start=1):
                 with self.subTest(service=service):
@@ -68,7 +66,7 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
             await self.peer.send(to, 9, READ_PROPERTY, READ_PV)
             reply = await self.peer.apdu()
             self.assertEqual(reply[:3], bytes([0x30, 9, READ_PROPERTY]))
-            server = await owner.server()
+            server = owner.server
             self.assertEqual(await server.read_property(AI1, PropertyIdentifier.OUT_OF_SERVICE),
                              PropertyValue.boolean(False))
             objects = await server.read_property(DEVICE, PropertyIdentifier.OBJECT_LIST)
@@ -97,7 +95,7 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
 
     async def year_after_a_time_sync(self, owner, service, year):
         """Send a time sync to `year` in `service` and read the Device's year."""
-        server = await owner.server()
+        server = owner.server
         admitted = await self.settled(server, 0)
         sock = udp_socket()
         self.addCleanup(sock.close)
@@ -108,18 +106,18 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
         await self.settled(server, admitted + 1)
         return (await server.read_property(DEVICE, PropertyIdentifier.LOCAL_DATE)).value[0]
 
-    async def test_time_synchronization_is_off_whatever_the_mutation_policy(self):
-        # Off unless asked for (maintainer decision on #2617), unlike
-        # BACnetServer()'s default: under the read-only stance, a permissive
-        # or deny-all policy and a callable, which is never asked about it.
+    async def test_time_synchronization_turned_off_is_off_whatever_the_mutation_policy(self):
+        # Under the read-only stance, a permissive or deny-all policy and a
+        # callable, which is never asked about it.
         asked = []
 
         def callable_policy(context):
             asked.append(context.service)
             return True
 
-        for policy in (None, "permissive", "deny_all", callable_policy):
-            async with endpoint(mutation_policy=policy) as owner:
+        for policy in ("read_only", "permissive", "deny_all", callable_policy):
+            async with endpoint(mutation_policy=policy,
+                                time_sync_policy={"enabled": False}) as owner:
                 for service, year in ((TIME_SYNCHRONIZATION, 2001),
                                       (UTC_TIME_SYNCHRONIZATION, 2002)):
                     with self.subTest(policy=policy, service=service):
@@ -127,10 +125,10 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
                             await self.year_after_a_time_sync(owner, service, year), year)
         self.assertEqual(asked, [])
 
-    async def test_a_time_sync_policy_turns_it_on_in_both_services(self):
+    async def test_an_empty_time_sync_policy_takes_both_services(self):
         # `{}` takes every valid request, as BACnetServer's default does; the
         # mutation policy has no say in it.
-        for policy in (None, "deny_all"):
+        for policy in ("read_only", "deny_all"):
             async with endpoint(mutation_policy=policy, time_sync_policy={}) as owner:
                 for service, year in ((TIME_SYNCHRONIZATION, 2001),
                                       (UTC_TIME_SYNCHRONIZATION, 2002)):
@@ -138,7 +136,7 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(
                             await self.year_after_a_time_sync(owner, service, year), year)
 
-    async def test_the_endpoint_is_discoverable_and_lists_the_servers_services(self):
+    async def test_the_node_is_discoverable_and_lists_the_servers_services(self):
         # The narrow responder answered no Who-Is and listed ReadProperty
         # alone (#2617).
         async with endpoint() as owner:
@@ -149,7 +147,7 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
                 found = await client.discover(scope=address, low=INSTANCE, high=INSTANCE,
                                               wait=2)
             self.assertEqual([row.instance for row in found], [INSTANCE])
-            server = await owner.server()
+            server = owner.server
             services = (await server.read_property(
                 DEVICE, PropertyIdentifier.PROTOCOL_SERVICES_SUPPORTED)).value.names
             for service in ("READ_PROPERTY", "READ_PROPERTY_MULTIPLE", "WRITE_PROPERTY",
@@ -157,10 +155,9 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(service, services)
             self.assertGreater((await owner.status())["server_seat_apdus"], 0)
 
-    async def test_with_no_client_the_server_acknowledges_a_cov_notification(self):
-        # The notification is the client's to answer; with none attached the
-        # server acknowledges one and counts it (#3029), and rejects a
-        # malformed one as the client does, without counting it.
+    async def test_the_nodes_client_answers_a_cov_notification(self):
+        # Its server acknowledges only what no client took (#3029), and a
+        # node always has its client: the server counts none.
         async with endpoint() as owner:
             to = await owner.local_address()
             await self.peer.send(to, 1, CONFIRMED_COV_NOTIFICATION, COV_NOTIFICATION)
@@ -172,55 +169,44 @@ class EndpointServerWireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.peer.apdu(), bytes([0x60, 2, 4]))
             await self.peer.quiet()
             status = await owner.status()
-            self.assertEqual(status["server_seat_unclaimed_cov_notifications"], 1)
+            self.assertEqual(status["server_seat_unclaimed_cov_notifications"], 0)
 
 
-class EndpointServerLifetimeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_handle_is_a_bacnet_server_whose_endpoint_starts_and_stops_it(self):
+class NodeServerLifetimeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_nodes_server_is_a_bacnet_server_the_node_starts_and_stops(self):
         owner = endpoint()
         async with owner:
-            server = await owner.server()
+            server = owner.server
             self.assertIsInstance(server, BACnetServer)
             self.assertEqual(await server.read_property(AI1, PV), PropertyValue.real(3.0))
             for call in (server.start, server.stop):
                 with self.subTest(call=call.__name__):
-                    with self.assertRaisesRegex(RuntimeError, "is the endpoint's"):
+                    with self.assertRaisesRegex(RuntimeError, "is a node's"):
                         await call()
-            with self.assertRaisesRegex(RuntimeError, "takes its objects from the endpoint"):
+            with self.assertRaisesRegex(RuntimeError, "while the node runs"):
                 server.add_analog_value(2, "Late")
             # Refused, and still serving.
             await server.write_property_local(AI1, PropertyIdentifier.OUT_OF_SERVICE,
                                               PropertyValue.boolean(True), source_object=None)
             self.assertEqual(await server.read_property(AI1, PropertyIdentifier.OUT_OF_SERVICE),
                              PropertyValue.boolean(True))
-        with self.assertRaisesRegex(RuntimeError, "came from is closed"):
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
             await asyncio.wait_for(server.read_property(AI1, PV), 5)
 
-    async def test_first_clients_asked_together_are_one_client(self):
-        # client() shares the session lock with the server's calls (#2617),
-        # and its slot's own lock keeps one client per session: callers
-        # racing for the first one all get it, and none is refused.
-        for _ in range(20):
-            async with endpoint() as owner:
-                clients = await asyncio.gather(*(owner.client() for _ in range(8)))
-                self.assertTrue(all(client is clients[0] for client in clients), clients)
-
-    async def test_a_handle_from_before_a_restart_never_reaches_the_new_server(self):
+    async def test_after_a_restart_the_server_reads_the_new_runs_objects(self):
         owner = endpoint()
+        server = owner.server
         async with owner:
-            old = await owner.server()
-            await old.set_present_value_local(AI1, PropertyValue.real(8.0))
-        owner.add_analog_input(1, "AI 1", present_value=3.0)
+            await server.set_present_value_local(AI1, PropertyValue.real(8.0))
+        server.add_analog_input(1, "AI 1", present_value=3.0)
         async with owner:
-            with self.assertRaisesRegex(RuntimeError, "came from is closed"):
-                await old.read_property(AI1, PV)
-            new = await owner.server()
-            self.assertEqual(await new.read_property(AI1, PV), PropertyValue.real(3.0))
+            self.assertIs(owner.server, server)
+            self.assertEqual(await server.read_property(AI1, PV), PropertyValue.real(3.0))
 
     async def test_a_close_with_server_calls_in_flight_ends_them_all(self):
         owner = endpoint()
         await owner.start()
-        server = await owner.server()
+        server = owner.server
 
         async def read():
             try:
@@ -233,7 +219,7 @@ class EndpointServerLifetimeTests(unittest.IsolatedAsyncioTestCase):
         results = await asyncio.wait_for(asyncio.gather(owner.close(), *calls), 10)
         for result in results[1:]:
             if isinstance(result, RuntimeError):
-                self.assertIn("came from is closed", str(result))
+                self.assertIn("the node is not running", str(result))
             else:
                 self.assertEqual(result, PropertyValue.real(3.0))
 

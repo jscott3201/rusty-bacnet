@@ -4,7 +4,7 @@ typed values (#1310).
 A property configured from typed values (Recipient_List, Port_Filter, a
 Group's members, a Command's Action, the access-control object references,
 Supported_Formats, Stages and Target_References) reads back through
-BACnetClient, its ReadPropertyMultiple, the endpoint client role and its
+BACnetClient, its ReadPropertyMultiple, the node client role and its
 ReadPropertyMultiple, and the local BACnetServer.read_property as a list of
 those same values, and an indexed read as one of them. A Group's
 Present_Value reads as the read_property_multiple results of its members. A
@@ -22,9 +22,9 @@ from typing import Any
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     ErrorCode,
     ObjectIdentifier,
     ObjectType,
@@ -179,20 +179,20 @@ class TypedListReadTests(unittest.IsolatedAsyncioTestCase):
             await self.client.__aexit__(None, None, None)
 
         self.addAsyncCleanup(stop_client)
-        reader = BipEndpoint(device_instance=9311, interface="127.0.0.1",
-                             broadcast_address="127.0.0.1", port=0)
+        reader = BACnetNode.bip(device_instance=9311, interface="127.0.0.1",
+                                broadcast_address="127.0.0.1", port=0)
         await reader.start()
 
         async def close_reader() -> None:
             await reader.close()
 
         self.addAsyncCleanup(close_reader)
-        self.role = await reader.client()
+        self.role = reader.client
 
     async def read(self, oid: ObjectIdentifier, prop: PropertyIdentifier,
                    index: int | None = None) -> PropertyValue:
         """Read with BACnetClient, check that its ReadPropertyMultiple, the
-        endpoint client role (both services) and the local read all agree,
+        node client role (both services) and the local read all agree,
         and return the value."""
         value = await self.client.read_property(self.address, oid, prop, index)
         spec: Any = [(oid, [(prop, index)])]

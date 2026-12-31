@@ -1,9 +1,9 @@
-"""A burst of unsolicited traffic doesn't end a B/IP endpoint (#2635).
+"""A burst of unsolicited traffic doesn't end a B/IP node (#2635).
 
-Before #2635 about a hundred I-Ams sent in a burst filled the endpoint's
-request queue and then its policy queue, and the endpoint stopped:
+Before #2635 about a hundred I-Ams sent in a burst filled the node's
+request queue and then its policy queue, and the node stopped:
 `status()` raised "endpoint is not active". Now what a full queue can't take
-is dropped and counted in `status()`, and the endpoint keeps answering.
+is dropped and counted in `status()`, and the node keeps answering.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import socket
 import struct
 import unittest
 
-from rusty_bacnet import BipEndpoint
+from rusty_bacnet import BACnetNode
 
 FULL_DROP_KEYS = (
     "unconfirmed_full_drops",
@@ -47,10 +47,10 @@ def read_present_value(invoke_id: int, instance: int) -> bytes:
     return bvll(b"\x01\x04" + apdu)
 
 
-class EndpointBurstTests(unittest.IsolatedAsyncioTestCase):
-    async def test_three_hundred_unsolicited_i_ams_leave_the_endpoint_running(self):
+class NodeBurstTests(unittest.IsolatedAsyncioTestCase):
+    async def test_three_hundred_unsolicited_i_ams_leave_the_node_running(self):
         # Four slots per queue: the burst overflows them at once.
-        endpoint = BipEndpoint(
+        endpoint = BACnetNode.bip(
             device_instance=1001,
             vendor_id=42,
             interface="127.0.0.1",
@@ -58,7 +58,7 @@ class EndpointBurstTests(unittest.IsolatedAsyncioTestCase):
             port=0,
             queue_capacity=4,
         )
-        endpoint.add_analog_input(instance=1, name="Zone", present_value=21.5)
+        endpoint.server.add_analog_input(instance=1, name="Zone", present_value=21.5)
         async with endpoint:
             address = await endpoint.local_address()
             port = int(address.rsplit(":", 1)[1])

@@ -1,10 +1,10 @@
-"""Installed standalone/endpoint ACK identity and wildcard behavior over B/IP."""
+"""Standalone and node client ACK identity and wildcard behavior over B/IP."""
 import asyncio
 import socket
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, BacnetError,
+    BACnetClient, BACnetNode, BACnetServer, BacnetError,
     ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue,
 )
 
@@ -12,11 +12,11 @@ from rusty_bacnet import (
 class ReadPropertyCorrelationTests(unittest.IsolatedAsyncioTestCase):
     async def test_device_alias_against_bundled_server_both_clients(self):
         server = BACnetServer(9123, interface="127.0.0.1", port=0)
-        endpoint = BipEndpoint(device_instance=9124, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9124, interface="127.0.0.1", port=0)
         await server.start()
         await endpoint.start()
         try:
-            role = await endpoint.client()
+            role = endpoint.client
             async with BACnetClient(interface="127.0.0.1", port=0) as client:
                 for reader in (role, client):
                     for instance in (4194303, 9123):
@@ -36,7 +36,7 @@ class ReadPropertyCorrelationTests(unittest.IsolatedAsyncioTestCase):
     async def test_controlled_peer_identity_rejection_and_network_port_alias(self):
         # Independent UDP vectors: the bundled server's receiving-port alias
         # resolution is a separate issue, not inferred from this client test.
-        endpoint = BipEndpoint(device_instance=9125, interface="127.0.0.1", port=0)
+        endpoint = BACnetNode.bip(device_instance=9125, interface="127.0.0.1", port=0)
         await endpoint.start()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
             peer.bind(("127.0.0.1", 0))
@@ -44,7 +44,7 @@ class ReadPropertyCorrelationTests(unittest.IsolatedAsyncioTestCase):
             address = f"127.0.0.1:{peer.getsockname()[1]}"
             loop = asyncio.get_running_loop()
             try:
-                role = await endpoint.client()
+                role = endpoint.client
                 async with BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000) as client:
                     for reader in (role, client):
                         for kind, requested, reported_kind, reported, fault in (

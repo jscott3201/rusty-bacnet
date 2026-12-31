@@ -24,18 +24,16 @@ from pathlib import Path
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BacnetError,
     BacnetProtocolError,
     BACnetServer,
-    BipEndpoint,
     ErrorClass,
     ErrorCode,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
     PropertyValue,
-    ScEndpoint,
 )
 
 INSTANCE = 2730
@@ -199,18 +197,18 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await server.stop()
 
-    async def test_an_endpoint_started_again_on_the_path_serves_the_description(self) -> None:
-        def endpoint() -> BipEndpoint:
-            return BipEndpoint(INSTANCE, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1", mutation_policy="permissive",
-                               device_storage_path=str(self.path))
+    async def test_a_node_started_again_on_the_path_serves_the_description(self) -> None:
+        def endpoint() -> BACnetNode:
+            return BACnetNode.bip(INSTANCE, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", mutation_policy="permissive",
+                                  device_storage_path=str(self.path))
 
         async with endpoint() as owner:
             address = await owner.local_address()
             async with BACnetClient(interface="127.0.0.1", port=0) as client:
                 await client.write_property(address, DEVICE, P.DESCRIPTION, LOBBY)
         async with endpoint() as owner:
-            server = await owner.server()
+            server = owner.server
             self.assertEqual(await server.read_property(DEVICE, P.DESCRIPTION), LOBBY)
 
     def test_the_keyword(self) -> None:
@@ -218,10 +216,10 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
             BACnetServer(INSTANCE, device_storage_path="")
         with self.assertRaisesRegex(BacnetError, "path must not be empty"):
-            BipEndpoint(INSTANCE, device_storage_path="")
+            BACnetNode.bip(INSTANCE, device_storage_path="")
         with self.assertRaises(TypeError):
             BACnetServer(INSTANCE, device_storage_path=7)
-        for owner in (BACnetServer, BipEndpoint):
+        for owner in (BACnetServer, BACnetNode.bip):
             parameter = inspect.signature(owner).parameters["device_storage_path"]
             self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
             self.assertIsNone(parameter.default)
@@ -234,10 +232,12 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         stub = next(path for path in candidates if path.exists())
         classes = {node.name: node for node in ast.parse(stub.read_text()).body
                    if isinstance(node, ast.ClassDef)}
-        for owner in (BACnetServer, BipEndpoint, ScEndpoint, MstpEndpoint):
-            with self.subTest(owner=owner.__name__):
-                init = next(node for node in classes[owner.__name__].body
-                            if isinstance(node, ast.FunctionDef) and node.name == "__new__")
+        for owner, name, method in ((BACnetServer, "BACnetServer", "__new__"),
+                                    *((getattr(BACnetNode, link), "BACnetNode", link)
+                                      for link in ("bip", "ipv6", "sc", "mstp", "router"))):
+            with self.subTest(owner=name, method=method):
+                init = next(node for node in classes[name].body
+                            if isinstance(node, ast.FunctionDef) and node.name == method)
                 keywords = {arg.arg: (ast.unparse(arg.annotation), ast.unparse(default))
                             for arg, default in zip(init.args.kwonlyargs, init.args.kw_defaults)
                             if default is not None}
