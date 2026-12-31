@@ -1,6 +1,7 @@
 pub mod alarms;
 #[cfg(feature = "pcap")]
 pub mod capture;
+pub(crate) mod cert_file;
 pub mod device;
 pub mod discover;
 pub mod export;

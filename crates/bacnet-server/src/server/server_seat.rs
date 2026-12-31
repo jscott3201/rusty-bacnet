@@ -72,6 +72,14 @@ use bacnet_types::sc_port::ScPortBeforeDial;
 pub(super) trait Apdus: Send + 'static {
     /// The next APDU, or `None` once the source has closed. Cancel safe.
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_;
+
+    /// The next APDU already there, without waiting, and how many of the
+    /// queued frames that took: its own and those passed over. `None` with
+    /// none there, whether the source is open or closed.
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)>;
+
+    /// The frames that wait to be taken: at least as many as there are APDUs.
+    fn queued(&self) -> usize;
 }
 
 /// A standalone server's own layer: the very future it always awaited.
@@ -79,6 +87,14 @@ impl Apdus for ApduReceiver {
     #[inline(always)]
     fn recv(&mut self) -> impl Future<Output = Option<ReceivedApdu>> + Send + '_ {
         ApduReceiver::recv(self)
+    }
+
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)> {
+        self.try_recv_counted().ok()
+    }
+
+    fn queued(&self) -> usize {
+        self.len()
     }
 }
 
@@ -105,6 +121,16 @@ impl Apdus for SeatApdus {
             }
             self.queue.recv().await
         }
+    }
+
+    // Asked only while a transfer is open, so the gate is gone by then. The
+    // node hands over APDUs only, so none is ever passed over.
+    fn try_recv(&mut self) -> Option<(ReceivedApdu, usize)> {
+        Some((self.queue.try_recv().ok()?, 1))
+    }
+
+    fn queued(&self) -> usize {
+        self.queue.len()
     }
 }
 

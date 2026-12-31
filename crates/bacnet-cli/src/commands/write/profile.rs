@@ -105,14 +105,15 @@ impl std::fmt::Debug for WriteProfile {
     }
 }
 
-/// Load the profile a `write`, `writem`, `sc-cert` or `file-write` names into `cli`, from the store
-/// `store` opens, and take its workspace for `principal` (the OS user);
-/// any other command is left alone. Refused, with nothing sent, without
-/// `--profile`, beside transport flags, for a profile that can't be
-/// loaded, one the TUI never authorized (or whose write policy was raised
-/// since), or one whose policy is `writes = "never"`; for a principal the
-/// ledger can't name; and while another front end holds the workspace, or
-/// its ledger can't be used ([`super::desk::open`]).
+/// Load the profile a `write`, `writem`, `sc-cert`, `file-write` or
+/// `delete-object` names into `cli`, from the store `store` opens, and take
+/// its workspace for `principal` (the OS user); any other command is left
+/// alone. Refused, with nothing sent, without `--profile`, beside transport
+/// flags, for a profile that can't be loaded, one the TUI never authorized
+/// (or whose write policy was raised since), or one whose policy is
+/// `writes = "never"`; for a principal the ledger can't name; and while
+/// another front end holds the workspace, or its ledger can't be used
+/// ([`super::desk::open`]).
 pub(crate) fn load(
     cli: &mut Cli,
     store: impl FnOnce() -> Result<Store, String>,
@@ -128,6 +129,11 @@ pub(crate) fn load(
             profile: Some(name),
             ..
         }) => ("file-write", Some(name.clone())),
+        // Optional too, for the same case (`delete_object`, #3130).
+        Some(Command::DeleteObject {
+            profile: Some(name),
+            ..
+        }) => ("delete-object", Some(name.clone())),
         _ => return Ok(()),
     };
     let refuse = |reason, missing: Vec<&'static str>, why: String| {

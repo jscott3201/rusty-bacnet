@@ -419,7 +419,7 @@ before the CLI binds a socket.
 | Class | Commands (aliases) | Needs |
 |---|---|---|
 | read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
-| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)); `file-write` also `--profile` and the typed confirmation for a File on a device whose ports can't be read |
+| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)); `file-write`, and `delete-object` of a File, also `--profile` and the typed confirmation for a File on a device whose ports can't be read |
 | device management | `control` (`dcc`), `reinit` | `--allow-write`, plus `--yes` or the typed confirmation |
 
 `subscribe` and `register` stay read commands: each leaves an entry on the
@@ -512,9 +512,10 @@ T3 and goes only at a terminal, once the device instance is typed: there
 refused (`person-only`), as is a `writem` that holds one. Before a
 File_Size write the CLI reads the device's Network Ports to learn which
 Files they name (#3117). When it can't learn them (the device silent, an
-Abort, its Error, a port of a vendor's network type, or an SC port that
-names no Files), every File's File_Size there is for a person only, and
-the message says why; a device with no SC port leaves its Files at T3.
+Abort, its Error, a port of a vendor's network type, an SC port that
+doesn't name all its certificate Files, or an Object_List or a reference
+that doesn't decode), every File's File_Size there is for a person only,
+and the message says why; a device with no SC port leaves its Files at T3.
 Before, `--accept-tier t3` off a terminal sent File_Size to any File; it
 no longer does for these. A write the planner
 refuses, or one at priority 6 on a profile that isn't `dangerous`, is
@@ -532,7 +533,7 @@ refused at any tier.
 | `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
 | `ledger-unusable` | its `ledger.json` can't be used |
 | `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
-| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` gives it at a terminal too, for a File a BACnet/SC port names, and without `--profile` for a File on a device whose ports it can't read |
+| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` and `delete-object` give it at a terminal too, for a File a BACnet/SC port names, and without `--profile` for a File on a device whose ports they can't read |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 
 ```json
@@ -1045,19 +1046,30 @@ or by the routed station the table shows, `2:0x05`. A network typed that the
 table disagrees with is replaced by the table's, and the footer says so
 ("2001 is on network 2, not 3"). `3` shows the list: device
 (`2:1234` when routed), object, the object's name, property, value, units,
-status flags, source, the age of the last value and a sparkline. Columns fit
-their content and the device and object are never cut. Below 120 columns the
-property shows only when some row watches another property than
-Present_Value, and units are left to the value's symbol; from 120 columns
-the property always shows, and from 160 the units column too, with more room
-for names and the sparkline. `x` stops watching the selected row.
+status flags (`ALM`, `FLT`, `OVR`, `OOS`, and before them `RST` once the device
+was found to have restarted), source, the age of the last value and a
+sparkline. Columns fit their content and the device and object are never cut.
+Below 120 columns the property shows only when some row watches another
+property than Present_Value, and units are left to the value's symbol; from 120
+columns the property always shows, and from 160 the units column too, with more
+room for names and the sparkline. `x` stops watching the selected row.
 
 Each row subscribes for COV with a finite lifetime (`--cov-lifetime`, default
 300 s) that is renewed before it runs out: SubscribeCOV for Present_Value,
 SubscribeCOVProperty for anything else. Removing a row, and quitting, cancel
 its subscription on the device; the status bar's `COV` counter is how many
 subscriptions the session holds. A renewal that fails turns the row to
-polling and it subscribes again later, waiting longer each time it fails.
+polling and it subscribes again later, waiting longer each time it fails. A
+device that restarted may have lost what was commanded there. When the list
+finds that, the footer says so for a few seconds, with the devices found so in
+the last minute that still have a row, the last first. The device's rows keep
+`RST`, a line under the table says how long ago the restart was noticed, and
+the log has the time that the device gives. The list asks for that time as it
+subscribes, after the device announces itself (a Who-Is has it do so) or sends
+a restart notification, and with its polls by ReadPropertyMultiple, if the
+device says which one it is when asked; a restart that none of these finds
+isn't shown. A device whose polls fit only without that time is asked once an
+hour instead, so its restarts show up to an hour late.
 Routed rows subscribe too (#1790). A device that refuses COV is polled instead: one
 ReadPropertyMultiple per device for up to 16 rows (asked again a row at a
 time when the answer would be too large), a point every
@@ -2856,9 +2868,39 @@ bacnet --allow-write time-sync 192.168.1.100 --utc
 # Create/delete objects
 bacnet --allow-write create-object 192.168.1.100 av:100
 bacnet --allow-write delete-object 192.168.1.100 av:100
+bacnet --allow-write delete-object 192.168.1.100 file:8 --profile site-a  # recorded
 ```
 
 **Alias:** `ts` = time-sync
+
+**delete-object flags:**
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--profile <NAME>` | | The [profile](#writes-on-a-profile) whose transport sends it and whose audit log records it, as `sending` first and with its outcome after; not sent when that first record can't be written. Transport flags are refused beside it |
+
+Before it deletes a File, `delete-object` reads the device's Network Ports
+(#3130), as [`file-write`](#file-transfer) does. A File a BACnet/SC port
+keeps a certificate or signing request in is refused (`person-only`, `tier`
+`T3`), at a terminal too: without it the port's next validation can fail.
+It can't be deleted while the port names it, and which Files a port names
+is the device's to set, so changing or removing the port is for the
+device's own configuration tool. To replace a certificate, use
+`bacnet sc-cert stage`, which takes a BACnet/SC port that names all three
+certificate Files; any other port needs the device's own tool. When the CLI
+can't learn which Files the ports name, any other File there goes from a
+person alone: with `--profile NAME` at a terminal, once the reason is shown
+and the device instance typed (`--yes` doesn't stand in for it). Before
+that the device is asked which it is, and nothing is sent when it answers
+as another than the target's or doesn't confirm that one; only when it is
+silent does the target's instance stand. The ports are then read again, and
+a File they now name is refused as above. Off a terminal it is refused with
+the reason, and so is a run without `--profile` (`missing` is
+`["--profile"]`), which leaves no audit log to record it in. Any other File
+is deleted on `--allow-write`, and an object that isn't a File with nothing
+read; either is recorded when `--profile` is given, with the target's
+address and, once known, its instance. The ledger lists no deletion, since
+nothing could put the object back.
 
 ### File Transfer
 
@@ -2906,20 +2948,26 @@ concurrent-writer no-clobber guarantee.
 | `--start <N>` | `0` | Start position in file |
 | `--profile <NAME>` | | The [profile](#writes-on-a-profile) whose transport sends it and whose audit log records it, as `sending` first and with its outcome after; not sent when that first record can't be written. Transport flags are refused beside it |
 
-`file-write` first reads the device's Network Ports (#3117), on every
-run. To a File a BACnet/SC port keeps a certificate or signing request in
-it sends nothing: it is refused (`person-only`, `tier` `T3`), naming
+`file-write` first reads the device's Network Ports (#3117), on every run.
+To a File a BACnet/SC port keeps a certificate or signing request in it
+sends nothing: it is refused (`person-only`, `tier` `T3`), naming
 `bacnet sc-cert stage`, which writes a port's certificate Files on a
-profile, at a terminal, recorded first. When it can't learn which Files
-the ports name (the device silent, an Abort, its Error, a port of a
-vendor's network type, or an SC port that names no Files), any File there
-goes from a person alone: with `--profile NAME` at a terminal, once the
-reason is shown and the device instance typed (`--yes` doesn't stand in
-for it). The ports are then read again, and a File they now name is
-refused as above. Off a terminal it is refused with the reason (`person-only`),
-and so is a run without `--profile` (`missing` is `["--profile"]`), which
-leaves no audit log to record it in. On a device whose ports name no
-Files it is sent as before, recorded when `--profile` is given; the
+profile, at a terminal, recorded first. That command takes a BACnet/SC port
+that names all three certificate Files; any other port needs the device's
+own tool. When it can't learn which Files the ports name (the device
+silent, an Abort, its Error, a port of a vendor's network type, an SC port
+that doesn't name all its certificate Files, or an Object_List or a
+reference that doesn't decode), any other File there goes from a person
+alone: with `--profile NAME` at a terminal, once the reason is shown and
+the device instance typed (`--yes` doesn't stand in for it). Before that
+the device is asked which it is, and nothing is sent when it answers as
+another than the target's or doesn't confirm that one; only when it is
+silent does the target's instance stand. The ports are then read again, and
+a File they now name is refused as above. Off a terminal it is refused with
+the reason (`person-only`), and so is a run without `--profile` (`missing`
+is `["--profile"]`), which leaves no audit log to record it in. On a device
+whose ports name no Files it is sent as before, recorded when `--profile`
+is given, with the target's address and, once known, its instance; the
 ledger doesn't list it, since the File's old contents aren't read.
 
 ### Network and Routing

@@ -323,6 +323,7 @@ mod refusal_warnings;
 mod request_byte_budget;
 mod request_byte_budget_failures;
 mod request_during_answer;
+mod request_held_send;
 mod request_payload_detachment;
 mod request_peer_quota;
 mod request_progress;

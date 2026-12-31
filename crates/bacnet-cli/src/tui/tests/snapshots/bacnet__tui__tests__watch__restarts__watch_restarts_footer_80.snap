@@ -1,0 +1,7 @@
+---
+source: crates/bacnet-cli/src/tui/tests/watch_restarts.rs
+expression: footers
+---
+" Device 65534:4194302 restarted: commands may be lost.  Esc back  ? help  q quit"
+" 2 devices restarted, commands may be lost: 2002, 2001  Esc back  ? help  q quit"
+" 12 devices restarted, commands may be lost: 2:2012, …  Esc back  ? help  q quit"

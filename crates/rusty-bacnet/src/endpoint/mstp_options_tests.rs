@@ -27,7 +27,7 @@ fn analog_input(name: &str) -> PendingObject {
         name,
         RegistrationKind::AnalogInput {
             units: 62,
-            present_value: 0.0,
+            present_value: None,
         },
         None,
         Default::default(),

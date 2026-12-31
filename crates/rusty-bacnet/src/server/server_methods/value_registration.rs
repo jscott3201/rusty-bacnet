@@ -35,7 +35,9 @@ impl BACnetServer {
     /// Add an Analog Input object to the server (before starting).
     ///
     /// `present_value` must be finite: NaN or an infinity raises
-    /// BacnetProtocolError VALUE_OUT_OF_RANGE, as on the endpoints.
+    /// BacnetProtocolError VALUE_OUT_OF_RANGE, as on the endpoints. It
+    /// counts as a reading from the application; None gives none, and
+    /// Present_Value starts at 0.0 (#3156).
     ///
     /// The nine analog, binary and multi-state builders check each
     /// registration as the endpoints' builders do (#2711), before anything
@@ -90,7 +92,7 @@ impl BACnetServer {
     /// state past the count: a Multi-state Value then reports
     /// CONFIGURATION_ERROR.
     #[pyo3(signature = (
-        instance, name, units=62, present_value=0.0, *,
+        instance, name, units=62, present_value=None, *,
         tags=None, profile_location=None, profile_name=None,
         high_limit=None, low_limit=None, deadband=None, limit_enable=None,
         time_delay=None, time_delay_normal=None,
@@ -102,7 +104,7 @@ impl BACnetServer {
         instance: u32,
         name: &str,
         units: u32,
-        present_value: f32,
+        present_value: Option<f32>,
         tags: Option<&Bound<'_, PyAny>>,
         profile_location: Option<String>,
         profile_name: Option<String>,

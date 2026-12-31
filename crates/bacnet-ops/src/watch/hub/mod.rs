@@ -607,6 +607,7 @@ impl<T: TransportPort + 'static> Hub<T> {
         device.inbox().push(Arrival {
             shared: Arc::clone(&shared),
             running: Running::new(registry),
+            restarted: None,
         });
         device.wake.notify_one();
         if started {

@@ -21,7 +21,7 @@ update the sample.
 | powershell | not checked (class F) | 6 |
 | python | checked against the installed rusty_bacnet API | 8 |
 | python | run against a loopback server | 2 |
-| python | run or compiled by another CI test | 5 |
+| python | run or compiled by another CI test | 6 |
 | python | run: builds configuration objects only | 3 |
 | rust | compiled: a Cargo example's exact text | 2 |
 | rust | run or compiled by another CI test | 6 |
@@ -36,7 +36,7 @@ update the sample.
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 136 |
+| all | | 137 |
 
 ## Blocks
 
@@ -89,6 +89,7 @@ update the sample.
 | guides/mcp-hosts.md:58 | json | `{` | CLI arguments parsed by the CLI (--help) |  |
 | guides/mcp-hosts.md:73 | sh | `bacnet mcp serve --stdio --passive` | CLI arguments parsed by the CLI (--help) |  |
 | guides/observe-changes.md:10 | sh | `bacnet subscribe 192.168.1.100 ai:1 --lifetime 300` | run against a loopback server |  |
+| guides/observe-changes.md:48 | python | `seen = {}` | run or compiled by another CI test |  |
 | guides/safe-writes.md:16 | sh | `bacnet readm 192.168.1.100 av:1 object-name,units,pv` | run against a loopback server |  |
 | guides/safe-writes.md:28 | sh | `bacnet write 192.168.1.100 av:1 pv 72.5 --priority 8` | run against a loopback server |  |
 | guides/safe-writes.md:39 | sh | `bacnet write 192.168.1.100 av:1 pv null --priority 8` | run against a loopback server |  |

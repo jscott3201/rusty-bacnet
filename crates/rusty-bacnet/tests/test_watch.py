@@ -22,7 +22,10 @@ import asyncio
 import copy
 import gc
 import inspect
+from pathlib import Path
 import pickle
+import re
+import textwrap
 import time
 import unittest
 
@@ -33,6 +36,7 @@ from rusty_bacnet import (
     BacnetStateError,
     BACnetClient,
     BACnetServer,
+    BACnetTimeStamp,
     Device,
     EngineeringUnits,
     ObjectIdentifier,
@@ -43,6 +47,7 @@ from rusty_bacnet import (
     Watch,
     WatchMove,
     WatchReason,
+    WatchRestart,
     WatchUpdate,
 )
 
@@ -56,7 +61,12 @@ AI = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
 AI2 = ObjectIdentifier(ObjectType.ANALOG_INPUT, 2)
 
 READ_PROPERTY = 12
+READ_PROPERTY_MULTIPLE = 14
 SUBSCRIBE_COV = 5
+
+TIME_OF_DEVICE_RESTART = 203
+
+GUIDE = Path(__file__).resolve().parents[3] / "website/src/content/docs/guides/observe-changes.md"
 
 
 def client(**keywords) -> BACnetClient:
@@ -77,23 +87,48 @@ async def plant(instance: int = DEVICE, value: float = 20.0) -> BACnetServer:
 
 class CovRelay(Relay):
     """The inventory tests' relay, which can also refuse SubscribeCOV with
-    a Reject for an unrecognized service, and be pointed at another
-    server (``server``)."""
+    a Reject for an unrecognized service, be pointed at another server
+    (``server``), and give the Time_Of_Device_Restart, which the server
+    doesn't have, as the sequence number ``restarts``: to a ReadProperty, and
+    in the answer to a ReadPropertyMultiple."""
 
     def __init__(self, server: tuple[str, int]) -> None:
         super().__init__(server)
         self.refuse_cov = False
+        self.restarts: int | None = None
+        self.restarts_read = 0
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         confirmed = len(data) > 9 and data[5] & 0x28 == 0 and data[6] >> 4 == 0
-        if self.refuse_cov and confirmed and data[9] == SUBSCRIBE_COV:
-            self.client = addr
-            self.services.append(SUBSCRIBE_COV)
-            reject = bytes([0x01, 0x00, 0x60, data[8], 9])
-            assert self.front is not None
-            self.front.sendto(b"\x81\x0a" + (len(reject) + 4).to_bytes(2, "big") + reject, addr)
-            return
-        super().datagram_received(data, addr)
+        service = data[9] if confirmed else None
+        if self.refuse_cov and service == SUBSCRIBE_COV:
+            self.reply(addr, service, bytes([0x60, data[8], 9]))
+        elif (self.restarts is not None and service == READ_PROPERTY
+                and data[15:] == bytes([0x19, TIME_OF_DEVICE_RESTART])):
+            self.restarts_read += 1
+            stamp = bytes([0x3E, 0x19, self.restarts, 0x3F])
+            self.reply(addr, service, bytes([0x30, data[8], service]) + data[10:] + stamp)
+        else:
+            super().datagram_received(data, addr)
+
+    def answer(self, data: bytes) -> None:
+        if self.restarts is not None:
+            # The property (context 2), then the server's error (context 5) in
+            # place of a value (context 4).
+            asked = bytes([0x29, TIME_OF_DEVICE_RESTART])
+            error = re.compile(re.escape(asked) + rb"\x5e\x91.\x91.\x5f", re.DOTALL)
+            stamp = asked + bytes([0x4E, 0x19, self.restarts, 0x4F])
+            data = error.sub(lambda _: stamp, data)
+            data = data[:2] + len(data).to_bytes(2, "big") + data[4:]
+        super().answer(data)
+
+    def reply(self, addr: tuple[str, int], service: int, apdu: bytes) -> None:
+        """Answer a request for ``service`` with ``apdu`` in the server's place."""
+        self.client = addr
+        self.services.append(service)
+        assert self.front is not None
+        length = (len(apdu) + 6).to_bytes(2, "big")
+        self.front.sendto(b"\x81\x0a" + length + b"\x01\x00" + apdu, addr)
 
     def point_at(self, address: str) -> None:
         host, port = address.rsplit(":", 1)
@@ -317,6 +352,129 @@ class LifetimeTests(Lab):
             self.assertIn(update.via, ("cov", "poll", "read"))
             self.assertNotEqual(update.state, "gone")
             await watch.close()
+
+    async def device_restarts(self) -> None:
+        """The device restarts, once the watch knows the time of its last one:
+        it reads that after the points' subscriptions."""
+        await until(lambda: self.relay.restarts_read > 0, what="the first restart time")
+        self.relay.restarts += 1
+
+    async def test_a_restart_that_a_call_finds_is_told_to_each_point(self) -> None:
+        # The device takes no ReadPropertyMultiple, so its restart time is
+        # read by itself: at the first subscription, and after a call.
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            live = set()
+            while len(live) < 2:
+                update = await next_where(watch, subscribed)
+                self.assertIsNone(update.restarted, "the first time only teaches it")
+                live.add(update.object_id.instance)
+            await self.device_restarts()
+            await watch.read_again()
+            told = {}
+            while len(told) < 2:
+                update = await next_where(watch, lambda u: u.restarted is not None)
+                told[update.object_id.instance] = update.restarted
+            for restarted in told.values():
+                self.assertIsInstance(restarted, WatchRestart)
+                self.assertEqual((restarted.count, restarted.told_by), (1, "poll"))
+                self.assertEqual(restarted.at, BACnetTimeStamp.sequence_number(8))
+                self.assertLess(abs(restarted.timestamp - time.time()), 60)
+                self.assertEqual(repr(restarted), 'WatchRestart(seq 8, told_by="poll")')
+                with self.assertRaises(TypeError):
+                    pickle.dumps(restarted)
+
+    async def test_the_guides_loop_tells_a_restart_once_for_each_point(self) -> None:
+        block = re.search(r"^```python\n(seen = \{\}\n.*?)^```$", GUIDE.read_text("utf-8"), re.M | re.S)
+        self.assertIsNotNone(block)
+        updates, lines = [], []
+
+        def point(update: WatchUpdate) -> tuple:
+            return update.object_id, update.property_id, update.array_index
+
+        async def recorded(watch: Watch):
+            async for update in watch:
+                updates.append(update)
+                yield update
+
+        async def brought(points: list, test) -> None:
+            """Each of the ``points`` has had an update that ``test`` accepts."""
+            await until(lambda: {point(u) for u in updates if test(u)} >= set(points), 15)
+
+        scope = {"print": lambda *words: lines.append(words)}
+        exec("async def loop(watch):\n" + textwrap.indent(block[1], "    "), scope)
+        self.relay.restarts = 7
+        first = [(AI, PropertyIdentifier.PRESENT_VALUE, None), (AI2, PropertyIdentifier.PRESENT_VALUE, None)]
+        # Two elements of one property, and another property of the same object.
+        elements = [(AI, PropertyIdentifier.PROPERTY_LIST, index) for index in (1, 2)]
+        later = [*elements, (AI, PropertyIdentifier.OBJECT_NAME, None)]
+        said = "restarted: check what you commanded there"
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1", "ai:2"])
+            loop = asyncio.create_task(scope["loop"](recorded(watch)))
+            await brought(first, subscribed)
+            await self.device_restarts()
+            await watch.read_again()
+            await brought(first, lambda update: update.restarted is not None)
+            self.assertCountEqual(lines, [(*point[:2], said) for point in first])
+            # Points of an object there, added since, have counts of their own.
+            await watch.add([*elements, later[2][:2]])
+            await brought(later, lambda u: u.value is not None and u.restarted is None)
+            self.relay.restarts += 1
+            await watch.read_again()
+            told = [*first, *later]
+            await until(lambda: len(lines) == 7, 15)
+            self.assertCountEqual(lines[2:], [(*point[:2], said) for point in told])
+            for _ in range(3):
+                updates.clear()
+                await watch.read_again()
+                await brought(told, lambda update: update.via != "cov")
+                # Each later update has the restart too, and tells of no new one.
+                counts = {point(update): update.restarted.count for update in updates}
+                self.assertEqual(counts, {**dict.fromkeys(first, 2), **dict.fromkeys(later, 1)})
+            self.assertEqual(len(lines), 7)
+            loop.cancel()
+
+    async def polls(self, service: int, times: int = 3) -> None:
+        """So many polls by ``service`` go by."""
+        before = self.relay.count(service)
+        await until(lambda: self.relay.count(service) >= before + times, what="polls")
+
+    async def test_polls_find_a_restart_that_nothing_announced(self) -> None:
+        # Each poll by ReadPropertyMultiple asks for the restart time too.
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.polls(READ_PROPERTY_MULTIPLE)
+            self.relay.restarts += 1
+            update = await next_where(watch, lambda update: update.restarted is not None)
+            self.assertEqual((update.restarted.count, update.restarted.told_by), (1, "poll"))
+            self.assertEqual(self.relay.restarts_read, 0)
+
+    async def test_polls_by_read_property_find_no_restart(self) -> None:
+        # Nor does the first call: until then the watch has no time to compare
+        # with.
+        self.relay.refuse_rpm = True
+        self.relay.restarts = 7
+        async with client() as c:
+            dev = await c.device(self.address)
+            watch = await dev.watch(["ai:1"], subscribe=False, poll_interval_ms=1_000)
+            await self.polls(READ_PROPERTY)
+            self.relay.restarts += 1
+            await self.polls(READ_PROPERTY)
+            self.assertEqual(self.relay.restarts_read, 0)
+            await watch.read_again()
+            await until(lambda: self.relay.restarts_read == 1)
+            await self.polls(READ_PROPERTY)
+            await watch.read_again()
+            asked = time.time()
+            update = await next_where(watch, lambda update: (update.timestamp or 0) >= asked)
+            self.assertIsNone(update.restarted)
 
     async def test_another_device_at_the_address_is_reported_not_taken(self) -> None:
         async with client() as c:
@@ -992,7 +1150,7 @@ class ChangeTests(Lab):
 
 
 class StubParityTests(unittest.TestCase):
-    CLASSES = ("Watch", "WatchUpdate", "WatchReason", "WatchMove")
+    CLASSES = ("Watch", "WatchUpdate", "WatchReason", "WatchMove", "WatchRestart")
 
     def test_every_public_member_matches_the_stub(self) -> None:
         for name in self.CLASSES:

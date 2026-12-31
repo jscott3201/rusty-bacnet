@@ -111,7 +111,8 @@ use tokio::time::Instant;
 use super::super::Why;
 use super::super::asks;
 use super::super::hub::{Phase, Source};
-use super::super::jobs::{self, Answer, CancelEnd, IDENTITY_ROW, Outcome, Restart, Round, Started};
+use super::super::jobs::time::Restart;
+use super::super::jobs::{self, Answer, CancelEnd, IDENTITY_ROW, Outcome, Round, Started};
 use super::super::options::Backoff;
 use super::super::sample::Via;
 use super::super::support::NameAnswer;
@@ -490,9 +491,10 @@ fn answered_by(done: &Done) -> bool {
             Checked::Confirmed { answer, .. }
             | Checked::Probed(.., answer)
             | Checked::Alias { answer, .. } => said(answer),
-            Checked::RestartTime(_, time) => {
-                !matches!(time, Restart::Silent | Restart::Unproven(_))
-            }
+            Checked::RestartTime { time, .. } => match time {
+                Restart::At(_) | Restart::Absent | Restart::NoDevice => true,
+                Restart::Silent | Restart::Failed | Restart::Unproven(_) => false,
+            },
         },
         // Sent to another address, or nothing sent.
         Done::Located(..) | Done::Arrived(..) => false,
@@ -576,6 +578,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.line.starts_whole();
         self.line.hold();
         self.schedule.idle();
+        self.restarts.answers_again();
         for row in self.rows.values_mut() {
             row.alone.proven();
             row.alone.cut = row.cut_off();

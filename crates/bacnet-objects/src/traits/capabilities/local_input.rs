@@ -121,13 +121,16 @@ pub trait LocalInput {
     ///
     /// An input the object doesn't model fails with
     /// [`not_supported`](super::not_supported), the error a host also returns for an
-    /// object without this capability. The built-in Inputs, Values and Loop
-    /// refuse a Present_Value with PROPERTY / WRITE_ACCESS_DENIED while
-    /// Out_Of_Service is TRUE, so a client's simulated value stays served;
-    /// a value of the wrong datatype or out of range fails as the
-    /// property's network write would. A Binary Input's physical input
-    /// state, and the Polarity of a Binary Input or Binary Output, are
-    /// taken in or out of service, since none of them replaces a simulated
-    /// Present_Value.
+    /// object without this capability. A value of the wrong datatype or out
+    /// of range fails as the property's network write would.
+    ///
+    /// While Out_Of_Service is TRUE a client's simulated Present_Value stays
+    /// served. The built-in Inputs take the application's Present_Value, or
+    /// a Binary Input its physical input state, and keep the latest for the
+    /// return to service, when Present_Value becomes it (#3156); one that
+    /// was never given any keeps the value the client left. The Values and
+    /// the Loop refuse a Present_Value then with PROPERTY /
+    /// WRITE_ACCESS_DENIED. The Polarity of a Binary Input or Binary Output
+    /// is taken in or out of service, since it replaces no simulated value.
     fn apply_local_input(&mut self, input: LocalInputValue) -> Result<(), Error>;
 }

@@ -87,6 +87,8 @@ pub(super) struct Calls {
     pub(super) joined: u64,
     /// The points in the poll that is out.
     pub(super) polled: Vec<u32>,
+    /// The poll that ended last read one for a call.
+    pub(super) called: bool,
     /// The last call that a request to the device went after, for as long as
     /// that is silent.
     asked: u64,
@@ -124,16 +126,14 @@ impl Row {
         checked.is_some_and(|checked| checked.elapsed() <= kept)
     }
 
-    /// `read`, which goes at `now` for a call, with the object's
-    /// COV_Increment if that `may` be asked for and the point is weighed by one
-    /// that isn't known.
-    pub(super) fn measuring(
-        &mut self,
-        mut read: BatchRow<u32>,
-        may: bool,
-        now: Instant,
-    ) -> BatchRow<u32> {
+    /// A poll checks the point at `now` for a call.
+    pub(super) fn checks_for_call(&mut self, now: Instant) {
         self.again.checked = Some(now);
+    }
+
+    /// `read`, which goes for a call, with the object's COV_Increment if that
+    /// `may` be asked for and the point is weighed by one that isn't known.
+    pub(super) fn measuring(&self, mut read: BatchRow<u32>, may: bool) -> BatchRow<u32> {
         let unknown = self.shared.increment.is_none()
             && by_increment(&self.shared.point)
             && self.shared.lock().reference.is_unmeasured();
@@ -208,8 +208,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 let unasked = found.into_iter().flat_map(|found| &found.unasked);
                 let unasked: BTreeSet<u32> = unasked.copied().collect();
                 let mut asked = std::mem::take(&mut self.calls.polled);
+                self.calls.called = false;
                 for process in &asked {
                     if let Some(row) = self.rows.get_mut(process) {
+                        let call = row.shared.asked_again();
+                        self.calls.called |= row.is_owed() && call <= joined;
                         row.again.tried = joined;
                     }
                 }

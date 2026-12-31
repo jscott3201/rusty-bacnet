@@ -225,6 +225,13 @@ impl Case {
     }
 }
 
+/// Past the first poll of a watch. That asks for the device's time of restart
+/// too (#3233), which the lab's doesn't have, so the later ones don't: what
+/// one of them loses says something of the points in it, and of its size.
+async fn polled_once() {
+    tokio::time::sleep(EVERY * 3 / 2).await;
+}
+
 /// The first of each run of `sent` less than a second apart.
 fn bursts(sent: impl Iterator<Item = Instant>) -> Vec<Instant> {
     let mut first: Vec<Instant> = Vec::new();

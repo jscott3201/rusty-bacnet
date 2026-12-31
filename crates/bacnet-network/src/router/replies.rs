@@ -199,8 +199,9 @@ impl ReplyCompletion {
 }
 
 /// A reply whose saved route closed under it (#1833): the router stopped
-/// or went, or the reply's owner retired. Nothing was sent, and the route
-/// never opens again, so [`Lifecycle::Closed`].
+/// or went, the return port is down (its sender ended, #2875), or the
+/// reply's owner retired. Nothing was sent, and the route never opens
+/// again, so [`Lifecycle::Closed`].
 #[cold]
 #[inline(never)]
 fn unavailable() -> Error {

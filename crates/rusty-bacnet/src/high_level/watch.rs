@@ -745,8 +745,20 @@ impl PyWatch {
     /// device answers for the watch's `instance`, a call has it asked at most
     /// as often whether the right one is back; the points start again if it
     /// is, and have no update if not. Nothing is sent for a point that is
-    /// `"gone"`. Raised when the call is made: TypeError or ValueError for a
-    /// bad argument, RuntimeError once the watch has ended.
+    /// `"gone"`. Whether the device restarted is asked too: if so, its points
+    /// are told (`WatchUpdate.restarted`) and subscribed again, also where
+    /// another watch with other settings found it and this one, which only
+    /// subscribes, didn't. A device that doesn't give its restart time in the
+    /// same request is asked for it alone, once the wait since the last such
+    /// read is over: 60 s at first, and longer while the time stays the same,
+    /// up to the lifetime. But a device is asked once an hour, and no call has
+    /// it asked sooner, if it answered the time with an error, if it fails a
+    /// request that has the time in it or finds it too large, but answers the
+    /// same without it, or if it left two requests for the time in a row
+    /// unanswered, whether they had other values in them or not. One that had
+    /// is enough if the device never gave the time with other values. Raised
+    /// when the call is made: TypeError or ValueError for a bad argument,
+    /// RuntimeError once the watch has ended.
     #[pyo3(signature = (points=None))]
     fn read_again<'py>(
         &self,

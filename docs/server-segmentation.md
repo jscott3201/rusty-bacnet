@@ -31,6 +31,36 @@ independent local progress timer. The dispatch loop wakes for the earliest
 live deadline even with no new input, and recomputes deadlines after refresh,
 completion and removal. Timer-wheel resolution can delay observing expiry.
 
+A link may hold one of the dispatch loop's own sends (a SegmentACK, an Abort,
+or the stored answer to a repeated LifeSafetyOperation) for longer than a
+transfer may stay silent, while it looks up an address or connects. Neither
+clock counts that against a requester that kept its time (#3277):
+
+- A segment that waited behind such a send counts as in time if its transfer
+  wasn't due when that turn of the loop began. The loop doesn't know when a
+  waiting segment came, so one that came too late, but during the hold, is taken
+  too. The transfer of another requester that falls due meanwhile ends later
+  than that by the hold plus the turns of the frames that waited; frames that
+  come later don't hold it back.
+- That gives way where the table is full. When one of the limits below would
+  refuse a segment, the transfers that are over by the time now and that the
+  segment needs gone end first, each with its `Abort` where it draws one. The
+  requester that sent the segment pays first: its own transfers end before
+  those of others, and of each the longest due first. A segment that waited for
+  one of those draws the invalid-state Abort, even if it came in time.
+- While the link holds a transfer's own SegmentACK, both of its clocks stand
+  still. A requester that only repeats itself keeps its transfer for the 16
+  seconds below plus those holds. Their sum has no limit of its own: a requester
+  that keeps drawing negative SegmentACKs, on a link that holds each of them,
+  keeps its place for as long as that goes on.
+- A segment zero under the invoke ID of the same requester's transfer that is
+  due opens a new one. The old one ends without an Abort, which the requester
+  would take for its new request. While the transfer is live, segment zero is a
+  repeat, and the saved segments stay. The exception is the full table above: if
+  the old transfer ends there for a segment ahead of the new segment zero, its
+  `Abort` goes out, and the requester hears it before the SegmentACK of the new
+  request.
+
 The existing local 16-second no-progress cap remains a resource policy. When
 it expires, the server removes the transfer and sends a server `Abort` with
 reason `OTHER` using the original next hop, routed destination and response

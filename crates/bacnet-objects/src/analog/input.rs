@@ -1,4 +1,5 @@
 use super::*;
+use crate::latest_input::LatestInput;
 use crate::object_profile::TagsPersistence;
 use crate::prelude::*;
 use crate::property_metadata::PropertyMetadata;
@@ -10,11 +11,21 @@ use bacnet_types::enums::PropertyIdentifier as P;
 // ---------------------------------------------------------------------------
 
 /// BACnet Analog Input object.
+///
+/// Present_Value follows the value its application gives it
+/// ([`Self::set_present_value`], or
+/// [`LocalInputValue::PresentValue`](crate::traits::LocalInputValue::PresentValue)).
+/// While Out_Of_Service is TRUE it is a client's to simulate instead
+/// (Clause 12.2.10): the object keeps the application's latest value aside,
+/// and Present_Value becomes it on the return to service (#3156). If the
+/// application never gave one, Present_Value stays as the client left it.
 pub struct AnalogInputObject {
     pub(super) core: IoCore,
     event_detector: OutOfRangeDetector,
     analog: AnalogProperties,
     present_value: f32,
+    /// The application's latest value, which Present_Value follows in service.
+    latest_input: LatestInput<f32>,
     fault_out_of_range: FaultOutOfRangeState,
 }
 
@@ -30,6 +41,7 @@ impl AnalogInputObject {
             event_detector: OutOfRangeDetector::default(),
             analog: AnalogProperties::new(units),
             present_value: 0.0,
+            latest_input: LatestInput::none(),
             fault_out_of_range: FaultOutOfRangeState::default(),
         })
     }
@@ -50,6 +62,10 @@ impl AnalogInputObject {
 
     /// Mutate `Present_Value` on an unattached or otherwise application-owned object.
     ///
+    /// In service the object also keeps `value` as the application's latest,
+    /// which a return to service goes back to. Out of service it sets the
+    /// simulated value only, as a client's write would.
+    ///
     /// This low-level helper bypasses running-server `Out_Of_Service` ownership,
     /// validation, intrinsic-event processing, and COV processing. Applications
     /// updating a live object should use `BACnetServer::set_present_value_local`.
@@ -59,21 +75,29 @@ impl AnalogInputObject {
             "set_present_value called with non-finite value"
         );
         self.present_value = value;
+        if !self.core.out_of_service {
+            self.latest_input.keep(value);
+        }
     }
 
-    /// Validate and store a `Present_Value` write, without any access check.
-    ///
-    /// Shared by the network and internal routes, which differ only in the
-    /// `Out_Of_Service` condition each requires.
-    fn apply_present_value(&mut self, value: PropertyValue) -> Result<(), Error> {
+    /// In service, and once the application has given a value, make
+    /// Present_Value the latest one.
+    fn follow_latest_input(&mut self) {
+        if let Some(value) = self.latest_input.followed(self.core.out_of_service) {
+            self.present_value = value;
+        }
+    }
+
+    /// Check a `Present_Value` a client writes or the application gives: a
+    /// finite REAL.
+    fn checked_present_value(value: PropertyValue) -> Result<f32, Error> {
         let PropertyValue::Real(v) = value else {
             return Err(common::invalid_data_type_error());
         };
         if !v.is_finite() {
             return Err(common::value_out_of_range_error());
         }
-        self.present_value = v;
-        Ok(())
+        Ok(v)
     }
 }
 
@@ -131,13 +155,18 @@ impl BACnetObject for AnalogInputObject {
             if !self.core.out_of_service {
                 return Err(common::write_access_denied_error());
             }
-            return self.apply_present_value(value);
+            self.present_value = Self::checked_present_value(value)?;
+            return Ok(());
         }
         if let Some(result) =
             self.core
                 .write(&mut self.event_detector, property, array_index, &value)
         {
-            return result.map(drop);
+            if result? == crate::io_core::CoreWrite::OutOfService {
+                // Back in service, Present_Value follows the input again.
+                self.follow_latest_input();
+            }
+            return Ok(());
         }
         if let Some(result) = self.analog.write(property, &value) {
             return result;
@@ -178,17 +207,16 @@ crate::event::impl_builtin_intrinsic_reporting!(
     OutOfRangeDetector::ALGORITHM
 );
 
-/// The Present_Value the application supplies.
+/// The Present_Value the application supplies, taken in or out of service.
 impl crate::traits::LocalInput for AnalogInputObject {
     fn apply_local_input(&mut self, input: crate::traits::LocalInputValue) -> Result<(), Error> {
         let crate::traits::LocalInputValue::PresentValue { value, .. } = input else {
             return Err(crate::traits::not_supported());
         };
-        // Local safe-ownership policy: preserve the client's OOS simulation.
-        if self.core.out_of_service {
-            return Err(common::write_access_denied_error());
-        }
-        self.apply_present_value(value)
+        self.latest_input.keep(Self::checked_present_value(value)?);
+        // Out of service this leaves the client's simulation in place.
+        self.follow_latest_input();
+        Ok(())
     }
 }
 

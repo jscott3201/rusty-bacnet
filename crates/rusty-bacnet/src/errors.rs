@@ -44,7 +44,7 @@ static TRANSPORT_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 /// used when the error did not come from the operating system. The module
 /// resolves each name to this platform's value (Windows reports the Winsock
 /// codes), so `e.errno == errno.EADDRINUSE` holds everywhere.
-const KIND_ERRNO_NAMES: [(std::io::ErrorKind, &str); 15] = [
+const KIND_ERRNO_NAMES: [(std::io::ErrorKind, &str); 17] = [
     (std::io::ErrorKind::AddrInUse, "EADDRINUSE"),
     (std::io::ErrorKind::AddrNotAvailable, "EADDRNOTAVAIL"),
     (std::io::ErrorKind::ConnectionRefused, "ECONNREFUSED"),
@@ -60,6 +60,8 @@ const KIND_ERRNO_NAMES: [(std::io::ErrorKind, &str); 15] = [
     (std::io::ErrorKind::Interrupted, "EINTR"),
     (std::io::ErrorKind::InvalidInput, "EINVAL"),
     (std::io::ErrorKind::HostUnreachable, "EHOSTUNREACH"),
+    (std::io::ErrorKind::NetworkUnreachable, "ENETUNREACH"),
+    (std::io::ErrorKind::NetworkDown, "ENETDOWN"),
 ];
 
 /// The `BacnetProtocolError` attributes a structured Clause 21 error body

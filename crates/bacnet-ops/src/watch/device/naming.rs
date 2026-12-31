@@ -15,7 +15,7 @@
 //!
 //! A poll that fails as a whole, whatever the error, refuses the question
 //! only if the same batch is answered without it, by another
-//! ReadPropertyMultiple ([`Riders::blamed`]). Otherwise one of the points may
+//! ReadPropertyMultiple ([`Rider::blamed`]). Otherwise one of the points may
 //! be why, or the device lacks the service, and it counts as an error that
 //! may pass: the question goes alone, by ReadProperty, after the first wait.
 //!
@@ -80,7 +80,7 @@
 //! wait as the others do ([`Device::nameless_wait`]).
 //!
 //! [`refuses_wildcard`]: super::super::support::refuses_wildcard
-//! [`Riders::blamed`]: crate::client::batch::Riders::blamed
+//! [`Rider::blamed`]: crate::client::batch::Rider::blamed
 //! [`WatchOptions::poll_backoff`]: super::super::hub::WatchOptions::poll_backoff
 //! [`Why::Replaced`]: super::super::Why::Replaced
 //! [`Why::Unconfirmed`]: super::super::Why::Unconfirmed

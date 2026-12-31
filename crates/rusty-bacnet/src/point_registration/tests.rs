@@ -9,7 +9,7 @@ fn analog_input(instance: u32, name: &str, present_value: f32) -> Registration {
         name,
         RegistrationKind::AnalogInput {
             units: 62,
-            present_value,
+            present_value: Some(present_value),
         },
         None,
         AlgorithmKeywords::default(),

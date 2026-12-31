@@ -162,7 +162,7 @@ pub(super) fn near(n: u8) -> u8 {
     NEAR + n
 }
 
-fn is_subscribed(lease: &Lease) -> bool {
+pub(super) fn is_subscribed(lease: &Lease) -> bool {
     lease.snapshot().source == Some(Source::Cov)
 }
 

@@ -1,8 +1,8 @@
 //! The log journal (`RBLOGJ01`, #2921): the octets of the file a durable
-//! log will append its changes to between two images, and their replay.
-//! Nothing writes or reads one yet; the storage and the logs that do
-//! follow. The design is `docs/design/log-append-persistence.md`, whose
-//! "As built" section holds every octet-level choice made here.
+//! log appends its changes to between two images, and their replay. The
+//! durable logs' store (`log_persistence`) writes and replays it. The design
+//! is `docs/design/log-append-persistence.md`, whose "As built" section
+//! holds every octet-level choice made here.
 //!
 //! This module works on octets alone: it opens no file, and replay
 //! allocates nothing. It needs only `alloc`, for the buffer a transaction

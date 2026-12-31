@@ -1,12 +1,15 @@
 //! Subscriptions behind a router, where one request goes at a time, beside an
 //! application's reads there and what it does on the local network.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
+use bacnet_types::sync::MutexExt;
 use tokio::time::{Instant, sleep};
 
 use super::load::{
-    Application, between_polls, near, none_ended, options, polled, polling, site, subscribed,
+    Application, between_polls, is_subscribed, near, none_ended, options, polled, polling, site,
+    subscribed,
 };
 use super::secs;
 use crate::limits::{Overlay, RequestLimits};
@@ -32,41 +35,113 @@ fn between_reads(sent: &[Sent], n: u8) -> Duration {
     gaps.max().expect("reads")
 }
 
+/// How many points of each of 30 devices are subscribed as a part begins, how
+/// many subscriptions there are at all as it ends, and within how many seconds
+/// they are made, if it is a part of the start.
+type Part = (u32, usize, Option<u64>);
+
+/// The start of 16 for each device in two halves, which have an hour between
+/// them, and what follows it.
+const PARTS: [Part; 3] = [
+    (0, 240, Some(1_700)),
+    (8, 480, Some(1_900)),
+    (16, 480, None),
+];
+
 /// 480 subscriptions behind a router, two of an application's reads there that
 /// always wait, and units of nine on the local network one after another. No
-/// subscription ends, and the reads and the polls there go on.
-#[tokio::test(start_paused = true)]
-async fn subscriptions_behind_a_router_beside_local_units() {
+/// subscription ends, and the reads and the polls there go on: while they are
+/// made, which takes 53 minutes, and for a quarter of an hour after it.
+///
+/// It is one run in three parts, to share the time (#3323). The first is how
+/// the run begins. For each other, what the parts before it made is made
+/// without a rate, which takes less long, and then all goes on as in the run.
+async fn subscriptions_behind_a_router_beside_local_units(part: Part) {
+    subscriptions_beside_local_units(part, false).await;
+}
+
+/// Where the polled devices are `timeless`, each is asked alone when it
+/// restarted (#3233), an hour after its first poll: that is ten turns of the
+/// router more, all within two minutes. So the polls have most of that hour
+/// for themselves, which takes less long, and it ends in the quarter of an
+/// hour after the start.
+async fn subscriptions_beside_local_units((ready, made, within): Part, timeless: bool) {
     let devices = (1..=32).chain([near(0)]);
-    let site = site(devices, options(secs(60)), RequestLimits::new(10)).await;
+    let site = site(devices, options(secs(60)), RequestLimits::new(0)).await;
     slow(&site, 1..=32);
+    for n in 1..=10 {
+        site.device(n, |device| device.timeless = timeless);
+    }
     let hub = Hub::new(site.client.clone(), polling(secs(10))).unwrap();
     let polls = polled(&hub, 1..=10);
+    if timeless {
+        sleep(secs(2_900)).await;
+        // The client forgot those that nothing was sent to.
+        for n in 11..=32 {
+            site.announce(n).await;
+        }
+    }
+    // This has to end before the client forgets devices 31 and 32, after 10 to
+    // 15 minutes: the application's reads there fail then. It takes 219 s at most.
+    let (mut leases, _) = subscribed(&site, 1..=30, ready).await;
     let mut application = Application::new(&site);
     application.reads([31, 32]);
     application.units(near(0), 9);
-    let from = Instant::now();
-    let (leases, _) = subscribed(&site, 1..=30, 16).await;
-    let start = site.sent(from);
-    // What waited for the start to be over has gone.
-    sleep(secs(120)).await;
-    let after = Instant::now();
-    sleep(secs(900)).await;
-    none_ended(&site, leases.len(), "behind the router");
-    let sent = site.sent(after);
+    site.client.limits().set_overlay(Some(&Overlay {
+        global: 10,
+        network: 0,
+        rates: Vec::new(),
+    }));
+    let mut from = Instant::now();
+    let polled = if let Some(within) = within {
+        let rest = (1..=30).flat_map(|n| (ready + 1..=16).map(move |input| (n, input)));
+        leases.extend(rest.map(|(n, input)| site.lease(n, input)));
+        while leases.iter().filter(|lease| is_subscribed(lease)).count() < made {
+            assert!(from.elapsed() < secs(within));
+            sleep(secs(1)).await;
+        }
+        secs(180)
+    } else {
+        // What waited for the start to be over has gone.
+        sleep(secs(120)).await;
+        from = Instant::now();
+        sleep(secs(900)).await;
+        secs(if timeless { 60 } else { 40 })
+    };
+    // Each is of a lease, and the answer to one more may be on its way.
+    let own: HashSet<_> = leases.iter().map(|lease| lease.shared.process).collect();
+    let asked: Vec<_> = site.devices.locked().subscribed.keys().copied().collect();
+    let is_own = |(_, process): &(u8, u32)| own.contains(process);
+    assert!(asked.iter().all(is_own), "one is of no lease");
+    let asked = asked.len();
+    let most = leases.len().min(made + 1);
+    assert!((made..=most).contains(&asked), "{asked} of {made}");
+    none_ended(&site, asked, "behind the router");
+    let sent = site.sent(from);
     // One request goes there at a time, and beside the units five go in 2 s.
-    for (sent, polled) in [(&start, secs(180)), (&sent, secs(40))] {
-        let polls = between_polls(sent, 1..=10);
-        assert!(polls <= polled, "{polls:?} between two polls");
-        let reads = [31, 32].map(|n| between_reads(sent, n));
-        assert!(reads.iter().all(|time| *time <= secs(7)), "{reads:?}");
-    }
+    let polls_apart = between_polls(&sent, 1..=10);
+    assert!(polls_apart <= polled, "{polls_apart:?} between two polls");
+    let reads = [31, 32].map(|n| between_reads(&sent, n));
+    assert!(reads.iter().all(|time| *time <= secs(7)), "{reads:?}");
+    let asked_once = |n| {
+        let alone = sent.iter().filter(|one| (one.service, one.to) == (RP, n));
+        alone.count() == 1
+    };
+    assert!(!timeless || (1..=10).all(asked_once), "each is asked once");
     let waited = application.stop().await;
     assert!(waited <= secs(1), "a local unit waited {waited:?}");
     drop((leases, polls));
     assert!(hub.shutdown(secs(600)).await);
     drop(hub);
     site.stop().await;
+}
+
+by_case!(subscriptions_behind_a_router_beside_local_units in PARTS:
+    first_half_of_the_start, second_half_of_the_start, after_the_start);
+
+#[tokio::test(start_paused = true)]
+async fn subscriptions_of_devices_that_dont_say_when_they_restarted() {
+    subscriptions_beside_local_units(PARTS[2], true).await;
 }
 
 /// How many points of each of 30 devices behind a router are subscribed, and

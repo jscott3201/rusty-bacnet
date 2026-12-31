@@ -350,3 +350,202 @@ async fn a_transfers_clock_restarts_when_its_waiting_segment_is_taken() {
     lab.quiet().await;
     lab.client.stop().await.unwrap();
 }
+
+/// The link holds the Segment-ACK of a notification's first segment for
+/// longer than four segment timeouts, and the next segment comes 10 ms after
+/// it left: the notification is delivered (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_transfers_clocks_start_once_its_acknowledgement_is_sent() {
+    let mut lab = lab(true).await;
+    let mut events = lab.client.cov_notifications();
+    let parts = held_after_the_first_segment(&mut lab, 64).await;
+    tokio::time::sleep(Duration::from_millis(4 * TSEG_MS + 100)).await;
+    lab.client.transport().handle().release_sends(1);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    lab.from(&PEER, &parts[1]).await;
+
+    segment_ack(lab.next(&PEER).await, 30, 1, false, 1);
+    simple_ack(lab.next(&PEER).await, 30, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 64);
+    lab.quiet().await;
+    assert!(events.try_recv().is_err(), "delivered once");
+    lab.client.stop().await.unwrap();
+}
+
+/// A notifier gives up without an Abort and starts another notification
+/// under the same invoke ID while the task is held for longer than 16 s. The
+/// new one hears nothing of the old one, and only it is delivered (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_new_request_under_the_same_invoke_id_draws_no_abort_for_the_old_one() {
+    // Four segment timeouts are 20 s: the 16 s without progress come first,
+    // and they end a transfer with an Abort.
+    // The new one comes after that, or before it and is taken after it.
+    for (comes, held_on) in [(17_000, 0), (15_000, 2_000)] {
+        let mut lab = lab_timed(true, None, 5_000).await;
+        let mut events = lab.client.cov_notifications();
+        let _given_up = opened(&mut lab, 1..2, 2).await;
+        held_in_a_send_to_another_peer(&mut lab).await;
+        let data = cov_body(65);
+        let new = segments(1, COV, &data, data.len().div_ceil(2), 1);
+        comes_after(&mut lab, comes, &new[0]).await;
+        tokio::time::sleep(Duration::from_millis(held_on)).await;
+        released(&mut lab).await;
+
+        segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+        lab.from(&PEER, &new[1]).await;
+        segment_ack(lab.next(&PEER).await, 1, 1, false, 1);
+        simple_ack(lab.next(&PEER).await, 1, COV);
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.subscriber_process_identifier(), 65);
+        lab.quiet().await;
+        assert!(events.try_recv().is_err(), "only the new one is delivered");
+        lab.client.stop().await.unwrap();
+    }
+}
+
+/// The old transfer falls due only after its new first segment has left the
+/// queue, while the link holds the Abort for another peer's transfer: the new
+/// request gets a transfer of its own all the same.
+#[tokio::test(start_paused = true)]
+async fn a_new_request_behind_another_transfers_held_abort_opens_its_own() {
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let handle = lab.client.transport().handle();
+    let first = |invoke_id: u8| segment(invoke_id, COV, 0, 1, true, cov_body(68).slice(..4));
+    // OTHER's falls due at 16 s, PEER's at 18 s.
+    lab.from(&OTHER, &first(2)).await;
+    segment_ack(lab.next(&OTHER).await, 2, 0, false, 1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lab.from(&PEER, &first(1)).await;
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+    held_in_a_send_to_another_peer(&mut lab).await;
+    comes_after(&mut lab, 15_000, &first(1)).await;
+    // The Reject for the held request, then OTHER's Abort.
+    handle.block_next_send();
+    released(&mut lab).await;
+    handle.block_next_send();
+    handle.release_sends(1);
+    handle.wait_blocked().await;
+    aborted(lab.next(&OTHER).await, 2, AbortReason::OTHER);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    handle.release_sends(1);
+
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+    lab.client.stop().await.unwrap();
+}
+
+/// The peer's 16 transfers, all it may have, fall due while its new request
+/// waits in the queue: one of them ends for it, and the request isn't refused.
+#[tokio::test(start_paused = true)]
+async fn a_due_transfer_ends_before_the_peers_share_refuses_a_request() {
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let first = |invoke_id| segment(invoke_id, COV, 0, 1, true, cov_body(69).slice(..4));
+    for invoke_id in 1..=16 {
+        lab.from(&PEER, &first(invoke_id)).await;
+        segment_ack(lab.next(&PEER).await, invoke_id, 0, false, 1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    held_in_a_send_to_another_peer(&mut lab).await;
+    comes_after(&mut lab, 1_000, &first(17)).await;
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    released(&mut lab).await;
+
+    aborted(lab.next(&PEER).await, 1, AbortReason::OTHER);
+    segment_ack(lab.next(&PEER).await, 17, 0, false, 1);
+    lab.client.stop().await.unwrap();
+}
+
+/// Eight peers have 127 of the 128 places, and [`PEER`] the one that is due
+/// for the longest. The eighth asks for one more ahead of PEER's last segment,
+/// which came in time: it pays with a transfer of its own, and PEER's
+/// notification is delivered (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_peer_in_a_full_table_pays_with_its_own_due_transfer() {
+    let mut lab = lab_timed(true, None, 5_000).await;
+    let mut events = lab.client.cov_notifications();
+    let rest = opened(&mut lab, 1..2, 2).await;
+    let first = |invoke_id| segment(invoke_id, COV, 0, 1, true, cov_body(70).slice(..4));
+    let handle = lab.client.transport().handle();
+    for place in 0..127 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        if place == 126 {
+            // The task is held in the last one's Segment-ACK.
+            handle.block_next_send();
+        }
+        let (peer, invoke_id) = ([0x10 + place / 16], 1 + place % 16);
+        lab.from(&peer, &first(invoke_id)).await;
+        segment_ack(lab.next(&peer).await, invoke_id, 0, false, 1);
+    }
+    handle.wait_blocked().await;
+    lab.from(&[0x17], &first(16)).await;
+    comes_after(&mut lab, 1_000, &rest[0][0]).await;
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    handle.release_sends(1);
+
+    aborted(lab.next(&[0x17]).await, 1, AbortReason::OTHER);
+    segment_ack(lab.next(&[0x17]).await, 16, 0, false, 1);
+    segment_ack(lab.next(&PEER).await, 1, 1, false, 1);
+    simple_ack(lab.next(&PEER).await, 1, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 1);
+    lab.client.stop().await.unwrap();
+}
+
+/// The first segment comes again while the task is held in a send to another
+/// peer, and its transfer isn't due yet when the task takes it: the segments
+/// saved stay, and the repeat draws nothing, as with no hold (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_first_segment_repeated_in_a_live_transfer_keeps_what_is_saved() {
+    let mut lab = lab(true).await;
+    let mut events = lab.client.cov_notifications();
+    let data = cov_body(66);
+    let parts = segments(1, COV, &data, data.len().div_ceil(4), 3);
+    assert_eq!(parts.len(), 4);
+    lab.from(&PEER, &parts[0]).await;
+    segment_ack(lab.next(&PEER).await, 1, 0, false, 3);
+    lab.from(&PEER, &parts[1]).await;
+    lab.from(&PEER, &parts[2]).await;
+    held_in_a_send_to_another_peer(&mut lab).await;
+    comes_after(&mut lab, TSEG_MS, &parts[0]).await;
+    tokio::time::sleep(Duration::from_millis(2 * TSEG_MS)).await;
+    released(&mut lab).await;
+    lab.quiet().await;
+
+    lab.from(&PEER, &parts[3]).await;
+    segment_ack(lab.next(&PEER).await, 1, 3, false, 3);
+    simple_ack(lab.next(&PEER).await, 1, COV);
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.subscriber_process_identifier(), 66);
+    lab.quiet().await;
+    lab.client.stop().await.unwrap();
+}
+
+/// A notifier that only repeats its first segment is ended after the 16 s
+/// without progress and the time its own Segment-ACKs were held (#3277).
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_repeats_itself_is_ended_after_sixteen_seconds_and_the_holds() {
+    for holds in [[0, 0], [3, 4]] {
+        let mut lab = lab_timed(true, None, 5_000).await;
+        let handle = lab.client.transport().handle();
+        let first = segment(1, COV, 0, 1, true, cov_body(67).slice(..4));
+        let start = tokio::time::Instant::now();
+        lab.from(&PEER, &first).await;
+        segment_ack(lab.next(&PEER).await, 1, 0, false, 1);
+        for held in holds {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            handle.block_next_send();
+            lab.from(&PEER, &first).await;
+            handle.wait_blocked().await;
+            segment_ack(lab.next(&PEER).await, 1, 0, true, 1);
+            tokio::time::sleep(Duration::from_secs(held)).await;
+            handle.release_sends(1);
+        }
+        let limit = start + Duration::from_secs(16 + holds[0] + holds[1]);
+        tokio::time::sleep_until(limit - Duration::from_millis(1)).await;
+        assert_eq!(lab.transfers().map(|(open, _)| open), Some(1));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        assert_eq!(lab.transfers().map(|(open, _)| open), Some(0));
+        aborted(lab.next(&PEER).await, 1, AbortReason::OTHER);
+        lab.client.stop().await.unwrap();
+    }
+}

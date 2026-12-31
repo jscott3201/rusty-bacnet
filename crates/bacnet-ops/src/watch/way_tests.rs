@@ -129,9 +129,10 @@ async fn the_next_request_takes_a_new_way() {
                     site.forget().await;
                 }
                 live(&leases, QUARTER - wait, &what).await;
-                let sent = site.sent(from);
-                // Beside the question which device announced itself there.
-                let own = sent.iter().filter(|sent| sent.service != RP).count();
+                // Beside the questions which device announced itself there,
+                // and whether it restarted.
+                let mut sent = site.sent(from);
+                sent.retain(|sent| sent.service != RP);
                 if subscribe && early {
                     // The client itself renews, with no way but its last:
                     // the ask that follows goes the way the hub kept.
@@ -139,7 +140,7 @@ async fn the_next_request_takes_a_new_way() {
                     assert_eq!(lost(&sent), tries, "{what}: {sent:?}");
                     assert!(sent[..tries].iter().all(|sent| sent.via == 0), "{what}");
                 } else {
-                    assert_eq!((own, lost(&sent)), (1, 0), "{what}: {sent:?}");
+                    assert_eq!((sent.len(), lost(&sent)), (1, 0), "{what}: {sent:?}");
                 }
                 drop(leases);
                 tokio::time::sleep(STEP).await;
