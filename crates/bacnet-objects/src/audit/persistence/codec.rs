@@ -179,23 +179,37 @@ pub(crate) fn decode(
     data: &[u8],
     expected: ObjectIdentifier,
 ) -> Result<AuditLogSnapshot, PersistenceError> {
-    decode_slot(data, expected).map_err(|error| error.in_format(WHAT))
+    decode_slot(data, expected, SCHEMA_VERSION_JOURNALED).map_err(|error| error.in_format(WHAT))
 }
 
-fn decode_slot(
+/// [`decode`] for a reader with no journal to replay: a slot of schema
+/// version 5 is an unknown version to it, as it is to 0.16. The version is
+/// judged once the checksum holds and before the object or the payload, so
+/// a slot that fails its checksum is damage whatever version it names.
+pub(crate) fn decode_without_journal(
     data: &[u8],
     expected: ObjectIdentifier,
 ) -> Result<AuditLogSnapshot, PersistenceError> {
+    decode_slot(data, expected, SCHEMA_VERSION_DESCRIBED).map_err(|error| error.in_format(WHAT))
+}
+
+/// Read a slot of any schema version up to `newest_version`.
+fn decode_slot(
+    data: &[u8],
+    expected: ObjectIdentifier,
+    newest_version: u16,
+) -> Result<AuditLogSnapshot, PersistenceError> {
     verify_integrity(data)?;
     let version = u16::from_be_bytes([data[8], data[9]]);
-    if !matches!(
+    let known = matches!(
         version,
         SCHEMA_VERSION_V1
             | SCHEMA_VERSION_V2
             | SCHEMA_VERSION
             | SCHEMA_VERSION_DESCRIBED
             | SCHEMA_VERSION_JOURNALED
-    ) {
+    );
+    if !known || version > newest_version {
         return Err(PersistenceError::new(
             PersistenceErrorKind::UnknownVersion(version),
             "",
