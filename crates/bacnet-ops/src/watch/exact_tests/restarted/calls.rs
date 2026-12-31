@@ -338,14 +338,14 @@ async fn calls_lose_one_poll_an_hour_for_the_time() {
 /// for a call is lost, and the device restarts with nothing to say so: the
 /// next check or poll finds it, as one lost answer leaves the time where it is.
 async fn is_found_by_the_next_poll_after_a_lost_call((by, checked, every): (By, bool, u64)) {
-    let apart = Some(Duration::from_secs(every));
+    let apart = Duration::from_secs(every);
     let options = match checked {
         true => WatchOptions {
-            check_every: apart,
+            check_every: Some(apart),
             ..options()
         },
         false => WatchOptions {
-            poll_every: apart.unwrap(),
+            poll_every: apart,
             ..polls()
         },
     };
