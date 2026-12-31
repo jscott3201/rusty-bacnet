@@ -101,8 +101,8 @@ after earlier property reads; their side effects are **not rolled back**.
 Genuine per-property access and encoding error projection, Device-wildcard
 lookup and response identifiers, array-index semantics, request decoding,
 admission quotas, DCC checks, recovery partitions, and duplicate handling are
-unchanged. This is partial resource hardening for #521, not full issue closure;
-#522, fairness/authentication, and other service work budgets are unchanged.
+unchanged. [Request admission](request-admission.md) covers how this budget
+stands beside the other limits of a server (#521).
 
 ## Protocol rationale (ASHRAE 135-2020, paraphrased)
 

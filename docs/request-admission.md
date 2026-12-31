@@ -274,10 +274,8 @@ all counters are zero. No new restart semantics are promised.
 ## Bounded acceptance and evidence
 
 The owner accepts the delivered scope of [#521](https://github.com/jscott3201/rusty-bacnet/issues/521)
-as **bounded and complete**, with the qualifications below. This supersedes the
-earlier partial-scope and blanket work/response-budget deferral descriptions;
-it records acceptance, not a claim that the issue has already been closed.
-The literal requests and acceptance criteria are mapped separately so that
+as **bounded and complete**, with the qualifications below, and the issue is
+closed. The literal requests and acceptance criteria are mapped separately so that
 bounded acceptance is not mistaken for an unqualified availability guarantee.
 
 Evidence is reused from merged PRs through [PR578](https://github.com/jscott3201/rusty-bacnet/pull/578),
@@ -339,13 +337,10 @@ CPU/deadline, rollback, throughput, hardware-timing or full-conformance guarante
 Explicit stop joins the owned task families above, not async Drop or all server
 work regardless of transport and opaque blocking behavior.
 
-[#522](https://github.com/jscott3201/rusty-bacnet/issues/522) remains open and separate:
-deprecated DISABLE rejection and [default-deny local policy](dcc-policy.md) are
-delivered separately; source authorization, audit and rate policy remain future
-work. Deferred production EventLog integration, Audit/#125,
-additional #181 EventEnrollment fault families, and GATE0007/SC restrictions are
-unchanged. Accepted exclusions do not automatically create follow-up tasks or
-reopen the bounded #521 scope.
+What a DeviceCommunicationControl request may do is a separate question from
+admission: the deny-by-default policy, the exact-source restriction, the password
+throttle, the optional DISABLE_INITIATION rate limit and the Audit records are in
+[DeviceCommunicationControl local authorization](dcc-policy.md) (#522).
 
 [admission-source]: ../crates/bacnet-server/src/server/request_admission.rs
 [admission-tests]: ../crates/bacnet-server/src/server/request_admission_tests.rs

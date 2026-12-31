@@ -15,8 +15,10 @@ LegacyPermissive does **not** bypass a configured password. Without one, any
 requester whose request reaches the handler can change communications. Do not
 mistake this compatibility option, a shared password, a routed address, or an SC
 VMAC for authenticated source identity. Exact address restriction below is not
-principal authentication. Full auditing and broader abuse protection remain future work under
-the partial, separate #522 scope.
+principal authentication. Wrong passwords are throttled
+([Password throttle](#password-throttle)), a rate limit on DISABLE_INITIATION is
+optional, and a server with target Audit configured reports each change it
+carries out ([Audit records](#audit-records)).
 
 ## Migration
 
@@ -177,7 +179,7 @@ budget; this policy does not constrain that authority.
 This is not all-attempt, ingress, CPU, flood or password-guessing protection:
 decoding/password checks and earlier authorization denials remain unthrottled by
 this policy (the separate [password throttle](#password-throttle) covers
-password guessing). It does not authenticate sources, provide fair allocation, or complete #522.
+password guessing). It does not authenticate sources or provide fair allocation.
 
 ### Validation and timer order
 
@@ -262,15 +264,14 @@ the BACnet server**. The server receives claimed VMAC/NPDU source addresses;
 these tests do not bind them to certificates. Matching routed claims through
 different certified peers demonstrate address-policy behavior, not principal
 authentication. This evidence does not qualify reconnect/failover, external
-interoperability, a combined endpoint, full auditing or completion of #522.
+interoperability, a combined endpoint or full auditing.
 
 Local licensed ASHRAE 135-2020 §16.1 (printed 759–760) supplies the existing
 optional-password and deprecated-DISABLE rules; §18.6 (printed 795) describes
 SERVICE_REQUEST_DENIED for lack of authorization. The three configuration modes,
 nonempty startup requirement, deny-all default and optional rate limits are operator policy, not new
-normative claims. This does not expand authenticated-SC, physical-transport,
-full-conformance, Audit/#125, EventLog integration, additional #181 fault-family
-or GATE0007 qualification.
+normative claims. This does not expand authenticated-SC, physical-transport or
+full-conformance qualification.
 
 ## Audit records
 
@@ -339,5 +340,5 @@ events exclude duplicates, pre-handler admission/shutdown/Abort-fallback
 rejections, handlers cancelled before completion, timer expiry, and response
 delivery failures after commit. Existing admission counters cover their separate
 admission boundary. Source mismatch reuses `policy_denied_total` and the existing
-`policy_denied` DEBUG event/schema, without new counters. This remains partial
-#522 work, not full auditing, general abuse protection or principal authentication; #521 remains closed.
+`policy_denied` DEBUG event/schema, without new counters. This is not full
+auditing, general abuse protection or principal authentication.
