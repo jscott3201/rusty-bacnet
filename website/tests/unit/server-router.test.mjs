@@ -135,8 +135,9 @@ test('router page shows the exact programs, says they follow dev, and the Python
   assert.equal(first, python);
   assert.deepEqual(others, []);
   // A node on the router's one application port, with a Network Port for each
-  // router port added to its server (#3191).
-  for (const line of ['application=True', 'BACnetNode.router(router, ', 'node.server.add_bip_network_port(number, ', 'network_number=number', 'async with router, node:']) {
+  // router port added to its server (#3191). Each object's instance is the
+  // port's Port ID, not its network number (Clause 12.56.1).
+  for (const line of ['application=True', 'BACnetNode.router(router, ', 'enumerate(NETWORKS, start=1)', 'node.server.add_bip_network_port(port_id, ', 'network_number=number', 'async with router, node:']) {
     assert.ok(onRouter.includes(line), line);
   }
   // The manifest shown takes the BACnet crates from dev (or pins the release),
