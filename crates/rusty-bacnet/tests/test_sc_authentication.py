@@ -147,8 +147,10 @@ class MlDsaAuthenticationTests(ClientScFixture):
         status = await hub.status()
         self.assertEqual(status["authentication_policy"], "any-supported")
         self.assertIsNone(status["authentication_policy_note"])
-        client = self.ml_dsa_client(await hub.url(), key_exchange=None,
-                                    authentication=None)
+        # Without the two policies: what is reported is the default.
+        client = self.client(await hub.url(), ca_cert=self.path("mldsa-site.pem"),
+                             client_cert=self.path("mldsa-node.pem"),
+                             client_key=self.path("mldsa-node.key"))
         await asyncio.wait_for(client.__aenter__(), 10)
         peer = await client.sc_peer_info()
         self.assertEqual(peer.authentication_policy, "any-supported")

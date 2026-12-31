@@ -9,12 +9,15 @@ nothing and names the constructors.
 import ast
 import asyncio
 import inspect
+import tempfile
 import unittest
+import uuid
+from pathlib import Path
 
 from link_fixture import REQUIRED, on_link
 from rusty_bacnet import (
-    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetTimeoutError, BipRouterPort,
-    ForeignDevice, ScReconnect,
+    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetTimeoutError,
+    BacnetTransportError, BipRouterPort, ForeignDevice, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
 from test_node_stub_parity import (
@@ -186,6 +189,23 @@ class ConstructorTests(unittest.TestCase):
             with self.subTest(link=link), self.assertRaisesRegex(
                     TypeError, "unexpected keyword argument 'device_instance'"):
                 build(BACnetClient, link)(device_instance=4322)
+
+
+class ServerStartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_file_or_port_that_cannot_be_opened_fails_the_awaited_start(self):
+        """Not the call: start() returns, and awaiting it raises (#2930)."""
+        missing = str(Path(tempfile.gettempdir()) / f"rusty-bacnet-{uuid.uuid4()}" / "missing")
+        for server, error, message in (
+                (BACnetServer.sc(1, hub="wss://localhost:1", vmac=b"\x02" * 6,
+                                 device_uuid=b"\x01" * 16, ca_cert=missing,
+                                 client_cert=missing, client_key=missing),
+                 RuntimeError, "^TLS config error"),
+                (BACnetServer.mstp(1, serial_port=missing),
+                 BacnetTransportError, "Serial open failed")):
+            with self.subTest(server=message):
+                start = server.start()
+                with self.assertRaisesRegex(error, message):
+                    await asyncio.wait_for(start, 10)
 
 
 class ScSettingsReachTheLinkTests(ClientScFixture):

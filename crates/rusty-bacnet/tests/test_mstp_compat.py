@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import errno
+import os
 import re
 import sys
 import tempfile
@@ -285,6 +287,20 @@ class MstpRuntimeTests(unittest.IsolatedAsyncioTestCase):
             ({"max_master": 128}, r"^max_master must be in 0\.\.=127$"),
             ({"mac": 4, "max_master": 3}, "^mac must be <= max_master$"),
         ])
+
+    # Linux alone: a port's baud rate can't be set on macOS's
+    # pseudo-terminals, and Windows has none.
+    @unittest.skipUnless(sys.platform == "linux", "needs a Linux pseudo-terminal")
+    async def test_a_server_starts_and_stops_on_a_port_that_opens(self) -> None:
+        """It opened the port outside the runtime its reads need, and
+        panicked there (#2930). The ports above don't exist, so they never
+        came that far."""
+        line, port = os.openpty()
+        self.addCleanup(os.close, line)
+        self.addCleanup(os.close, port)
+        server = make_server(os.ttyname(port))
+        await asyncio.wait_for(server.start(), 10)
+        await asyncio.wait_for(server.stop(), 10)
 
     async def test_serial_open_failure_keeps_server_retryable(self) -> None:
         path = nonexistent_serial_path()
