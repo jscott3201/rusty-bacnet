@@ -10,7 +10,7 @@ use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::tests::{DATE, at, oid, reseal};
-use super::{PersistenceErrorKind, audit_log};
+use super::{PersistenceErrorKind, audit_log, journal};
 use crate::audit::persistence::codec::{SCHEMA_VERSION_V1, SCHEMA_VERSION_V2, encode_for_version};
 use crate::audit::{
     AuditLogSnapshot, CompletedAuditReceipt, MAX_AUDIT_RECEIPT_KEY_BYTES, MAX_AUDIT_RECORDS,
@@ -318,4 +318,150 @@ fn record_numbers_may_skip_but_never_fall() {
     let mut repeated = snapshot(3);
     repeated.records[0].sequence_number = 7;
     assert!(audit_log::encode_journaled(&repeated).is_err());
+}
+
+/// `snapshot(generation)` with a written Description, as version 4.
+fn described(generation: u64) -> (AuditLogSnapshot, Vec<u8>) {
+    let mut held = snapshot(generation);
+    held.description = Some("north plant".into());
+    let octets = audit_log::encode(&held).unwrap();
+    assert_eq!(octets[8..10], [0, 4]);
+    (held, octets)
+}
+
+fn journaled(generation: u64) -> Vec<u8> {
+    audit_log::encode_journaled(&snapshot(generation)).unwrap()
+}
+
+/// `octets` with one payload octet changed, so that the checksum fails.
+fn flipped(mut octets: Vec<u8>) -> Vec<u8> {
+    octets[30] ^= 1;
+    octets
+}
+
+/// A sound version 5 image is whole only with its journal (#3258): it
+/// stops the choice in either slot, whatever the other one holds.
+#[test]
+fn newest_refuses_a_journaled_image_in_either_slot() {
+    let image = journaled(3);
+    let mut others = vec![
+        ("nothing", None),
+        ("damaged version 4", Some(flipped(described(4).1))),
+        ("damaged version 5", Some(flipped(journaled(4)))),
+        ("sound version 5", Some(journaled(4))),
+    ];
+    // The version 5 image is the newer, of the same generation, the older.
+    for generation in [2, 3, 4] {
+        others.push(("version 3", Some(slot(generation))));
+        others.push(("version 4", Some(described(generation).1)));
+    }
+    for (what, other) in &others {
+        let other = other.as_deref();
+        for slots in [[Some(&image[..]), other], [other, Some(&image[..])]] {
+            let error = audit_log::newest(object(), slots).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                PersistenceErrorKind::UnknownVersion(5),
+                "{what}"
+            );
+            assert!(!error.is_damage(), "{what}");
+        }
+    }
+}
+
+/// The version is judged once the checksum holds, before the object and
+/// the payload, as 0.16 judges it.
+#[test]
+fn newest_judges_a_journaled_image_by_its_version_first() {
+    let refusal = |object, image: &[u8]| {
+        audit_log::newest(object, [Some(image), None])
+            .unwrap_err()
+            .kind()
+    };
+    let unknown = PersistenceErrorKind::UnknownVersion(5);
+    let image = journaled(3);
+    assert_eq!(refusal(oid(ObjectType::AUDIT_LOG, 3), &image), unknown);
+    // A Description flag no save writes, sealed.
+    let mut contents = image;
+    let flag = contents.len() - 5;
+    contents[flag] = 2;
+    reseal(&mut contents);
+    assert_eq!(refusal(object(), &contents), unknown);
+}
+
+/// A version 5 image whose checksum fails is damage, passed over for a
+/// sound image of an older version, whichever is newer.
+#[test]
+fn newest_passes_over_a_damaged_journaled_image() {
+    let (held, whole) = described(3);
+    for generation in [2, 4] {
+        let damaged = flipped(journaled(generation));
+        for at in [0, 1] {
+            let mut slots = [Some(&whole[..]); 2];
+            slots[at] = Some(&damaged[..]);
+            let chosen = audit_log::newest(object(), slots).unwrap().unwrap();
+            assert_eq!((chosen.slot, &chosen.snapshot), (1 - at, &held));
+            let passed = chosen.passed_over[at].as_ref().unwrap();
+            assert_eq!(passed.kind(), PersistenceErrorKind::Damaged);
+            assert_eq!(chosen.passed_over[1 - at], None);
+        }
+    }
+    // Nothing sound beside it: the last slot's damage.
+    let damaged = flipped(journaled(4));
+    let cut = &whole[..whole.len() - 1];
+    for (slots, kind) in [
+        ([Some(&damaged[..]), None], PersistenceErrorKind::Damaged),
+        ([Some(cut), Some(&damaged)], PersistenceErrorKind::Damaged),
+        ([Some(&damaged), Some(cut)], PersistenceErrorKind::Truncated),
+    ] {
+        let error = audit_log::newest(object(), slots).unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
+}
+
+#[test]
+fn newest_loads_versions_1_to_4_from_either_slot() {
+    for version in audit_log::OLDEST_VERSION..=audit_log::VERSION_WITH_DESCRIPTION {
+        let mut held = snapshot(3);
+        // Versions 1 and 2 hold log-status bits reversed.
+        held.records[0].record.datum = BACnetAuditLogDatum::TimeChange(1.0);
+        if version == SCHEMA_VERSION_V1 {
+            held.completed_receipts.clear();
+        }
+        if version == audit_log::VERSION_WITH_DESCRIPTION {
+            held.description = Some("north plant".into());
+        }
+        let octets = encode_for_version(&held, version).unwrap();
+        for (at, slots) in [[Some(&octets[..]), None], [None, Some(&octets[..])]]
+            .into_iter()
+            .enumerate()
+        {
+            let chosen = audit_log::newest(object(), slots).unwrap().unwrap();
+            assert_eq!((chosen.slot, &chosen.snapshot), (at, &held), "{version}");
+            assert_eq!(chosen.passed_over, [None, None]);
+        }
+    }
+}
+
+/// What `newest` refuses, `recover` reads with its journal.
+#[test]
+fn recover_still_reads_a_journaled_image() {
+    let held = snapshot(3);
+    let image = journaled(3);
+    let mut octets = journal::header(object()).to_vec();
+    let mark = journal::Mark {
+        generation: held.generation,
+        total_record_count: held.total_record_count,
+    };
+    octets.extend_from_slice(&mark.encode().unwrap());
+    let older = described(2).1;
+    for slots in [
+        [Some(&image[..]), Some(&older[..])],
+        [Some(&older[..]), Some(&image[..])],
+    ] {
+        assert!(audit_log::newest(object(), slots).is_err());
+        let recovered = audit_log::recover(object(), slots, &octets).unwrap();
+        assert!(!recovered.damaged);
+        assert_eq!(recovered.snapshot.as_ref(), Some(&held));
+    }
 }

@@ -16,7 +16,8 @@
 //! one, so an image cut off part way leaves the other to load. An image's
 //! generation is the number of the last journal transaction folded into
 //! it, so the slots are not told apart by parity: hand both slots' octets
-//! to [`newest`], which picks the one to load.
+//! to [`newest`], which picks the one to load, or, for a log with a
+//! journal, both slots and the journal to [`recover`].
 
 use crate::prelude::*;
 use bacnet_types::constructed::{BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord};
@@ -133,6 +134,11 @@ pub struct NewestSlot<R> {
 
 /// Pick the image to load for `object` from a log's two slots, `None` for
 /// a slot that holds nothing, as a durable log picks it when it opens.
+///
+/// The image is not the whole of a log that keeps a journal: the log then
+/// replays the journal's transactions that follow on from it. Read such a
+/// log with [`recover`]. This function cannot tell and refuses nothing for
+/// it, since [`encode`] writes version 4 with or without a journal.
 ///
 /// The slot of the higher generation that decodes wins, and a damaged slot
 /// is passed over for the other. `Ok(None)` when neither slot holds

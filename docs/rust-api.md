@@ -7165,7 +7165,13 @@ backends do.
 for the other one, and `snapshot::log::newest(object, [slot0, slot1])`
 makes a log's whole choice between two slots, as
 `snapshot::audit_log::newest` does for the two slots 0.16 kept an Audit Log
-in. `Error`
+in. Neither is given a journal. Read a log that keeps one with
+`snapshot::log::recover(object, [slot0, slot1], journal)` or
+`snapshot::audit_log::recover`, which replay it onto the image they choose:
+`audit_log::newest` refuses a sound version 5 image in either slot as
+`UnknownVersion` (5), and `log::newest` returns the image without the
+journal's records, since its version 4 does not say whether there is a
+journal. `Error`
 implements `From<PersistenceError>`, the mapping the file backends use.
 
 | Module | Snapshot | Tag and versions | File backend |
