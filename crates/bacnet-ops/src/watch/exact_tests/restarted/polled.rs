@@ -83,6 +83,62 @@ async fn polls_and_checks_by_read_property_find_no_restart() {
     }
 }
 
+/// What the documentation says of a device that takes ReadPropertyMultiple and
+/// doesn't say which device it is. Its polls and check reads find a restart if
+/// the points name its instance. By its address alone they never do, and one
+/// that it announces is told within the hour, or at once where every point is
+/// subscribed and nothing is polled. With every point polled the first I-Am
+/// only teaches the time.
+#[tokio::test(start_paused = true)]
+async fn polls_and_checks_find_no_restart_of_a_device_that_does_not_say_which_it_is() {
+    const HOUR: u64 = 3600;
+    let checked = WatchOptions {
+        check_every: Some(Duration::from_secs(30)),
+        ..options()
+    };
+    let watches = [
+        ("polled", polls()),
+        ("checked", checked),
+        ("subscribed", options()),
+    ];
+    for by in By::BOTH {
+        for (watch, options) in watches.clone() {
+            let what = format!("{by:?}, {watch}");
+            let unit = booted(1).with(|unit| (unit.unnamed, unit.steady) = (true, true));
+            let bench = Bench::start(vec![unit], Some(N), options).await;
+            bench.renews_together();
+            let mut told = Told::new(&bench, by, 2);
+            told.after(60).await;
+            let (asks, silent) = (watch != "subscribed", Instant::now());
+            bench.world(restart);
+            told.after(2 * HOUR).await;
+            let mut count = u64::from(asks && by == By::Instance);
+            told.all_told(2, count);
+            let reads = bench.count(silent, |asks| asks.reads());
+            assert_eq!(reads >= 200, asks, "{what}: {reads}");
+            // Of two that are announced each is told, or the first teaches.
+            for taught in [watch != "polled", true] {
+                let from = Instant::now();
+                bench.world(restart);
+                bench.announce(N);
+                // By a poll that asks, or else by a read alone.
+                let late = match (watch, by) {
+                    ("subscribed", _) | (_, By::Instance) => 40,
+                    _ => HOUR + 40,
+                };
+                told.after(late).await;
+                count += u64::from(taught || by == By::Instance);
+                assert_eq!(told.restarts()[&1].len() as u64, count, "{what}");
+                told.all_told(2, count);
+                assert!(alone(&bench, from).len() <= 2, "{what}");
+                told.after(600).await;
+            }
+            drop(told);
+            bench.stop().await;
+        }
+    }
+}
+
 /// Every point is subscribed and checked each 40 s, by polls 10 s apart: an I-Am
 /// has nothing read alone, as a check within the minute asks for the time. No
 /// point is read by the next poll, nor due to be checked yet as the I-Am comes.
