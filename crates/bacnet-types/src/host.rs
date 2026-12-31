@@ -1,6 +1,6 @@
 //! What the workspace's own crates that host the stack use of this one
 //! (#2929, #3189): `bacnet-objects` keeps a durable log's files by the rules
-//! [`durable`](crate::durable) keeps its own by, and `bacnet-endpoint`
+//! `durable` (feature `std`) keeps its own by, and `bacnet-endpoint`
 //! settles which segment timeout a node's client waits.
 //!
 //! **Not a supported API.** Everything here is outside this crate's semver
