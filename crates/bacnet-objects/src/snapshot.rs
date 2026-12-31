@@ -22,7 +22,11 @@
 //!
 //! A backend that keeps two copies, as the log and Audit Log file backends
 //! keep two slots, gets the file backend's choice between them from
-//! [`log::newest`] and [`audit_log::newest`].
+//! [`log::newest`] and [`audit_log::newest`]. Those choose between whole
+//! images. A log that keeps a [`journal`] beside its slots is read with
+//! [`log::recover`] or [`audit_log::recover`], which also replay the
+//! journal; `audit_log::newest` refuses the image of such a log (version 5)
+//! as an unknown version, and `log::newest` cannot tell one.
 //!
 //! | Module | Snapshot | Tag | Versions read (written) | File backend |
 //! | --- | --- | --- | --- | --- |
@@ -57,9 +61,8 @@
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind), never damage.
 //!
-//! [`journal`] is the format of the journal a durable log will keep beside
-//! its two slots (#2921): its header, transactions and replay. No backend
-//! writes one yet.
+//! [`journal`] is the format of the journal a durable log keeps beside its
+//! two slots (#2921): its header, transactions and replay.
 //!
 //! # Stability
 //!

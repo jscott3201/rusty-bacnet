@@ -23,7 +23,8 @@
 //! wrote the one the generation's parity names; [`newest`] makes its
 //! choice between them. The log now keeps its slots in a
 //! [`LogStorage`](crate::log_persistence::LogStorage) and writes version
-//! 5, which 0.16 refuses ([`VERSION_JOURNALED`]).
+//! 5, which 0.16 and [`newest`] refuse ([`VERSION_JOURNALED`]): read a log
+//! that has a journal with [`recover`].
 
 use crate::prelude::*;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -38,11 +39,12 @@ pub const MAGIC: [u8; 8] = *codec::MAGIC;
 /// Description.
 pub const VERSION: u16 = codec::SCHEMA_VERSION;
 /// The schema version [`encode`] writes for a snapshot with a written
-/// Description (#2407): the newest [`decode`] reads.
+/// Description (#2407): the newest [`newest`] takes.
 pub const VERSION_WITH_DESCRIPTION: u16 = codec::SCHEMA_VERSION_DESCRIBED;
 /// The schema version of an image that has a journal beside it (#2921):
-/// the newest [`decode`] reads. A build that predates it refuses such an
-/// image as an unknown version.
+/// the newest [`decode`] reads. [`newest`], which is given no journal, and
+/// a build that predates it refuse such an image as an unknown version;
+/// [`recover`] reads it with its journal.
 pub const VERSION_JOURNALED: u16 = codec::SCHEMA_VERSION_JOURNALED;
 /// The oldest schema version [`decode`] still reads.
 pub const OLDEST_VERSION: u16 = codec::SCHEMA_VERSION_V1;
@@ -61,7 +63,8 @@ pub fn encode(snapshot: &AuditLogSnapshot) -> Result<Vec<u8>, PersistenceError> 
     codec::encode(snapshot)
 }
 
-/// The snapshot one slot's `octets` hold for `object`.
+/// The snapshot one slot's `octets` hold for `object`. That of a version 5
+/// slot lacks what only the journal beside it holds; [`recover`] reads both.
 ///
 /// Refuses damage (a slot cut short or past [`MAX_LEN`], a bad magic tag,
 /// length or checksum, or contents that don't decode or don't hold
@@ -91,7 +94,8 @@ pub struct NewestSlot {
 
 /// Pick the snapshot to load for `object` from a two-slot store's slots,
 /// `None` for a slot that holds nothing, as 0.16's file backend picked
-/// it.
+/// it. It reads whole snapshots, versions 1 to 4: a log that keeps a
+/// journal is read with [`recover`].
 ///
 /// The slot of the higher generation that decodes wins, and a damaged slot
 /// is passed over for the other. `Ok(None)` when neither slot holds
@@ -100,6 +104,11 @@ pub struct NewestSlot {
 /// - a slot that is a sound snapshot this log must not take (another
 ///   object's, or an unknown schema version), without falling back to the
 ///   other;
+/// - a version 5 slot ([`VERSION_JOURNALED`]) whose checksum holds, the
+///   newer or the older, in the same way and as 0.16 does:
+///   [`UnknownVersion`](super::PersistenceErrorKind::UnknownVersion) (5).
+///   Its records since are in a journal this function is not given. One
+///   whose checksum fails is damaged like any other;
 /// - both slots damaged, or one damaged and the other empty: the error of
 ///   the last damaged slot (slot 1's when both are). The file backend never
 ///   reads a slot past the size cap, and reports it only when no slot it
@@ -124,7 +133,7 @@ pub fn newest(
         let Some(octets) = octets else {
             continue;
         };
-        match decode(object, octets) {
+        match codec::decode_without_journal(octets, object) {
             Err(error) if !error.is_damage() => return Err(error),
             Err(error) => {
                 damage = Some(error.clone());
@@ -201,9 +210,9 @@ pub struct Recovery {
 
 /// Read the stored octets of an Audit Log that keeps a journal (#2921)
 /// as its start does, changing nothing: choose the image as [`newest`]
-/// does, replay the journal's transactions that follow on from it, and
-/// say what the log would serve. A slot or journal that holds nothing is
-/// `None` or empty.
+/// does, version 5 included, replay the journal's transactions that
+/// follow on from it, and say what the log would serve. A slot or journal
+/// that holds nothing is `None` or empty.
 ///
 /// Every record such a log stored was synchronized before it was
 /// answered for, so its journal is read more strictly than the other
