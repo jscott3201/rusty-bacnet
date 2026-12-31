@@ -418,6 +418,10 @@ impl BipClientBuilder {
     }
 
     /// Set the directed broadcast address.
+    ///
+    /// If this is the interface's own address, no broadcast sent to it is
+    /// heard on Windows: see
+    /// [`BipTransport::new`](bacnet_transport::bip::BipTransport::new).
     pub fn broadcast_address(mut self, addr: Ipv4Addr) -> Self {
         self.config.broadcast_address = addr;
         self
