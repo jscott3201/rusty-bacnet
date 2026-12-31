@@ -164,7 +164,7 @@ asyncio.run(main())
 - `BACnetNode.router(router, silent=True)` runs no device and answers no Who-Is. `BACnetClient.router(router)` is a client alone on the port.
 
 :::caution[Known limit of a device on a router]
-On a device that routes, Network_Number of its Network Port objects is read-only: a write is answered with WRITE_ACCESS_DENIED. Renumber a network in the router's configuration instead. This is tracked in [issue #2975](https://github.com/jscott3201/rusty-bacnet/issues/2975).
+On a device that routes, Network_Number of its Network Port objects is read-only: a write is answered with WRITE_ACCESS_DENIED. Renumber a network in the router's configuration instead. This is tracked in [issue #3380](https://github.com/jscott3201/rusty-bacnet/issues/3380).
 :::
 
 ## Read the contracts

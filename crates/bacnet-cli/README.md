@@ -75,7 +75,7 @@ limit. Disconnect, replacement and UI closure release the owned listener.
 
 One-shot commands refuse anything that changes a device unless
 given `--allow-write`. `write` and `writem` also need `--profile NAME`, whose
-transport sends them and whose ledger and audit log keep them; communication control and reinitialize also need
+transport sends them and whose ledger and audit log keep them; `sc-cert` needs a profile too, and a terminal; communication control and reinitialize also need
 `--yes` when stdin is not a terminal, or, at one, the device instance typed
 (the target as given, for an address target). A refused command exits with
 status 4.

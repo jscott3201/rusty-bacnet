@@ -1343,10 +1343,10 @@ count from 1 in the order the router was given its ports, so a port's is its
 `local_address()` is the first router port's `"ip:port"`; `router.ports()` has
 the others.
 
-One limit holds for a Device on a router today: Network_Number of its Network
-Port objects is read-only. A write is answered with WRITE_ACCESS_DENIED, so
+On a router, Network_Number of the Device's Network Port objects is read-only.
+A write is answered with WRITE_ACCESS_DENIED, so
 renumber a network in the router's configuration
-([#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975)).
+([#3380](https://github.com/jscott3201/rusty-bacnet/issues/3380)).
 
 The client sends every request through the router's table, so it names each
 device by its network, as a routed device, even on a directly attached

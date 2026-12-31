@@ -13887,7 +13887,7 @@ class BACnetNode:
         ``registered_network_port``, which describe a node's one Network
         Port, raise ValueError, even at their defaults. Add each to
         ``node.server`` before the start, with
-        ``add_bip_network_port(port_id, name, network_number=...)``. Its
+        ``add_bip_network_port(instance, name, network_number=...)``. Its
         instance is the Port ID of its router port, not the network number:
         the port's ``index`` in ``router.ports()`` plus 1, so 1 for the first
         port the router was given.
