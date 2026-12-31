@@ -368,11 +368,13 @@ pub(super) async fn misnamed(site: &Site) -> (BACnetClient<TestTransport>, Desti
     (client, to)
 }
 
-/// The error for [`misnamed`]'s device, which names both instances.
-pub(super) fn is_another_device(error: &str) {
+/// The error for a device taken for 4242 that says it is 100, which names
+/// both instances and the `target` that reaches it.
+pub(super) fn is_another_device(error: &str, target: &str) {
     assert!(error.contains("answers as device 100,"), "{error}");
     assert!(error.contains("not as device 4242,"), "{error}");
     assert!(error.contains("nothing was sent"), "{error}");
+    assert!(error.ends_with(&format!("name it as {target}")), "{error}");
 }
 
 /// A discovery table that names the device wrongly doesn't get a File its
@@ -392,7 +394,7 @@ async fn file_write_to_a_device_the_table_misnames_sends_nothing() {
 
     let mut typed = Typed::new(true, &["4242"]);
     let sent = boxed(|| send(&client, &workspace, &desk, &to, into(5, input), &mut typed)).await;
-    is_another_device(&sent.unwrap_err().to_string());
+    is_another_device(&sent.unwrap_err().to_string(), "100");
     assert!(typed.prompts.is_empty(), "not asked");
     assert_eq!(file_writes(&site), 0, "nothing sent");
     let not_sent = vec![("file-write".to_string(), "not-sent".to_string())];

@@ -17,6 +17,8 @@ const DEVICE: &[u8] = &[0xC4, 0x02, 0x00, 0x03, 0xE9];
 const VALUE: &[u8] = &[0xC4, 0x00, 0x80, 0x00, 0x01];
 /// Both.
 const BOTH: &[u8] = &[0xC4, 0x02, 0x00, 0x03, 0xE9, 0xC4, 0x00, 0x80, 0x00, 0x01];
+/// Device 1001 twice.
+const TWICE: &[u8] = &[0xC4, 0x02, 0x00, 0x03, 0xE9, 0xC4, 0x02, 0x00, 0x03, 0xE9];
 /// Device 1001, then a Real three octets long, which is no value.
 const MALFORMED_END: &[u8] = &[0xC4, 0x02, 0x00, 0x03, 0xE9, 0x43, 0, 0, 0];
 /// Device 1001, then a Null.
@@ -33,7 +35,7 @@ enum List {
 
 /// Each way, whether it says all it was asked, and how many objects of it
 /// are kept.
-const CASES: [(List, bool, usize); 9] = [
+const CASES: [(List, bool, usize); 10] = [
     (List::Whole(BOTH), true, 2),
     (List::Whole(MALFORMED_END), false, 0),
     (List::Whole(NULL_END), false, 1),
@@ -43,6 +45,7 @@ const CASES: [(List, bool, usize); 9] = [
     (List::Elements([DEVICE, BOTH]), false, 3),
     (List::Elements([DEVICE, DEVICE]), false, 2),
     (List::Elements([NULL_END, VALUE]), false, 2),
+    (List::Whole(TWICE), true, 2),
 ];
 
 /// The lab link, its Object_List as case `CASE` gives it.
@@ -83,7 +86,8 @@ async fn check<const CASE: usize>() {
 /// A list that decodes as object identifiers, each element one of its own,
 /// is `decoded`. One with a value that doesn't decode or isn't an
 /// identifier isn't, and read by index nor is one with an element that is
-/// empty, holds two, was read before, or holds something else besides.
+/// empty, holds two, was read before, or holds something else besides. One
+/// that holds an object twice, read whole, hides nothing.
 #[tokio::test(start_paused = true)]
 async fn an_object_list_says_whether_it_decoded_whole() {
     check::<0>().await;
@@ -95,4 +99,5 @@ async fn an_object_list_says_whether_it_decoded_whole() {
     check::<6>().await;
     check::<7>().await;
     check::<8>().await;
+    check::<9>().await;
 }

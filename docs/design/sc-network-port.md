@@ -2890,10 +2890,13 @@ cached per device, and raise only those to person-only.
   `delete-object` read the ports again by that instance, as a device may
   answer only for its own. A routed station named by its MAC comes with the
   instance of its discovery table row, which any node's I-Am can fill, so
-  before the prompt the device is always asked for its own instance: when
-  it answers with another, nothing is sent and the error names both. When
-  it doesn't answer, the given one stands. Their records always hold the
-  address, and the instance when it is known.
+  before the prompt the device is always asked which it is, as a handle's
+  first contact asks (`bacnet_ops::device::identify`): by the wildcard
+  instance, and when it refuses that, for the given instance's Device
+  object. When it answers as another device, doesn't have that object or
+  says neither, nothing is sent and the error says so. Only when it is
+  silent does the given one stand. Their records always hold the address,
+  and the instance when it is known.
 - *Effect.* A File a port names, or any File on a device whose
   references can't be learned, has no MCP path for File_Size at all: no
   plan covers it, and a person's approval at an attached TUI doesn't

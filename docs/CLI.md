@@ -2880,8 +2880,9 @@ certificate Files; any other port needs the device's own tool. When the CLI
 can't learn which Files the ports name, any other File there goes from a
 person alone: with `--profile NAME` at a terminal, once the reason is shown
 and the device instance typed (`--yes` doesn't stand in for it). Before
-that the device is asked for its own instance, and nothing is sent when it
-answers with another than the target's. The ports are then read again, and
+that the device is asked which it is, and nothing is sent when it answers
+as another than the target's or doesn't confirm that one; only when it is
+silent does the target's instance stand. The ports are then read again, and
 a File they now name is refused as above. Off a terminal it is refused with
 the reason, and so is a run without `--profile` (`missing` is
 `["--profile"]`), which leaves no audit log to record it in. Any other File
@@ -2940,19 +2941,20 @@ concurrent-writer no-clobber guarantee.
 To a File a BACnet/SC port keeps a certificate or signing request in it
 sends nothing: it is refused (`person-only`, `tier` `T3`), naming
 `bacnet sc-cert stage`, which writes a port's certificate Files on a
-profile, at a terminal, recorded first. That command takes a BACnet/SC port that names
-all three certificate Files; any other port needs the device's own tool.
-When it can't learn which Files the ports name (the device silent, an
-Abort, its Error, a port of a vendor's network type, an SC port that
-doesn't name all its certificate Files, or an Object_List or a reference
-that doesn't decode), any other File there goes from a person alone: with
-`--profile NAME` at a terminal, once the reason is shown and the device
-instance typed (`--yes` doesn't stand in for it). Before that the device is
-asked for its own instance, and nothing is sent when it answers with
-another than the target's. The ports are then read again, and a File they
-now name is refused as above. Off a terminal it is refused with the reason
-(`person-only`), and so is a run without `--profile` (`missing` is
-`["--profile"]`), which leaves no audit log to record it in. On a device
+profile, at a terminal, recorded first. That command takes a BACnet/SC port
+that names all three certificate Files; any other port needs the device's
+own tool. When it can't learn which Files the ports name (the device
+silent, an Abort, its Error, a port of a vendor's network type, an SC port
+that doesn't name all its certificate Files, or an Object_List or a
+reference that doesn't decode), any other File there goes from a person
+alone: with `--profile NAME` at a terminal, once the reason is shown and
+the device instance typed (`--yes` doesn't stand in for it). Before that
+the device is asked which it is, and nothing is sent when it answers as
+another than the target's or doesn't confirm that one; only when it is
+silent does the target's instance stand. The ports are then read again, and
+a File they now name is refused as above. Off a terminal it is refused with
+the reason (`person-only`), and so is a run without `--profile` (`missing`
+is `["--profile"]`), which leaves no audit log to record it in. On a device
 whose ports name no Files it is sent as before, recorded when `--profile`
 is given, with the target's address and, once known, its instance; the
 ledger doesn't list it, since the File's old contents aren't read.

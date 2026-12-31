@@ -11,6 +11,7 @@ use std::error::Error;
 use std::future::Future;
 
 use bacnet_client::client::BACnetClient;
+use bacnet_ops::device::{Answer, identify};
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::desk::Desk;
@@ -111,10 +112,11 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
     }
 
     /// Have a person confirm the request, which is for a person only for
-    /// `why`: refused off a terminal. At one, the device is asked for its
-    /// own instance: the one given may be a discovery table's, which any
-    /// node's I-Am can fill, so nothing is sent when the device answers
-    /// with another. When it doesn't answer, the one given stands. Then
+    /// `why`: refused off a terminal. At one, the device is asked which it
+    /// is ([`identify`]): the instance given may be a discovery table's,
+    /// which any node's I-Am can fill, so nothing is sent unless the device
+    /// answers as that one or has its Device object. Only when it is silent
+    /// does the one given stand. Then
     /// `what` the request does is shown with the reason, and the device
     /// instance typed, which `--yes` never stands in for. The ports are
     /// then read again, by that instance, as the wait may have been long,
@@ -133,20 +135,20 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
         let style = AddressStyle::of(self.client.transport());
         let address = &self.to.address;
         let rate = RequestLimits::new(0);
-        let own = instance(self.client, &rate, address, style).await;
         let at = address.styled(style);
-        let device = match (self.device, own) {
-            (Some(given), Ok(own)) if own != given => {
-                let why = format!(
-                    "the device at {at} answers as device {own}, not as device {given}, which \
-                     it was taken for; nothing was sent. If device {own} is the one meant, name \
-                     it by that instance"
-                );
-                return Err(self.not_sent(why).await);
-            }
-            (_, Ok(own)) => own,
-            (Some(given), Err(_)) => given,
-            (None, Err(why)) => return Err(self.not_sent(why).await),
+        let device = match self.device {
+            Some(given) => match identify(self.client, &rate, address, given).await {
+                Answer::Silent => given,
+                answer if answer.confirms(given) => given,
+                answer => {
+                    let why = another(address.network(), &at.to_string(), given, answer);
+                    return Err(self.not_sent(why).await);
+                }
+            },
+            None => match instance(self.client, &rate, address, style).await {
+                Ok(own) => own,
+                Err(why) => return Err(self.not_sent(why).await),
+            },
         };
         // From here on: on the records, and for the read after the prompt.
         self.device = Some(device);
@@ -218,5 +220,33 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
         };
         refusal.audit = (self.desk.try_record(&self.caller, event, fields).await).err();
         Box::new(refusal)
+    }
+}
+
+/// Why nothing goes to the device at `at` on network `network` (0 for this
+/// one), taken for device `given`, when its `answer` doesn't say it is that
+/// one. It names the target that reaches the device it says it is: behind a
+/// router, that takes its network too.
+fn another(network: u16, at: &str, given: u32, answer: Answer) -> String {
+    match answer.instance() {
+        Some(own) => {
+            let target = match network {
+                0 => own.to_string(),
+                network => format!("{network}:{own}"),
+            };
+            format!(
+                "the device at {at} answers as device {own}, not as device {given}, which it was \
+                 taken for; nothing was sent. If device {own} is the one meant, name it as \
+                 {target}"
+            )
+        }
+        None if answer == Answer::Not => format!(
+            "the device at {at} has no Device object {given}, which it was taken for; nothing \
+             was sent"
+        ),
+        None => format!(
+            "the device at {at} didn't say whether it is device {given}, which it was taken for; \
+             nothing was sent"
+        ),
     }
 }

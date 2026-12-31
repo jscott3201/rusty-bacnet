@@ -235,6 +235,7 @@ pub fn timed_out(error: &Error) -> bool {
 
 /// How an Object_List read went.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ListRead {
     /// The entries read, in device order.
     pub objects: Vec<ObjectIdentifier>,
@@ -243,10 +244,11 @@ pub struct ListRead {
     /// An element-by-element read stopped early, and why: `objects` holds
     /// the elements before it.
     pub stopped: Option<String>,
-    /// All that was read decoded as object identifiers, and no element was
-    /// one read before. When false, `objects` may miss some the device has:
-    /// a value that doesn't decode gives none, one of another datatype is
-    /// left out, and an element read twice stands where another belongs.
+    /// All that was read decoded as object identifiers, and, read by index,
+    /// no element was one read before. When false, `objects` may miss some
+    /// the device has: a value that doesn't decode gives none, one of
+    /// another datatype is left out, and an object given for two indexes
+    /// stands where another belongs.
     pub decoded: bool,
 }
 

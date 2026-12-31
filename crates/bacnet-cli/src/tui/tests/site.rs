@@ -46,6 +46,51 @@ const SEGMENTATION_NOT_SUPPORTED: u8 = 4;
 /// Abort reason: the device is out of resources.
 const OUT_OF_RESOURCES: u8 = 9;
 
+/// How a device that doesn't say which it is answers a ReadProperty of its
+/// Device object's Object_Identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OwnId {
+    /// By the wildcard instance: an OBJECT / UNKNOWN_OBJECT error.
+    Refused,
+    /// By the wildcard instance: an ack naming Analog Value 1.
+    OtherObject,
+    /// By the wildcard instance: an ack for the wildcard instance itself,
+    /// which the client doesn't take for the device's.
+    WildcardAck,
+    /// By any instance: a PROPERTY / READ_ACCESS_DENIED error.
+    Denied,
+}
+
+impl OwnId {
+    /// The APDU answering `invoke_id`'s ReadProperty in `npdu`, when it is
+    /// one this device doesn't say which it is to.
+    fn answer(self, npdu: &[u8], invoke_id: u8, service: u8) -> Option<Vec<u8>> {
+        const WILDCARD: [u8; 4] = [0x02, 0x3F, 0xFF, 0xFF];
+        const VALUE_1: [u8; 4] = [0x00, 0x80, 0x00, 0x01];
+        const LAB: [u8; 4] = [0x02, 0x00, 0x00, 100];
+        // The object as an RP's [0], then Object_Identifier (75) as its [1].
+        let by_wildcard = [&[0x0C][..], &WILDCARD, &[0x19, 75]].concat();
+        let asked = match self {
+            Self::Denied => &[0x19, 75][..],
+            _ => &by_wildcard,
+        };
+        if service != ConfirmedServiceChoice::READ_PROPERTY.to_raw() || !npdu.ends_with(asked) {
+            return None;
+        }
+        let ack = |object: [u8; 4], value: [u8; 4]| {
+            let head = [0x30, invoke_id, service, 0x0C];
+            [&head[..], &object, &[0x19, 75, 0x3E, 0xC4], &value, &[0x3F]].concat()
+        };
+        let error = |class, code| vec![0x50, invoke_id, service, 0x91, class, 0x91, code];
+        Some(match self {
+            Self::Refused => error(1, 31),
+            Self::OtherObject => ack(LAB, VALUE_1),
+            Self::WildcardAck => ack(WILDCARD, LAB),
+            Self::Denied => error(2, 27),
+        })
+    }
+}
+
 /// How a server's port departs from a well-behaved device.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Quirks {
@@ -85,6 +130,8 @@ pub(super) struct Quirks {
     /// OBJECT / UNKNOWN_OBJECT error, as a device that answers it for its
     /// own instance alone.
     pub(super) refuse_wildcard_list: bool,
+    /// Don't say which device it is, this way.
+    pub(super) own_id: Option<OwnId>,
     /// How long frames take to reach this port: a slow device, whose
     /// requests stay outstanding that long.
     pub(super) latency: Duration,
@@ -311,7 +358,11 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                     && npdu.windows(7).any(|octets| octets == wildcard_list);
                 let refused = (port.quirks.refuse_state_text && state_text)
                     || (port.quirks.refuse_object_name && object_name);
-                let answer = if (rpm && port.quirks.refuse_rpm) || (cov && port.quirks.refuse_cov) {
+                let own_id = port.quirks.own_id;
+                let own_id = own_id.and_then(|how| how.answer(npdu, invoke_id, service));
+                let answer = if let Some(apdu) = own_id {
+                    Some([vec![0x01, 0x00], apdu].concat())
+                } else if (rpm && port.quirks.refuse_rpm) || (cov && port.quirks.refuse_cov) {
                     Some(vec![0x01, 0x00, 0x60, invoke_id, UNRECOGNIZED_SERVICE])
                 } else if read && refused {
                     // Error PDU: class PROPERTY (2), code UNKNOWN_PROPERTY (32).

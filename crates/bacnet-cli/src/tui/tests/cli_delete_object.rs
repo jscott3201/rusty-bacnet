@@ -10,23 +10,27 @@ use std::cell::Cell;
 use std::net::Ipv4Addr;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use bacnet_client::client::BACnetClient;
+use bacnet_client::client::{BACnetClient, ClientConfig};
 use bacnet_tool::safety::Outcome;
 use bacnet_tool::safety::audit::testing::{fail_records, write_records};
 use bacnet_tool::safety::certs::{REFUSED, SILENT};
 use bacnet_tool::safety::desk::Desk;
+use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::MacAddr;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 use clap::{CommandFactory, FromArgMatches};
+use tokio::sync::mpsc;
 
 use super::cli_cert_files::{
     CONFIRMED, DECLINED, REQUESTS, is_another_device, lab, misnamed, recorded, refused,
 };
 use super::cli_sc_cert::sc_site;
 use super::cli_writes::{self, av1, one_shot, workspace};
-use super::site::{Quirks, Site};
+use super::site::{OwnId, Quirks, Site};
 use super::writes::{LAB, LAB_MAC, audit};
 use crate::args::Cli;
 use crate::commands::device::delete_unrecorded;
@@ -36,7 +40,7 @@ use crate::commands::write::desk::open;
 use crate::commands::write::profile::Workspace;
 use crate::core::guard::tier_tests::Typed;
 use crate::core::guard::{Reason, Refusal};
-use crate::destination::Destination;
+use crate::destination::{Destination, resolve};
 use crate::heap::boxed;
 use crate::output::OutputFormat;
 use crate::transport::TransportArgs;
@@ -92,6 +96,16 @@ impl Lab {
             workspace,
             desk,
         }
+    }
+
+    /// On the same device, whose client takes it for device 4242, as the
+    /// destination does.
+    async fn misnamed(quirks: Quirks) -> (Self, Destination) {
+        let mut lab = Self::new(quirks).await;
+        let (client, to) = misnamed(&lab.site).await;
+        let before = std::mem::replace(&mut lab.client, client);
+        before.stop().await.unwrap();
+        (lab, to)
     }
 
     /// `delete-object` of `object` on the profile, answered by `typed`.
@@ -299,15 +313,10 @@ async fn a_confirmed_deletion_reads_the_ports_again() {
 /// nothing is asked of the person or sent. It is recorded.
 #[tokio::test(start_paused = true)]
 async fn a_device_the_table_misnames_loses_no_file() {
-    let mut lab = Lab::new(Quirks::default()).await;
-    let (client, to) = misnamed(&lab.site).await;
-    std::mem::replace(&mut lab.client, client)
-        .stop()
-        .await
-        .unwrap();
+    let (lab, to) = Lab::misnamed(Quirks::default()).await;
     let mut typed = Typed::new(true, &["4242"]);
     let sent = lab.on_profile_to(&to, file(5), &mut typed).await;
-    is_another_device(&sent.unwrap_err().to_string());
+    is_another_device(&sent.unwrap_err().to_string(), "100");
     assert!(typed.prompts.is_empty(), "not asked");
     assert_eq!(deletions(&lab.site), 0, "nothing sent");
     let expected = pairs(&[("delete-object", "not-sent")]);
@@ -315,10 +324,145 @@ async fn a_device_the_table_misnames_loses_no_file() {
     lab.stop().await;
 }
 
-/// A device that doesn't say which it is keeps the instance it was given:
-/// the person is asked for that one, and the ports, read again, decide.
+/// The ways a device refuses to say which it is by the wildcard instance.
+const REFUSALS: [OwnId; 3] = [OwnId::Refused, OwnId::OtherObject, OwnId::WildcardAck];
+
+/// The same table, and a device that refuses to say which it is by the
+/// wildcard instance: it is asked for Device 4242, which it doesn't have,
+/// so nothing is asked of the person or sent.
 #[tokio::test(start_paused = true)]
-async fn a_device_that_doesnt_name_itself_keeps_the_instance_given() {
+async fn a_misnamed_device_that_refuses_the_wildcard_loses_no_file() {
+    for refusal in REFUSALS {
+        let quirks = Quirks {
+            own_id: Some(refusal),
+            ..Quirks::default()
+        };
+        let (lab, to) = Lab::misnamed(quirks).await;
+        let mut typed = Typed::new(true, &["4242"]);
+        let sent = lab.on_profile_to(&to, file(5), &mut typed).await;
+        let error = sent.unwrap_err().to_string();
+        assert!(
+            error.contains("has no Device object 4242,"),
+            "{refusal:?}: {error}"
+        );
+        assert!(typed.prompts.is_empty(), "{refusal:?}: not asked");
+        assert_eq!(deletions(&lab.site), 0, "{refusal:?}: nothing sent");
+        let expected = pairs(&[("delete-object", "not-sent")]);
+        assert_eq!(recorded(lab.dir.path()), expected, "{refusal:?}");
+        lab.stop().await;
+    }
+}
+
+/// Named rightly, a device that refuses the wildcard is asked for that
+/// Device object, one read more, and the deletion goes on. One that refuses
+/// that too hasn't said, so nothing is sent.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_refuses_the_wildcard_is_asked_for_the_one_given() {
+    let mut requests = Vec::new();
+    let named = [None].into_iter().chain(REFUSALS.map(Some));
+    for own_id in named {
+        let quirks = Quirks {
+            swallow_first: REQUESTS,
+            own_id,
+            ..Quirks::default()
+        };
+        let lab = Lab::new(quirks).await;
+        let mut typed = Typed::new(true, &["100"]);
+        let sent = lab.on_profile(file(8), &mut typed).await;
+        assert_eq!(sent.unwrap(), Outcome::Ack, "{own_id:?}");
+        assert_eq!(deletions(&lab.site), 1, "{own_id:?}");
+        requests.push(lab.site.hub.services_to(&LAB_MAC).len());
+        lab.stop().await;
+    }
+    let one_more = requests[0] + 1;
+    assert_eq!(requests[1..], [one_more; 3], "one read more");
+
+    let quirks = Quirks {
+        swallow_first: REQUESTS,
+        own_id: Some(OwnId::Denied),
+        ..Quirks::default()
+    };
+    let lab = Lab::new(quirks).await;
+    let mut typed = Typed::new(true, &["100"]);
+    let sent = lab.on_profile(file(8), &mut typed).await;
+    let error = sent.unwrap_err().to_string();
+    assert!(
+        error.contains("didn't say whether it is device 100,"),
+        "{error}"
+    );
+    assert!(typed.prompts.is_empty(), "not asked");
+    assert_eq!(deletions(&lab.site), 0, "nothing sent");
+    lab.stop().await;
+}
+
+/// The router at 10.0.0.9 to network 2, whose station 5 is device 100. Its
+/// I-Am, or one sent for it, says 4242, and it refuses every other request.
+/// `asked` takes the confirmed services sent to it.
+fn routed_station(asked: Arc<Mutex<Vec<u8>>>) -> TestTransport {
+    let (inbox, inbound) = mpsc::channel(32);
+    TestTransport::builder()
+        .local_mac(&[10, 0, 0, 1, 0xBA, 0xC0])
+        .inbound(inbound)
+        .on_send(move |frame| {
+            let npdu = frame.decode_npdu();
+            // Object_Identifier (75) of the wildcard Device.
+            let wildcard = [0x0C, 0x02, 0x3F, 0xFF, 0xFF, 0x19, 75];
+            let apdu = match npdu.payload[..] {
+                [0x10, 8, ..] => {
+                    let device = [0x10, 0, 0xC4, 0x02, 0x00, 0x10, 0x92];
+                    [&device[..], &[0x22, 0x01, 0xE0, 0x91, 3, 0x21, 15]].concat()
+                }
+                [0x00..=0x0F, _, id, service, ref data @ ..] => {
+                    asked.lock().unwrap().push(service);
+                    if *data == wildcard {
+                        let object = [0x30, id, service, 0x0C, 2, 0, 0, 100, 0x19, 75];
+                        [&object[..], &[0x3E, 0xC4, 2, 0, 0, 100, 0x3F]].concat()
+                    } else {
+                        vec![0x50, id, service, 0x91, 1, 0x91, 31]
+                    }
+                }
+                _ => Vec::new(),
+            };
+            if !apdu.is_empty() {
+                // From network 2, station 5.
+                let back = [&[0x01, 0x08, 0, 2, 1, 5][..], &apdu].concat();
+                let router = MacAddr::from_slice(&[10, 0, 0, 9, 0xBA, 0xC0]);
+                let back = ReceivedNpdu::unverified(back.into(), router, false, Vec::new(), None);
+                inbox.try_send(back).unwrap();
+            }
+            async { Ok(()) }
+        })
+        .build()
+}
+
+/// Behind a router the error names the device by its network too: a bare
+/// instance is looked for on this network alone.
+#[tokio::test(start_paused = true)]
+async fn a_routed_device_the_table_misnames_is_named_with_its_network() {
+    let mut lab = Lab::new(Quirks::default()).await;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let port = routed_station(Arc::clone(&asked));
+    let client = BACnetClient::start(ClientConfig::default(), port).await;
+    let before = std::mem::replace(&mut lab.client, client.unwrap());
+    before.stop().await.unwrap();
+    let to = resolve(&lab.client, "2:0x05", Duration::from_secs(1)).await;
+    let to = to.unwrap();
+    assert_eq!((to.address.network(), to.instance), (2, Some(4242)));
+
+    let mut typed = Typed::new(true, &["4242"]);
+    let sent = lab.on_profile_to(&to, file(5), &mut typed).await;
+    is_another_device(&sent.unwrap_err().to_string(), "2:100");
+    assert!(typed.prompts.is_empty(), "not asked");
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.is_empty() && !asked.contains(&DELETE_OBJECT));
+    lab.stop().await;
+}
+
+/// A device that is silent when asked which it is keeps the instance it was
+/// given: the person is asked for that one, and the ports, read again,
+/// decide.
+#[tokio::test(start_paused = true)]
+async fn a_device_silent_when_asked_keeps_the_instance_given() {
     for (instance, goes) in [(5, false), (8, true)] {
         // The first read of the ports and the question.
         let quirks = Quirks {
