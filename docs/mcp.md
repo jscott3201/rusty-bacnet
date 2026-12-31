@@ -800,6 +800,12 @@ so it takes back that one change and nothing another commander did.
   revert is checked against the policy where the desk finds the entry's
   device, in its local form, and an attached revert only goes to the
   address the person confirmed.
+- **A write the ledger can't record** (#3332): a write of `all`, `required`
+  or `optional`, one to array index 4294967295, or one past the 10,000
+  changes the ledger keeps, say. It is refused (`unrecordable`, the message
+  saying why) once planned, before the client or a person is asked and with
+  no plan budget used: nothing is sent, and the audit log has each write of
+  the call as `not-sent`. One such write refuses a whole batch.
 - **A ledger file that can't be used** (#2985). The ledger is read as
   untrusted input: a file this release couldn't have written (not a
   regular file, over 32 MiB, another format, over 10,000 entries, an id

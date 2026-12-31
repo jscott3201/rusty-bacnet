@@ -16,7 +16,9 @@
 //!
 //! The writer keeps to the same rules: the ledger checks its entries and
 //! its size before each save, and a write it couldn't record so is refused
-//! before it is sent. The file this release writes is one it loads.
+//! before it is sent: when it is planned, before anyone is asked to
+//! confirm it (#3332), and again at the save. The file this release writes
+//! is one it loads.
 //!
 //! Two allowances, made for the files releases before #2985 wrote, still
 //! hold: an old value a device returned for a property with no slot that
@@ -80,9 +82,6 @@ pub const MAX_ENTRIES: usize = 10_000;
 /// parsed with no key it doesn't know, so a load holds under five times
 /// the file's size (`tests/ledger_memory.rs` pins the multiple).
 pub const MAX_FILE: u64 = 32 << 20;
-
-/// The largest property identifier: 22 bits.
-const MAX_PROPERTY: u32 = (1 << 22) - 1;
 
 /// The largest file a write is recorded into: half of [`MAX_FILE`]. What
 /// is done to the entries after their write is recorded (an applied
@@ -243,8 +242,9 @@ pub enum Fault {
     /// An object type past 1023, or an instance past 4194303.
     Object,
     /// `all`, `required` or `optional`, which name a set of properties to
-    /// read (Clause 21, BACnetPropertyIdentifier), never one to write; or
-    /// a property identifier past 22 bits.
+    /// read (Clause 21, BACnetPropertyIdentifier), never one to write.
+    /// Every other 32-bit number may name a property: the standard's second
+    /// range starts at 4194304, past an instance's 22 bits (#3332).
     Property,
     /// Array index 4294967295, which no array reaches.
     Index,
@@ -279,10 +279,9 @@ impl fmt::Display for Fault {
             Self::Sequence => f.write_str("its sequence number is past 2^53 - 1"),
             Self::Device => f.write_str("its device instance is past 4194303"),
             Self::Object => f.write_str("its object type or instance is out of range"),
-            Self::Property => f.write_str(
-                "its property is all, required or optional, which can't be written, or past \
-                 4194303",
-            ),
+            Self::Property => {
+                f.write_str("its property is all, required or optional, which can't be written")
+            }
             Self::Index => f.write_str("its array index is 4294967295"),
             Self::Priority => f.write_str("its priority is outside 1 to 16"),
             Self::Slot => {
@@ -566,7 +565,7 @@ pub(super) fn broken_rule(origin: &Origin) -> Option<&'static str> {
 
 /// Why no write could have left `entry`, if none could. The target is
 /// one the planner plans: an object identifier in range on a device
-/// instance in range, a property in range that names one property, an
+/// instance in range, a property identifier that names one property, an
 /// array index short of 4294967295, a slot only for Present_Value, whole,
 /// at a priority from 1 to 16, and no old value for a resize. Both values
 /// are runs of tagged values, as a read returns one and a write carries
@@ -588,7 +587,7 @@ pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
         return Err(Fault::Object);
     }
     let property = entry.property();
-    if entry.property > MAX_PROPERTY || matches!(property, P::ALL | P::REQUIRED | P::OPTIONAL) {
+    if matches!(property, P::ALL | P::REQUIRED | P::OPTIONAL) {
         return Err(Fault::Property);
     }
     if entry.index == Some(u32::MAX) {
