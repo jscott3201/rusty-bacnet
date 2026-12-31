@@ -4901,8 +4901,8 @@ answers, so the call returns once the request is sent.
     constructed one given as `bytes` or as the same octets in
     `PropertyValue.application_data(...)`: a context-0 lighting command, or
     Addendum 135-2020ca's context-1 xy colour or context-2 colour command
-    (#1474). Anything else, such as a
-    `PropertyValue.list(...)`, raises `ValueError`, and a value of another
+    (#1474). Anything else, such as a `PropertyValue.list(...)` of several
+    values, raises `ValueError`, and a value of another
     type, a list of ints included, raises `TypeError`.
 - `inhibit_delay`: optional Boolean. TRUE skips the execution delays of Channels whose
   `Allow_Group_Delay_Inhibit` is TRUE.
@@ -7552,10 +7552,10 @@ puts back the Reliability the object had before.
 #### Measurement & File
 
 ```python
-server.add_accumulator(instance=1, name="kWh Meter", units=70)      # 70 = kilowatt-hours
-# Present_Value x 10**-2 in units, and one count per 100 pulses.
+server.add_accumulator(instance=1, name="kWh Meter", units=19)      # 19 = kilowatt-hours
+# units 80 = cubic meters: Present_Value x 10**-2 of them, one count per 100 pulses.
 server.add_accumulator(instance=2, name="Gas Meter", units=80, scale=-2, prescale=(1, 100))
-server.add_pulse_converter(instance=1, name="Pulse Count", units=95) # 95 = counts
+server.add_pulse_converter(instance=1, name="Pulse Count", units=95) # 95 = no units
 server.add_file(instance=1, name="Config File", file_type="text/plain")
 server.set_file_data(instance=1, data=b"mode=occupied\n")
 
@@ -9038,14 +9038,14 @@ I-Am from another network, `source_network` and `source_address` are its SNET
 and SADR (Clause 6.2.2), and `link_source` is the router that put them there
 (Clause 6.5.4): the next hop back, which a node may take as that network's
 router (Clause 6.5.3). `broadcast` is a link broadcast, or a network one (a DNET
-of 65535 or an empty DADR) however the link carried it. Three accessors say it
-in the scanner's terms:
+of 65535 or an empty DADR) however the link carried it.
+`destination_network` and `destination_address` are the DNET and DADR carried
+by the observed NPDU, both `None` without a destination; a broadcast on a
+numbered network or on every network has an empty address (`b""`). Three
+accessors say it in the scanner's terms:
 
 - `device_address`: the device as `device()` takes it, `link_source` for one
   on this link, `"5:0x07"` for one behind a router;
-- `destination_network` and `destination_address`: DNET and DADR carried by
-  the observed NPDU. Both are `None` without a destination. A broadcast on
-  a numbered network or on every network has an empty address (`b""`).
 - `next_hop_router`: `link_source` when routed, else None;
 - `forwarding_bbmd`: `link_sender` when `forwarded`, else None.
 
