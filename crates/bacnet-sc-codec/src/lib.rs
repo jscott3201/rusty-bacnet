@@ -107,14 +107,12 @@ mod result;
 /// Disconnect messages with the refusal each draws. Not a stable API; only
 /// the `test-support` feature makes it reachable from outside the crate.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod heartbeat_test_support;
 
 /// Wire fixtures for the receive paths' tests: Connect messages, valid and
 /// malformed, with the refusal each draws. Not a stable API; only the
 /// `test-support` feature makes it reachable from outside the crate.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod connect_test_support;
 
 pub use result::{ScBvlcResult, decode_sc_bvlc_result};
@@ -130,6 +128,8 @@ pub use result::{ScBvlcResult, decode_sc_bvlc_result};
 /// [`validate_control`](admission::validate_control) and
 /// [`validate_connect_request`](admission::validate_connect_request) go one
 /// step further and build the BVLC-Result NAK to send back, when one may be sent.
+// Hidden because its shape is not settled: the BACnet/SC node core will design
+// it (#2995, #3189), and until then only `bacnet-transport` uses it.
 #[doc(hidden)]
 pub mod admission {
     pub use super::address_resolution::{address_resolution_message_error, is_valid_wss_uri};
