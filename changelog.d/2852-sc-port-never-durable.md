@@ -1,8 +1,7 @@
 ---
-section: Changed
+section: Added
 ---
-- **Breaking (Rust API):** `ScPortPersistence::save` returns an
-  `ScPortSaveError`: `NeverDurable` for storage that can never make a save
-  durable, as `FileScPortPersistence` on a file system that can't
-  synchronize a directory, which refuses a start at revision 24; `Failed`
-  for any other error (#2852).
+- **Rust API:** `ScPortPersistence::save` fails with an `ScPortSaveError`:
+  `NeverDurable` for storage that can never make a save durable, such as a
+  file system that can't synchronize a directory, which refuses a start at
+  revision 24, and `Failed` for any other error (#2852).

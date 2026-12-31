@@ -5,6 +5,5 @@ section: Migration notes
   `bacnet_server::host::ReinitializeAudit`; `IngressReceivers`' link fields
   are read through `bacnet_endpoint_core::host::NodeReceivers::link()`;
   `network_number::control_writers_requested` is
-  `bacnet_server::test_support::control_writers_requested` and
-  `OutboundTransactionCoordinator::held_count` needs endpoint-core's
-  `test-support` feature.
+  `bacnet_server::test_support::control_writers_requested` (feature
+  `test-support`).
