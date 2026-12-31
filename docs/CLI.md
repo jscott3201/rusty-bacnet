@@ -85,7 +85,7 @@ macOS and Windows ones don't yet (see [MS/TP](#mstp)).
 | `--mstp-cpus <CPUS>` | | Linux only: pin the station's token handling to these CPUs, such as `2,3` |
 | `--format <FMT>` | auto | Output format: `table` or `json`, and `csv` for [`inventory`](#device-inventory) alone; a format the command doesn't print is refused. See [Output formats](#output-formats) |
 | `--json` | | JSON output shorthand; it outranks `--format` |
-| `-v` | | Verbosity (`-v`, `-vv`, `-vvv`) |
+| `-v, --verbose` | | Verbosity (`-v`, `-vv`, `-vvv`) |
 | `--allow-write` | | Let a command that changes a device run; see [Write guard](#write-guard) |
 | `--accept-tier <TIER>` | | `t2` or `t3`: send a `write` or `writem` of that [tier](#writes-on-a-profile) or lower without a typed confirmation; off a terminal a T2 or T3 change needs it. It never covers a write for a person only, which goes only at a terminal |
 | `--no-tui` | | With no command, print the usage instead of opening the terminal UI; see [Plain `bacnet`](#plain-bacnet) |
@@ -418,8 +418,8 @@ before the CLI binds a socket.
 
 | Class | Commands (aliases) | Needs |
 |---|---|---|
-| read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
-| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)); `file-write`, and `delete-object` of a File, also `--profile` and the typed confirmation for a File on a device whose ports can't be read |
+| read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `inventory`, `export`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
+| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `sc-cert`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)); `file-write`, and `delete-object` of a File, also `--profile` and the typed confirmation for a File on a device whose ports can't be read; `sc-cert` also `--profile` and the typed confirmation, at a terminal ([below](#bacnetsc-certificates)) |
 | device management | `control` (`dcc`), `reinit` | `--allow-write`, plus `--yes` or the typed confirmation |
 
 `subscribe` and `register` stay read commands: each leaves an entry on the
@@ -451,7 +451,7 @@ scripts can rely on:
 | Field | Values |
 |---|---|
 | `error` | always `refused` |
-| `reason` | `allow-write-required`, `yes-required`, `not-confirmed` (the typed text didn't match, or input ended), `unclassified`; for `write` and `writem` also the reasons [below](#writes-on-a-profile) |
+| `reason` | `allow-write-required`, `yes-required`, `not-confirmed` (the typed text didn't match, or input ended), `unclassified`; for a command on a profile also the reasons [below](#writes-on-a-profile) |
 | `command` | the subcommand's full name, also when an alias was typed (`wp` is `write`) |
 | `class` | `write` or `device-management` (`null` for `unclassified`) |
 | `missing` | the flags that would have let it run, possibly empty |
@@ -1010,12 +1010,12 @@ table is refreshed from the client's discovery table afterwards.
 | `/` | Filter rows by instance, address, network or vendor; Enter keeps the filter, Esc clears it |
 | `Enter` | Browse the selected device |
 | `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | The devices / Browse, the open device's browser / the watch list / the Network screen (BBMD tables on B/IP; the Networks tab on every transport) / the SC screen / the MS/TP screen / Capture / the agent pane, the attached agents' MCP calls and the write requests waiting for you (only while the profile's MCP listener runs; otherwise `8` stays and says so). The status bar's strip numbers those that apply to the session (Network once connected, SC on SC, MS/TP with a serial port, Agents with a listener), with the one shown in brackets. `1` keeps an open browser as it was, and `2` shows it again; with no device open, `2` stays on the devices and says so |
-| `:` | Command bar: `watch DEVICE OBJECT [PROPERTY]`, `csv on`, `csv off`, `writem DEVICE OBJECT PROPERTY VALUE[@P] ...`, `bbmd [ADDRESS]`, `find NAME`, `find --dnet N NAME`, `find --global NAME`, `path-limit DEVICE SIZE`, `path-limit DEVICE clear`, `path-limit ROUTER/NETWORK=SIZE`, `path-limit ROUTER/NETWORK clear`, `mstp rotation MS`, `mstp hold MS`, `mstp listen SECS`, `mstp scan SECS`, `mstp scan cancel`, `dcc enable`, `dcc ACTION [MINUTES|forever]`, `reinit STATE`; the footer shows the syntax of the commands matching what is typed |
+| `:` | Command bar: `watch DEVICE OBJECT [PROPERTY]` (`w` for short), `csv on`, `csv off`, `writem DEVICE OBJECT PROPERTY VALUE[@P] ...`, `bbmd [ADDRESS]`, `find NAME`, `find --dnet N NAME`, `find --global NAME`, `path-limit DEVICE SIZE`, `path-limit DEVICE clear` (`.` for the selected device), `path-limit ROUTER/NETWORK=SIZE`, `path-limit ROUTER/NETWORK clear`, `mstp rotation MS`, `mstp hold MS`, `mstp listen SECS`, `mstp scan SECS`, `mstp scan cancel`, `dcc enable`, `dcc ACTION [MINUTES|forever]`, `reinit STATE`; the footer shows the syntax of the commands matching what is typed |
 | `W` | Arm a write session, or disarm the armed one |
 | `w` / `n` | On an open object, in a write session: write a property / relinquish a priority slot |
 | `u` | The session ledger |
 | `s` / `S` | Next sort column / reverse the order |
-| arrows, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End` | Move |
+| arrows, `j`/`k`, `PgUp`/`PgDn`, `Home`/`End`, `g`/`G` | Move; `g` and `G` go to the first and last row, as `Home` and `End` do |
 | `L` | Show or hide the log pane |
 | `?` | Help: the global keys, this screen's, and the commands; the movement keys scroll it |
 | `Ctrl-C` | Close a dialog or cancel the running Who-Is/connection attempt; press again within 2 s to quit |
@@ -1373,12 +1373,13 @@ monitor stream or a busy screen; exact while a source runs) and `LIVE`, or
 |---|---|
 | Space | pause the list, or follow the newest frame again; moving the selection pauses too |
 | Tab, Shift-Tab | list, tree, hex view; going to the tree or hex view pauses |
-| arrows, `j`/`k`, PgUp/PgDn, Home/End | move in the focused pane |
+| arrows, `j`/`k`, PgUp/PgDn, Home/End, `g`/`G` | move in the focused pane |
 | Enter | in the list, go to the tree (and pause); in the tree, open or close the node |
 | Left, Right | in the tree or hex view: close the node (or go to its parent), open it |
 | `/` | filter; Enter applies it, Esc on the screen clears it |
 | `e`, `E` | export the frames the filter keeps to pcap: B/IP as Ethernet, or as raw IPv4 |
 | `z` | forget every frame |
+| `x` | disconnect |
 | Esc | clear the filter, then back to the devices |
 
 Filter terms, space-separated, must all match: `dev:N` (from or to device
@@ -2974,6 +2975,57 @@ is `["--profile"]`), which leaves no audit log to record it in. On a device
 whose ports name no Files it is sent as before, recorded when `--profile`
 is given, with the target's address and, once known, its instance; the
 ledger doesn't list it, since the File's old contents aren't read.
+
+### BACnet/SC Certificates
+
+```bash
+bacnet --allow-write sc-cert stage --profile site 1201 2 operational device.pem
+bacnet --allow-write sc-cert stage --profile site 1201 2 issuer-2 new-ca.pem
+bacnet --allow-write sc-cert validate --profile site 1201 2
+bacnet --allow-write sc-cert activate --profile site 1201 2 --password   # asks for it
+```
+
+`sc-cert` renews the certificates that a device keeps for a BACnet/SC port in
+File objects (#2852), one step a command. After the target comes the
+instance of the port's Network Port object. The port must name all three
+certificate Files, and the device decides who may write them: one served by
+this library refuses every such write until its `sc_port_change` policy
+allows it.
+
+- **`stage TARGET PORT SLOT PEM`** puts one certificate in a File. SLOT is
+  `operational`, `issuer-1` or `issuer-2`. The file must hold one PEM
+  certificate of the slot's kind (a CA for the issuers, not a CA for
+  `operational`), or it is refused with nothing sent. The File is emptied,
+  then written whole; when a write fails, the message says whether the File is
+  or may be empty, and the certificate must be staged again. This step needs
+  the `sc-tls` feature. The certificate stays pending until an activation.
+- **`validate TARGET PORT`** asks the device to check the port's pending
+  changes and prints its verdict. A failed verdict, or one that can't be read,
+  ends with status 1.
+- **`activate TARGET PORT`** sends ReinitializeDevice with ACTIVATE_CHANGES:
+  the pending changes of every port take effect, and the device's BACnet/SC
+  connections start again under them. It needs a profile with
+  `dangerous = true`. When the port reports no pending changes, nothing is
+  sent and the command ends with status 1. It can't be undone from here.
+
+Each step is for a person: besides `--allow-write` and `--profile NAME` it
+needs a terminal, where it goes once the device instance is typed. `--yes` and
+`--accept-tier` don't stand in for that, and off a terminal it is refused
+(`person-only`, status 4). The profile is held to the rules for
+[writes on a profile](#writes-on-a-profile), transport flags beside it are
+refused, and a build without the `tui` feature refuses the command. Each step
+is recorded in the profile's audit log, as `sending` before its first write
+and with its outcome after; it isn't sent when that first record can't be
+written. The ledger lists none, since none can be reverted.
+
+| Flag | Steps | Description |
+|------|-------|-------------|
+| `--profile <NAME>` | all, required | The profile whose transport sends the step and whose audit log records it |
+| `--password [<P>]` | `activate` | The device's password, as for [`reinit`](#device-management): with no value, reads `BACNET_PASSWORD` or else asks for it without echo |
+| `--password-stdin` | `activate` | Refused: the step reads the device instance from the terminal |
+
+JSON output has `device`, `step` and `outcome`, with `octets` for `stage` and
+`verdict` and `passed` for `validate`.
 
 ### Network and Routing
 

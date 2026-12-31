@@ -19,7 +19,8 @@ The binary is called `bacnet`. Features:
 - `tui` (default): the full-screen terminal UI. `--no-default-features`
   builds the one-shot commands without it.
 - `sc-tls`: the BACnet/SC transport (WebSocket over TLS) and offline credential
-  inspection (`bacnet sc-check`).
+  inspection (`bacnet sc-check`), and `bacnet sc-cert stage`, which puts a
+  renewed certificate on a device.
 - `pcap`: `bacnet capture`, live or from a pcap file. It needs libpcap and its
   headers (`libpcap-dev` on Debian and Ubuntu).
 - `serial`: MS/TP over a serial port (`--mstp`, `mstp-ports`,
@@ -73,7 +74,8 @@ Oldest entries are evicted deterministically; names retain their existing LRU
 limit. Disconnect, replacement and UI closure release the owned listener.
 
 One-shot commands refuse anything that changes a device unless
-given `--allow-write`; communication control and reinitialize also need
+given `--allow-write`. `write` and `writem` also need `--profile NAME`, whose
+transport sends them and whose ledger and audit log keep them; communication control and reinitialize also need
 `--yes` when stdin is not a terminal, or, at one, the device instance typed
 (the target as given, for an address target). A refused command exits with
 status 4.
