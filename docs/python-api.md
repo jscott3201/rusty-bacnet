@@ -526,7 +526,7 @@ showing them, since a device can put control characters in its names.
 
 ### Watching
 
-#### `watch(points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None) -> Watch`
+#### `watch(points, *, instance=None, lifetime_ms=None, poll_interval_ms=None, subscribe=None) -> Watch`
 
 Watches points of the device and hands out their changes as an async
 iterator of `WatchUpdate`s. Each item of `points` is what `read_many`
@@ -815,7 +815,9 @@ What this leaves: a read moves a following handle once its old address
 misses one identity question (about 24 s at the default timers; about 3
 to 6 s for a routed address with no row) while another address names the
 instance, and later writes go to the new place. A routed device's path
-through its router is #2823. A first placement takes a station answering as
+through its router changes only after two checks of the client's own, about a
+minute apart, both find the router silent and the same single other router
+answering; an I-Am alone doesn't move it. A first placement takes a station answering as
 the instance while the device itself hasn't claimed it by the time the
 claims are asked (#2824): a device absent or silent, one slower than the
 settle time (and than 3 seconds after the placement), or one
@@ -2484,7 +2486,7 @@ An explicit interface that is not loopback has a related exposure: with
 route, so if `interface` is not the default-route address the broadcast
 can leave through another interface, and its echo comes back from an
 address that is not the device's own. Pass that interface's subnet
-broadcast address; #2691 tracks deriving it.
+broadcast address: it is not worked out from `interface`.
 
 ### Sharing a port by address
 
@@ -5247,7 +5249,7 @@ server = BACnetServer.bip(
     port=47808,
     broadcast_address="255.255.255.255",
     # the server's own keywords, the same on every link, with their defaults:
-    device_name="My BACnet Device",
+    device_name="BACnet Device",
     registered_network_port=None, # see "Registered B/IP Network Port"
     # request admission limits: see "Request admission limits"
     segmentation_supported=Segmentation.SEGMENTED_BOTH, # full-server capabilities
@@ -6502,7 +6504,14 @@ binding is still held after a stop, so adding it again raises `ValueError`
 (`duplicate configured Device identifier`).
 
 ```python
-server.configure_audit_reporters([{"instance": 1, "audit_level": "audit_all"}])
+server.add_audit_reporter(1, "Target Reporter")
+server.add_binary_value(1, "Target")
+server.configure_audit_reporters([{
+    "instance": 1,
+    "audit_level": "audit_all",
+    "auditable_operations": 1 << AuditOperation.WRITE,
+    "issue_confirmed_notifications": False,
+}])
 server.configure_audit_recipient({"kind": "device", "object_identifier": parent_device})
 await server.start()
 await server.stop()
@@ -10411,7 +10420,7 @@ budgets are delivered, not blanket-deferred. See the
 and [service budget index](request-admission.md#delivered-service-budgets) for
 the completed scope, configuration/migration links and precise exclusions.
 This acceptance is not a general fairness, all-configurations availability,
-total-work or whole-memory guarantee; #522 remains separate and open.
+total-work or whole-memory guarantee.
 
 `await server.request_admission_counters()` returns a stable typed dictionary
 of independent active/admitted/overload/shutdown counters, including the
