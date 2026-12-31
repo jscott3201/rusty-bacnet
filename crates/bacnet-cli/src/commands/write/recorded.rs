@@ -112,16 +112,16 @@ impl<'a, T: TransportPort + 'static> Recorded<'a, T> {
     }
 
     /// Have a person confirm the request, which is for a person only for
-    /// `why`: refused off a terminal. At one, the device is asked which it
-    /// is ([`identify`]): the instance given may be a discovery table's,
-    /// which any node's I-Am can fill, so nothing is sent unless the device
-    /// answers as that one or has its Device object. Only when it is silent
-    /// does the one given stand. Then
-    /// `what` the request does is shown with the reason, and the device
-    /// instance typed, which `--yes` never stands in for. The ports are
-    /// then read again, by that instance, as the wait may have been long,
-    /// and a File they now name is refused as in [`judge`](Self::judge).
-    /// Unlearnable again, it goes: the person has just confirmed that.
+    /// `why`: refused off a terminal. At one, the device is asked which it is
+    /// ([`identify`]): the instance given may be a discovery table's, which
+    /// any node's I-Am can fill, so nothing is sent unless the device answers
+    /// as that one or has its Device object. Only when it is silent does the
+    /// one given stand. Then `what` the request does is shown with the
+    /// reason, and the device instance typed, which `--yes` never stands in
+    /// for. The ports are then read again, by that instance, as the wait may
+    /// have been long, and a File they now name is refused as in
+    /// [`judge`](Self::judge). Unlearnable again, it goes: the person has
+    /// just confirmed that.
     pub(super) async fn confirm(
         &mut self,
         why: &'static str,
@@ -243,6 +243,10 @@ fn another(network: u16, at: &str, given: u32, answer: Answer) -> String {
         None if answer == Answer::Not => format!(
             "the device at {at} has no Device object {given}, which it was taken for; nothing \
              was sent"
+        ),
+        None if matches!(answer, Answer::Failed | Answer::Together(_)) => format!(
+            "asking the device at {at} whether it is device {given}, which it was taken for, \
+             failed on the way (this client, its link or a router); nothing was sent"
         ),
         None => format!(
             "the device at {at} didn't say whether it is device {given}, which it was taken for; \

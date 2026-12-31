@@ -21,6 +21,7 @@ use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::ObjectType;
+use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use clap::{CommandFactory, FromArgMatches};
 use tokio::sync::mpsc;
@@ -397,8 +398,9 @@ async fn a_device_that_refuses_the_wildcard_is_asked_for_the_one_given() {
 
 /// The router at 10.0.0.9 to network 2, whose station 5 is device 100. Its
 /// I-Am, or one sent for it, says 4242, and it refuses every other request.
-/// `asked` takes the confirmed services sent to it.
-fn routed_station(asked: Arc<Mutex<Vec<u8>>>) -> TestTransport {
+/// `asked` takes the confirmed services sent to it. With `cut`, the link
+/// fails to send the question which device it is.
+fn routed_station(asked: Arc<Mutex<Vec<u8>>>, cut: bool) -> TestTransport {
     let (inbox, inbound) = mpsc::channel(32);
     TestTransport::builder()
         .local_mac(&[10, 0, 0, 1, 0xBA, 0xC0])
@@ -407,6 +409,7 @@ fn routed_station(asked: Arc<Mutex<Vec<u8>>>) -> TestTransport {
             let npdu = frame.decode_npdu();
             // Object_Identifier (75) of the wildcard Device.
             let wildcard = [0x0C, 0x02, 0x3F, 0xFF, 0xFF, 0x19, 75];
+            let mut sent = Ok(());
             let apdu = match npdu.payload[..] {
                 [0x10, 8, ..] => {
                     let device = [0x10, 0, 0xC4, 0x02, 0x00, 0x10, 0x92];
@@ -414,7 +417,10 @@ fn routed_station(asked: Arc<Mutex<Vec<u8>>>) -> TestTransport {
                 }
                 [0x00..=0x0F, _, id, service, ref data @ ..] => {
                     asked.lock().unwrap().push(service);
-                    if *data == wildcard {
+                    if cut && *data == wildcard {
+                        sent = Err(Error::Transport(std::io::Error::other("cut")));
+                        Vec::new()
+                    } else if *data == wildcard {
                         let object = [0x30, id, service, 0x0C, 2, 0, 0, 100, 0x19, 75];
                         [&object[..], &[0x3E, 0xC4, 2, 0, 0, 100, 0x3F]].concat()
                     } else {
@@ -430,18 +436,17 @@ fn routed_station(asked: Arc<Mutex<Vec<u8>>>) -> TestTransport {
                 let back = ReceivedNpdu::unverified(back.into(), router, false, Vec::new(), None);
                 inbox.try_send(back).unwrap();
             }
-            async { Ok(()) }
+            async { sent }
         })
         .build()
 }
 
-/// Behind a router the error names the device by its network too: a bare
-/// instance is looked for on this network alone.
-#[tokio::test(start_paused = true)]
-async fn a_routed_device_the_table_misnames_is_named_with_its_network() {
+/// The error for a deletion of File 5 at [`routed_station`], with nothing
+/// asked of the person and no DeleteObject sent, recorded with that error.
+async fn not_deleted_at_a_routed_station(cut: bool) -> String {
     let mut lab = Lab::new(Quirks::default()).await;
     let asked = Arc::new(Mutex::new(Vec::new()));
-    let port = routed_station(Arc::clone(&asked));
+    let port = routed_station(Arc::clone(&asked), cut);
     let client = BACnetClient::start(ClientConfig::default(), port).await;
     let before = std::mem::replace(&mut lab.client, client.unwrap());
     before.stop().await.unwrap();
@@ -451,11 +456,37 @@ async fn a_routed_device_the_table_misnames_is_named_with_its_network() {
 
     let mut typed = Typed::new(true, &["4242"]);
     let sent = lab.on_profile_to(&to, file(5), &mut typed).await;
-    is_another_device(&sent.unwrap_err().to_string(), "2:100");
+    let error = sent.unwrap_err().to_string();
     assert!(typed.prompts.is_empty(), "not asked");
     let asked = asked.lock().unwrap().clone();
     assert!(!asked.is_empty() && !asked.contains(&DELETE_OBJECT));
+    let records = audit(lab.dir.path());
+    assert_eq!(records.len(), 1, "{records:?}");
+    let outcome = &records[0]["outcome"];
+    assert_eq!(outcome["result"], "not-sent");
+    let why = outcome["why"].as_str().unwrap();
+    assert_eq!(error, format!("delete-object: {why}"));
     lab.stop().await;
+    error
+}
+
+/// Behind a router the error names the device by its network too: a bare
+/// instance is looked for on this network alone.
+#[tokio::test(start_paused = true)]
+async fn a_routed_device_the_table_misnames_is_named_with_its_network() {
+    is_another_device(&not_deleted_at_a_routed_station(false).await, "2:100");
+}
+
+/// A question the link fails to send says nothing of the device: nothing is
+/// sent, and the error blames the way there, not the device.
+#[tokio::test(start_paused = true)]
+async fn a_question_that_fails_on_the_way_sends_nothing() {
+    let error = not_deleted_at_a_routed_station(true).await;
+    assert!(
+        error.contains("failed on the way (this client, its link or a router); nothing was sent"),
+        "{error}"
+    );
+    assert!(!error.contains("didn't say"), "{error}");
 }
 
 /// A device that is silent when asked which it is keeps the instance it was
