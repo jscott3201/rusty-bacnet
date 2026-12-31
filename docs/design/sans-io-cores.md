@@ -42,8 +42,9 @@ shape of a new crate, and section 4 the CI it adds.
 2. **Time never runs backwards.** A `now` earlier than the latest one the
    core has seen is taken as that latest one, so a clock that steps back
    holds the timers still instead of failing (`MasterCore`, and
-   `Router::clock` in `bacnet-router-core`; both crates test it in
-   `tests/clock_rule.rs`).
+   `Router::clock` in `bacnet-router-core`, which both crates test in
+   `tests/clock_rule.rs`; `report::Reporter::observe_time` in
+   `bacnet-device-core`, tested in `report/reporter_clock_tests.rs`).
 3. **One time type.** Every core takes `bacnet-time`'s `Instant` and
    `Duration`, and the three link and network cores re-export them, so one
    firmware loop feeds an MS/TP port, a B/IP port and a router the same
@@ -174,7 +175,6 @@ into a core is reshaped to it in a commit after the move.
 
 | Topic | Rule | Elsewhere today |
 |---|---|---|
-| A `now` earlier than the latest seen | taken as the latest (rule 2) | `device_core::report::Reporter` stores each `now` as given (`self.last = now` in `handle`, `changed`, `reply`, `delivered`, `pop`, `acknowledge_local` and its deadline pass), and its expiry and timeout pass takes it as given |
 | Counters | drained `u32`s with `take_counters()` (rule 10) | `device_core::report::ReporterCounters` holds `u64` totals since the reporter was built, of which `Reporter::counters()` returns a clone; there is no `take_counters`, and the COV counts inside are `cov::CovCounters`, also `u64` totals |
 | Time type | `bacnet_time::Instant` | `std::time::Instant` in `bacnet-endpoint-core`'s `segmented_request.rs`; `tokio::time::Instant` in `bacnet-network`'s `network_number.rs`; `std::time::Instant`, read from Tokio's clock, in `bacnet-client`'s `discovery.rs` |
 | How effects leave | `poll_action()`; a return value when one call yields at most one effect, as `Router::receive` returns its `Received` | a sink the core pushes into (`bip_core::port::Datagrams`); a `Vec` returned (`segmented_request`'s `expire`); an outbox (`Reporter::pop`); `bip_core::bip6::Neighbours::poll` returns the requests to send and the queued NPDUs ready to go as `Vec`s in a `Due`, and only the ends of waits come through `poll_action()` (section 6) |

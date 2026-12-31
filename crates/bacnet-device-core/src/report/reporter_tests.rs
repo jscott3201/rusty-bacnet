@@ -20,6 +20,8 @@ use bacnet_types::primitives::PropertyValue;
 
 #[path = "reporter_change_back_tests.rs"]
 mod change_back;
+#[path = "reporter_clock_tests.rs"]
+mod clock;
 #[cfg(feature = "event-reporting")]
 #[path = "reporter_events_tests.rs"]
 mod events;

@@ -22,7 +22,8 @@
 //! [`Reporter::set_reliability`], [`Reporter::command`] and
 //! [`Reporter::relinquish`] (#2446), which make the change with
 //! [`write::local::apply`](crate::write::local::apply) and report it. All
-//! time is the host's monotonic `now`.
+//! time is the host's monotonic `now`; one earlier than the latest given is
+//! taken as that latest one.
 //!
 //! With `cov-multiple` a report to a SubscribeCOVPropertyMultiple context
 //! leaves the same way, as one or more [`NotifyService::CovMultiple`]

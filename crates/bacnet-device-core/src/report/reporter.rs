@@ -63,6 +63,10 @@ pub use local::LocalValue;
 /// [`next_deadline`](Self::next_deadline) comes ([`on_deadline`](Self::on_deadline)).
 /// It sends what [`pop`](Self::pop) hands out, and reports how each send
 /// ended ([`delivered`](Self::delivered)).
+///
+/// A `now` earlier than the latest one passed in is taken as that latest
+/// one by every call, so a clock that steps back holds the reporter's
+/// lifetimes, timeouts and deadlines still until it catches up.
 #[derive(Debug)]
 pub struct Reporter {
     responder: Responder,
@@ -99,7 +103,7 @@ pub struct Reporter {
     /// Life Safety values the host captured before changing them.
     snapshots: LifeSafetyCovSnapshots,
     counters: ReporterCounters,
-    /// The latest `now` the host gave.
+    /// The latest `now` the host gave ([`observe_time`](Self::observe_time)).
     last: Instant,
     /// The COV-multiple path: its timestamped histories, and the reports
     /// going out.
@@ -202,6 +206,15 @@ impl Reporter {
         self.responder.set_zone(db, zone)
     }
 
+    /// The time a call given `now` runs at, noted as the latest: `now`, or
+    /// the latest one seen when that is later. Every entry point that takes
+    /// a `now` and may change something calls it first and goes on with what
+    /// it returns.
+    fn observe_time(&mut self, now: Instant) -> Instant {
+        self.last = self.last.max(now);
+        self.last
+    }
+
     /// Run `request` from `peer` against `db`, writing any answer to `out`
     /// for the host to send before anything [`pop`](Self::pop) hands out.
     ///
@@ -222,7 +235,7 @@ impl Reporter {
         now: Instant,
         out: &mut BytesMut,
     ) -> Written {
-        self.last = now;
+        let now = self.observe_time(now);
         let apdu = request.apdu.clone();
         #[cfg(feature = "event-reporting")]
         if let Some(written) = self.event_service(db, &request, now, out) {
@@ -280,7 +293,7 @@ impl Reporter {
     /// object's intrinsic reporting is evaluated first, as after a write,
     /// and its event notifications queued ahead of the COV ones.
     pub fn changed(&mut self, db: &mut ObjectDatabase, objects: &[ObjectIdentifier], now: Instant) {
-        self.last = now;
+        let now = self.observe_time(now);
         let snapshots = core::mem::take(&mut self.snapshots);
         self.after_change(db, objects, &snapshots, Tail::Host, now);
     }
@@ -370,7 +383,7 @@ impl Reporter {
         ids: &mut dyn InvokeIds,
         now: Instant,
     ) -> bool {
-        self.last = now;
+        let now = self.observe_time(now);
         self.release(ids);
         let ours = |service| {
             service == NotifyService::Cov.confirmed()
@@ -424,6 +437,7 @@ impl Reporter {
     /// and look again at the
     /// references owed one.
     pub fn on_deadline(&mut self, db: &mut ObjectDatabase, ids: &mut dyn InvokeIds, now: Instant) {
+        let now = self.observe_time(now);
         self.expire_and_time_out(ids, now);
         #[cfg(feature = "event-reporting")]
         self.event_deadline(db, now);
@@ -449,6 +463,7 @@ impl Reporter {
                 "the event path's deadlines need on_deadline",
             ));
         }
+        let now = self.observe_time(now);
         self.expire_and_time_out(ids, now);
         self.look_owed(db, now);
         Ok(())
@@ -457,7 +472,6 @@ impl Reporter {
     /// Expire lifetimes and abandoned reports, and time out unanswered
     /// notifications, at `now`.
     fn expire_and_time_out(&mut self, ids: &mut dyn InvokeIds, now: Instant) {
-        self.last = now;
         self.release(ids);
         self.table.expire(now);
         self.settle();
@@ -525,7 +539,7 @@ impl Reporter {
         ids: &mut dyn InvokeIds,
         now: Instant,
     ) {
-        self.last = now;
+        let now = self.observe_time(now);
         self.release(ids);
         if self.confirmed.holds(token) {
             if outcome == Delivery::Sent {
@@ -556,13 +570,14 @@ impl Reporter {
     /// the host runs itself. Without the `cov-multiple` feature
     /// Active_COV_Multiple_Subscriptions is the Device's own: the reporter
     /// then runs no SubscribeCOVPropertyMultiple, so its table holds no
-    /// reference that list would show.
+    /// reference that list would show. It stores no time, but a `now`
+    /// before the latest one given is read as that one here too.
     pub fn overlay<'a>(
         &'a self,
         db: &'a ObjectDatabase,
         now: Instant,
     ) -> ActiveCovOverlay<'a, { cfg!(feature = "cov-multiple") }> {
-        ActiveCovOverlay::new(&self.table, db, self.device, now)
+        ActiveCovOverlay::new(&self.table, db, self.device, now.max(self.last))
     }
 
     /// What this reporter has counted.

@@ -236,7 +236,7 @@ impl Reporter {
         state: EventState,
         now: Instant,
     ) -> Result<(), Error> {
-        self.last = now;
+        let now = self.observe_time(now);
         let unknown = Error::protocol(ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT);
         let stored = db.get(&object).ok_or(unknown)?;
         let coordinate = EventTransition::for_target_state(state);

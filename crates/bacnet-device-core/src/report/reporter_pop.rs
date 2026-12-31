@@ -41,7 +41,7 @@ impl Reporter {
         now: Instant,
         out: &mut BytesMut,
     ) -> Option<Notification> {
-        self.last = now;
+        let now = self.observe_time(now);
         self.release(ids);
         if let Some(resend) = self.confirmed.resend(now, self.timing.timeout) {
             let notification = Notification {

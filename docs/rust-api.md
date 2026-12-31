@@ -10281,7 +10281,10 @@ bacnet-device-core = { version = "...", default-features = false, features = ["a
   ids, now)` matches a SimpleACK, Error, Reject or Abort by invoke ID and
   peer; `next_deadline` and `on_deadline` run lifetimes, abandoned reports,
   timeouts (resent with the same invoke ID while retries last, then failed)
-  and the looks owed. The host reports each send through `delivered`.
+  and the looks owed. The host reports each send through `delivered`. Every
+  call takes a `now` earlier than the latest one passed in as that latest
+  one (#2999), so a clock that steps back shortens no lifetime and moves no
+  deadline earlier.
   The `Responder` runs no DeleteObject, and `handle` rejects it as an
   unrecognized service, so a host that serves it takes the request before
   `handle` and lists the service in its own Protocol_Services_Supported.
