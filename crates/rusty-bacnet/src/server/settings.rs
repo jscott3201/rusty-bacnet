@@ -104,8 +104,9 @@ impl ServerKeywordArgs<'_, '_> {
         )?;
         crate::reinitialize::password_limit("reinit_password", self.reinit_password.as_deref())?;
         let budgets = budgets(self.budgets)?;
-        let cov_policy = super::cov_policy::cov_policy(self.cov_policy)?;
-        let time_sync_policy = super::time_sync_policy::time_sync_policy(self.time_sync_policy)?;
+        let cov_policy = super::server_methods::cov_policy::cov_policy(self.cov_policy)?;
+        let time_sync_policy =
+            super::server_methods::time_sync_policy::time_sync_policy(self.time_sync_policy)?;
         let password_throttle =
             super::server_methods::password_throttle::password_throttle(self.password_throttle)?;
         let clock_zone = ClockConfig::new(self.utc_offset_minutes, self.daylight_savings)
@@ -131,7 +132,7 @@ impl ServerKeywordArgs<'_, '_> {
 
 impl Default for ServerSettings {
     /// The Rust server's defaults: what a server that was never given the
-    /// keywords runs with (an endpoint's server handle keeps these, unused).
+    /// keywords runs with.
     fn default() -> Self {
         Self {
             mutation: MutationSetting::default(),

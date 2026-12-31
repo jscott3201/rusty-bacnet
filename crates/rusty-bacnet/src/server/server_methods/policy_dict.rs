@@ -1,5 +1,4 @@
-//! Reading the constructor's policy dicts (`cov_policy`, `time_sync_policy`,
-//! and the endpoints' `cov`):
+//! Reading the constructor's policy dicts (`cov_policy`, `time_sync_policy`):
 //! each key names a field, and the errors keep the exception types the
 //! constructor's other keywords raise.
 

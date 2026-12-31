@@ -12,20 +12,20 @@ import rusty_bacnet as rb
 class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
     def test_all_builder_parsers_validate_before_registration_and_stub_parity(self):
         owners = [
-            rb.BACnetServer(8101), rb.BipEndpoint(device_instance=8102),
-            rb.MstpEndpoint(device_instance=8103, serial_port="/nonexistent"),
-            rb.ScEndpoint(device_instance=8104, sc_hub="wss://localhost:1",
-                sc_vmac=b"\x02\0\0\0\0\1", sc_device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
-                sc_ca_cert="absent", sc_client_cert="absent", sc_client_key="absent"),
+            rb.BACnetServer(8101), rb.BACnetNode.bip(device_instance=8102).server,
+            rb.BACnetNode.mstp(device_instance=8103, serial_port="/nonexistent").server,
+            rb.BACnetNode.sc(device_instance=8104, hub="wss://localhost:1",
+                vmac=b"\x02\0\0\0\0\1", device_uuid=bytes.fromhex("8e62ac46d7084226913776a32b619315"),
+                ca_cert="absent", client_cert="absent", client_key="absent").server,
         ]
         tree = ast.parse(Path(rb.__file__).with_suffix(".pyi").read_text())
-        for owner in owners:
+        for link, owner in zip(("standalone", "bip", "mstp", "sc"), owners):
             for name in ("add_analog_value", "add_binary_value"):
                 method = getattr(owner, name)
                 for option in ({"audit_level": "invalid"}, {"auditable_operations": 1 << 16},
                                {"auditable_operations": True}, {"auditable_operations": -1},
                                {"audit_priority_filter": 65536}, {"audit_priority_filter": True}):
-                    with self.subTest(owner=type(owner).__name__, method=name, option=option):
+                    with self.subTest(owner=link, method=name, option=option):
                         with self.assertRaises((ValueError, TypeError, OverflowError)):
                             method(1, name, **option)
                 # Same identifier/name succeeds: invalid calls stored nothing.
@@ -36,15 +36,16 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
                 expected = [arg.arg for arg in stub.args.args + stub.args.kwonlyargs if arg.arg != "self"]
                 self.assertEqual(list(inspect.signature(method).parameters), expected)
 
-    async def test_server_and_endpoint_policy_rows_survive_start_and_are_readable(self):
-        for endpoint in (False, True):
-            owner = (rb.BipEndpoint(device_instance=8111, interface="127.0.0.1", port=0)
-                     if endpoint else rb.BACnetServer(8110, interface="127.0.0.1", port=0))
+    async def test_server_and_node_policy_rows_survive_start_and_are_readable(self):
+        for on_node in (False, True):
+            owner = (rb.BACnetNode.bip(device_instance=8111, interface="127.0.0.1", port=0)
+                     if on_node else rb.BACnetServer(8110, interface="127.0.0.1", port=0))
+            server = owner.server if on_node else owner
             with self.assertRaises(ValueError):
-                owner.add_analog_value(1, "av", auditable_operations=1 << 16)
-            owner.add_analog_value(1, "av", audit_level="default", auditable_operations=3,
-                                   audit_priority_filter="inherit")
-            owner.add_binary_value(1, "bv", audit_priority_filter=129)
+                server.add_analog_value(1, "av", auditable_operations=1 << 16)
+            server.add_analog_value(1, "av", audit_level="default", auditable_operations=3,
+                                    audit_priority_filter="inherit")
+            server.add_binary_value(1, "bv", audit_priority_filter=129)
             await owner.start()
             try:
                 address = await owner.local_address()
@@ -57,7 +58,7 @@ class ObjectAuditPolicyTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(rb.BacnetProtocolError):
                         await client.read_property(address, bv, rb.PropertyIdentifier.AUDIT_LEVEL)
             finally:
-                if endpoint: await owner.close()
+                if on_node: await owner.close()
                 else: await owner.stop()
 
     async def test_wire_object_override_and_mandatory_changes_reach_installed_sink(self):

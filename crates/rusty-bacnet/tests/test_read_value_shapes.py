@@ -18,9 +18,9 @@ from typing import Any
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
@@ -136,20 +136,20 @@ class ClientReadShapeTests(unittest.IsolatedAsyncioTestCase):
             await self.client.__aexit__(None, None, None)
 
         self.addAsyncCleanup(stop_client)
-        reader = BipEndpoint(device_instance=9298, interface="127.0.0.1",
-                             broadcast_address="127.0.0.1", port=0)
+        reader = BACnetNode.bip(device_instance=9298, interface="127.0.0.1",
+                                broadcast_address="127.0.0.1", port=0)
         await reader.start()
 
         async def close_reader() -> None:
             await reader.close()
 
         self.addAsyncCleanup(close_reader)
-        self.role = await reader.client()
+        self.role = reader.client
 
     async def read(self, oid: ObjectIdentifier, prop: PropertyIdentifier,
                    index: int | None = None) -> PropertyValue:
         """Read with BACnetClient, check that ReadPropertyMultiple, the
-        endpoint client role and the local read all agree, and return the
+        node client role and the local read all agree, and return the
         value."""
         value = await self.client.read_property(self.address, oid, prop, index)
         spec: Any = [(oid, [(prop, index)])]

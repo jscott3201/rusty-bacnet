@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 from rusty_bacnet import (
-    BACnetClient, BACnetRouter, BACnetServer, BacnetError, BacnetTransportError, BipRouterPort,
-    ScEndpoint, ScHub, ScReconnect,
+    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetError, BacnetTransportError, BipRouterPort,
+    ScHub, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -32,10 +32,10 @@ class PeerChainLimitKeywordTests(unittest.TestCase):
             device_instance=1, transport="sc", sc_hub="wss://localhost:1",
             sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
             sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "sc_peer_chain_limit", 4, dict(
-            device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
-            sc_device_uuid=b"c" * 16)),
+        (BACnetNode.sc, "peer_chain_limit", 4, dict(
+            device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+            ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
+            device_uuid=b"c" * 16)),
         (ScHub, "peer_chain_limit", 4, dict(
             listen="127.0.0.1:0", cert="/no/cert", key="/no/key", vmac=mtls.HUB_VMAC,
             ca_cert="/no/ca", device_uuid=mtls.HUB_UUID)),
@@ -185,11 +185,11 @@ class PeerChainLimitTests(ClientScFixture):
         self.assertIn(over(2, 1), str(caught.exception))
         self.assert_refusal(caught.exception, 2, 1)
 
-        endpoint = ScEndpoint(
-            device_instance=4105, sc_hub=url, sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
-            sc_peer_chain_limit=1)
+        endpoint = BACnetNode.sc(
+            device_instance=4105, hub=url, vmac=ENDPOINT_VMAC,
+            ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"), device_uuid=b"\x5e" * 16,
+            peer_chain_limit=1)
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         with self.assertRaises(BacnetError) as caught:
             await asyncio.wait_for(endpoint.start(), 10)

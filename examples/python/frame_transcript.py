@@ -1,6 +1,6 @@
 """Observe a virtual device's socket while it answers and optionally reads a peer.
 
-Run with --help. Ctrl-C stops the transcript and closes the endpoint.
+Run with --help. Ctrl-C stops the transcript and closes the node.
 Raw octets are unredacted; this example does not apply CLI password masking.
 """
 import argparse
@@ -8,7 +8,7 @@ import asyncio
 from contextlib import suppress
 import json
 
-from rusty_bacnet import BipEndpoint, ObjectIdentifier, ObjectType, PropertyIdentifier, decode_frame
+from rusty_bacnet import BACnetNode, ObjectIdentifier, ObjectType, PropertyIdentifier, decode_frame
 
 
 async def print_frames(frames):
@@ -36,14 +36,15 @@ async def print_frames(frames):
 
 
 async def main(args):
-    async with BipEndpoint(args.instance, interface=args.interface, port=args.port) as endpoint:
-        frames = await endpoint.frames(capacity=256)
+    async with BACnetNode.bip(args.instance, interface=args.interface, port=args.port,
+                              mutation_policy="read_only",
+                              time_sync_policy={"enabled": False}) as node:
+        frames = await node.client.frames(capacity=256)
         observer = asyncio.create_task(print_frames(frames))
         try:
-            print(json.dumps({"listening": await endpoint.local_address()}), flush=True)
+            print(json.dumps({"listening": await node.local_address()}), flush=True)
             if args.target is not None:
-                client = await endpoint.client()
-                await client.read_property(
+                await node.client.read_property(
                     args.target, ObjectIdentifier(ObjectType.DEVICE, args.target_instance),
                     PropertyIdentifier.OBJECT_IDENTIFIER,
                 )

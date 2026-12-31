@@ -191,8 +191,8 @@ command line, `--sc-authentication ml-dsa-required` beside `--sc-key-exchange
 hybrid-required`; in a profile, `authentication` beside `key_exchange` in
 the `[sc]` table, which the TUI's profile editor edits and an MCP server
 reads (a changed policy is authorized again). In Python,
-`sc_authentication=` on `BACnetClient`, `BACnetServer` and `ScEndpoint` and
-`authentication=` on `ScHub`. Each refuses the policy without
+`sc_authentication=` on `BACnetClient` and `BACnetServer` and
+`authentication=` on `BACnetNode.sc` and `ScHub`. Each refuses the policy without
 `hybrid-required` before anything is read or dialled. The session report
 every front end shares carries `authentication_policy`, the TUI doctor and
 the CLI print one hint for every refusal, naming both policies, and the PICS

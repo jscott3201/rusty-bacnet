@@ -178,6 +178,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBitString>()?;
     m.add_function(wrap_pyfunction!(bit_string::enum_name, m)?)?;
     m.add_class::<PyBACnetTimeStamp>()?;
+    // A request's target behind a router, on `BACnetClient`'s typed calls
+    // (#2612, #2617).
+    m.add_class::<PyRoutedTarget>()?;
     m.add_class::<PyDiscoveredDevice>()?;
     m.add_class::<PyCovNotification>()?;
     m.add_class::<PyCovNotificationMultiple>()?;

@@ -1,4 +1,4 @@
-//! The `protocol_revision` keyword of `BACnetServer` and the endpoints
+//! The `protocol_revision` keyword of `BACnetServer` and `BACnetNode`
 //! (#2846, #2847): the Protocol_Revision the device claims, one of the
 //! stack's ladder, 22 unless given.
 //!

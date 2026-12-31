@@ -26,8 +26,8 @@ pub(crate) fn refused_object(error: bacnet_types::error::Error) -> PyErr {
 impl BACnetServer {
     /// Start the server. It will begin responding to BACnet requests. A
     /// running server, or one whose start is in progress, raises
-    /// RuntimeError. An endpoint's server (#2617) raises RuntimeError: it
-    /// started with its endpoint.
+    /// RuntimeError. A node's server (#2617) raises RuntimeError: its
+    /// node starts it.
     fn start<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.owned("start()")?;
         crate::logging_bridge::refresh_at_start(py);
@@ -295,8 +295,8 @@ impl BACnetServer {
     /// Waits, with no limit, for the saves durable objects have queued, and
     /// warns while storage holds it up (#1363). A log whose last save
     /// failed is raised as an error once everything is stopped and its
-    /// files are free (#2921); the next stop returns. An endpoint's server
-    /// (#2617) raises RuntimeError: the endpoint's close stops it.
+    /// files are free (#2921); the next stop returns. A node's server
+    /// (#2617) raises RuntimeError: its node's close stops it.
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.owned("stop()")?;
         let started = self.started.clone();

@@ -9,7 +9,7 @@ import unittest
 import warnings
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BacnetError, Bbmd, BipEndpoint, ErrorClass, ErrorCode,
+    BACnetClient, BACnetNode, BACnetServer, BacnetError, Bbmd, ErrorClass, ErrorCode,
     ForeignDevice, ObjectIdentifier, ObjectType, PropertyIdentifier as P,
     PropertyValue as V, ReinitializedState as S, ReinitializeRequest,
 )
@@ -114,7 +114,7 @@ class ConstructorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "after_reinitialize needs on_reinitialize"):
             server(after_reinitialize=lambda request: None)
         with self.assertRaisesRegex(ValueError, "after_reinitialize needs on_reinitialize"):
-            BipEndpoint(4101, after_reinitialize=lambda request: None)
+            BACnetNode.bip(4101, after_reinitialize=lambda request: None)
 
 
 class PasswordWithoutHandlerTests(unittest.IsolatedAsyncioTestCase):
@@ -127,9 +127,9 @@ class PasswordWithoutHandlerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(BacnetError, "reinit_password needs on_reinitialize"):
             await owner.start()
 
-    async def test_an_endpoint_refuses_to_start(self):
-        owner = BipEndpoint(4101, interface="127.0.0.1", port=0,
-                            broadcast_address="127.0.0.1", reinit_password="secret")
+    async def test_a_node_refuses_to_start(self):
+        owner = BACnetNode.bip(4101, interface="127.0.0.1", port=0,
+                               broadcast_address="127.0.0.1", reinit_password="secret")
         with self.assertRaisesRegex(BacnetError, "reinit_password needs on_reinitialize"):
             await owner.start()
         await owner.close()
@@ -140,14 +140,14 @@ class PasswordWithoutHandlerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "reinit_password exceeds the 20-character limit"):
             server(on_reinitialize=handler, reinit_password="é" * 21)
         with self.assertRaisesRegex(ValueError, "reinit_password exceeds the 20-character limit"):
-            BipEndpoint(4101, on_reinitialize=handler, reinit_password="é" * 21)
+            BACnetNode.bip(4101, on_reinitialize=handler, reinit_password="é" * 21)
         # An empty one could never match (#2094).
         with self.assertRaisesRegex(ValueError, "empty reinit_password"):
             server(on_reinitialize=handler, reinit_password="")
         with self.assertRaisesRegex(ValueError, "empty reinit_password"):
-            BipEndpoint(4101, on_reinitialize=handler, reinit_password="")
+            BACnetNode.bip(4101, on_reinitialize=handler, reinit_password="")
         server(on_reinitialize=handler, reinit_password="é" * 20)
-        BipEndpoint(4101, on_reinitialize=handler, reinit_password="é" * 20)
+        BACnetNode.bip(4101, on_reinitialize=handler, reinit_password="é" * 20)
 
 
 class ServerTests(unittest.IsolatedAsyncioTestCase):
@@ -486,24 +486,23 @@ class LocalResetTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await owner.stop()
 
-    async def test_a_local_reset_report_needs_a_running_endpoint(self):
-        # #1837: the endpoints' counterpart, on the endpoint's server
-        # (#2617). With no source Reporter a running one records nothing
-        # and raises nothing; its handle raises once the endpoint closed.
-        endpoint = BipEndpoint(4106, interface="127.0.0.1", port=0,
-                               broadcast_address="127.255.255.255")
+    async def test_a_local_reset_report_needs_a_running_node(self):
+        # On the node's server (#1837, #2617). With no source Reporter a
+        # running one records nothing and raises nothing.
+        endpoint = BACnetNode.bip(4106, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255")
         self.assertFalse(hasattr(endpoint, "report_device_reset_local"))
-        with self.assertRaisesRegex(RuntimeError, "endpoint not started"):
-            await endpoint.server()
+        server = endpoint.server
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
+            await server.report_device_reset_local()
         async with endpoint:
-            server = await endpoint.server()
             self.assertIsNone(await server.report_device_reset_local())
-        with self.assertRaisesRegex(RuntimeError, "came from is closed"):
+        with self.assertRaisesRegex(RuntimeError, "the node is not running"):
             await server.report_device_reset_local()
 
 
-class EndpointTests(unittest.IsolatedAsyncioTestCase):
-    async def test_an_endpoint_executes_reinitialize_device(self):
+class NodeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_node_executes_reinitialize_device(self):
         seen, notified = [], []
 
         def handler(request):
@@ -514,16 +513,16 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
                 raise ValueError("handler failure")
             return None
         peer = Peer()
-        endpoint = BipEndpoint(4103, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1", reinit_password="secret",
-                               on_reinitialize=handler,
-                               after_reinitialize=lambda request: (
-                                   notified.append(request.invoke_id), peer.mark()))
+        endpoint = BACnetNode.bip(4103, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1", reinit_password="secret",
+                                  on_reinitialize=handler,
+                                  after_reinitialize=lambda request: (
+                                      notified.append(request.invoke_id), peer.mark()))
         try:
             async with endpoint:
-                # The endpoint's full server executes it, with the handler
+                # The node's full server executes it, with the handler
                 # and password its keywords gave (#2617).
-                services = (await (await endpoint.server()).read_property(
+                services = (await endpoint.server.read_property(
                     ObjectIdentifier(ObjectType.DEVICE, 4103),
                     P.PROTOCOL_SERVICES_SUPPORTED)).value
                 self.assertIn("REINITIALIZE_DEVICE", services.names)
@@ -543,14 +542,13 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, [1, 2, 4])
         self.assertEqual(notified, [4])
 
-    async def test_without_a_handler_the_endpoint_denies_reinitialize_device(self):
-        # As a standalone server does: the full server answers it with
-        # SERVICES / SERVICE_REQUEST_DENIED, where the narrow responder
-        # rejected it as an unrecognized service (#2617).
+    async def test_without_a_handler_the_node_denies_reinitialize_device(self):
+        # As a standalone server does, with SERVICES /
+        # SERVICE_REQUEST_DENIED (#2617).
         peer = Peer()
         try:
-            async with BipEndpoint(4104, interface="127.0.0.1", port=0,
-                                   broadcast_address="127.0.0.1") as endpoint:
+            async with BACnetNode.bip(4104, interface="127.0.0.1", port=0,
+                                      broadcast_address="127.0.0.1") as endpoint:
                 address = await endpoint.local_address()
                 self.assertEqual(await peer.ask(address, 1, S.WARMSTART),
                                  error(1, *SERVICE_REQUEST_DENIED))

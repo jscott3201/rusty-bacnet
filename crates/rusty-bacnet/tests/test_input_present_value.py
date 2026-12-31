@@ -13,17 +13,15 @@ from typing import Any
 import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     ErrorClass,
     ErrorCode,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
     PropertyValue,
-    ScEndpoint,
 )
 
 
@@ -317,11 +315,9 @@ class InputPresentValueArtifactTests(unittest.TestCase):
         finally:
             await server.stop()
 
-    def test_every_analog_input_builder_starts_without_a_reading(self) -> None:
-        for owner in (BACnetServer, BipEndpoint, ScEndpoint, MstpEndpoint):
-            with self.subTest(owner=owner.__name__):
-                parameters = inspect.signature(owner.add_analog_input).parameters
-                self.assertIsNone(parameters["present_value"].default)
+    def test_the_analog_input_builder_starts_without_a_reading(self) -> None:
+        parameters = inspect.signature(BACnetServer.add_analog_input).parameters
+        self.assertIsNone(parameters["present_value"].default)
 
     async def _read_present_value(
         self, server: BACnetServer, oid: ObjectIdentifier

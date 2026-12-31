@@ -44,7 +44,7 @@ test('security page shows the exact policy program and says it follows dev', asy
   assert.ok(body.includes(`https://docs.rs/bacnet-server/${release}/bacnet_server/policy/index.html`));
   assert.ok(body.includes(`https://docs.rs/bacnet-transport/${release}/bacnet_transport/port/struct.TransportProvenance.html`));
   // The certificate accessors and the DCC decision are documented in the page body.
-  for (const name of ['certificate()', 'subject_alt_names()', 'authorize_device_communication_control', 'sc_control_rate_limit', 'server is read-only']) {
+  for (const name of ['certificate()', 'subject_alt_names()', 'authorize_device_communication_control', 'sc_control_rate_limit', '`mutation_policy="read_only"`']) {
     assert.ok(body.includes(name), name);
   }
   // The manifest shown takes the BACnet crates from dev, or pins the release.

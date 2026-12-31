@@ -19,13 +19,12 @@ from pathlib import Path
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetProtocolError,
-    BipEndpoint,
     BitString,
     ErrorCode,
     EventState,
-    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
@@ -106,19 +105,14 @@ def build(server, builder: str, positional: tuple, keywords: dict) -> None:
 class SignatureTests(unittest.TestCase):
     def test_each_builder_takes_its_keywords_in_the_binding_and_the_stub(self) -> None:
         classes = [(BACnetServer, name, KEYWORDS[name]) for name in KEYWORDS]
-        for endpoint in (BipEndpoint, MstpEndpoint):
-            classes += [(endpoint, name, KEYWORDS[name]) for name in ENDPOINT_BUILDERS]
         for owner, name, keywords in classes:
             parameters = inspect.signature(getattr(owner, name)).parameters
-            stub = []
-            if owner is BACnetServer:
-                stub = [argument.arg for argument in installed_stub_method(name).args.kwonlyargs]
+            stub = [argument.arg for argument in installed_stub_method(name).args.kwonlyargs]
             for keyword in keywords:
                 with self.subTest(owner=owner.__name__, name=name, keyword=keyword):
                     self.assertEqual(parameters[keyword].kind, inspect.Parameter.KEYWORD_ONLY)
                     self.assertIsNone(parameters[keyword].default)
-                    if stub:
-                        self.assertIn(keyword, stub)
+                    self.assertIn(keyword, stub)
 
 
 class KeywordStorageTests(unittest.IsolatedAsyncioTestCase):
@@ -332,27 +326,28 @@ class KeywordRefusalTests(unittest.TestCase):
                 server.add_multistate_output(1, "MSO", 3, time_delay_normal=2**32)
             self.assertFalse(Path(path).exists())
 
-    def test_endpoint_builders_refuse_them_too(self) -> None:
-        endpoints = [BipEndpoint(device_instance=2410, interface="127.0.0.1", port=0,
-                                 broadcast_address="127.255.255.255"),
-                     MstpEndpoint(device_instance=2410, serial_port="/tmp/nonexistent")]
-        for endpoint in endpoints:
-            with self.subTest(endpoint=type(endpoint).__name__):
-                self.assert_refused(lambda: endpoint.add_analog_input(1, "AI", high_limit=math.nan))
-                self.assert_refused(lambda: endpoint.add_analog_value(1, "AV", deadband=-1.0))
-                self.assert_refused(lambda: endpoint.add_binary_input(1, "BI", alarm_value=2))
-                self.assert_refused(lambda: endpoint.add_binary_value(1, "BV", alarm_value=3))
-                self.assertEqual(endpoint._pending_registration_count(), 0)
+    def test_a_nodes_builders_refuse_them_too(self) -> None:
+        endpoints = {
+            "bip": BACnetNode.bip(device_instance=2410, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255"),
+            "mstp": BACnetNode.mstp(device_instance=2410, serial_port="/tmp/nonexistent")}
+        for link, endpoint in endpoints.items():
+            with self.subTest(link=link):
+                self.assert_refused(lambda: endpoint.server.add_analog_input(1, "AI", high_limit=math.nan))
+                self.assert_refused(lambda: endpoint.server.add_analog_value(1, "AV", deadband=-1.0))
+                self.assert_refused(lambda: endpoint.server.add_binary_input(1, "BI", alarm_value=2))
+                self.assert_refused(lambda: endpoint.server.add_binary_value(1, "BV", alarm_value=3))
+                self.assertEqual(endpoint.server._pending_registration_count(), 0)
 
 
-class EndpointKeywordTests(unittest.IsolatedAsyncioTestCase):
-    async def test_endpoint_objects_serve_the_keyword_values(self) -> None:
-        endpoint = BipEndpoint(device_instance=2411, interface="127.0.0.1", port=0,
-                               broadcast_address="127.255.255.255")
-        endpoint.add_analog_input(1, "AI", high_limit=30.0, time_delay=5)
-        endpoint.add_analog_value(1, "AV", limit_enable=HIGH_ONLY)
-        endpoint.add_binary_input(1, "BI", alarm_value=0)
-        endpoint.add_binary_value(1, "BV", time_delay_normal=6)
+class NodeKeywordTests(unittest.IsolatedAsyncioTestCase):
+    async def test_node_objects_serve_the_keyword_values(self) -> None:
+        endpoint = BACnetNode.bip(device_instance=2411, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255")
+        endpoint.server.add_analog_input(1, "AI", high_limit=30.0, time_delay=5)
+        endpoint.server.add_analog_value(1, "AV", limit_enable=HIGH_ONLY)
+        endpoint.server.add_binary_input(1, "BI", alarm_value=0)
+        endpoint.server.add_binary_value(1, "BV", time_delay_normal=6)
         expected = (
             (O.ANALOG_INPUT, P.HIGH_LIMIT, 30.0),
             (O.ANALOG_INPUT, P.TIME_DELAY, 5),

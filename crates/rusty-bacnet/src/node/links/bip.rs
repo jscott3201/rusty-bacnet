@@ -39,7 +39,7 @@ impl BipNode {
     }
 }
 
-/// The B/IP link keywords, read as `BipEndpoint` reads them.
+/// The B/IP link keywords, checked without I/O.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bip_link(
     py: Python<'_>,

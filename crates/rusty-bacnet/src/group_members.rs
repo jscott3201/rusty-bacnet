@@ -1,6 +1,5 @@
-//! The `members` argument of `add_group`, shared by `BACnetServer` and the
-//! endpoint owners: the `read_property_multiple` spec shape, checked member by
-//! member through `GroupObject::add_member`.
+//! The `members` argument of `BACnetServer.add_group`: the
+//! `read_property_multiple` spec shape, checked member by member through `GroupObject::add_member`.
 
 use bacnet_objects::group::GroupObject;
 use bacnet_types::constructed::ReadAccessSpecification;

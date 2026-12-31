@@ -3,7 +3,7 @@ import inspect
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, BacnetProtocolError,
+    BACnetClient, BACnetNode, BACnetServer, BacnetProtocolError,
     ObjectIdentifier, ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 
@@ -26,7 +26,7 @@ class ConfiguredBipPortTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(server.add_bip_network_port(255, "valid", udp_port=0, apdu_length=51))
         for instance in (0, 256):
             with self.subTest(endpoint_instance=instance), self.assertRaises((ValueError, BacnetProtocolError)):
-                BipEndpoint(2867, interface="127.0.0.1", port=0, network_port_instance=instance)
+                BACnetNode.bip(2867, interface="127.0.0.1", port=0, network_port_instance=instance)
 
     async def test_real_bip_reads_snapshot_and_refuses_activation_writes(self):
         server = BACnetServer(2867, interface="127.0.0.1", port=0)

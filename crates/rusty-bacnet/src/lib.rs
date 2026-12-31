@@ -35,7 +35,6 @@ mod app_transport;
 mod bip_options;
 mod client;
 mod discovery;
-mod endpoint;
 mod errors;
 mod event_stream;
 mod export_223;
@@ -122,7 +121,6 @@ fn rusty_bacnet(m: &Bound<'_, PyModule>) -> PyResult<()> {
     export_223::register(m)?;
     high_level::register(m)?;
     sc_inspection::register(m)?;
-    endpoint::register(m)?;
     router::register(m)?;
     reinitialize::register(m)?;
     load_shedder::register(m)?;

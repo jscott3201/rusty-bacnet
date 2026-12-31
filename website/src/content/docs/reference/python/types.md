@@ -1577,9 +1577,8 @@ and `BacnetLookupError` for a following handle whose device can't
 be placed, and `RuntimeError` when the client already runs
 watches of 256 different settings. Nothing is sent until the watch
 starts. Each renewal leaves room for two requests with every retry
-on the client's own timers (its `apdu_timeout_ms`; for a client
-from `endpoint.client()`, the endpoint's `apdu_timeout_ms` and
-`apdu_retries`).
+on the client's own timers (its `apdu_timeout_ms`; for a node's
+client, the node's `apdu_timeout_ms` and `apdu_retries`).
 
 ### Device.resolve_instance
 
@@ -2039,8 +2038,9 @@ def __anext__(self) -> Awaitable[NetworkReport]
 ## ForeignDevice
 
 A foreign-device registration, for the `foreign_device=` keyword of
-`BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP), and of
-`BACnetClient` and `BACnetServer` with `transport="ipv6"` (#1941).
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip` (B/IP), and of
+`BACnetClient` and `BACnetServer` with `transport="ipv6"` and
+`BACnetNode.ipv6` (#1941).
 
 `bbmd` names a B/IP BBMD as `"ip"`, `"host"` or either with
 `":port"`, or a B/IPv6 one as `"ip"`, `"[ip]"` or `"[ip]:port"`
@@ -2086,7 +2086,7 @@ ForeignDevice(bbmd: str, ttl: int = 300, renewal: Optional[float] = None)
 ## Bbmd
 
 A BBMD set-up, for the `bbmd=` keyword of `BACnetClient`,
-`BACnetServer` and `BipEndpoint` (B/IP only).
+`BACnetServer` and `BACnetNode.bip` (B/IP only).
 
 `bdt` lists the BBMDs of the other subnets, each `"ip:port"` (its
 broadcasts forwarded by unicast) or `("ip:port", "mask")`; this BBMD's
@@ -2143,7 +2143,7 @@ Bbmd(
 ## Multicast
 
 A B/IP multicast group (Annex J.8), for the `multicast=` keyword of
-`BACnetClient`, `BACnetServer` and `BipEndpoint` (B/IP only).
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip` (B/IP only).
 
 `group` is a class D IPv4 address. The owner's broadcasts go to the
 group, and it takes broadcasts only from the group, never a subnet
@@ -3016,6 +3016,73 @@ Keys:
 - `property: PropertyIdentifier | None`
 - `details: str | None`
 
+## ReadRangeResult
+
+`class ReadRangeResult(TypedDict)`
+
+Keys:
+
+- `object_id: ObjectIdentifier`
+- `property_id: PropertyIdentifier`
+- `array_index: int | None`
+- `result_flags: BitString`
+- `item_count: int`
+- `item_data: bytes`
+- `first_sequence_number: int | None`
+- `violations: list[str]`
+
+## LogGap
+
+`class LogGap(TypedDict)`
+
+A page whose first record isn't the one asked for.
+
+Keys:
+
+- `expected: int`
+- `first: int`
+- `skipped: int | None`
+
+## LogPage
+
+`class LogPage(TypedDict)`
+
+One page of `read_log_page`.
+
+`records` are dicts, oldest first, as `decode_log_records` returns
+them. `next` is never `None` or `"oldest"`.
+
+Keys:
+
+- `records: list[dict[str, Any]]`
+- `first_sequence_number: int | None`
+- `result_flags: BitString`
+- `gap: LogGap | None`
+- `violations: list[str]`
+- `next: LogCursor`
+- `done: bool`
+- `wrapped: bool`
+
+## ReadPropertyResult
+
+`class ReadPropertyResult(TypedDict)`
+
+Keys:
+
+- `property_id: PropertyIdentifier`
+- `array_index: int | None`
+- `value: PropertyValue | bytes | None`
+- `error: tuple[ErrorClass, ErrorCode] | None`
+
+## ReadAccessResult
+
+`class ReadAccessResult(TypedDict)`
+
+Keys:
+
+- `object_id: ObjectIdentifier`
+- `results: list[ReadPropertyResult]`
+
 ## AuthenticationPolicy
 
 ```python
@@ -3105,5 +3172,26 @@ AtomicWriteFileResult = Union[AtomicWriteFileStreamResult, AtomicWriteFileRecord
 
 ```python
 AuditLogDatum = AuditLogStatusDatum | AuditNotificationDatum | AuditTimeChangeDatum | AuditOtherDatum
+```
+
+## ReferenceTime
+
+```python
+ReferenceTime = Union[
+    datetime.datetime,
+    tuple[tuple[int, int, int, int], tuple[int, int, int, int]],
+]
+```
+
+## LogCursor
+
+```python
+LogCursor = Union[
+    None,
+    Literal["oldest"],
+    tuple[Literal["sequence"], int],
+    tuple[Literal["position"], int],
+    tuple[Literal["time"], ReferenceTime],
+]
 ```
 <!-- generated:end -->

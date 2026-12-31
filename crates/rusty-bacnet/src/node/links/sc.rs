@@ -1,5 +1,5 @@
 //! The BACnet/SC link of `BACnetNode.sc(...)` (#2617), and its keywords'
-//! one reader, which `ScEndpoint` shares until it goes (PR 12 of #2617).
+//! reader.
 
 use std::time::Duration;
 
@@ -17,11 +17,8 @@ use crate::sc_port::{ScPortKeywords, ScPortStart};
 /// The largest APDU a BACnet/SC link can receive.
 pub(crate) const CAPACITY: u16 = ScTransport::<TlsWebSocket>::LOCAL_RECEIVE_APDU_CAPACITY;
 
-/// The BACnet/SC link keywords as given. `prefix` is what the class puts
-/// before each keyword's name in an error: `"sc_"` on `ScEndpoint`, nothing
-/// on `BACnetNode.sc`.
+/// The BACnet/SC link keywords as given.
 pub(crate) struct ScLinkKeywords<'a> {
-    pub(crate) prefix: &'static str,
     pub(crate) hub: &'a str,
     pub(crate) vmac: &'a [u8],
     pub(crate) device_uuid: Vec<u8>,
@@ -69,30 +66,24 @@ pub(crate) struct ScLinkSettings {
 impl ScLinkKeywords<'_> {
     /// Check the keywords, reading no file and dialing nothing.
     pub(crate) fn parse(self) -> PyResult<ScLinkSettings> {
-        let prefix = self.prefix;
-        let keyword = |name: &str| format!("{prefix}{name}");
-        let key_exchange_keyword = keyword("key_exchange");
-        let key_exchange = crate::tls::key_exchange_arg(&key_exchange_keyword, self.key_exchange)?;
+        let key_exchange = crate::tls::key_exchange_arg("key_exchange", self.key_exchange)?;
         let tls = crate::tls::ScNodeTlsSettings {
             tls: crate::tls::ScTlsSettings {
                 key_exchange,
                 authentication: crate::tls::authentication_arg(
-                    (&keyword("authentication"), self.authentication),
-                    (&key_exchange_keyword, key_exchange),
+                    ("authentication", self.authentication),
+                    ("key_exchange", key_exchange),
                 )?,
                 peer_chain_limit: crate::tls::peer_chain_limit_arg(self.peer_chain_limit)?,
             },
-            hub_name_check: crate::tls::hub_name_check_arg(
-                &keyword("hub_name_check"),
-                self.hub_name_check,
-            )?,
+            hub_name_check: crate::tls::hub_name_check_arg("hub_name_check", self.hub_name_check)?,
             hub_key_pins: crate::tls::hub_key_pins_arg(
-                &keyword("hub_key_pins"),
+                "hub_key_pins",
                 self.hub_key_pins.unwrap_or_default(),
             )?,
         };
         crate::sc_reconnect::hub_options(
-            prefix,
+            "",
             "sc",
             self.reconnect.is_some(),
             self.failover_hub.as_deref(),
@@ -100,36 +91,31 @@ impl ScLinkKeywords<'_> {
         )?;
         // Credential presence first (mirrors hub/client ordering).
         let [ca_cert, client_cert, client_key] = crate::tls::required_sc_credentials(
-            prefix,
+            "",
             Some(self.ca_cert),
             Some(self.client_cert),
             Some(self.client_key),
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
         // VMAC: length is RuntimeError (hub parity), reservation ValueError.
-        let vmac = <[u8; 6]>::try_from(self.vmac).map_err(|_| {
-            PyRuntimeError::new_err(format!("{prefix}vmac must be exactly 6 bytes"))
-        })?;
+        let vmac = <[u8; 6]>::try_from(self.vmac)
+            .map_err(|_| PyRuntimeError::new_err("vmac must be exactly 6 bytes"))?;
         if vmac == [0; 6] || vmac == [0xff; 6] {
-            return Err(PyValueError::new_err(format!(
-                "{prefix}vmac must not be UNKNOWN (all zero) or BROADCAST (all ff)"
-            )));
+            return Err(PyValueError::new_err(
+                "vmac must not be UNKNOWN (all zero) or BROADCAST (all ff)",
+            ));
         }
-        let device_uuid = crate::node::identity::parse_device_uuid(
-            Some(self.device_uuid),
-            true,
-            &keyword("device_uuid"),
-        )?;
+        let device_uuid = crate::node::identity::parse_device_uuid(self.device_uuid, true)?;
         // Heartbeat range without hub I/O (mirrors ScTransport validation).
         let (interval, timeout) = (self.heartbeat_interval_ms, self.heartbeat_timeout_ms);
         if !(3_000..=300_000).contains(&interval) {
             return Err(PyValueError::new_err(format!(
-                "{prefix}heartbeat_interval_ms must be 3000..=300000, got {interval}"
+                "heartbeat_interval_ms must be 3000..=300000, got {interval}"
             )));
         }
         if timeout <= interval {
             return Err(PyValueError::new_err(format!(
-                "{prefix}heartbeat_timeout_ms must exceed interval, got interval={interval} \
+                "heartbeat_timeout_ms must exceed interval, got interval={interval} \
                  timeout={timeout}"
             )));
         }
@@ -223,8 +209,8 @@ impl ScNode {
     }
 }
 
-/// The BACnet/SC link keywords of `BACnetNode.sc`: the shared ones, read as
-/// `ScEndpoint` reads them, the Device's certificate Files, and `port`, what
+/// The BACnet/SC link keywords of `BACnetNode.sc`: the link's own, the
+/// Device's certificate Files, and `port`, what
 /// its server lets peers change of them.
 pub(super) fn sc_link(
     keywords: ScLinkKeywords<'_>,

@@ -383,8 +383,8 @@ impl BACnetServer {
     /// is rebuilt from `members` on each read, one result per member, in
     /// order.
     ///
-    /// `members` takes the `read_property_multiple` spec shape, checked as
-    /// the endpoint owners' `add_group` checks it: a member listing no
+    /// `members` takes the `read_property_multiple` spec shape, checked
+    /// here: a member listing no
     /// properties, or a group's Present_Value, is a ValueError naming its
     /// position and the rule; any property identifier is taken.
     #[pyo3(signature = (instance, name, members=None))]

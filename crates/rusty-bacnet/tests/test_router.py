@@ -11,7 +11,7 @@ import unittest
 import rusty_bacnet as rb
 from test_bip_modes import accepted_registration
 from test_transport_errno import assert_addr_in_use
-from test_endpoint_stub_parity import installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method
+from test_node_stub_parity import installed_stub, runtime_arg_kinds, stub_arg_kinds, stub_classes, stub_method
 
 
 def port(network, **kw):

@@ -43,18 +43,15 @@ and join teardown. Cancelling the close Future leaves shutdown running;
 await stop() again to join it. Drain duration depends on outstanding requests.
 Entry is exclusive; entering an already running or closing client fails.
 
-`await endpoint.client()` on a `BipEndpoint`, `ScEndpoint` or
-`MstpEndpoint` gives a client of this class on the endpoint's link
-(#2617), with every call, on the endpoint's one address. Its endpoint
-starts it: `async with` only enters it, and once stopped it stays
-stopped (ask the endpoint for another). Its `stop()` ends the client
-role alone.
+`node.client` is a client of this class on a `BACnetNode`'s link
+(#2617), with every call, on the node's one address. The node starts and
+stops it: its own `async with` and `stop()` raise RuntimeError.
 
 Cancelling a confirmed call (a task cancelled, `asyncio.wait_for`
 running out) gives its request up and keeps the request's invoke ID out
 of use for one APDU timeout (#3037), even if its frame never went out.
 The client's pool of invoke IDs serves every device: 256, or 192 for a
-client beside an endpoint's server. Cancelling faster than about that
+client beside a node's server. Cancelling faster than about that
 pool per APDU timeout uses it up, and the next request then fails at
 once with a `BacnetError` saying the invoke IDs are exhausted: at the
 default 6 s, from about 30 to 40 cancels a second, as with
@@ -62,8 +59,8 @@ default 6 s, from about 30 to 40 cancels a second, as with
 don't answer. A request left to its own timeout keeps its ID longer
 still, through its retries, but a timeout around each call never frees
 an ID sooner than one APDU timeout after the cancel: to get more
-requests through, set the APDU timeout (`apdu_timeout_ms`, or an
-endpoint's request settings) to what the devices need. Holding IDs per
+requests through, set the APDU timeout (`apdu_timeout_ms`, on
+a node its constructor's) to what the devices need. Holding IDs per
 device instead is #3051.
 
 Usage:
@@ -985,8 +982,8 @@ have (#2826), so it kept the number it held: they named two numbers,
 agreed on a network the client reaches through a router that a
 router on its link answered it routes to, or an answer may have been
 lost. A rise means stations on the link claim different numbers for
-it, or controls come faster than the client takes them. Always zero for an endpoint's client, whose endpoint
-holds the number. RuntimeError before start and after stop.
+it, or controls come faster than the client takes them. Always zero for a node's
+client, whose node holds the number. RuntimeError before start and after stop.
 
 ### BACnetClient.network_reports
 
@@ -1023,10 +1020,12 @@ on (B/IP, B/IPv6, SC or MS/TP), one `IAmArrival` each (#2612),
 from a tap queue of `capacity` frames of every kind (1 to 65536,
 else ValueError). A standalone client sends no I-Am, so nothing is
 left out: an I-Am from its own address (another node using it, or
-one a NAT site reuses) is a record. A client an endpoint's
-`client()` returns follows the endpoint's rule, and is how
-`ScEndpoint` and `MstpEndpoint` give arrivals. RuntimeError before start and after stop;
-a router application client raises ValueError. Stop ends the
+one a NAT site reuses) is a record. On a node's client
+(`node.client`) on B/IP or B/IPv6, the node's own I-Am come back
+to it, from its own address and naming its own device instance, is
+left out and counted in `own_echoes`; another instance from that
+address is a record. RuntimeError before start and after stop; a
+router application client raises ValueError. Stop ends the
 iterator.
 
 ### BACnetClient.discovered_devices
@@ -1965,7 +1964,15 @@ own data only. Observation time is not certificate validation time.
 def read_bdt(self, address: str) -> Awaitable[list[tuple[str, str]]]
 ```
 
-Read a BBMD's Broadcast Distribution Table as `("ip:port", "mask")` rows.
+Read the Broadcast Distribution Table of the BBMD at `address`
+(`"ip"` or `"ip:port"`) as `("ip:port", "mask")` rows. A NAK
+raises BacnetBvlcNakError with its `result_code` (0x0020 from a
+node that is no BBMD), no answer within 3 seconds
+BacnetTimeoutError, and a bad address ValueError before I/O. The same
+read beside one still running is refused; a cancelled read gives its
+request up, so the same read can start again at once. On a node's
+client, a read that the node's `close()` cuts off raises
+BacnetStateError (`not_running`).
 
 ### BACnetClient.write_bdt
 
@@ -1989,7 +1996,9 @@ with `PropertyValue.bdt(rows)` instead (#2710).
 def read_fdt(self, address: str) -> Awaitable[list[FdtEntry]]
 ```
 
-Read a BBMD's Foreign Device Table.
+Read the Foreign Device Table of the BBMD at `address`, with
+the errors of `read_bdt`, whose cancelled reads also free their
+request at once.
 
 ### BACnetClient.delete_fdt_entry
 
@@ -2461,7 +2470,7 @@ Properties:
 
 - `missed: int`: Frames of any kind lost so far, live, as `FrameIterator.missed`. Readable after close.
 - `malformed: int`: Inbound I-Am frames read so far that made no record: parameters that don't decode, or an SC message naming no originating VMAC. `frames()` and `decode_frame` show who sent one and why it failed. A frame whose headers don't decode is not counted: it is not known to hold an I-Am. Readable after close.
-- `own_echoes: int`: The owner's own I-Ams come back to it, read so far and left out: on a `BipEndpoint` and on the client its `client()` returns, those from the endpoint's own address naming its own device instance, whether its broadcast returned or a BBMD sent it back. Always 0 on a standalone `BACnetClient`, which sends no I-Am and leaves nothing out. Readable after close.
+- `own_echoes: int`: The owner's own I-Ams come back to it, read so far and left out: on the client of a node with a Device (`node.client`) on B/IP or B/IPv6, those from the node's own address naming its own device instance, whether its broadcast returned or a BBMD sent it back. Always 0 on a standalone `BACnetClient`, which sends no I-Am and leaves nothing out. Readable after close.
 
 ### IAmArrivalIterator.__aiter__
 

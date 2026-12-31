@@ -1,6 +1,5 @@
 //! `BACnetNode` (#2617, design note §8): one link, a full client and, with
-//! a Device, a full server, built on `bacnet_endpoint::Node` as the
-//! endpoint classes are.
+//! a Device, a full server, built on `bacnet_endpoint::Node`.
 //!
 //! The node owns two Python objects for its whole life: `node.client`, a
 //! `BACnetClient` each start fills with the Rust node's client, and
@@ -31,9 +30,9 @@ use super::keywords::RequestKeywords;
 use super::links::NodeLink;
 use super::running::{NodeStart, Session};
 use super::source_audit::SourceAuditKeywords;
-use super::{Lifecycle, Running, not_running};
+use super::{Lifecycle, Running, node_error, not_running};
 use crate::app_transport::AppTransport;
-use crate::client::{BACnetClient, ClientInner, Owner, SeatSettings};
+use crate::client::{BACnetClient, ClientInner, SeatSettings};
 use crate::errors::to_py_err;
 use crate::server::{BACnetServer, StartPlan, TakenStart};
 
@@ -65,9 +64,9 @@ pub(crate) struct NodeConfig {
 /// `.sc(...)`, `.mstp(...)` or, on a `BACnetRouter`, `.router(...)`.
 #[pyclass(name = "BACnetNode", module = "rusty_bacnet", frozen)]
 pub struct PyBACnetNode {
-    lifecycle: Lifecycle<Running, ()>,
+    lifecycle: Lifecycle<Running>,
     pub(super) config: NodeConfig,
-    client: Arc<Py<BACnetClient>>,
+    client: Py<BACnetClient>,
     client_state: ClientInner,
     seat: SeatSettings,
     /// `None` on a silent node.
@@ -86,7 +85,7 @@ impl PyBACnetNode {
     ) -> PyResult<Self> {
         let lifecycle = Lifecycle::new();
         let transport = config.link.transport();
-        let client = Py::new(py, BACnetClient::seated(transport, Owner::Node))?;
+        let client = Py::new(py, BACnetClient::for_node(transport))?;
         let client_state = client.borrow(py).state();
         let server = match (&config.device, server) {
             (Some(device), Some(settings)) => {
@@ -108,7 +107,7 @@ impl PyBACnetNode {
         Ok(Self {
             lifecycle,
             config,
-            client: Arc::new(client),
+            client,
             client_state,
             seat,
             server,
@@ -135,8 +134,7 @@ impl PyBACnetNode {
         Ok(Prepare {
             config: self.config.clone(),
             plan,
-            client: Arc::clone(&self.client),
-            state: Arc::clone(&self.client_state),
+            client: Arc::clone(&self.client_state),
             seat: self.seat.clone(),
         })
     }
@@ -153,7 +151,7 @@ impl PyBACnetNode {
 fn built_objects(
     identity: &DeviceIdentity,
 ) -> PyResult<Vec<(bacnet_types::enums::ObjectType, u32, String)>> {
-    let db = super::identity::build_database(identity, Vec::new(), None)?;
+    let db = super::identity::build_database(identity, None)?;
     Ok(db
         .into_objects()
         .iter()
@@ -179,8 +177,7 @@ pub(crate) type Served = (
 struct Prepare {
     config: NodeConfig,
     plan: Option<StartPlan>,
-    client: Arc<Py<BACnetClient>>,
-    state: ClientInner,
+    client: ClientInner,
     seat: SeatSettings,
 }
 
@@ -219,7 +216,6 @@ impl Prepare {
             config,
             plan,
             client,
-            state,
             seat,
         } = self;
         config.link.probe()?;
@@ -282,12 +278,11 @@ impl Prepare {
             .sc
             .as_ref()
             .map(|link| link.connection_events());
-        Ok(Running::for_node(
+        Ok(Running::new(
             session,
             NodeStart {
                 server,
                 client,
-                state,
                 settings: seat,
                 first_sc_events,
             },
@@ -330,11 +325,8 @@ fn device_objects(
     device: &NodeDevice,
     taken: &TakenStart,
 ) -> PyResult<Vec<Box<dyn BACnetObject + Send>>> {
-    let mut base = super::identity::build_database(
-        &device.identity,
-        Vec::new(),
-        device.device_storage.as_ref(),
-    )?;
+    let mut base =
+        super::identity::build_database(&device.identity, device.device_storage.as_ref())?;
     if let Some(source) = &device.source_audit {
         source.provision(&device.identity, &mut base)?;
     }
@@ -400,12 +392,6 @@ where
     Box::pin(builder.build()).await
 }
 
-/// What a node's start or close failed with, as
-/// [`owner_error`](super::owner_error) words it.
-fn node_error(error: super::lifecycle::LifecycleError<PyErr>) -> PyErr {
-    super::owner_error("node", error)
-}
-
 #[pymethods]
 impl PyBACnetNode {
     /// Refused: a node is made by its link's constructor,
@@ -448,7 +434,7 @@ impl PyBACnetNode {
         let lifecycle = self.lifecycle.clone();
         crate::py_async::future_into_py(py, async move {
             lifecycle
-                .start(false, move |_| prepare.run())
+                .start(false, move || prepare.run())
                 .await
                 .map_err(node_error)?;
             crate::py_async::attach(|py| Ok(py.None()))
@@ -471,7 +457,7 @@ impl PyBACnetNode {
         let node = slf.unbind();
         crate::py_async::future_into_py(py, async move {
             lifecycle
-                .start(true, move |_| prepare.run())
+                .start(true, move || prepare.run())
                 .await
                 .map_err(node_error)?;
             Ok(node)

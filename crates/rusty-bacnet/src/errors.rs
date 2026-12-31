@@ -228,7 +228,7 @@ pub fn to_py_err(err: Error) -> PyErr {
         // done; `state` names which.
         Error::State(state, _) => state::state_error(err.to_string(), state),
         // The request ended before an answer because the client or its
-        // link stopped under it: its own stop(), the endpoint's close
+        // link stopped under it: its own stop(), its node's close
         // (#2617), or the link stopping or losing its connection after the
         // request went out (#1833). The error's own text says whether it
         // went out, so a write's caller learns it may have been applied.
@@ -298,7 +298,7 @@ pub(crate) fn routing_table_err(err: bacnet_client::client::RoutingTableError) -
         }
         RoutingTableError::InvalidArgument(why) => pyo3::exceptions::PyValueError::new_err(why),
         // The client's dispatch ended at a stop: the client's, its link's
-        // or its endpoint's node's, before or during the query (#2819). A
+        // or its node's, before or during the query (#2819). A
         // routing-table query changes nothing at the router.
         RoutingTableError::ClientStopped => lifecycle_error(
             bacnet_types::error::Lifecycle::Closed,
@@ -699,7 +699,7 @@ mod tests {
     }
 
     /// A request refused before it went out because it needs segments the
-    /// endpoint doesn't send, or the device can't take, raises the base
+    /// client doesn't send, or the device can't take, raises the base
     /// exception with the refusal's text, as a send too long does (#2617).
     #[test]
     fn a_segmentation_refusal_uses_the_existing_base_exception() {

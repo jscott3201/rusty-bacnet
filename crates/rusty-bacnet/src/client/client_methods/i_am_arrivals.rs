@@ -9,9 +9,8 @@ impl BACnetClient {
     /// instances kept, read from a bounded frame-tap queue of `capacity`
     /// frames of every kind. A full queue drops new frames; the next record
     /// reports the gap in `IAmArrival.missed_before`. A standalone client
-    /// sends no I-Am, so nothing from its own address is left out; a client
-    /// seated on an endpoint follows the endpoint's rule, leaving out and
-    /// counting the endpoint's own I-Am come back. Stop ends existing
+    /// sends no I-Am, so nothing from its own address is left out; a node's
+    /// client leaves out and counts the node's own I-Am come back. Stop ends existing
     /// iterators; a restart needs a new subscription. Router application
     /// clients have no link of their own and are refused.
     #[pyo3(signature = (capacity=1024))]
@@ -27,7 +26,7 @@ impl BACnetClient {
             let tap = transport.frame_tap().ok_or_else(|| {
                 PyValueError::new_err("this transport does not support frame observation")
             })?;
-            // Seated on an endpoint: that endpoint's socket and instance.
+            // A node's client: the node's socket and instance.
             let own = inner
                 .own_instance()
                 .and_then(|instance| Some((crate::frames::link_socket(transport)?, instance)));

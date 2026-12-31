@@ -96,8 +96,8 @@ From the CLI, `--ipv6` with `--foreign-bbmd` registers with a B/IPv6 BBMD, given
 | Surface | B/IPv6 support in v{release} |
 |---|---|
 | CLI | `--ipv6` for device commands and the terminal UI (the BBMD commands are B/IP only); VMAC and bracketed targets; foreign-device mode (`--foreign-bbmd`) |
-| Python | Client and server with `transport="ipv6"`; `resolve_vmac`; `add_bip6_network_port`; foreign-device mode (`foreign_device=`); no shared endpoint |
-| Rust | Standalone client and server; foreign-device mode; registered Network Port; a shared endpoint composed over a `Bip6Transport`, with no endpoint builder |
+| Python | Client and server with `transport="ipv6"`; `resolve_vmac`; `add_bip6_network_port`; foreign-device mode (`foreign_device=`); `BACnetNode.ipv6(...)` for one device that serves and asks |
+| Rust | Standalone client and server; foreign-device mode; registered Network Port; a node over a `Bip6Link` |
 | BBMD | None: the stack doesn't act as a B/IPv6 BBMD |
 
 Linux tests on isolated ULA bridges and macOS loopback tests cover multicast intake and unicast and control replies. Windows has compile evidence only. This is bounded transport evidence, not full Annex U conformance or a qualification of your network.

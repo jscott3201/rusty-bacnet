@@ -145,7 +145,7 @@ test('the Python index links every group page, and each group page has its class
   for (const group of groups) {
     assert.match(region, new RegExp(`^## \\[[^\\]]+\\]\\(/rusty-bacnet/reference/python/${group}/\\)$`, 'm'), `python.md links ${group}`);
   }
-  const expect = { client: 'BACnetClient', server: 'BACnetServer', router: 'BACnetRouter', endpoints: 'BipEndpoint', errors: 'BacnetError', enums: 'ObjectType', types: 'ObjectIdentifier' };
+  const expect = { client: 'BACnetClient', server: 'BACnetServer', router: 'BACnetRouter', endpoints: 'BACnetNode', errors: 'BacnetError', enums: 'ObjectType', types: 'ObjectIdentifier' };
   for (const [group, name] of Object.entries(expect)) {
     const { region: page } = await load(`python/${group}`);
     assert.ok(page.includes(`\n## ${name}\n`), `python/${group}.md has ## ${name}`);

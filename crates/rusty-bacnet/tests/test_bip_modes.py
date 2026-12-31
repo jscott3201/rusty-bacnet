@@ -7,7 +7,7 @@ from pathlib import Path
 
 import rusty_bacnet
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, Bbmd, BipEndpoint, ForeignDevice, ObjectIdentifier,
+    BACnetClient, BACnetNode, BACnetServer, Bbmd, ForeignDevice, ObjectIdentifier,
     ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 
@@ -176,7 +176,7 @@ class OptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             BACnetServer(3100, **both)
         with self.assertRaises(ValueError):
-            BipEndpoint(3100, **both)
+            BACnetNode.bip(3100, **both)
         for mode in ({"bbmd": Bbmd()}, {"foreign_device": ForeignDevice("192.0.2.10")}):
             with self.subTest(mode=list(mode)):
                 with self.assertRaises(ValueError):
@@ -186,7 +186,7 @@ class OptionTests(unittest.TestCase):
                 # One mode alone is accepted.
                 BACnetClient(**mode)
                 BACnetServer(3100, **mode)
-                BipEndpoint(3100, **mode)
+                BACnetNode.bip(3100, **mode)
 
 
 class LoopbackTests(unittest.IsolatedAsyncioTestCase):
@@ -285,13 +285,13 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
         await server.start()
         try:
             address = await server.local_address()
-            endpoint = BipEndpoint(3103, interface="127.0.0.1", port=0,
-                                   foreign_device=ForeignDevice(address, ttl=60))
+            endpoint = BACnetNode.bip(3103, interface="127.0.0.1", port=0,
+                                      foreign_device=ForeignDevice(address, ttl=60))
             with self.assertRaises(RuntimeError):
-                await endpoint.foreign_registration()
+                await endpoint.client.foreign_registration()
             async with endpoint:
                 async def refused():
-                    status = await endpoint.foreign_registration()
+                    status = await endpoint.client.foreign_registration()
                     return status if status["refused"] else None
                 status = await eventually(refused, seconds=20)
                 self.assertFalse(status["registered"])

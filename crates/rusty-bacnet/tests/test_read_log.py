@@ -20,11 +20,11 @@ import unittest
 import rusty_bacnet
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BacnetError,
     BacnetLogNotAdvancingError,
     BacnetReadRangeViolationError,
-    BipEndpoint,
     EventType,
     ObjectIdentifier,
     ObjectType,
@@ -151,11 +151,11 @@ class ReadLogLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page["records"], [])
         self.assertEqual(page["next"], pages[-1]["next"])
 
-    async def test_the_endpoint_client_reads_the_same_pages(self) -> None:
-        endpoint = BipEndpoint(device_instance=1_530_001, interface="127.0.0.1", port=0)
+    async def test_the_node_client_reads_the_same_pages(self) -> None:
+        endpoint = BACnetNode.bip(device_instance=1_530_001, interface="127.0.0.1", port=0)
         await endpoint.start()
         try:
-            role = await endpoint.client()
+            role = endpoint.client
             records, _ = await self.read_all(role)
             self.assertEqual(records, self.everything)
         finally:
@@ -339,7 +339,6 @@ class WrappedDeviceTests(unittest.IsolatedAsyncioTestCase):
 
 class ReadLogContractTests(unittest.TestCase):
     def test_client_signatures(self) -> None:
-        # An endpoint's client is a BACnetClient (#2617), so they can't drift.
         parameters = inspect.signature(BACnetClient.read_range).parameters
         self.assertEqual(parameters["reference_time"].kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertEqual(parameters["validation"].default, "strict")

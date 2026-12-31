@@ -30,6 +30,8 @@ mod constructors;
 mod ipv6;
 pub(crate) mod mstp;
 #[cfg(test)]
+mod mstp_options_tests;
+#[cfg(test)]
 mod mstp_tests;
 mod router;
 pub(crate) mod sc;

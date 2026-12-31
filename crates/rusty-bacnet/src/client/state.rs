@@ -34,7 +34,7 @@ impl ClientState {
 
     /// Make the next stop fail with `cause`, as a standalone client's does
     /// when its link won't stop: a seated client's own stop no longer
-    /// fails (#2637), so an endpoint's handling of one is tested this way.
+    /// fails (#2637), so a node's handling of one is tested this way.
     pub(crate) async fn fail_next_stop_for_test(&self, cause: &'static str) {
         self.closing.store(true, Ordering::Release);
         let failing = crate::py_async::in_runtime(|| {
@@ -122,12 +122,9 @@ pub(crate) struct ClientState {
     owner: Owner,
     /// The lookups in flight for routed stations, one per station (#2617).
     pub(super) route_misses: super::routed::StationLookups,
-    /// Why the last stop failed, until a stop is tried again: an endpoint
-    /// asked for a client then says so (#2617).
-    stop_failure: std::sync::Mutex<Option<String>>,
-    /// The device instance of the endpoint this client is seated on, set
-    /// at the seat: its I-Am arrivals leave out that device's own I-Am come
-    /// back, as the endpoint's do (#2612).
+    /// The device instance of the node this client is seated on, set at the
+    /// seat: its I-Am arrivals leave out that device's own I-Am come back
+    /// (#2612).
     own_instance: std::sync::OnceLock<u32>,
 }
 
@@ -138,37 +135,18 @@ pub(crate) enum Owner {
     /// again after its stop.
     #[default]
     Standalone,
-    /// One `await endpoint.client()` handed out: started on the endpoint's
-    /// link, and done once its own `stop()` or the endpoint's close ends it.
-    Endpoint,
     /// `node.client`, one object for the node's life: each start of the
     /// node fills it and each close empties it. Its own `async with` and
     /// `stop()` raise RuntimeError.
     Node,
 }
 
-/// Where a client on an endpoint's link stands, for the endpoint deciding
-/// whether `endpoint.client()` hands it out again (#2617).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Liveness {
-    /// Started: calls go through.
-    Started,
-    /// A stop is admitted or running: the Rust client may still hold the
-    /// endpoint's seat.
-    Stopping,
-    /// The last stop failed, for this reason: the client stays closed to
-    /// calls and may still hold the seat until a stop is tried again.
-    Failed(String),
-    /// Stopped: the Rust client, and with it the seat, is gone.
-    Stopped,
-}
-
 impl ClientState {
-    /// The state of a client on an endpoint's or a node's link (#2617),
-    /// empty until [`Self::seat`] puts the node's full client in it.
-    pub(super) fn seated(owner: Owner) -> Self {
+    /// The state of a node's client (#2617), empty until [`Self::seat`]
+    /// puts the node's full client in it.
+    pub(super) fn for_node() -> Self {
         Self {
-            owner,
+            owner: Owner::Node,
             ..Self::default()
         }
     }
@@ -178,44 +156,19 @@ impl ClientState {
         self.owner
     }
 
-    /// Start this seated state on `core`, the session's full client, with
-    /// the high-level client over it that a standalone one has, under
-    /// `settings`; `false` if the slot is filled or held. `own_instance` is
-    /// the endpoint's or node's device instance, when it has one. For an
-    /// endpoint's new client, whose slot nothing else can reach yet.
-    pub(crate) fn seat(
-        &self,
-        core: CoreClient,
-        own_instance: Option<u32>,
-        settings: &SeatSettings,
-    ) -> bool {
-        match self.client.try_write() {
-            Ok(mut slot) => self.fill(&mut slot, core, own_instance, settings),
-            Err(_) => false,
-        }
-    }
-
-    /// [`seat`](Self::seat) for a node's client, which lives as long as
+    /// Fill a node's client with `core`, the session's full client, and the
+    /// high-level client over it that a standalone one has, under
+    /// `settings`; `false` if the slot is filled. `own_instance` is the
+    /// node's device instance, when it has one. The client lives as long as
     /// the node: a call already made on it holds the slot for a moment, to
-    /// find it empty, and the start waits for it rather than fail. The write
-    /// guard is held for no await. `false` if the slot is filled.
-    pub(crate) async fn seat_waiting(
+    /// find it empty, and the start waits for it rather than fail.
+    pub(crate) async fn seat(
         &self,
         core: CoreClient,
         own_instance: Option<u32>,
         settings: &SeatSettings,
     ) -> bool {
         let mut slot = self.client.write().await;
-        self.fill(&mut slot, core, own_instance, settings)
-    }
-
-    fn fill(
-        &self,
-        slot: &mut Option<Started>,
-        core: CoreClient,
-        own_instance: Option<u32>,
-        settings: &SeatSettings,
-    ) -> bool {
         if slot.is_some() {
             return false;
         }
@@ -239,36 +192,21 @@ impl ClientState {
             .map(|started| started.core.local_mac().to_vec())
     }
 
-    /// The device instance of the endpoint this client is seated on;
+    /// The device instance of the node this client is seated on;
     /// `None` for a standalone client, which sends no I-Am.
     pub(crate) fn own_instance(&self) -> Option<u32> {
         self.own_instance.get().copied()
     }
 
-    /// Record why the last stop failed, or that a new stop is under way.
-    fn set_stop_failure(&self, failure: Option<String>) {
-        *self.stop_failure.locked() = failure;
-    }
-
-    /// Where this client stands; see [`Liveness`]. Sends nothing and waits
-    /// for nothing.
-    pub(crate) fn liveness(&self) -> Liveness {
-        if self.closing.load(Ordering::Acquire) {
-            let failure = self.stop_failure.locked().clone();
-            return failure.map_or(Liveness::Stopping, Liveness::Failed);
-        }
-        match self.client.try_read() {
-            Ok(slot) if slot.is_some() => Liveness::Started,
-            Ok(_) => Liveness::Stopped,
-            // A writer holds or awaits the slot: a stop has begun.
-            Err(_) => Liveness::Stopping,
-        }
+    /// Whether a stop is under way, or failed and awaits another: the
+    /// client is closed to calls and still holds the Rust client.
+    pub(crate) fn stop_unfinished(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 }
 
 /// The high-level settings a seated client starts with: the `BACnetClient`
-/// keywords that aren't about its link (#2617). An endpoint's client takes
-/// the defaults; a node's, its constructor's keywords.
+/// keywords that aren't about its link (#2617), from its node's constructor.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SeatSettings {
     pub(crate) write_policy: bacnet_ops::WritePolicy,
@@ -408,14 +346,8 @@ async fn admitted<G>(inner: &ClientInner, guard: impl Future<Output = G>) -> PyR
     }
 }
 
-fn not_started(inner: &ClientInner) -> pyo3::PyErr {
+pub(super) fn not_started(inner: &ClientInner) -> pyo3::PyErr {
     match inner.owner {
-        // Its endpoint started it; once stopped it is done (#2617).
-        Owner::Endpoint => lifecycle_error(
-            Lifecycle::Closed,
-            "this client ran on an endpoint and is stopped, or its endpoint is: ask the \
-             running endpoint for another with 'await endpoint.client()'",
-        ),
         // The node fills it at each start (#2617).
         Owner::Node => lifecycle_error(
             Lifecycle::NotRunning,
@@ -464,8 +396,8 @@ pub(super) async fn starting(
 /// Close admission, drain read leases, then join native teardown. The retained
 /// task survives cancellation of its Python waiter, including while core stop
 /// temporarily owns lower-layer joins. A later close joins that same task.
-/// An endpoint ends the client on its link this way too (#2617): dropping
-/// the Rust client frees the endpoint's seat.
+/// A node ends its client this way too (#2617): dropping the Rust client
+/// frees the node's seat.
 pub(crate) async fn close(inner: ClientInner) -> PyResult<()> {
     let mut shutdown = inner.shutdown.lock().await;
     if shutdown.is_none() {
@@ -476,8 +408,6 @@ pub(crate) async fn close(inner: ClientInner) -> PyResult<()> {
         inner.frames.close();
         // Watches' iterators end now; their hubs end once the leases drain.
         inner.close_watch_streams();
-        // This try is a new one: an earlier failure no longer stands.
-        inner.set_stop_failure(None);
         let state = Arc::clone(&inner);
         *shutdown = Some(tokio::spawn(stop_native(state)));
     }
@@ -489,17 +419,10 @@ pub(crate) async fn close(inner: ClientInner) -> PyResult<()> {
             inner.closing.store(false, Ordering::Release);
             Ok(())
         }
-        // stop_native records its failure itself, waiter or not; this
-        // covers a shutdown task that isn't one.
-        Ok(Err(error)) => {
-            inner.set_stop_failure(Some(error.to_string()));
-            Err(to_py_err(error))
-        }
-        Err(error) => {
-            let message = format!("client shutdown task failed: {error}");
-            inner.set_stop_failure(Some(message.clone()));
-            Err(PyRuntimeError::new_err(message))
-        }
+        Ok(Err(error)) => Err(to_py_err(error)),
+        Err(error) => Err(PyRuntimeError::new_err(format!(
+            "client shutdown task failed: {error}"
+        ))),
     }
 }
 
@@ -515,13 +438,8 @@ async fn stop_native(state: ClientInner) -> Result<(), Error> {
     let high = client.as_ref().and_then(|started| started.high.clone());
     state.end_watches(super::watches::END_WAIT, high).await;
     state.drop_handles();
-    if let Some(started) = client.as_mut()
-        && let Err(error) = started.stop().await
-    {
-        // Recorded here, so a stop() whose waiter was cancelled still
-        // leaves the cause for an endpoint asked for a client (#2617).
-        state.set_stop_failure(Some(error.to_string()));
-        return Err(error);
+    if let Some(started) = client.as_mut() {
+        started.stop().await?;
     }
     *client = None;
     // A receiver nobody took ends with the client; a restart subscribes anew.
