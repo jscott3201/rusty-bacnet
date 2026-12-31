@@ -161,10 +161,12 @@ impl Answers {
         self.leave_out();
     }
 
-    /// Device `instance`, which no answer named, doesn't give it.
+    /// Device `instance`, which no answer named, doesn't give it: that has it
+    /// read no more within the hour, for a cue or as it was due.
     pub(super) fn refused_by(&mut self, instance: u32) {
         self.lost = 0;
         self.absent = Some((instance, Instant::now() + REMEMBERED_FOR));
+        self.again(REMEMBERED_FOR);
     }
 
     pub(super) fn leave_out(&mut self) {

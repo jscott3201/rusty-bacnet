@@ -189,3 +189,28 @@ by_case!(a_lost_poll_with_the_question_silences_none in LOST:
     hourly_checked,
     hourly_both,
 );
+
+/// Each poll that asks the question is lost, and the device has no such property
+/// either. Whatever says that it restarted, it is still asked alone once an hour
+/// and no more.
+#[tokio::test(start_paused = true)]
+async fn lost_polls_have_the_property_asked_no_more_often() {
+    for way in Way::ALL {
+        let unit = Unit::new(N).with(|unit| (unit.unnamed, unit.steady) = (true, true));
+        let bench = Bench::start(vec![unit], Some(N), way.options()).await;
+        bench.renews_together();
+        bench.meets(|world, asks| !world.timed || asks.is_time());
+        let from = Instant::now();
+        let mut told = Told::new(&bench, By::Address, 2);
+        for _ in 0..50 {
+            bench.announce(N);
+            told.after(360).await;
+        }
+        let reads = alone(&bench, from);
+        let hours = reads.windows(2).map(|two| two[1] - two[0]);
+        let hourly = hours.clone().all(|apart| apart >= HOUR - 1);
+        assert!(hourly && reads.len() >= 4, "{way:?}: {reads:?}");
+        drop(told);
+        bench.stop().await;
+    }
+}
