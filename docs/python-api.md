@@ -1340,18 +1340,10 @@ count from 1 in the order the router was given its ports, so a port's is its
 `local_address()` is the first router port's `"ip:port"`; `router.ports()` has
 the others.
 
-Two limits of a Device on a router, both tracked in
-[#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975):
-
-- **Network_Number can be read but not written.** A write to it on one of the
-  router's Network Port objects is answered with WRITE_ACCESS_DENIED. Set the
-  number in the program, on the router port and on its object.
-- **Leave `port_filter=` unset on a Notification Forwarder.** Every
-  notification it receives counts as having come by port 0, whichever router
-  port it came by. A `port_filter` that names the router's real Port IDs
-  therefore forwards nothing, and the sender of a confirmed notification still
-  gets its acknowledgement. Without one, notifications from every network are
-  forwarded.
+One limit holds for a Device on a router today: Network_Number of its Network
+Port objects is read-only. A write is answered with WRITE_ACCESS_DENIED, so
+renumber a network in the router's configuration
+([#2975](https://github.com/jscott3201/rusty-bacnet/issues/2975)).
 
 The client sends every request through the router's table, so it names each
 device by its network, as a routed device, even on a directly attached
@@ -5837,9 +5829,7 @@ station 255, or a gateway's virtual network that numbers stations with two
 octets starting `0x00` or `0xFF`, can't take confirmed ones here.
 `port_filter` serves Port_Filter as
 `(port_id, enabled)` pairs, one per network port; the server receives through
-Port_ID 0, and without `port_filter` the property is absent. Leave it unset on
-a router's Device, where port 0 stands for every router port (see
-[A node on the router](#a-node-on-the-router)). Clients can still
+Port_ID 0, and without `port_filter` the property is absent. Clients can still
 change both lists over the network, within the limits Port_Filter's writes
 allow. With `storage_path`, a Recipient_List a client wrote, once saved, wins
 over `recipients`; until a write sets the list, `recipients` applies at every
