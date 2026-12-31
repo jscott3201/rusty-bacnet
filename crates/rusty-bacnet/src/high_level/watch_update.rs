@@ -603,18 +603,18 @@ impl PyWatchMove {
 /// one it read before. Frozen; refuses `copy` and `pickle`.
 ///
 /// Not every restart is told. A device whose points are all subscribed isn't
-/// polled, and one that takes no ReadPropertyMultiple isn't asked by its polls:
+/// polled, and the polls of one that takes no ReadPropertyMultiple don't ask:
 /// such a device is asked only after it announced itself or sent a restart
 /// notification, or after `Watch.read_again`. So is one that doesn't say which
-/// device it is, in a watch without its `instance`, and that up to an hour
-/// later. A device whose polls fit only without its restart time is asked for
-/// it once an hour, so its restarts are told up to an hour late, and two in
-/// that hour as one. A device without that property, or without a clock that
-/// moves, tells of none. One whose restart time moves by itself, as it works it
-/// out anew for each answer, is taken to have restarted at the first four such
-/// changes, and tells of nothing after them until the time stays the same. A
-/// device that corrects its restart time once its clock was set tells of one
-/// too many.
+/// device it is, in a watch without its `instance`. A device whose polls fit
+/// only without its restart time is asked for it once an hour, so its restarts
+/// are told up to an hour late, and two in that hour as one. A device without
+/// that property, or without a clock that moves, tells of none. One whose
+/// restart time moves by itself, as it works it out anew for each answer, is
+/// taken to have restarted at the first four such changes, and tells of nothing
+/// after them until the time stays the same. A device that corrects its restart
+/// time once its clock was set tells of one too many, and two units with the
+/// same instance at one address tell of one with each change between them.
 #[pyclass(name = "WatchRestart", module = "rusty_bacnet", frozen)]
 pub(crate) struct PyWatchRestart {
     count: u64,
