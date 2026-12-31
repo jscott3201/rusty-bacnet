@@ -163,11 +163,8 @@ asyncio.run(main())
 - Each start of the router makes one port, for one node or one client. Once it is taken, another start on it raises `RuntimeError`, also when the first one failed or its node has closed: restart the router, with `close()` and `start()`. Close the node before the router, as `async with router, node` does.
 - `BACnetNode.router(router, silent=True)` runs no device and answers no Who-Is. `BACnetClient.router(router)` is a client alone on the port.
 
-:::caution[Known limits of a device on a router]
-Both are tracked in [issue #2975](https://github.com/jscott3201/rusty-bacnet/issues/2975), and hold for a device on a router in Rust too:
-
-- **Network_Number can be read but not written.** A write to it on one of the router's Network Port objects is refused with WRITE_ACCESS_DENIED. Set the number where you create the router port and its object.
-- **Leave Port_Filter unset on a Notification Forwarder.** The server takes every notification it receives as coming in by port 0, whichever router port it came by, so only an entry for port 0 decides, for every network. With entries that name the router's own Port IDs (1, 2 and so on) the forwarder sends nothing on, and a confirmed notification is still acknowledged, so its sender doesn't see that. Without a Port_Filter it forwards what arrives by any port.
+:::caution[Known limit of a device on a router]
+On a device that routes, Network_Number of its Network Port objects is read-only: a write is answered with WRITE_ACCESS_DENIED. Renumber a network in the router's configuration instead. This is tracked in [issue #2975](https://github.com/jscott3201/rusty-bacnet/issues/2975).
 :::
 
 ## Read the contracts
