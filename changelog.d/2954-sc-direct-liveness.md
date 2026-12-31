@@ -1,7 +1,6 @@
 ---
-section: Security
+section: Changed
 ---
-- **Wire:** A direct BACnet/SC listener asks a peer it has written to and
-  not heard from since, at half the idle bound or at the first write after
-  that: it sends a Heartbeat-Request and a WebSocket Ping, and a peer that
+- **Wire:** A direct BACnet/SC listener sends a quiet peer it has written to a
+  Heartbeat-Request and a WebSocket Ping, at half the idle bound; a peer that
   answers either stays connected (#2954).

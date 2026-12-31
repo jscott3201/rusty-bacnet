@@ -1,5 +1,6 @@
 ---
 section: Security
 ---
-- On Windows, MCP is no longer served from a profile workspace whose access list lets another user read or change the
-  files made in it through an inherit-only entry. Such an entry was skipped, while a direct one was refused (#2969).
+- On Windows, MCP was served from a profile workspace whose access list let
+  another user read or change new files in it through an inherit-only entry.
+  Such a workspace is now refused, as one with a direct entry was (#2969).

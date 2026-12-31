@@ -1,5 +1,6 @@
 ---
 section: Fixed
 ---
-- MCP's `bacnet_write` refuses a `reason` longer than the 200 characters its schema gives, before anything is read or
-  the client is asked; it took any length into the audit log before (#2969).
+- **MCP:** `bacnet_write` refuses a `reason` over 200 characters, and
+  `bacnet_revert` more than 100 `entries`, as their schemas say, before
+  anything is read or asked (#2969).
