@@ -165,13 +165,21 @@ pub struct Moved {
 /// The hub finds a restart only when it asks: after the device's I-Am or
 /// restart notification, for a call of
 /// [`read_again`](super::WatchControl::read_again), and in its polls and check
-/// reads, if the device takes ReadPropertyMultiple and gives the time in it. So
-/// where every point of a device is subscribed, a restart that it doesn't
-/// announce isn't found until such a call, though the points are subscribed
-/// again at their renewal. [`check_every`](super::WatchSettings::check_every)
-/// finds it too, but not for a device that takes no ReadPropertyMultiple. With
-/// every point of such a device polled the hub knows no time to compare with
-/// until the first of these cues: that one only teaches it.
+/// reads, if the device takes ReadPropertyMultiple and gives the time in it,
+/// and says which device it is when asked or has its instance named by the
+/// points ([`Binding::Exactly`](super::Binding::Exactly)). So where every point
+/// of a device is subscribed, a restart that it doesn't announce isn't found
+/// until such a call, though the points are subscribed again at their renewal.
+/// [`check_every`](super::WatchSettings::check_every) finds it too, but not for
+/// a device whose polls don't ask. With every point of such a device polled the
+/// hub knows no time to compare with until the first of these cues: that one
+/// only teaches it.
+///
+/// A device that takes ReadPropertyMultiple but refuses to say which device it
+/// is, watched by its address alone, refuses the time in the same request. For
+/// an hour after that no cue has it read, so a restart that it announces may be
+/// told up to an hour late. That is so once any of its points is polled or
+/// checked, or `read_again` was called.
 ///
 /// A device whose first request of a poll fits only without the time is asked
 /// for it once an hour, and for no cue. So its restarts are told up to an hour

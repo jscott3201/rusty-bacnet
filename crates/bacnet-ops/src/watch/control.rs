@@ -541,11 +541,12 @@ impl WatchControl {
     /// device gives it there. If not, a call is a cue as an I-Am is: the time
     /// is read alone once the wait since the last such read is over, 60 s at
     /// first and longer while the time stays the same, up to the lifetime. But
-    /// a device that answered the time with an error is asked once an hour, and
-    /// no call has it asked sooner. So is any device whose request fits only
-    /// without the time: it finds the request with it too large, or fails it,
-    /// but answers the same without it, or it left such requests unanswered
-    /// (two in a row, or one if it never gave the time in a poll).
+    /// a device is asked once an hour, and no call has it asked sooner, if it
+    /// answered the time with an error, if it fails a request that has the time
+    /// in it or finds it too large, but answers the same without it, or if it
+    /// left two requests for the time in a row unanswered, whether they had
+    /// other values in them or not. One that had is enough if the device never
+    /// gave the time in a poll.
     ///
     /// Hubs of one client share nothing of what they find: if another hub, or
     /// anything else, saw the device restart, call this here for a watch that

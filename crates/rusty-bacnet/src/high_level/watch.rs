@@ -751,13 +751,14 @@ impl PyWatch {
     /// subscribes, didn't. A device that doesn't give its restart time in the
     /// same request is asked for it alone, once the wait since the last such
     /// read is over: 60 s at first, and longer while the time stays the same,
-    /// up to the lifetime. One that answered the time with an error is asked
-    /// once an hour, and no call has it asked sooner. So is any device whose
-    /// request fits only without the time: it finds the request with it too
-    /// large, or fails it, but answers the same without it, or it left such
-    /// requests unanswered (two in a row, or one if it never gave the time with
-    /// other values). Raised when the call is made: TypeError or ValueError for
-    /// a bad argument, RuntimeError once the watch has ended.
+    /// up to the lifetime. But a device is asked once an hour, and no call has
+    /// it asked sooner, if it answered the time with an error, if it fails a
+    /// request that has the time in it or finds it too large, but answers the
+    /// same without it, or if it left two requests for the time in a row
+    /// unanswered, whether they had other values in them or not. One that had
+    /// is enough if the device never gave the time with other values. Raised
+    /// when the call is made: TypeError or ValueError for a bad argument,
+    /// RuntimeError once the watch has ended.
     #[pyo3(signature = (points=None))]
     fn read_again<'py>(
         &self,

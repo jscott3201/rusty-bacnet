@@ -952,12 +952,13 @@ another watch with other settings found it and this one, which only
 subscribes, didn't. A device that doesn't give its restart time in
 the same request is asked for it alone, once the wait since the last
 such read is over: 60 s at first, and longer while the time stays
-the same, up to the lifetime. One that answered the time with an
-error is asked once an hour, and no call has it asked sooner. So is
-any device whose request fits only without the time: it finds the
-request with it too large, or fails it, but answers the same without
-it, or it left such requests unanswered (two in a row, or one if it
-never gave the time with other values). Raised: `TypeError` or
+the same, up to the lifetime. But a device is asked once an hour,
+and no call has it asked sooner, if it answered the time with an
+error, if it fails a request that has the time in it or finds it too
+large, but answers the same without it, or if it left two requests
+for the time in a row unanswered, whether they had other values in
+them or not. One that had is enough if the device never gave the
+time with other values. Raised: `TypeError` or
 `ValueError` for a bad argument, `BacnetStateError` (`state`
 `"closed"`, also a `RuntimeError`) once the watch has ended.
 
@@ -1081,7 +1082,9 @@ the one it read before. Frozen; refuses `copy` and `pickle`.
 Not every restart is told. A device whose points are all subscribed isn't
 polled, and one that takes no ReadPropertyMultiple isn't asked by its
 polls: such a device is asked only after it announced itself or sent a
-restart notification, or after `Watch.read_again`. A device whose polls
+restart notification, or after `Watch.read_again`. So is one that
+doesn't say which device it is, in a watch without its `instance`, and
+that up to an hour later. A device whose polls
 fit only without its restart time is asked for it once an hour, so its
 restarts are told up to an hour late, and two in that hour as one. A
 device without that property, or without a clock that moves, tells of
