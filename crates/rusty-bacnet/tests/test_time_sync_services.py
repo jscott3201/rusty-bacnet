@@ -14,7 +14,7 @@ nothing sets it afterwards, so a read has no change to follow.
 import unittest
 
 from rusty_bacnet import BACnetNode, BACnetServer
-from test_endpoint_cov import Subscriber
+from test_node_cov import Subscriber
 
 INSTANCE = 2617
 READ_PROPERTY, READ_PROPERTY_MULTIPLE = 12, 14

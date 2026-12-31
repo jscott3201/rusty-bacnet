@@ -13,7 +13,7 @@ import unittest
 
 import rusty_bacnet as rb
 from bvll_peer import RawPeer, bvll
-from test_endpoint_routed import answer, finish, request_of
+from test_node_routed import answer, finish, request_of
 
 O = rb.ObjectType
 P = rb.PropertyIdentifier

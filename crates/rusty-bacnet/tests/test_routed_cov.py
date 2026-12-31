@@ -22,7 +22,7 @@ import unittest
 import rusty_bacnet as rb
 from bvll_peer import RawPeer, bvll, mac
 from test_bip_modes import accepted_registration
-from test_endpoint_routed import finish, i_am, request_of
+from test_node_routed import finish, i_am, request_of
 
 O = rb.ObjectType
 AI_1 = rb.ObjectIdentifier(O.ANALOG_INPUT, 1)

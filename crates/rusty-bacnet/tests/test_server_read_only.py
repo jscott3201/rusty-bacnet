@@ -15,7 +15,7 @@ import unittest
 from rusty_bacnet import (
     BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue,
 )
-from test_endpoint_cov import BODIES, DENIED, NOTIFIED_AS, Subscriber, notification, real
+from test_node_cov import BODIES, DENIED, NOTIFIED_AS, Subscriber, notification, real
 from test_time_sync_policy import (
     TIME_SYNCHRONIZATION, UTC, UTC_TIME_SYNCHRONIZATION, time_sync_frame, udp_socket,
 )

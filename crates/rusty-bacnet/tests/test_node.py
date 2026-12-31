@@ -17,8 +17,8 @@ import unittest
 
 import rusty_bacnet as rb
 from rusty_bacnet import BACnetNode, ObjectIdentifier, ObjectType, PropertyIdentifier
-from test_endpoint_cov import DENIED, Subscriber
-from test_endpoint_server import REQUESTS, WRITE_PROPERTY
+from test_node_cov import DENIED, Subscriber
+from test_node_server import REQUESTS, WRITE_PROPERTY
 from test_node_stub_parity import installed_stub, stub_classes
 from test_time_sync_policy import (
     TIME_SYNCHRONIZATION, UTC, UTC_TIME_SYNCHRONIZATION, time_sync_frame, udp_socket,

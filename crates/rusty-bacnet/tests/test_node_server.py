@@ -16,7 +16,7 @@ from rusty_bacnet import (
     BACnetClient, BACnetNode, BACnetServer, ObjectIdentifier, ObjectType,
     PropertyIdentifier, PropertyValue,
 )
-from test_endpoint_cov import DENIED, Subscriber
+from test_node_cov import DENIED, Subscriber
 from test_time_sync_policy import (
     TIME_SYNCHRONIZATION, UTC, UTC_TIME_SYNCHRONIZATION, time_sync_frame, udp_socket,
 )
