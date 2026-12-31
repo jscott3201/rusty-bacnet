@@ -195,6 +195,13 @@ pub(crate) async fn send<T: TransportPort + 'static>(
             refusal.audit = desk.try_record(&caller, "write", fields).await.err();
             return Err(Box::new(refusal));
         }
+        Err(Unplanned::Unrecordable { preview, why }) => {
+            let message = format!("{command} was refused: {why}; nothing was sent");
+            let mut refusal = blocked(command, message);
+            let unsent = desk.not_sent(&caller, &preview, &why).await;
+            refusal.audit = unsent.into_iter().find_map(|write| write.audit);
+            return Err(Box::new(refusal));
+        }
     };
     let refusal = desk.write_refusal(&caller, &preview, workspace.dangerous);
     let (Gate::Allowed(tier), None) = (&preview.gate, &refusal) else {

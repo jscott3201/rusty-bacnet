@@ -122,31 +122,182 @@ async fn a_write_the_ledger_could_not_load_again_is_not_sent() {
     }
 }
 
-/// A ledger holding as many changes as it keeps records no new one: the
-/// write is refused before it is sent, and the ledger stays as it was.
-#[tokio::test(start_paused = true)]
-async fn a_full_ledger_records_no_new_write() {
-    let dir = tempfile::tempdir().unwrap();
-    let entries: Vec<serde_json::Value> = (1..=MAX_ENTRIES as u64)
+/// A ledger file of `count` entries, each at its own analog output, the
+/// last one's id and sequence number as given.
+fn held(count: u64, last: (u64, u64)) -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = (1..=count)
         .map(|id| {
             let mut entry = commanded(12);
-            entry["id"] = json!(id);
             entry["instance"] = json!(1_000 + id);
+            (entry["id"], entry["seq"]) = if id == count {
+                (json!(last.0), json!(last.1))
+            } else {
+                (json!(id), json!(1))
+            };
             entry
         })
         .collect();
-    let file = json!({ "version": VERSION, "entries": entries });
-    std::fs::write(dir.path().join(FILE), file.to_string()).unwrap();
+    json!({ "version": VERSION, "entries": entries })
+}
+
+/// The desk of `writer` over `file`, in `dir`.
+fn over(dir: &std::path::Path, file: &serde_json::Value, writer: Origin) -> Desk {
+    std::fs::write(dir.join(FILE), file.to_string()).unwrap();
+    let desk = Desk::open(Some(dir), context(), writer);
+    assert_eq!(desk.missing(), None);
+    desk
+}
+
+/// Whatever the save would refuse is refused when the write is planned,
+/// before anyone could be asked, saying why (#3332): nothing is sent but
+/// the reads, and the ledger is left as it was.
+#[tokio::test(start_paused = true)]
+async fn what_the_ledger_could_not_record_is_refused_when_planned() {
+    type Edit = fn(&mut WriteSpec);
+    let most = MAX_ENTRIES as u64;
+    let id = (1_u64 << 53) - 1;
+    let same: Edit = |_| {};
+    // Nine values of 1 MiB, each twice its size in hex: within what loads,
+    // past what a save that records may leave.
+    let mut large = held(9, (9, 1));
+    let mut value = bytes::BytesMut::new();
+    let megabyte = PropertyValue::OctetString(vec![0x55; 1 << 20]);
+    encode_property_value(&mut value, &megabyte).unwrap();
+    let hex: String = value.iter().map(|byte| format!("{byte:02X}")).collect();
+    for entry in large["entries"].as_array_mut().unwrap() {
+        entry["written"]["bytes"] = json!(hex);
+    }
+    let special = "can't be written";
+    let tui = Origin::tui;
+    let cases: [(&str, serde_json::Value, Origin, Edit); 10] = [
+        (special, held(1, (1, 1)), tui(), |s| {
+            s.property = PropertyIdentifier::ALL;
+        }),
+        (special, held(1, (1, 1)), tui(), |s| {
+            s.property = PropertyIdentifier::REQUIRED;
+        }),
+        (special, held(1, (1, 1)), tui(), |s| {
+            s.property = PropertyIdentifier::OPTIONAL;
+        }),
+        ("array index is 4294967295", held(1, (1, 1)), tui(), |s| {
+            (s.property, s.index) = (PropertyIdentifier::STATE_TEXT, Some(u32::MAX));
+        }),
+        ("instance is past 4194303", held(1, (1, 1)), tui(), |s| {
+            s.device = 4_194_304;
+        }),
+        ("at most 10000", held(most, (most, 1)), tui(), same),
+        ("its id is 0 or past", held(1, (id, 1)), tui(), same),
+        ("sequence number is past", held(1, (1, id)), tui(), same),
+        ("more than 16777216", large, tui(), same),
+        ("breaks the rule", held(1, (1, 1)), Origin::cli(""), same),
+    ];
+    for (says, file, writer, edit) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = lab().await;
+        let desk = over(dir.path(), &file, writer);
+        let before = std::fs::read(dir.path().join(FILE)).unwrap();
+        let held = desk.entries();
+        let mut spec = spec(at(&A));
+        edit(&mut spec);
+        if spec.property != PropertyIdentifier::PRESENT_VALUE {
+            (spec.value, spec.priority) = (Some("\"x\"".into()), None);
+        }
+        let planned = desk
+            .prepare(&lab.client, &lab.rate, &Armed, &[spec], false, false)
+            .await;
+        let Err(Unplanned::Unrecordable { preview, why }) = planned else {
+            panic!("{says}: {planned:?}");
+        };
+        assert!(why.contains(says), "{says}: {why}");
+        assert_eq!(preview.items.len(), 1);
+        assert!(no_write(&lab), "{says}");
+        assert_eq!(desk.entries(), held, "{says}");
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
+    }
+}
+
+/// One write of a batch that the ledger couldn't record refuses them all,
+/// as the save does.
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_one_write_it_cannot_record_is_refused_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let lab = lab().await;
+    let desk = over(dir.path(), &held(1, (1, 1)), Origin::tui());
+    let good = spec(at(&A));
+    let bad = WriteSpec {
+        property: PropertyIdentifier::ALL,
+        value: Some("\"x\"".into()),
+        priority: None,
+        ..good.clone()
+    };
+    let planned = desk
+        .prepare(&lab.client, &lab.rate, &Armed, &[good, bad], true, false)
+        .await;
+    let Err(Unplanned::Unrecordable { preview, why }) = planned else {
+        panic!("{planned:?}");
+    };
+    assert_eq!(preview.items.len(), 2);
+    assert!(why.contains("can't be written"), "{why}");
+    assert!(no_write(&lab));
+}
+
+/// A change that is blocked, or for a person only, gets that refusal even
+/// when the ledger couldn't record it either: the plan comes back for the
+/// front end to refuse.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_or_person_only_change_keeps_its_own_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let lab = lab().await;
+    let most = MAX_ENTRIES as u64;
+    let desk = over(dir.path(), &held(most, (most, 1)), Origin::tui());
+    let blocked = WriteSpec {
+        priority: Some(6),
+        ..spec(at(&A))
+    };
+    let preview = desk
+        .prepare(&lab.client, &lab.rate, &Armed, &[blocked], false, false)
+        .await
+        .unwrap();
+    assert!(matches!(preview.gate, Gate::Blocked(_)), "{preview:?}");
+    let person_only = WriteSpec {
+        object: ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap(),
+        property: PropertyIdentifier::COMMAND,
+        value: Some("7".into()),
+        priority: None,
+        ..spec(at(&A))
+    };
+    let preview = desk
+        .prepare(&lab.client, &lab.rate, &Armed, &[person_only], false, false)
+        .await
+        .unwrap();
+    assert!(preview.person_only().is_some(), "{preview:?}");
+}
+
+/// A ledger that filled up while the person read the preview refuses the
+/// write at the save, for that reason and not as a target that changed:
+/// nothing is sent, and the ledger stays as it was.
+#[tokio::test(start_paused = true)]
+async fn a_ledger_full_since_the_preview_refuses_at_the_save() {
+    let dir = tempfile::tempdir().unwrap();
     let lab = lab().await;
     lab.client.add_device(DEVICE, &A).await.unwrap();
-    let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
-    let held = desk.entries();
+    let most = MAX_ENTRIES as u64;
+    let mut desk = over(dir.path(), &held(most - 1, (most - 1, 1)), Origin::tui());
     let specs = [spec(at(&A))];
     let preview = desk
         .prepare(&lab.client, &lab.rate, &Armed, &specs, false, false)
         .await
         .unwrap();
-    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    let mut other = preview.items[0].clone();
+    other.spec.object = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 2).unwrap();
+    let ledger = desk.ledger.as_mut().unwrap();
+    ledger.begin(&other, "r", "t", Default::default(), &Origin::tui());
+    ledger.save().unwrap();
+    let held = desk.entries();
+    assert_eq!(held.len(), MAX_ENTRIES);
+    let done = desk
+        .execute(&lab.client, &lab.rate, &Armed, &preview, false)
+        .await;
     let Outcome::NotSent(why) = &done[0].outcome else {
         panic!("{done:?}");
     };

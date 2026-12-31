@@ -143,6 +143,18 @@ pub fn item_json(item: &Planned) -> Value {
     })
 }
 
+/// The audit fields of `item`, one write of `preview`: [`item_json`], its
+/// service and the change's tier, and its `outcome` once it has one.
+pub fn write_json(preview: &Preview, item: &Planned, outcome: Option<&Outcome>) -> Value {
+    let mut fields = item_json(item);
+    fields["service"] = json!(preview.service());
+    fields["tier"] = json!(preview.gate.name());
+    if let Some(outcome) = outcome {
+        fields["outcome"] = outcome.json();
+    }
+    fields
+}
+
 /// The audit fields of `entry`'s revert, its outcome apart.
 pub(super) fn revert_json(entry: &Entry) -> Value {
     json!({

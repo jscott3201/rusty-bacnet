@@ -249,21 +249,16 @@ fn a_missing_ledger_is_none_yet_only_under_a_directory() {
     assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory, "{error}");
 }
 
-/// The ranges' edges: the largest device instance, property and array
-/// index short of 4294967295 load; one more is refused.
+/// The ranges' edges: the largest device instance and array index short of
+/// 4294967295 load; one more is refused.
 #[test]
 fn the_ranges_end_where_the_identifiers_do() {
     type Edit = fn(&mut Value);
-    let edges: [(Edit, Edit, Fault); 3] = [
+    let edges: [(Edit, Edit, Fault); 2] = [
         (
             |e| e["device"] = json!(4_194_303),
             |e| e["device"] = json!(4_194_304),
             Fault::Device,
-        ),
-        (
-            |e| e["property"] = json!(4_194_303),
-            |e| e["property"] = json!(4_194_304),
-            Fault::Property,
         ),
         (
             |e| e["index"] = json!(u32::MAX - 1),
@@ -283,6 +278,90 @@ fn the_ranges_end_where_the_identifiers_do() {
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// Every property identifier is taken on load and on save, past the 22
+/// bits of an instance too (#3332), but the three that name a set of
+/// properties to read.
+#[test]
+fn every_property_but_the_three_special_ones_is_taken() {
+    use PropertyIdentifier as P;
+    let cases = [
+        (P::ALL.to_raw(), false),
+        (P::REQUIRED.to_raw(), false),
+        (P::OPTIONAL.to_raw(), false),
+        (4_194_303, true),
+        (4_194_304, true),
+        (u32::MAX, true),
+    ];
+    for (property, taken) in cases {
+        let mut file = saved();
+        file["entries"][2]["property"] = json!(property);
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = Ledger::open(dir.path()).unwrap();
+        let mut write = state_text(None, &["A"], Some(&["S1"]));
+        write.spec.property = P::from_raw(property);
+        ledger.begin(&write, "r", "t", Place::default(), &Origin::tui());
+        let stored = ledger.save();
+        if taken {
+            assert!(loads(&file), "{property}");
+            stored.unwrap();
+            let read = Ledger::open(dir.path()).unwrap();
+            assert_eq!(read.entries()[0].property, property);
+        } else {
+            match refused(&file) {
+                Refusal::Entry { fault, .. } => assert_eq!(fault, Fault::Property),
+                other => panic!("{other:?}"),
+            }
+            let why = stored.unwrap_err();
+            assert!(why.contains("which can't be written"), "{why}");
+        }
+    }
+}
+
+/// A Color object's Default_Color (4194330), whose value is two REALs, is
+/// recorded, saved and loaded, and its revert puts the old colour back.
+#[test]
+fn a_default_color_is_kept_and_reverts() {
+    let colour = |x: f32, y: f32| {
+        let mut bytes = bytes::BytesMut::new();
+        for part in [x, y] {
+            let part = bacnet_types::primitives::PropertyValue::Real(part);
+            bacnet_encoding::primitives::encode_property_value(&mut bytes, &part).unwrap();
+        }
+        Stored {
+            bytes: bytes.to_vec(),
+            text: String::new(),
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(dir.path()).unwrap();
+    let mut write = state_text(None, &[], None);
+    write.spec.object = ObjectIdentifier::new(ObjectType::COLOR, 1).unwrap();
+    write.spec.property = PropertyIdentifier::DEFAULT_COLOR;
+    write.value = colour(0.5, 0.25);
+    write.before = Some(colour(0.3127, 0.329));
+    let (place, person) = (Place::default(), Origin::tui());
+    ledger
+        .recordable(std::slice::from_ref(&write), place, &person)
+        .unwrap();
+    let id = ledger.begin(&write, "r", "t", place, &person);
+    ledger.finish(id, Some(true), &[]);
+    ledger.save().unwrap();
+    let read = Ledger::open(dir.path()).unwrap();
+    let [entry] = read.entries() else {
+        panic!("{:?}", read.entries());
+    };
+    assert_eq!(entry.property(), PropertyIdentifier::DEFAULT_COLOR);
+    assert_eq!(entry.written.bytes, colour(0.5, 0.25).bytes);
+    assert_eq!(entry.undo().unwrap().bytes, colour(0.3127, 0.329).bytes);
+    let undo = crate::safety::plan::undo_preview(read.entries(), &write.spec.address, None);
+    let undo = undo.unwrap();
+    assert_eq!(
+        undo.items[0].spec.property,
+        PropertyIdentifier::DEFAULT_COLOR
+    );
+    assert_eq!(undo.items[0].value.bytes, colour(0.3127, 0.329).bytes);
 }
 
 fn loads(file: &Value) -> bool {

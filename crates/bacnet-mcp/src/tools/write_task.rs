@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use bacnet_ops::limits::{Account, charged};
-use bacnet_tool::safety::desk::{Desk, STALE, Sent};
+use bacnet_tool::safety::desk::{Desk, STALE, Sent, Unplanned};
 use bacnet_tool::safety::ledger::Origin;
 use bacnet_tool::safety::{Gate, Outcome, Preview, WriteSpec};
 use bacnet_transport::port::TransportPort;
@@ -19,7 +19,7 @@ use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
-use super::write::{Args, blocked, context, for_a_person, items, over_mcp};
+use super::write::{Args, blocked, context, for_a_person, items, over_mcp, raise, unrecordable};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::Workspace;
@@ -123,7 +123,7 @@ pub(crate) async fn confirmed<T: TransportPort + 'static>(
     caller.sending = Some(sending);
     let mut desk = open(&ctx, &workspace, &caller).await?;
     let fresh = desk
-        .prepare(
+        .prepare_again(
             client.low_level(),
             client.limits(),
             &caller,
@@ -177,7 +177,7 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
     let client = ctx.client()?;
     let refusing = McpCaller::new(&ctx.writes, &ctx.policy.writes, None, fields.clone());
     let mut desk = open(&ctx, &workspace, &refusing).await?;
-    let mut preview = desk
+    let prepared = desk
         .prepare(
             client.low_level(),
             client.limits(),
@@ -186,8 +186,16 @@ pub(crate) async fn planned<T: TransportPort + 'static>(
             args.batch,
             false,
         )
-        .await
-        .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
+        .await;
+    let mut preview = match prepared {
+        Ok(preview) => preview,
+        Err(Unplanned::Unrecordable { mut preview, why }) => {
+            raise(&mut preview);
+            desk.not_sent(&refusing, &preview, &why).await;
+            return Err(unrecordable(&why));
+        }
+        Err(unplanned) => return Err(ToolError::Failed(unplanned.into())),
+    };
     // No plan grant covers a write for a person only (#3117).
     if let Some(error) = for_a_person(&preview) {
         desk_refusal(&desk, &refusing, &error, &preview).await;
