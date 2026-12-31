@@ -396,7 +396,7 @@ def add_analog_input(
     instance: int,
     name: str,
     units: EngineeringUnits | int = 62,
-    present_value: float = 0.0,
+    present_value: float | None = None,
     *,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -422,8 +422,10 @@ keywords and the values. A refused registration leaves the others
 for start and touches no `storage_path` file, even with
 `clear_written_reporting=True`. `present_value` must
 be finite: NaN or an infinity raises BacnetProtocolError
-VALUE\_OUT\_OF\_RANGE. A multi-state builder takes 1 to 1024 states;
-another count raises BacnetError.
+VALUE\_OUT\_OF\_RANGE. On an Analog Input it counts as a reading from
+the application; None gives none, and Present\_Value starts at 0.0.
+A multi-state builder takes 1 to 1024 states; another count raises
+BacnetError.
 
 `tags`, `profile_location` and `profile_name` provision the
 optional Tags, Profile\_Location and Profile\_Name rows; each is served

@@ -15,12 +15,15 @@ from rusty_bacnet import (
     BACnetClient,
     BACnetServer,
     BacnetProtocolError,
+    BipEndpoint,
     ErrorClass,
     ErrorCode,
+    MstpEndpoint,
     ObjectIdentifier,
     ObjectType,
     PropertyIdentifier,
     PropertyValue,
+    ScEndpoint,
 )
 
 
@@ -262,6 +265,63 @@ class InputPresentValueArtifactTests(unittest.TestCase):
                 with contextlib.suppress(asyncio.CancelledError):
                     await listener
             await server.stop()
+
+    def test_an_input_returns_to_its_registered_value_or_keeps_the_clients(
+        self,
+    ) -> None:
+        asyncio.run(self._return_registered_inputs())
+
+    async def _return_registered_inputs(self) -> None:
+        """The value a builder is given is the application's reading. An Input
+        added without one has none, so the client's value stays (#3156)."""
+        server = BACnetServer(
+            device_instance=503_002,
+            device_name="Registered Inputs",
+            interface="127.0.0.1",
+            port=0,
+            broadcast_address="127.0.0.1",
+        )
+        server.add_analog_input(1, "AI-1")
+        server.add_analog_input(2, "AI-2", present_value=13.0)
+        server.add_analog_input(3, "AI-3", present_value=0.0)
+        server.add_binary_input(4, "BI-4")
+        server.add_multistate_input(5, "MSI-5", number_of_states=3)
+        real, unsigned = PropertyValue.real, PropertyValue.unsigned
+        inactive, active = PropertyValue.enumerated(0), PropertyValue.enumerated(1)
+        cases = [
+            # The type, the instance, then what it serves first, what the
+            # client writes and what it serves back in service.
+            (ObjectType.ANALOG_INPUT, 1, real(0.0), real(99.0), real(99.0)),
+            (ObjectType.ANALOG_INPUT, 2, real(13.0), real(99.0), real(13.0)),
+            (ObjectType.ANALOG_INPUT, 3, real(0.0), real(99.0), real(0.0)),
+            (ObjectType.BINARY_INPUT, 4, inactive, active, active),
+            (ObjectType.MULTI_STATE_INPUT, 5, unsigned(1), unsigned(3), unsigned(3)),
+        ]
+        await server.start()
+        try:
+            for object_type, instance, first, simulated, returned in cases:
+                oid = ObjectIdentifier(object_type, instance)
+                with self.subTest(oid=str(oid)):
+                    self.assertEqual(await self._read_present_value(server, oid), first)
+                    for prop, value in (
+                        (PropertyIdentifier.OUT_OF_SERVICE, PropertyValue.boolean(True)),
+                        (PropertyIdentifier.PRESENT_VALUE, simulated),
+                        (PropertyIdentifier.OUT_OF_SERVICE, PropertyValue.boolean(False)),
+                    ):
+                        await server.write_property_local(
+                            oid, prop, value, source_object=None
+                        )
+                    self.assertEqual(
+                        await self._read_present_value(server, oid), returned
+                    )
+        finally:
+            await server.stop()
+
+    def test_every_analog_input_builder_starts_without_a_reading(self) -> None:
+        for owner in (BACnetServer, BipEndpoint, ScEndpoint, MstpEndpoint):
+            with self.subTest(owner=owner.__name__):
+                parameters = inspect.signature(owner.add_analog_input).parameters
+                self.assertIsNone(parameters["present_value"].default)
 
     async def _read_present_value(
         self, server: BACnetServer, oid: ObjectIdentifier

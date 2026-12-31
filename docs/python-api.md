@@ -5232,6 +5232,12 @@ server.add_multistate_output(instance=1, name="Speed", number_of_states=3)
 server.add_multistate_value(instance=1, name="Season", number_of_states=4)
 ```
 
+An Input's `present_value` counts as a reading from the application, which
+the Input returns to when a client puts it back in service (#3156). Leave it
+out (None, the default) when there is no reading yet: an Analog Input then
+starts at 0.0, and until the application gives a value the return to service
+keeps the one the client left.
+
 #### Builder checks
 
 Every `BACnetServer.add_*` builder, and each endpoint's nine point
