@@ -37,14 +37,14 @@ use bacnet_types::enums::ObjectType;
 use serde_json::{Map, Value, json};
 
 use super::FrontEnd;
-use super::audit::{Audit, Context, utc_now};
+use super::audit::{Audit, Context};
 use super::certs::CertFiles;
 use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin};
 use super::lock::{Marker, WorkspaceLock, lock, serving};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan;
-use super::send::{item_json, revert_json, send, write_property};
-use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
+use super::send::{item_json, revert_json, send, write_json, write_property};
+use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec};
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::limits::RequestLimits;
 
@@ -70,12 +70,24 @@ pub enum Unplanned {
     /// without a priority array, a value the property can't take, one
     /// target twice in a batch, and the like.
     Refused(String),
+    /// The ledger couldn't record the writes as planned (#3332), so none
+    /// would go: a property that can't be written, a full ledger, and the
+    /// like. The front end records each as not sent
+    /// ([`Desk::not_sent`]), as a refusal at the save is.
+    Unrecordable {
+        /// The writes as planned.
+        preview: Box<Preview>,
+        /// Why the ledger can't hold them.
+        why: String,
+    },
 }
 
 impl std::fmt::Display for Unplanned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unread(why) | Self::Refused(why) => f.write_str(why),
+            Self::Unread(why) | Self::Refused(why) | Self::Unrecordable { why, .. } => {
+                f.write_str(why)
+            }
         }
     }
 }
@@ -530,7 +542,8 @@ impl Desk {
     }
 
     /// Read what `specs` need and plan them, the slots this desk's writer
-    /// holds in the ledger counted as ours. Stops once the caller goes.
+    /// holds in the ledger counted as ours, and refuse what the ledger
+    /// couldn't record ([`prepare()`]). Stops once the caller goes.
     pub async fn prepare<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
@@ -542,6 +555,25 @@ impl Desk {
     ) -> Result<Preview, Unplanned> {
         let ledger = self.ledger.as_ref().map(|ledger| (ledger, &self.origin));
         prepare(client, rate, caller, specs, batch, dangerous, ledger).await
+    }
+
+    /// [`prepare`](Self::prepare) again once the writes were confirmed, to
+    /// compare with what was shown, without asking whether the ledger can
+    /// record them: [`commit`](Self::commit) asks that as it saves. A
+    /// ledger that filled up meanwhile is then refused with that reason,
+    /// not as a target that changed.
+    pub async fn prepare_again<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+        rate: &RequestLimits,
+        caller: &dyn Caller,
+        specs: &[WriteSpec],
+        batch: bool,
+        dangerous: bool,
+    ) -> Result<Preview, Unplanned> {
+        let ledger = self.ledger.as_ref().map(|ledger| (ledger, &self.origin));
+        let read = prepare::read(client, rate, caller, specs, batch, dangerous, ledger);
+        read.await.map(|(preview, _)| preview)
     }
 
     /// Record every write of `preview` as not sent, and why.
@@ -607,7 +639,7 @@ impl Desk {
         }
         let specs: Vec<WriteSpec> = preview.items.iter().map(|i| i.spec.clone()).collect();
         let fresh = self
-            .prepare(client, rate, caller, &specs, preview.batch, dangerous)
+            .prepare_again(client, rate, caller, &specs, preview.batch, dangerous)
             .await;
         // This read may know a File for a person only that the preview's
         // didn't, as an agent's server and the TUI it is attached to each
@@ -681,13 +713,7 @@ impl Desk {
             return Vec::new();
         };
         let backup = ledger.entries().to_vec();
-        let at = utc_now();
-        let writer = &self.origin;
-        let ids: Vec<u64> = preview
-            .items
-            .iter()
-            .map(|item| ledger.begin(item, run_id(), &at, place, writer))
-            .collect();
+        let ids = ledger.begin_all(&preview.items, place, &self.origin);
         // Nor does anything the ledger couldn't record first, or couldn't
         // load again (#2985).
         if let Err(error) = ledger.save_recorded() {
@@ -760,15 +786,8 @@ impl Desk {
         event: &str,
         outcome: Option<&Outcome>,
     ) -> Result<(), String> {
-        let mut fields = item_json(item);
-        if let Value::Object(map) = &mut fields {
-            map.insert("service".into(), json!(preview.service()));
-            map.insert("tier".into(), json!(preview.gate.name()));
-            if let Some(outcome) = outcome {
-                map.insert("outcome".into(), outcome.json());
-            }
-        }
-        self.recorded(caller, event, fields).await
+        self.recorded(caller, event, write_json(preview, item, outcome))
+            .await
     }
 
     /// [`try_record`](Self::try_record), its failure logged too.

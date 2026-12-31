@@ -51,7 +51,7 @@ use bacnet_types::hex;
 /// planner builds on.
 pub use bacnet_ops::write::Effect;
 pub use place::{RevertTo, Unsent, reach, revert_address, turn};
-pub use send::item_json;
+pub use send::{item_json, write_json};
 
 /// Default write session length, in minutes.
 pub const DEFAULT_MINUTES: u32 = 15;
