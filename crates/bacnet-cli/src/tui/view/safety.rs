@@ -5,7 +5,7 @@
 use bacnet_ops::label::object_label;
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::desk::Sent;
-use bacnet_tool::safety::{Stored, text};
+use bacnet_tool::safety::text;
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -61,7 +61,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             // The key guard runs from the first frame that shows it.
             app.drawing(Dialog::Confirm(*req));
             let tier = tier_name(&change.gate());
-            let (title, lines) = banner(app, *req, tier, theme);
+            let (title, lines) = banner(app, *req, tier, paged::text_width(area), theme);
             let (gate, why) = (change.gate(), change_why(change));
             let keys = keys(&gate, why, change.device(), typed, error.as_deref(), theme);
             // Every item it sends, paged under the banner, the keys pinned
@@ -174,41 +174,43 @@ fn value_text(text: &str) -> String {
     }
 }
 
-/// The line under a change whose two values show alike in the dialog
-/// though their bytes differ (#2985).
-fn unshown(a: &Stored, b: &Stored, theme: &Theme) -> Option<Line<'static>> {
-    text::differs_unshown(a, b, value_text)
-        .then(|| Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn()))
+/// How a value that follows a label of so many columns shows on a line
+/// `width` columns wide: cleaned, and cut so that the line never wraps and
+/// no part of a value starts one (#3002).
+fn on_a_line(width: u16) -> impl Fn(&str, usize) -> String {
+    move |text, label| super::ellipsize(&value_text(text), usize::from(width).saturating_sub(label))
 }
 
-fn item_lines(item: &Planned, theme: &Theme) -> Vec<Line<'static>> {
+/// The line before two values that show alike in the dialog though they
+/// differ (#2985): before them, so that a page cut short still shows it.
+fn unshown(theme: &Theme) -> Line<'static> {
+    Line::styled(format!("  ({})", text::DIFFERS_UNSHOWN), theme.warn())
+}
+
+/// One write, `width` columns wide: its target, whose slot it takes, then
+/// each value on a line of its own (#3002).
+fn item_lines(item: &Planned, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    let shown = on_a_line(width);
     let mut lines = vec![Line::styled(item.label(), theme.accent())];
-    let before = item.before.as_ref().map(|b| value_text(&b.text));
-    let after = value_text(&item.value.text);
     if let Some(priority) = item.priority {
-        let slot = match (item.occupancy, &before) {
-            (Occupancy::Empty, _) => "empty".to_string(),
-            (Occupancy::Ours, Some(text)) => format!("{text} (our earlier write)"),
-            (_, Some(text)) => format!("{text} (another commander's)"),
-            (_, None) => "?".into(),
+        let slot = match (item.occupancy, &item.before) {
+            (Occupancy::Empty, _) => "empty",
+            (Occupancy::Ours, Some(_)) => "our earlier write",
+            (_, Some(_)) => "another commander's",
+            (_, None) => "?",
         };
-        lines.push(Line::raw(format!("  slot {priority}: {slot} -> {after}")));
-    } else {
-        lines.push(Line::raw(format!(
-            "  value: {} -> {after}",
-            before.as_deref().unwrap_or("?"),
-        )));
+        lines.push(Line::raw(format!("  slot {priority}: {slot}")));
     }
-    lines.extend((item.before.as_ref()).and_then(|b| unshown(b, &item.value, theme)));
+    if text::item_differs_unshown(item, &shown) {
+        lines.push(unshown(theme));
+    }
+    let values = [text::replaced(item), &item.value.text];
+    lines.extend(text::pair(text::WRITE, values, &shown).map(Line::raw));
     match &item.effect {
-        Effect::Changes { from, to } => lines.push(Line::styled(
-            format!(
-                "  Present_Value will change: {} -> {}",
-                value_text(from),
-                value_text(to)
-            ),
-            theme.warn(),
-        )),
+        Effect::Changes { from, to } => lines.extend(
+            text::pair(text::PRESENT_VALUE, [from, to], &shown)
+                .map(|line| Line::styled(line, theme.warn())),
+        ),
         Effect::Unchanged {
             held_by: Some(slot),
         } => lines.push(Line::raw(format!(
@@ -297,13 +299,20 @@ fn request_lines(request: &Request, style: AddressStyle, theme: &Theme) -> Vec<L
 }
 
 /// A confirmation's title, and above it, for an attached agent's request
-/// (#2185), who asks and the queue.
-fn banner(app: &App, req: u64, tier: &str, theme: &Theme) -> (String, Vec<Line<'static>>) {
+/// (#2185), who asks and the queue. Who asks holds a name the agent gave,
+/// so it is cut to one row, `width` columns wide (#3002).
+fn banner(
+    app: &App,
+    req: u64,
+    tier: &str,
+    width: u16,
+    theme: &Theme,
+) -> (String, Vec<Line<'static>>) {
     match app.safety.agents.banner(req) {
         Some((who, queue)) => (
             format!(" Agent request: confirm ({tier}) "),
             vec![
-                Line::styled(who, theme.danger()),
+                Line::styled(super::ellipsize(&who, width.into()), theme.danger()),
                 Line::styled(queue, theme.dim()),
                 Line::raw(""),
             ],
@@ -423,9 +432,16 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     ])
 }
 
-/// Where an entry stands, after its label: unanswered, from an earlier
-/// run, and whose it is.
+/// Where an entry stands and whose it is, after its label.
 fn marks(app: &App, entry: &Entry) -> String {
+    // Another writer's change (an MCP agent's, #2068), named with its
+    // principal: the TUI reverts it in an armed session, and only that
+    // writer's change (#2988).
+    format!("{}{}", standing(app, entry), written_by(entry))
+}
+
+/// Where an entry stands: unanswered, from an earlier run.
+fn standing(app: &App, entry: &Entry) -> String {
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -436,11 +452,7 @@ fn marks(app: &App, entry: &Entry) -> String {
         (false, true) => " [kept, earlier run]",
         (false, false) => " [earlier run]",
     };
-    // Another writer's change (an MCP agent's, #2068), named with its
-    // principal: the TUI reverts it in an armed session, and only that
-    // writer's change (#2988).
-    let by = written_by(entry);
-    format!("{state}{origin}{by}")
+    format!("{state}{origin}")
 }
 
 fn ledger(app: &App, notice: Option<&str>, theme: &Theme) -> Vec<Line<'static>> {

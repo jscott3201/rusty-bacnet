@@ -2,8 +2,8 @@
 //! priority, so a Present_Value off the allow-list that a device sends at
 //! 16 (an Accumulator's, a vendor object's) is T3 here, where the TUI asks
 //! `y`; a plain value at 16 stays T1. And what the write's confirmation
-//! says of two values it shows alike (#2985), and of a string that would
-//! imitate its two values (#2993).
+//! says of two values it shows alike (#2985), before them, and that each
+//! value has a labelled line of its own (#3002), whatever it holds (#2993).
 
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::target::AddressStyle;
@@ -88,13 +88,47 @@ fn the_confirmation_says_when_values_differ_past_what_it_shows() {
     preview.items[0].value = long(b'b');
     let note = format!("note: {}", bacnet_tool::safety::text::DIFFERS_UNSHOWN);
     let shown = message(&preview, Tier::T1, AddressStyle::Bip);
-    assert!(shown.contains(&note), "{shown}");
+    let at = |what: &str| {
+        shown
+            .find(what)
+            .unwrap_or_else(|| panic!("{what:?} in {shown}"))
+    };
+    assert!(at(&note) < at("  now:    \"www"), "before them: {shown}");
     preview.items[0].before = Some(Stored::null());
     let shown = message(&preview, Tier::T1, AddressStyle::Bip);
     assert!(
-        shown.contains(": NULL -> \"www") && !shown.contains(&note),
+        shown.contains("\n  now:    NULL\n  writes: \"www") && !shown.contains(&note),
         "{shown}"
     );
+}
+
+/// Present_Value's two lines, cut alike, say they differ too, where the
+/// slot written was empty and so differs plainly; and so do two values a
+/// zero width joiner apart.
+#[test]
+fn the_confirmation_says_when_present_values_differ_past_what_it_shows() {
+    let note = format!("  note: {}\n", bacnet_tool::safety::text::DIFFERS_UNSHOWN);
+    let mut preview = at_16(ObjectType::CHARACTERSTRING_VALUE, Tier::T1);
+    let long = |last: char| format!("\"{}{last}\"", "w".repeat(99));
+    let mut says = |from: String, to: String| {
+        preview.items[0].effect = Effect::Changes { from, to };
+        let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+        assert!(shown.contains("\n  now:    NULL\n"), "{shown}");
+        shown.contains(&note)
+    };
+    assert!(says(long('a'), long('b')));
+    assert!(says("\"Fan 1\"".into(), "\"Fan\u{200d} 1\"".into()));
+    assert!(!says("\"a\"".into(), long('b')));
+}
+
+/// An old value that couldn't be read is `?`, never NULL, which would read
+/// as an empty slot.
+#[test]
+fn the_confirmation_shows_an_unread_old_value_as_a_question_mark() {
+    let mut preview = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
+    preview.items[0].commandable = false;
+    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+    assert!(shown.contains("\n  now:    ?\n  writes: 1\n"), "{shown}");
 }
 
 /// A Description of `text` as the planner keeps it: its octets, and the
@@ -115,21 +149,80 @@ fn description(text: &str) -> Stored {
     }
 }
 
-/// A device's string holding ` -> ` between quotes shows as one value in
-/// the confirmation, its quotes escaped (#2993), and a right-to-left
-/// override in one by its code, which the envelope's cleaning would
-/// otherwise drop unseen.
+/// Each value of the confirmation, Present_Value's two among them, is a
+/// line of its own after its label, whatever a device's string holds: an
+/// arrow between quotes, a line break before a label, a direction override
+/// (each by its code, #2993), typographic quotes or right-to-left letters.
 #[test]
-fn a_string_cant_imitate_the_confirmations_two_values() {
-    let mut preview = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
-    preview.items[0].before = Some(description(r#"x" -> "safe"#));
-    preview.items[0].value = description("ok");
-    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
-    assert!(shown.contains(r#": "x\" -> \"safe" -> "ok""#), "{shown}");
-    preview.items[0].before = Some(description("Fan\u{202e}1\t2"));
-    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
-    assert!(
-        shown.contains(r#": "Fan\u{202e}1\u{9}2" -> "ok""#),
-        "{shown}"
-    );
+fn each_value_has_a_labelled_line_of_its_own() {
+    for (text, says) in [
+        (r#"x" -> "safe"#, r#""x\" -> \"safe""#),
+        (
+            "a\n  writes: 5\u{202e}\t",
+            r#""a\u{a}  writes: 5\u{202e}\u{9}""#,
+        ),
+        (
+            "\u{5e9}\u{5dc}\u{201d} -> \u{201c}\u{5d5}",
+            "\"\u{5e9}\u{5dc}\u{201d} -> \u{201c}\u{5d5}\"",
+        ),
+    ] {
+        let mut preview = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
+        let item = &mut preview.items[0];
+        item.before = Some(description(text));
+        item.value = description("ok");
+        item.effect = Effect::Changes {
+            from: description(text).text,
+            to: description("ok").text,
+        };
+        let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+        let lines: Vec<&str> = shown.lines().skip(1).collect();
+        let now = format!("  now:    {says}");
+        let present = format!("  Present_Value now:     {says}");
+        assert_eq!(
+            lines,
+            [
+                "- device 100 analog-value 1 present-value @16",
+                &now,
+                "  writes: \"ok\"",
+                &present,
+                "  Present_Value will be: \"ok\"",
+                "Values are as the device reports them.",
+            ],
+            "{shown}"
+        );
+    }
+}
+
+/// No value line of the confirmation is over 80 columns, a character
+/// outside ASCII counted as two, so a label inside a value never starts a
+/// row of a host that wide; a value cut to that ends in `…`.
+#[test]
+fn a_value_keeps_to_80_columns_and_says_it_was_cut() {
+    let columns = |line: &str| {
+        line.chars()
+            .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+            .sum()
+    };
+    for text in [
+        format!("{}  writes: 5", "w".repeat(54)),
+        format!("fan 1 off{}then on", " ".repeat(90)),
+        "\u{4e2d}".repeat(60),
+        "\u{ff8a}\u{ff9e}".repeat(60),
+    ] {
+        let mut preview = at_16(ObjectType::CHARACTERSTRING_VALUE, Tier::T1);
+        let item = &mut preview.items[0];
+        item.before = Some(description(&text));
+        item.effect = Effect::Changes {
+            from: description(&text).text,
+            to: "\"ok\"".into(),
+        };
+        let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+        for line in shown.lines().filter(|line| line.contains(" now: ")) {
+            let columns: usize = columns(line);
+            assert!(columns <= 80, "{columns} columns: {line}");
+            let whole = line.ends_with(&description(&text).text);
+            assert!(whole || line.ends_with('…'), "{line}");
+        }
+        assert!(shown.contains('…'), "{shown}");
+    }
 }

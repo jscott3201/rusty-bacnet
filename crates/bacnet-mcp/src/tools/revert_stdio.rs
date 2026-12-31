@@ -36,6 +36,7 @@ use super::write_task::{hand_off, open};
 use crate::context::Ctx;
 use crate::errors::ToolError;
 use crate::policy::{PlanGrant, Workspace};
+use crate::untrusted::on_a_line;
 use crate::writes::{
     Approval, ClientElicitation, McpCaller, Sending, Via, needs_verified, outside_plan,
 };
@@ -175,10 +176,10 @@ fn newest_first(entries: &[Entry]) -> Vec<&Entry> {
 
 /// What the client is asked to confirm: each entry's revert, newest first
 /// as the desk sends them ([`Entry::revert_order`], #3050), its target at
-/// its address (as the link writes it, `style`), from the value its write
-/// left to the one put back. Values came from devices, so are cleaned; a
-/// change whose two values show alike here though their bytes differ says
-/// so.
+/// its address (as the link writes it, `style`), then the value its write
+/// left and the one put back, a labelled line each ([`text::pair`],
+/// #3002). Values came from devices, so are cleaned; a change whose two
+/// values show alike here though their bytes differ says so before them.
 fn message(entries: &[Entry], style: AddressStyle) -> String {
     let mut message = String::from(
         "Confirm this T1 revert, a WriteProperty for each change, newest first as listed: put \
@@ -191,12 +192,16 @@ fn message(entries: &[Entry], style: AddressStyle) -> String {
             .as_ref()
             .map_or_else(|| "where it is found".into(), |at| at.styled(style));
         let undo = entry.undo();
-        let shown = |text: &str| crate::untrusted::clean(text, 80).0;
-        let now = shown(&entry.written.text);
-        let to = shown(undo.as_ref().map_or("", |undo| undo.text.as_str()));
-        message.push_str(&format!("- {} at {at}: {now} -> {to}\n", entry.label()));
-        if undo.is_some_and(|undo| text::differs_unshown(&entry.written, &undo, shown)) {
+        let shown = |text: &str| on_a_line(text, text::REVERT[0].len());
+        message.push_str(&format!("- {} at {at}\n", entry.label()));
+        if (undo.as_ref()).is_some_and(|undo| text::differs_unshown(&entry.written, undo, shown)) {
             message.push_str(&format!("  note: {}\n", text::DIFFERS_UNSHOWN));
+        }
+        let to = undo.as_ref().map_or("?", |undo| undo.text.as_str());
+        let values = [entry.written.text.as_str(), to];
+        for line in text::pair(text::REVERT, values, on_a_line) {
+            message.push_str(&line);
+            message.push('\n');
         }
     }
     message.push_str("Values are as the ledger's bytes read.");

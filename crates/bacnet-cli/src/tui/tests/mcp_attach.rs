@@ -78,12 +78,17 @@ pub(super) fn panic_if_armed() {
 
 /// An agent on the socket at `path`, its session open.
 pub(super) async fn attached(path: &Path) -> Agent {
+    attached_as(path, "agent").await
+}
+
+/// [`attached`], its client calling itself `name`.
+pub(super) async fn attached_as(path: &Path, name: &str) -> Agent {
     let mut agent = Agent::connect(path).await;
     let hello = agent
         .request(
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-11-25", "capabilities": {},
-            "clientInfo": { "name": "agent", "version": "1" } } }),
+            "clientInfo": { "name": name, "version": "1" } } }),
         )
         .await;
     assert!(hello.get("result").is_some(), "{hello}");

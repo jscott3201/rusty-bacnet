@@ -234,7 +234,8 @@ async fn at_a_terminal_t2_and_t3_are_typed_as_in_the_tui() {
         let head =
             format!("Confirm this {tier} BACnet write, one WriteProperty to device {LAB} at ");
         assert!(prompt.starts_with(&head), "{prompt}");
-        let target = format!("- device {LAB} analog-output 1 present-value @{priority}: ");
+        let target =
+            format!("- device {LAB} analog-output 1 present-value @{priority}\n  now:    ");
         assert!(prompt.contains(&target), "{prompt}");
         assert_eq!(
             slot(&site, priority.into()).await,

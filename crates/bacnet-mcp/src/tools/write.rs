@@ -773,11 +773,9 @@ fn ask(
 
 /// What the confirmation of `preview` at `tier` says: the shared text
 /// ([`text::confirmation`], which the one-shot CLI shows too), each value
-/// cleaned and cut to 80 characters as device text is over MCP.
+/// cleaned and cut to its line as device text is over MCP.
 pub(super) fn message(preview: &Preview, tier: Tier, style: AddressStyle) -> String {
-    text::confirmation(preview, tier, style, |text| {
-        crate::untrusted::clean(text, 80).0
-    })
+    text::confirmation(preview, tier, style, crate::untrusted::on_a_line)
 }
 
 /// The `input_required` result of a write or revert (#2968): the form

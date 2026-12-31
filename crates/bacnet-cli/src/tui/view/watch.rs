@@ -452,6 +452,16 @@ mod tests {
         assert_eq!(sparkline(&VecDeque::new(), 5), "");
     }
 
+    /// A control character counts as one column. Only a build with debug
+    /// assertions can tell the count of its own for one octet apart from
+    /// ratatui's, which gives the same width after asserting that the
+    /// octet is no control character.
+    #[test]
+    fn a_control_character_is_counted_not_refused() {
+        assert_eq!(fit("a\u{1}b\tc", 5), "a\u{1}b\tc");
+        assert_eq!(fit("a\u{1}b\tc", 4), "a\u{1}b…");
+    }
+
     #[test]
     fn fit_cuts_with_an_ellipsis_by_display_width() {
         assert_eq!(fit("Supply Fan", 10), "Supply Fan");

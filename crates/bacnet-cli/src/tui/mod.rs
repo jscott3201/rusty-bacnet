@@ -76,6 +76,7 @@ use ratatui::crossterm::event::EventStream;
 use tokio::sync::mpsc;
 
 pub(crate) use self::terminal::unusable_terminal;
+pub(crate) use self::view::ellipsize;
 
 use self::app::picker::Picker;
 use self::app::{App, AppConfig, Link, Overlay};
