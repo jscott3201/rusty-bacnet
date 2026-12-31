@@ -13,6 +13,8 @@ use interactive::Interactive;
 use std::ffi::OsStr;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::watch;
 
 fn select_binary(external: Option<&OsStr>) -> Result<PathBuf, String> {
     let requested =
@@ -39,7 +41,10 @@ fn binary() -> PathBuf {
 }
 
 async fn ready(child: &Interactive) -> SocketAddrV4 {
-    let mut stdout = child.stdout();
+    ready_on(child.stdout()).await
+}
+
+async fn ready_on(mut stdout: watch::Receiver<Vec<u8>>) -> SocketAddrV4 {
     let observed = bounded_for(
         WAIT,
         stdout.wait_for(|bytes| bytes.ends_with(b"Press Enter to stop (or send EOF).\n")),
@@ -202,6 +207,30 @@ async fn dropped_cancelled_and_panicking_callers_reap_the_started_owner_and_rele
         assert!(completion.output.stderr.is_empty(), "{completion:?}");
         assert_rebind(address);
     }
+}
+
+/// An owner going away drops the input's sender and asks for the kill, and
+/// the helper may see the first well before the second (#3328). Only `finish`
+/// ends the child's input, so the child is still there to be killed.
+#[tokio::test]
+async fn an_input_dropped_before_the_kill_does_not_let_the_child_stop_by_itself() {
+    let (mut child, stdout) = Process::start(&binary(), &[], true).unwrap();
+    let address = ready_on(stdout).await;
+    let mut retired = child.retirement();
+    drop(child.input.take());
+    // At the end of its input the child stops within milliseconds.
+    let stopped = tokio::time::timeout(
+        Duration::from_millis(500),
+        retired.wait_for(Option::is_some),
+    )
+    .await
+    .is_ok();
+    assert!(!stopped, "the child stopped before its owner went away");
+    drop(child);
+    let completion = guide::retired(&mut retired).await;
+    assert!(completion.cancelled);
+    assert!(!completion.output.status.success(), "{completion:?}");
+    assert_rebind(address);
 }
 
 #[test]
