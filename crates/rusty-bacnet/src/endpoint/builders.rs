@@ -22,9 +22,10 @@ macro_rules! endpoint_builders {
         impl $endpoint {
             /// Add an Analog Input object (before start).
             ///
-            /// `present_value` (a finite number, default 0.0) sets
-            /// Present_Value directly; NaN or an infinity raises
-            /// BacnetProtocolError VALUE_OUT_OF_RANGE. Every point builder
+            /// `present_value` (a finite number) sets Present_Value
+            /// directly, as a reading from the application; None gives
+            /// none, and Present_Value starts at 0.0 (#3156). NaN or an
+            /// infinity raises BacnetProtocolError VALUE_OUT_OF_RANGE. Every point builder
             /// checks its registration as `BACnetServer.add_analog_input`
             /// says, with the same code (#2711).
             ///
@@ -34,7 +35,7 @@ macro_rules! endpoint_builders {
             /// given. The parameter keywords set those parameters as there,
             /// with the same checks.
             #[pyo3(signature = (
-                        instance, name, units=62, present_value=0.0, *,
+                        instance, name, units=62, present_value=None, *,
                         tags=None, profile_location=None, profile_name=None,
                         high_limit=None, low_limit=None, deadband=None, limit_enable=None,
                         time_delay=None, time_delay_normal=None
@@ -45,7 +46,7 @@ macro_rules! endpoint_builders {
                 instance: u32,
                 name: &str,
                 units: u32,
-                present_value: f32,
+                present_value: Option<f32>,
                 tags: Option<&Bound<'_, PyAny>>,
                 profile_location: Option<String>,
                 profile_name: Option<String>,

@@ -24,7 +24,7 @@ use bacnet_types::enums::{
     EngineeringUnits, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, Segmentation,
     UnconfirmedServiceChoice,
 };
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 use bacnet_types::request_settings::RequestSettings;
 use bacnet_types::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
@@ -96,6 +96,8 @@ pub(super) struct Device {
     pub(super) unnamed: Unnamed,
     /// The Analog Inputs it doesn't have.
     pub(super) missing: Vec<u32>,
+    /// It doesn't have the property that says when it restarted last.
+    pub(super) timeless: bool,
     /// It fails so each ReadPropertyMultiple with more than so many octets of
     /// service data.
     pub(super) above: Option<(usize, Failure)>,
@@ -326,9 +328,10 @@ impl Devices {
             return Some((device.late, from_station(n, via, apdu)));
         }
         let mut apdu = BytesMut::from(&[0x30, invoke, service][..]);
+        let has = (n, &device.missing[..], !device.timeless);
         match service {
-            RP => read(&mut apdu, (n, &device.missing), data)?,
-            RPM => read_multiple(&mut apdu, (n, &device.missing), data)?,
+            RP => read(&mut apdu, has, data)?,
+            RPM => read_multiple(&mut apdu, has, data)?,
             SUBSCRIBE_COV => {
                 let asked = SubscribeCOVRequest::decode(data).ok()?;
                 let refused = device.refuses_cov && !asked.is_cancellation();
@@ -404,10 +407,14 @@ fn from(mac: MacAddr, npdu: &Npdu) -> ReceivedNpdu {
     ReceivedNpdu::unverified(buf.freeze(), mac, false, Vec::new(), None)
 }
 
-/// The value of `property` of `object` in device `n`, which has no Analog
-/// Input of `missing`, and the object as it names it, or its refusal.
+/// A device's number, the Analog Inputs that it lacks, and whether it says
+/// when it restarted last.
+type Has<'a> = (u8, &'a [u32], bool);
+
+/// The value of `property` of `object` in the device that `has` so much, and
+/// the object as it names it, or its refusal.
 fn value(
-    (n, missing): (u8, &[u32]),
+    (n, missing, timed): Has<'_>,
     object: ObjectIdentifier,
     property: PropertyIdentifier,
 ) -> (ObjectIdentifier, Result<BytesMut, (ErrorClass, ErrorCode)>) {
@@ -435,6 +442,10 @@ fn value(
         PropertyIdentifier::UNITS => {
             primitives::encode_app_enumerated(&mut value, EngineeringUnits::PERCENT.to_raw());
         }
+        PropertyIdentifier::TIME_OF_DEVICE_RESTART if timed => {
+            let once = BACnetTimeStamp::SequenceNumber(1);
+            primitives::encode_timestamp_choice(&mut value, &once).unwrap();
+        }
         _ => {
             let refusal = (ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY);
             return (named, Err(refusal));
@@ -450,9 +461,9 @@ fn refuse(apdu: &mut BytesMut, class: ErrorClass, code: ErrorCode) {
     primitives::encode_app_enumerated(apdu, code.to_raw().into());
 }
 
-fn read(apdu: &mut BytesMut, n: (u8, &[u32]), data: &[u8]) -> Option<()> {
+fn read(apdu: &mut BytesMut, has: Has<'_>, data: &[u8]) -> Option<()> {
     let asked = ReadPropertyRequest::decode(data).ok()?;
-    match value(n, asked.object_identifier, asked.property_identifier) {
+    match value(has, asked.object_identifier, asked.property_identifier) {
         (object_identifier, Ok(value)) => ReadPropertyACK {
             object_identifier,
             property_identifier: asked.property_identifier,
@@ -468,7 +479,7 @@ fn read(apdu: &mut BytesMut, n: (u8, &[u32]), data: &[u8]) -> Option<()> {
     }
 }
 
-fn read_multiple(apdu: &mut BytesMut, n: (u8, &[u32]), data: &[u8]) -> Option<()> {
+fn read_multiple(apdu: &mut BytesMut, has: Has<'_>, data: &[u8]) -> Option<()> {
     let asked = ReadPropertyMultipleRequest::decode(data).ok()?;
     let specs = asked.list_of_read_access_specs.into_iter();
     let results = specs.map(|spec| {
@@ -476,7 +487,7 @@ fn read_multiple(apdu: &mut BytesMut, n: (u8, &[u32]), data: &[u8]) -> Option<()
         let references = spec.list_of_property_references.iter();
         let results = references.map(|reference| {
             let property = reference.property_identifier;
-            let (named, value) = value(n, spec.object_identifier, property);
+            let (named, value) = value(has, spec.object_identifier, property);
             object_identifier = named;
             ReadResultElement {
                 property_identifier: property,

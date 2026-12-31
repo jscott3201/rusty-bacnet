@@ -22,6 +22,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::control::{Core, Listener};
+use super::device::Known;
 use super::hub::{Phase, Snapshot, Source};
 use super::options::MAX_ROWS;
 use super::sample::{Sample, Via};
@@ -33,7 +34,9 @@ use crate::format::{PropertyError, RawRow};
 
 mod again;
 mod check;
+mod heard;
 mod outage;
+mod restarted;
 mod unproven;
 mod whose;
 pub(super) use check::{Checks, Verdict, by_increment, take_increment};
@@ -83,6 +86,8 @@ pub(super) struct EntryState {
     last_signal: Option<Instant>,
     /// A change waits for the end of the coalescing window.
     pending: bool,
+    /// The snapshot's restart is told to nobody yet ([`restarted`]).
+    untold: bool,
     /// The device's error for the whole object at the last read that
     /// failed so ([`Phase::Failed`]), for an update's `error`; `None` once
     /// a read answers, a notification carries the watched property, or a
@@ -175,6 +180,7 @@ impl Shared {
                 reference: check::Reference::default(),
                 last_signal: None,
                 pending: false,
+                untold: false,
                 failure: None,
                 wall: None,
                 identity: named,
@@ -578,8 +584,12 @@ impl Drop for Running {
 /// watch is gone; their wakers wait for [`release`].
 fn post(state: &mut EntryState) {
     let EntryState {
-        listeners, wakers, ..
+        listeners,
+        wakers,
+        untold,
+        ..
     } = state;
+    *untold = false;
     listeners.retain(|listener| listener.post(wakers));
 }
 
@@ -587,6 +597,9 @@ fn post(state: &mut EntryState) {
 pub(super) struct Arrival {
     pub(super) shared: Arc<Shared>,
     pub(super) running: Running,
+    /// When the device last restarted, as far as was known where the point
+    /// comes from (#3233).
+    pub(super) restarted: Option<Known>,
 }
 
 /// Where the hub follows one instance on one network (#2795), for its
@@ -790,91 +803,6 @@ impl Registry {
             if let Some(device) = device {
                 device.wake.notify_one();
             }
-        }
-    }
-
-    /// A handle following `instance` moved it from `from` to `to`: tell
-    /// the scheduler of the device at `from`, if it has one.
-    pub(super) fn moved(&self, instance: u32, from: &DeviceAddress, to: DeviceAddress) {
-        let device = self.table().devices.get(from).cloned();
-        if let Some(device) = device {
-            *device.moved.locked() = Some((instance, to));
-            device.wake.notify_one();
-        }
-    }
-
-    /// A device at `at` announced itself as `instance`, by an I-Am the
-    /// table took at `when`: tell that address's scheduler, if it has one,
-    /// and those that gave points up for `instance` at another address.
-    pub(super) fn announced(
-        &self,
-        at: &DeviceAddress,
-        instance: u32,
-        when: Option<std::time::Instant>,
-    ) {
-        let (here, others) = {
-            let table = self.table();
-            let others: Vec<Arc<DeviceSlot>> = table
-                .replaced
-                .get(&instance)
-                .into_iter()
-                .flatten()
-                .filter(|address| *address != at)
-                .filter_map(|address| table.devices.get(address).cloned())
-                .collect();
-            let here = table.devices.get(at).into_iter().chain(table.exact_at(at));
-            (here.cloned().collect::<Vec<_>>(), others)
-        };
-        for device in here {
-            if device.hear(instance, when) {
-                device.wake.notify_one();
-            }
-        }
-        for other in others {
-            other.elsewhere(instance);
-            other.wake.notify_one();
-        }
-    }
-
-    /// The device at `at`, `instance`, said it restarted.
-    pub(super) fn restarted(&self, at: &DeviceAddress, instance: u32) {
-        let table = self.table();
-        for device in table.devices.get(at).into_iter().chain(table.exact_at(at)) {
-            if device.restarted(instance) {
-                device.wake.notify_one();
-            }
-        }
-    }
-
-    /// Points at `at` are given up for another device there: `instance`
-    /// announcing itself elsewhere is told to `at`'s scheduler.
-    pub(super) fn index_replaced(&self, instance: u32, at: &DeviceAddress) {
-        let mut table = self.table();
-        table
-            .replaced
-            .entry(instance)
-            .or_default()
-            .insert(at.clone());
-    }
-
-    /// `at` has no point given up for `instance` any more (`None`: for any).
-    pub(super) fn unindex_replaced(&self, instance: Option<u32>, at: &DeviceAddress) {
-        let mut table = self.table();
-        table.replaced.retain(|known, addresses| {
-            if instance.is_none_or(|instance| instance == *known) {
-                addresses.remove(at);
-            }
-            !addresses.is_empty()
-        });
-    }
-
-    /// Announcements may have been missed (the receiver fell behind): every
-    /// scheduler reads the discovery table at its address again.
-    pub(super) fn missed(&self) {
-        let devices: Vec<Arc<DeviceSlot>> = self.table().slots().cloned().collect();
-        for device in devices {
-            device.miss();
-            device.wake.notify_one();
         }
     }
 

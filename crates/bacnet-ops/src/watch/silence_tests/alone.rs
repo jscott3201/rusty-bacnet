@@ -56,7 +56,10 @@ async fn an_ask_that_failed_waits_as_the_backoff_says() {
         quirks.unsent_reads.store(true, Ordering::Relaxed);
         tokio::time::sleep(12 * MINUTE).await;
         let unsent = quirks.unsent.load(Ordering::Relaxed);
-        assert!((5..=13).contains(&unsent), "{kind}: {unsent}");
+        // The poll that lost the property asked for the time of restart too,
+        // so that is left out as well, and has a wait of its own.
+        let asks = if kind == "property" { 2 } else { 1 };
+        assert!((5..=13).contains(&(unsent / asks)), "{kind}: {unsent}");
         quirks.unsent_reads.store(false, Ordering::Relaxed);
         drop(leases);
         settle().await;

@@ -376,10 +376,17 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// configured delays and distribution policy still control delivery, and a
     /// COV_Increment still filters Present_Value reports.
     ///
-    /// Applications are denied while `Out_Of_Service` is TRUE to protect a
-    /// client's simulation value. This is local policy for Inputs and required
-    /// by the object clauses for the supported Values and Loop. NULL is an
-    /// invalid application value. Other object families fail closed; use
+    /// While `Out_Of_Service` is TRUE a client may be simulating the value,
+    /// so Present_Value doesn't move. An Input takes the update and keeps the
+    /// latest one: nothing is reported then, and the write that returns the
+    /// object to service makes Present_Value that value, with the event and
+    /// COV processing any write gets (#3156). An Input the application never
+    /// gave a value returns with the one the client left. The clauses leave
+    /// this to the device. The supported Values and the Loop refuse the
+    /// update with PROPERTY / WRITE_ACCESS_DENIED: their clauses only ask
+    /// that Present_Value not follow it (12.4.9 and 12.17.9, say), and the
+    /// refusal is this stack's choice. NULL is an invalid application value.
+    /// Other object families fail closed; use
     /// [`BACnetServer::write_local`] for network-equivalent writes and sourced
     /// commands on commandable objects. The Python binding exposes this as
     /// `BACnetServer.set_present_value_local`. A noncommandable Value that

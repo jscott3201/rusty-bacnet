@@ -96,7 +96,9 @@ async fn the_question_goes_first_unless_it_may_be_why() {
         if before != Before::NeverHeard {
             wait(MINUTE, "started", || leases.iter().all(is_live)).await;
             if before != Before::NeverAsked {
-                tokio::time::sleep(2 * EVERY).await;
+                // Left out as it rode with the time of restart, the question
+                // goes alone once more before that is for long.
+                tokio::time::sleep(3 * EVERY).await;
             }
             from = Instant::now();
             reads(true);

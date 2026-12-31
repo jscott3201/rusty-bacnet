@@ -58,7 +58,9 @@ impl Registration {
                             name,
                             EngineeringUnits::from_raw(*units),
                         )?;
-                        local_input(&mut object, PropertyValue::Real(*present_value))?;
+                        if let Some(initial) = present_value {
+                            local_input(&mut object, PropertyValue::Real(*initial))?;
+                        }
                         parameters.apply(&mut object)?;
                         Ok(object)
                     },

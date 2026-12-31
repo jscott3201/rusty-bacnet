@@ -4,10 +4,13 @@
 
 use std::time::UNIX_EPOCH;
 
+use bacnet_client::client::BACnetClient;
+use bacnet_client::discovery::RoutedDeviceConfig;
 use bacnet_ops::format::RawRow;
 use bacnet_ops::watch::Via;
-use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
-use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_transport::test_transport::TestTransport;
+use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier, Segmentation};
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
 
 use super::*;
 use crate::tui::watched::Sample;
@@ -433,4 +436,69 @@ async fn what_waits_for_the_first_read_is_bounded() {
     writer.take(first_read(), false, &mut taken);
     assert_eq!(taken.written.len(), PENDING_PER_ROW + 1);
     assert_eq!(taken.written[1].shown.value.as_deref(), Ok("62 °F"));
+}
+
+/// The last row of a routed device is removed: the notices, which name it with
+/// its network, do so no more.
+#[tokio::test(start_paused = true)]
+async fn a_routed_device_without_rows_leaves_the_notice() {
+    let (_inbox, inbound) = mpsc::channel(1);
+    let transport = TestTransport::builder()
+        .local_mac(&[10, 0, 0, 1, 0xBA, 0xC0])
+        .inbound(inbound)
+        .build();
+    let client = BACnetClient::generic_builder().transport(transport);
+    let client = Arc::new(client.build().await.unwrap());
+    let routed = RoutedDeviceConfig {
+        instance: 700,
+        router_mac: vec![7],
+        remote_network: 2,
+        remote_mac: vec![5],
+        max_apdu_length: 1476,
+        segmentation_supported: Segmentation::NO_SEGMENTATION,
+        max_segments_accepted: None,
+    };
+    client.add_routed_device(routed).await.unwrap();
+    client.add_device(701, &[8]).await.unwrap();
+    let rate = Arc::new(RequestLimits::new(0));
+    let options = WatchOptions::default();
+    let (hub, style) = hub(&Client::new(client, rate), &options).unwrap();
+    let (sink, _events) = EventSink::channel(8);
+    let mut state = State {
+        sink: &sink,
+        options: &options,
+        hub,
+        style,
+        rows: BTreeMap::new(),
+        lagged: 0,
+        csv: None,
+        closing: Vec::new(),
+        outbox: VecDeque::new(),
+        stats: WatchStats::default(),
+        restarts: Restarts::default(),
+    };
+    let at = DeviceAddress::local(&[7]).unwrap();
+    for (row, device, network) in [(1, 700, Some(2)), (2, 701, None)] {
+        let point = Point {
+            device,
+            network,
+            ..ai1_value()
+        };
+        state.add(row, point, Some(at.clone()));
+    }
+    assert_eq!(state.rows.len(), 2);
+    let told = |state: &mut State<'_, _>, devices: &[&str]| {
+        let time = BACnetTimeStamp::SequenceNumber(1);
+        let devices = devices
+            .iter()
+            .map(|device| (device.to_string(), time.clone()));
+        state.restarts.told(devices.collect(), Instant::now())
+    };
+    let both = "2 devices restarted, commands may be lost: 701, 2:700";
+    assert_eq!(told(&mut state, &["2:700", "701"]).unwrap(), both);
+    state.remove(1);
+    let both = "2 devices restarted, commands may be lost: 9, 701";
+    assert_eq!(told(&mut state, &["9"]).unwrap(), both);
+    state.rows.clear();
+    state.hub.shutdown(CANCEL_WAIT).await;
 }

@@ -62,13 +62,13 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use tokio::time::Instant;
 
-use super::super::Why;
 use super::super::jobs::{IDENTITY_ROW, Outcome, Started};
 use super::super::options::Backoff;
 use super::super::place::Place;
 use super::super::shared::FirstSample;
 use super::super::slot::{Notes, Turn};
 use super::super::support::NameAnswer;
+use super::super::{ToldBy, Why};
 use super::alone::Purpose;
 use super::identity::given_up_for;
 use super::moves::give_up;
@@ -579,11 +579,10 @@ impl<T: TransportPort + 'static> Device<T> {
         self.search.forget();
         self.service.forget();
         self.checking = None;
-        // Its restart is told by its points' starts, once it is back.
-        self.ids = super::identity::Ids::default();
         // Not to another device: they lapse where they are.
         self.drop_cancels();
         self.ops.clear();
+        self.restarts.given_up(true);
         let processes: Vec<u32> = self.rows.keys().copied().collect();
         for process in processes {
             self.give_up_replaced(process);
@@ -800,16 +799,20 @@ impl<T: TransportPort + 'static> Device<T> {
         let instance = exact.instance;
         let restarted = notes.restart == Some(instance);
         let mut announced = notes.announced.iter();
-        let says = restarted || announced.any(|(found, fresh)| *fresh && *found == instance);
+        let announced = announced.any(|(found, fresh)| *fresh && *found == instance);
+        let says = match (restarted, announced) {
+            (true, _) => Some(ToldBy::RestartNotification),
+            (_, true) => Some(ToldBy::IAm),
+            _ => None,
+        };
         if self.line.is_silent() {
-            exact.back |= says;
+            exact.back |= says.is_some();
             if !notes.announced.is_empty() || notes.missed || restarted {
                 self.cue();
             }
-            return;
         }
-        if says {
-            self.restart_notice(instance);
+        if let Some(told_by) = says {
+            self.restart_cue(instance, told_by);
         }
     }
 

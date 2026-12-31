@@ -949,7 +949,7 @@ def add_analog_input(
     instance: int,
     name: str,
     units: EngineeringUnits | int = 62,
-    present_value: float = 0.0,
+    present_value: float | None = None,
     *,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -965,8 +965,9 @@ def add_analog_input(
 
 Register an Analog Input before start.
 
-`present_value` (a finite number, default 0.0) sets Present\_Value
-directly; NaN or an infinity raises BacnetProtocolError
+`present_value` (a finite number) sets Present\_Value directly, as
+a reading from the application; None gives none, and Present\_Value
+starts at 0.0. NaN or an infinity raises BacnetProtocolError
 VALUE\_OUT\_OF\_RANGE. Every point builder checks its registration as
 `BACnetServer.add_analog_input` says, with the same code (#2711).
 
@@ -1526,7 +1527,7 @@ def add_analog_input(
     instance: int,
     name: str,
     units: EngineeringUnits | int = 62,
-    present_value: float = 0.0,
+    present_value: float | None = None,
     *,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -1542,8 +1543,9 @@ def add_analog_input(
 
 Register an Analog Input before start.
 
-`present_value` (a finite number, default 0.0) sets Present\_Value
-directly; NaN or an infinity raises BacnetProtocolError
+`present_value` (a finite number) sets Present\_Value directly, as
+a reading from the application; None gives none, and Present\_Value
+starts at 0.0. NaN or an infinity raises BacnetProtocolError
 VALUE\_OUT\_OF\_RANGE. Every point builder checks its registration as
 `BACnetServer.add_analog_input` says, with the same code (#2711).
 
@@ -2051,7 +2053,7 @@ def add_analog_input(
     instance: int,
     name: str,
     units: EngineeringUnits | int = 62,
-    present_value: float = 0.0,
+    present_value: float | None = None,
     *,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -2067,8 +2069,9 @@ def add_analog_input(
 
 Register an Analog Input before start.
 
-`present_value` (a finite number, default 0.0) sets Present\_Value
-directly; NaN or an infinity raises BacnetProtocolError
+`present_value` (a finite number) sets Present\_Value directly, as
+a reading from the application; None gives none, and Present\_Value
+starts at 0.0. NaN or an infinity raises BacnetProtocolError
 VALUE\_OUT\_OF\_RANGE. Every point builder checks its registration as
 `BACnetServer.add_analog_input` says, with the same code (#2711).
 

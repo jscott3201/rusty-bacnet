@@ -9,7 +9,7 @@ use bacnet_ops::format::{self, RawRow};
 use bacnet_ops::label::kebab;
 use bacnet_ops::limits::charged;
 use bacnet_ops::watch::hub::{Phase, Snapshot, Source};
-use bacnet_ops::watch::{Watched, Why};
+use bacnet_ops::watch::{Restarted, ToldBy, Watched, Why};
 use bacnet_ops::{DeviceAddress, PropertyError, PropertyRef, Reading};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::sync::MutexExt;
@@ -169,30 +169,55 @@ pub(crate) fn point_body<T: TransportPort + 'static>(
     }
     match watch {
         None => body["source"] = json!("read"),
-        Some(snapshot) => {
-            body["source"] = json!(match snapshot.source {
-                Some(Source::Cov) => "cov",
-                Some(Source::Poll) => "poll",
-                None => "starting",
-            });
-            body["state"] = json!(state_name(snapshot.state));
-            body["note"] = json!(snapshot.note);
-            body["why"] = why_body(snapshot.why.as_ref());
-            body["seq"] = json!(snapshot.seq);
-            body["age_ms"] = json!(
-                snapshot
-                    .updated
-                    .map(|at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
-            );
-            body["updates"] = json!({
-                "notifications": snapshot.notifications,
-                "coalesced": snapshot.coalesced,
-                "polls": snapshot.polls,
-                "renewals": snapshot.renewals,
-            });
-        }
+        Some(snapshot) => say_watch(&mut body, snapshot),
     }
     body
+}
+
+/// Add how a point's watch goes to its content.
+fn say_watch(body: &mut Value, snapshot: &Snapshot) {
+    body["source"] = json!(match snapshot.source {
+        Some(Source::Cov) => "cov",
+        Some(Source::Poll) => "poll",
+        None => "starting",
+    });
+    body["state"] = json!(state_name(snapshot.state));
+    body["note"] = json!(snapshot.note);
+    body["why"] = why_body(snapshot.why.as_ref());
+    body["restarted"] = restarted_body(snapshot.restarted.as_ref());
+    body["seq"] = json!(snapshot.seq);
+    body["age_ms"] = json!(
+        snapshot
+            .updated
+            .map(|at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+    );
+    body["updates"] = json!({
+        "notifications": snapshot.notifications,
+        "coalesced": snapshot.coalesced,
+        "polls": snapshot.polls,
+        "renewals": snapshot.renewals,
+    });
+}
+
+/// The latest restart of a watched point's device that the hub found (#3233):
+/// how many, how long ago, what made the hub look, and when the device says it
+/// was.
+fn restarted_body(restarted: Option<&Restarted>) -> Value {
+    let Some(restarted) = restarted else {
+        return Value::Null;
+    };
+    let age = restarted.when.elapsed().unwrap_or_default();
+    json!({
+        "count": restarted.count,
+        "age_ms": u64::try_from(age.as_millis()).unwrap_or(u64::MAX),
+        "told_by": match restarted.told_by {
+            ToldBy::Poll => "poll",
+            ToldBy::IAm => "i-am",
+            ToldBy::RestartNotification => "restart-notification",
+            _ => "other",
+        },
+        "device_time": format::timestamp_text(&restarted.at),
+    })
 }
 
 /// Why a watched point isn't live, as data beside the note: its kind, with
@@ -566,4 +591,48 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
         })
         .collect();
     json!({ "entries": entries })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use bacnet_types::primitives::BACnetTimeStamp;
+
+    use super::*;
+
+    /// A watched point's content has the latest restart of its device as data
+    /// (#3233): what a host needs to tell a new one, and when the device says it
+    /// was. It is null before any.
+    #[test]
+    fn a_watched_point_gives_the_restart_of_its_device() {
+        let content = |restarted| {
+            let mut body = json!({});
+            let snapshot = Snapshot {
+                restarted,
+                ..Snapshot::default()
+            };
+            say_watch(&mut body, &snapshot);
+            body
+        };
+        let never = content(None);
+        assert_eq!(never.get("restarted"), Some(&Value::Null), "{never}");
+        for (told_by, name) in [
+            (ToldBy::Poll, "poll"),
+            (ToldBy::IAm, "i-am"),
+            (ToldBy::RestartNotification, "restart-notification"),
+        ] {
+            let body = content(Some(Restarted {
+                count: 2,
+                when: SystemTime::now() - Duration::from_secs(90),
+                told_by,
+                at: BACnetTimeStamp::SequenceNumber(3),
+            }));
+            let restarted = &body["restarted"];
+            assert_eq!(restarted["count"], json!(2), "{body}");
+            assert_eq!(restarted["told_by"], json!(name));
+            assert_eq!(restarted["device_time"], json!("seq 3"));
+            assert!(restarted["age_ms"].as_u64().unwrap() >= 90_000, "{body}");
+        }
+    }
 }

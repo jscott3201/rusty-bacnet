@@ -1,21 +1,22 @@
-//! [`PyWatchUpdate`], [`PyWatchReason`] and [`PyWatchMove`]: what a
-//! `Watch` hands out (#2561), one `bacnet-ops` watch [`Update`] decoded for
-//! Python: the point, its latest value, how its watch goes, with the reason
-//! when it isn't subscribed, and where a followed device moved (#2795).
+//! [`PyWatchUpdate`], [`PyWatchReason`], [`PyWatchMove`] and
+//! [`PyWatchRestart`]: what a `Watch` hands out (#2561), one `bacnet-ops`
+//! watch [`Update`] decoded for Python: the point, its latest value, how its
+//! watch goes, with the reason when it isn't subscribed, where a followed
+//! device moved (#2795), and that the device restarted (#3233).
 
-use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
+use bacnet_ops::format::{Floats, StateTexts, ValueFormat, timestamp_text};
 use bacnet_ops::label::{kebab, object_label};
 use bacnet_ops::target::AddressStyle;
-use bacnet_ops::watch::{Binding, Mark, Moved, State, Update, Via, Why};
+use bacnet_ops::watch::{Binding, Mark, Moved, Restarted, State, ToldBy, Update, Via, Why};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::primitives::{ObjectIdentifier, StatusFlags};
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, StatusFlags};
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
 use super::points::cov_label;
 use super::readings::row_error;
 use super::value::PyValue;
-use crate::types::{PyObjectIdentifier, PyPropertyIdentifier};
+use crate::types::{PyBACnetTimeStamp, PyObjectIdentifier, PyPropertyIdentifier};
 
 #[cfg(test)]
 #[path = "watch_update_tests.rs"]
@@ -55,6 +56,16 @@ fn via_name(via: Via) -> &'static str {
     }
 }
 
+/// What made the hub look, when it found a restart, by name.
+fn told_by_name(told_by: ToldBy) -> &'static str {
+    match told_by {
+        ToldBy::Poll => "poll",
+        ToldBy::IAm => "i-am",
+        ToldBy::RestartNotification => "restart-notification",
+        _ => "other",
+    }
+}
+
 /// One change of a watched point, as a `Watch` hands it out: the point,
 /// its latest value, and how its watch goes. Frozen; refuses `copy` and
 /// `pickle`, as the other read results do, and its `Value` copies and
@@ -64,6 +75,7 @@ pub(crate) struct PyWatchUpdate {
     address: String,
     instance: Option<u32>,
     moved: Option<Py<PyWatchMove>>,
+    restarted: Option<Py<PyWatchRestart>>,
     object: ObjectIdentifier,
     property: PropertyIdentifier,
     index: Option<u32>,
@@ -92,6 +104,11 @@ impl PyWatchUpdate {
             .moved
             .as_ref()
             .map(|moved| Py::new(py, PyWatchMove::new(moved, style)))
+            .transpose()?;
+        let restarted = update
+            .restarted
+            .as_ref()
+            .map(|restarted| Py::new(py, PyWatchRestart::new(restarted)))
             .transpose()?;
         let (state, why) = state_name(&update.state);
         let why = why
@@ -127,6 +144,7 @@ impl PyWatchUpdate {
             address,
             instance: update.instance,
             moved,
+            restarted,
             object,
             property,
             index,
@@ -178,6 +196,20 @@ impl PyWatchUpdate {
     #[getter]
     fn moved(&self, py: Python<'_>) -> Option<Py<PyWatchMove>> {
         self.moved.as_ref().map(|moved| moved.clone_ref(py))
+    }
+
+    /// The latest restart of the point's device that the watch found, a
+    /// `WatchRestart`: what was commanded there may be lost. Each point of the
+    /// device has an update that brings it, and it stays set in every later
+    /// one: a `count` that differs from the last one seen for the point tells
+    /// a new restart. A point that another watch with the same settings already
+    /// holds has its last restart in the first update: the `count` to compare
+    /// with, and news only for what was commanded before its `timestamp`. None
+    /// before any, and always from a device whose restarts can't be told.
+    #[getter]
+    fn restarted(&self, py: Python<'_>) -> Option<Py<PyWatchRestart>> {
+        let restarted = self.restarted.as_ref();
+        restarted.map(|restarted| restarted.clone_ref(py))
     }
 
     /// The object.
@@ -558,6 +590,86 @@ impl PyWatchMove {
 
     fn __repr__(&self) -> String {
         format!("WatchMove({} -> {})", self.from, self.to)
+    }
+
+    /// Refuses `copy` and `pickle`. See [`crate::types::not_picklable`].
+    fn __reduce__(slf: &Bound<'_, Self>) -> PyResult<()> {
+        Err(crate::types::not_picklable(slf.as_any()))
+    }
+}
+
+/// A restart of a watched point's device, as the watch took it (#3233): the
+/// device's Time_Of_Device_Restart, which the watch read itself, isn't the
+/// one it read before. Frozen; refuses `copy` and `pickle`.
+///
+/// Not every restart is told. A device whose points are all subscribed isn't
+/// polled, and one that takes no ReadPropertyMultiple isn't asked by its polls:
+/// such a device is asked only after it announced itself or sent a restart
+/// notification, or after `Watch.read_again`. So is one that doesn't say which
+/// device it is, in a watch without its `instance`, and that up to an hour
+/// later. A device whose polls fit only without its restart time is asked for
+/// it once an hour, so its restarts are told up to an hour late, and two in
+/// that hour as one. A device without that property, or without a clock that
+/// moves, tells of none. One whose restart time moves by itself, as it works it
+/// out anew for each answer, is taken to have restarted at the first four such
+/// changes, and tells of nothing after them until the time stays the same. A
+/// device that corrects its restart time once its clock was set tells of one
+/// too many.
+#[pyclass(name = "WatchRestart", module = "rusty_bacnet", frozen)]
+pub(crate) struct PyWatchRestart {
+    count: u64,
+    timestamp: f64,
+    told_by: &'static str,
+    at: BACnetTimeStamp,
+}
+
+impl PyWatchRestart {
+    fn new(restarted: &Restarted) -> Self {
+        Self {
+            count: restarted.count,
+            timestamp: crate::frames::posix_seconds(restarted.when),
+            told_by: told_by_name(restarted.told_by),
+            at: restarted.at.clone(),
+        }
+    }
+}
+
+#[pymethods]
+impl PyWatchRestart {
+    /// How many restarts the watch has taken for the point, this one
+    /// included: one that differs from the last one seen tells a new restart.
+    #[getter]
+    fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// When the watch learnt of it, as POSIX seconds by the wall clock, as
+    /// `time.time()`.
+    #[getter]
+    fn timestamp(&self) -> f64 {
+        self.timestamp
+    }
+
+    /// What made the watch look: `"poll"` (nothing but the watch itself: a
+    /// poll, a read that `Watch.read_again` asked for, or one that goes by
+    /// itself later), `"i-am"` (the device announced itself) or
+    /// `"restart-notification"`. An announcement alone is no restart, as any
+    /// station can send one. `"other"` for one this version doesn't name.
+    #[getter]
+    fn told_by(&self) -> &'static str {
+        self.told_by
+    }
+
+    /// When the device restarted, as it says itself, a `BACnetTimeStamp`: by
+    /// its own clock, which may be wrong, or as a sequence number.
+    #[getter]
+    fn at(&self) -> PyBACnetTimeStamp {
+        PyBACnetTimeStamp::from_rust(self.at.clone())
+    }
+
+    fn __repr__(&self) -> String {
+        let at = timestamp_text(&self.at);
+        format!("WatchRestart({at}, told_by={:?})", self.told_by)
     }
 
     /// Refuses `copy` and `pickle`. See [`crate::types::not_picklable`].

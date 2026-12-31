@@ -414,6 +414,7 @@ impl<T: TransportPort + 'static> Device<T> {
             let registry = &self.inner.registry;
             registry.index_replaced(instance, &self.address);
         }
+        self.restarts_given_up();
     }
 
     /// The device of `instance` answers at `to` now, as answers there and
@@ -464,6 +465,7 @@ impl<T: TransportPort + 'static> Device<T> {
             }
         }
         self.follow_to((instance, keys), going, &to, asked);
+        self.restarts_given_up();
     }
 }
 

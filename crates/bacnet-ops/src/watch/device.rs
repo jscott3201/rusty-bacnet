@@ -71,6 +71,7 @@ mod naming;
 mod pace;
 mod polls;
 mod presence;
+mod restarts;
 mod schedule;
 mod service;
 mod slots;
@@ -101,6 +102,7 @@ use crate::client::batch::proof::Proved;
 use crate::client::unreachable;
 use crate::device::DeviceAddress;
 use job::Job;
+pub(super) use restarts::Known;
 
 /// How often the scheduler looks at renewals and what is due.
 const TICK: Duration = Duration::from_millis(250);
@@ -244,8 +246,10 @@ struct Device<T: TransportPort + 'static> {
     slot: Arc<DeviceSlot>,
     /// The instances whose locate is queued or running.
     locating: BTreeSet<u32>,
-    /// Which device answers at the address, and when it restarted.
+    /// Which device answers at the address.
     ids: identity::Ids,
+    /// When it restarted, and what that leaves to do.
+    restarts: restarts::Restarts,
     /// The reads where the device is said to have moved.
     moves: moves::Moves,
     rows: BTreeMap<u32, Row>,
@@ -290,6 +294,7 @@ pub(super) async fn run<T: TransportPort + 'static>(
         slot: Arc::clone(&slot),
         locating: BTreeSet::new(),
         ids: identity::Ids::default(),
+        restarts: restarts::Restarts::default(),
         moves: moves::Moves::default(),
         rows: BTreeMap::new(),
         ops: VecDeque::new(),
@@ -412,7 +417,12 @@ impl<T: TransportPort + 'static> Device<T> {
 
     /// Take in points handed to the device.
     fn arrive(&mut self, arrivals: Vec<Arrival>) {
-        for Arrival { shared, running } in arrivals {
+        for arrival in arrivals {
+            let Arrival {
+                shared,
+                running,
+                restarted,
+            } = arrival;
             let process = shared.process;
             let row = Row {
                 shared,
@@ -429,6 +439,9 @@ impl<T: TransportPort + 'static> Device<T> {
                 alone: alone::Alone::default(),
                 again: again::Again::default(),
             };
+            if let Some(restarted) = restarted {
+                self.came_with(&row.shared, restarted);
+            }
             self.ops.push_back(Op::Start(process));
             self.rows.insert(process, row);
             self.arrived_silent(process);
@@ -664,6 +677,7 @@ impl<T: TransportPort + 'static> Device<T> {
             Done::Served(served) => self.served(served),
             Done::Tested(tested, came) => self.tested(tested, came),
         }
+        self.tell_restarts();
     }
 
     /// Ask where the device of `instance` went, unless that is under way, or
@@ -693,6 +707,7 @@ impl<T: TransportPort + 'static> Device<T> {
     fn tick(&mut self) {
         let now = Instant::now();
         self.identity_due(now);
+        self.restarts_due(now);
         self.moves_due(now);
         let retry_cov = self.inner.options.retry_cov;
         let seq = &self.inner.registry.seq;

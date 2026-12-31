@@ -255,14 +255,13 @@ async fn network_and_application_routes_preserve_input_simulation_ownership() {
         PropertyIdentifier::RELIABILITY,
     )
     .await;
-    let sent_before_rejection = fixture.sent.len();
+    let sent_before_update = fixture.sent.len();
 
-    let error = fixture
+    fixture
         .server
         .set_present_value_local(&fixture.ai, PropertyValue::Real(19.0))
         .await
-        .expect_err("application must not replace an OOS simulation");
-    assert_protocol_error(error, ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED);
+        .expect("the application's value is kept for the return to service");
     assert_eq!(
         read(
             &fixture.server,
@@ -283,8 +282,8 @@ async fn network_and_application_routes_preserve_input_simulation_ownership() {
     );
     assert_eq!(
         fixture.sent.len(),
-        sent_before_rejection,
-        "rejected application update must not enter the COV path"
+        sent_before_update,
+        "a kept application update changes nothing a subscriber is told of"
     );
     fixture.server.stop().await.unwrap();
 }

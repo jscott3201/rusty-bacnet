@@ -13,7 +13,7 @@ async fn a_size_the_device_drops_is_learnt_by_the_first_reads() {
     for requests in REQUESTS {
         // Half of 16 points fit, or 2 of them, which takes the first reads
         // of 48 points to find.
-        for (above, takes, points) in [(NAME + 8 * ROW, 8, 50), (NAME + 2 * ROW, 2, 60)] {
+        for (above, takes, points) in [(RIDERS + 8 * ROW, 8, 50), (RIDERS + 2 * ROW, 2, 60)] {
             let what = format!("{requests:?}, above {above}");
             let drops = |case: &Case| case.lab.silent(|quirk| quirk.above = Some(above));
             let options = two(SELDOM);

@@ -1,13 +1,13 @@
 //! What a watch names and reports: a [`Point`] by what its device is
 //! bound to ([`Binding`]), [`Why`] a point is polled, unreachable or given
-//! up, and where a followed device [`Moved`].
+//! up, where a followed device [`Moved`], and that a device [`Restarted`].
 
 use std::fmt;
 use std::time::SystemTime;
 
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Refusal;
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 
 use super::WatchError;
 use crate::client::batch::proof::Proof;
@@ -156,6 +156,73 @@ pub struct Moved {
     /// a consumer that fell behind compares it to tell a new move, whatever
     /// the wall clock did meanwhile.
     pub count: u64,
+}
+
+/// A restart of a point's device, as the hub took it (#3233): the device's
+/// Time_Of_Device_Restart, which the hub read itself, isn't the one it read
+/// before. What was commanded there may be lost.
+///
+/// The hub finds a restart only when it asks: after the device's I-Am or
+/// restart notification, for a call of
+/// [`read_again`](super::WatchControl::read_again), and in its polls and check
+/// reads, if the device takes ReadPropertyMultiple and gives the time in it,
+/// and says which device it is when asked or has its instance named by the
+/// points ([`Binding::Exactly`]). So where every point of a device is
+/// subscribed, a restart that it doesn't announce isn't found until such a
+/// call, though the points are subscribed again at their renewal.
+/// [`check_every`](super::WatchSettings::check_every) finds it too, but not for
+/// a device whose polls don't ask. With every point of such a device polled the
+/// hub knows no time to compare with until the first of these cues: that one
+/// only teaches it.
+///
+/// A device that takes ReadPropertyMultiple but refuses to say which device it
+/// is, watched by its address alone, refuses the time in the same request. For
+/// an hour after that no cue has it read, so a restart that it announces may be
+/// told up to an hour late. That is so once any of its points is polled or
+/// checked, or `read_again` was called.
+///
+/// A device whose first request of a poll fits only without the time is asked
+/// for it once an hour, and for no cue. So its restarts are told up to an hour
+/// late, and two in that hour as one.
+///
+/// Nor can it tell every restart. A device without that property, or
+/// without a clock that moves, gives none: its points are subscribed again at
+/// their renewal. One whose restart time moves by itself, as it works it out
+/// anew for each answer, is taken to have restarted at the first four such
+/// changes. After those the hub tells nothing, and subscribes nothing again
+/// before its renewal, whether the device announces itself or not, until two
+/// readings an hour apart agree. A device that corrects its restart time once
+/// its clock was set gives one too many.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Restarted {
+    /// How many restarts the hub has taken for the point, this one included:
+    /// a consumer that fell behind compares it to tell a new one, whatever
+    /// the wall clock did meanwhile.
+    pub count: u64,
+    /// When the hub learnt of it, by the wall clock.
+    pub when: SystemTime,
+    /// What made the hub look.
+    pub told_by: ToldBy,
+    /// When the device restarted, as it gives that itself: by its own clock,
+    /// which may be wrong, or as a number that only another one follows.
+    pub at: BACnetTimeStamp,
+}
+
+/// What made the hub read a device's restart time, when it found a restart
+/// ([`Restarted::told_by`]). An announcement alone is no restart, as any
+/// station can send one: only the time read after it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ToldBy {
+    /// Nothing but the hub itself: a poll, a read that a call of
+    /// [`read_again`](super::WatchControl::read_again) asked for, or a read of
+    /// the time alone that the hub makes by itself: once an hour from a device
+    /// that can't be asked for it in its polls, and a minute after a restart.
+    Poll,
+    /// The device announced itself (I-Am).
+    IAm,
+    /// The device sent a restart notification.
+    RestartNotification,
 }
 
 /// What a watch follows on an object.

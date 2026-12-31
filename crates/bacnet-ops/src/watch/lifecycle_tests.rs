@@ -94,17 +94,17 @@ async fn an_arrival_as_the_scheduler_ends_is_served() {
     lab.stop().await;
 }
 
-/// A one-row batch the device still can't answer isn't asked again: that
-/// poll reads the row property by property.
+/// A one-row batch the device still can't answer without the time of restart
+/// isn't asked again: that poll reads the row property by property.
 #[tokio::test(start_paused = true)]
 async fn a_row_too_large_alone_is_read_property_by_property() {
     let lab = Lab::start(WatchOptions::default()).await;
     let lease = lab.hub.watch(object(nc(1))).unwrap();
     settle().await;
-    lab.quirks.abort_rpm.store(2, Ordering::Relaxed);
+    lab.quirks.abort_rpm.store(3, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(lab.sent(RPM, from), 1);
+    assert_eq!(lab.sent(RPM, from), 2);
     assert_eq!(lab.sent(RP, from), POINT_PROPERTIES.len());
     let snapshot = lease.snapshot();
     assert_eq!((snapshot.polls, snapshot.state), (1, Phase::Live));
@@ -112,7 +112,7 @@ async fn a_row_too_large_alone_is_read_property_by_property() {
     // question of which device answers had no answer, so it goes alone
     // after a wait (#2833).
     let (alone, polls) = lab.asked(from);
-    assert_eq!((alone.len(), polls.len()), (0, 1));
+    assert_eq!((alone.len(), polls.len()), (0, 2));
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(lab.asked(from).0.len(), 1);
     lab.stop().await;
