@@ -252,8 +252,9 @@ and `pickle`.
 #### Routed devices and a client on a router
 
 A client on a link reaches a device behind a router by naming its network:
-`"2:1234"` or `"2:0x05"`, or a `discover(scope=2)` row. The typed calls by
-`address` reach stations on the client's own network only.
+`"2:1234"` or `"2:0x05"`, or a `discover(scope=2)` row. A typed call reads an
+`address` string as a station on the client's own network; thirteen of them take
+a [`RoutedTarget`](#routed-targets) there for a station behind a router.
 
 A client on a router's application (`BACnetClient.router`, or the client of a
 [node there](#a-node-on-the-router)) is on each of the
@@ -2495,8 +2496,8 @@ whatever `interface` says, so two devices on two addresses of one host can't
 both use 47808. With the keyword-only `share_port_by_address=True`, each binds
 its own `interface` address instead and gets only the unicast sent there, so
 several devices on one host share the port (#1538). It needs an explicit
-`interface`; `start()` fails otherwise, and another transport raises
-`ValueError`.
+`interface`; `start()` fails otherwise. Only the `bip` constructors take the
+keyword; on another link it is a `TypeError`.
 
 With `port=0` the system picks a free port, and the device takes unicast on
 its `interface` address only (#3153). On macOS and the BSDs the port is still
@@ -2535,8 +2536,9 @@ A B/IP `BACnetClient`, `BACnetServer` or `BACnetNode.bip` is a normal B/IP
 node by default. The keyword-only `bbmd=` makes it a BBMD, and `foreign_device=`
 registers it with a BBMD on another subnet as a foreign device, so its
 broadcasts, Who-Is among them, reach that subnet (#938). Each takes a typed
-object; giving both, `bbmd=` on another transport, or `foreign_device=` on
-SC or MS/TP raises `ValueError` (B/IPv6 foreign devices are below).
+object, and giving both raises `ValueError`. A constructor of a link that has no
+such mode doesn't take the keyword and raises `TypeError`: `bbmd=` is for `bip`
+alone, `foreign_device=` for `bip` and `ipv6` (B/IPv6 foreign devices are below).
 
 ```python
 from rusty_bacnet import BACnetClient, BACnetServer, Bbmd, ForeignDevice
@@ -2703,12 +2705,13 @@ async with BACnetClient.bip(interface="192.0.2.20", multicast=group) as client:
 
 `Multicast` refuses a group in 224.0.0.0/24, the block reserved for local
 network control. Two `Multicast` values with the same settings compare and
-hash equal. The owner's constructor raises ValueError for a bad group or
-TTL (OverflowError for an integer out of range), for `interface="0.0.0.0"`
-(the group is joined on the interface, which must be explicit), for
-`share_port_by_address=True`, for `port=0` without `Multicast(port=...)`
-(a picked port has nothing the group could share), on another transport,
-and with `foreign_device=`. With `bbmd=` the owner is the BBMD that serves
+hash equal. `Multicast` itself raises ValueError for a bad group or TTL
+(OverflowError for an integer out of range). The owner's constructor raises
+ValueError for `interface="0.0.0.0"` (the group is joined on the interface,
+which must be explicit), for `share_port_by_address=True`, for `port=0` without
+`Multicast(port=...)` (a picked port has nothing the group could share), and
+with `foreign_device=`; a constructor of another link doesn't take `multicast=`
+and raises TypeError. With `bbmd=` the owner is the BBMD that serves
 the group (Annex J.8.3): broadcasts from the group go on to its BDT peers
 and foreign devices, and theirs come back through the group. Its own BDT
 row must have the mask 255.255.255.255 (a `Bbmd()` without its own row
