@@ -374,13 +374,11 @@ async fn execute_command<T: TransportPort + 'static>(
             })
             .await?;
         }
-        Command::DeleteObject { target, object } => {
+        Command::DeleteObject { target, object, .. } => {
             let to = resolve_destination(client, target).await?;
             let (object_type, instance) = parse::parse_object_specifier(object)?;
-            boxed(|| {
-                commands::device::delete_object_cmd(client, &to, object_type, instance, format)
-            })
-            .await?;
+            let object = bacnet_types::primitives::ObjectIdentifier::new(object_type, instance)?;
+            boxed(|| commands::device::delete_object_cmd(client, cli, &to, object, format)).await?;
         }
         Command::Capture { .. } => {
             return Err("capture command should be handled before client setup".into());

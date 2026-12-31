@@ -216,9 +216,9 @@ pub(super) async fn raised<'e, T: TransportPort + 'static>(
                     .named(client, limits, &at, entry.device)
                     .await
             }
-            None => Err(certs::UNADDRESSED),
+            None => Err(certs::UNADDRESSED.into()),
         };
-        if let Some(why) = certs::judged(file, named.as_deref().map_err(|why| *why)) {
+        if let Some(why) = certs::judged(file, named.as_deref()) {
             raised.insert(entry.id, why);
         }
     }

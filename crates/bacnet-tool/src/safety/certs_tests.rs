@@ -27,7 +27,13 @@ fn a_file_a_port_names_or_one_unlearned_is_for_a_person() {
     assert_eq!(judged(file(5), Ok(&named)), Some(CERTIFICATE_FILE));
     assert_eq!(judged(file(9), Ok(&named)), None);
     assert_eq!(judged(file(9), Ok(&[])), None, "names none");
-    assert_eq!(judged(file(9), Err(SILENT)), Some(SILENT));
+    assert_eq!(judged(file(9), Err(&SILENT.into())), Some(SILENT));
+    let part = Unlearned {
+        why: SILENT,
+        named: named.to_vec(),
+    };
+    assert_eq!(judged(file(5), Err(&part)), Some(CERTIFICATE_FILE));
+    assert_eq!(judged(file(9), Err(&part)), Some(SILENT));
 }
 
 /// A File's File_Size waits on the references; nothing else does. A write
@@ -93,6 +99,8 @@ fn each_failure_says_why_the_files_are_unknown() {
         PARTIAL_LIST,
         UNSENT,
         UNDECODED,
+        ODD_LIST,
+        ODD_REQUEST,
         FAILED,
         UNADDRESSED,
     ];
@@ -112,9 +120,9 @@ fn each_failure_says_why_the_files_are_unknown() {
 async fn counted(
     reads: &Cell<u32>,
     files: Result<Vec<ObjectIdentifier>, &'static str>,
-) -> Result<Vec<ObjectIdentifier>, &'static str> {
+) -> Result<Vec<ObjectIdentifier>, Unlearned> {
     reads.set(reads.get() + 1);
-    files
+    files.map_err(Unlearned::from)
 }
 
 /// One read serves every write to a device; another instance at the same
@@ -140,7 +148,7 @@ async fn the_session_reads_each_device_once() {
 
     for _ in 0..2 {
         let silent = known.or_read((9, at(4)), counted(&reads, Err(SILENT)));
-        assert_eq!(silent.await.unwrap_err(), SILENT);
+        assert_eq!(silent.await.unwrap_err().why, SILENT);
     }
     assert_eq!(reads.get(), 5, "a failure is read again");
 }
@@ -196,7 +204,7 @@ async fn a_device_the_tool_changes_is_read_again_keeping_what_it_named() {
     known.forget(7);
     let failed = read((7, at(2)), Err(ABORTED)).await;
     assert_eq!(
-        failed.unwrap_err(),
+        failed.unwrap_err().why,
         ABORTED,
         "a failure, whatever was known"
     );
