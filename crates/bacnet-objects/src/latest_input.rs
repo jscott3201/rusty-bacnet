@@ -11,8 +11,8 @@
 //!   service Present_Value follows it at once; out of service Present_Value
 //!   stays the client's.
 //! - The return to service makes Present_Value the latest input, whether it
-//!   came before or during the time out of service, so a simulated value is
-//!   never served as a measured one.
+//!   came before or during the time out of service, so a simulated value
+//!   doesn't outlast the simulation where there is an input to serve.
 //! - An object whose application never gave an input has nothing to return
 //!   to: Present_Value stays as the client left it.
 //!

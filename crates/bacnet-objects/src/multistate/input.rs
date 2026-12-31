@@ -141,8 +141,8 @@ impl MultiStateInputObject {
         &self.event_detector.alarm_values
     }
 
-    /// An Input holds nothing else that names a state: only Present_Value
-    /// can be outside them.
+    /// An Input serves nothing else that names a state: only Present_Value
+    /// can be seen outside them.
     fn configuration_invalid(&self) -> bool {
         false
     }

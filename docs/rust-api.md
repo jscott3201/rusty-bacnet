@@ -5905,8 +5905,9 @@ set.
 State_Text written whole, by WriteProperty, WritePropertyMultiple or a
 CreateObject initial value, sets Number_Of_States to its number of labels
 (#1443), with the same checks: 1 to 1024 labels, and a shrink that would
-leave Present_Value, Relinquish_Default, a Priority_Array command or an
-Alarm_Values entry past the new count is `PROPERTY/VALUE_OUT_OF_RANGE` and
+leave Present_Value, the latest state a Multi-state Input's application gave
+it (kept while out of service, #3156), Relinquish_Default, a Priority_Array
+command or an Alarm_Values entry past the new count is `PROPERTY/VALUE_OUT_OF_RANGE` and
 changes nothing. A Multi-state Output's Feedback_Value doesn't block a
 shrink; past the count it shows as CONFIGURATION_ERROR. Since a whole
 write can resize State_Text, its size at index 0 takes a write as well
@@ -7426,9 +7427,12 @@ latest one, and the write that returns it to service makes Present_Value that
 value, whether it came before or during the time out of service, with the event
 and COV processing any write gets (#3156). An Input the application never gave a
 value returns with the one the client left. The clauses (12.2.10, 12.6.10 and
-12.18.10) leave what an Input keeps to the device. The noncommandable Values and
-the Loop refuse the update with PROPERTY / WRITE_ACCESS_DENIED, which is their
-object-clause rule. Peers never write a Life Safety Present_Value, so those
+12.18.10) leave what an Input keeps to the device. For a
+Value the clause bars the device's own software from changing Present_Value then
+(Clause 12.4.9 for an Analog Value), and for the Loop it separates Present_Value
+from the algorithm (Clause 12.17.9). Neither names an answer to the application:
+that the noncommandable Values and the Loop refuse the update, with PROPERTY /
+WRITE_ACCESS_DENIED, is this stack's choice. Peers never write a Life Safety Present_Value, so those
 objects take the update in either state (see
 [Life Safety execution and COV](#life-safety-execution-and-cov)). Application NULL
 is an invalid datatype, not a relinquishment. For network-equivalent writes use

@@ -383,8 +383,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// COV processing any write gets (#3156). An Input the application never
     /// gave a value returns with the one the client left. The clauses leave
     /// this to the device. The supported Values and the Loop refuse the
-    /// update with PROPERTY / WRITE_ACCESS_DENIED, as their clauses ask. NULL
-    /// is an invalid application value. Other object families fail closed; use
+    /// update with PROPERTY / WRITE_ACCESS_DENIED: their clauses only ask
+    /// that Present_Value not follow it (12.4.9 and 12.17.9, say), and the
+    /// refusal is this stack's choice. NULL is an invalid application value.
+    /// Other object families fail closed; use
     /// [`BACnetServer::write_local`] for network-equivalent writes and sourced
     /// commands on commandable objects. The Python binding exposes this as
     /// `BACnetServer.set_present_value_local`. A noncommandable Value that
