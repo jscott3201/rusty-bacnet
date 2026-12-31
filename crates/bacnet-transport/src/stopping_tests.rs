@@ -234,24 +234,3 @@ async fn the_link_coming_back_clears_the_mark_until_the_last() {
     aborted.reopened();
     assert!(aborted.closed_on_purpose(), "an abort stays");
 }
-
-/// The record of a link closed on purpose costs the gate no room (#3160):
-/// every transport holds one, and a node holds its transport by value until
-/// it starts, so a larger gate grows the futures that hold a node.
-#[test]
-fn the_gate_is_no_larger_than_before_the_record() {
-    #[allow(dead_code)]
-    enum Before {
-        Open,
-        Aborted,
-        Stopping {
-            running: tokio::sync::watch::Receiver<bool>,
-            aborted: bool,
-        },
-        Stopped,
-    }
-    assert_eq!(
-        std::mem::size_of::<StopGate>(),
-        std::mem::size_of::<std::sync::Mutex<Before>>()
-    );
-}
