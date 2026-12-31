@@ -67,6 +67,7 @@ use super::super::jobs::{self, IDENTITY_ROW, Polled};
 use super::super::options::WatchOptions;
 use super::super::sample::Via;
 use super::super::shared::{Checks, Verdict, take_increment};
+use super::again::INCREMENT;
 use super::{Device, Done, Job, Mode, Row};
 use crate::client::REMEMBERED_FOR;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
@@ -335,6 +336,7 @@ impl<T: TransportPort + 'static> Device<T> {
         let live = |row: &&mut Row| {
             !matches!(row.mode, Mode::Gone) && !foreign.contains(&row.shared.process)
         };
+        let reads = &self.inner.options.reads;
         let mut answers: Vec<(u32, Option<Vec<RawRow>>, Asked)> = Vec::new();
         for (process, rows) in rows {
             let Some(row) = self.rows.get_mut(&process).filter(live) else {
@@ -343,7 +345,9 @@ impl<T: TransportPort + 'static> Device<T> {
             row.alone.first = false;
             row.alone.answered = Some(now);
             let rows = rows.map(|mut rows| {
-                row.alone.fill(&mut rows);
+                let point = &row.shared.point;
+                row.alone
+                    .fill(&mut rows, |asked| jobs::shows(reads, point, asked));
                 rows
             });
             if let Some(asked) = checks(&process) {
@@ -440,10 +444,15 @@ impl<T: TransportPort + 'static> Device<T> {
             row.suspected = None;
             return row.shared.back(seq, rows, asked.at, came);
         }
-        let hidden = row.hides_increment(&options.reads);
+        // One that went for a call may have asked for the increment, and be
+        // judged as the check due by now: a notification ended the suspicion.
+        let hidden = match checks {
+            Checks::Called => row.hides_increment(&options.reads),
+            Checks::Due => !jobs::shows(&options.reads, &row.shared.point, INCREMENT),
+        };
         let read = read.map(|mut rows| {
+            let increment = take_increment(&mut rows, hidden);
             if checks == Checks::Called {
-                let increment = take_increment(&mut rows, hidden);
                 row.shared.lock().reference.measures(increment);
             }
             rows

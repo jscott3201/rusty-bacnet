@@ -67,7 +67,7 @@ use crate::client::batch::{Asked, BatchRow};
 const APART: Duration = Duration::from_secs(10);
 
 /// The object's COV_Increment, as a read asks for it.
-const INCREMENT: Asked = (PropertyIdentifier::COV_INCREMENT, None);
+pub(super) const INCREMENT: Asked = (PropertyIdentifier::COV_INCREMENT, None);
 
 /// What a scheduler knows of the calls for one point.
 #[derive(Debug, Default)]

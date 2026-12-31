@@ -9,28 +9,39 @@ use super::bench::{Cov, Rpm, World, point_of};
 use super::*;
 use crate::watch::test_cases::by_case;
 
-/// A device that a watch goes another way on, by what makes it, and how many
-/// requests at the least another device is there for: about half of those
-/// there are.
-type Way = (&'static str, fn(&mut Unit), usize);
+/// A device that a watch goes another way on, by what makes it, whether the
+/// watch subscribes, and how many requests at the least another device is there
+/// for: about half of those there are.
+type Way = (&'static str, fn(&mut Unit), &'static [bool], usize);
 
-const WAYS: [Way; 8] = [
-    ("one that takes all", |_| {}, 16),
-    ("too large", |unit| unit.most = 7, 65),
+const BOTH: &[bool] = &[false, true];
+
+/// The longest has a test for each of the two, to share the time (#3323).
+const WAYS: [Way; 9] = [
+    ("one that takes all", |_| {}, BOTH, 16),
+    ("too large", |unit| unit.most = 7, BOTH, 65),
     (
         "too large and unanswered",
         |unit| (unit.most, unit.drops) = (7, true),
+        BOTH,
         43,
     ),
-    ("no RPM", |unit| unit.rpm = Rpm::Refuses, 100),
+    ("no RPM", |unit| unit.rpm = Rpm::Refuses, BOTH, 100),
     (
         "RPM unanswered",
         |unit| (unit.most, unit.drops) = (0, true),
-        135,
+        &[false],
+        76,
     ),
-    ("a silent object", |unit| unit.silent = [2].into(), 24),
-    ("no subscriptions", |unit| unit.cov = Cov::Refuses, 13),
-    ("no notifications", |unit| unit.notifies = false, 16),
+    (
+        "RPM unanswered",
+        |unit| (unit.most, unit.drops) = (0, true),
+        &[true],
+        59,
+    ),
+    ("a silent object", |unit| unit.silent = [2].into(), BOTH, 24),
+    ("no subscriptions", |unit| unit.cov = Cov::Refuses, BOTH, 13),
+    ("no notifications", |unit| unit.notifies = false, BOTH, 16),
 ];
 
 /// Whichever request of the first minutes is the first that another device
@@ -39,7 +50,9 @@ const WAYS: [Way; 8] = [
 /// read, a request that tells the size or the service, nor a notification.
 /// All points are given up once it was asked for the proof, nothing else goes
 /// from there, and they are live again soon after the right one is back.
-async fn nothing_is_taken_whichever_request_another_device_gets((kind, change, least): Way) {
+async fn nothing_is_taken_whichever_request_another_device_gets(
+    (kind, change, subscribes, least): Way,
+) {
     let device = Unit::new(N).with(change);
     let value = |subscribe| WatchOptions {
         subscribe,
@@ -48,7 +61,7 @@ async fn nothing_is_taken_whichever_request_another_device_gets((kind, change, l
         ..options()
     };
     let mut met = 0;
-    for options in [value(false), value(true)] {
+    for options in subscribes.iter().map(|subscribe| value(*subscribe)) {
         for nth in 0.. {
             let units = vec![device.clone(), Unit::new(OTHER)];
             let bench = Bench::start(units, Some(N), options.clone()).await;
@@ -109,5 +122,5 @@ async fn nothing_is_taken_whichever_request_another_device_gets((kind, change, l
 }
 
 by_case!(nothing_is_taken_whichever_request_another_device_gets in WAYS:
-    takes_all, too_large, too_large_and_unanswered, no_rpm, rpm_unanswered,
-    a_silent_object, no_subscriptions, no_notifications);
+    takes_all, too_large, too_large_and_unanswered, no_rpm, rpm_unanswered_polled,
+    rpm_unanswered_subscribed, a_silent_object, no_subscriptions, no_notifications);

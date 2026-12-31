@@ -243,7 +243,22 @@ async fn run((seed, _): Run) {
     case.lab.stop().await;
 }
 
+/// Each third run from the one of number `third`, to share the time.
+fn are_found(third: usize) {
+    passes(runs(&FOUND, SEEDS, 0).skip(third).step_by(3), run);
+}
+
 #[test]
 fn points_a_device_never_answers_together_are_found() {
-    passes(runs(&FOUND, SEEDS, 0), run);
+    are_found(0);
+}
+
+#[test]
+fn points_a_device_never_answers_together_are_found_2() {
+    are_found(1);
+}
+
+#[test]
+fn points_a_device_never_answers_together_are_found_3() {
+    are_found(2);
 }
