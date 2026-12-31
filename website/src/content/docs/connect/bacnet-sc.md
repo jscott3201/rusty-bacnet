@@ -71,7 +71,7 @@ Rust uses `ScNodeTlsConfig` and the transport's configured device identity. Raw 
 
 ### One Python node that serves and asks
 
-Python's `BACnetNode.sc(...)` runs a client and a server over one hub connection and one VMAC. Its connection keywords are `BACnetClient`'s without the `sc_` before them, and `device_uuid` is both the connection's identity and the Device's:
+Python's `BACnetNode.sc(...)` runs a client and a server over one hub connection and one VMAC. It takes the connection keywords of `BACnetClient.sc`, and `device_uuid` is both the connection's identity and the Device's:
 
 ```python
 # One BACnet/SC node: a server and a client on one hub connection.
