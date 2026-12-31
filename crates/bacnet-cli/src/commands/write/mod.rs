@@ -5,9 +5,12 @@
 //! read, planned, confirmed and sent on the shared write desk (`desk`).
 //! Both need the `tui` feature, which holds the profiles: without it a
 //! write is refused, naming the feature. `sc-cert` (#2852) runs on the
-//! same desk with its own steps (`sc_cert`), and so does a `file-write`
-//! given a profile (`file_write`, #3117).
+//! same desk with its own steps (`sc_cert`), and so do a `file-write`
+//! (`file_write`, #3117) and a `delete-object` (`delete_object`, #3130)
+//! given a profile, each recorded through `recorded`.
 
+#[cfg(feature = "tui")]
+pub(crate) mod delete_object;
 #[cfg(feature = "tui")]
 pub(crate) mod desk;
 #[cfg(feature = "tui")]
@@ -16,6 +19,8 @@ pub(crate) mod file_write;
 mod parse;
 #[cfg(feature = "tui")]
 pub(crate) mod profile;
+#[cfg(feature = "tui")]
+mod recorded;
 #[cfg(feature = "tui")]
 pub(crate) mod sc_cert;
 
@@ -33,9 +38,10 @@ use crate::transport::TransportArgs;
 #[cfg(feature = "tui")]
 pub(crate) use profile::WriteProfile;
 
-/// Load the profile a `write`, `writem`, `sc-cert` or `file-write` names into `cli`
-/// before anything is sent (`profile::load`); refused without the `tui`
-/// feature, which holds the profiles. Any other command is left alone.
+/// Load the profile a `write`, `writem`, `sc-cert`, `file-write` or
+/// `delete-object` names into `cli` before anything is sent
+/// (`profile::load`); refused without the `tui` feature, which holds the
+/// profiles. Any other command is left alone.
 pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
     #[cfg(feature = "tui")]
     {
@@ -52,6 +58,9 @@ pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
             Some(Command::FileWrite {
                 profile: Some(_), ..
             }) => "file-write",
+            Some(Command::DeleteObject {
+                profile: Some(_), ..
+            }) => "delete-object",
             _ => return Ok(()),
         };
         let message = format!(

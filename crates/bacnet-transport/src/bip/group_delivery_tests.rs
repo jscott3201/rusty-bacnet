@@ -159,8 +159,9 @@ async fn original_unicast_sent_to_a_broadcast_address_is_dropped() {
 }
 
 /// Loopback tests often configure the broadcast address as the node's own
-/// address. A datagram sent there fits either function, so the function
-/// decides.
+/// address. By its destination alone, a datagram sent there fits either
+/// function, so the function decides. Where the OS says how it came, as
+/// Windows does, it fits only that one.
 #[tokio::test]
 async fn the_function_decides_where_the_broadcast_address_is_the_local_one() {
     let (ctx, mut rx) = context_at(Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST).await;
@@ -173,7 +174,13 @@ async fn the_function_decides_where_the_broadcast_address_is_the_local_one() {
             .await
             .expect("both functions are handed up");
         assert_eq!(npdu.link_layer_group, group, "{function:?}");
+        for os_group in [false, true] {
+            let to = Ipv4Addr::LOCALHOST;
+            let handed_up = receive(&ctx, &mut rx, &local, function, to, Some(os_group)).await;
+            assert_eq!(handed_up.is_some(), os_group == group, "{function:?}");
+        }
     }
+    assert_eq!(ctx.drops.snapshot().destination_mismatch, 2);
 }
 
 #[test]

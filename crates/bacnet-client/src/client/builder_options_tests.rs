@@ -294,6 +294,30 @@ async fn bip_builder_shares_the_port_by_address_only_with_an_address() {
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+/// With port 0 the builder opens a port on its interface address, and the
+/// client reports it (#3153).
+#[tokio::test]
+async fn bip_builder_shares_a_port_the_system_picks_by_address() {
+    let local = Ipv4Addr::LOCALHOST;
+    let client = BACnetClient::bip_builder()
+        .interface(local)
+        .port(0)
+        .broadcast_address(local)
+        .share_port_by_address(true)
+        .build()
+        .await
+        .unwrap();
+    let (ip, port) = bacnet_transport::bvll::decode_bip_mac(client.local_mac()).unwrap();
+    assert_eq!(Ipv4Addr::from(ip), local);
+    // A plain bind of the address is refused, so the client holds that port.
+    let taken = std::net::UdpSocket::bind((local, port)).unwrap_err();
+    assert!(
+        port != 0 && taken.raw_os_error().is_some(),
+        "{port}: {taken}"
+    );
+    client.stop().await.unwrap();
+}
+
 /// The B/IP builder hands `share_wildcard_port` to its transport (#2366): on a
 /// port another socket holds, a claiming transport's error names the opt-in,
 /// and a sharing one's says the port can't be shared. Windows decides a

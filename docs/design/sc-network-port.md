@@ -2826,17 +2826,24 @@ cached per device, and raise only those to person-only.
   `Device::sc_port` uses, so there is one reader. A ReadPropertyMultiple
   that fails whole is read again a property at a time
   (`Reader::properties_or_each`), as `Device::sc_port` was. The signing
-  request's File is raised too: its contents are the device's.
+  request's File is raised too: its contents are the device's. A port that
+  fails doesn't end the read (#3130): the others are still read, up to a
+  second one the device doesn't answer for, so a File one of them names is
+  known to be a port's whatever else failed.
 - *Fails closed.* When the Files can't be learned, every File write to
   the device is for a person only, and the reason says the tool could not
   learn whether the File holds a port's certificate, then why: the device
   silent, an Abort (never the device's answer, whether it ends the whole
   read or one property's row of a read a property at a time; one for a
   read too long says so), the device's Error or Reject, an Object_List
-  read only in part, a port with a vendor's network type (values 64 and
-  up, which may be an SC port on a device before 24), or an SC port that
-  names no Files. A device with no Network Port, or none of SC (a
-  standard type), names none, and its File writes keep T3.
+  read only in part, one that doesn't decode whole or holds no Device
+  object, a port with a vendor's network type (values 64 and up, which may
+  be an SC port on a device before 24), an SC port that doesn't name all
+  its certificate Files, or a signing request's reference that is neither a
+  File nor UNKNOWN_PROPERTY (#3130). A list read an element at a time that
+  gives one object twice counts as not decoded. A File a port was read to
+  name is refused as one all the same. A device with no Network Port, or
+  none of SC (a standard type), names none, and its File writes keep T3.
   `ScPortFiles::from_rows` keeps the same line for `sc-cert`: an aborted
   network type or certificate File row comes back as the Abort, where it
   was taken before as the port having no such File, and it wins over the
@@ -2859,16 +2866,37 @@ cached per device, and raise only those to person-only.
   `sc-cert stage` is person-only already and doesn't read the Files
   twice: it writes the port's own Files.
 - *`file-write`.* An AtomicWriteFile, outside the desk. To a File a port
-  names it is refused, naming `sc-cert stage`, which writes a port's
-  certificate Files. On a device whose references can't be learned it
-  goes from a person alone: with `--profile NAME` at a terminal, the
-  reason shown and the device instance typed, recorded in the profile's
-  audit log as `sending` first (not sent if that record fails) and with
-  its outcome after. After the prompt the ports are read again, and a
-  File they now name is refused as above. It is refused off a terminal,
-  and without a profile, which leaves no audit log to record it in; a
-  failed read of the device's instance is recorded too. On a device that
-  names none it goes as before, recorded when a profile is given.
+  names it is refused, naming `sc-cert stage`, which writes the certificate
+  Files of a BACnet/SC port that names all three; the refusal says that any
+  other port needs the device's own tool. On a device whose references
+  can't be learned it goes from a person alone: with `--profile NAME` at a
+  terminal, the reason shown and the device instance typed, recorded in the
+  profile's audit log as `sending` first (not sent if that record fails)
+  and with its outcome after. After the prompt the ports are read again,
+  and a File they now name is refused as above. It is refused off a
+  terminal, and without a profile, which leaves no audit log to record it
+  in; a failed read of the device's instance is recorded too. On a device
+  that names none it goes as before, recorded when a profile is given.
+- *`delete-object`* (#3130). The DeleteObject of a File goes as
+  `file-write` does, by the same judgement, prompt and records. One a port
+  names is refused at a terminal too. The standard has a port's references
+  read-only (Addendum 135-2020cc, Clauses 12.56.Y24 to 12.56.Y26), so the
+  refusal sends a person to the device's own configuration tool to change
+  or remove the port, and to `sc-cert stage` to replace a certificate, with
+  the same limit. Any other object is deleted with nothing read. Neither
+  the TUI nor the MCP server sends DeleteObject.
+- *By address* (#3130). A target given as an address is first read by the
+  wildcard instance. Once a person has typed the instance, `file-write` and
+  `delete-object` read the ports again by that instance, as a device may
+  answer only for its own. A routed station named by its MAC comes with the
+  instance of its discovery table row, which any node's I-Am can fill, so
+  before the prompt the device is always asked which it is, as a handle's
+  first contact asks (`bacnet_ops::device::identify`): by the wildcard
+  instance, and when it refuses that, for the given instance's Device
+  object. When it answers as another device, doesn't have that object or
+  says neither, nothing is sent and the error says so. Only when it is
+  silent does the given one stand. Their records always hold the address,
+  and the instance when it is known.
 - *Effect.* A File a port names, or any File on a device whose
   references can't be learned, has no MCP path for File_Size at all: no
   plan covers it, and a person's approval at an attached TUI doesn't
@@ -2883,7 +2911,7 @@ cached per device, and raise only those to person-only.
   read again before its next File write; the Files it named before stay
   for a person only beside the new ones, so what the session knew only
   ever adds Files. Of those properties only Operational_Certificate_File
-  is past the ledger's limit (4194303); Issuer_Certificate_Files and
+  is past the ledger's limit (4194303, #3332); Issuer_Certificate_Files and
   Certificate_Signing_Request_File go through the desk, and over MCP with
   a person's approval at an attached TUI, so a write to either clears
   the device's entry too. A read that was out across such a change is
@@ -2893,16 +2921,18 @@ cached per device, and raise only those to person-only.
 - *The limit.* A reference changed another way (another client, another
   session, the device's own console) after the session read it isn't
   seen until the session ends or the tool changes the device. The
-  references are written rarely, and only on a dangerous profile.
+  standard has the references read-only, so on a device that follows it
+  only the device itself changes them.
 - *Not covered.* Record_Count of a record-access File (no certificate
-  File is one). A write that names the File's data by another property.
-  DeleteObject of a File a port names, which the object-management
-  commands send without reading the references. In attached mode the two
-  memories of the ports (the server's for the preview, the TUI's for the
-  send) can disagree; the send's is the one that refuses. `file-write`
-  keeps no memory between runs and reads the references on every run: on
-  an MS/TP device that doesn't segment, an Object_List read an element at
-  a time, then each port's properties.
+  File is one). CreateObject of a File, which can't empty one a port
+  already names. A write that names the File's data by another property.
+  In attached mode the two memories of the ports (the server's for the
+  preview, the TUI's for the send) can disagree; the send's is the one
+  that refuses. `file-write` and `delete-object` keep no memory between
+  runs, so a File a port named before its reference changed may not be
+  held for them while that change waits for an activation. They read the
+  references on every run: on an MS/TP device that doesn't segment, an
+  Object_List read an element at a time, then each port's properties.
 - *perf-counts.* Unchanged: the harness builds neither `bacnet-ops` nor
   `bacnet-tool`, and the request paths of the client and server are not
   touched.

@@ -145,8 +145,7 @@ async fn raise<T: TransportPort + 'static>(
     };
     for (spec, read) in specs.iter().zip(reads) {
         if reaching(spec) {
-            let named = named.as_deref().map_err(|why| *why);
-            read.person_only = certs::judged(spec.object, named);
+            read.person_only = certs::judged(spec.object, named.as_deref());
         }
     }
     Ok(())
@@ -190,7 +189,7 @@ pub(super) async fn revert_for_a_person<T: TransportPort + 'static>(
                 named = known.named(client, rate, at, entry.device) => named,
             };
             let file = entry.object()?;
-            certs::judged(file, named.as_deref().map_err(|why| *why))?
+            certs::judged(file, named.as_deref())?
         }
         None => return None,
     };

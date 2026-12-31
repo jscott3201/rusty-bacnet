@@ -11,6 +11,7 @@
 //!   lacks, say), read element 0, which holds the length, and then each
 //!   element in turn (Clause 12.11.16).
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -234,6 +235,7 @@ pub fn timed_out(error: &Error) -> bool {
 
 /// How an Object_List read went.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ListRead {
     /// The entries read, in device order.
     pub objects: Vec<ObjectIdentifier>,
@@ -242,6 +244,12 @@ pub struct ListRead {
     /// An element-by-element read stopped early, and why: `objects` holds
     /// the elements before it.
     pub stopped: Option<String>,
+    /// All that was read decoded as object identifiers, and, read by index,
+    /// no element was one read before. When false, `objects` may miss some
+    /// the device has: a value that doesn't decode gives none, one of
+    /// another datatype is left out, and an object given for two indexes
+    /// stands where another belongs.
+    pub decoded: bool,
 }
 
 /// Reads one device, one request at a time, each with its turn at the
@@ -620,10 +628,12 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         let list = PropertyIdentifier::OBJECT_LIST;
         let whole = match self.rp(device, list, None).await {
             Ok(data) => {
+                let (objects, decoded) = identifiers(&data);
                 let read = ListRead {
-                    objects: identifiers(&data),
+                    objects,
                     indexed: false,
                     stopped: None,
+                    decoded,
                 };
                 return Ok((read, None));
             }
@@ -654,10 +664,15 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             return Err(Halt::Device(too_many(total)));
         }
         let mut objects = Vec::with_capacity(total as usize);
-        let mut stopped = None;
+        let (mut stopped, mut decoded, mut seen) = (None, true, HashSet::new());
         for index in 1..=total {
             match self.rp(device, list, Some(index)).await {
-                Ok(data) => objects.extend(identifiers(&data)),
+                Ok(data) => {
+                    let (element, whole) = identifiers(&data);
+                    // An element is one identifier, and no other's.
+                    decoded &= whole && matches!(element[..], [object] if seen.insert(object));
+                    objects.extend(element);
+                }
                 // Keep what was read rather than lose the whole list.
                 Err(Halt::Device(error)) => {
                     stopped = Some(ListStop {
@@ -675,6 +690,7 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
             objects,
             indexed: true,
             stopped: None,
+            decoded,
         };
         Ok((read, stopped))
     }
@@ -746,14 +762,21 @@ fn too_many(total: u32) -> Error {
     )
 }
 
-/// The object identifiers in an application-tagged value.
-fn identifiers(data: &[u8]) -> Vec<ObjectIdentifier> {
-    decode_all(data)
-        .unwrap_or_default()
+/// The object identifiers in an application-tagged value, and whether they
+/// are all it holds: false when it doesn't decode, which gives none, or
+/// holds a value of another datatype, which is left out.
+fn identifiers(data: &[u8]) -> (Vec<ObjectIdentifier>, bool) {
+    let Some(values) = decode_all(data) else {
+        return (Vec::new(), false);
+    };
+    let held = values.len();
+    let objects: Vec<_> = values
         .into_iter()
         .filter_map(|value| match value {
             PropertyValue::ObjectIdentifier(object) => Some(object),
             _ => None,
         })
-        .collect()
+        .collect();
+    let whole = objects.len() == held;
+    (objects, whole)
 }

@@ -75,10 +75,14 @@ pub(crate) fn lost_port(attempt: usize, err: &io::Error) -> bool {
 /// run keeps the bind's error, so a transport that really kept its port fails
 /// every run.
 ///
-/// For a transport whose first start let the OS choose the port, the restart
-/// binds it without SO_REUSEADDR, and every OS refuses such a bind while
-/// another socket holds the port. The macOS gap in
-/// [`lost_to_another_socket`] needs a SO_REUSEADDR bind, so it does not apply.
+/// A wildcard socket whose first start let the OS choose the port rebinds it
+/// without SO_REUSEADDR, and every OS refuses such a bind while another socket
+/// holds the port. The macOS gap in [`lost_to_another_socket`] needs a
+/// SO_REUSEADDR bind, so it does not apply. A B/IP transport that shares its
+/// port by address rebinds with SO_REUSEADDR on macOS and the BSDs (#3153).
+/// There a socket that holds the wildcard address refuses the transport's
+/// broadcast listener instead, unless it sets SO_REUSEPORT too, and that
+/// counts as a lost port as well.
 #[cfg(test)]
 pub(crate) async fn restart(
     transport: &mut impl TransportPort,
