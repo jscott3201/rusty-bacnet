@@ -39,7 +39,7 @@ Some decisions are settings rather than policy methods:
 - ReinitializeDevice runs only when you install an `on_reinitialize` handler, optionally behind a password. The policy doesn't cover it; the handler's `ReinitializeContext` has the same `principal()` for its own checks.
 - TimeSynchronization is limited by `TimeSyncPolicy`.
 - Routing control belongs to the router's `ControlAuthorizer`, not to the server.
-- A [shared endpoint](/rusty-bacnet/integrate/shared-endpoints/) runs the full server, read-only unless its server builder (Rust `with_server`) or `mutation_policy` (Python) says who may write.
+- A [shared endpoint](/rusty-bacnet/integrate/shared-endpoints/) runs the full server with its default, which lets any peer write, unless its server builder (Rust `server(..)`) or `mutation_policy` (Python) says who may.
 
 ### Compose decisions with FnPolicy
 
@@ -93,7 +93,7 @@ Python's `BACnetServer` takes:
 - `dcc_policy`, `dcc_password` and `dcc_source_restriction` for DeviceCommunicationControl, and `time_sync_policy` for clock changes.
 - `sc_control_rate_limit=(burst, per_second)` for the BACnet/SC control-message rate limit, which `BACnetClient` takes too.
 
-Python has no direct BACnet/SC listener, so a `MutationContext`'s principal and certificate accessors are always `None`. `ScCertificateMetadata.subject_alt_names` gives a certificate's DNS, URI, email and IP names as written. `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take `mutation_policy` too, with the same values and rules, for the full server each runs. Without one an endpoint's server is read-only: it denies every write, create and delete. Time synchronization stays off on an endpoint whatever its `mutation_policy`, unlike on `BACnetServer()`, until `time_sync_policy` turns it on.
+Python has no direct BACnet/SC listener, so a `MutationContext`'s principal and certificate accessors are always `None`. `ScCertificateMetadata.subject_alt_names` gives a certificate's DNS, URI, email and IP names as written. `BACnetNode` takes `mutation_policy` too, with the same values, rules and default: without one any peer may write, create and delete, and time synchronization is accepted. `mutation_policy="read_only"` with `time_sync_policy={"enabled": False}` closes it to all of these.
 
 ## Record local access decisions
 

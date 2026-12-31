@@ -20,7 +20,7 @@ inside a running event loop. Their installed signatures use ordinary `def` with
 that occurs before Future creation still raises synchronously; I/O and operation
 failures are delivered by awaiting the Future. Successful `Awaitable[None]`
 operations resolve to Python `None`, including client commands, server local
-writes and lifecycle, hub lifecycle, and endpoint broadcasts. Meaningful data,
+writes and lifecycle, hub lifecycle, and a node's I-Am broadcasts. Meaningful data,
 tuple, string and context-entry results retain their declared types.
 
 Use `await native_call()` or `asyncio.ensure_future(native_call())`.
@@ -675,7 +675,7 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   ends.
 - Each renewal goes early enough to leave room for two requests with
   every retry on the client's own timers: its `apdu_timeout_ms` with three
-  retries, or for a client from `endpoint.client()` the endpoint's
+  retries, or for a node's client the node's
   `apdu_timeout_ms` and `apdu_retries` (#2603). At the default 6 s that is
   48 s before a five-minute lifetime ends.
 - A handle made from an instance (`ahu.follows`) makes a watch that
@@ -1684,7 +1684,7 @@ and `priority_for_writing=17` raises `BacnetProtocolError`.
 
 Every read that returns a `PropertyValue` decodes the value's octets by one
 rule: `BACnetClient.read_property` and `read_property_multiple` (and their
-`_from_device` and batch forms, and on an endpoint's client),
+`_from_device` and batch forms, and on a node's client),
 `CovNotification.values`, and `BACnetServer.read_property`. Every element of the value is kept, and only
 broken framing (a length past the end, an unmatched opening or closing tag)
 is an error.
@@ -2055,7 +2055,7 @@ related paths stay as they are:
   BBMD_Foreign_Device_Table read-only, since the BBMD fills it from
   registrations.
 
-Single reference reads use these forms through local reads, client and endpoint
+Single reference reads use these forms through local reads, client
 RP/RPM, and device-aware singular and batch reads. A property-reference mapping
 always includes `object_identifier`, `property_identifier`,
 `property_array_index` and `device_identifier`; omitted optional fields are
@@ -2068,7 +2068,7 @@ rejected before per-value conversion. An indexed read of a single reference
 does not acquire a typed form. Trend Log Multiple remains a collection, including
 empty and one-element reads.
 
-Tags reads use the same form through client RP/RPM, an endpoint's client,
+Tags reads use the same form through client RP/RPM,
 batch reads and the shared local-read decoder. A whole read is a `list` of
 name/value mappings; an indexed element is a `name_value`, and index zero is
 an `unsigned` count. A semantic tag's value is `None`; a valued NULL carries
@@ -2163,7 +2163,7 @@ The other classes (`DiscoveredDevice`, `CovNotification`,
 `CovNotificationMultiple`, the high-level
 results `Reading`, `Readings`, `PriorityView`, `Written`, `WritePreview`,
 `ObjectList`, `DeviceSummary` and `Discovered`, a `Device` handle,
-`ScHubCertificateBinding`, and the client, server, endpoint and hub
+`ScHubCertificateBinding`, and the client, server, node and hub
 classes) raise `TypeError` when pickled; copy the values you need out of
 them.
 
@@ -2350,15 +2350,15 @@ device room for its
 other clients. Requests to different destinations don't wait on each other;
 0, the default, sends at once, and more than 3,600,000 (an hour) raises
 `ValueError`. Behind a router the pause after a reply holds for requests made
-one after another only. `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take the
+one after another only. `BACnetNode`'s constructors take the
 same keyword-only `min_request_interval_ms`, validated the same way, and pace
-the confirmed requests of the client they hand out with the same pacer (#1542). On
+the confirmed requests of `node.client` with the same pacer (#1542). On
 both, only new confirmed requests wait: a retry keeps its request's turn, and
 replies, notifications and unconfirmed requests go at once.
 
 ### Claiming the port
 
-A B/IP client, server or `BipEndpoint` claims its UDP port (#2366): a second
+A B/IP client, server or node claims its UDP port (#2366): a second
 bind of it on this host fails, and `start()` (for a client, `async with`)
 raises when another socket already holds it, with a message naming the port
 and `share_wildcard_port`. Earlier releases shared an explicitly requested
@@ -2432,7 +2432,7 @@ broadcast address; #2691 tracks deriving it.
 
 ### Sharing a port by address
 
-By default a B/IP client, server or `BipEndpoint` binds `0.0.0.0` on its port,
+By default a B/IP client, server or node binds `0.0.0.0` on its port,
 whatever `interface` says, so two devices on two addresses of one host can't
 both use 47808. With the keyword-only `share_port_by_address=True`, each binds
 its own `interface` address instead and gets only the unicast sent there, so
@@ -2457,8 +2457,8 @@ OS.
 
 ### BBMD and foreign-device modes
 
-A B/IP `BACnetClient`, `BACnetServer` or `BipEndpoint` is a normal node by
-default. The keyword-only `bbmd=` makes it a BBMD, and `foreign_device=`
+A B/IP `BACnetClient`, `BACnetServer` or `BACnetNode.bip` is a normal B/IP
+node by default. The keyword-only `bbmd=` makes it a BBMD, and `foreign_device=`
 registers it with a BBMD on another subnet as a foreign device, so its
 broadcasts, Who-Is among them, reach that subnet (#938). Each takes a typed
 object; giving both, `bbmd=` on another transport, or `foreign_device=` on
@@ -2610,7 +2610,7 @@ status read.
 
 ### B/IP multicast
 
-`BACnetClient`, `BACnetServer` and `BipEndpoint` take `multicast=` (B/IP
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip` take `multicast=` (B/IP
 only, #941): a `Multicast(group, *, ttl=1, port=None)` makes the owner a
 B/IP-M node (Annex J.8). Its broadcasts, Who-Is and I-Am among them, go to
 the group, and it takes broadcasts only from the group, never a subnet
@@ -2713,16 +2713,15 @@ except BacnetTimeoutError:
 `mstp_echo` (default False), `mstp_echo_grace_ms` (default None),
 `mstp_transmit_latency_pad_ms`, `mstp_usage_timeout_ms` and
 `mstp_reply_timeout_ms` (each default None).
-`BACnetServer` and `MstpEndpoint` take the same options; `MstpEndpoint` takes
-`serial_port` through `mstp_max_info_frames` by position or keyword, and the
-others by keyword only.
+`BACnetServer` takes the same options, and `BACnetNode.mstp` takes them
+without the `mstp_` prefix, by keyword only.
 `mstp_extended_frames=True` turns on extended frames (Types 32 and 33), which
 carry NPDUs of up to 1497 octets, so the link carries APDUs of up to 1476
 instead of 480; without it, an extended frame the link hears counts as an
 invalid frame. Routers need them (Clause 9.3); for a device they are
-optional, and every node on the link must take them. `MstpEndpoint` checks
+optional, and every node on the link must take them. `BACnetNode.mstp` checks
 its `max_apdu` against the link: up to 480 by default, up to 1476 with
-`mstp_extended_frames=True`, and a `ValueError` beyond. The memory cost is in
+`extended_frames=True`, and a `ValueError` beyond. The memory cost is in
 the transmit queues each port reserves: 768 KiB of slots with extended frames
 against 272 KiB without, which become resident as the queues fill. The link
 runs the same Clause 9 master core as the Rust transport.
@@ -2737,7 +2736,7 @@ up to 15 ms, for a slower adapter or driver. `mstp_usage_timeout_ms` (20 to
 polled station, and `mstp_reply_timeout_ms` (255 to 300, default 300) how
 long it waits for an answer to a request; the defaults leave room for a USB
 adapter's receive latency. A value outside those ranges raises `ValueError`
-at start, before the port opens (`MstpEndpoint` raises it when it is built);
+at start, before the port opens (`BACnetNode.mstp` raises it when it is built);
 a negative one raises `OverflowError` when the object is built. A port that
 doesn't open raises `BacnetTransportError` at start: an `OSError` whose
 `errno` is the failure's kind and whose `strerror` names the port and gives
@@ -2754,9 +2753,9 @@ traffic, as `TokioSerialPort::with_echo` does from Rust (see
 [Echo](rust-api.md#echo)). `mstp_echo_grace_ms` is how long after a frame its
 echo may still be arriving, 40 ms when not given, enough for a USB adapter's
 receive latency. A grace of 0, or one given without `mstp_echo=True`, raises
-`ValueError` at start, before the port opens (`MstpEndpoint` raises it when
+`ValueError` at start, before the port opens (`BACnetNode.mstp` raises it when
 it is built); a negative grace, or one above 4294967295, raises
-`OverflowError` when the client, server or endpoint is built.
+`OverflowError` when the client, server or node is built.
 
 ```python
 from rusty_bacnet import BACnetClient
@@ -2772,15 +2771,14 @@ client = BACnetClient(
 ```
 
 ```python
-from rusty_bacnet import MstpEndpoint
+from rusty_bacnet import BACnetNode
 
-endpoint = MstpEndpoint(
+node = BACnetNode.mstp(
     device_instance=3001,
     serial_port="/dev/ttyUSB0",
-    mstp_mac=3,
-    max_apdu=1476,               # needs extended frames on the link
-    mstp_extended_frames=True,
-    mstp_echo=True,
+    mac=3,
+    extended_frames=True,        # max_apdu is then 1476, without them 480
+    echo=True,
 )
 ```
 
@@ -3041,8 +3039,8 @@ These are advisory observations and do not change startup acceptance. See
 
 ### SC key exchange
 
-`sc_key_exchange=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, and
-`key_exchange=` on `ScHub`, set the TLS key-exchange policy (#2871):
+`sc_key_exchange=` on `BACnetClient` and `BACnetServer`, and
+`key_exchange=` on `BACnetNode.sc` and `ScHub`, set the TLS key-exchange policy (#2871):
 `"prefer-hybrid"` (the default: hybrid post-quantum groups first, a classical
 group still accepted), `"classical-only"` (for a peer or middlebox confirmed
 to mishandle the larger hybrid offer) or `"hybrid-required"` (refuses a peer
@@ -3105,8 +3103,8 @@ lower the policy.
 
 ### SC authentication policy
 
-`sc_authentication=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`, and
-`authentication=` on `ScHub`, set the TLS authentication policy (#2872):
+`sc_authentication=` on `BACnetClient` and `BACnetServer`, and
+`authentication=` on `BACnetNode.sc` and `ScHub`, set the TLS authentication policy (#2872):
 `"any-supported"` (the default: every signature scheme the stack supports,
 ML-DSA and classical alike) or `"ml-dsa-required"`, which signs with and
 verifies ML-DSA-65 and ML-DSA-87 alone. Any other value raises `ValueError`
@@ -3148,8 +3146,8 @@ policy.
 
 ### SC peer chain limit
 
-`sc_peer_chain_limit=` on `BACnetClient`, `BACnetServer` and `ScEndpoint`,
-and `peer_chain_limit=` on `ScHub`, cap how many certificates the peer may
+`sc_peer_chain_limit=` on `BACnetClient` and `BACnetServer`,
+and `peer_chain_limit=` on `BACnetNode.sc` and `ScHub`, cap how many certificates the peer may
 present in its TLS handshake, its own leaf included (#2891). The default is
 4, room for a leaf and up to three issuing CAs; a site chain is usually two
 or three. A value from 1 to 16 is taken; anything else raises `ValueError`
@@ -3176,7 +3174,7 @@ with no setting.
 
 Each connection keeps the limit it was made under as `peer_chain_limit` in
 its session report (#2902): `(await client.sc_peer_info()).tls` on a
-client, a server and an endpoint, and each `hub.sessions()` entry's `tls`
+client and a server, a node's included, and each `hub.sessions()` entry's `tls`
 on a hub.
 
 ```python
@@ -3193,8 +3191,8 @@ By default a node's hub dials check that the hub's certificate names the
 host in `sc_hub` (and `sc_failover_hub`): a DNS name for a host name, an IP
 address for an address (#2855). That goes past the Annex AB.7.4 default,
 which leaves name checks to the installation. Two keyword-only arguments on
-`BACnetClient`, `BACnetServer` and `ScEndpoint` change it, for hub dials
-only; direct connections keep their checks, and `ScHub` takes neither.
+`BACnetClient` and `BACnetServer` change it, and on `BACnetNode.sc` the same
+two without the `sc_` prefix, for hub dials only; direct connections keep their checks, and `ScHub` takes neither.
 
 - `sc_hub_name_check=`: `"required"` (the default) or `"off"`. Off accepts a
   hub certificate that passes every other check (trusted issuer, validity
@@ -3256,8 +3254,8 @@ connection. It returns a frozen `ScPeerInfo`, or `None` while disconnected or
 reconnecting. A non-SC, stopped or closing client raises `RuntimeError`. The
 result and its nested values own data only; keeping them after close keeps no
 client or socket alive. `await server.sc_peer_info()` on a BACnet/SC
-`BACnetServer` (an endpoint's included) and `await endpoint.sc_peer_info()` on
-an `ScEndpoint` read their own hub connection the same way (#2889): `None`
+`BACnetServer` reads its own hub connection the same way (#2889), and a node's
+client and server both read the node's: `None`
 while the link is down, `RuntimeError` off BACnet/SC, before start and after
 stop or close.
 
@@ -3378,13 +3376,13 @@ where a node is, not which VMAC it has. Find the VMAC with
 
 #### `read_property(address, object_id, property_id, array_index=None) -> PropertyValue`
 
-Clients, an endpoint's included, validate the ACK's object, property and array
+Clients, a node's included, validate the ACK's object, property and array
 index. Device or Network Port instance `4194303` requests accept a concrete
 same-type identifier reported by the peer; unresolved wildcard and mismatched
 ACKs raise `BacnetError`. The return value is the decoded property value,
 with every element kept as [Read results](#read-results) describes.
-The bundled server resolves the Device alias. Full-server RP/RPM and endpoint RP
-also resolve the Network Port alias when that owner explicitly registers a port;
+The bundled server resolves the Device alias. Full-server RP/RPM
+also resolves the Network Port alias when that server explicitly registers a port;
 see [registered B/IP ports](#registered-bip-network-port).
 
 ```python
@@ -3773,7 +3771,7 @@ The asked router answers with a local broadcast, not to the asker alone.
 A B/IP router on another IP subnet therefore takes the question, but its
 answer reaches the client only when a BBMD forwards it here, as a peer or
 by foreign-device registration (`foreign_device=` on the client or
-endpoint); with no BBMD, an empty list is the expected result.
+node); with no BBMD, an empty list is the expected result.
 
 #### `routing_table(router, *, wait=3.0, quiet=0.5, total=10.0, max_entries=4096) -> RoutingTable`
 
@@ -3913,7 +3911,7 @@ there goes out sized to the new limit; one already sent keeps its size, and a
 reject for it teaches nothing. Confirmed requests through one router to one
 network go one at a time, each as soon as the one before it ended, answered or
 not (#3240).
-They work on the client from `endpoint.client()` too.
+They work on a node's client too.
 
 ```python
 router = "192.168.1.20:47808"
@@ -3973,8 +3971,8 @@ did not ask for that names another number makes it ask (at most once a
 minute, then less often), and never sets the number by itself (#2826).
 `network_number_disagreements()` counts the windows that decided nothing
 because the answers disagreed or may have.
-A client from `endpoint.client()` holds its endpoint's number instead,
-which the endpoint, like `BACnetServer`, learns by the same rule (#2839);
+A node's client holds its node's number instead,
+which the node, like `BACnetServer`, learns by the same rule (#2839);
 a Network Port configured with the number is never changed by anything
 heard. A relay heard
 before the answer is listed as a routed device of its own, and the instance
@@ -4357,8 +4355,8 @@ for s in summaries:
 
 #### `read_range(address, object_id, property_id, array_index=None, range_type=None, reference_index=None, reference_seq=None, count=None, *, reference_time=None, validation="strict") -> dict`
 
-Read a range of items from a list or log object, on any `BACnetClient`, an
-endpoint's included; `address` is a `str` or a `RoutedTarget` (see
+Read a range of items from a list or log object, on any `BACnetClient`, a
+node's included; `address` is a `str` or a `RoutedTarget` (see
 [Routed targets](#routed-targets)). Python supports all-items (`range_type=None`),
 position, sequence and time forms. Invalid selectors,
 array index zero and omitted or zero counts for a selected range raise
@@ -4366,8 +4364,8 @@ array index zero and omitted or zero counts for a selected range raise
 (-32768 to 32767) raises `OverflowError` before address parsing or I/O (#1360). Omitted reference values default
 to zero; zero position/sequence references are valid and may return no matches.
 The typed `ReadRangeResult` dictionary preserves raw item bytes, the result
-flags as a `BitString` and optional first sequence number. Endpoint responses must be
-unsegmented; the standalone client's existing segmentation support is unchanged.
+flags as a `BitString` and optional first sequence number. A long answer
+comes in segments wherever the client takes them.
 
 `range_type="time"` (#1533) reads the `count` items logged after
 `reference_time`, or before it for a negative count. `reference_time` is a
@@ -4482,8 +4480,8 @@ and offset.
 
 #### `read_log_page(address, object_id, cursor=None, page_size=100) -> dict`
 
-Reads one page of a log's Log_Buffer (#1530), on any `BACnetClient`, an
-endpoint's included, from a `str` address or a `RoutedTarget`. `cursor` is `None` or `"oldest"` (the oldest record, from
+Reads one page of a log's Log_Buffer (#1530), on any `BACnetClient`, a
+node's included, from a `str` address or a `RoutedTarget`. `cursor` is `None` or `"oldest"` (the oldest record, from
 Record_Count and Total_Record_Count), `("sequence", n)`, `("position", n)` or
 `("time", reference_time)`. The page is a dict: `"records"` (as
 `decode_log_records` gives them), `"first_sequence_number"`, `"result_flags"`,
@@ -5233,18 +5231,18 @@ directory at construction. A file `start()` can't read or load raises
 Device's file names both Devices: remove or move it, or give each instance
 its own path), and a write whose save fails is refused with DEVICE /
 OPERATIONAL_PROBLEM. An empty path raises `BacnetError` at construction, as
-an object's `storage_path` does. `BipEndpoint`, `ScEndpoint` and
-`MstpEndpoint` take the same keyword. [The Device's
+an object's `storage_path` does. `BACnetNode` takes the same
+keyword. [The Device's
 storage](rust-api.md#the-devices-storage-2730) has the full rules.
 
 `segmentation_supported` accepts `Segmentation.NO_SEGMENTATION`, `SEGMENTED_TRANSMIT`, `SEGMENTED_RECEIVE` or
-`SEGMENTED_BOTH`, the default, as for the Rust server and the endpoints (#2617);
+`SEGMENTED_BOTH`, the default, as for the Rust server and `BACnetNode` (#2617);
 `NO_SEGMENTATION` keeps every request and answer to one APDU. When active,
 `apdu_segment_timeout_ms` must be positive and appears as
 the Device's `APDU_Segment_Timeout`. Incoming inactivity uses `4 * Tseg`;
 outgoing SegmentACK waits use Tseg. The independent 16-second no-progress cap
 ends an incoming transfer with a local `OTHER` Abort. See [server timing](server-segmentation.md)
-for startup validation, equality, resource limits and endpoint restrictions.
+for startup validation, equality, resource limits and restrictions.
 
 `protocol_revision` is the Protocol_Revision the device claims: 22, the
 default, 23 or 24 (#2846). The Device's Protocol_Revision reads it, the
@@ -5271,9 +5269,8 @@ assert server.protocol_revision == 24
 included, raises `ValueError` naming the three (only one past 128 bits
 raises `OverflowError`); a value that is not an integer raises
 `TypeError`. On BACnet/SC, 24 needs more than the number: see
-[Certificates a peer can change](#certificates-a-peer-can-change). The three
-endpoints take the same keyword and have the same property, but `ScEndpoint`
-takes 22 or 23 only.
+[Certificates a peer can change](#certificates-a-peer-can-change). `BACnetNode`
+takes the same keyword and has the same property.
 
 `dcc_disable_rate_limit` is keyword-only and defaults OFF. When configured, one
 global native-server bucket charges only authorized DISABLE_INITIATION requests;
@@ -5333,11 +5330,10 @@ keeps the one the client left.
 
 #### Builder checks
 
-Every `BACnetServer.add_*` builder, and each endpoint's nine point
-builders, checks its object with the same code at the call (#2711, #2748),
+Every `BACnetServer.add_*` builder checks its object with the same code at the call (#2711, #2748),
 before anything is kept. The nine analog, binary and multi-state builders
 read their arguments into one registration first and check it in this order,
-so a call with two faults raises the same error on every surface; every
+so a call with two faults always raises the same error; every
 other builder makes steps 1 and 2, and the pure checks of its list keywords
 (a timer's state-change set, a forwarder's recipients), before it opens or
 clears a `storage_path` file, then builds as it did. On a free-threaded
@@ -5349,8 +5345,8 @@ storage may have been opened or cleared first:
    4194303 (#2171).
 2. An object identifier or a name the Device or an earlier registration
    already has raises `ValueError` ("duplicate object identifier" or
-   "duplicate object name"). On an endpoint its declared Network Ports
-   count too.
+   "duplicate object name"). On a node's server the Network Port the node
+   describes for its link counts too.
 3. A profile keyword the object would refuse (`tags`,
    `profile_location`, `profile_name`) raises `BacnetProtocolError`.
 4. A value the object refuses raises from the builder as the object refuses
@@ -5581,8 +5577,7 @@ holds is served after a restart over its keyword, and the keyword applies
 again on a start that passes `clear_written_reporting=True`. A changed
 keyword in a later version of the application takes effect at once for
 every parameter no peer has written. Without `storage_path` the keywords
-set the values at every start. The shared endpoints accept the same event parameter keywords on their
-Analog, Binary and Multi-state Input, Output and Value builders.
+set the values at every start.
 
 A `write_property_local` of a parameter after the builder call is still
 kept exactly like a peer's write: it is saved in the file and served again
@@ -5596,10 +5591,6 @@ what they clear. The other builders have no keyword for it:
 `clear_written_default=True` on the colour builders drops only the default.
 The Rust API's `clear_written_description` drops a saved Description on
 those types.
-
-The endpoints' object builders (`BipEndpoint.add_analog_input` and the rest)
-don't take these keywords: an endpoint executes WriteProperty only on its own
-Device, so no peer can write these settings there.
 
 #### Object profiles and Value_Source
 
@@ -6141,8 +6132,7 @@ continue to deny inbound notifications. To opt in, register the log, call the ne
 method with explicit `allow_all`, then start. Reopen with the same application-owned
 storage path to query committed records. `add_audit_reporter(instance, name)` alone remains
 inert registration. The separately configured direct parent-forwarding and static target
-Reporter subsets are described below. Full Reporter parity, shared-endpoint Audit
-producers, full Audit/BIBB/BTL support and #345 closure are not claimed.
+Reporter subsets are described below. Full Reporter parity, full Audit/BIBB/BTL support and #345 closure are not claimed.
 
 Local producer → durable logger → typed query example (loopback only, ten-record
 buffer, one notification, one-record query; run inside an async function):
@@ -6466,7 +6456,7 @@ await server.start()
 
 #### Object-owned AV/BV Audit policy
 
-`BACnetServer`, `BipEndpoint`, `ScEndpoint`, and `MstpEndpoint` accept three
+`BACnetServer` accepts three
 creation-time keyword arguments on `add_analog_value` and `add_binary_value`:
 
 - `audit_level`: `None` (absent), `"default"`, `"none"`, `"audit_config"`, or `"audit_all"`.
@@ -6476,10 +6466,10 @@ creation-time keyword arguments on `add_analog_value` and `add_binary_value`:
 Validation occurs before registration, with no I/O. Invalid names and reserved
 operation bits raise ValueError; a mask outside its integer type (negative, past
 unsigned64 for `auditable_operations` or past 65535 for `audit_priority_filter`)
-raises OverflowError (#1360); noninteger masks, including bool, raise TypeError. Endpoint pending
-registrations retain the typed policy across their existing startup retry paths.
-These options provision readable optional rows; they do not enable an endpoint
-target Reporter or broaden its executing service set. The standalone target
+raises OverflowError (#1360); noninteger masks, including bool, raise TypeError. A
+start that gives the registrations back gives the typed policy back with them.
+These options provision readable optional rows; they do not enable a target
+Reporter. The target
 Reporter uses the object overrides for READ/WRITE/CREATE/DELETE; its NONE setting
 remains the master suppression boundary. Network writes can change provisioned
 rows, but cannot add an absent row. Source reporting ignores remote object policy.
@@ -7435,14 +7425,31 @@ server.add_global_group(
 server.add_structured_view(instance=1, name="Floor Plan")
 ```
 
-`add_group(instance, name, members=None)` takes the members as the endpoint
-owners' `add_group` does: the `read_property_multiple` spec shape, checked
-member by member when it is added, with the same `ValueError` and
-`OverflowError` cases (see
-[Endpoint Groups](#endpoint-groups-and-the-read-work-limit)). The server
-rebuilds the Group's Present_Value from the members on every read, one result
-per member, and each member row counts against `rpm_max_result_elements`; a
-read past it is aborted with OUT_OF_RESOURCES (see [RPM budgets](rpm-budget.md)).
+`add_group(instance, name, members=None)` takes the members in the
+`read_property_multiple` spec shape,
+`[(object_id, [(property_id, array_index), ...]), ...]`, checked member by
+member when it is added. A member with an empty property list, or one that
+reports a Group or Global Group's Present_Value, raises `ValueError`; the
+message names the member's position and the rule it breaks. Any property
+identifier is taken, including those ASHRAE assigns above 4194303, such as
+`DEFAULT_COLOR`. An array index outside unsigned32 raises `OverflowError`.
+
+The server rebuilds the Group's Present_Value from the members on every read,
+one result per member. A read counts its own row and a row for every member
+property, after ALL, REQUIRED and OPTIONAL expand, against
+`rpm_max_result_elements`; one past it is answered with an Abort carrying
+OUT_OF_RESOURCES (a peer `BACnetClient` raises `BacnetAbortError` with
+`reason == 9`) before any member is read (see [RPM budgets](rpm-budget.md)).
+
+```python
+server = BACnetServer(device_instance=1001, rpm_max_result_elements=2)
+server.add_analog_input(instance=1, name="Zone Temp")
+ai = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
+# Present_Value and Object_Name of AI 1: three rows, over the limit of 2.
+server.add_group(1, "Zone", [(ai, [(PropertyIdentifier.PRESENT_VALUE, None),
+                                   (PropertyIdentifier.OBJECT_NAME, None)])])
+```
+
 List_Of_Group_Members reads back in the spec shape, and Present_Value as the
 `read_property_multiple` results of the members (see
 [typed constructed values](#typed-constructed-values)).
@@ -7565,7 +7572,7 @@ is `sc_vmac`; at start the port is lent the link's view, so MAC_Address reads th
 VMAC the link connected with, which a hub's duplicate refusal can change.
 Network_Type reads 64, a proprietary value, below protocol revision 24. Another
 transport, a missing `sc_vmac`, a repeated or unaddressable File instance, or a
-second BACnet/SC port at revision 24 raises `ValueError`. `ScEndpoint` takes the same
+second BACnet/SC port at revision 24 raises `ValueError`. `BACnetNode.sc` takes the same
 three File keywords for its port. An SC server's Device reports `sc_device_uuid`
 as Device_UUID.
 
@@ -7751,9 +7758,9 @@ remain outside this registration contract.
 
 ### Local Network Number controls
 
-Three Python owners consume the two local nonrouter controls automatically, one per transport: `BACnetServer`, the endpoint classes and `BACnetClient`. `BACnetServer` and `BACnetClient` own them with `transport="bip"` (NORMAL B/IP), `"ipv6"` (normal multicast or foreign B/IPv6), `"sc"` and `"mstp"`; `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` own them on their links. Python's B/IP owners take `bbmd=` and `foreign_device=` for those two modes, and its B/IPv6 client and server take `foreign_device=` (#1941); the Ethernet paragraph below describes a Rust-only mode. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects.
+Three Python owners consume the two local nonrouter controls automatically, one per transport: `BACnetServer`, `BACnetNode` and `BACnetClient`. `BACnetServer` and `BACnetClient` own them with `transport="bip"` (NORMAL B/IP), `"ipv6"` (normal multicast or foreign B/IPv6), `"sc"` and `"mstp"`; a `BACnetNode` owns them on its link. Python's B/IP owners take `bbmd=` and `foreign_device=` for those two modes, and its B/IPv6 client and server take `foreign_device=` (#1941); the Ethernet paragraph below describes a Rust-only mode. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects.
 
-An owner without a configured number takes one by one rule, the same for the full server, the shared endpoint and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on an endpoint or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it.
+An owner without a configured number takes one by one rule, the same for the full server, the node and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on a node or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it.
 
 An answer the rule lets through with flag zero updates an unknown/learned owner to `LEARNED`. Flag one sets `LEARNED_CONFIGURED` and takes precedence over all subsequent flag-zero answers. Further flag-one answers may replace that learned value, including conflicts; an announcement of the number already held that nobody asked for changes nothing, its quality included: the quality too changes only by the answers to a question. Both learned qualities transmit flag zero in their own responses. Selected-object `Network_Number` and `Network_Number_Quality` reads use the same database-owned state. Configuration remains immutable, so a new registration resets the pair from configured provenance; a new unregistered runtime starts unknown. There is no persistence of learned state across constructing a new runtime. After stop, the object retains the last observed pair until reconstruction or a new registration.
 
@@ -7765,20 +7772,20 @@ Once `BACnetClient` has learned its network's number, a device its table holds a
 
 SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization is a native router policy (`ControlAuthContext::sending_peer_principal`, #518) with no Python binding. A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
 
-B/IP BBMD and configured foreign-mode owners without a registered Network Port start UNKNOWN; a registered port in either mode reports its configured number as above. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. Shared-endpoint Number wire tests cover a BBMD node's admission and Original-Broadcast replies, a foreign-device node's forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and a node's requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled endpoint tests separately prove held-send cancellation and resumed stop.
+B/IP BBMD and configured foreign-mode owners without a registered Network Port start UNKNOWN; a registered port in either mode reports its configured number as above. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. The Rust node's Number wire tests cover a BBMD node's admission and Original-Broadcast replies, a foreign-device node's forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and a node's requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled node tests separately prove held-send cancellation and resumed stop.
 
 B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (`add_bip6_network_port` with `registered_network_port`, #1579), which then supplies configured authority as on B/IP. Normal mode learns admitted OriginalBroadcast announcements and answers by multicast OriginalBroadcast on the selected link. In configured foreign-device mode (Rust, or Python's `foreign_device=`, #1941), an admitted Forwarded-NPDU from the configured BBMD is a logical broadcast despite its unicast UDP hop; replies use DBTN to that BBMD. A different BBMD endpoint cannot teach. Unicast NNI, routed controls and malformed payloads remain ineligible. Existing selected-link, source-address, destination/interface and VMAC checks still apply. There is no new IPv6 endpoint builder or number setter.
 
 Linux Ethernet full servers and standalone Rust clients start UNKNOWN with no configured Ethernet Network Port authority. The AF_PACKET receive path admits only the bound MAC and all-FF broadcast, before UI, XID or TEST handling; only all-FF is a logical group. This is the local single-link admission policy, not an additional quoted Clause 7 mandate. Existing self-source refusal remains. Actual isolated Docker Ethernet tests independently inspect destination/source, 802.3 length, LLC bytes, exact learned reply flag zero and padding, and verify stop/drop raw-FD release plus canceled transport-stop resumption. No privileged host interface or physical LAN is involved. The [opt-in fixture](../crates/bacnet-integration-tests/tests/ethernet_network_numbers/README.md) requires Linux and CAP_NET_RAW and is excluded from ordinary CI. There is no Ethernet endpoint builder or Python Ethernet API in this slice.
 
-MS/TP uses the same unregistered UNKNOWN state through the Python full server's `AnyTransport` adapter, `MstpEndpoint`'s shared node and the `transport="mstp"` client, with no configured MS/TP Network Port API. Rust LoopbackSerial tests cover the full-server, shared-endpoint and standalone-client owners in Tokio and DedicatedThread modes, independently decoding broadcast standard frames and checking application progress and cancellation. Installed Python regression checks preserve the existing construction surface; they do not establish physical serial or RS-485 timing qualification. See the [MS/TP Number evidence](rust-api.md#local-network-number-controls).
+MS/TP uses the same unregistered UNKNOWN state through the Python full server's `AnyTransport` adapter, a `BACnetNode.mstp` node and the `transport="mstp"` client, with no configured MS/TP Network Port API. Rust LoopbackSerial tests cover the full-server, shared-endpoint and standalone-client owners in Tokio and DedicatedThread modes, independently decoding broadcast standard frames and checking application progress and cancellation. Installed Python regression checks preserve the existing construction surface; they do not establish physical serial or RS-485 timing qualification. See the [MS/TP Number evidence](rust-api.md#local-network-number-controls).
 
-Control work has its own 256-entry receiver and serial worker, so a blocked learning operation or SC Hub write does not stop incoming APDU handling or already-admitted Audit acknowledgment dispatch. A blocked socket writer still serializes physical egress; this does not promise a second concurrent send. Stop seals, aborts and joins that worker before transport cleanup; cancellation retains cleanup ownership. Queued endpoint control sends are caller-owned and canceled with the worker, while a send already started may have reached the wire. The registered-object lease remains with the final socket and admitted work.
+Control work has its own 256-entry receiver and serial worker, so a blocked learning operation or SC Hub write does not stop incoming APDU handling or already-admitted Audit acknowledgment dispatch. A blocked socket writer still serializes physical egress; this does not promise a second concurrent send. Stop seals, aborts and joins that worker before transport cleanup; cancellation retains cleanup ownership. A node's queued control sends are caller-owned and canceled with the worker, while a send already started may have reached the wire. The registered-object lease remains with the final socket and admitted work.
 
 Tests cover actual inbound BVLL controls through both B/IP owners and outgoing NPDU observation after a successful real broadcast send, and separate tests cover the unchanged BVLL framing layer. The NORMAL B/IP owner fixture does not capture outgoing BVLL frames. Separate full-server BBMD/foreign tests independently decode actual loopback UDP: Linux BBMD tests distinguish own Original-Broadcast replies from Forwarded-NPDU fanout, and cross-platform foreign tests capture DBTN directly. Positive response fences cover refusal and recovery; held producer tests qualify APDU progress, canceled stop, drop and socket release. This loopback evidence does not qualify a physical LAN. Separate constrained-TLS SC fixtures independently decode actual broadcast-VMAC NNI bytes through both owners and `AnyTransport`; deterministic single-writer socket gates qualify bounded control queues, ACK/handler progress, cancellation and joined teardown. Already-admitted detached ordinary APDU sends retain their existing ownership; canceling Number work is not their retraction. Separate opt-in Linux tests capture full-server normal multicast and foreign DBTN bytes with an independent raw observer/BBMD, and a fresh installed Python extension qualifies normal multicast intake/output on the same isolated topology. These external-network tests are distinct from ordinary CI coverage. These controls do not establish a complete Network Port, Annex U/AB or router profile.
 
 
-`BipEndpoint(..., network_port_instance=2, registered_network_port=2)` explicitly
+`BACnetNode.bip(..., network_port_instance=2, registered_network_port=2)` explicitly
 associates its declared port 2 with one owned B/IP transport, in normal mode or with
 `foreign_device=` or `bbmd=`. Omitting
 `registered_network_port` leaves the declaration unbound. Selection requires a
@@ -7793,9 +7800,9 @@ The selected configuration and Out_Of_Service are read-only while its lifetime
 lease survives; pending activation, rebind and same-device multiport routing
 remain unsupported. Other configured rows remain unbound.
 
-`BipEndpoint.local_address()` and `status()["local_address"]` report the same
+A node's `local_address()` and `status()["local_address"]` report the same
 active announced address and actual ephemeral port for **all** active B/IP
-endpoints, including unregistered wildcard-interface defaults. They raise
+nodes, including unregistered wildcard-interface defaults. They raise
 `RuntimeError` before successful publication, while stopping, after failure and
 after close. Queries ordered behind startup wait for its publication/cleanup;
 creating a Future is not admission. SC/MS/TP address behavior is unchanged.
@@ -7896,16 +7903,14 @@ server = BACnetServer(1234, reinit_password="secret",
   ACTIVATE_CHANGES). `await server.report_device_reset_local()` records a reset
   the application makes on its own, as this device's DEVICE_RESET.
 
-`BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take the same two keywords plus
-`reinit_password`; see [Endpoint](#endpoint-one-transport-both-roles). An
-endpoint's only Audit Reporter is its source Reporter, which Clause 19.6.2
-casts as the operation source's; writing the DEVICE_RESET, DEVICE_BACKUP and
-DEVICE_RESTORE records of requests it carries out through that Reporter is
-this library's local choice. On an endpoint, `report_device_reset_local()` is
-the endpoint's server's (`await endpoint.server()`, #1837, #2617), recorded
-through that Reporter when one is selected (see
-[Endpoint source Audit Reporter](#endpoint-source-audit-reporter)) and a
-no-op otherwise; it raises RuntimeError once the endpoint has closed.
+`BACnetNode` takes the same two keywords plus `reinit_password`. With
+`source_audit_reporter`, a node's only Audit Reporter is its source Reporter,
+which Clause 19.6.2 casts as the operation source's; writing the DEVICE_RESET,
+DEVICE_BACKUP and DEVICE_RESTORE records of requests it carries out through
+that Reporter is this library's local choice, and
+`node.server.report_device_reset_local()` records through it too (see
+[The node's source Audit Reporter](#the-nodes-source-audit-reporter)). That
+call raises `RuntimeError` once the node has closed.
 
 ### Runtime Object Access
 
@@ -7979,8 +7984,7 @@ writes still work.
 `mutation_policy="read_only"` (#2617) denies the same writes, creates,
 deletes, list changes, file writes and WriteGroup Channel writes, and answers
 the three COV subscription services, so peers can watch the device but not
-change it. It is the stance of the Rust `read_only_server()` and of an
-endpoint given no `mutation_policy`. Time synchronization is not a mutation:
+change it. It is the stance of the Rust `read_only_server()`. Time synchronization is not a mutation:
 `time_sync_policy` decides it, so pass `time_sync_policy={"enabled": False}`
 beside it to keep peers off the clock too.
 
@@ -8041,9 +8045,8 @@ denied.
 
 Invalid mode strings raise `ValueError`; other non-callables raise `TypeError`
 during construction, before startup drains registrations or performs I/O. DCC,
-ReinitializeDevice, LifeSafety and Audit keep separate policies. The
-endpoints take the same keyword for the server each runs, which without one
-is read-only (see [The endpoint's server](#the-endpoints-server)). See
+ReinitializeDevice, LifeSafety and Audit keep separate policies. `BACnetNode`
+takes the same keyword, with the same default. See
 [Server authorization policy](mutation-policy.md) for exact service coverage,
 validation precedence and exclusions.
 
@@ -8081,9 +8084,7 @@ await server.set_reliability_local(sensor, Reliability.NO_FAULT_DETECTED)
 `add_binary_input` and `add_binary_output` take a keyword-only `polarity`,
 a `Polarity` or its number: `Polarity.NORMAL` (0, the default) or
 `Polarity.REVERSE` (1) (#2580). Any other int raises `BacnetProtocolError`
-VALUE_OUT_OF_RANGE. The endpoints' `add_binary_input` and
-`add_binary_output` take it too, and the calls below are on
-`await endpoint.server()` (#2594). Clients read Polarity but can't write
+VALUE_OUT_OF_RANGE. Clients read Polarity but can't write
 it; `set_polarity_local(object_id, polarity)` changes it on a running
 server. The physical side has its own routes, so a raw hardware state is
 never mistaken for a logical one:
@@ -8485,7 +8486,7 @@ stable:
 | `rusty_bacnet.bacnet_server` | Server: dispatch, COV, events, schedules, persistence |
 | `rusty_bacnet.bacnet_objects` | Objects |
 | `rusty_bacnet.bacnet_encoding` | Encoding and segmentation |
-| `rusty_bacnet.bacnet_endpoint` | Shared endpoints |
+| `rusty_bacnet.bacnet_endpoint` | Nodes |
 
 The names below a crate follow its module layout and may change between
 releases. Levels map as you'd expect: ERROR, WARNING, INFO and DEBUG, plus
@@ -8501,7 +8502,7 @@ import rusty_bacnet
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("rusty_bacnet.bacnet_transport").setLevel(logging.DEBUG)
-# A client, server, hub, endpoint or router started from here on reads these levels.
+# A client, server, hub, node or router started from here on reads these levels.
 ```
 
 If you configure logging with `logging.config.dictConfig`, pass
@@ -8513,7 +8514,7 @@ from import on, so the default (`True`) would disable it.
 The bridge decides which events to forward from a copy of the logging
 levels, so an event your configuration doesn't want costs the stack one
 atomic load and never takes the GIL. It reads the levels at import and
-whenever a client, server, hub, endpoint or router starts (`start()` or `async
+whenever a client, server, hub, node or router starts (`start()` or `async
 with`), so the usual order (import, configure logging, start) just works.
 If you lower a level later (to see more), call
 `rusty_bacnet.refresh_logging()`; until then, the events it newly allows are
@@ -8563,7 +8564,7 @@ All BACnet errors are raised as Python exceptions:
 | `BacnetLogNotAdvancingError` | A paged log read can't advance: the device answered from before the record asked for, or with none its counts say it holds. `requested` and `returned` (`None` when it sent none) name the sequence numbers |
 | `BacnetBvlcNakError` | A BBMD refused a management request (`read_bdt` and its siblings) with a BVLC-Result NAK; `result_code` holds its code |
 | `BacnetBvlcUnexpectedResponseError` | A management request was answered by a BVLC message it doesn't take; `expected` and `got` hold the function codes |
-| `BacnetNetworkRejectError` | A router sent back a Reject-Message-To-Network refusing a routed request (#2724), for reason 1 (no route to the network), 6 (an address length it found invalid), 0 (other), 5 or one the standard doesn't define, or a `routing_table()` query. `reason` holds the reason octet, `network` the network it named, `router` the router's address in the link's form (`"10.0.0.1:47808"`, `"mstp:5"`; `"0x"` and hex, which no target takes, when the transport doesn't name its link or the MAC has another length than the link's, #2926; `None` for `routing_table()`) and `reached_device` `False` when the reject was for the one frame the request sent, so the device never got it, `None` when it may have and a write may have taken effect: once a retry or a segment went first, or while the reject may have been for an earlier request to that network (#3240) or another message the client sent there, such as the acknowledgment of a notification or an unconfirmed request (#3244), since a reject names no request. After a request to that network got no answer, the ones that follow each other to a router that refuses it all say `None`. A client that takes confirmed notifications (COV or events) from behind that router acknowledges them all the time, so nearly every request refused there says `None`: the reject may have been for an acknowledgment, so that is no fault. A `watch()` doesn't cause it, however many points it has. On an endpoint it is always `None`: its server sends over the same link, and the reject may have been for one of its messages. A busy router (reason 2) leaves a request to its retries; if they run out, the timeout's `busy_router` and `busy_network` name it. Silence is `BacnetTimeoutError` |
+| `BacnetNetworkRejectError` | A router sent back a Reject-Message-To-Network refusing a routed request (#2724), for reason 1 (no route to the network), 6 (an address length it found invalid), 0 (other), 5 or one the standard doesn't define, or a `routing_table()` query. `reason` holds the reason octet, `network` the network it named, `router` the router's address in the link's form (`"10.0.0.1:47808"`, `"mstp:5"`; `"0x"` and hex, which no target takes, when the transport doesn't name its link or the MAC has another length than the link's, #2926; `None` for `routing_table()`) and `reached_device` `False` when the reject was for the one frame the request sent, so the device never got it, `None` when it may have and a write may have taken effect: once a retry or a segment went first, or while the reject may have been for an earlier request to that network (#3240) or another message the client sent there, such as the acknowledgment of a notification or an unconfirmed request (#3244), since a reject names no request. After a request to that network got no answer, the ones that follow each other to a router that refuses it all say `None`. A client that takes confirmed notifications (COV or events) from behind that router acknowledges them all the time, so nearly every request refused there says `None`: the reject may have been for an acknowledgment, so that is no fault. A `watch()` doesn't cause it, however many points it has. On a node with a Device it is always `None`: its server sends over the same link, and the reject may have been for one of its messages. A busy router (reason 2) leaves a request to its retries; if they run out, the timeout's `busy_router` and `busy_network` name it. Silence is `BacnetTimeoutError` |
 | `BacnetLookupError` | No device could be placed for the name a call gave: no address claims the instance and none answered a Who-Is for it, or no router is known for a routed address's network, which the message puts down to the discovery table when that was full and may have dropped its answer (#3248). Also a `LookupError`. `target` is the name as given, `instance` the instance it holds (None for an address) and `candidates` empty. The typed `_from_device` calls raise it for an instance the table doesn't hold |
 | `BacnetPagingError` | A device broke a rule of a paged read (it named an object twice, or said more remain with no new object); `service` and `object_id` say where. No call pages yet |
 | `BacnetAmbiguousDeviceError` | A `BacnetLookupError`. A call named a device by instance and two or more addresses claim it; nothing was sent. `instance` is the instance and `candidates` lists each claimant as `(network, mac)`, network 0 the local one |
@@ -8572,7 +8573,7 @@ All BACnet errors are raised as Python exceptions:
 | `BacnetNoPriorityArrayError` | A `BacnetProtocolError` (PROPERTY / UNKNOWN_PROPERTY): the device says the object has no Priority_Array. `object_id` is the object, and `written` the NULL a `relinquish` sent first (None from `priority_array`) |
 | `BacnetScPortError` | A step on a BACnet/SC port's certificates failed (#2852); its subclasses say what the step did: `BacnetNotScPortError` and `BacnetNoCertificateFilesError` (not such a port), `BacnetOtherDeviceError` and `BacnetCertificateUnsendableError` (nothing sent), `BacnetFileEmptiedError` (the File empty), `BacnetFileMayBeEmptyError` (not known; `emptied` says whether File_Size 0 was confirmed), `BacnetVerdictUnreadError` (the verdict's read failed) and `BacnetScPortRefusedError` (the application's own call refused; `reason` says why). `__cause__` is the request's own error. Not a `BacnetTimeoutError` (see [A BACnet/SC port's certificates](#a-bacnetsc-ports-certificates)) |
 | `BacnetTransportError` | A socket or I/O failure: a bind or listen that fails (B/IP, B/IPv6, `ScHub.start`), a failed SC dial, a router-application client's send to a network whose router port is down (#2875). Also an `OSError` |
-| `BacnetStateError` | A call refused for the state its component was in (#1833): a client, server, endpoint, router or hub called before its start, while or after it stops, or started twice (#2819); a send on a transport that isn't started or has stopped, a router-application client's router closed, a channel closed under the call, a BACnet/SC node whose hub isn't connected. Nothing was done, and the link didn't fail. Also a `RuntimeError`. `state` is `"not_running"` (not started, or stopped and able to start again), `"closed"` (stopped for good), `"stopping"` (a stop under way, a stop that failed and awaits another `stop()`, or an abort waiting for it), `"already_started"` (a second start, or a change only a component not started yet takes, such as adding objects) or `"not_connected"`. A request that went out before the client or its link stopped under it raises `BacnetError` instead, whose message says the device may have carried it out (a `write_bdt` or `delete_fdt_entry` may have changed the table) |
+| `BacnetStateError` | A call refused for the state its component was in (#1833): a client, server, node, router or hub called before its start, while or after it stops, or started twice (#2819); a send on a transport that isn't started or has stopped, a router-application client's router closed, a channel closed under the call, a BACnet/SC node whose hub isn't connected. Nothing was done, and the link didn't fail. Also a `RuntimeError`. `state` is `"not_running"` (not started, or stopped and able to start again), `"closed"` (stopped for good), `"stopping"` (a stop under way, a stop that failed and awaits another `stop()`, or an abort waiting for it), `"already_started"` (a second start, or a change only a component not started yet takes, such as adding objects) or `"not_connected"`. A request that went out before the client or its link stopped under it raises `BacnetError` instead, whose message says the device may have carried it out (a `write_bdt` or `delete_fdt_entry` may have changed the table) |
 | `BacnetRouterCloseError` | A `BACnetRouter`'s cleanup failed; `failures` holds a tuple of `RouterCleanupFailure` records (see [B/IP router](#bip-router)) |
 
 ```python
@@ -8626,12 +8627,12 @@ except OSError as e:
 
 `BacnetStateError` derives from both `BacnetError` and `RuntimeError`, so `except RuntimeError` and `except BacnetError` around a call both catch it. The bindings' own lifecycle checks raise it as the Rust stack's do (#2819), with the messages they always gave (`"client not started — use 'async with'"`, `"server not started"`, `"router not started or already closing"` and the rest). They raised a plain `RuntimeError` before, so `except RuntimeError` is unaffected, but `except BacnetError` now catches them too: a loop that retries on `BacnetError` should let `BacnetStateError` through (or retry only its `"not_connected"`, a link waiting for its hub), or it retries a client that isn't running forever.
 
-- `"not_running"`: a client, server, endpoint, router or hub called before its start, or after its stop (each starts again from there);
-- `"already_started"`: a second start, or what only a component not started yet takes: adding objects or configuring a server or endpoint once its start has begun. A server's `add_device_binding`, `configure_audit_reporters`, `configure_audit_recipient` and `configure_audit_log_parent` stay refused after its stop too, since its first start consumed that configuration: a stopped server answers `"not_running"` to `local_address()` but `"already_started"` to those;
-- `"stopping"`: a stop under way, or a stop that failed and awaits another `stop()`: a client called while its `stop()` runs or after one that failed (until a `stop()` succeeds), an endpoint asked for a client while its last one stops or failed to, a router a `close()` was asked of;
-- `"closed"`: an endpoint's client or server once the endpoint closed (a restarted endpoint hands out new ones), a `routing_table()` query whose client stopped under it, a router whose cleanup failed, or whose `BACnetRouter` is gone, for a stack still on it.
+- `"not_running"`: a client, server, node, router or hub called before its start, or after its stop (each starts again from there);
+- `"already_started"`: a second start, or what only a component not started yet takes: adding objects or configuring a server once its start has begun. A server's `add_device_binding`, `configure_audit_reporters`, `configure_audit_recipient` and `configure_audit_log_parent` stay refused after its stop too, since its first start consumed that configuration: a stopped server answers `"not_running"` to `local_address()` but `"already_started"` to those;
+- `"stopping"`: a stop under way, or a stop that failed and awaits another `stop()`: a client called while its `stop()` runs or after one that failed (until a `stop()` succeeds), a router a `close()` was asked of;
+- `"closed"`: a `routing_table()` query whose client stopped under it, a router whose cleanup failed, or whose `BACnetRouter` is gone, for a stack still on it.
 
-A start that a close cancelled (`"node startup cancelled by close"`, `"endpoint startup cancelled by close"`, `"router startup cancelled by close or disposal"`) is not a state and stays a plain `RuntimeError`, as do calls on the wrong event loop or from inside a server callback, a closed event loop and an exiting interpreter. A `BacnetStateError`'s `state` tells a call made too early or too late from a failure on the network, without reading the message:
+A start that a close cancelled (`"node startup cancelled by close"`, `"router startup cancelled by close or disposal"`) is not a state and stays a plain `RuntimeError`, as do calls on the wrong event loop or from inside a server callback, a closed event loop and an exiting interpreter. A `BacnetStateError`'s `state` tells a call made too early or too late from a failure on the network, without reading the message:
 
 ```python
 from rusty_bacnet import BacnetStateError, BacnetTimeoutError
@@ -8728,17 +8729,16 @@ asyncio.run(client_example())
 
 ## Raw frame observation
 
-`BipEndpoint.frames(capacity=1024)` and `BACnetClient.frames(capacity=1024)`
-return an awaitable for a `FrameIterator` on the owner's existing transport,
-with no socket or reader of its own. `BipEndpoint.frames` observes the
-endpoint's one B/IP socket; `BACnetClient.frames` observes the client's own
-link on any transport it runs: B/IP, B/IPv6, SC or MS/TP. Subscribe after
-starting the owner. The endpoint continues answering requests and its client
-role can issue reads while observation runs:
+`BACnetClient.frames(capacity=1024)` returns an awaitable for a
+`FrameIterator` on the client's own transport, with no socket or reader of its
+own: B/IP, B/IPv6, SC or MS/TP. On a node, `node.client.frames()` observes the
+node's one link. Subscribe after starting the client or node. The node
+continues answering requests and its client can issue reads while observation
+runs:
 
 ```python
-async with BipEndpoint(1001, interface="127.0.0.1", port=0) as endpoint:
-    frames = await endpoint.frames(capacity=256)
+async with BACnetNode.bip(1001, interface="127.0.0.1", port=0) as node:
+    frames = await node.client.frames(capacity=256)
     try:
         async for frame in frames:
             print(frame.monotonic, frame.direction, frame.peer, frame.octets.hex())
@@ -8771,10 +8771,10 @@ subscription began) and `peer` (the other end) use one form per link:
 
 | `link` | `local_address` | `peer` |
 |---|---|---|
-| `"bip"` | the socket, `"ip:port"`, as `BipEndpoint.local_address()` | the datagram's source or destination, `"ip:port"` |
+| `"bip"` | the socket, `"ip:port"`, as a node's `local_address()` | the datagram's source or destination, `"ip:port"` |
 | `"ipv6"` | the UDP socket, `"[ip]:port"` | the datagram's source or destination, `"[ip]:port"`, the form `resolve_vmac` takes |
-| `"sc"` | the VMAC in colon hex, `"02:00:00:00:00:02"`, as `ScEndpoint.local_address()` | the hub connection, `"primary"` or `"failover"`, as `ScEvent.hub` |
-| `"mstp"` | the station in decimal, `"3"`, as `MstpEndpoint.local_address()` | the frame's source or destination station in decimal, `"255"` for a broadcast |
+| `"sc"` | the VMAC in colon hex, `"02:00:00:00:00:02"`, as a node's `local_address()` | the hub connection, `"primary"` or `"failover"`, as `ScEvent.hub` |
+| `"mstp"` | the station in decimal, `"3"`, as a node's `local_address()` | the frame's source or destination station in decimal, `"255"` for a broadcast |
 
 On B/IPv6 both are UDP socket addresses, not VMACs: the node's own VMAC and
 the peer's travel in the B/IPv6 header inside `octets`, and `resolve_vmac`
@@ -8814,8 +8814,8 @@ concurrent reads keep arrival order. A slow or closed event loop can delay
 redelivery, as on the existing event iterators; explicit close ends that wait.
 
 Router application clients (`transport="router"`) have no link of their own and
-raise `ValueError`. `BACnetServer`, `ScEndpoint` and `MstpEndpoint` have no
-`frames()` yet; [`decode_frame`](#decoded-frame-summaries-and-trap-transcripts)
+raise `ValueError`. `BACnetServer` has no
+`frames()`; [`decode_frame`](#decoded-frame-summaries-and-trap-transcripts)
 gives a frame's decoded summary, parse failure and forwarding/router
 provenance. Observation opens no socket and changes no port sharing (see
 [Selecting an interface](#selecting-an-interface)).
@@ -8852,8 +8852,8 @@ the observed link directly:
 ```python
 from rusty_bacnet import decode_frame
 
-async def transcript(endpoint):
-    frames = await endpoint.frames(capacity=256)
+async def transcript(node):
+    frames = await node.client.frames(capacity=256)
     try:
         async for frame in frames:
             summary = decode_frame(frame.octets, link=frame.link)
@@ -8877,9 +8877,9 @@ async def transcript(endpoint):
         await frames.aclose()
 ```
 
-Run `transcript(endpoint)` as an asyncio task beside the endpoint's client
+Run `transcript(node)` as an asyncio task beside the node's client
 reads. The virtual device keeps answering on that same socket. Cancel and await
-the task to finish its `finally` block before closing the endpoint.
+the task to finish its `finally` block before closing the node.
 The runnable [frame transcript example](../examples/python/frame_transcript.py)
 accepts a local bind address and an optional peer to read on that socket.
 
@@ -8917,8 +8917,7 @@ they contain; this API does not apply the CLI capture's password masking.
 
 ### I-Am arrivals
 
-`BACnetClient.i_am_arrivals(capacity=1024)` and
-`BipEndpoint.i_am_arrivals(capacity=1024)` return an awaitable for an
+`BACnetClient.i_am_arrivals(capacity=1024)` returns an awaitable for an
 `IAmArrivalIterator`: one frozen `IAmArrival` for every I-Am the owner's link
 hands it, in the order they came (#2612). The discovery table keeps one row an
 address and reports only changes to it; this keeps every arrival, repeats and
@@ -8978,21 +8977,17 @@ an `address` (`read_property` and the rest) take. Those calls don't take
 
 Records compare, hash, copy and pickle by their fields.
 
-Where it works: `BACnetClient.i_am_arrivals()` on a standalone client on any
-link, and on the client an endpoint's `client()` returns, `BipEndpoint`,
-`ScEndpoint` and `MstpEndpoint` alike (it reads that endpoint's link);
-`BipEndpoint.i_am_arrivals()` on the endpoint itself. `ScEndpoint` and
-`MstpEndpoint` have no method of their own: use their client's. Each stream
-ends when its owner stops: a client's at its `stop()` or its endpoint's close,
-an endpoint's at the endpoint's close.
+It works on a standalone client on any link and on a node's client, which reads
+the node's link. Each stream ends when its client stops, a node's at the
+node's `close()`.
 
-What is not a record: a frame this node sends; and, on a `BipEndpoint` or the
-client its `client()` returns, the endpoint's own I-Am come back to it, one from its own address naming its own device
+What is not a record: a frame this node sends; and, on the client of a B/IP or
+B/IPv6 node with a Device, the node's own I-Am come back to it, one from its own address naming its own device
 instance (its broadcast returned, or sent back by a BBMD), which is counted in
 `IAmArrivalIterator.own_echoes` and is no loss in `missed_before`. Any other
 I-Am from its own address is a record: another device there is a conflict to
 see, and behind NAT another site may reuse a private address in the origin a
-BBMD forwards (Annex J.7.5). The match is on the address the endpoint sends
+BBMD forwards (Annex J.7.5). The match is on the address the node sends
 from, so its own I-Am arriving with another source is a record of its own
 device: a broadcast that left by another interface of a host bound to every
 address, or one a BBMD returns with the NAT-mapped origin. A standalone `BACnetClient` sends no I-Am, so it
@@ -9011,7 +9006,7 @@ The records come from the frame tap, with `FrameIterator`'s semantics: the
 queue holds `capacity` frames of every kind (1 to 65536), a full queue drops
 new frames, and `missed_before` and `missed` count the frames lost, of any
 kind, since the tap cannot tell which held an I-Am. Cancelling a read keeps the
-next record; `aclose()`, stopping a client or closing an endpoint ends the
+next record; `aclose()`, stopping a client or closing a node ends the
 iterator and wakes pending reads, and an iterator never keeps its owner alive.
 Two limits:
 
@@ -9104,17 +9099,20 @@ keyword of another link, or a prefixed one (`sc_hub=`), is a `TypeError`:
 
 The `.sc` and `.mstp` ones read as `BACnetClient`'s of the same name with
 `sc_` or `mstp_` before it, but for `reconnect` and `serial_port`, which have
-no prefix there, and the three certificate-File keywords, which are
-`ScEndpoint`'s. Every constructor also takes:
+no prefix there, and the three certificate-File keywords, which name the File
+objects of the Device's BACnet/SC Network Port and default to the last four
+addressable File instances. Every constructor also takes:
 
-- the Device keywords of the endpoint classes, with `segmentation_supported`
-  for their `segmentation`;
+- the Device keywords: `device_name`, `vendor_id`, `device_uuid`,
+  `network_number`, `network_port_instance`, `registered_network_port`,
+  `segmentation_supported`, `protocol_revision`, `device_storage_path` and the
+  source Audit Reporter's three (see
+  [The node's source Audit Reporter](#the-nodes-source-audit-reporter));
 - the request keywords: `apdu_timeout_ms`, `apdu_retries`,
   `apdu_segment_timeout_ms`, `min_request_interval_ms`, `queue_capacity` and
   `max_apdu`. `max_apdu` left out is the most the link carries: 1476, or 480
   on MS/TP without `extended_frames=True`;
-- every non-link keyword of `BACnetServer()`, with its name and default
-  (`rpm_max_result_elements` for the endpoint classes' `read_work_limit`);
+- every non-link keyword of `BACnetServer()`, with its name and default;
 - `BACnetClient()`'s `write_policy`, `resolve_scope`,
   `accept_complex_ack_for_simple_services` and `watch_*` keywords.
 
@@ -9140,6 +9138,11 @@ node = BACnetNode.sc(
 - `node.client.connection_events()` and `connection_status()` follow the hub
   connection. The first subscriber of each run sees the run's first connect,
   however late it asks.
+- With `reconnect`, a reconnect or a change to the `failover_hub` keeps the
+  run: its VMAC, Device, roles and source Audit Reporter carry on once a hub
+  is connected again. Nothing is replayed. While no hub is connected, anything
+  the node sends fails at once: a reply, an I-Am, an Audit notification
+  (counted as undelivered) or a client's request, which raises.
 
 On MS/TP, `BACnetNode.mstp(1001, serial_port="/dev/ttyUSB0", mac=3)`:
 
@@ -9157,42 +9160,125 @@ keywords raise `ValueError` there too.
 A silent node raises `ValueError` for a Device keyword or a server keyword,
 even one given its default value.
 
-The server's defaults are `BACnetServer()`'s, not the endpoint classes':
-peers may write, create and delete (`mutation_policy="permissive"`), and time
-synchronization is accepted. `mutation_policy="read_only"` denies writes,
-creates and deletes and leaves time synchronization to `time_sync_policy`;
-with `time_sync_policy={"enabled": False}` too it is the endpoint classes'
-stance. A `reinit_password` without `on_reinitialize` makes `start()` raise
+The server's defaults are `BACnetServer()`'s: peers may write, create and
+delete (`mutation_policy="permissive"`), and time synchronization is accepted.
+`mutation_policy="read_only"` denies writes, creates and deletes and leaves
+time synchronization to `time_sync_policy`; with
+`time_sync_policy={"enabled": False}` too, no peer changes the node's objects
+or its clock. A `reinit_password` without `on_reinitialize` makes `start()` raise
 `BacnetError`, on a node as on `BACnetServer`.
 
 On the node itself: `start()`, `close()`, `async with`, `status()` (a
-`NodeStatus` dict: `EndpointStatus`'s keys, with `device_instance` and
-`vendor_id` None on a silent node), `local_address()` (`"ip:port"` on B/IP,
-the VMAC as `"bip6:0x..."` on B/IPv6, the VMAC the link connected with as
+`NodeStatus` dict; see
+[A node's status and its queues](#a-nodes-status-and-its-queues)),
+`local_address()` (`"ip:port"` on B/IP, the VMAC as `"bip6:0x..."` on B/IPv6, the VMAC the link connected with as
 `"xx:xx:xx:xx:xx:xx"` on BACnet/SC, the station in decimal on MS/TP, the first
 router port's `"ip:port"` on a router), `broadcast_i_am()`, and the
 `device_instance`, `vendor_id` and `protocol_revision` properties (None on a
 silent node). BBMD table reads, frames, I-Am arrivals and foreign
 registration are `node.client`'s calls.
 
-Moving from an endpoint class, `BipEndpoint`, `ScEndpoint` or `MstpEndpoint`:
+### The node's two roles
 
-| Endpoint class | `BACnetNode` |
+`node.client` has every call of a standalone `BACnetClient`, on the node's one
+address, so a device the node serves and a scanner's work share one socket. A
+call for another link is refused as on a standalone client of the node's link:
+`read_bdt` on BACnet/SC or MS/TP raises `BacnetError`, `connection_status()` on
+B/IP or MS/TP `RuntimeError`. `node.server` executes every service a standalone
+`BACnetServer` executes, serves every object type it does and has its runtime
+calls: `read_property`, the `*_local` calls, `comm_state()`, the counters and
+`report_device_reset_local()`.
+
+```python
+zone_temp = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
+node = BACnetNode.bip(
+    1001, interface="192.168.1.10", broadcast_address="192.168.1.255",
+    cov_policy={"max_subscriptions_global": 256})
+node.server.add_analog_input(1, "Zone Temp", present_value=21.5)
+async with node:
+    # Zone Temp's subscribers hear of this.
+    await node.server.set_present_value_local(zone_temp, PropertyValue.real(22.0))
+    found = await node.client.discover(scope="global", wait=3)
+    rows = await node.client.read_bdt("192.168.1.1")
+```
+
+- **Close.** `close()` waits for the server's calls in flight, as a standalone
+  server's `stop()` does. The client's open requests fail at once with
+  `BacnetError`, and a call that listens, such as `discover`, ends at its
+  `wait`. The client's `frames()` and other streams end too; none of them
+  keeps the link alive.
+- **Who answers.** Beside the server, the client answers only the COV
+  notifications of its own subscriptions. A ConfirmedEventNotification is the
+  server's to acknowledge, and the client publishes a copy to
+  `event_notifications()`; of one that came in segments, the whole
+  notification, once the server has reassembled it (#2743).
+- **Segmentation.** `segmentation_supported` (default
+  `Segmentation.SEGMENTED_BOTH`) is the Device's Segmentation_Supported, and
+  both roles do what it says: the server reassembles segmented requests and
+  sends long answers in segments, and the client takes segmented answers and
+  sends a long request in segments, each only where the value allows. A request
+  that would need segments the node doesn't send fails before anything goes
+  out. `NO_SEGMENTATION` keeps everything to one APDU, for a constrained link
+  or a peer that can't segment. `apdu_segment_timeout_ms` (default 5000,
+  positive when segmenting) is the Device's APDU_Segment_Timeout, which both
+  roles use. The client reassembles a segmented COV notification while the
+  Device takes segments (#2646).
+- **Timeouts.** `apdu_timeout_ms` and `apdu_retries` are the client's, the
+  Device's APDU_Timeout and Number_Of_APDU_Retries, and what the server's
+  confirmed notifications time out and retry by.
+- **Invoke IDs.** The server and the client share the node's 256, and each
+  keeps a reserve the other can't take: 128 for the client's requests, 64 for
+  the server's confirmed COV, event and Audit notifications. Beyond it either
+  borrows from the quarter neither keeps, so the client holds at most 192 at
+  once and the server 128 (#2617). A client call past its share raises at once.
+  Past the server's, a confirmed COV notification waits for an ID to come back
+  and then goes, if its value still differs from what the subscriber last
+  acknowledged (#2661). A report held back by the subscriber's in-flight limit
+  or the server's pool of 255 waits the same way, until its reports, or any
+  reports, end and leave it room (#2671).
+- **Callables.** `mutation_policy`, `on_reinitialize` and `after_reinitialize`
+  run as [`BACnetServer`'s](#constructor) do, and starting a call on the node
+  from one is refused.
+- **MS/TP.** The client's requests and the server's answers wait for this
+  node's token.
+
+### A node's status and its queues
+
+`await node.status()` returns a `NodeStatus`: `is_running`, `device_instance`
+and `vendor_id` (None on a silent node), `max_apdu`, `transport`,
+`local_address`, `active_leases` and counters over the node's run.
+
+Each role gets its share of what arrives through a bounded queue, and
+`queue_capacity` (default 256) sizes each of them. A full queue never ends the
+node and never waits (#2635): it drops what it has no room for, counts it by
+class, and logs at most once every 10 seconds (#2640).
+
+| Key | Counts |
 |---|---|
-| `sc_hub=`, `sc_vmac=`, `mstp_mac=`, `mstp_baud=` and the like | `hub=`, `vmac=`, `mac=`, `baud=` on the link's constructor |
-| `ScEndpoint`'s `network_port_instance` defaults to 2 | 1 on every link: pass `network_port_instance=2` to keep the Network Port's instance |
-| `MstpEndpoint`'s `max_apdu` defaults to 480, also with `mstp_extended_frames=True` | left out, it is 1476 with `extended_frames=True`: pass `max_apdu=480` to keep 480 |
-| no `mutation_policy` is read-only, and time synchronization is off | `mutation_policy="read_only"` and `time_sync_policy={"enabled": False}` say so |
-| `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
-| `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
-| `endpoint.add_*(...)` | `node.server.add_*(...)` |
+| `unconfirmed_full_drops` | unconfirmed requests, such as the I-Ams a global Who-Is brings, past their share of the request queue, which keeps a quarter for confirmed requests |
+| `confirmed_full_drops` | confirmed requests for the node's roles left unanswered; their requesters send them again after their APDU timeout |
+| `answer_full_drops` | answers; one that belongs to no open request may not take the last quarter of the answer queue (64 slots at the default capacity, 4 at 16) |
+| `policy_full_drops` | malformed or refused APDUs |
+| `number_control_full_drops` | What-Is-Network-Number and Network-Number-Is messages |
+| `client_seat_apdus`, `client_seat_full_drops`, `client_seat_control_full_drops` | what the client was handed, and what its queue refused: APDUs, and network controls. Copies of unconfirmed requests fill at most half of that queue, confirmed requests to the client all but its last quarter, and answers to its own requests all of it, so a burst of I-Ams from its own discovery shuts out neither |
+| `server_seat_apdus`, `server_seat_full_drops` | the same for the server |
+| `server_seat_unclaimed_cov_notifications` | confirmed COV notifications the server acknowledged while no client was attached (#3029); a `BACnetNode` has its client for its whole run, so this stays 0 |
+
+From a capacity of 2 up each queue keeps at least one slot in reserve; 1 keeps
+none. A dropped answer costs its call an APDU timeout before a retry, and a
+peer with no retries pays a timeout for each dropped request: where bursts are
+expected, raise `queue_capacity`, and `apdu_retries` where calls must not fail.
 
 ### The node's source Audit Reporter
 
 `source_audit_reporter`, `audit_recipient` and `audit_device_bindings` make the
-node report what it sends itself, its client's writes among them, as
-[the endpoint classes](#endpoint-source-audit-reporter) do. The Reporter is an object on
-`node.server`, added with its settings:
+node report what it does itself (#2348, #2357), the Python side of the Rust
+`NodeBuilder::source_audit_reporter`: its client's reads and writes, the
+ReinitializeDevice resets, backup steps and restore steps its server carries
+out for peers, and each `node.server.report_device_reset_local()`. Each is
+filtered by the Reporter's Audit_Level and Auditable_Operations and sent to the
+Device's Audit recipient. The Reporter is an object on `node.server`, added
+with its settings:
 
 ```python
 reporter = ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1)
@@ -9222,419 +9308,70 @@ node.server.add_audit_reporter(
   `configure_audit_recipient` raise `ValueError` and change nothing.
 - The Reporter goes with the run, as every object does. Add it again after
   `close()`, with its settings.
-
-## Endpoint (one transport, both roles)
-
-`BipEndpoint`, `ScEndpoint`, and `MstpEndpoint` own one transport above both
-roles. `await endpoint.client()` is a `BACnetClient` on that transport (see
-[The endpoint's client](#the-endpoints-client)), and `await endpoint.server()`
-the `BACnetServer` the endpoint's node runs there (see
-[The endpoint's server](#the-endpoints-server)); the endpoint starts and
-stops both. Builder-time config only: `DeviceIdentity`
-(instance/vendor/APDU/segmentation/ports/UUID) is validated in the
-constructor; there is no post-start owner mutation. A
-`device_instance` of 4194303, which no object may have, or anything larger
-raises `ValueError` there, as `BACnetServer`'s does (#2171).
-
-The keyword-only `protocol_revision` (default 22; 23 or 24, and on
-`ScEndpoint` 22 or 23) is the Protocol_Revision the Device claims, checked
-as [`BACnetServer`'s](#constructor) is, and the `protocol_revision` property
-reads it (#2846).
-
-```python
-endpoint = BipEndpoint(device_instance=1001, vendor_id=42, port=47808)
-endpoint.add_analog_input(instance=1, name="Zone Temp", present_value=21.5)
-async with endpoint:
-    client = await endpoint.client()
-    value = await client.read_property("127.0.0.1:47808", oid, pid)
-```
-
-All three endpoints provide Analog, Binary and Multi-state Input, Output and
-Value builders. Register points before startup. Each accepts the standalone
-builder's profile and event parameter keywords. The Value builders also
-accept `present_value_access` and `value_source_tracking`. See
-[Object profiles and Value_Source](#object-profiles-and-value_source).
-
-Use `present_value` to supply an initial value. Analog Input accepts its
-existing positional argument. The other eight accept the value by keyword,
-and omitting it keeps the native default. Use a finite number for Analog,
-0 or 1 for Binary, and a state from 1 through `number_of_states` for
-Multi-state. For Output and commandable Value objects the initial value
-sets Relinquish_Default and leaves every priority slot empty. Inputs and
-noncommandable Values take the initial value as a local application update.
-A Binary Input given no value keeps its unset physical-input state.
-An object name and its type/instance pair must each be unique across the
-Device, its Network Ports and the pending objects. An invalid addition raises
-at the builder call and preserves earlier registrations. `BACnetServer`'s
-builders make the same checks with the same code; see
-[Builder checks](#builder-checks).
-
-The endpoint's server serves those objects as a standalone server serves
-its own, and a peer writes them as far as the endpoint's `mutation_policy`
-lets it: under the read-only default no peer writes, so there
-`present_value_access` and `value_source_tracking` describe the object and
-its local writes. Other object types aren't available on an endpoint yet;
-use a standalone `BACnetServer` for them.
-
-`await endpoint.status()` returns a redacted snapshot (`is_running`,
-`device_instance`, `vendor_id`, `max_apdu`, `transport`, `local_address`,
-`active_leases`, plus policy counters and the client seat's counts). A full
-queue never ends the endpoint (#2635): what it has no room for is dropped,
-counted by class in `unconfirmed_full_drops` (unconfirmed requests such as
-the I-Ams a global Who-Is brings, past their share of the request queue,
-which keeps a quarter for confirmed requests), `confirmed_full_drops`
-(confirmed requests for the endpoint's own roles left unanswered, which
-their requesters send again after their APDU timeout; one the client's
-queue refuses counts in `client_seat_full_drops`), `answer_full_drops`
-(answers; one no lease holds may not take the last quarter of the answer
-queue from the endpoint's own: 64 slots at the default capacity, 4 at 16)
-and `policy_full_drops`
-(malformed or refused APDUs), and logged at most once every 10 seconds,
-drops that come within those 10 seconds when they end (#2640).
-`number_control_full_drops` counts the network-number controls
-(What-Is-Network-Number and Network-Number-Is) the full queue of the
-endpoint's network-number owner had no room for.
-`queue_capacity` (default 256) sizes each queue; from 2 up each keeps at
-least one slot in reserve, and a capacity of 1 keeps none. A dropped answer
-costs its call an APDU timeout before a retry (the endpoints default to
-`apdu_timeout_ms=6000` and `apdu_retries=3`), and a peer with no retries
-pays a timeout for each dropped request: where bursts are expected, raise
-`queue_capacity`, and `apdu_retries` where calls must not fail. `BipEndpoint` also takes `bbmd=` and
-`foreign_device=`, reports a registration with `foreign_registration()`
-(see [BBMD and foreign-device modes](#bbmd-and-foreign-device-modes)), and
-reads a BBMD's tables with `read_bdt()` and `read_fdt()` (see
-[Endpoint BBMD table reads](#endpoint-bbmd-table-reads)). `local_address()` is `"ip:port"`
-(BIP), VMAC hex (SC), or station string (MS/TP). The owner broadcasts one
-I-Am for its identity with `await endpoint.broadcast_i_am()`; concurrent use
-is `asyncio.gather` over the client's and the server's calls. The
-Rust-calls-Python paths are the owner's optional `on_reinitialize` /
-`after_reinitialize` pair and its optional `mutation_policy` callable.
-`status()` also counts what the server was handed and what its full queue
-dropped (`server_seat_apdus`, `server_seat_full_drops`), and the confirmed
-COV notifications it acknowledged while no client was attached
-(`server_seat_unclaimed_cov_notifications`, #3029). Interpreter
-finalization only seals forcefully; always await `close()` or context exit.
-BIPv6/Ethernet have no endpoint owner; use the standalone path there.
-
-### The endpoint's client
-
-`await endpoint.client()` returns a `BACnetClient` (#2617): the standalone
-class, on the endpoint's one address, with every call it has. A device the
-endpoint serves and a scanner's work share one socket: `discover(scope=...)`
-and `who_is`, the device table and `device(target)` handles, the typed reads
-and writes (to a station behind a router too; see
-[Routed targets](#routed-targets)), `atomic_read_file`, COV subscriptions,
-`discover_routers`, `network_reports`, `routing_table` and `frames()`, and,
-on a `BipEndpoint`, `read_bdt`, `read_fdt` and the legacy BVLC writes
-(`write_bdt`, `delete_fdt_entry`) for older BBMDs. Calls for another link
-refuse as on a standalone client of that link: `read_bdt` on an SC or MS/TP
-endpoint's client raises `BacnetError`, `connection_status()` on a B/IP or
-MS/TP one `RuntimeError`.
-
-```python
-async with BipEndpoint(1001, interface="192.168.1.10", broadcast_address="192.168.1.255") as endpoint:
-    client = await endpoint.client()
-    found = await client.discover(scope="global", wait=3)
-    rows = await client.read_bdt("192.168.1.1")
-```
-
-- **One client per node.** While it runs, every `endpoint.client()` call
-  returns the same object. Its `stop()`, and `async with` exit, end the
-  client role alone: the endpoint keeps serving, and the next
-  `endpoint.client()` returns a fresh client. One still stopping (a call in
-  flight holds its stop) raises `RuntimeError`; await its `stop()` first. A
-  client from the endpoint is started already: `async with client` only
-  enters it, and once stopped it stays stopped.
-- **Close.** The endpoint's `close()` stops the node and its link with the
-  client on it, then the client: open requests
-  fail at once with `BacnetError`, and a call that listens, such as
-  `discover`, ends at its `wait`, as on a standalone client's `stop()`.
-  Afterwards the client's calls raise `RuntimeError` naming the endpoint.
-  The client's `frames()` and the endpoint's observe the same socket, and
-  both end at close; neither keeps the transport alive.
-- **Queue.** The endpoint hands the client its share of what arrives
-  through a bounded queue. A full queue drops and counts at once, never
-  waits: `status()` reports `client_seat_apdus`, `client_seat_full_drops`
-  and `client_seat_control_full_drops` (network controls). The queue has
-  three tiers (#2635): copies of unconfirmed requests (I-Ams, Who-Is) fill
-  at most half of it, confirmed requests to the client (its COV
-  notifications, and every one on an endpoint with no server role) all but
-  its last quarter, and answers to its own requests all of it, so a burst
-  of I-Ams from its own discovery shuts out neither. `client_seat_full_drops`
-  counts what the queue refused, what its tiers held back included; on an
-  endpoint with no server role a confirmed request it refuses counts there,
-  not in `confirmed_full_drops`.
-- **Answers.** Beside the server role, the client answers only the COV
-  notifications of its own subscriptions; the server role answers the
-  rest. A ConfirmedEventNotification is the server's to acknowledge, and
-  the client publishes a copy to `event_notifications()`; of one that came
-  in segments, the whole notification, once the server has reassembled it
-  (#2743).
-- **SC.** The client starts after the hub link is up, so its
-  `connection_events()` begins at that call, after the first `connected`:
-  read the link at once with its `connection_status()`, or use the
-  endpoint's `connection_events()`, whose first call holds the events from
-  the start. **MS/TP:** its requests wait for this node's token, as the
-  server role's answers do.
-- **Source Audit.** On an endpoint built with `source_audit_reporter`, the
-  client's reads and writes are audited (#2617): `read_property`,
-  `read_property_multiple`, `read_range`, `read_log_page`,
-  `atomic_read_file`, `audit_log_query`, `write_property`,
-  `write_property_multiple`, `atomic_write_file` and the list writes, each
-  target its own record, sent to the Device's Audit recipient. A write with
-  a `priority` is a command at that priority, which the Reporter's
+- **Who may redirect it.** The Reporter needs `audit_recipient` and a
+  `mutation_policy` that decides writes: `"read_only"`, `"deny_all"` or a
+  callable, never the default `"permissive"` (`ValueError`). The Device's Audit
+  recipient is writable, and a policy that allows every peer lets any of them
+  redirect the audit trail, so a callable should allow that write only from the
+  sources you trust. A peer's write of the recipient that the policy allows is
+  recorded with the peer as its source.
+- **The client's operations.** Audited are `read_property`,
+  `read_property_multiple`, `read_range`, `read_log_page`, `atomic_read_file`,
+  `audit_log_query`, `write_property`, `write_property_multiple`,
+  `atomic_write_file` and the list writes, each target its own record. A write
+  with a `priority` is a command at that priority, which the Reporter's
   Audit_Priority_Filter applies to and the record names; one without is not
-  filtered by priority. Once admitted, a request belongs to the endpoint: a
-  cancelled call loses neither the request nor its record. At most 64 are
-  held at once; past them a call waits for a slot, and its timeout starts
-  once it is admitted. A request the Reporter doesn't select goes
-  unrecorded. Not audited yet: `write_group`, subscriptions, object and
-  device management, alarm acknowledgment and life safety. An operation cut
-  off by the endpoint's close, or by the client's `stop()`, is not
-  recorded.
-
-### The endpoint's server
-
-`await endpoint.server()` returns a `BACnetServer` (#2617): the standalone
-class, on the full server the endpoint's node runs on its one address,
-with the endpoint's objects. Its runtime calls are a standalone server's:
-`read_property`, `write_property_local`, `set_present_value_local`,
-`set_reliability_local` and the other `*_local` calls, `comm_state()`, the
-counters (`cov_counters()`, `request_admission_counters()`,
-`event_notification_counters()`, `dcc_outcome_counters()`) and
-`report_device_reset_local()`, which on an endpoint records through its
-`source_audit_reporter` (the endpoint has no method of its own for it). Its
-local changes reach COV subscribers and run the event pass as on a
-standalone server; so do a peer's writes that the policy allows.
-
-```python
-from rusty_bacnet import BipEndpoint, ObjectIdentifier, ObjectType, PropertyValue
-
-zone_temp = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
-endpoint = BipEndpoint(1001, cov_policy={"max_subscriptions_global": 256})
-endpoint.add_analog_input(instance=1, name="Zone Temp", present_value=21.5)
-async with endpoint:
-    server = await endpoint.server()
-    # Zone Temp's subscribers hear of this.
-    await server.set_present_value_local(zone_temp, PropertyValue.real(22.0))
-```
-
-- **What it executes.** Every service a standalone server executes, Who-Is
-  and Who-Has among them, so the endpoint is discoverable, and the Device's
-  Protocol_Services_Supported lists them, with the client's I-Am, I-Have and
-  COV notifications beside them. A ConfirmedEventNotification is the
-  server's to acknowledge.
-- **Segmentation.** `segmentation` (default `Segmentation.SEGMENTED_BOTH`,
-  #2617) is the Device's Segmentation_Supported, and both roles do what it
-  says: the server reassembles segmented requests and sends long answers in
-  segments, and `client()` takes segmented answers and sends a long request
-  in segments, each only where the value allows. A request that would need
-  segments the endpoint doesn't send fails before anything goes out.
-  `NO_SEGMENTATION` keeps everything to one APDU, for a constrained link or
-  a peer that can't segment. `BACnetServer()` has the same default. The
-  keyword-only `apdu_segment_timeout_ms` (default
-  5000, positive when segmenting) is the Device's APDU_Segment_Timeout,
-  which both roles use while they segment. `client()` reassembles a
-  segmented COV notification while the Device takes segments (#2646).
-- **Who may write.** The keyword-only `mutation_policy` takes what
-  `BACnetServer`'s does: `"permissive"` (any peer), `"read_only"` (no peer
-  writes, creates or deletes; COV subscriptions answered), `"deny_all"` (no
-  peer, COV subscriptions included) or a callable that gets a `MutationContext`
-  for each covered mutation of every object and returns a bool, with that
-  keyword's fail-closed rules (see
-  [Server authorization policy](mutation-policy.md)). **Without it the
-  server is read-only:** a peer's write, create or delete (WriteProperty,
-  WritePropertyMultiple, CreateObject, DeleteObject and the list writes) is
-  denied with SERVICES / SERVICE_REQUEST_DENIED and an inbound WriteGroup is
-  skipped, while reads, discovery, the three COV subscriptions and
-  AcknowledgeAlarm are answered. DeviceCommunicationControl,
-  ReinitializeDevice without `on_reinitialize` and LifeSafetyOperation stay
-  denied, as on any server. Given a policy, the server is the one
-  `BACnetServer(mutation_policy=...)` is, but for time synchronization.
-- **Time synchronization is off unless asked for**, whatever the
-  `mutation_policy`: **this default differs from `BACnetServer()`'s**, which
-  takes every valid request. A peer's TimeSynchronization and
-  UTCTimeSynchronization are ignored, and a `mutation_policy` callable is
-  never asked about them. The keyword-only `time_sync_policy` turns them on:
-  a dict read as `BACnetServer`'s keyword of the same name reads it, so `{}`
-  takes every valid request and the other keys restrict sources, the step
-  and the rate. The Device's Protocol_Services_Supported lists both services
-  only when the policy is on and accepts some source: an endpoint without
-  `time_sync_policy`, or with a `source_restriction` of `[]`, lists neither
-  (#2617).
-- **The other server keywords.** `cov_policy` is read as `BACnetServer`'s;
-  `on_reinitialize`, `after_reinitialize` and `reinit_password` are its
-  keywords of the same names (see [ReinitializeDevice](#reinitializedevice));
-  `device_storage_path` keeps what peers write to the endpoint's Device, a
-  written Description, across a restart, as `BACnetServer`'s keyword of the
-  same name does (#2730; a peer writes only under a `mutation_policy` that
-  lets it);
-  `read_work_limit` is its `rpm_max_result_elements` (see
-  [Endpoint Groups and the read work limit](#endpoint-groups-and-the-read-work-limit)).
-  Confirmed notifications time out and retry as the endpoint's
-  `apdu_timeout_ms` and `apdu_retries` say, the Device's APDU_Timeout and
-  Number_Of_APDU_Retries. The server's other `BACnetServer` keywords keep
-  their defaults on an endpoint for now (#1138).
-- **Objects.** Register Analog, Binary and Multi-state Inputs, Outputs and
-  Values, Groups and Audit Reporters before endpoint startup. Use a standalone
-  `BACnetServer` for its other supported object types (#1138).
-- **Its lifetime is the endpoint's.** Each call returns a new handle on the
-  one server. Its `start()` and `stop()` raise `RuntimeError`: the endpoint
-  starts it, and the endpoint's `close()` stops it, waiting for the calls in
-  flight as a standalone server's `stop()` does. After the close each call
-  raises `RuntimeError` at once, and a handle kept across a restart never
-  reaches the new server: `await endpoint.server()` again. `configure_*`
-  raises `RuntimeError` too. The endpoint's `client()` doesn't wait for a
-  server call in flight.
-- **Invoke IDs.** The server and the client share the endpoint's 256, and
-  each keeps a reserve the other can't take: 128 for the client's requests,
-  64 for the server's confirmed COV, event and Audit notifications. Beyond
-  it either borrows from the quarter neither keeps, so the client holds at
-  most 192 at once and the server 128 (#2617). A client call past its share
-  raises at once. Past the server's, a confirmed COV notification waits for
-  an ID to come back and then goes, if its value still differs from what the
-  subscriber last acknowledged (#2661). A report held back by the
-  subscriber's in-flight limit or the server's pool of 255 waits the same
-  way, until its reports, or any reports, end and leave it room (#2671).
-- **Callables.** A `mutation_policy` callable runs on Tokio's blocking pool
-  while its request waits, so a slow one delays only its own request, as
-  on a standalone server. The callables run with no lock held
-  (`on_reinitialize` aside), and starting a binding operation from one is
-  refused.
-
-### ScEndpoint reconnect, failover hub and link events
-
-`ScEndpoint` takes the keyword-only `reconnect`, `sc_failover_hub` and
-`sc_connect_timeout_ms` that `BACnetClient` takes, with the same names,
-defaults and checks (#1946); see [SC reconnect](#sc-reconnect) and
-[SC failover hub, connection events and link status](#sc-failover-hub-connection-events-and-link-status).
-`reconnect=ScReconnect(...)` redials a lost hub; `sc_failover_hub` needs
-`reconnect` (`ValueError` otherwise); `sc_connect_timeout_ms` (default 10,000,
-at least 1) bounds each hub dial and Connect-Request, the one `start()` makes
-included. Without them the endpoint dials its hub once at start and stays
-disconnected after a loss, as before; that first dial is now bounded by the
-10-second default.
-
-```python
-endpoint = ScEndpoint(
-    1001, "wss://hub.example.com/bacnet", node_vmac,
-    "site-ca.pem", "node.pem", "node.key",
-    sc_device_uuid=persistent_node_uuid,
-    sc_failover_hub="wss://failover.example.com/bacnet",
-    reconnect=ScReconnect(initial_delay_ms=1_000, max_delay_ms=30_000, max_retries=3),
-)
-async with endpoint:
-    events = await endpoint.connection_events()
-    async for event in events:
-        print(event.kind, event.hub)
-```
-
-`await endpoint.connection_events()` and `await endpoint.connection_status()`
-return the client's `ScEventIterator` and `ScLinkStatus`, with the same event
-names and lag rules. The first `connection_events()` call after a start gets
-the events since the node was built, from its first `connected` (#1908);
-a later call is a late subscriber. Iteration ends when the endpoint closes,
-and both methods raise `RuntimeError` before start or after close.
-
-A reconnect or a change of hub keeps the session: its VMAC, Device, roles and
-source Audit Reporter carry on once a hub is connected again, and the server
-role answers through whichever hub is in use. Nothing is replayed. While no
-hub is connected, anything the endpoint sends fails at once: a reply, an
-I-Am, an Audit notification (counted as undelivered) or a client-role
-request, which raises. A request whose answer was lost with the old
-connection times out, since the endpoint's client role makes no retries.
-
-### Endpoint source Audit Reporter
-
-`BipEndpoint`, `ScEndpoint` and `MstpEndpoint` can name a source Audit
-Reporter (#2348, #2357), the Python side of the Rust node's
-`NodeBuilder::source_audit_reporter`. Through it the node
-reports the ReinitializeDevice resets, backup steps and restore steps it
-carries out for peers and each call of its server's
-`report_device_reset_local()`, each
-filtered by the Reporter's Audit_Level and Auditable_Operations, and sends
-the records to the Device's Audit recipient. It also audits the reads and
-writes of the endpoint's client (#2617; see
-[The endpoint's client](#the-endpoints-client)).
-
-```python
-reporter = ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1)
-logger = ObjectIdentifier(ObjectType.DEVICE, 999)
-endpoint = BipEndpoint(
-    1001, interface="192.168.1.10", port=47808,
-    on_reinitialize=lambda request: None,
-    # Only the trusted workstation (192.168.1.5:47808, as a B/IP MAC) may
-    # change anything, the Device's Audit recipient included.
-    mutation_policy=lambda context: context.source_mac == bytes([192, 168, 1, 5, 0xBA, 0xC0]),
-    source_audit_reporter=reporter,
-    audit_recipient={"kind": "device", "object_identifier": logger},
-    audit_device_bindings=[(logger, "192.168.1.20:47808")],
-)
-endpoint.add_audit_reporter(1, "Source", audit_level="audit_all",
-                            auditable_operations=1 << AuditOperation.DEVICE_RESET.to_raw())
-```
-
-- `source_audit_reporter` is the `ObjectIdentifier` of a Reporter added with
-  `add_audit_reporter(instance, name, *, audit_level, auditable_operations,
-  issue_confirmed_notifications=False)`. The level and operations are
-  required, as on `configure_audit_reporters`, and peers can't change the
-  Reporter through an endpoint. A Reporter that `source_audit_reporter`
-  doesn't select starts and records nothing.
-- `audit_recipient` (an `AuditRecipientInput`) provisions the local Device's
-  Audit recipient, and `audit_device_bindings` lists `(Device identifier,
-  "ipv4:port")` routes to recipient Devices. Each binding follows the
-  recipient's address rule: a direct unicast address with a nonzero port,
-  never the link's broadcast address at any port. A Device recipient with no
-  binding starts, records nothing, and the Reporter's Reliability reads
-  CONFIGURATION_ERROR.
-- The Reporter needs `audit_recipient` and a server whose `mutation_policy`
-  decides writes: the read-only default or `"read_only"`, `"deny_all"` or a
-  callable, never `"permissive"` (`ValueError`). The Device's Audit recipient is writable,
-  and a policy that allows every peer lets any of them redirect the audit
-  trail, so a callable should allow that write only from the sources you
-  trust. A peer's write of the recipient that the policy allows is recorded
-  with the peer as its source.
-- **When keywords are refused:** construction raises ValueError for anything
-  it can check: an identifier that isn't a concrete Audit Reporter, a
-  recipient or binding without a Reporter, a recipient the node could
-  never deliver to (this device, network 65535, or an address that isn't
-  another node's unicast address on the endpoint's link, by the rules
-  below), and a malformed, repeated or non-unicast binding, each naming its
-  keyword. Whether the Reporter was added is known
-  only at start, which raises BacnetError for a missing one.
-- **Each link's bindings** (#2357) take the address format of that link's
-  `local_address()`:
-  - `BipEndpoint`: `"ipv4:port"`, by the rule above.
-  - `ScEndpoint`: a VMAC, `"xx:xx:xx:xx:xx:xx"` or the same twelve hex
-    digits with no separators; never the broadcast or all-zero VMAC or the
-    endpoint's own.
-  - `MstpEndpoint`: a station in decimal digits, `"0"` to `"254"`; never 255
-    or the endpoint's own `mstp_mac`.
-  - Any endpoint (#2371): a Device behind a router, `"network:0xMAC[:one-station]"`, as the
-    CLI writes a routed target (`"2:0x05"` is station 5 on network 2). The
-    network is 1 to 65534 and the MAC 1 to 18 octets, in the remote link's
-    format. Records go through the router to that network, which the node
-    learns only from its own Who-Is-Router-To-Network, when the same one
-    router alone answers two of its queries a minute apart (#2831); until
-    then they go with the link's broadcast address. A failed delivery sets the Reporter's Reliability to
+  filtered by priority. Once admitted, a request belongs to the node: a
+  cancelled call loses neither the request nor its record. At most 64 are held
+  at once; past them a call waits for a slot, and its timeout starts once it is
+  admitted. A request the Reporter doesn't select goes unrecorded, and so does
+  an operation the node's close cuts off. Not audited yet: `write_group`,
+  subscriptions, object and device management, alarm acknowledgment and life
+  safety.
+- **Bindings.** `audit_device_bindings` lists `(Device identifier, address)`
+  routes to recipient Devices. A Device recipient with no binding starts,
+  records nothing, and the Reporter's Reliability reads CONFIGURATION_ERROR.
+  The address takes the form of the node's link:
+  - B/IP: `"ipv4:port"`, a direct unicast address with a nonzero port, never
+    the link's broadcast address at any port.
+  - B/IPv6: the VMAC, as `"bip6:<device instance>"` or `"bip6:0x..."`.
+  - BACnet/SC: a VMAC, `"xx:xx:xx:xx:xx:xx"` or the same twelve hex digits
+    with no separators; never the broadcast or all-zero VMAC or the node's own.
+  - MS/TP: a station in decimal digits, `"0"` to `"254"`; never 255 or the
+    node's own `mac`.
+  - Any link (#2371): a Device behind a router,
+    `"network:0xMAC[:one-station]"`, as the CLI writes a routed target
+    (`"2:0x05"` is station 5 on network 2). The network is 1 to 65534 and the
+    MAC 1 to 18 octets, in the remote link's format. Records go through the
+    router to that network, which the node learns only from its own
+    Who-Is-Router-To-Network, when the same one router alone answers two of its
+    queries a minute apart (#2831); until then they go with the link's
+    broadcast address. A failed delivery sets the Reporter's Reliability to
     COMMUNICATION_FAILURE as a direct one does. A `RoutedTarget` with no
     `router` names the same binding and can mark the address
     `one_station=True`, as the text can with a `":one-station"` suffix
-    (`"5:0xFF:one-station"`, taken only at the MACs the mark lifts) (#2738): a Reporter sending confirmed
-    records has no route to a Device bound at `b"\xff"` or two octets
-    starting `0x00` or `0xFF` (the forms `RoutedTarget` lists) and reads
-    CONFIGURATION_ERROR, and marked one station it reaches those the mark
-    lifts. A `RoutedTarget` with a `router` raises ValueError: the node
-    learns the router.
+    (`"5:0xFF:one-station"`, taken only at the MACs the mark lifts) (#2738): a
+    Reporter sending confirmed records has no route to a Device bound at
+    `b"\xff"` or two octets starting `0x00` or `0xFF` (the forms `RoutedTarget`
+    lists) and reads CONFIGURATION_ERROR, and marked one station it reaches
+    those the mark lifts. A `RoutedTarget` with a `router` raises `ValueError`:
+    the node learns the router.
+- **An address as `audit_recipient`** follows the same rule on each link, so a
+  node on BACnet/SC or MS/TP takes one too, unlike `BACnetServer`, whose
+  address recipients are B/IP only: its `mac_address` is another node's VMAC or
+  station, on network 0 or one the node's network number may name.
+- **When keywords are refused.** Construction raises `ValueError` for anything
+  it can check, each naming its keyword: an identifier that isn't a concrete
+  Audit Reporter, a recipient or binding without a Reporter, a recipient the
+  node could never deliver to (this device, network 65535, or an address that
+  isn't another node's unicast address on the link), and a malformed, repeated
+  or non-unicast binding.
 
-  An address `audit_recipient` follows the same rule on each link, so an SC
-  or MS/TP endpoint takes one too, unlike `BACnetServer`, whose address
-  recipients are B/IP only: its `mac_address` is another node's VMAC or
-  station, on network 0 or one the endpoint's network number may name.
+On MS/TP, with one workstation, station 7, allowed to change anything:
 
 ```python
-endpoint = MstpEndpoint(
-    1001, "/dev/ttyUSB0", mstp_mac=3,
+node = BACnetNode.mstp(
+    1001, serial_port="/dev/ttyUSB0", mac=3,
     on_reinitialize=lambda request: None,
     mutation_policy=lambda context: context.source_mac == bytes([7]),
     source_audit_reporter=reporter,
@@ -9643,90 +9380,12 @@ endpoint = MstpEndpoint(
 )
 ```
 
-### Endpoint lifecycle and cancellation
-
-For B/IP, SC and MS/TP, `start()`, `close()` and context exit return native
-`Awaitable[None]` Futures whose successful awaited value is Python `None`.
-An explicit second start while running raises `BacnetError`; context reentry
-returns the same endpoint. After awaited close, a new start can create a new
-node. Registrations consumed by a successful start are not replayed on restart.
-
-Admission occurs when the Rust operation acquires the endpoint lifecycle lock,
-not when Python creates its Future. Competing start/context-entry calls cannot
-replace a live session or acquire a second transport. TLS file loading, dialing
-and serial open now occur after admission; their setup errors arrive when the
-Future is awaited, rather than synchronously from the method call. Constructor
-validation remains synchronous.
-
-When polled, close requests cancellation of connection preparation ahead of its
-lifecycle admission and then waits for ownership. That request remains visible
-until admission or cancellation of the close waiter; it cannot cancel a later
-restart after close finishes. A start interrupted there
-raises `RuntimeError("endpoint startup cancelled by close")`. After transport
-node startup begins, the owner lets it settle, then joins teardown before
-close returns. This avoids abandoning partially started ingress. Close therefore
-waits for that startup/teardown work, including the transport's existing handshake
-limits; there is no new universal close timeout. Later admitted startup is a new
-operation and may run after close.
-
-Cancelling a Python startup waiter cancels safe connection preparation. If node
-startup has begun, its worker retains ownership and finishes startup and cleanup.
-Cancellation can race successful publication, so cancelling alone does not prove
-that no resource was acquired or that the endpoint is stopped. Always await
-`close()` (or context exit) when cleanup matters. If a close waiter is cancelled
-after admission, cleanup continues under the owner; another awaited close joins
-that work. Context exit does not suppress exceptions from the context body.
-
-Synchronous `add_*` registrations are rejected while starting, running or stopping.
-Failed startup, or cancellation observed before successful publication, restores
-the exact pending registrations after owned resources have been released. The
-registration gate reopens after terminal cleanup. Role access and status share the
-lifecycle lock, so they cannot observe a half-published node.
-
-### Endpoint Groups and the read work limit
-
-`add_group(instance, name, members=None)` registers a Group before start.
-`members` uses the `read_property_multiple` spec shape,
-`[(object_id, [(property_id, array_index), ...]), ...]`, and the server
-rebuilds Present_Value from it on every read, one result per member. A member
-with an empty property list, or one that reports a Group or Global Group's
-Present_Value, raises `ValueError` when it is added; the message names the
-member's position and the rule it breaks. Any property identifier is taken,
-including those ASHRAE assigns above 4194303, such as `DEFAULT_COLOR`. As for `read_property_multiple` specs,
-an array index outside unsigned32 raises `OverflowError` during conversion.
-
-Each owner takes a keyword-only `read_work_limit=256`, the endpoint server's
-`rpm_max_result_elements` (#2617): the result rows a ReadProperty or a
-ReadPropertyMultiple may expand. A read counts its own row, and a Group's
-Present_Value adds a row for every member property after ALL, REQUIRED and
-OPTIONAL expand. A read over the limit is answered with an Abort carrying
-OUT_OF_RESOURCES (a peer `BACnetClient` raises `BacnetAbortError` with
-`reason == 9`) before any member is read. Zero raises `ValueError`, negative or
-native-overflow values raise `OverflowError`, all in the constructor. The
-budget's encoded-size bound keeps `BACnetServer`'s default; see
-[RPM budgets](rpm-budget.md).
-
-Each owner also takes a keyword-only `min_request_interval_ms=0`, the least
-time between the client role's confirmed requests to one device, as for
-`BACnetClient` (see [the client constructor](#bacnetclient)). More than
-3,600,000 raises `ValueError` and a negative value `OverflowError`, in the
-constructor, exactly as `BACnetClient` raises them.
-
-```python
-endpoint = BipEndpoint(device_instance=1001, port=0, read_work_limit=2)
-endpoint.add_analog_input(instance=1, name="Zone Temp")
-ai = ObjectIdentifier(ObjectType.ANALOG_INPUT, 1)
-# Present_Value and Object_Name of AI 1: three rows, over the limit of 2.
-endpoint.add_group(1, "Zone", [(ai, [(PropertyIdentifier.PRESENT_VALUE, None),
-                                     (PropertyIdentifier.OBJECT_NAME, None)])])
-```
-
 ### Routed targets
 
 Thirteen calls of `BACnetClient` take, where they take `address`, either
 a `str`, which always names a station on the client's own link and is never
 read as `net:mac`, or a `RoutedTarget` naming one behind a router (#2612,
-#2617, #2613, #2588), on a standalone client and an endpoint's alike. The
+#2617, #2613, #2588), on a standalone client and a node's alike. The
 thirteen are `read_property`, `read_property_multiple`, `read_range`,
 `read_log_page`, `write_property`, `write_property_multiple`, `atomic_read_file`,
 `atomic_write_file`, `subscribe_cov`, `unsubscribe_cov`,
@@ -9781,10 +9440,9 @@ from rusty_bacnet import RoutedTarget
 
 # MS/TP station 10 on network 5, behind the router at 192.168.1.20.
 station = RoutedTarget(5, "10", router="192.168.1.20:47808")
-async with endpoint:
-    client = await endpoint.client()
-    value = await client.read_property(station, oid, pid)
-    page = await client.read_log_page(station, log_oid)
+async with node:
+    value = await node.client.read_property(station, oid, pid)
+    page = await node.client.read_log_page(station, log_oid)
 ```
 
 With a `router`, each request goes to that router with the station's
@@ -9825,90 +9483,31 @@ one-station mark however they were written, and copies and pickles. A bad value 
 or a type other than `str` or `bytes` `TypeError`, as does a call in another
 order, since `network` takes an `int`.
 
-### Endpoint BBMD table reads
+### Migration: the endpoint classes to `BACnetNode` (#3192)
 
-`await endpoint.read_bdt(address)` and `await endpoint.read_fdt(address)`
-read the Broadcast Distribution Table and the Foreign Device Table of the
-BBMD at `address` (`"ip"` or `"ip:port"`) through the `BipEndpoint`'s own
-socket (#2612), beside its device answering and its client role's reads. They
-return what `BACnetClient.read_bdt` and `read_fdt` return, `("ip:port",
-"mask")` rows and `FdtEntry` dicts, and fail as they do (see
-[BBMD management](#bbmd-management)): a NAK raises `BacnetBvlcNakError` with
-its `result_code` (0x0020 or 0x0040 from a node that is no BBMD), no answer
-within three seconds `BacnetTimeoutError`. A bad address raises
-`ValueError` before any I/O, and both raise `RuntimeError` before `start()`
-and after `close()`, as does a read that `close()` cuts off: `close()` doesn't
-wait for one. A cancelled read gives its request up, so the same read can
-start again at once; the same read beside one still running is refused, as
-`BACnetClient`'s is. They only read: Write-BDT, Delete-FDT-Entry and a
-one-shot registration are on the endpoint's client
-(`await endpoint.client()`), as on any `BACnetClient`.
+`BipEndpoint`, `ScEndpoint`, `MstpEndpoint` and `EndpointStatus` are gone;
+`BACnetNode` has everything they had. **Two defaults differ, and both open the
+device to its peers**, so set them first:
 
-### Migration: `EndpointClient` to the endpoint's `BACnetClient` (#2617)
-
-`EndpointClient` is gone: `await endpoint.client()` returns a `BACnetClient`
-on the endpoint's link. Its calls keep their names and result shapes:
-
-| `EndpointClient` | `BACnetClient` from `endpoint.client()` |
+| Endpoint class | `BACnetNode` |
 |---|---|
-| `read_property(address, ...)`, a `str` or a `RoutedTarget` | the same call; a `RoutedTarget` with no `router` now takes the route the client learns, not a broadcast per request. To scan stations that don't announce themselves (MS/TP slaves with no proxy), pass `router` from `discover_routers()`: without it each costs two 3-second Who-Is waits |
-| `read_property_multiple` checked its arguments at the call (`ValueError`) | a bad address raises `ValueError`, and an empty list `BacnetError`, when awaited |
-| `read_property_multiple(address, specs)` | the same call, with the standalone profile: selectors and wildcard instances are taken, an empty list raises `BacnetError` when awaited, and the answer comes back as the device gave it, each result naming its object, property and index, for you to compare with what you asked |
-| `read_range(address, ..., validation=...)` | the same call |
-| `read_log_page(address, object_id, cursor, page_size)` | the same call |
-| `write_property(address, ..., *, commandability=...)` | `write_property(address, ...)` without `commandability=`; it takes a `RoutedTarget` too, and sends a raw value as given |
-| `service_scope()` | gone: the client initiates every service it has a call for |
-| a request no one answered: `BacnetTimeoutError` | `BacnetAbortError` for the transaction's timeout, as a typed call raises it |
-| a call after the endpoint closed: `BacnetError` | `RuntimeError` naming the endpoint; a request the close cut off raises `BacnetError` saying whether it went out and may have been carried out |
-| an endpoint with `source_audit_reporter`: audited reads and `write_property(..., commandability=...)` | the same reads, audited, plus the other reads and writes listed under [The endpoint's client](#the-endpoints-client); a write's `priority` makes it a command at that priority |
+| no `mutation_policy`: no peer writes, creates or deletes | peers may: pass `mutation_policy="read_only"` to keep them out |
+| no `time_sync_policy`: time synchronization is ignored | accepted: pass `time_sync_policy={"enabled": False}` to ignore it |
+| `BipEndpoint(...)`, `ScEndpoint(...)`, `MstpEndpoint(...)` | `BACnetNode.bip(...)`, `.sc(...)`, `.mstp(...)`; everything after `device_instance` is by keyword |
+| `ScEndpoint`'s `network_port_instance` defaults to 2 | 1 on every link: pass `network_port_instance=2` to keep the Network Port's instance |
+| `MstpEndpoint`'s `max_apdu` defaults to 480, also with `mstp_extended_frames=True` | left out, it is 1476 with `extended_frames=True`: pass `max_apdu=480` to keep 480 |
+| `sc_hub=`, `sc_vmac=`, `sc_device_uuid=`, `mstp_mac=`, `mstp_baud=` and the like | the same without the prefix: `hub=`, `vmac=`, `device_uuid=`, `mac=`, `baud=` |
+| `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
+| `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server`: the same two objects across restarts |
+| `endpoint.add_*(...)`, `present_value=` among its keywords | `node.server.add_*(...)`, with the same keywords |
+| `endpoint.frames()`, `i_am_arrivals()`, `read_bdt()`, `read_fdt()`, `foreign_registration()`, `connection_events()`, `connection_status()`, `sc_peer_info()` | the same calls on `node.client` |
+| `status()`, an `EndpointStatus` | `status()`, a `NodeStatus` with the same keys |
+| the client's own `stop()` ends the client role alone | refused: the node stops both roles at `close()` |
 
-On the full client, the thirteen calls listed under
-[Routed targets](#routed-targets) take a `str` or a `RoutedTarget`: the
-property reads and writes, `read_range`, `read_log_page`, the two file
-transfers and the five COV subscribe and unsubscribe calls. The other typed
-calls, such as `create_object`, `delete_object`, `acknowledge_alarm`,
-`get_event_information`, the list-element, text-message, private-transfer
-and audit calls, take a local address only. A `device()` handle and the
-`_from_device` and `_to_device` forms reach a device by its instance.
-
-### Migration: `EndpointServer` to the endpoint's `BACnetServer` (#2617)
-
-`EndpointServer` is gone: `await endpoint.server()` returns a `BACnetServer`
-on the full server the endpoint runs, which executes what a standalone
-server executes. Without a `mutation_policy` it is read-only, so an endpoint
-that had no `device_write_policy` stays closed to every peer's write.
-
-| 0.15.0 | Now |
-|---|---|
-| `EndpointServer.is_session_alive()` | none: the endpoint's `status()["is_running"]`, or a server call, which raises `RuntimeError` once the endpoint closed |
-| `EndpointServer.service_scope()` | the Device's Protocol_Services_Supported: `await server.read_property(device, PropertyIdentifier.PROTOCOL_SERVICES_SUPPORTED)` |
-| `EndpointServer.suspend_next_reply()` | none |
-| `device_write_policy=callable` (WriteProperty of the Device's Description and Audit recipient) | `mutation_policy=callable`, asked about every covered mutation of every object: check `context.object_identifier` and `context.property_identifier` to keep the old scope, and allow `"subscribe_cov"`, `"subscribe_cov_property"` and `"subscribe_cov_property_multiple"` when subscriptions should work |
-| no `device_write_policy` (no WriteProperty) | no `mutation_policy`: the read-only server |
-| `services=[...]` | gone: the Device lists what the server executes |
-| `read_work_limit` | the same keyword, now the server's `rpm_max_result_elements`, which bounds ReadPropertyMultiple too |
-| `on_reinitialize`, `after_reinitialize`, `reinit_password` | the same keywords, the server's; without `on_reinitialize` a ReinitializeDevice is denied with SERVICES / SERVICE_REQUEST_DENIED rather than rejected |
-| status key `responder_declined` | gone: the server's counters, `server_seat_apdus` and `server_seat_full_drops` |
-| TimeSynchronization refused | still off by default, whatever the `mutation_policy`; `time_sync_policy={}` turns it on |
-| Reject (unrecognized service) for every service but ReadProperty, and Device WriteProperty or ReinitializeDevice when opted in | the server's answer: reads answered, writes denied by the read-only policy, Who-Is and Who-Has answered, TimeSynchronization ignored |
-
-
-### Migration: separately-constructed client/server to endpoint
-
-Two separately constructed objects (`BACnetClient(...)` + `BACnetServer(...)`
-used together) are documented as two connections: two sockets/ports (BIP),
-two hub sessions (SC), or two serial opens (MS/TP, which cannot share one
-port). The endpoint is the one-transport path.
-
-| Old standalone | Endpoint equivalent |
-|----------------|---------------------|
-| `BACnetClient()` + `BACnetServer(device_instance=..., ...)` on different ports | `BipEndpoint(device_instance=..., vendor_id=..., port=...)` with `add_*` registrations, one `start()` |
-| SC client + SC server with separate `sc_device_uuid` values | `ScEndpoint(..., sc_device_uuid=...)` — one UUID for dial + DEVICE_UUID |
-| MS/TP client + server with separate `serial_port` opens | `MstpEndpoint(..., serial_port=...)` — one serial owner |
-
-Old constructors are unchanged (zero behavior change). New code uses the
-endpoint builders; see `examples/python/endpoint_bip.py` for a runnable
-receive + initiate flow through one endpoint.
+A `BACnetClient` and a `BACnetServer` made apart are two nodes: two sockets on
+B/IP, two hub connections on BACnet/SC, and on MS/TP two serial opens, which
+can't share a port. For one address with both roles, use a `BACnetNode`; see
+[the node example](../examples/python/node_bip.py).
 
 ---
 
@@ -10348,7 +9947,7 @@ is up:
   raises `ValueError` at construction. So does text that looks like a
   mistyped address (`"10.0.0.300"`, `"127.0.0.1/8"`, `"::1"`).
 - The name is resolved once, at construction. The client, server or
-  endpoint keeps the address, so a later change (a new DHCP lease, say) is
+  node keeps the address, so a later change (a new DHCP lease, say) is
   not followed: construct it again.
 - Point-to-point interfaces (VPN tunnels, PPP) are not excluded.
 
@@ -10364,7 +9963,7 @@ What each interface option across the stack takes today:
 
 | Option | Takes |
 |--------|-------|
-| Python `interface` (`BACnetClient`, `BACnetServer`, `BipEndpoint`, `BipRouterPort`) | An IPv4 literal or an OS interface name |
+| Python `interface` (`BACnetClient`, `BACnetServer`, `BACnetNode.bip`, `BipRouterPort`) | An IPv4 literal or an OS interface name |
 | Python `ipv6_interface` | An IPv6 address only |
 | CLI, TUI and MCP `-i`/`--interface`, and a TUI profile's `interface` | An IPv4 literal only |
 | CLI `capture --device`, TUI `--capture-device` (pcap) | An OS device name |
@@ -10377,7 +9976,7 @@ set by `share_port_by_address` and `share_wildcard_port` (see
 [Claiming the port](#claiming-the-port) and
 [Sharing a port by address](#sharing-a-port-by-address)); observing frames
 with `frames()` opens no additional socket and changes none of it. Two
-separately constructed stacks stay two stacks on two sockets: use an endpoint
+separately constructed stacks stay two stacks on two sockets: use a `BACnetNode`
 for one transport serving both roles.
 
 ### BACnet/IP (default)
@@ -10649,10 +10248,10 @@ segmented-request controls to the original socket. Unconfirmed Who-Is/Who-Has
 discovery replies retain ordinary routing. Python still exposes neither
 direct-listener setup nor this response capability. This adds no Python direct-connection entry point
 or Python direct-connection support. Native code also confines the standalone
-client's inbound confirmed replies and the shared endpoint's server role;
+client's inbound confirmed replies and a node's server role;
 that does not change outgoing client transaction/retry policy or expose a Python
 response capability. See the [server response scope](rust-api.md#accepted-direct-server-responses)
-and [native client/endpoint scope](rust-api.md#accepted-direct-client-and-endpoint-replies).
+and [native client and node scope](rust-api.md#accepted-direct-client-and-endpoint-replies).
 Native `ScTransport::with_direct_tls` admits bidirectional application traffic
 with matching verified identity and original reply authority; established accepted
 peers also serve ordinary unicast with discovery disabled. Arbitrary custom dialers
@@ -10793,22 +10392,3 @@ and prevents queued requests from starting; it cannot retract writes already sen
 Remote WP inputs remain six-tuples; the server's local `source_object` argument
 is unrelated. Results do not echo complete requests or encoded write values.
 Returned values remain inspectable; this is not a general secrecy guarantee.
-
-### Endpoint WriteProperty
-
-The endpoint's client writes as any `BACnetClient` does:
-`await client.write_property(address, object_id, property_id, value,
-priority=None, array_index=None)`, to a `str` address or a `RoutedTarget`
-(see [Routed targets](#routed-targets)). A priority outside 1 to 16 raises
-`ValueError` at the call, one outside the native u8 range `OverflowError`.
-`PropertyValue.application_data(b"")` can represent an empty list and
-`PropertyValue.null()` NULL; the target decides datatype validity and may
-return a protocol error.
-
-```python
-client = await endpoint.client()
-await client.write_property(
-    "127.0.0.1:47808", ObjectIdentifier(ObjectType.ANALOG_VALUE, 7),
-    PropertyIdentifier.PRESENT_VALUE, PropertyValue.real(21.0), priority=8,
-)
-```

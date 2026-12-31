@@ -63,7 +63,7 @@ bacnet --interface 192.168.2.50 --allow-write unregister 192.168.1.10
 
 ## Register from Python
 
-`ForeignDevice` works on `BACnetClient`, `BACnetServer` and `BipEndpoint`:
+`ForeignDevice` works on `BACnetClient`, `BACnetServer` and `BACnetNode.bip`:
 
 ```python
 import asyncio
@@ -104,7 +104,7 @@ Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to 
 
 ## Run a BBMD
 
-In Python, give a server, client or endpoint a `Bbmd`:
+In Python, give a server, client or node a `Bbmd`:
 
 ```python
 from rusty_bacnet import BACnetServer, Bbmd

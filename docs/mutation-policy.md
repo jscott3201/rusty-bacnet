@@ -291,10 +291,10 @@ SERVICES / SERVICE_REQUEST_DENIED.
   `set_present_value_local`, life-safety arming) stay ungated by design — the
   same documented bypass contract as the RB-09 precedent. No raw
   server-receive path skips `mutations::Request`.
-- An endpoint node with a server role runs a full server, which takes
-  the policy of the builder given to `with_server`, and without one is
-  read-only (#2617). Python endpoints take `mutation_policy` with the
-  values above; without one their server is read-only too.
+- A node with a Device runs a full server, which takes the policy of the
+  builder given to `NodeBuilder::server`, and without one the full server's
+  default, permissive (#2617). Python's `BACnetNode` takes `mutation_policy`
+  with the values and the default above.
 
 - DeviceCommunicationControl and ReinitializeDevice keep their separate
   configuration paths.

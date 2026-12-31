@@ -1430,7 +1430,7 @@ A B/IPv6 transport claims its port the same way: see [Claiming the port
 `BipTransport::set_share_wildcard_port(true)` (the B/IP builders'
 `.share_wildcard_port(true)`, `ClientConfig`'s and `ServerConfig`'s
 `share_wildcard_port`, Python's `share_wildcard_port=True` on
-`BACnetClient`, `BACnetServer` and `BipEndpoint`, the CLI's `--share-port`)
+`BACnetClient`, `BACnetServer` and `BACnetNode.bip`, the CLI's `--share-port`)
 keeps the old sharing: the socket sets `SO_REUSEADDR`, so on Linux and
 Windows other sockets that set it can bind the port too. Broadcasts reach
 every socket on the port, but each unicast reaches only one of them: on
@@ -1474,7 +1474,7 @@ host at one unicast port need `share_wildcard_port` on both.
 
 `BipTransport::set_share_port_by_address(true)` (the B/IP builders'
 `.share_port_by_address(true)`, Python's `share_port_by_address=True` on
-`BACnetServer`, `BACnetClient` and `BipEndpoint`) binds the interface address
+`BACnetServer`, `BACnetClient` and `BACnetNode.bip`) binds the interface address
 itself instead (#1538). Several devices on one host, each on its own address,
 can then share one port such as 47808, and each receives only the unicast
 sent to its own address. `start()` fails unless the interface is an explicit
@@ -14388,8 +14388,8 @@ A Device gets its storage in one of these ways:
 - the one a node builds: `NodeBuilder::device_storage_path`. The
   node's server builder takes no path of its own, and a peer writes only
   through a server whose policy lets it: the read-only server lets none;
-- in Python, the `device_storage_path` keyword of `BACnetServer`,
-  `BipEndpoint`, `ScEndpoint` and `MstpEndpoint`;
+- in Python, the `device_storage_path` keyword of `BACnetServer` and
+  `BACnetNode`;
 - `bacnet_objects::device_identity::build_database_with_tags_persistence`
   builds the stock database around a Device on given storage, as
   `build_database_with_extra` builds it without.
@@ -17862,8 +17862,8 @@ assert!(client.who_is(Broadcast::Global, None).await.is_err());
   called before `server(..)`, whose builder is typed by the transport:
   `wrap` gets the one transport the link opened, after the node took its
   link handles (BVLC status and tables, frame tap, MS/TP diagnostics, SC
-  link monitor), so `link()` keeps them. The Python bindings build their
-  endpoints this way, so `endpoint.client()` is a `BACnetClient`.
+  link monitor), so `link()` keeps them. The Python bindings build
+  `BACnetNode` this way, so `node.client` is a `BACnetClient`.
 
 ```rust
 use bacnet_endpoint::link::BipLink;
@@ -18195,10 +18195,8 @@ node.stop().await?; // stops the server, then the link
   from such a network, a request or an answer a lease of the node's
   holds from the station its attempt went through, only keeps a known
   router.
-- Where this is going (maintainer decisions on #2617): the Python endpoints
-  run this server too, and `await endpoint.server()` returns it as a
-  `BACnetServer`. Next the full client follows the node's segmentation. The
-  narrow server role this server replaced is
+- Python's `BACnetNode` runs this server too, and `node.server` is it as a
+  `BACnetServer` (#2617). The narrow server role this server replaced is
   [gone](#the-narrow-server-role-is-gone).
 
 ### Endpoint shutdown and the object database

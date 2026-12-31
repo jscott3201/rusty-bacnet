@@ -473,8 +473,9 @@ the node's life:
 
 - `node.server` exists before start, so objects are added to it as on a
   standalone server (`node.server.add_analog_input(...)`), with all 67
-  `add_*` methods `BACnetServer` has. The endpoint classes' own 11, a
-  subset with fewer keywords (`rusty_bacnet.pyi:11683` against `:8874`), go.
+  `add_*` methods `BACnetServer` has. The endpoint classes' own 11 go. They
+  had one keyword the server's lacked, `present_value` on eight of the nine
+  point builders; PR 12 adds it to `BACnetServer`'s, by keyword only.
 - `node.client` is a `BACnetClient`. Its calls before `start()` and after
   `close()` raise `BacnetStateError`, as a stopped client's do.
 - Both objects' own `start()` and `stop()` raise RuntimeError: the node
@@ -577,7 +578,10 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
 | `client.stop()` on an endpoint's client, then a fresh `await endpoint.client()` | RuntimeError; the node stops both roles |
 | `endpoint.add_*(...)` | `node.server.add_*(...)` |
+| `present_value=` on `endpoint.add_*(...)` | the same keyword on `node.server.add_*(...)`, new on eight `BACnetServer` builders in PR 12 |
 | `endpoint.read_bdt(...)`, `.read_fdt(...)`, `.frames()`, `.i_am_arrivals()`, `.foreign_registration()` | the same call on `node.client` |
+| a cancelled `endpoint.read_bdt(...)` or `.read_fdt(...)` frees its request at once | the same on `node.client` and on a standalone `BACnetClient`, since PR 12 |
+| `ScEndpoint`'s `connection_events()`, `connection_status()`, `sc_peer_info()` | the same call on `node.client` |
 | `endpoint.status()`, `.local_address()`, `.broadcast_i_am()`, the three properties | the same on the node; `EndpointStatus` becomes `NodeStatus` |
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `BACnetRouter(application="client")`, `application="client_and_server"` | `application=True` |
