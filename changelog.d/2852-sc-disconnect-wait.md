@@ -1,7 +1,7 @@
 ---
 section: Added
 ---
-- BACnet/SC links and link specs take a disconnect wait, 1 to 300 seconds
-  (default 1), for the Disconnect-ACK at stop (within its 2 s budget),
-  failover, primary restore and an outbound direct link's retirement;
-  accepted links and a send's dial keep the 1 s close grace (#2852).
+- BACnet/SC links take a disconnect wait, 1 to 300 seconds (default 1): how
+  long a failover, a return to the primary hub or a closing outbound direct
+  connection waits for the peer's Disconnect-ACK. A stop waits at most 2
+  seconds (#2852).

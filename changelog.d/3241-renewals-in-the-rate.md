@@ -1,7 +1,7 @@
 ---
 section: Changed
 ---
-- The renewals of a watch's subscriptions count in the request rate. They have
-  three of four places while other requests wait, so none comes too late as long
-  as the rate carries them, and a burst of them no longer goes past the rate
-  (#3241).
+- The renewals of a watch's subscriptions count in the request rate, so a
+  burst of them no longer goes past it. While other requests wait, renewals
+  take three of four places and the fourth goes to the oldest other request,
+  on any network; first renewals are spread out (#3241).

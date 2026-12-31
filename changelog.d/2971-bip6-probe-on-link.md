@@ -1,4 +1,7 @@
 ---
 section: Security
 ---
-- A B/IPv6 start counts a VMAC collision only from a source on the link (a filter, not proof against a forged source), and probes a configured Device instance's VMAC once more before refusing to start, so one answer from a routed host no longer keeps a node down (#2971).
+- One answer from a routed host could keep a B/IPv6 node from starting, as a
+  VMAC collision. A start now counts only a source on the link (a filter, not
+  proof against a forged source), and probes a Device instance's VMAC once
+  more before it refuses (#2971).

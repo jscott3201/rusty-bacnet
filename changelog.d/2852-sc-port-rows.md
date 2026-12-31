@@ -1,7 +1,7 @@
 ---
 section: Added
 ---
-- A BACnet/SC Network Port reads its MAC_Address from the VMAC its link
-  connected with, and from protocol revision 24 carries Addendum cc's SC rows
-  (hub URIs, timers, hub connector state, direct-connect rows, certificate
-  Files), read from the link (#2852).
+- **Wire:** A BACnet/SC Network Port reads its MAC_Address from the VMAC its
+  link connected with. From protocol revision 24 it also serves Addendum cc's
+  rows: hub URIs, timers, direct-connect settings, certificate Files, and the
+  state, times and errors of its connections (#2852).

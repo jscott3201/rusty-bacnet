@@ -1,7 +1,6 @@
 ---
 section: Changed
 ---
-- An attached agent's revert lists its changes newest first, as they are
-  sent, a WriteProperty each, and MCP's revert and write confirmations say
-  the same; a write confirmation now reads "BACnet write, one WriteProperty
-  to device …" (#3050).
+- **MCP:** A revert's confirmation lists its changes newest first, as they are
+  sent, and write and revert confirmations say how many requests go out, as
+  "one WriteProperty to device" (#3050).
