@@ -60,6 +60,7 @@ mod capture_live;
 mod capture_pcap;
 mod capture_views;
 mod cli_cert_files;
+mod cli_delete_object;
 mod cli_sc_cert;
 #[cfg(feature = "sc-tls")]
 mod cli_sc_cert_stage;

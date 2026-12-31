@@ -14,15 +14,18 @@
 //! to one of those Files is for a person only
 //! ([`Reach::PersonOnly`](super::tiers::Reach::PersonOnly), at T3); a write
 //! to any other File keeps the table's tier. The CLI's `file-write`, an
-//! AtomicWriteFile, asks the same ([`judged`]).
+//! AtomicWriteFile, and its `delete-object` of a File (#3130) ask the same
+//! ([`judged`]).
 //!
 //! It fails closed: when the Files can't be learned (the device silent, an
 //! Abort, a read too long even in segments, a BACnet/SC port that names
-//! none, as a device at a revision before 24 may not), the write is for a
-//! person only too, and its reason says the tool couldn't learn whether the
-//! File holds a certificate. A device with no Network Port, or with none of
-//! BACnet/SC, names none. An Abort never counts as the device's answer,
-//! for the whole read or for one property's row of it.
+//! none, as a device at a revision before 24 may not, an Object_List or a
+//! reference that doesn't decode), the write is for a person only too, and
+//! its reason says the tool couldn't learn whether the File holds a
+//! certificate. A device with no Network Port, or with none of BACnet/SC,
+//! names none. An Abort never counts as the device's answer, for the whole
+//! read or for one property's row of it. A File one port names is known to
+//! be named whatever became of another port's read ([`Unlearned::named`]).
 //!
 //! What a device names is kept for the session, per device as the ledger
 //! keys it (its instance at its address, so a device re-addressed, or
@@ -36,8 +39,9 @@
 //! matters, so what the session knew only ever adds Files a person must
 //! write. A read that was out across such a change is kept the same way,
 //! stale: the Files it saw stay, and the device is read again before its
-//! next File write. A change made another way (another client, another session, the
-//! device's own console) between the read and a write is not seen.
+//! next File write. A change made another way (another client, another
+//! session, the device's own console) between the read and a write is not
+//! seen.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -46,16 +50,17 @@ use std::sync::{Arc, Mutex};
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::client::Wanted;
-use bacnet_ops::format::{PropertyError, RawRow};
+use bacnet_ops::format::{PropertyError, RawRow, decode_all};
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::raw::{Halt, Reader, failed_locally, timed_out, unreachable};
 use bacnet_ops::sc_port::{ScPortFault, ScPortFiles};
 use bacnet_ops::{DeviceAddress, OpsError};
 use bacnet_transport::port::TransportPort;
-use bacnet_types::enums::{AbortReason, ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{AbortReason, ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, RemoteError};
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bacnet_types::sync::MutexExt;
+use bytes::Bytes;
 
 /// Why a write that reaches a File is for a person only when a BACnet/SC
 /// port of its device names the File for a certificate or its signing
@@ -85,10 +90,10 @@ pub const ABORTED: &str = unlearned!("the read of its Network Ports ended in an 
 pub const TOO_LONG: &str = unlearned!(
     "the read of its Network Ports was too long for the device or the way to it, even in segments"
 );
-/// A BACnet/SC port names no certificate File.
+/// A BACnet/SC port doesn't name all its certificate Files.
 pub const UNNAMED: &str = unlearned!(
-    "a BACnet/SC port of the device names no certificate File, as a device at a revision before \
-     24 may not"
+    "a BACnet/SC port of the device doesn't name all its certificate Files, as a device at a \
+     revision before 24 may not"
 );
 /// A Network Port's network type is a vendor's.
 pub const VENDOR_TYPE: &str =
@@ -101,6 +106,14 @@ pub const PARTIAL_LIST: &str = unlearned!("its Object_List could be read only in
 pub const UNSENT: &str = unlearned!("the read of its Network Ports couldn't be sent");
 /// A Network Port's Network_Type was missing or didn't decode.
 pub const UNDECODED: &str = unlearned!("a Network Port's network type didn't decode");
+/// The Object_List didn't decode whole, or holds no Device object.
+pub const ODD_LIST: &str =
+    unlearned!("its Object_List didn't decode whole, or leaves out its Device object");
+/// A port's reference to its signing request's File was missing from the
+/// answer, didn't decode or names an object that isn't a File.
+pub const ODD_REQUEST: &str = unlearned!(
+    "a Network Port's reference to its signing request's File didn't decode, or names no File"
+);
 /// Any other failure of the read.
 pub const FAILED: &str = unlearned!("the read of its Network Ports failed");
 /// A ledger entry kept without an address, so there is nowhere to read.
@@ -122,18 +135,44 @@ pub fn changes_references(object_type: ObjectType, property: PropertyIdentifier)
     object_type == ObjectType::NETWORK_PORT && ScPortFiles::PROPERTIES.contains(&property)
 }
 
-/// Why a write that reaches `file` is for a person only, given what its
-/// device's ports `named`: [`CERTIFICATE_FILE`] for a File they name, the
-/// reason they couldn't be learned when they couldn't, and `None` for a
-/// File they don't name.
+/// Which Files a device names, not all learned: a read of its Network
+/// Ports that failed, or answered with less than it was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlearned {
+    /// Why, one of this module's reasons: the first, when several parts
+    /// of the read failed.
+    pub why: &'static str,
+    /// The Files the ports were read to name all the same.
+    pub named: Vec<ObjectIdentifier>,
+}
+
+/// A read that learned nothing, for this reason.
+impl From<&'static str> for Unlearned {
+    fn from(why: &'static str) -> Self {
+        Self {
+            why,
+            named: Vec::new(),
+        }
+    }
+}
+
+/// Why a write that reaches `file`, or its deletion, is for a person only,
+/// given what its device's ports `named`: [`CERTIFICATE_FILE`] for a File
+/// they name, also when others couldn't be learned; the reason they
+/// couldn't be for any other File then; and `None` for a File they don't
+/// name.
 pub fn judged(
     file: ObjectIdentifier,
-    named: Result<&[ObjectIdentifier], &'static str>,
+    named: Result<&[ObjectIdentifier], &Unlearned>,
 ) -> Option<&'static str> {
-    match named {
-        Ok(files) => files.contains(&file).then_some(CERTIFICATE_FILE),
-        Err(why) => Some(why),
+    let (files, why) = match named {
+        Ok(files) => (files, None),
+        Err(unlearned) => (&unlearned.named[..], Some(unlearned.why)),
+    };
+    if files.contains(&file) {
+        return Some(CERTIFICATE_FILE);
     }
+    why
 }
 
 /// The Files the device at `address` (instance `device`, or by the
@@ -142,15 +181,22 @@ pub fn judged(
 /// Network Port's [`ScPortFiles::PROPERTIES`]. A Network Port of another
 /// standard network type names none.
 ///
+/// A part that can't be read doesn't stop the read, so that a File another
+/// port names is known to be: the ports in what there is of the list are
+/// read, each whatever became of the one before. Only a device silent for
+/// two of them is asked for no more.
+///
 /// # Errors
 ///
-/// Why they couldn't be learned, one of this module's reasons.
+/// Why they couldn't all be learned, and those that were. An Object_List
+/// that didn't decode whole, or holds no Device object, which every
+/// device's does (Clause 12.11), says nothing of the ports it leaves out.
 pub async fn read<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
     address: &DeviceAddress,
     device: Option<u32>,
-) -> Result<Vec<ObjectIdentifier>, &'static str> {
+) -> Result<Vec<ObjectIdentifier>, Unlearned> {
     // Nothing sets it: a caller stops the read by dropping it.
     let cancel = AtomicBool::new(false);
     let mut reader = Reader {
@@ -161,69 +207,118 @@ pub async fn read<T: TransportPort + 'static>(
         cancel: &cancel,
         rpm: true,
     };
-    let list = reader.object_list(|_, _| {}).await.map_err(halted)?;
-    if list.stopped.is_some() {
-        return Err(PARTIAL_LIST);
-    }
-    let ports = list
-        .objects
-        .into_iter()
-        .filter(|object| object.object_type() == ObjectType::NETWORK_PORT);
-    let mut files = Vec::new();
-    for port in ports {
+    let list = (reader.object_list(|_, _| {}).await).map_err(halted)?;
+    let of_type = |wanted| {
+        let objects = list.objects.iter().copied();
+        objects.filter(move |object| object.object_type() == wanted)
+    };
+    let mut why = if list.stopped.is_some() {
+        Some(PARTIAL_LIST)
+    } else if !list.decoded || of_type(ObjectType::DEVICE).next().is_none() {
+        Some(ODD_LIST)
+    } else {
+        None
+    };
+    let (mut named, mut silent) = (Vec::new(), false);
+    for port in of_type(ObjectType::NETWORK_PORT) {
         let wanted = Wanted::List(&ScPortFiles::PROPERTIES);
-        let (rows, _) = reader
-            .properties_or_each(port, wanted)
-            .await
-            .map_err(halted)?;
-        // An aborted signing request's row wins over what the device's
-        // Error for another row says, as an aborted row does in `from_rows`.
-        let unread = signing_request_unread(&rows);
-        match ScPortFiles::from_rows(address.clone(), port, &rows) {
-            Ok(named) => {
-                if let Some(why) = unread {
-                    return Err(why);
-                }
-                files.extend(named.certificates);
-                files.extend(named.signing_request);
+        let unread = match reader.properties_or_each(port, wanted).await {
+            Ok((rows, _)) => {
+                let (files, unread) = port_files(address, port, &rows);
+                named.extend(files);
+                unread
             }
-            // BACnetNetworkType keeps 0 to 63 for the standard (Clause
-            // 12.56): a vendor's type may be a BACnet/SC port's, as a
-            // device before revision 24 reports one.
-            Err(OpsError::ScPort(ScPortFault::NotScPort {
-                network_type: Some(kind),
-                ..
-            })) if kind.to_raw() < 64 => {}
-            Err(OpsError::ScPort(ScPortFault::NotScPort { .. })) => return Err(VENDOR_TYPE),
-            Err(OpsError::ScPort(ScPortFault::NoCertificateFiles { .. })) => {
-                return Err(unread.unwrap_or(UNNAMED));
-            }
-            // An Abort that ended a row is never the device's answer.
-            Err(OpsError::Refused {
-                error: error @ RemoteError::Abort { .. },
-                ..
-            }) => return Err(unlearned(&Error::Remote(error))),
-            Err(OpsError::Refused { .. }) => return Err(unread.unwrap_or(REFUSED)),
-            Err(_) => return Err(UNDECODED),
+            Err(halt) => Some(halted(halt)),
+        };
+        why = why.or(unread);
+        if unread == Some(SILENT) && std::mem::replace(&mut silent, true) {
+            break;
         }
     }
-    Ok(files)
+    match why {
+        None => Ok(named),
+        Some(why) => Err(Unlearned { why, named }),
+    }
 }
 
-/// Why a BACnet/SC port's `rows` leave its signing request's File unknown,
-/// when they do: an Abort ended that row, so whether the port names one
-/// isn't known. [`ScPortFiles::from_rows`] reads it as naming none, which
-/// is right for the device's Error, and for `sc-cert`, which never writes
-/// it.
+/// The Files `port`'s `rows` name, and why they may not be all it names,
+/// when they may not.
+fn port_files(
+    address: &DeviceAddress,
+    port: ObjectIdentifier,
+    rows: &[RawRow],
+) -> (Vec<ObjectIdentifier>, Option<&'static str>) {
+    // An aborted signing request's row wins over what the device's Error
+    // for another row says, as an aborted row does in `from_rows`.
+    let unread = signing_request_unread(rows);
+    let why = match ScPortFiles::from_rows(address.clone(), port, rows) {
+        Ok(_) => unread,
+        // BACnetNetworkType keeps 0 to 63 for the standard (Clause
+        // 12.56): a vendor's type may be a BACnet/SC port's, as a
+        // device before revision 24 reports one.
+        Err(OpsError::ScPort(ScPortFault::NotScPort {
+            network_type: Some(kind),
+            ..
+        })) if kind.to_raw() < 64 => return (Vec::new(), None),
+        Err(OpsError::ScPort(ScPortFault::NotScPort { .. })) => Some(VENDOR_TYPE),
+        Err(OpsError::ScPort(ScPortFault::NoCertificateFiles { .. })) => unread.or(Some(UNNAMED)),
+        // An Abort that ended a row is never the device's answer.
+        Err(OpsError::Refused {
+            error: error @ RemoteError::Abort { .. },
+            ..
+        }) => Some(unlearned(&Error::Remote(error))),
+        Err(OpsError::Refused { .. }) => unread.or(Some(REFUSED)),
+        Err(_) => Some(UNDECODED),
+    };
+    let references = [
+        PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE,
+        PropertyIdentifier::ISSUER_CERTIFICATE_FILES,
+        PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE,
+    ];
+    let files = references
+        .into_iter()
+        .filter_map(|property| decode_all(row(rows, property)?.as_ref().ok()?))
+        .flatten()
+        .filter_map(|value| match value {
+            PropertyValue::ObjectIdentifier(file) if file.object_type() == ObjectType::FILE => {
+                Some(file)
+            }
+            _ => None,
+        });
+    (files.collect(), why)
+}
+
+/// What the device answered for `property`, if it did.
+fn row(rows: &[RawRow], property: PropertyIdentifier) -> Option<&Result<Bytes, PropertyError>> {
+    let row = rows.iter().find(|(read, _)| *read == property);
+    row.map(|(_, value)| value)
+}
+
+/// Why a port's `rows` leave its signing request's File unknown, when they
+/// do. Only a File's identifier says which it is (Addendum 135-2020cc,
+/// Clause 12.56.Y26), and only the device's UNKNOWN_PROPERTY says the port
+/// has none: any other Error, an Abort, a value that doesn't decode,
+/// another object or no answer says neither.
+/// [`ScPortFiles::from_rows`] reads each as naming none, which is right for
+/// `sc-cert`, which never writes it.
 fn signing_request_unread(rows: &[RawRow]) -> Option<&'static str> {
-    rows.iter().find_map(|(property, value)| match value {
-        Err(PropertyError::Remote(error @ RemoteError::Abort { .. }))
-            if *property == PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE =>
+    match row(rows, PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE) {
+        Some(Ok(value)) => match decode_all(value).as_deref() {
+            Some([PropertyValue::ObjectIdentifier(file)])
+                if file.object_type() == ObjectType::FILE =>
+            {
+                None
+            }
+            _ => Some(ODD_REQUEST),
+        },
+        Some(Err(PropertyError::Remote(RemoteError::Error { code, .. })))
+            if *code == ErrorCode::UNKNOWN_PROPERTY =>
         {
-            Some(unlearned(&Error::Remote(*error)))
+            None
         }
-        _ => None,
-    })
+        Some(Err(PropertyError::Remote(error))) => Some(unlearned(&Error::Remote(*error))),
+        _ => Some(ODD_REQUEST),
+    }
 }
 
 /// Why a read that halted couldn't learn the Files.
@@ -308,14 +403,14 @@ impl CertFiles {
     ///
     /// # Errors
     ///
-    /// Why they couldn't be learned ([`read`]).
+    /// Why they couldn't all be learned, and those that were ([`read`]).
     pub async fn named<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
         rate: &RequestLimits,
         address: &DeviceAddress,
         device: u32,
-    ) -> Result<Arc<[ObjectIdentifier]>, &'static str> {
+    ) -> Result<Arc<[ObjectIdentifier]>, Unlearned> {
         let key = (device, address.clone().localized(client.network_number()));
         self.or_read(key, read(client, rate, address, Some(device)))
             .await
@@ -329,8 +424,8 @@ impl CertFiles {
     pub(crate) async fn or_read(
         &self,
         key: Key,
-        read: impl Future<Output = Result<Vec<ObjectIdentifier>, &'static str>>,
-    ) -> Result<Arc<[ObjectIdentifier]>, &'static str> {
+        read: impl Future<Output = Result<Vec<ObjectIdentifier>, Unlearned>>,
+    ) -> Result<Arc<[ObjectIdentifier]>, Unlearned> {
         let generation = {
             let known = self.known.locked();
             match known.devices.get(&key) {
