@@ -2217,7 +2217,9 @@ A `WritePolicy` copies and pickles as `WritePolicy()` and the
 `allow_priorities` call that makes an equal policy (#2561).
 
 A high-level [`Value`](#value) copies and pickles too, from its octets, text
-and data (#2561).
+and data (#2561). So do the small value classes `BitString`, `RoutedTarget`,
+`Multicast`, `PropertyReadContext`, `PropertyDecodeResult`, `FrameSummary`,
+`FieldNode` and `IAmArrival`.
 
 The other classes (`DiscoveredDevice`, `CovNotification`,
 `CovNotificationMultiple`, the high-level
@@ -9911,7 +9913,7 @@ print(status["outcomes"]["unicast_no_target"])
 The snapshot also names the hub's key-exchange policy and counts its
 sessions by kind; see [SC key exchange](#sc-key-exchange).
 
-The nested `ScHubOutcomeCounts` typed dictionary has eighteen integer fields:
+The nested `ScHubOutcomeCounts` typed dictionary has nineteen integer fields:
 `uuid_replacements`, `vmac_collision_rejections`,
 `registered_capacity_rejections`, `source_handshake_accept_drops` (#2914),
 `total_active_accept_drops`,
@@ -9919,7 +9921,9 @@ The nested `ScHubOutcomeCounts` typed dictionary has eighteen integer fields:
 `websocket_upgrade_refusals`, `connect_timeouts`,
 `unicast_no_target`, `unicast_target_limit`, `unicast_send_timeout`,
 `unicast_send_error`, `heartbeat_retirements`, `key_exchange_refusals`,
-`peer_chain_refusals` (see [SC peer chain limit](#sc-peer-chain-limit)), and
+`peer_chain_refusals` (see [SC peer chain limit](#sc-peer-chain-limit)),
+`authentication_refusals` (clients refused under the hub's `authentication`
+policy, #2872; see [SC authentication policy](#sc-authentication-policy)), and
 `control_rate_drops` (network-layer messages over `control_rate_limit`, #2034).
 `websocket_upgrade_refusals` (#2888) counts upgrade requests the hub refused:
 one that offers no BACnet/SC hub subprotocol, or one that is not a valid
@@ -9966,7 +9970,7 @@ addr = await hub.address()  # "127.0.0.1:47900"
 Get the hub's WebSocket URL.
 
 ```python
-url = await hub.url()  # "wss://127.0.0.1:47900"
+url = await hub.url()  # "wss://localhost:47900"
 ```
 
 ### Complete SC Example
