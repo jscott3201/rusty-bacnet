@@ -340,15 +340,6 @@ impl Entry {
             && self.property == spec.property.to_raw()
     }
 
-    /// The entry is for the property `spec` names of its device instance,
-    /// at any address, index and priority.
-    fn on_property(&self, spec: &WriteSpec) -> bool {
-        self.device == spec.device
-            && self.object_type == spec.object.object_type().to_raw()
-            && self.instance == spec.object.instance_number()
-            && self.property == spec.property.to_raw()
-    }
-
     /// Both entries are non-commandable writes to one property of one
     /// device instance. Their addresses aren't compared: [`Ledger::finish`]
     /// asks only of the element entries a whole write folded, which it
@@ -415,7 +406,7 @@ struct LedgerFile {
 #[derive(Serialize)]
 struct Written<'a> {
     version: u32,
-    entries: &'a [&'a Entry],
+    entries: &'a [Entry],
 }
 
 /// The position of the newest of `found` (positions and entries), in the
@@ -693,42 +684,24 @@ impl Ledger {
 
     /// Why [`save_recorded`](Self::save_recorded) would refuse this ledger
     /// once `items`, one preview's writes by `writer`, are recorded in it,
-    /// if it would: the same check, over the entries as they would be,
-    /// while nothing changes here. One item it can't record refuses them
-    /// all, as the save does. Asked when writes are planned, before anyone
-    /// confirms them (#3332).
+    /// if it would. They are recorded in a copy of it, which is checked as
+    /// the save checks: what [`begin`](Self::begin) drops, merges and
+    /// numbers depends on the entries it is given, so a part of them could
+    /// give another answer. One item it can't record refuses them all, as
+    /// the save does. Asked when writes are planned, before anyone confirms
+    /// them (#3332).
     pub(crate) fn recordable(
         &self,
         items: &[Planned],
         place: Place,
         writer: &Origin,
     ) -> Result<(), String> {
-        let (kept, trial) = self.trial(items, place, writer);
-        let entries: Vec<&Entry> = kept.into_iter().chain(&trial.entries).collect();
-        text(&entries, check::RECORD_LIMIT).map(drop)
-    }
-
-    /// This ledger as [`begin_all`](Self::begin_all) of `items` would leave
-    /// it, without a copy of it all: the entries it wouldn't touch, and a
-    /// ledger of the rest with `items` recorded. [`begin`](Self::begin)
-    /// reads and changes only entries for the property it writes, whatever
-    /// their priority or index, and takes the next id and sequence number,
-    /// so the entries holding the last of each go with those.
-    fn trial(&self, items: &[Planned], place: Place, writer: &Origin) -> (Vec<&Entry>, Self) {
-        let last_id = self.entries.iter().map(|e| e.id).max();
-        let last_seq = self.entries.iter().max_by_key(|e| e.seq).map(|e| e.id);
-        let touched = |e: &Entry| {
-            [last_id, last_seq].contains(&Some(e.id))
-                || items.iter().any(|item| e.on_property(&item.spec))
-        };
-        let (touched, kept): (Vec<&Entry>, Vec<&Entry>) =
-            self.entries.iter().partition(|e| touched(e));
-        let mut trial = Self {
+        let mut copy = Self {
             path: PathBuf::new(),
-            entries: touched.into_iter().cloned().collect(),
+            entries: self.entries.clone(),
         };
-        trial.begin_all(items, place, writer);
-        (kept, trial)
+        copy.begin_all(items, place, writer);
+        copy.text(check::RECORD_LIMIT).map(drop)
     }
 
     /// An element write by `writer` that [`begin`](Self::begin) left to
@@ -873,7 +846,32 @@ impl Ledger {
     /// The file's text, when [`open`](Self::open) would load it and it is
     /// no longer than `limit`.
     fn text(&self, limit: u64) -> Result<String, String> {
-        text(&self.entries.iter().collect::<Vec<_>>(), limit)
+        match check::entries(&self.entries) {
+            Ok(()) => {}
+            Err(Refusal::Entry { id, fault }) => {
+                let entry = self.entries.iter().find(|e| e.id == id);
+                let label = entry.map_or_else(|| format!("entry {id}"), Entry::label);
+                return Err(format!("{label} can't be recorded: {fault}"));
+            }
+            Err(Refusal::TooMany(_)) => {
+                return Err(format!(
+                    "the ledger keeps at most {MAX_ENTRIES} changes: revert some first"
+                ));
+            }
+            Err(why) => return Err(format!("the ledger would not load again: {why}")),
+        }
+        let text = serde_json::to_string_pretty(&Written {
+            version: VERSION,
+            entries: &self.entries,
+        })
+        .map_err(|e| format!("cannot encode the ledger: {e}"))?;
+        if text.len() as u64 > limit {
+            return Err(format!(
+                "the ledger would take {} bytes, more than {limit}: revert some changes first",
+                text.len()
+            ));
+        }
+        Ok(text)
     }
 
     /// Publish `text` as the file.
@@ -881,38 +879,6 @@ impl Ledger {
         super::file::publish(&self.path, text, false)
             .map_err(|e| format!("cannot save {}: {e}", self.path.display()))
     }
-}
-
-/// The file `entries` make, when [`Ledger::open`] would load it and it is
-/// no longer than `limit`, or why it can't be written: what each save
-/// checks, and what planning a write asks before anyone confirms it.
-fn text(entries: &[&Entry], limit: u64) -> Result<String, String> {
-    match check::entries(entries.iter().copied()) {
-        Ok(()) => {}
-        Err(Refusal::Entry { id, fault }) => {
-            let entry = entries.iter().find(|e| e.id == id);
-            let label = entry.map_or_else(|| format!("entry {id}"), |e| e.label());
-            return Err(format!("{label} can't be recorded: {fault}"));
-        }
-        Err(Refusal::TooMany(_)) => {
-            return Err(format!(
-                "the ledger keeps at most {MAX_ENTRIES} changes: revert some first"
-            ));
-        }
-        Err(why) => return Err(format!("the ledger would not load again: {why}")),
-    }
-    let text = serde_json::to_string_pretty(&Written {
-        version: VERSION,
-        entries,
-    })
-    .map_err(|e| format!("cannot encode the ledger: {e}"))?;
-    if text.len() as u64 > limit {
-        return Err(format!(
-            "the ledger would take {} bytes, more than {limit}: revert some changes first",
-            text.len()
-        ));
-    }
-    Ok(text)
 }
 
 #[cfg(test)]

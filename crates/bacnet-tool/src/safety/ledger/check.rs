@@ -521,10 +521,7 @@ pub(super) fn shown(entry: &mut Entry) {
 /// leaves, are not refused (#2988): such a pair still reverts newest first,
 /// and deleting a stuck entry from the file can leave one, which must not
 /// lock the whole ledger. The tests hold `begin` to it instead.
-pub(super) fn entries<'a>(
-    entries: impl IntoIterator<Item = &'a Entry, IntoIter: ExactSizeIterator>,
-) -> Result<(), Refusal> {
-    let entries = entries.into_iter();
+pub(super) fn entries(entries: &[Entry]) -> Result<(), Refusal> {
     if entries.len() > MAX_ENTRIES {
         return Err(Refusal::TooMany(entries.len()));
     }

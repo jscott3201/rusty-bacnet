@@ -241,6 +241,55 @@ async fn a_batch_with_one_write_it_cannot_record_is_refused_whole() {
     assert!(no_write(&lab));
 }
 
+/// A batch whose whole-array write drops the ledger's newest entry, and
+/// which adds another, is planned and sent: planning it numbers the new
+/// entry as the save does.
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_drops_the_newest_entry_is_planned_and_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let lab = lab().await;
+    lab.client.add_device(DEVICE, &A).await.unwrap();
+    // The person's: the whole array, two others, then the array's element
+    // 2, kept apart by an agent's element 1 (entry 4) since reverted.
+    let text = |id: u64, instance: u32, index: Option<u32>| {
+        let mut entry = commanded(12);
+        (entry["id"], entry["seq"]) = (json!(id), json!(id));
+        entry["instance"] = json!(instance);
+        entry["property"] = json!(PropertyIdentifier::STATE_TEXT.to_raw());
+        (entry["priority"], entry["commandable"]) = (json!(null), json!(false));
+        entry["index"] = json!(index);
+        entry["written"] = json!({ "bytes": "720041", "text": "\"A\"" });
+        entry
+    };
+    let entries = [
+        text(1, 1, None),
+        text(2, 2, None),
+        text(3, 3, None),
+        text(5, 1, Some(2)),
+    ];
+    let file = json!({ "version": VERSION, "entries": entries });
+    let mut desk = over(dir.path(), &file, Origin::tui());
+    let whole = WriteSpec {
+        property: PropertyIdentifier::STATE_TEXT,
+        value: Some("\"x\"".into()),
+        priority: None,
+        ..spec(at(&A))
+    };
+    let batch = [whole, spec(at(&A))];
+    let preview = desk
+        .prepare(&lab.client, &lab.rate, &Armed, &batch, true, false)
+        .await
+        .unwrap_or_else(|why| panic!("{why}"));
+    let done = desk
+        .execute(&lab.client, &lab.rate, &Armed, &preview, false)
+        .await;
+    let outcomes: Vec<&Outcome> = done.iter().map(|sent| &sent.outcome).collect();
+    assert_eq!(outcomes, [&Outcome::Ack, &Outcome::Ack]);
+    let ids: Vec<u64> = desk.entries().iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), 4, "{ids:?}");
+    assert!(!ids.contains(&5), "the element's entry is gone: {ids:?}");
+}
+
 /// A change that is blocked, or for a person only, gets that refusal even
 /// when the ledger couldn't record it either: the plan comes back for the
 /// front end to refuse.
