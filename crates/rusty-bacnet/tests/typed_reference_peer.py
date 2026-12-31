@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import socket
 
-from rusty_bacnet import (BACnetClient, BipEndpoint, ObjectIdentifier,
+from rusty_bacnet import (BACnetClient, BACnetNode, ObjectIdentifier,
                          PropertyIdentifier, ErrorClass, ErrorCode)
 
 
@@ -24,11 +24,11 @@ def unsigned_context(tag, number):
 @asynccontextmanager
 async def reader(endpoint):
     if endpoint:
-        owner = BipEndpoint(device_instance=9497, interface="127.0.0.1",
-                            broadcast_address="127.0.0.1", port=0)
+        owner = BACnetNode.bip(device_instance=9497, interface="127.0.0.1",
+                               broadcast_address="127.0.0.1", port=0)
         await owner.start()
         try:
-            yield await owner.client()
+            yield owner.client
         finally:
             await owner.close()
     else:

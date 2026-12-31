@@ -1,5 +1,5 @@
-"""One registration path for the point builders of BACnetServer and the
-endpoints (#2711): the same checks, with the same exceptions, at ``add_*``."""
+"""One registration path for the point builders of a standalone
+BACnetServer and a node's (#2711): the same checks, with the same exceptions, at ``add_*``."""
 
 import math
 import tempfile
@@ -30,11 +30,12 @@ def server():
 
 
 def owners():
+    """A standalone server, and a node's on each link."""
     return {
         "server": server(),
-        "bip": rb.BipEndpoint(2711, device_name="Host", interface="127.0.0.1", port=0,
-                              broadcast_address="127.0.0.1"),
-        "mstp": rb.MstpEndpoint(2711, device_name="Host", serial_port="unused"),
+        "bip": rb.BACnetNode.bip(2711, device_name="Host", interface="127.0.0.1", port=0,
+                                 broadcast_address="127.0.0.1").server,
+        "mstp": rb.BACnetNode.mstp(2711, device_name="Host", serial_port="unused").server,
     }
 
 

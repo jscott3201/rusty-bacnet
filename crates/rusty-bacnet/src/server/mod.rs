@@ -65,8 +65,7 @@ mod start_plan;
 pub(crate) use audit_configuration::{
     reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
 };
-pub(crate) use host::{SeatedHost, ServerHost};
-pub(crate) use reporter_settings::ReporterSettings;
+pub(crate) use host::ServerHost;
 pub(crate) use server_methods::constructor_budgets::BudgetKeywords;
 pub(crate) use server_methods::refused_object;
 pub(crate) use settings::{ServerKeywordArgs, ServerSettings};
@@ -111,8 +110,8 @@ pub struct BACnetServer {
     /// The running server. Every call takes a read guard, so a local write
     /// that waits for its event notifications (a Device recipient's I-Am,
     /// #2537) holds up no other call; `start` and `stop` take the write
-    /// guard, `stop` once the calls in flight have returned. An endpoint's
-    /// server takes its endpoint's node lock in the same way (#2617).
+    /// guard, `stop` once the calls in flight have returned. A node's
+    /// server takes its node's session lock in the same way (#2617).
     inner: ServerHost,
     device_instance: u32,
     /// The Protocol_Revision the device claims (#2846): every `add_*`
@@ -353,15 +352,8 @@ impl BACnetServer {
     }
 
     /// Refuse an object once the server runs (call it under the pending
-    /// lock). An endpoint's server (#2617) takes its objects from the
-    /// endpoint only.
+    /// lock).
     fn check_takes_objects(&self) -> PyResult<()> {
-        if self.inner.is_seated() {
-            return Err(PyRuntimeError::new_err(
-                "an endpoint's server takes its objects from the endpoint: add them with the \
-                 endpoint's add_* calls before its start",
-            ));
-        }
         self.check_start_not_in_flight()?;
         if self.started.load(Ordering::Acquire) {
             return Err(already_started(if self.inner.is_node() {
@@ -392,10 +384,6 @@ impl BACnetServer {
     }
 }
 
-// The endpoints' `cov_policy` and `time_sync_policy` keywords are read as
-// `BACnetServer`'s are (#2617).
-pub(crate) use server_methods::{cov_policy, time_sync_policy};
-
 mod server_methods {
     pub(crate) use lifecycle::refused_object;
     mod access_control_methods;
@@ -412,7 +400,7 @@ mod server_methods {
     mod constructor;
     pub(crate) mod constructor_budgets;
     mod cov_counters;
-    pub(crate) mod cov_policy;
+    pub(super) mod cov_policy;
     mod dcc_outcomes;
     mod event_notification_counters;
     mod file_configuration;
@@ -433,7 +421,7 @@ mod server_methods {
     mod sc_npdu;
     mod sc_port_activation;
     mod sc_port_control;
-    pub(crate) mod time_sync_policy;
+    pub(super) mod time_sync_policy;
     mod trend_log_methods;
     mod value_registration;
 }

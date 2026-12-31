@@ -1,4 +1,4 @@
-//! Shared pre-registration AV/BV policy parsing for server and endpoint builders.
+//! The Audit policy keywords `add_analog_value` and `add_binary_value` take.
 use bacnet_objects::audit::{AuditPriorityPolicy, ObjectAuditPolicy};
 use bacnet_types::{
     bitstring::{AuditOperationFlags, BACnetPriorityFilter},

@@ -3,7 +3,7 @@ constructed properties (#1345).
 
 Access Rights rules and Accompaniment, Access Zone Entry_Points and
 Exit_Points, and Access User Credentials, Members and Member_Of read back
-through BACnetClient, its ReadPropertyMultiple, the endpoint client role and
+through BACnetClient, its ReadPropertyMultiple, the node client role and
 its ReadPropertyMultiple, and the local BACnetServer.read_property in the
 form their add_* keywords take, and the Device's Audit_Notification_Recipient
 in the form configure_audit_recipient takes. A Schedule's Weekly_Schedule,
@@ -22,10 +22,10 @@ from typing import Any
 
 from rusty_bacnet import (
     BACnetClient,
+    BACnetNode,
     BACnetServer,
     BACnetTimeStamp,
     BacnetProtocolError,
-    BipEndpoint,
     ErrorCode,
     ObjectIdentifier,
     ObjectType,
@@ -174,20 +174,20 @@ class TypedConstructedReadTests(unittest.IsolatedAsyncioTestCase):
             await self.client.__aexit__(None, None, None)
 
         self.addAsyncCleanup(stop_client)
-        reader = BipEndpoint(device_instance=DEVICE + 1, interface="127.0.0.1",
-                             broadcast_address="127.0.0.1", port=0)
+        reader = BACnetNode.bip(device_instance=DEVICE + 1, interface="127.0.0.1",
+                                broadcast_address="127.0.0.1", port=0)
         await reader.start()
 
         async def close_reader() -> None:
             await reader.close()
 
         self.addAsyncCleanup(close_reader)
-        self.role = await reader.client()
+        self.role = reader.client
 
     async def read(self, oid: ObjectIdentifier, prop: PropertyIdentifier,
                    index: int | None = None) -> PropertyValue:
         """Read with BACnetClient, check that its ReadPropertyMultiple, the
-        endpoint client role (both services) and the local read agree, and
+        node client role (both services) and the local read agree, and
         return the value."""
         value = await self.client.read_property(self.address, oid, prop, index)
         spec: Any = [(oid, [(prop, index)])]

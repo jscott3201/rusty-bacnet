@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, Bbmd, BipEndpoint, ForeignDevice, Multicast,
+    BACnetClient, BACnetNode, BACnetServer, Bbmd, ForeignDevice, Multicast,
     ObjectIdentifier, ObjectType, PropertyIdentifier as P, PropertyValue as V,
 )
 from port_retry import rerun_on_lost_port
@@ -54,7 +54,7 @@ class OptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             BACnetServer(3200, multicast=group)
         with self.assertRaises(ValueError):
-            BipEndpoint(3200, multicast=group)
+            BACnetNode.bip(3200, multicast=group)
         with self.assertRaises(ValueError):
             BACnetClient(interface="127.0.0.1", transport="ipv6", multicast=group)
         with self.assertRaises(ValueError):
@@ -71,19 +71,19 @@ class OptionTests(unittest.TestCase):
             BACnetServer(3200, interface="127.0.0.1", port=47808,
                          share_port_by_address=True, multicast=group)
         with self.assertRaises(ValueError):
-            BipEndpoint(3200, interface="127.0.0.1", port=47808,
-                        share_port_by_address=True, multicast=group)
+            BACnetNode.bip(3200, interface="127.0.0.1", port=47808,
+                           share_port_by_address=True, multicast=group)
         no_port = Multicast(GROUP)
         with self.assertRaises(ValueError):
             BACnetClient(interface="127.0.0.1", port=0, multicast=no_port)
         with self.assertRaises(ValueError):
             BACnetServer(3200, interface="127.0.0.1", port=0, multicast=no_port)
         with self.assertRaises(ValueError):
-            BipEndpoint(3200, interface="127.0.0.1", port=0, multicast=no_port)
+            BACnetNode.bip(3200, interface="127.0.0.1", port=0, multicast=no_port)
         BACnetClient(interface="127.0.0.1", port=47808, multicast=no_port)
         BACnetClient(interface="127.0.0.1", port=0, multicast=group)
         BACnetServer(3200, interface="127.0.0.1", port=0, multicast=group)
-        BipEndpoint(3200, interface="127.0.0.1", port=0, multicast=group)
+        BACnetNode.bip(3200, interface="127.0.0.1", port=0, multicast=group)
 
 
 @unittest.skipIf(sys.platform == "win32", "Windows multicast is untested")

@@ -26,7 +26,6 @@ const POLICY: &str = "cov_policy";
 /// the policy uses `..`, so a field added to `CovPolicy` stops the bindings
 /// compiling until it is bound here, and a bound field no key assigns is an
 /// unneeded `mut`, which the warning gate rejects.
-/// The endpoints' `cov_policy` keyword is read here too (#2617).
 pub(crate) fn cov_policy(dict: Option<&Bound<'_, PyDict>>) -> PyResult<CovPolicy> {
     let name = POLICY;
     let CovPolicy {

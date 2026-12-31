@@ -51,14 +51,14 @@ class RoutingTableTests(unittest.IsolatedAsyncioTestCase):
         [router] = await self.client.discover_routers(wait=1.5)
         self.assertEqual(router.networks, [5, 7])
 
-    async def test_shared_endpoint_discovers_its_selected_router_by_unicast(self):
+    async def test_shared_node_discovers_its_selected_router_by_unicast(self):
         router = self.ports[0]
-        async with rb.BipEndpoint(2689, interface="127.0.0.1", port=0,
-                                  foreign_device=rb.ForeignDevice(router.address, ttl=60)) as endpoint:
-            await accepted_registration(endpoint)
+        async with rb.BACnetNode.bip(2689, interface="127.0.0.1", port=0,
+                                     foreign_device=rb.ForeignDevice(router.address, ttl=60)) as endpoint:
+            await accepted_registration(endpoint.client)
             owner_address = await endpoint.local_address()
-            client = await endpoint.client()
-            frames = await endpoint.frames()
+            client = endpoint.client
+            frames = await endpoint.client.frames()
             # A group or malformed link address must never turn into a broadcast:
             # it is refused as an invalid argument, with nothing sent.
             for invalid in ("255.255.255.255:47808", "239.1.2.3:47808", "0.0.0.0:47808",
@@ -81,15 +81,15 @@ class RoutingTableTests(unittest.IsolatedAsyncioTestCase):
                         self.fail("frame stream ended before the directed router query")
             await frames.aclose()
 
-    async def test_cancel_directed_collection_releases_shared_endpoint(self):
+    async def test_cancel_directed_collection_releases_shared_node(self):
         from bvll_peer import RawPeer
 
         silent = RawPeer(lambda data, source: None)
         self.addCleanup(silent.close)
-        async with rb.BipEndpoint(2690, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1") as endpoint:
-            client = await endpoint.client()
-            frames = await endpoint.frames()
+        async with rb.BACnetNode.bip(2690, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1") as endpoint:
+            client = endpoint.client
+            frames = await endpoint.client.frames()
             waiting = asyncio.ensure_future(client.discover_routers(router=silent.address, wait=60))
             try:
                 async with asyncio.timeout(10):
@@ -115,10 +115,10 @@ class RoutingTableTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(silent.close)
         marker = RawPeer(lambda data, source: None)
         self.addCleanup(marker.close)
-        async with rb.BipEndpoint(2691, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1") as endpoint:
-            client = await endpoint.client()
-            frames = await endpoint.frames()
+        async with rb.BACnetNode.bip(2691, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1") as endpoint:
+            client = endpoint.client
+            frames = await endpoint.client.frames()
             # A real collection window with no answer in it: an empty list.
             for network in (None, 7):
                 self.assertEqual(
@@ -143,12 +143,12 @@ class RoutingTableTests(unittest.IsolatedAsyncioTestCase):
                              + [(marker.address, "original-unicast-npdu")])
             await frames.aclose()
 
-    async def test_seated_client_reads_the_same_table_on_its_endpoint_socket(self):
-        async with rb.BipEndpoint(2612, interface="127.0.0.1", port=0,
-                                  broadcast_address="127.0.0.1") as endpoint:
+    async def test_seated_client_reads_the_same_table_on_its_node_socket(self):
+        async with rb.BACnetNode.bip(2612, interface="127.0.0.1", port=0,
+                                     broadcast_address="127.0.0.1") as endpoint:
             address = await endpoint.local_address()
-            frames = await endpoint.frames()
-            client = await endpoint.client()
+            frames = await endpoint.client.frames()
+            client = endpoint.client
             table = await client.routing_table(self.ports[0].mac)
             reference = await self.client.routing_table(self.ports[0].mac)
             self.assertEqual([(e.network, e.port_id) for e in table.entries],

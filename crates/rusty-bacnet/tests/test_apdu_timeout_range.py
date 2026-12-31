@@ -1,24 +1,25 @@
 """The ``apdu_timeout_ms`` keyword's range (#2928).
 
-``BACnetClient``, ``BipEndpoint`` and ``MstpEndpoint`` take an APDU timeout
-of 1 to 4294967295 ms, the range a Device can state. Zero, or more, raises
+``BACnetClient`` and ``BACnetNode``'s constructors take an APDU timeout of
+1 to 4294967295 ms, the range a Device can state. Zero, or more, raises
 ValueError naming the keyword at construction, before any I/O.
 """
 
 from __future__ import annotations
 
 import unittest
+from collections.abc import Callable
 from typing import Any
 
-from rusty_bacnet import BACnetClient, BipEndpoint, MstpEndpoint
+from rusty_bacnet import BACnetClient, BACnetNode
 
 LONGEST_MS = 4_294_967_295
 
 # No I/O happens in a constructor, so placeholder addresses and paths serve.
-OWNERS: list[tuple[type, dict[str, Any]]] = [
+OWNERS: list[tuple[Callable[..., Any], dict[str, Any]]] = [
     (BACnetClient, {"interface": "127.0.0.1", "port": 0}),
-    (BipEndpoint, {"device_instance": 2928, "port": 0}),
-    (MstpEndpoint, {"device_instance": 2928, "serial_port": "/tmp/nonexistent"}),
+    (BACnetNode.bip, {"device_instance": 2928, "port": 0}),
+    (BACnetNode.mstp, {"device_instance": 2928, "serial_port": "/tmp/nonexistent"}),
 ]
 
 

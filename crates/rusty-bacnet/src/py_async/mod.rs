@@ -77,7 +77,7 @@ thread_local! {
     /// Set while this thread runs a Python callback inside a server's
     /// dispatch: a ReinitializeDevice handler (#1566) or a Load Control's
     /// `shed` or `stop` (#2479), which a native lock waits on, or a
-    /// `mutation_policy` callable, a server's or an endpoint's.
+    /// `mutation_policy` callable.
     static UNDER_NATIVE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -146,7 +146,7 @@ where
 /// doesn't yield, and `gather` completes done children at once). It still
 /// releases sooner than the aborted Rust future, which is dropped later on a
 /// runtime thread. A caller that needs the release at once checks `done()`
-/// itself, as the endpoint's table reads do. If the callback can't be added,
+/// itself, as `BACnetClient`'s table reads do. If the callback can't be added,
 /// the future is cancelled and `on_done` runs before the error is returned.
 /// `on_done` runs once, attached to Python, and must not block.
 pub(crate) fn future_into_py_on_done<'py, F, T>(

@@ -238,8 +238,8 @@ confirmed notifications (COV or events) from behind that router
 acknowledges them all the time, so nearly every request refused
 there says `None`: the reject may have been for an
 acknowledgment, so that is no fault. A `watch()` doesn't cause
-it, however many points it has. On an endpoint it is always
-`None`: its server sends over the same link, and the reject
+it, however many points it has. On a node with a Device it
+is always `None`: its server sends over the same link, and the reject
 may have been for one of its messages.
 
 Attributes:
@@ -599,7 +599,7 @@ Raised when a call is refused for the state its component is in
 router-application client's router closed, say), a second start, a
 channel closed under the call, or a BACnet/SC node whose hub connection
 isn't up. The bindings' own lifecycle checks raise it too (#2819): a
-client, server, endpoint, router or hub called before its start, while
+client, server, node, router or hub called before its start, while
 or after it stops, or started twice, with the message those checks
 have always given. Nothing was done, and the link did not fail:
 `except BacnetTransportError` does not catch it. Also a

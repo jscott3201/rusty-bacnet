@@ -107,7 +107,7 @@ impl PyReinitializeRequest {
     }
 }
 
-/// A server's or endpoint's Python ReinitializeDevice callables.
+/// A server's Python ReinitializeDevice callables.
 pub(crate) struct PyReinitialize {
     on_reinitialize: Py<PyAny>,
     after_reinitialize: Option<Arc<Py<PyAny>>>,
@@ -156,16 +156,6 @@ enum Answer {
 }
 
 impl PyReinitialize {
-    /// Remember the running event loop for the notification. Called from
-    /// `start()` on the Python thread, so the loop is the one the owner runs
-    /// on.
-    pub(crate) fn bind_event_loop(&self, py: Python<'_>) -> PyResult<()> {
-        if let Some(event_loop) = self.running_loop(py)? {
-            self.set_event_loop(py, event_loop.into_bound(py));
-        }
-        Ok(())
-    }
-
     /// The running event loop, when there is an `after_reinitialize` to
     /// point at it: read by a start on the Python thread, and set with
     /// [`set_event_loop`](Self::set_event_loop) once the start's checks
@@ -348,8 +338,8 @@ impl RunAfterReinitialize {
 
 /// Refuse a DCC or ReinitializeDevice password (`name` is its keyword) that
 /// is empty (#2094) or over the 20-character limit (#2060) with ValueError,
-/// at construction or before a request is sent, as the native server and
-/// endpoint refuse it at start and the encoders refuse it.
+/// at construction or before a request is sent, as the native server
+/// refuses it at start and the encoders refuse it.
 pub(crate) fn password_limit(name: &str, password: Option<&str>) -> PyResult<()> {
     use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_fits};
     if password == Some("") {
@@ -363,59 +353,6 @@ pub(crate) fn password_limit(name: &str, password: Option<&str>) -> PyResult<()>
         )));
     }
     Ok(())
-}
-
-/// An endpoint's ReinitializeDevice settings: the callables and the
-/// password a request must carry.
-#[derive(Clone, Default)]
-pub(crate) struct EndpointReinitialize {
-    callables: Option<Arc<PyReinitialize>>,
-    password: Option<String>,
-}
-
-impl EndpointReinitialize {
-    /// Validate an endpoint constructor's keywords. A password without
-    /// `on_reinitialize` is the Rust server's to refuse, at start, as it
-    /// refuses one on every server (#2617).
-    pub(crate) fn parse(
-        on_reinitialize: Option<&Bound<'_, PyAny>>,
-        after_reinitialize: Option<&Bound<'_, PyAny>>,
-        password: Option<String>,
-    ) -> PyResult<Self> {
-        let callables = parse(on_reinitialize, after_reinitialize)?;
-        password_limit("reinit_password", password.as_deref())?;
-        Ok(Self {
-            callables,
-            password,
-        })
-    }
-
-    /// See [`PyReinitialize::bind_event_loop`]; called by `start()`.
-    pub(crate) fn bind_event_loop(&self, py: Python<'_>) -> PyResult<()> {
-        match &self.callables {
-            Some(callables) => callables.bind_event_loop(py),
-            None => Ok(()),
-        }
-    }
-
-    /// Install the handler and password on the builder of the endpoint's
-    /// full server (#2617), as `BACnetServer`'s keywords install them.
-    pub(crate) fn install<T>(
-        &self,
-        builder: bacnet_server::server::ServerBuilder<T>,
-    ) -> bacnet_server::server::ServerBuilder<T>
-    where
-        T: bacnet_transport::port::TransportPort + 'static,
-    {
-        let builder = match &self.callables {
-            Some(callables) => builder.on_reinitialize(callables.handler()),
-            None => builder,
-        };
-        match &self.password {
-            Some(password) => builder.reinit_password(password.clone()),
-            None => builder,
-        }
-    }
 }
 
 /// Register `ReinitializeRequest` with the module.

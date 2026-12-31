@@ -14,7 +14,7 @@ from pathlib import Path
 
 import rusty_bacnet
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, Bbmd, BipEndpoint, ForeignDevice, ObjectIdentifier,
+    BACnetClient, BACnetNode, BACnetServer, Bbmd, ForeignDevice, ObjectIdentifier,
     ObjectType, PropertyIdentifier as P, PropertyValue as V, ReinitializedState as S,
 )
 
@@ -156,7 +156,7 @@ class OptionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "transport='bip' needs an IPv4 BBMD"):
             BACnetClient(foreign_device=ipv6)
         with self.assertRaisesRegex(ValueError, "transport='bip' needs an IPv4 BBMD"):
-            BipEndpoint(INSTANCE, foreign_device=ipv6)
+            BACnetNode.bip(INSTANCE, foreign_device=ipv6)
         for transport in ("sc", "mstp"):
             with self.subTest(transport=transport), self.assertRaisesRegex(
                     ValueError, "foreign_device applies only to transport='bip' or 'ipv6'"):

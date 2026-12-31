@@ -331,8 +331,7 @@ impl PyScLinkStatus {
 
 /// The event receiver an SC owner subscribed before its transport started,
 /// so it holds the first `connected` (#1908), kept for the first
-/// `connection_events()` call. `BACnetClient` and `ScEndpoint` share it
-/// (#1946). A leaf lock: never held across an await.
+/// `connection_events()` call. A leaf lock: never held across an await.
 #[derive(Default)]
 pub(crate) struct FirstScEvents(StdMutex<Option<broadcast::Receiver<ScEvent>>>);
 

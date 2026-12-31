@@ -180,6 +180,7 @@ impl BACnetClient {
         let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         Ok(Self {
             inner: Arc::new(state::ClientState::default()),
+            table_reads: Default::default(),
             transport_type: transport.to_string(),
             interface,
             port,
@@ -229,24 +230,15 @@ impl BACnetClient {
         })
     }
 
-    /// Start the client (called by `async with`). A client from
-    /// `endpoint.client()` is already started on the endpoint's link: this
-    /// only enters it, and raises RuntimeError once it is stopped (#2617).
-    /// A node's client (`node.client`) raises RuntimeError: its node starts
-    /// and stops it.
+    /// Start the client (called by `async with`). A node's client
+    /// (`node.client`) raises RuntimeError: its node starts and stops it
+    /// (#2617).
     fn __aenter__<'py>(slf: Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
         let inner = slf.borrow().inner.clone();
-        match inner.owner() {
-            state::Owner::Standalone => {}
-            state::Owner::Endpoint => {
-                return crate::py_async::future_into_py(py, async move {
-                    drop(started(&inner).await?);
-                    Ok(self_ref)
-                });
-            }
-            state::Owner::Node => return Err(node_refusal("async with")),
+        if inner.owner() == state::Owner::Node {
+            return Err(node_refusal("async with"));
         }
         let transport_type = slf.borrow().transport_type.clone();
         let interface = slf.borrow().interface;
@@ -441,10 +433,8 @@ impl BACnetClient {
     ///
     /// Cancelling this Future leaves shutdown running. A later stop joins that
     /// same task. Draining depends on request completion or cancellation.
-    /// On a client from `endpoint.client()` this ends the client role alone:
-    /// the endpoint keeps its link and its server role (#2617). A node's
-    /// client (`node.client`) raises RuntimeError: its node's close stops
-    /// it.
+    /// A node's client (`node.client`) raises RuntimeError: its node's close
+    /// stops it (#2617).
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         if self.inner.owner() == state::Owner::Node {
             return Err(node_refusal("stop()"));

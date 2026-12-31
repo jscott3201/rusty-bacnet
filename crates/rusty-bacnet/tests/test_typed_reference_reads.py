@@ -89,7 +89,7 @@ class PeerReferenceReadTests(unittest.IsolatedAsyncioTestCase):
                                                "property_array_index", "device_identifier"})
             self.assertIsInstance(value.value["property_identifier"], PropertyIdentifier)
 
-    async def test_all_six_single_mappings_reach_direct_device_batch_and_endpoint_reads(self):
+    async def test_all_six_single_mappings_reach_direct_device_batch_and_node_reads(self):
         for target in TARGETS:
             tag, examples = vectors(target)
             raw, expected = examples[1]

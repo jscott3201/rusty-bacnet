@@ -414,7 +414,6 @@ node_constructor!(
      certificate_storage| {
         sc_link(
             ScLinkKeywords {
-                prefix: "",
                 hub,
                 vmac: &vmac,
                 device_uuid,
@@ -479,7 +478,6 @@ node_constructor!(
      usage_timeout_ms,
      reply_timeout_ms| {
         MstpLinkKeywords {
-            prefix: "",
             serial_port,
             mac,
             baud,

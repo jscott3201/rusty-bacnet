@@ -1,8 +1,7 @@
 //! A Python mutation policy (#1966): `BACnetServer(mutation_policy=...)`
 //! takes `"permissive"`, `"deny_all"`, `"read_only"` or a callable that
-//! receives a frozen, redacted `MutationContext` and returns a bool. The
-//! endpoints take the same keyword with the same values (#2617), and with
-//! no value their server is read-only.
+//! receives a frozen, redacted `MutationContext` and returns a bool.
+//! `BACnetNode` takes the same keyword with the same values (#2617).
 //!
 //! `"read_only"` (#2617) is the stance of
 //! [`bacnet_endpoint::read_only_server`]: its policy refuses every write,
@@ -162,8 +161,7 @@ pub(crate) fn server_policy(
     audit
 }
 
-/// A server's Python policy callable, an endpoint's server's among them:
-/// `mutation_policy`'s, or `sc_port_change_policy`'s.
+/// A server's Python policy callable: `mutation_policy`'s, or `sc_port_change_policy`'s.
 pub(crate) struct PolicyCallable {
     callable: Py<PyAny>,
     /// The keyword it came from, which its errors name.

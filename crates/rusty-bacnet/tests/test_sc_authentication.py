@@ -4,7 +4,7 @@ import inspect
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort, ScEndpoint,
+    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetTransportError, BipRouterPort,
     ScHub,
 )
 from openssl_fixture import LEAF_EXTENSIONS, OpenSslError, run
@@ -30,10 +30,10 @@ class AuthenticationKeywordTests(unittest.TestCase):
             device_instance=1, transport="sc", sc_hub="wss://localhost:1",
             sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
             sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "sc_authentication", "sc_key_exchange", "any-supported", dict(
-            device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
-            sc_device_uuid=b"c" * 16)),
+        (BACnetNode.sc, "authentication", "key_exchange", "any-supported", dict(
+            device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+            ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
+            device_uuid=b"c" * 16)),
         (ScHub, "authentication", "key_exchange", "any-supported", dict(
             listen="127.0.0.1:0", cert="/no/cert", key="/no/key", vmac=mtls.HUB_VMAC,
             ca_cert="/no/ca", device_uuid=mtls.HUB_UUID)),

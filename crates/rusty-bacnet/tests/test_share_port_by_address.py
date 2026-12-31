@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, ObjectIdentifier, ObjectType,
+    BACnetClient, BACnetNode, BACnetServer, ObjectIdentifier, ObjectType,
     PropertyIdentifier as P, PropertyValue as V,
 )
 from port_retry import rerun_on_lost_port
@@ -43,7 +43,7 @@ class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_wildcard_interface_refuses_it(self):
         # On port 0 too, so no free port has to be found for it (#3153).
         options = dict(interface="0.0.0.0", port=0, share_port_by_address=True)
-        for start in (BACnetServer(1102, **options).start, BipEndpoint(1103, **options).start,
+        for start in (BACnetServer(1102, **options).start, BACnetNode.bip(1103, **options).start,
                       BACnetClient(**options).__aenter__):
             with self.subTest(start=start), \
                     self.assertRaisesRegex(Exception, "explicit interface address"):
@@ -59,9 +59,9 @@ class SharePortByAddressTests(unittest.IsolatedAsyncioTestCase):
         ports = set()
         await asyncio.wait_for(server.start(), 10)
         try:
-            async with BipEndpoint(1121, device_name="Picked 1", **options) as endpoint, \
+            async with BACnetNode.bip(1121, device_name="Picked 1", **options) as node, \
                     BACnetClient(**options) as client:
-                for i, owner in enumerate((server, endpoint)):
+                for i, owner in enumerate((server, node)):
                     address = await owner.local_address()
                     ip, port = address.split(":")
                     self.assertEqual(ip, "127.0.0.1")

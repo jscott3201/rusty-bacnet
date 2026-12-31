@@ -7,7 +7,7 @@ import time
 
 import openssl_fixture
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, BipEndpoint, ScCertificateMetadata, ScEndpoint,
+    BACnetClient, BACnetNode, BACnetServer, ScCertificateMetadata,
     ScPeerCertificate, ScPeerInfo, ScReconnect,
 )
 from sc_client_fixture import ClientScFixture, mtls
@@ -148,9 +148,9 @@ class ScPeerInfoTests(ClientScFixture):
             with self.assertRaisesRegex(RuntimeError, "requires an SC client"):
                 await client.sc_peer_info()
 
-    async def test_a_server_and_an_endpoint_read_their_own_hub_connection(self):
+    async def test_a_server_and_a_node_read_their_own_hub_connection(self):
         """#2889: what BACnetClient.sc_peer_info() reads, a BACnet/SC server,
-        an endpoint and the endpoint's server read of their own link."""
+        a node's client and a node's server read of their own link."""
         hub = self.hub()
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
@@ -161,24 +161,24 @@ class ScPeerInfoTests(ClientScFixture):
             sc_client_cert=self.path("server.pem"), sc_client_key=self.path("server.key"),
             sc_peer_chain_limit=3)
         self.addAsyncCleanup(self.stop_server, server)
-        endpoint = ScEndpoint(
-            device_instance=4105, sc_hub=relay.url, sc_vmac=b"\x02\0\0\0\0\5",
-            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
+        endpoint = BACnetNode.sc(
+            device_instance=4105, hub=relay.url, vmac=b"\x02\0\0\0\0\5",
+            ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"), device_uuid=b"\x5e" * 16,
             reconnect=ScReconnect(initial_delay_ms=80, max_delay_ms=80),
-            sc_peer_chain_limit=5)
+            peer_chain_limit=5)
         self.addAsyncCleanup(self.close_endpoint, endpoint)
-        for owner in (server, endpoint):
-            with self.assertRaisesRegex(RuntimeError, "not started"):
+        seated = endpoint.server
+        for owner in (server, endpoint.client, seated):
+            with self.assertRaisesRegex(RuntimeError, "server not started|the node is not running"):
                 await owner.sc_peer_info()
         await asyncio.wait_for(server.start(), 5)
         await asyncio.wait_for(endpoint.start(), 10)
-        seated = await endpoint.server()
 
         der = ssl.PEM_cert_to_DER_cert((self.root / "hub.pem").read_text())
         peers = {}
-        limits = {"server": 3, "endpoint": 5, "seated": 5}
-        for name, owner in (("server", server), ("endpoint", endpoint), ("seated", seated)):
+        limits = {"server": 3, "client": 5, "seated": 5}
+        for name, owner in (("server", server), ("client", endpoint.client), ("seated", seated)):
             with self.subTest(owner=name):
                 peer = peers[name] = await owner.sc_peer_info()
                 self.assertIsInstance(peer, ScPeerInfo)
@@ -192,12 +192,10 @@ class ScPeerInfoTests(ClientScFixture):
                 self.assertEqual(peer.tls["peer_chain_limit"], limits[name])
                 self.assertEqual(peer.tls["handshake"], "full")
                 self.assertEqual(peer.tls["peer_signature_scheme"], "ecdsa_secp256r1_sha256")
-        # The endpoint reads the one hub connection its client reads too; the
+        # The node's client and server read its one hub connection; the
         # standalone server has its own.
-        client = await endpoint.client()
-        self.assertEqual(peers["endpoint"].connection_id,
-                         (await client.sc_peer_info()).connection_id)
-        self.assertNotEqual(peers["server"].connection_id, peers["endpoint"].connection_id)
+        self.assertEqual(peers["client"].connection_id, peers["seated"].connection_id)
+        self.assertNotEqual(peers["server"].connection_id, peers["client"].connection_id)
 
         # A lost link reads None, and the frozen results keep their data.
         relay.pause()
@@ -206,30 +204,30 @@ class ScPeerInfoTests(ClientScFixture):
         async def lost(owner):
             while await owner.sc_peer_info() is not None:
                 await asyncio.sleep(0.01)
-        for owner in (server, endpoint, seated):
+        for owner in (server, endpoint.client, seated):
             await asyncio.wait_for(lost(owner), 5)
         self.assertEqual(peers["server"].certificates[0].der, der)
 
-        # After a reconnect the endpoint reads the new connection.
+        # After a reconnect the node reads the new connection.
         relay.resume()
 
         async def restored():
-            while (peer := await endpoint.sc_peer_info()) is None:
+            while (peer := await endpoint.client.sc_peer_info()) is None:
                 await asyncio.sleep(0.01)
             return peer
         again = await asyncio.wait_for(restored(), 5)
-        self.assertNotEqual(again.connection_id, peers["endpoint"].connection_id)
+        self.assertNotEqual(again.connection_id, peers["client"].connection_id)
         self.assertEqual(again.certificates[0].der, der)
         # A resumed reconnect carries no handshake signature; either way the
-        # session keeps the endpoint's limit.
+        # session keeps the node's limit.
         self.assertEqual(again.tls["peer_chain_limit"], 5)
         expected = {"resumed": "not-observed", "full": "ecdsa_secp256r1_sha256"}
         self.assertEqual(again.tls["peer_signature_scheme"], expected[again.tls["handshake"]])
-        self.assertEqual(again.connection_id, (await client.sc_peer_info()).connection_id)
+        self.assertEqual(again.connection_id, (await seated.sc_peer_info()).connection_id)
 
         await asyncio.wait_for(server.stop(), 5)
         await asyncio.wait_for(endpoint.close(), 5)
-        for owner in (server, endpoint, seated):
+        for owner in (server, endpoint.client, seated):
             with self.assertRaises(RuntimeError):
                 await owner.sc_peer_info()
 
@@ -239,7 +237,7 @@ class ScPeerInfoTests(ClientScFixture):
         self.addAsyncCleanup(self.stop_server, server)
         with self.assertRaisesRegex(RuntimeError, "requires an SC server"):
             await server.sc_peer_info()
-        async with BipEndpoint(3002, interface="127.0.0.1", port=0,
-                               broadcast_address="127.0.0.1") as endpoint:
+        async with BACnetNode.bip(3002, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.0.0.1") as endpoint:
             with self.assertRaisesRegex(RuntimeError, "requires an SC server"):
-                await (await endpoint.server()).sc_peer_info()
+                await endpoint.server.sc_peer_info()

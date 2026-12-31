@@ -6,8 +6,7 @@ WriteProperty, CreateObject and DeleteObject are denied with SERVICES /
 SERVICE_REQUEST_DENIED, while reads and the COV subscription services are
 answered, which ``"deny_all"`` would refuse. Time synchronization is not a
 mutation: ``time_sync_policy`` decides it, so a disabled policy beside
-``"read_only"`` is the endpoint classes' old default stance, and the clock
-is not set.
+``"read_only"`` leaves the clock alone too.
 """
 import asyncio
 import datetime
@@ -16,7 +15,7 @@ import unittest
 from rusty_bacnet import (
     BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue,
 )
-from test_endpoint_cov import BODIES, DENIED, NOTIFIED_AS, Subscriber, notification, real
+from test_node_cov import BODIES, DENIED, NOTIFIED_AS, Subscriber, notification, real
 from test_time_sync_policy import (
     TIME_SYNCHRONIZATION, UTC, UTC_TIME_SYNCHRONIZATION, time_sync_frame, udp_socket,
 )

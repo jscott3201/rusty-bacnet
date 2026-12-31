@@ -51,8 +51,8 @@ fn validate_write_priority(priority: Option<u8>) -> PyResult<()> {
         .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-/// The `min_request_interval_ms` keyword, as `BACnetClient` and the endpoint
-/// owners take it (#1535, #1542): more than an hour raises `ValueError` at
+/// The `min_request_interval_ms` keyword, as `BACnetClient` and
+/// `BACnetNode` take it (#1535, #1542): more than an hour raises `ValueError` at
 /// construction, before any I/O.
 pub(crate) fn parse_min_request_interval_ms(interval_ms: u64) -> PyResult<u64> {
     let longest = client::RequestSettings::MAX_MIN_REQUEST_INTERVAL.as_millis();
@@ -64,8 +64,8 @@ pub(crate) fn parse_min_request_interval_ms(interval_ms: u64) -> PyResult<u64> {
     Ok(interval_ms)
 }
 
-/// The `apdu_timeout_ms` keyword, as `BACnetClient` and the endpoint owners
-/// take it (#2928): zero, or more than a Device can state (`u32::MAX` ms),
+/// The `apdu_timeout_ms` keyword, as `BACnetClient` and `BACnetNode` take
+/// it (#2928): zero, or more than a Device can state (`u32::MAX` ms),
 /// raises `ValueError` naming the keyword at construction, before any I/O.
 pub(crate) fn parse_apdu_timeout_ms(timeout_ms: u64) -> PyResult<u64> {
     if timeout_ms == 0 || timeout_ms > u64::from(u32::MAX) {
@@ -282,6 +282,8 @@ async fn send_who_has(
 #[pyclass(name = "BACnetClient", module = "rusty_bacnet")]
 pub struct BACnetClient {
     inner: ClientInner,
+    /// The BBMD table reads started on this client.
+    table_reads: table_reads::TableReads,
     transport_type: String,
     // BIP config
     interface: std::net::Ipv4Addr,
@@ -369,10 +371,11 @@ mod handles;
 mod routed;
 mod seated;
 mod state;
+mod table_reads;
 mod watches;
 
 pub(crate) use handles::DeviceTie;
-pub(crate) use state::{Held, Liveness, Owner, SeatSettings, close};
+pub(crate) use state::{Held, SeatSettings, close};
 pub(crate) use watches::{END_WAIT, WatchTie};
 
 // ---------------------------------------------------------------------------

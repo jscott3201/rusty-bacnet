@@ -579,7 +579,7 @@ fn bip6_named(config: &ForeignDeviceConfig) -> PyResult<Bip6ForeignDeviceConfig>
     })
 }
 
-/// The B/IP mode for a B/IP-only owner (an endpoint or a router port): see
+/// The B/IP mode for a B/IP-only owner (a node or a router port): see
 /// [`ip_modes`].
 pub(crate) fn bip_mode(
     transport: &str,

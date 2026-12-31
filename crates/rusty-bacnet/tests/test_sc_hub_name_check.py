@@ -8,8 +8,8 @@ import unittest
 
 from openssl_fixture import run, site_authority
 from rusty_bacnet import (
-    BACnetClient, BACnetRouter, BACnetServer, BacnetError, BacnetTransportError, BipRouterPort,
-    ScEndpoint, ScHub,
+    BACnetClient, BACnetNode, BACnetRouter, BACnetServer, BacnetError, BacnetTransportError, BipRouterPort,
+    ScHub,
 )
 from sc_client_fixture import ClientScFixture, mtls
 
@@ -32,63 +32,66 @@ def pin_of(path):
 
 class HubNameCheckKeywordTests(unittest.TestCase):
     """Construction reads no file and dials nothing."""
+    # Each constructor, what its two keywords start with, the name check's
+    # default, and the rest of its arguments.
     CASES = (
-        (BACnetClient, None, dict(
+        (BACnetClient, "sc_", None, dict(
             transport="sc", sc_hub="wss://localhost:1", sc_vmac=b"\x02\0\0\0\0\2",
             sc_device_uuid=b"a" * 16, sc_ca_cert="/no/ca", sc_client_cert="/no/cert",
             sc_client_key="/no/key")),
-        (BACnetServer, None, dict(
+        (BACnetServer, "sc_", None, dict(
             device_instance=1, transport="sc", sc_hub="wss://localhost:1",
             sc_vmac=b"\x02\0\0\0\0\4", sc_device_uuid=b"b" * 16, sc_ca_cert="/no/ca",
             sc_client_cert="/no/cert", sc_client_key="/no/key")),
-        (ScEndpoint, "required", dict(
-            device_instance=1, sc_hub="wss://localhost:1", sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert="/no/ca", sc_client_cert="/no/cert", sc_client_key="/no/key",
-            sc_device_uuid=b"c" * 16)),
+        (BACnetNode.sc, "", "required", dict(
+            device_instance=1, hub="wss://localhost:1", vmac=ENDPOINT_VMAC,
+            ca_cert="/no/ca", client_cert="/no/cert", client_key="/no/key",
+            device_uuid=b"c" * 16)),
     )
 
     def test_each_node_class_takes_the_two_names_and_refuses_anything_else(self):
-        for cls, default, settings in self.CASES:
+        for cls, prefix, default, settings in self.CASES:
             with self.subTest(cls=cls.__name__):
                 parameters = inspect.signature(cls).parameters
-                for keyword, expected in (("sc_hub_name_check", default),
-                                          ("sc_hub_key_pins", None)):
+                for keyword, expected in ((prefix + "hub_name_check", default),
+                                          (prefix + "hub_key_pins", None)):
                     self.assertEqual(parameters[keyword].kind, inspect.Parameter.KEYWORD_ONLY)
                     self.assertEqual(parameters[keyword].default, expected)
                 for name in ("required", "off"):
-                    cls(**settings, sc_hub_name_check=name)
+                    cls(**settings, **{prefix + "hub_name_check": name})
                 for name in ("Off", "OFF", "none", "", "on"):
                     with self.assertRaises(ValueError) as caught:
-                        cls(**settings, sc_hub_name_check=name)
+                        cls(**settings, **{prefix + "hub_name_check": name})
                     self.assertEqual(
                         str(caught.exception),
-                        f"sc_hub_name_check must be 'required' or 'off', got \"{name}\"")
+                        f"{prefix}hub_name_check must be 'required' or 'off', got \"{name}\"")
 
     def test_pins_parse_up_to_eight_never_twice(self):
         eight = [f"spki-sha256:{index:064x}" for index in range(8)]
-        for cls, _, settings in self.CASES:
+        for cls, prefix, _, settings in self.CASES:
             with self.subTest(cls=cls.__name__):
                 upper = "spki-sha256:" + "AB" * 32
                 for pins in ([], [PIN], (PIN, OTHER_PIN), eight, [upper]):
-                    cls(**settings, sc_hub_key_pins=pins)
-                cls(**settings, sc_hub_name_check="off", sc_hub_key_pins=[PIN])
+                    cls(**settings, **{prefix + "hub_key_pins": pins})
+                cls(**settings, **{prefix + "hub_name_check": "off",
+                                   prefix + "hub_key_pins": [PIN]})
                 for bad in ("sha256:" + "ab" * 32, PIN[:-1], PIN + "0", "SPKI-SHA256:" + "ab" * 32,
                             PIN[:-1] + "g"):
                     with self.assertRaises(ValueError) as caught:
-                        cls(**settings, sc_hub_key_pins=[PIN, bad])
+                        cls(**settings, **{prefix + "hub_key_pins": [PIN, bad]})
                     self.assertEqual(str(caught.exception),
-                                     f"sc_hub_key_pins[1]: {PIN_FORM}, got \"{bad}\"")
+                                     f"{prefix}hub_key_pins[1]: {PIN_FORM}, got \"{bad}\"")
                 with self.assertRaises(ValueError) as caught:
-                    cls(**settings, sc_hub_key_pins=eight + [PIN])
+                    cls(**settings, **{prefix + "hub_key_pins": eight + [PIN]})
                 self.assertIn("at most 8 hub key pins", str(caught.exception))
                 with self.assertRaises(ValueError) as caught:
-                    cls(**settings, sc_hub_key_pins=[PIN, OTHER_PIN, PIN])
+                    cls(**settings, **{prefix + "hub_key_pins": [PIN, OTHER_PIN, PIN]})
                 self.assertEqual(str(caught.exception),
-                                 f"sc_hub_key_pins: the BACnet/SC hub key pin {PIN} is given "
+                                 f"{prefix}hub_key_pins: the BACnet/SC hub key pin {PIN} is given "
                                  "twice")
                 # One string is not a list of pins.
                 with self.assertRaises(TypeError):
-                    cls(**settings, sc_hub_key_pins=PIN)
+                    cls(**settings, **{prefix + "hub_key_pins": PIN})
 
     def test_a_setting_on_another_transport_is_refused(self):
         """Either keyword given off BACnet/SC would do nothing, so any value
@@ -159,11 +162,11 @@ class HubNameCheckTests(ClientScFixture):
             sc_hub_name_check="off")
         self.addAsyncCleanup(self.stop_server, server)
         await asyncio.wait_for(server.start(), 5)
-        endpoint = ScEndpoint(
-            device_instance=4105, sc_hub=url, sc_vmac=ENDPOINT_VMAC,
-            sc_ca_cert=self.path("site.pem"), sc_client_cert=self.path("server.pem"),
-            sc_client_key=self.path("server.key"), sc_device_uuid=b"\x5e" * 16,
-            sc_hub_name_check="off")
+        endpoint = BACnetNode.sc(
+            device_instance=4105, hub=url, vmac=ENDPOINT_VMAC,
+            ca_cert=self.path("site.pem"), client_cert=self.path("server.pem"),
+            client_key=self.path("server.key"), device_uuid=b"\x5e" * 16,
+            hub_name_check="off")
         self.addAsyncCleanup(self.close_endpoint, endpoint)
         await asyncio.wait_for(endpoint.start(), 10)
         self.assertEqual(len(await hub.sessions()), 3)

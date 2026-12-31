@@ -178,7 +178,7 @@ impl BACnetServer {
         sc_port_change_policy: Option<&Bound<'_, PyAny>>,
         sc_certificate_storage: Option<String>,
     ) -> PyResult<Self> {
-        // The same check the endpoints make through their identity: an
+        // The same check a node makes through its identity: an
         // instance past 4194303, or 4194303 itself, which no object may
         // have (#2171), is a ValueError now rather than a failed start().
         bacnet_objects::DeviceIdentity::new(device_instance, 555)
@@ -347,8 +347,8 @@ impl BACnetServer {
     }
 
     /// The Protocol_Revision this server's device claims (#2846): the
-    /// constructor's `protocol_revision`, 22 unless given, and for an
-    /// endpoint's server the endpoint's. The Device's Protocol_Revision
+    /// constructor's `protocol_revision`, 22 unless given, and for a
+    /// node's server the node's. The Device's Protocol_Revision
     /// reads the same.
     #[getter]
     fn protocol_revision(&self) -> u16 {

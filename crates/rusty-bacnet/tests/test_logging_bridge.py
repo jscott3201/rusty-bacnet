@@ -2,7 +2,7 @@
 
 Events go to ``rusty_bacnet.<target>``, the Rust module path with dots. The
 bridge reads the logging levels at import, when a client, server, hub or
-endpoint starts, and on ``refresh_logging()``; a lower level set after that
+node starts, and on ``refresh_logging()``; a lower level set after that
 takes effect only at the next of them. Records arrive from a forwarder
 thread, so each test waits for them.
 

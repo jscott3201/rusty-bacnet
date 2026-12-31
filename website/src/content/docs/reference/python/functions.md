@@ -115,7 +115,7 @@ stable. TRACE goes out at level 5, which importing `rusty_bacnet` names
 until the application configures logging.
 
 The bridge decides which events to forward from a copy of the levels,
-taken at import, whenever a client, server, hub or endpoint starts, and
+taken at import, whenever a client, server, node or hub starts, and
 by this function, so a disabled level never takes the GIL. Raised levels
 filter at delivery as well.
 

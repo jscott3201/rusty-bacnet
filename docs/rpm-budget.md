@@ -45,10 +45,9 @@ full server, which takes the budget of the builder given to
 `NodeBuilder::server`, or the default without one (#2617); the narrow server
 role's own limit,
 `SessionConfig::read_work_limit` and the endpoint builders'
-`read_work_limit(...)`, is gone. The Python `BipEndpoint`,
-`ScEndpoint` and `MstpEndpoint` run that full server, and their keyword-only
-`read_work_limit=256` is its `max_result_elements` (#2617), refusing zero with
-`ValueError`.
+`read_work_limit(...)`, is gone. Python's `BACnetNode` takes the budget by
+`BACnetServer()`'s keywords, `rpm_max_result_elements` and
+`rpm_max_service_ack_bytes`.
 
 
 The unbudgeted public helper `handlers::handle_read_property_multiple` is
