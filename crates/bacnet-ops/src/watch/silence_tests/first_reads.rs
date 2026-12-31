@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::super::hub::{Lease, Phase, Reads, WatchOptions};
 use super::super::test_lab::{Noted, RP, RPM, SUBSCRIBE_COV, ai, object_at, settle};
 use super::super::{Binding, Point, PointOptions, Why};
-use super::size::{NAME, ROW};
+use super::size::{NAME, RIDERS, ROW};
 use super::{
     Case, EVERY, REQUESTS, Requests, TICK, is_live, is_unreachable, polling, unanswered, wait,
 };

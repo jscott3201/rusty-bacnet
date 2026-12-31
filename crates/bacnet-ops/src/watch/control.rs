@@ -533,6 +533,25 @@ impl WatchControl {
     /// once in 10 s. If it is, the points start again. If not, they have no
     /// update, and the hub asks again when it would have without the call.
     ///
+    /// **Whether the device restarted** is asked too, as far as it can be told
+    /// ([`Restarted`](super::Restarted)). If its restart time isn't the one
+    /// known here, every point of the device here is told
+    /// ([`restarted`](super::Update::restarted)) and subscribed again. If it
+    /// is, the subscriptions stay. The time comes in the same request if the
+    /// device gives it there. If not, a call is a cue as an I-Am is: the time
+    /// is read alone once the wait since the last such read is over, 60 s at
+    /// first and longer while the time stays the same, up to the lifetime. But
+    /// a device is asked once an hour, and no call has it asked sooner, if it
+    /// answered the time with an error, if it fails a request that has the time
+    /// in it or finds it too large, but answers the same without it, or if it
+    /// left two requests for the time in a row unanswered, whether they had
+    /// other values in them or not. One that had is enough if the device never
+    /// gave the time in a poll.
+    ///
+    /// Hubs of one client share nothing of what they find: if another hub, or
+    /// anything else, saw the device restart, call this here for a watch that
+    /// only subscribes, and may not have seen it.
+    ///
     /// A point that other watches hold too is read once for all of them, and
     /// each has the update.
     ///
@@ -545,7 +564,11 @@ impl WatchControl {
 
     /// Read those of `points` that the watch holds again, as
     /// [`read_again`](Self::read_again) does all of them: the count it holds.
-    /// One named twice counts once, and one not held not at all.
+    /// One named twice counts once, and one not held not at all. With the
+    /// points of a device that another hub, or anything else, saw restart, it
+    /// has this one find that too, tell all its points of that device and
+    /// subscribe them again; if the device's restart time didn't change, their
+    /// subscriptions stay.
     ///
     /// # Errors
     ///

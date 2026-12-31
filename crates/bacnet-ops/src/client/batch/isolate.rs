@@ -55,8 +55,7 @@ use tokio::time::Instant;
 
 use super::proof::{self, Proof, Proved, Told, Unproven};
 use super::{
-    Asked, BatchRow, Batched, Cut, Missing, Room, Sending, To, When, read_within, riding, send,
-    size, when,
+    Asked, BatchRow, Batched, Cut, Missing, Room, Sending, To, When, read_within, send, size, when,
 };
 use crate::client::tries::{Attempts, Tries};
 use crate::client::{NEVER_STOPPED, RpmFailure, failed_locally, rpm_failure, unreachable};
@@ -235,8 +234,6 @@ pub(crate) struct Found<K> {
     /// The rows the unanswered request asked for, its riders among them,
     /// and when it was given up.
     pub(crate) asked: (Vec<K>, Instant),
-    /// The unanswered request asked for rows that only ride with others.
-    pub(crate) rode: bool,
     /// The rows that went unanswered both ways.
     pub(crate) silent: Vec<K>,
     /// The properties that went unanswered both ways, of rows that didn't.
@@ -250,6 +247,13 @@ pub(crate) struct Found<K> {
     /// The most properties of one of those that it then answered in one
     /// ReadPropertyMultiple.
     pub(crate) served: usize,
+}
+
+impl<K: PartialEq> Found<K> {
+    /// Whether the unanswered request asked for the row of `key`.
+    pub(crate) fn asked_for(&self, key: &K) -> bool {
+        self.asked.0.contains(key)
+    }
 }
 
 /// What a read by [`read`] came to.
@@ -620,7 +624,6 @@ async fn go_on<K: Copy + PartialEq, T: TransportPort + 'static>(
     let mut found = Found {
         probed: vec![probed],
         asked: (batch.iter().map(|row| row.key).collect(), given_up),
-        rode: riding(batch) > 0,
         silent: Vec::new(),
         mute: Vec::new(),
         unasked: Vec::new(),

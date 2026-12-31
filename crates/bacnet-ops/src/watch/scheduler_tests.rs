@@ -61,7 +61,8 @@ async fn polled_points_of_a_device_share_one_request() {
     lab.stop().await;
 }
 
-/// A batch whose answer would be too large is asked again a row at a time.
+/// A batch whose answer would be too large is asked again a row at a time, if
+/// it is too large without the time of restart as well.
 #[tokio::test(start_paused = true)]
 async fn a_batch_too_large_is_asked_a_row_at_a_time() {
     let lab = Lab::start(WatchOptions::default()).await;
@@ -69,10 +70,10 @@ async fn a_batch_too_large_is_asked_a_row_at_a_time() {
         .map(|n| lab.hub.watch(object(nc(n))).unwrap())
         .collect();
     settle().await;
-    lab.quirks.abort_rpm.store(1, Ordering::Relaxed);
+    lab.quirks.abort_rpm.store(2, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(lab.sent(RPM, from), 1 + 3, "{:?}", lab.services());
+    assert_eq!(lab.sent(RPM, from), 2 + 3, "{:?}", lab.services());
     assert_eq!(lab.sent(RP, from), 0);
     for lease in &leases {
         assert_eq!(lease.snapshot().polls, 1);
@@ -117,9 +118,10 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     lab.quirks.fail_rpm.store(true, Ordering::Relaxed);
     let from = Instant::now();
     tokio::time::sleep(Duration::from_secs(11)).await;
-    // Asked again without the question of which device answers, in case
-    // that was what failed it, then one property at a time.
-    assert_eq!(lab.sent(RPM, from), 2);
+    // Asked again without the time of restart, and then without the question
+    // of which device answers, in case one of them was what failed it; then
+    // one property at a time.
+    assert_eq!(lab.sent(RPM, from), 3);
     // Failing without the question too, it refused nothing by that, and is
     // asked its name alone after the first wait.
     assert_eq!(lab.sent(RP, from), 3 * POINT_PROPERTIES.len());
@@ -130,7 +132,7 @@ async fn a_failed_batch_is_read_one_property_at_a_time() {
     }
     assert!(!lab.client.wildcard_refused(&lab_at()));
     tokio::time::sleep(Duration::from_secs(10)).await;
-    assert_eq!(lab.sent(RPM, from), 3, "RPM again at the next poll");
+    assert_eq!(lab.sent(RPM, from), 4, "RPM again at the next poll");
     assert_eq!(lab.sent(RP, from), 2 * 3 * POINT_PROPERTIES.len() + 1);
     assert_eq!(lab.client.said(&lab_at()), Some(LAB));
     lab.stop().await;

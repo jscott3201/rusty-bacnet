@@ -71,7 +71,7 @@ use super::{Device, Done, Job, Mode, Row};
 use crate::client::REMEMBERED_FOR;
 use crate::client::batch::isolate::{ProbeEnd, Probed};
 use crate::client::batch::proof::Unproven;
-use crate::client::batch::{BatchRow, Missing, When, when};
+use crate::client::batch::{BatchRow, Missing, When, joined, when};
 use crate::format::{PropertyError, RawRow};
 use crate::limits::charged;
 
@@ -160,6 +160,42 @@ impl<T: TransportPort + 'static> Device<T> {
         })
     }
 
+    /// The rows of a poll at `at` in the order that they go, and the points
+    /// that it checks.
+    fn reads_at(&self, at: Instant) -> (Vec<BatchRow<u32>>, BTreeSet<u32>) {
+        let options = &self.inner.options;
+        // The polled points first, so a request of the checks at the end
+        // holds checks alone more often.
+        let mut rows = self.together(false);
+        let mut checked = BTreeSet::new();
+        let may_measure = self.calls.may_measure(at);
+        for (process, row) in &self.rows {
+            let Some(checks) = check(options, row, at) else {
+                continue;
+            };
+            // Cut off, it is read as the polled points are.
+            let origin = (!row.cut_off()).then_some(Origin::WatchCheck);
+            let read = jobs::poll_row(&options.reads, *process, &row.shared.point, origin);
+            let read = row.alone.heard(read);
+            rows.push(match checks {
+                Checks::Due => read,
+                Checks::Called => row.measuring(read, may_measure),
+            });
+            checked.insert(*process);
+        }
+        // Those the last poll didn't come to.
+        rows.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
+        self.in_order(&mut rows);
+        (rows, checked)
+    }
+
+    /// Whether the first request of a poll at `at` takes what only rides in
+    /// one: not where its first point is read property by property.
+    pub(super) fn takes_riders(&self, at: Instant) -> bool {
+        let room = self.inner.client.batch_room(&self.address);
+        joined(&self.reads_at(at).0, room) > 0
+    }
+
     /// A poll of the polled points, the checks due and those that a call asks
     /// for, if the device is due a poll, or one for a call, and any is. An
     /// instant with none still counts as a poll for what waits for one
@@ -174,34 +210,13 @@ impl<T: TransportPort + 'static> Device<T> {
         // Before its instant for a call, it starts them again.
         let early = !self.schedule.is_due(now);
         self.line.polls();
-        let reads = &options.reads;
-        // The polled points first, so a request of the checks at the end
-        // holds checks alone more often.
-        let mut due = self.together(false);
-        let mut processes = BTreeSet::new();
-        let may_measure = self.calls.may_measure(now);
-        for (process, row) in &mut self.rows {
-            if !matches!(row.mode, Mode::Cov(..)) || !row.alone.joins() {
-                continue;
+        for row in self.rows.values_mut() {
+            if check(options, row, now) == Some(Checks::Called) {
+                row.checks_for_call(now);
             }
-            // Cut off, it is read as the polled points are.
-            let cut_off = row.cut_off();
-            let checked = check_due(options, row).is_some_and(|due| due <= now);
-            if !(cut_off || checked || row.is_owed()) {
-                continue;
-            }
-            let origin = (!cut_off).then_some(Origin::WatchCheck);
-            let read = jobs::poll_row(reads, *process, &row.shared.point, origin);
-            let read = row.alone.heard(read);
-            due.push(match cut_off || checked {
-                true => read,
-                false => row.measuring(read, may_measure, now),
-            });
-            processes.insert(*process);
         }
-        // Those the last poll didn't come to.
-        due.sort_by_key(|row| !self.rows.get(&row.key).is_some_and(|row| row.alone.first));
-        self.split(&mut due);
+        self.points_changed();
+        let (due, processes) = self.reads_at(now);
         if due.is_empty() {
             if self.asks_alone() {
                 self.schedule.started(now, false);
@@ -217,10 +232,12 @@ impl<T: TransportPort + 'static> Device<T> {
             by: now,
         };
         self.calls.polled = due.iter().map(|row| row.key).collect();
+        self.restarts.polls();
         self.checking = (!processes.is_empty()).then_some(Checking { asked, processes });
         let poll = jobs::Poll {
             rows: due,
             name: self.line.may_name(),
+            time: self.asks_time(),
             probes: self.probes(options.silent_after),
         };
         let account = Arc::clone(&inner.account);
@@ -257,7 +274,8 @@ impl<T: TransportPort + 'static> Device<T> {
             self.search.named();
             // Before the request it left unanswered, if that didn't ask: so
             // the question, lost as a probe after that, is doubtful.
-            let lost = polled.found.as_ref().filter(|found| !found.rode);
+            let lost = polled.found.as_ref();
+            let lost = lost.filter(|found| !found.asked_for(&IDENTITY_ROW));
             self.line
                 .named_in_poll(lost.map_or(now, |found| found.asked.1));
         }
@@ -279,8 +297,9 @@ impl<T: TransportPort + 'static> Device<T> {
                     matches!(probed.end, ProbeEnd::Answered(IDENTITY_ROW, _))
                 };
                 let named = found.probed.iter().any(named);
+                let rode = found.asked_for(&IDENTITY_ROW);
                 there = self.take_all(found.probed);
-                if there == Some(true) && found.rode && !named {
+                if there == Some(true) && rode && !named {
                     self.line.nameless();
                 }
                 for (process, property) in found.mute {
@@ -294,6 +313,10 @@ impl<T: TransportPort + 'static> Device<T> {
             }
             None => (Vec::new(), Vec::new()),
         };
+        // Before the values, so that a point has one update of both.
+        let device = self.slot.exact.or(polled.answered);
+        let is_there = there.filter(|there| !there || unproven.is_none());
+        self.time_polled(std::mem::take(&mut polled.time), device, is_there);
         let seq = &self.inner.registry.seq;
         let Polled {
             rows,
@@ -459,6 +482,18 @@ impl<T: TransportPort + 'static> Device<T> {
         row.shared
             .set_state(seq, Some(Source::Poll), Phase::Live, note);
     }
+}
+
+/// What a poll at `at` reads the subscribed point of `row` for, if it does: for
+/// the hub, as it was cut off or its check is due, or for a call alone.
+fn check(options: &WatchOptions, row: &Row, at: Instant) -> Option<Checks> {
+    if !matches!(row.mode, Mode::Cov(..)) || !row.alone.joins() {
+        return None;
+    }
+    if row.cut_off() || check_due(options, row).is_some_and(|due| due <= at) {
+        return Some(Checks::Due);
+    }
+    row.is_owed().then_some(Checks::Called)
 }
 
 /// [`Device::check_due`] by the hub's `options`.

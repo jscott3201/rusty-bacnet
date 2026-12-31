@@ -61,10 +61,11 @@
 //! no refusal: the point is polled and asked again after a backoff
 //! ([`Why::Full`]). A subscription a device lost (it restarted, say) is
 //! made again by its next renewal, which goes before each lifetime ends,
-//! or sooner when the device announces itself or sends a restart
-//! notification and its Time_Of_Device_Restart (read once when it is first
-//! subscribed) moved (#2603). After
-//! an outage, the points' new subscriptions and polls take the device's
+//! or sooner when its Time_Of_Device_Restart, which the hub reads after an
+//! announcement and with its polls by ReadPropertyMultiple, isn't the one
+//! read before (#2603). Each of the device's points is told of that
+//! ([`Update::restarted`], #3233).
+//! After an outage, the points' new subscriptions and polls take the device's
 //! gate and the client's rate like every other request, so they come back
 //! no faster than the limits allow.
 //!
@@ -163,7 +164,7 @@ mod support;
 mod ways;
 
 pub use self::control::WatchControl;
-pub use self::point::{Binding, Moved, Point, PointOptions, Watched, Why};
+pub use self::point::{Binding, Moved, Point, PointOptions, Restarted, ToldBy, Watched, Why};
 pub use self::sample::Via;
 pub(crate) use self::settings::Pool;
 pub use self::settings::WatchSettings;

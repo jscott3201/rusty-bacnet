@@ -334,7 +334,9 @@ async fn a_replacement_that_drops_the_service_has_the_slow_rounds() {
     let from = Instant::now();
     watched.add(21..=40);
     wait(HOUR, "the added", || watched.live(21..=40)).await;
+    // One round more than the sizes take: the first poll that is lost asks for
+    // the time of restart too, and says nothing of the size for that.
     let took = from.elapsed();
-    assert!((230..=260).contains(&took.as_secs()), "{took:?}");
+    assert!((270..=300).contains(&took.as_secs()), "{took:?}");
     watched.stop().await;
 }

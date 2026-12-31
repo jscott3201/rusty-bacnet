@@ -57,7 +57,8 @@ fn never(input: u32) -> Fault {
     }
 }
 
-/// The answered requests of each poll since `from`, of both services.
+/// The answered requests of each poll since `from`, of both services, but for
+/// the hourly one of the device's time of restart.
 fn each_poll(case: &Case, from: Instant) -> Vec<(usize, usize)> {
     let answered = |service| {
         let mut sent = case.lab.sent_at(service);
@@ -69,7 +70,11 @@ fn each_poll(case: &Case, from: Instant) -> Vec<(usize, usize)> {
         sent.retain(|at| *at >= from);
         sent
     };
-    let (rpm, rp) = (answered(RPM), answered(RP));
+    let (rpm, mut rp) = (answered(RPM), answered(RP));
+    for timed in case.lab.timed(from) {
+        let own = rp.iter().position(|at| *at == timed);
+        rp.remove(own.expect("it is answered"));
+    }
     let polls = bursts(rpm.iter().copied());
     let ends = polls.iter().skip(1).copied().chain([Instant::now()]);
     let within = |sent: &[Instant], (from, to): (Instant, Instant)| {
@@ -90,7 +95,7 @@ async fn costs_nothing_once_known(fault: Fault, requests: Requests) {
     case.lab.rest();
     let leases = case.watch(POINTS);
     let all: Vec<&Lease> = leases.iter().collect();
-    tokio::time::sleep(EVERY / 2).await;
+    polled_once().await;
     let dropped = fault.dropped.iter().cloned();
     let dropped: Vec<_> = dropped
         .map(|(inputs, most)| (inputs.map(ai).collect(), most))
@@ -242,7 +247,7 @@ async fn a_healthy_request_ends_no_limit(requests: Requests) {
     };
     // The only ones at first, so that nothing as large is answered.
     let mut leases = points(1..=8);
-    tokio::time::sleep(EVERY / 2).await;
+    polled_once().await;
     let dropped = (1..=8).map(ai).collect();
     case.lab
         .silent(|silent| silent.together = vec![(dropped, 4)]);

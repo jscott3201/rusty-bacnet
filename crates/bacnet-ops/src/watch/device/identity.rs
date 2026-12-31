@@ -1,4 +1,4 @@
-//! Which device a point's values come from, and when it restarted (#2603).
+//! Which device a point's values come from (#2603).
 //!
 //! The rule: only an answer to a request the hub sent may set a point's
 //! device once one is known, give a point up, change the restart time
@@ -112,18 +112,9 @@
 //! [`exact`](super::exact). A forged answer needs the request's invoke id.
 //!
 //! A device announcing itself again for its own instance, or sending a
-//! restart notification (Clause 19.3), may have restarted and lost its
-//! subscriptions: its Time_Of_Device_Restart, read once when its points are
-//! first subscribed, is read again, at most once a lifetime. When it moved,
-//! the subscribed points are read and subscribed again (not within
-//! [`QUIET`] of the last time), and those polled after a failure tried
-//! again; unchanged, missing, or never moving (no clock), nothing more is
-//! sent, and the points are recovered at their renewal. A read finding no
-//! such Device object learns nothing, and asks the device its name. A
-//! restart notification's own time isn't taken. A restart check waits a
-//! part of [`SPREAD`] set by the address and the hub, so devices answering
-//! one Who-Is are asked one after another; asks of which device answers are
-//! paced by their own wait, not spread.
+//! restart notification, may have restarted and lost its subscriptions: that
+//! is a cue to read when it did ([`restarts`](super::restarts)), which has a
+//! wait of its own.
 //!
 //! When announcements may have been missed, the scheduler reads the table
 //! at the address, which sends nothing. Nothing here awaits: the reads are
@@ -133,7 +124,6 @@
 //! [`WatchOptions::lifetime`]: super::super::hub::WatchOptions::lifetime
 
 use std::collections::BTreeSet;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -141,21 +131,18 @@ use std::time::Duration;
 use bacnet_transport::port::TransportPort;
 use tokio::time::Instant;
 
-use super::super::Why;
 use super::super::hub::Source;
-use super::super::jobs::{self, Answer, Polled, Restart, Skipped, Started};
+use super::super::jobs::time::Restart;
+use super::super::jobs::{self, Answer, Polled, Skipped, Started};
 use super::super::shared::{Alias, Running};
 use super::super::support::NameAnswer;
+use super::super::{ToldBy, Why};
 use super::moves::give_up;
 use super::pace::Pace;
 use super::{Device, Done, Holder, Job, Mode, Op, Row};
+use crate::client::batch::isolate::Probed;
 use crate::client::tries::Attempts;
-use crate::device::{DeviceAddress, QUIET};
 use crate::limits::charged;
-
-/// The longest a restart check waits after an announcement: a part of it
-/// set by the device's address and the hub.
-pub(super) const SPREAD: Duration = Duration::from_secs(10);
 
 /// A check a scheduler runs as a job.
 pub(super) enum Check {
@@ -173,8 +160,9 @@ pub(super) enum Check {
     /// Whether device `sender`'s Device object answers at the address,
     /// whose device `device` names itself so in its notifications.
     Alias { device: u32, sender: u32 },
-    /// Read device `instance`'s Time_Of_Device_Restart.
-    RestartTime { instance: u32 },
+    /// Read device `instance`'s Time_Of_Device_Restart, as `told_by` made the
+    /// hub look.
+    RestartTime { instance: u32, told_by: ToldBy },
 }
 
 /// What a [`Check`] found.
@@ -195,11 +183,16 @@ pub(super) enum Checked {
         sender: u32,
         answer: Answer,
     },
-    RestartTime(u32, Restart),
+    /// What came of that, and what the probes after it found, if any went.
+    RestartTime {
+        instance: u32,
+        told_by: ToldBy,
+        time: Restart,
+        probed: Option<Probed<u32>>,
+    },
 }
 
-/// What a scheduler knows of which device answers at its address and of
-/// its restarts.
+/// What a scheduler knows of which device answers at its address.
 #[derive(Debug, Default)]
 pub(super) struct Ids {
     /// A table read is queued or running.
@@ -220,16 +213,6 @@ pub(super) struct Ids {
     sender: Option<u32>,
     /// A refuted claim was logged.
     logged: bool,
-    /// When the points were first subscribed, or last subscribed again.
-    restarted: Option<Instant>,
-    /// The device's Time_Of_Device_Restart, once read.
-    restart_time: Option<Restart>,
-    /// A restart-time read is queued or running.
-    timing: bool,
-    /// When the restart time was last read for a cue.
-    gated: Option<Instant>,
-    /// When to read the restart time for a cue.
-    restart_due: Option<Instant>,
 }
 
 /// Whether `row` is watched and not starting: a start in flight decides by
@@ -243,25 +226,13 @@ pub(super) fn given_up_for(row: &Row, instance: u32) -> bool {
     !row.removing && matches!(row.mode, Mode::Gone) && row.moved == Some(instance)
 }
 
-/// The part of [`SPREAD`] the device at `address` waits in the hub whose
-/// process identifiers start at `hub`.
-fn spread(address: &DeviceAddress, hub: u32) -> Duration {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (address, hub).hash(&mut hasher);
-    SPREAD.mul_f64((hasher.finish() % 1000) as f64 / 1000.0)
-}
-
 impl<T: TransportPort + 'static> Device<T> {
     pub(super) fn lifetime(&self) -> Duration {
         self.inner.options.lifetime.duration()
     }
 
-    fn spread(&self) -> Duration {
-        spread(&self.address, self.inner.registry.process_base)
-    }
-
     /// The instance the points watch, if any is known.
-    fn watched(&self) -> Option<u32> {
+    pub(super) fn watched(&self) -> Option<u32> {
         let mut live = self.rows.values().filter(|row| live(row));
         live.find_map(|row| row.shared.identity())
     }
@@ -329,13 +300,7 @@ impl<T: TransportPort + 'static> Device<T> {
                     answer,
                 })
             }),
-            Check::RestartTime { instance } => {
-                let (place, tries) = (self.place(), self.line.tries.clone());
-                self.job(async move {
-                    let time = jobs::restart_time(inner, place, instance, tries);
-                    Done::Checked(Checked::RestartTime(instance, charged(account, time).await))
-                })
-            }
+            Check::RestartTime { instance, told_by } => self.read_time((instance, told_by), false),
         }
     }
 
@@ -364,7 +329,12 @@ impl<T: TransportPort + 'static> Device<T> {
                 sender,
                 answer,
             } => self.aliased(device, sender, answer),
-            Checked::RestartTime(instance, time) => self.timed(instance, time),
+            Checked::RestartTime {
+                instance,
+                told_by,
+                time,
+                probed,
+            } => self.timed((instance, told_by), time, probed),
         }
     }
 
@@ -382,7 +352,7 @@ impl<T: TransportPort + 'static> Device<T> {
             self.claim(sender);
         }
         if let Some(instance) = notes.restart {
-            self.restart_notice(instance);
+            self.restart_cue(instance, ToldBy::RestartNotification);
         }
         for instance in notes.elsewhere {
             if self.rows.values().any(|row| given_up_for(row, instance)) {
@@ -405,8 +375,8 @@ impl<T: TransportPort + 'static> Device<T> {
         if self.slot.alias().is_some_and(|alias| alias.sender == found) {
             self.slot.set_alias(None);
         }
-        if !self.named(found) && fresh && self.watched() == Some(found) {
-            self.restart_cue();
+        if !self.named(found) && fresh {
+            self.restart_cue(found, ToldBy::IAm);
         }
     }
 
@@ -449,7 +419,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// Ask the device at the address its name, unless that is under way, it
     /// refused the wildcard read, or it is asked again after a wait
     /// ([`naming`](super::naming)).
-    fn name_device(&mut self) {
+    pub(super) fn name_device(&mut self) {
         let refused = self.inner.client.wildcard_refused(&self.address);
         if !self.ids.naming && !refused && !self.line.name_waits(Instant::now()) {
             self.ids.naming = true;
@@ -756,6 +726,7 @@ impl<T: TransportPort + 'static> Device<T> {
         self.ops
             .retain(|op| !matches!(op, Op::Start(process) if gone.contains(process)));
         if !gone.is_empty() {
+            self.restarts_given_up();
             self.slot.set_alias(None);
             self.inner.registry.index_replaced(watched, &self.address);
             self.locate(watched);
@@ -902,135 +873,23 @@ impl<T: TransportPort + 'static> Device<T> {
         }
     }
 
-    /// A point of the device was subscribed: the first time, its restart
-    /// clock starts and its Time_Of_Device_Restart is read once, so its
-    /// first restart can be told from it; and the device is asked its name
-    /// if no answer named it.
+    /// A point of the device was subscribed: its restart time is read, the
+    /// first time ([`restarts`](super::restarts)), and the device is asked
+    /// its name if no answer named it.
     pub(super) fn subscribed(&mut self) {
-        self.ids.restarted.get_or_insert_with(Instant::now);
-        if self.ids.restart_time.is_none() && !self.ids.timing {
-            self.read_restart_time();
-        }
+        self.restart_learnt();
         if self.known().is_none() && !std::mem::replace(&mut self.ids.named_asked, true) {
             self.name_device();
         }
     }
 
-    /// Read the points' device's Time_Of_Device_Restart.
-    fn read_restart_time(&mut self) {
-        let Some(instance) = self.watched() else {
-            return;
-        };
-        self.ids.timing = true;
-        self.ops
-            .push_back(Op::Check(Check::RestartTime { instance }));
-    }
-
-    /// Run the identity checks due by `now`: a claim whose wait is over,
-    /// and a restart check.
+    /// Ask about a claim whose wait is over by `now`.
     pub(super) fn identity_due(&mut self, now: Instant) {
-        let ready = self.ids.pace.ready(now);
         if !self.ids.confirming
-            && ready
+            && self.ids.pace.ready(now)
             && let Some(claimed) = self.ids.deferred.take()
         {
             self.claim(claimed);
         }
-        if self.ids.restart_due.is_some_and(|at| at <= now) {
-            self.ids.restart_due = None;
-            self.restart_check();
-        }
-    }
-
-    /// Device `instance` at the address said it restarted: a cue to read
-    /// its restart time, when it is the points' device.
-    pub(super) fn restart_notice(&mut self, instance: u32) {
-        if self.watched() == Some(instance) {
-            self.restart_cue();
-        }
-    }
-
-    /// The device may have restarted: read its restart time within the
-    /// spread.
-    fn restart_cue(&mut self) {
-        if self.ids.restart_due.is_none() {
-            self.ids.restart_due = Some(Instant::now() + self.spread());
-        }
-    }
-
-    /// Read the device's restart time for a cue, at most once a lifetime.
-    /// A device without that property is recovered at its next renewal.
-    fn restart_check(&mut self) {
-        let now = Instant::now();
-        let read = self.ids.gated.is_some_and(|at| now < at + self.lifetime());
-        let lacks = self.ids.restart_time == Some(Restart::Absent);
-        if !lacks && !read && !self.ids.timing {
-            self.ids.gated = Some(now);
-            self.read_restart_time();
-        }
-    }
-
-    /// Device `instance`'s Time_Of_Device_Restart, as read: when it moved
-    /// since the last read, the device restarted. The first read only
-    /// learns it; one finding no such Device object learns nothing, and
-    /// asks the device its name; one finding no such property is kept only
-    /// for an instance an answer named.
-    fn timed(&mut self, instance: u32, time: Restart) {
-        self.ids.timing = false;
-        match time {
-            Restart::Silent => {}
-            Restart::Unproven(why) => self.judged(why),
-            Restart::NoDevice => self.name_device(),
-            // Of an instance no answer named (a forged row's, say): it may
-            // not be the device's, so it doesn't turn restart reads off.
-            Restart::Absent if self.known() != Some(instance) => {}
-            time => {
-                let before = self.ids.restart_time.replace(time.clone());
-                if let (Some(Restart::At(before)), Restart::At(now)) = (before, time)
-                    && before != now
-                {
-                    self.resubscribe();
-                }
-            }
-        }
-    }
-
-    /// Subscribe the points again: the device restarted. A subscription
-    /// held is dropped, so it stops renewing (the start's own takes its
-    /// place on the device, which keeps one a subscriber and object), and
-    /// may still be cancelled. Not within [`QUIET`] of the last time, or of
-    /// the first subscription.
-    fn resubscribe(&mut self) {
-        let now = Instant::now();
-        if self
-            .ids
-            .restarted
-            .is_some_and(|at| now.saturating_duration_since(at) < QUIET)
-        {
-            return;
-        }
-        let mut again = Vec::new();
-        for (process, row) in &mut self.rows {
-            if row.removing || row.shared.is_stopped() {
-                continue;
-            }
-            match row.mode {
-                Mode::Cov(..) => self.lingering.lapses(*process),
-                Mode::Polled | Mode::Waiting if row.resubscribe.is_some() => {}
-                _ => continue,
-            }
-            row.mode = Mode::Queued;
-            again.push(*process);
-        }
-        if again.is_empty() {
-            return;
-        }
-        tracing::info!(
-            "device at {} restarted; subscribing its {} points again",
-            self.address,
-            again.len()
-        );
-        self.ids.restarted = Some(now);
-        self.ops.extend(again.into_iter().map(Op::Start));
     }
 }

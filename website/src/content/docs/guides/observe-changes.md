@@ -41,6 +41,37 @@ From the next release a watch can be asked to read its points now, for example w
 
 The reads keep to the device's turn and the client's request rate, and several requests in a row share one read. A device that is silent is probed at most every 10 seconds because of them, and its points are read when it answers. A watch that names its device's instance, while another device answers at the address, asks at the same pace whether the right one is back: request a read after you put it back, and the points start again. Use it for a request, not in a loop: an application that never stops asking polls its devices without a pause.
 
+## When a device restarts
+
+A controller that restarted may have lost the values commanded to it, and its subscriptions. From the next release a watch that finds a restart tells you: each point of the device gets an update with `restarted` set, in Python and in Rust, and the watch subscribes the points again by itself. `restarted` stays set in every later update. What tells you of a new restart is a `restarted.count` that differs from the last one you saw for that point:
+
+```python
+seen = {}
+async for update in watch:
+    point = (update.object_id, update.property_id, update.array_index)
+    if update.restarted and update.restarted.count != seen.get(point):
+        seen[point] = update.restarted.count
+        print(update.object_id, update.property_id, "restarted: check what you commanded there")
+```
+
+`restarted.at` is when the device says it restarted: a time by its own clock, or a sequence number.
+
+A point that another watch with the same settings already holds comes with its last restart in the first update. That one may be long past, so act on it only if you commanded something there before the watch learned of it: `restarted.timestamp` in Python, `restarted.when` in Rust.
+
+The watch goes by the device's own Time\_Of\_Device\_Restart property. It reads that when it subscribes the first point, after the device announced itself or sent a restart notification, and when you call `read_again()`. Its polls read it too, if the device takes ReadPropertyMultiple and says which device it is when asked. If it doesn't say that, name its instance in the watch, as shown above under [Where another device may take the address](#where-another-device-may-take-the-address), and the polls read the time all the same. An announcement alone is not taken for a restart, because any station on the network can send one.
+
+A device whose points are all subscribed is not polled. If it restarts without announcing that, the watch does not notice, and tells you nothing. Its points are subscribed again when their subscriptions are renewed. Call `read_again()` when you have your own reason to doubt the device: the watch then finds the restart, unless it asks that device only once an hour, as the end of this section says.
+
+Where you can't wait for such a reason, the watch can ask at an interval, but only a device whose polls read the restart time. Set `check_every` in the settings of a Rust watch, which reads the subscribed points again, or watch with `subscribe=False` in Python, which polls them. For a device that takes ReadProperty only, neither helps, because its polls don't ask for the restart time. Leave its points subscribed: with all of them polled, the watch has no earlier time to compare with, so the first announcement or `read_again()` only teaches it one.
+
+Do the same for a device that takes ReadPropertyMultiple but doesn't say which device it is, if you can't name its instance. Polls and check reads don't find its restarts either. Once any of its points is polled or checked, or after a `read_again()`, the watch may tell you of a restart up to an hour late, even if the device announced it.
+
+Some restarts can't be told at all, and the points wait for that renewal too. A device without that property, or whose clock doesn't move, gives no signal. A device that works out a new restart time for every answer gives four signals that are none: the watch takes the first four of those changes for restarts, and tells you nothing more until the time stays the same. And a device that corrects the time once its clock was set gives one signal too many.
+
+If a second watch with other settings, or another program, saw the restart first, ask the watch to read the device's points again. It then finds the restart too: with the values, if the device gives its restart time in the same request. A device that doesn't, such as one that takes no ReadPropertyMultiple, is asked for it separately, which can be as late as the subscription's lifetime after that. And a device that answered that question with an error, or not at all, is asked once an hour.
+
+So is any device whose request has room for the values, but not for the restart time beside them. Its polls go on without the time. The watch tells you of its restarts up to an hour late, and of two within that hour as one. Neither an announcement nor `read_again()` makes that sooner.
+
 ## Before using COV for telemetry
 
 Define how your application represents missing data, detects stale values, handles reconnection, and re-establishes subscriptions. Qualify the selected device and network rather than assuming every implemented service works identically on every controller.

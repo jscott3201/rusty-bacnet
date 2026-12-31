@@ -1045,19 +1045,30 @@ or by the routed station the table shows, `2:0x05`. A network typed that the
 table disagrees with is replaced by the table's, and the footer says so
 ("2001 is on network 2, not 3"). `3` shows the list: device
 (`2:1234` when routed), object, the object's name, property, value, units,
-status flags, source, the age of the last value and a sparkline. Columns fit
-their content and the device and object are never cut. Below 120 columns the
-property shows only when some row watches another property than
-Present_Value, and units are left to the value's symbol; from 120 columns
-the property always shows, and from 160 the units column too, with more room
-for names and the sparkline. `x` stops watching the selected row.
+status flags (`ALM`, `FLT`, `OVR`, `OOS`, and before them `RST` once the device
+was found to have restarted), source, the age of the last value and a
+sparkline. Columns fit their content and the device and object are never cut.
+Below 120 columns the property shows only when some row watches another
+property than Present_Value, and units are left to the value's symbol; from 120
+columns the property always shows, and from 160 the units column too, with more
+room for names and the sparkline. `x` stops watching the selected row.
 
 Each row subscribes for COV with a finite lifetime (`--cov-lifetime`, default
 300 s) that is renewed before it runs out: SubscribeCOV for Present_Value,
 SubscribeCOVProperty for anything else. Removing a row, and quitting, cancel
 its subscription on the device; the status bar's `COV` counter is how many
 subscriptions the session holds. A renewal that fails turns the row to
-polling and it subscribes again later, waiting longer each time it fails.
+polling and it subscribes again later, waiting longer each time it fails. A
+device that restarted may have lost what was commanded there. When the list
+finds that, the footer says so for a few seconds, with the devices found so in
+the last minute that still have a row, the last first. The device's rows keep
+`RST`, a line under the table says how long ago the restart was noticed, and
+the log has the time that the device gives. The list asks for that time as it
+subscribes, after the device announces itself (a Who-Is has it do so) or sends
+a restart notification, and with its polls by ReadPropertyMultiple, if the
+device says which one it is when asked; a restart that none of these finds
+isn't shown. A device whose polls fit only without that time is asked once an
+hour instead, so its restarts show up to an hour late.
 Routed rows subscribe too (#1790). A device that refuses COV is polled instead: one
 ReadPropertyMultiple per device for up to 16 rows (asked again a row at a
 time when the answer would be too large), a point every

@@ -245,7 +245,7 @@ async fn a_refused_question_goes_once_an_hour_for_a_following_point() {
 /// The first one after it has it again, and no other in the next hour. One
 /// that takes the wildcard instance by then is confirmed, and asked in each
 /// poll. Whether the row alone fails or the whole request, which goes again
-/// without it.
+/// without it, after it went without the time of restart.
 #[tokio::test(start_paused = true)]
 async fn a_refused_question_rides_in_one_poll_an_hour() {
     let refusal = (ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT);
@@ -261,8 +261,9 @@ async fn a_refused_question_rides_in_one_poll_an_hour() {
         let lease = lab.hub.watch(object(ai(1))).unwrap();
         tokio::time::sleep(HOUR + EVERY * 3).await;
         // Alone, as nothing names it, and then in a poll.
-        as_wanted(&asked(&lab, from), &[Duration::ZERO, HOUR], &what);
-        let again = usize::from(whole);
+        let again = 2 * usize::from(whole);
+        let wanted = [Duration::ZERO, HOUR, HOUR];
+        as_wanted(&asked(&lab, from), &wanted[..2 + again / 2], &what);
         let polls = 360 + 3 + again;
         assert!(
             (polls - 1..=polls + 1).contains(&(lab.sent(RPM, from) - 1)),
@@ -434,7 +435,10 @@ async fn each_answer_to_the_question_in_a_poll() {
             lab.unnamed(|unnamed| (unnamed.row, unnamed.polls) = (row, polls));
             let from = Instant::now();
             tokio::time::sleep(EVERY + LATE).await;
-            assert_eq!(lab.asked(from).1.len(), 1, "{what}");
+            // A request that fails as a whole goes again without the time of
+            // restart first, and has the question still.
+            let more = usize::from(row.is_none());
+            assert_eq!(lab.asked(from).1.len(), 1 + more, "{what}");
             assert_eq!(lab.client.wildcard_refused(&lab.at), refuses, "{what}");
             let snapshot = lease.snapshot();
             assert_eq!((snapshot.state, snapshot.polls), (Phase::Live, 1), "{what}");
@@ -444,10 +448,11 @@ async fn each_answer_to_the_question_in_a_poll() {
             tokio::time::sleep(HOUR / 5).await;
             let (alone, polls) = lab.asked(from);
             match refuses {
-                true => assert_eq!((alone.len(), polls.len()), (0, 1), "{what}"),
+                true => assert_eq!((alone.len(), polls.len()), (0, 1 + more), "{what}"),
                 false => {
                     assert!((5..=6).contains(&alone.len()), "{what}: {alone:?}");
-                    assert!((5..=7).contains(&polls.len()), "{what}: {polls:?}");
+                    let polls = polls.len() - more;
+                    assert!((5..=7).contains(&polls), "{what}: {polls}");
                 }
             }
             drop(lease);
@@ -540,7 +545,8 @@ async fn an_answer_in_a_poll_makes_no_probe_of_the_question() {
 /// A device that aborts each poll that asks its name, whether it says it
 /// alone or not, polled for hours: the question costs it two requests or
 /// three each time it goes, at waits twice as long each time, up to an
-/// hour, and no poll beside that.
+/// hour, and no poll beside that. The first of those polls asks for the time
+/// of restart too, which leaves it first.
 #[tokio::test(start_paused = true)]
 async fn a_device_that_aborts_each_poll_with_the_question_costs_few_requests() {
     for (requests, alone) in REQUESTS.into_iter().flat_map(|r| [(r, false), (r, true)]) {
@@ -559,9 +565,15 @@ async fn a_device_that_aborts_each_poll_with_the_question_costs_few_requests() {
             tokio::time::sleep(HOUR).await;
             let (one, polls) = lab.asked(from);
             assert!(one.len() <= most, "{what}, hour {hour}: {one:?}");
-            assert!(polls.len() <= most, "{what}, hour {hour}: {polls:?}");
+            let first = usize::from(hour == 1);
+            assert!(
+                polls.len() <= most + first,
+                "{what}, hour {hour}: {polls:?}"
+            );
             assert!(!one.is_empty(), "{what}, hour {hour}");
-            assert_eq!(lab.sent(READ_PROPERTY, from), one.len(), "{what}");
+            let timed = lab.timed(from).len();
+            assert!(timed <= 1, "{what}, hour {hour}: {timed}");
+            assert_eq!(lab.sent(READ_PROPERTY, from), one.len() + timed, "{what}");
             assert!(
                 lab.sent(RPM, from) <= 361 + polls.len(),
                 "{what}, hour {hour}"

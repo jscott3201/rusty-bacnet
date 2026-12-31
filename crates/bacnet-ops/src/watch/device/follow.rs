@@ -106,7 +106,11 @@ impl<T: TransportPort + 'static> Device<T> {
                 // cancelled here.
                 drop(mode);
                 shared.handed(&registry.seq, &self.address, to);
-                going.push(Arrival { shared, running });
+                going.push(Arrival {
+                    shared,
+                    running,
+                    restarted: self.restarts.time_of(instance),
+                });
             }
             // Arrivals the table placed here before the move: never started
             // here, they start there.

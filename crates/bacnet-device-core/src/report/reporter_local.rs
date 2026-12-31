@@ -120,8 +120,10 @@ impl Reporter {
 
     /// Give `oid` the Present_Value the application measured or works out,
     /// through its [`LocalInput`](bacnet_objects::traits::LocalInput), and
-    /// report it: [`LocalChange::Input`]. An Input or a noncommandable
-    /// Value takes it while in service; a commandable one refuses it with
+    /// report it: [`LocalChange::Input`]. A noncommandable Value takes it
+    /// while in service, and an Input in either state: out of service the
+    /// Input keeps it, with nothing to report, and the write that returns it
+    /// to service serves and reports it. A commandable Value refuses it with
     /// OBJECT / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED.
     pub fn update(
         &mut self,

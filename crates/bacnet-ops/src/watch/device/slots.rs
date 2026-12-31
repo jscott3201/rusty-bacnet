@@ -308,6 +308,7 @@ impl<T: TransportPort + 'static> Device<T> {
     /// place on the device. Dropped, it leaves that subscription to lapse
     /// unless the start replaces it.
     pub(super) fn supersede(&mut self, process: u32) {
+        self.restarts.starts(process);
         let mine = |op: &Op| matches!(op, Op::Cancel { shared, .. } if shared.process == process);
         if !self.ops.iter().any(mine) {
             return;

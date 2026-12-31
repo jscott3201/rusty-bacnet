@@ -1,6 +1,6 @@
 //! A watched device that restarts (#2603), on the device tests' bus: its
 //! Time_Of_Device_Restart, read once when it is first subscribed, is read
-//! again when it announces itself (at most once a lifetime), and only a
+//! again when it announces itself (at a growing wait), and only a
 //! change subscribes its points again; one without the property costs
 //! nothing more and is recovered at its renewal. Many devices answering one
 //! Who-Is are asked one after another, within the client's rate.
@@ -79,10 +79,11 @@ async fn a_burst_of_announcements_subscribes_again_once() {
 }
 
 /// A device that announces itself every five seconds without restarting:
-/// over ten minutes its restart time is read once a lifetime, and its
-/// point is subscribed only by its renewals (at 240 s and 480 s).
+/// over ten minutes its restart time is read at once, and then one, three
+/// and seven minutes later, and its point is subscribed only by its renewals
+/// (at 240 s and 480 s).
 #[tokio::test(start_paused = true)]
-async fn a_device_announcing_itself_often_costs_a_read_a_lifetime() {
+async fn a_device_announcing_itself_often_is_read_at_the_growing_wait() {
     let mut first = None;
     let lab = Pinned::timed(&mut first, Some(1)).await;
     let (before, read) = (subscribes(&lab.sent, 2), reads(&lab.sent, 2));
@@ -92,8 +93,7 @@ async fn a_device_announcing_itself_often_costs_a_read_a_lifetime() {
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
     assert_eq!(subscribes(&lab.sent, 2) - before, 2, "its renewals alone");
-    let read = reads(&lab.sent, 2) - read;
-    assert!((2..=3).contains(&read), "{read} reads");
+    assert_eq!(reads(&lab.sent, 2) - read, 4);
     drop((lab.watch, lab.device));
     settle().await;
     stop(vec![first.unwrap()]).await;
