@@ -66,7 +66,8 @@ supported API and is outside the crate's semver promise.
 Enum newtypes support `FromStr` for their named constants in common case styles,
 such as `analog-input` and `ANALOG_INPUT`. The normal runtime dependencies are
 `bacnet-npdu`, `bitflags` and `thiserror`, plus `smallvec` with `alloc`, `libc` with
-`std` on Unix (for `durable`'s errno values), and `serde` when selected.
+`std` on Unix (for `durable`'s errno values), `windows-sys` and `same-file` with
+`std` on Windows (for `durable` too), and `serde` when selected.
 
 For an alloc-only dependency build, replace the dependency block with:
 

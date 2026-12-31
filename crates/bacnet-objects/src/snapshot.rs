@@ -41,18 +41,19 @@
 //! | [`load_control`] | [`LoadControlSnapshot`] | `RBNLCT02` | 1 (`RBNLCT01`), 2 (1, 2) | `FileLoadControlPersistence` |
 //! | [`sc_port`] | [`ScPortSnapshot`] | `RBNSCP01` | 1 (1) | `FileScPortPersistence` |
 //!
-//! A written Description (#2364) takes the newest version (or kind) in each
-//! row it changed: log schema version 3, the Audit Log's schema version 4
-//! (#2407), write configuration kind 5, the colour output's version 3 and
-//! the other one-file formats' version 2.
-//! Only a snapshot holding one is written that
-//! way, so a snapshot without one keeps the octets an earlier release wrote,
-//! and a release that predates the version refuses one with it as
+//! The two logs' files write their newest version for every image (#2921),
+//! which 0.16 refuses. In the one-file formats a written Description (#2364)
+//! takes a version (or kind) of its own: write configuration kind 5, the colour
+//! output's version 3, and version 2 of the Notification Class, Notification
+//! Forwarder, Tags and Access Rights formats (a Load Control's has a place for
+//! one in each version). Only a snapshot holding one is written that way, so a
+//! snapshot without one keeps the octets an earlier release wrote, and a
+//! release that predates the version refuses one with it as
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind). A written event
-//! algorithm parameter (#2331) takes write configuration kind 6 the same
-//! way, a written Shed_Levels element (#2502) the Load Control's version
-//! 2, and a Device's written zone half (#2395) the Tags format's version 3.
+//! algorithm parameter (#2331) takes write configuration kind 6 the same way, a
+//! written Shed_Levels element (#2502) the Load Control's version 2, and a
+//! Device's written zone half (#2395) the Tags format's version 3.
 //!
 //! The one-file formats share a header: the eight-octet tag, which names the
 //! format and its version, then the four-octet identifier of the object the

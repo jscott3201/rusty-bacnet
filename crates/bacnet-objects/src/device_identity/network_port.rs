@@ -16,7 +16,9 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 /// follows Clause 12.56; see the module docs for per-transport semantics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkPortEntry {
-    /// Network-Port object instance (caller-stable; B/IP=1, SC=2 by convention).
+    /// Network-Port object instance (caller-stable; B/IP=1, SC=2 by convention
+    /// on a device that does not route). On a router it is the port's Port ID,
+    /// not its network number (Clause 12.56.1).
     pub instance: u32,
     /// Clause 12.56 Network_Type as declared: IPV4 (5) for B/IP, IPV6 (9)
     /// for B/IPv6, ETHERNET (0), VIRTUAL (7, a virtual network, as this

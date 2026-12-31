@@ -6,8 +6,7 @@ issued the identity leaf directly, and advisory Unix key read bits. The same
 checks run before every BACnet/SC dial; see [Before a dial](#before-a-dial).
 With `--connect` it then dials the hub once; see
 [Checking the hub connection](#checking-the-hub-connection).
-It requires the `sc-tls` feature and is available in the development checkout;
-older releases may not include it. Build from the repository with:
+It requires the `sc-tls` feature. Build it from the repository with:
 
 ```sh
 cargo install --path crates/bacnet-cli --locked --features sc-tls
@@ -48,10 +47,11 @@ default: `--interface`, `--port`, `--broadcast`, `--timeout`, `--min-interval-ms
 `--foreign-bbmd`, `--bip-multicast`, `--bip-multicast-ttl`, `--bip-multicast-port`,
 `--ttl`, `--renewal`, `--nat-global-address`, `--ipv6`, `--ipv6-interface`, `--device-instance`, `--sc`,
 `--sc-url`, `--sc-failover-url`, `--sc-reconnect`, `--sc-connect-timeout`,
-`--sc-key-exchange`, `--sc-peer-chain-limit`, `--sc-vmac`, and `--sc-device-uuid`.
+`--sc-key-exchange`, `--sc-peer-chain-limit`, `--sc-hub-name-check`,
+`--sc-hub-key-pin`, `--sc-vmac`, and `--sc-device-uuid`.
 `--connect` takes `--sc-url`, `--sc-vmac`, `--sc-device-uuid`,
-`--sc-connect-timeout`, `--sc-key-exchange` and `--sc-peer-chain-limit`, and
-refuses the rest. `--sc-authentication` is the one policy flag the offline
+`--sc-connect-timeout`, `--sc-key-exchange`, `--sc-peer-chain-limit`,
+`--sc-hub-name-check` and `--sc-hub-key-pin`, and refuses the rest. `--sc-authentication` is the one policy flag the offline
 check takes as well, since it checks the files against it
 ([below](#checking-files-against-an-authentication-policy)); with `--connect`
 it also sets the dial's policy, and `ml-dsa-required` then needs

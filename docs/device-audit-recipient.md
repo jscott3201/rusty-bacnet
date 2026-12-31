@@ -169,7 +169,7 @@ value or cancel the sibling. There is no durable queue or notification retry.
 
 Other address/link choices, ordinary source operations beyond RP/RR/RPM and direct B/IP WriteProperty, per-object
 policy, source batching/send delay, durable delivery and broader Audit/BIBB conformance
-remain incomplete; #345 remains open.
+remain incomplete.
 
 Target ordinary batching and retained historical loss contexts are described in
 [delayed target Audit reporting](delayed-target-audit.md); recipient old/new

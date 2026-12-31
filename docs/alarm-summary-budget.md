@@ -66,8 +66,7 @@ Genuine projection failures retain their existing service Error mapping.
 This policy does not bound one metadata callback/property read, its internal
 allocations, allocator capacity, actual OOM, RSS, CPU time or arbitrary callback
 preemption. Scratch capacity may exceed logical length. It does not add
-authorization, fairness, pagination, rollback or other-service budgets. #521
-remains partial; #522 and the #125/#181/GATE0007 SC hard stops are unchanged.
+authorization, fairness, pagination, rollback or other-service budgets.
 No README/PICS/BIBB or full-conformance support claim is added.
 
 ## Protocol rationale and local-policy evidence
