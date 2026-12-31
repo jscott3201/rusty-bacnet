@@ -515,16 +515,23 @@ impl ScChangeState {
     /// Command_Validation_Result as it reads: no error before the first
     /// validation, with no time.
     pub(super) fn validation_result(&self) -> Result<PropertyValue, Error> {
-        let healthy = BACnetHealth {
-            timestamp: UNSPECIFIED_DATE_TIME,
-            result: (ErrorClass::OBJECT, ErrorCode::SUCCESS),
-            property: None,
-            details: None,
-        };
-        let mut buf = BytesMut::new();
-        encode_health(&mut buf, self.validation.as_ref().unwrap_or(&healthy))?;
-        Ok(PropertyValue::ApplicationData(buf.to_vec()))
+        health_value(self.validation.as_ref())
     }
+}
+
+/// `verdict` as Command_Validation_Result reads it. Before the first
+/// validation there is none, and no error was found: SUCCESS, with no time
+/// (Clause 12.56.Y27 gives the fields).
+pub(super) fn health_value(verdict: Option<&BACnetHealth>) -> Result<PropertyValue, Error> {
+    let healthy = BACnetHealth {
+        timestamp: UNSPECIFIED_DATE_TIME,
+        result: (ErrorClass::OBJECT, ErrorCode::SUCCESS),
+        property: None,
+        details: None,
+    };
+    let mut buf = BytesMut::new();
+    encode_health(&mut buf, verdict.unwrap_or(&healthy))?;
+    Ok(PropertyValue::ApplicationData(buf.to_vec()))
 }
 
 /// Whether `changes` gives the port certificates.

@@ -7501,8 +7501,9 @@ The default 1476 is declared B/IP capacity, not a measured or verified live limi
 Port configuration and the derived six-octet IP/UDP MAC are read-only. Successful
 BACnet configuration writes require pending-change activation under Clause12.56;
 this snapshot has no activation owner and rejects those writes, apart from a
-registered BBMD port's BDT and Accept_FD_Registrations (below). Command and
-obsolete Network Port property62 are absent. Description
+registered BBMD port's BDT and Accept_FD_Registrations (below). Command is
+absent unless the port takes changes at protocol revision 24 (below), and
+obsolete Network Port property62 always. Description
 and Out_Of_Service retain their existing object-local behavior. This is not a live
 port control or complete Network Port/BBMD/foreign/DHCP support claim. The pre-1.0
 raw `add_network_port(network_type=...)` API is removed.
@@ -7726,8 +7727,21 @@ to these rows raise `BacnetProtocolError` (WRITE_ACCESS_DENIED) and
 Changes_Pending stays FALSE. A stopped transport refuses FD_BBMD_Address and
 FD_Subscription_Lifetime writes the same way, and values accepted while it
 ran, then left pending across a stop, fail the check ACTIVATE_CHANGES makes
-before the handler runs (INVALID_CONFIGURATION_DATA). Local Network Number behavior
-is described below; complete Network Port conformance and multiport routing
+before the handler runs (INVALID_CONFIGURATION_DATA).
+
+With `protocol_revision=24`, a B/IP or B/IPv6 port that takes such writes also
+serves Command and Command_Validation_Result (#3014). A peer writes
+VALIDATE_CHANGES (9) to Command to have the pending values checked without
+activating them, and reads the verdict from Command_Validation_Result: a time
+and either OBJECT / SUCCESS or the error the check found. The write succeeds
+either way. DISCARD_CHANGES (1) drops every value that waits, so the rows read
+what is in use again and an ACTIVATE_CHANGES that a bad combination kept refused
+is accepted. Command always reads IDLE (0), and every other value is refused, with
+VALUE_OUT_OF_RANGE or OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED ([which
+one](rust-api.md#validating-and-discarding-pending-changes)). Below 24 neither
+property exists.
+
+Local Network Number behavior is described below; complete Network Port conformance and multiport routing
 remain outside this registration contract.
 
 ### Local Network Number controls

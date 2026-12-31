@@ -54,6 +54,10 @@ pub struct Pics {
     /// What a peer may change of each BACnet/SC port at protocol revision
     /// 24 or later, read from the database (#2852); each prints a block.
     pub sc_ports: Vec<PicsScPort>,
+    /// The Command values each B/IP or B/IPv6 port carries out at protocol
+    /// revision 24 or later, read from the database (#3014); each prints a
+    /// block.
+    pub ip_ports: Vec<PicsIpPort>,
 }
 
 /// Vendor and device identification.
@@ -416,6 +420,7 @@ impl<'a> PicsGenerator<'a> {
                 self.server_config,
                 self.sc_port_activation.as_ref(),
             ),
+            ip_ports: ip_port::ports(self.db),
         }
     }
 
@@ -644,10 +649,12 @@ pub fn service_display_name(service: ServiceSupported) -> Option<&'static str> {
 }
 
 mod device_text;
+mod ip_port;
 mod object_types;
 mod render;
 mod sc_port;
 mod sc_tls;
+pub use ip_port::PicsIpPort;
 pub use sc_port::PicsScPort;
 pub use sc_tls::{PicsScTls, PicsScTlsMismatch};
 

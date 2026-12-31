@@ -8,6 +8,7 @@ use crate::network_port::{
 };
 use alloc::sync::Weak;
 use bacnet_types::bip_port::BipPortMode;
+use bacnet_types::enums::NetworkPortCommand;
 
 pub(super) struct NetworkPortRegistration {
     oid: ObjectIdentifier,
@@ -143,6 +144,16 @@ impl NetworkPorts for ObjectDatabase {
             .ok_or_else(|| Error::invalid_argument("selected Network Port authority disappeared"))?
             .set_multicast(multicast);
         Ok(())
+    }
+
+    fn network_port_commands(&self) -> Vec<(ObjectIdentifier, &'static [NetworkPortCommand])> {
+        let commands = |oid: ObjectIdentifier| {
+            let port = NetworkPortObject::builtin(self.objects.get(&oid)?)?;
+            Some((oid, port.commands())).filter(|(_, commands)| !commands.is_empty())
+        };
+        (self.network_port_oids().into_iter())
+            .filter_map(commands)
+            .collect()
     }
 }
 
