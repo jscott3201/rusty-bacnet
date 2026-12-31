@@ -305,3 +305,23 @@ fn values_a_joiner_apart_say_they_differ() {
     let same = shown(&mut app, write(plain.clone(), plain), FLOOR);
     assert!(!same.contains(DIFFERS_UNSHOWN), "{same}");
 }
+
+/// So do Present_Value's two a joiner apart, where the value replaced and
+/// the one written differ plainly.
+#[test]
+fn present_values_a_joiner_apart_say_they_differ() {
+    use bacnet_tool::safety::text::DIFFERS_UNSHOWN;
+    let mut app = connected_app();
+    ready(&mut app, true, Vec::new());
+    for (to, differs) in [("\"Fan\u{200d} 1\"", true), ("\"Fan 2\"", false)] {
+        let mut change = write(Stored::null(), description("ok"));
+        if let Change::Write(preview) = &mut change {
+            preview.items[0].effect = Effect::Changes {
+                from: "\"Fan 1\"".into(),
+                to: to.into(),
+            };
+        }
+        let text = shown(&mut app, change, FLOOR);
+        assert_eq!(text.contains(DIFFERS_UNSHOWN), differs, "{text}");
+    }
+}

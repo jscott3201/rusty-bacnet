@@ -13,7 +13,7 @@
 //! A cut text starts with a mark saying what part of the whole it is,
 //! `(first 511 of 99982 octets)` or `(first 169 of 302 characters)`, and
 //! ends with `…`. The mark comes first so that a view cutting the text
-//! again (the TUI's and MCP's confirmations keep 80 characters) keeps it.
+//! again (every confirmation cuts it to its line, #3002) keeps it.
 
 use bacnet_encoding::primitives::charset;
 use bacnet_encoding::tags::{Tag, TagClass, app_tag, decode_tag, encode_closing_tag, encode_tag};
@@ -26,7 +26,7 @@ use bytes::BytesMut;
 use super::{Effect, Planned, Preview, Stored, Tier};
 
 /// The longest text kept or shown for a value, in characters, its mark
-/// and `…` included. The TUI and MCP's confirmation cut it further, to 80.
+/// and `…` included. A confirmation cuts it further, to its line ([`pair`]).
 pub const MAX_TEXT: usize = 200;
 
 /// The most octets of a value read for its text: room for the first
