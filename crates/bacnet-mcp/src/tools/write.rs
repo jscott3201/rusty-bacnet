@@ -21,9 +21,11 @@ use bacnet_ops::DeviceAddress;
 use bacnet_ops::parse::{parse_object_specifier, parse_property, parse_value_for};
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::audit::{Audit, Context};
-use bacnet_tool::safety::desk::{self, Caller};
+use bacnet_tool::safety::desk::{self, Caller, Unplanned};
 use bacnet_tool::safety::ledger::{Ledger, Origin};
-use bacnet_tool::safety::{FrontEnd, Gate, Preview, Tier, WriteSpec, item_json, text, tiers};
+use bacnet_tool::safety::{
+    FrontEnd, Gate, Outcome, Preview, Tier, WriteSpec, item_json, text, tiers, write_json,
+};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
@@ -412,6 +414,41 @@ pub(crate) async fn audit_refusal(
     }
 }
 
+/// Record each write of `preview` as not sent, and why, without the
+/// workspace's lock: the records
+/// [`Desk::not_sent`](bacnet_tool::safety::desk::Desk::not_sent) makes.
+async fn audit_unsent(workspace: &Workspace, caller: &McpCaller<'_>, preview: &Preview, why: &str) {
+    let audit = match Audit::open(&workspace.dir, context(workspace)) {
+        Ok(audit) => audit.written_by(FrontEnd::Mcp, None),
+        Err(error) => return tracing::error!("{error}"),
+    };
+    let outcome = Outcome::NotSent(why.into());
+    for item in &preview.items {
+        let mut fields = write_json(preview, item, Some(&outcome));
+        if let Value::Object(map) = &mut fields {
+            for (key, value) in caller.fields() {
+                map.entry(key).or_insert(value);
+            }
+        }
+        if let Err(error) = audit.record(caller.level(), "write", fields).await {
+            tracing::error!("{error}");
+        }
+    }
+}
+
+/// The refusal of writes the ledger couldn't record as planned (#3332).
+pub(super) fn unrecordable(why: &str) -> ToolError {
+    ToolError::refused("unrecordable", format!("{why}; nothing was sent"))
+}
+
+/// Give `preview` the tier it takes over MCP ([`over_mcp`]), when it isn't
+/// blocked, so its records name that one.
+pub(super) fn raise(preview: &mut Preview) {
+    if let Gate::Allowed(tier) = preview.gate {
+        over_mcp(preview, tier);
+    }
+}
+
 pub(super) fn items(preview: &Preview) -> Value {
     json!({
         "items": preview.items.iter().map(item_json).collect::<Vec<_>>(),
@@ -613,7 +650,7 @@ async fn preview<T: TransportPort + 'static>(
         }
     };
     let writer = Origin::mcp(ctx.principal.clone());
-    let mut preview = desk::prepare(
+    let prepared = desk::prepare(
         client.low_level(),
         client.limits(),
         caller,
@@ -622,8 +659,16 @@ async fn preview<T: TransportPort + 'static>(
         false,
         ledger.as_ref().map(|ledger| (ledger, &writer)),
     )
-    .await
-    .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
+    .await;
+    let mut preview = match prepared {
+        Ok(preview) => preview,
+        Err(Unplanned::Unrecordable { mut preview, why }) => {
+            raise(&mut preview);
+            audit_unsent(workspace, caller, &preview, &why).await;
+            return Err(unrecordable(&why));
+        }
+        Err(unplanned) => return Err(ToolError::Failed(unplanned.into())),
+    };
     // Before the TUI or a client is asked: neither may approve it.
     if let Some(error) = for_a_person(&preview) {
         audit_refusal(workspace, caller, "write", &error, items(&preview)).await;

@@ -2910,11 +2910,12 @@ cached per device, and raise only those to person-only.
   properties read, or a ReinitializeDevice from the TUI, has the device
   read again before its next File write; the Files it named before stay
   for a person only beside the new ones, so what the session knew only
-  ever adds Files. Of those properties only Operational_Certificate_File
-  is past the ledger's limit (4194303, #3332); Issuer_Certificate_Files and
-  Certificate_Signing_Request_File go through the desk, and over MCP with
-  a person's approval at an attached TUI, so a write to either clears
-  the device's entry too. A read that was out across such a change is
+  ever adds Files. The three references (Operational_Certificate_File,
+  Issuer_Certificate_Files and Certificate_Signing_Request_File) go
+  through the desk, and over MCP with a person's approval at an attached
+  TUI, so a write to any of them clears the device's entry too. The
+  ledger took no property above 4194303, the first of the three among
+  them, until #3332. A read that was out across such a change is
   kept as stale, merged with what was known: its Files stay for a person
   only, and the next write reads the device again. Past 1,024 devices a
   new one is read for each write.
