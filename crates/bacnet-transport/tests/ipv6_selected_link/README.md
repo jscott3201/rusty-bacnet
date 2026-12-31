@@ -59,5 +59,5 @@ I-Am discovery. It prints the loaded extension's hash before/after execution.
 
 These checks do not qualify routed site/organization reachability, a physical
 link-local deployment, Windows runtime, or full Annex U conformance. Windows
-source is compile-checked separately; deployment/runtime qualification remains
-in GitLab issue #885.
+source is compile-checked separately; deployment/runtime qualification is still
+to be done.
