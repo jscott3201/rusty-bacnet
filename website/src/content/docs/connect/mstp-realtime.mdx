@@ -79,7 +79,7 @@ bacnet --mstp /dev/ttyUSB0 --mstp-mac 3 --mstp-rt-priority 40 --mstp-cpus 3 disc
 
 In Rust, the same settings are `MstpThreadConfig` inside `MstpExecutionMode::DedicatedThread`; `start` fails if either can't be applied, and `execution_status()` reports what the kernel applied. The Python bindings don't expose them.
 
-These settings shorten how long the scheduler keeps the loop waiting; they don't bound it. A PREEMPT_RT kernel (one built so that most kernel code can be interrupted by a higher-priority thread), the priority of the interrupt thread that delivers the port's bytes, isolated CPUs and locked memory all matter as well. The Rust API guide's <a href={`${repository}/blob/v${release}/docs/rust-api.md#real-time-scheduling-and-cpu-affinity-linux`}>real-time section</a> covers each one. The maintainer's check of these settings on RS-485 hardware is still to come ([#501](https://github.com/jscott3201/rusty-bacnet/issues/501), open).
+These settings shorten how long the scheduler keeps the loop waiting; they don't bound it. A PREEMPT_RT kernel (one built so that most kernel code can be interrupted by a higher-priority thread), the priority of the interrupt thread that delivers the port's bytes, isolated CPUs and locked memory all matter as well. The Rust API guide's <a href={`${repository}/blob/v${release}/docs/rust-api.md#real-time-scheduling-and-cpu-affinity-linux`}>real-time section</a> covers each one. The maintainer's check of these settings on RS-485 hardware is still to come, as part of [#502](https://github.com/jscott3201/rusty-bacnet/issues/502).
 
 ## Measure timer lateness
 
@@ -130,7 +130,7 @@ The <a href={`${repository}/blob/v${release}/Benchmarks.md#44-mstp`}>MS/TP bench
 | The token ring's invariants hold with simulated adapter latency, inter-octet gaps and echo | The bus simulator and the transport's tests, in CI |
 | The monitor and a participant work with a USB RS-485 adapter | Used with hardware on Linux only |
 | Timing on the wire meets Clause 9 with any adapter or host | Not established: [#502](https://github.com/jscott3201/rusty-bacnet/issues/502) and [#707](https://github.com/jscott3201/rusty-bacnet/issues/707) are open |
-| Real-time scheduling lowers lateness on RS-485 hardware | Not yet checked on hardware: [#501](https://github.com/jscott3201/rusty-bacnet/issues/501) is open |
+| Real-time scheduling lowers lateness on RS-485 hardware | Not yet checked on hardware: [#502](https://github.com/jscott3201/rusty-bacnet/issues/502) is open |
 
 ## Next steps
 
