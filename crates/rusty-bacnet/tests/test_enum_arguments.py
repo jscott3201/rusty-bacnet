@@ -216,6 +216,14 @@ class OwnUnits(enum.IntEnum):
     C = 62
 
 
+class FakedMember(int):
+    """An int that says it is an ``ObjectType``, as a proxy of a member does."""
+
+    @property
+    def __class__(self):
+        return ObjectType
+
+
 UNITS_SITES = {
     "add_analog_input": lambda s, v: s.add_analog_input(1, "O", units=v),
     "add_analog_output": lambda s, v: s.add_analog_output(1, "O", units=v),
@@ -275,6 +283,26 @@ class MemberOrIntTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(BacnetProtocolError):
                 await started.set_polarity_local(bi, Polarity(7))
 
+    async def test_what_only_claims_another_enum(self) -> None:
+        """Refused like a member of it, or a proxy of ``ObjectType.DEVICE`` would
+        be unit 8. Rule 2 asks for the type instead: each errs on refusing."""
+        async with BACnetClient(interface="127.0.0.1", port=0,
+                                broadcast_address="127.0.0.1") as client:
+            sites = {
+                "units": lambda v: server().add_analog_value(1, "AV", units=v),
+                "polarity": lambda v: server().add_binary_input(1, "BI", polarity=v),
+                "error class": lambda v: client.confirmed_audit_notification_typed(
+                    PEER, notification(result=(v, ErrorCode.OTHER))).cancel(),
+                "error code": lambda v: client.confirmed_audit_notification_typed(
+                    PEER, notification(result=(ErrorClass.OBJECT, v))).cancel(),
+            }
+            for site, call in sites.items():
+                for wrong in (FakedMember(1), mock.MagicMock(spec=ObjectType)):
+                    self.assertIsInstance(wrong, ObjectType)
+                    with self.subTest(site=site, wrong=type(wrong).__name__):
+                        with self.assertRaises(TypeError):
+                            call(wrong)
+
     async def test_an_audit_result(self) -> None:
         async with BACnetClient(interface="127.0.0.1", port=0,
                                 broadcast_address="127.0.0.1") as client:
@@ -306,8 +334,7 @@ class PlainNumberTests(unittest.IsolatedAsyncioTestCase):
         server().add_analog_value(1, "AV", auditable_operations=1 << AuditOperation.WRITE)
 
     async def test_a_member_as_a_value_to_write(self) -> None:
-        """The number is written, whatever the member's class. Whether a member
-        of a class the property doesn't take is refused is an open question."""
+        """The number is written, whatever the member's class."""
         writing = server()
         writing.add_analog_value(1, "AV", units=OwnUnits.C)
         async with running(writing) as address:
@@ -320,6 +347,12 @@ class PlainNumberTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(preview.value.value.value, EngineeringUnits.VOLTS)
                 by_text = await device.preview_write("av:1", "units", "volts")
                 self.assertEqual(preview.value.text, by_text.value.text)
+                # The design lead is asked whether a member of a class that the
+                # property doesn't take should be refused here (#2930). Today it
+                # is its number: DEVICE (8) is volt-amperes.
+                other = await device.preview_write("av:1", "units", ObjectType.DEVICE)
+                self.assertEqual(other.value.value.value, EngineeringUnits.VOLT_AMPERES)
+                self.assertEqual(other.value.text, "volt-amperes")
 
 
 class AuditMaskTests(unittest.IsolatedAsyncioTestCase):

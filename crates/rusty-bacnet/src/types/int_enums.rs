@@ -243,9 +243,12 @@ pub(crate) fn member_from_py<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult
 
 /// Refuse a member of a BACnet enum other than `T` where `T` or an int is
 /// taken: without this, `units=ObjectType.DEVICE` is unit 8 (#2930). Any
-/// other value passes, for the caller to read.
+/// other value passes, for the caller to read. `isinstance` decides here, not
+/// the exact type as in [`is_member`]: a proxy of a member of another enum
+/// claims its class, and is refused too.
 fn refuse_other_enum<T: PyIntEnum>(value: &Bound<'_, PyAny>) -> PyResult<()> {
-    if value.get_type().is_subclass(base_class(value.py())?)? && !is_member::<T>(value)? {
+    let py = value.py();
+    if value.is_instance(base_class(py)?)? && !value.is_instance(class::<T>(py)?)? {
         return Err(PyTypeError::new_err(format!(
             "expected {} or int, not {}",
             T::NAME,
