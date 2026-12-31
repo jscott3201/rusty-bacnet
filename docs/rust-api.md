@@ -2641,7 +2641,7 @@ dialled peer for an accepted one.
   holder which also claims the owner's VMAC receives what this node sends
   directly to that VMAC (a free VMAC was first come, first served before
   #2954 too). A binding of a device UUID to a certificate on direct listeners,
-  like the hub's, is planned.
+  like the hub's, is planned (#2981).
 - A dial through `with_custom_direct_dialer` has no holder. Such dials
   replace one another as before, and neither replace nor are replaced by a
   connection with a certificate.
@@ -2950,7 +2950,7 @@ This is opt-in installation policy allowed by 135-2020 Annex AB.7.4, not its
 default authentication requirement. Configure every Hub feeding a trusted router
 ingress consistently. It does not convey a certificate principal in relayed BVLC
 frames, authorize BACnet operations, bind direct-peer requests, or complete the
-Annex AB security profile (#518/#524 remain separate; accepted-direct identity
+Annex AB security profile (accepted-direct identity
 is described [above](#accepted-direct-tls-identity)). Runtime tests use
 distinct real same-CA leaves, native registration/relay and joined shutdown.
 
@@ -3213,8 +3213,7 @@ anchors. Base Standard 135-2020 AB.7.4/AB.7.4.1.1 provides the mutual operationa
 authentication and installation-credential context; TLS 1.3-*only* is local policy,
 not the Standard's TLS 1.3-*support* requirement. This does not add direct-issuer,
 revocation or SAN policy, or close the full security
-profile gap (#513 remains open for final acceptance assessment and the remaining
-policy limits, not for a public raw hub startup path).
+profile gap.
 
 Evidence includes executable/compile-fail rustdoc, native preflight rejection,
 TLS 1.3 mutual authentication with Connect-Accept and relay barriers after missing,
@@ -3272,7 +3271,7 @@ limit; strict hub and reconnect/failover tests cover the configured mTLS paths.
 other WebSocket implementations are outside this built-in driver guarantee.
 Python constructors, CLI flags, file-I/O/error phases, and Docker provisioning stay
 compatible; their existing node policy is consolidated internally. The local raw
-configuration gap is closed, not the full Annex AB profile or issue #513.
+configuration gap is closed, not the full Annex AB profile.
 
 #### SC TLS material from PEM
 
@@ -10123,7 +10122,7 @@ builds hosted (`std`, the default) and `no_std` with an allocator (`alloc`),
 on targets with atomic compare-and-swap, as `bacnet-objects` does. The
 [design note](design/device-core.md) has the whole plan.
 
-One feature, `structured-writes` (#2210), keeps the write path's own
+The feature `structured-writes` (#2210) keeps the write path's own
 decoding of three structured datatypes: a BACnetEventParameter, and the
 elements of a BACnetPortPermission or BACnetStageLimitValue array. `std`
 turns it on; `alloc` alone leaves it off, and a write of one of those values
@@ -12761,7 +12760,7 @@ the count. A broken rule fails with
 `Error::Decoding`. `read_range_with` and `ReadRangeValidation::Lenient` keep
 the decoded page instead, with every rule it broke in
 `ReadRangeReply::violations`, so a device that numbers the record after its
-sequence wrap 0 doesn't cost a second request. The endpoint client has the
+sequence wrap 0 doesn't cost a second request. A node's client has the
 same `read_range_with`.
 
 `ReadRangeAck::log_records()` picks the record kind from the object type of a
@@ -12816,7 +12815,7 @@ save_checkpoint(cursor); // resume from it later for the records logged since
   records before the failing one; `read_range_with` and
   `ReadRangeAck::log_records` keep them.
 
-The endpoint client has the same `read_log_page`, and
+A node's client is the same `BACnetClient` and has `read_log_page` too, and
 `bacnet_client::log_reader::read_log_page` runs over any `LogRequester`. The
 node's pacing interval (`NodeBuilder::requests`) paces its pages as below.
 
@@ -12868,7 +12867,7 @@ request takes its path lease, which every device on that network behind that
 router shares, so there the pause after a reply holds for requests made one
 after another, not for concurrent ones.
 
-The endpoint client takes the same setting (#1542): the pacing interval of
+A node's client takes the same setting (#1542): the pacing interval of
 `NodeBuilder::requests`, with the same default and cap (more than an hour
 fails `NodeBuilder::build`). It uses the same pacer, so
 the interval is measured and a destination is keyed (network plus MAC) as
@@ -12877,8 +12876,7 @@ holds none of the node's shared pool, and an audited request waits before
 its record is stamped. A node that stops or drops ends every wait at once
 with the shutdown error, so a waiting caller holds nothing of it. On either
 client only new confirmed requests wait: a retry keeps its request's turn (as
-does a segment of one `BACnetClient` sent; the endpoint client doesn't
-segment), and replies, notifications and unconfirmed requests go at once.
+does a segment of one), and replies, notifications and unconfirmed requests go at once.
 
 ```rust
 let client = BACnetClient::bip_builder().min_request_interval_ms(50).build().await?;
@@ -13368,7 +13366,7 @@ completed receipts survive, so a confirmed notification already stored
 is still a duplicate afterwards. AuditLogQuery then returns no records, since
 it returns notifications only; ReadRange shows the purge record.
 
-Both stage like a Enable write, so the commit runs with the database
+Both stage like an Enable write, so the commit runs with the database
 guard dropped and the log serves the new state only once storage holds it.
 A WritePropertyMultiple that turns Enable off and then writes
 Buffer_Size stages the two together as one commit, made off the guard as
@@ -13380,7 +13378,7 @@ served state, and a log dropped with changes still staged commits the served
 state as it goes. A staged notification batch is left as it stands, since
 the log takes a batch whose commit succeeded.
 A commit that fails refuses the write or the purge with
-`DEVICE / OPERATIONAL_PROBLEM` and leaves the log as it was; a Enable
+`DEVICE / OPERATIONAL_PROBLEM` and leaves the log as it was; an Enable
 write whose commit fails is refused the same way. Changes to one log land one
 at a time, in the order they were staged, so a notification batch lands whole
 on one side of a purge: a batch already committing when the purge is asked for
@@ -13823,6 +13821,7 @@ The server automatically dispatches:
 - TimeSynchronization, UTCTimeSynchronization (opt-in source, step and rate limits, and an off switch; a policy that is off or accepts no source also drops both from Protocol_Services_Supported: [time synchronization policy](time-sync-policy.md))
 - UnconfirmedTextMessage
 - UnconfirmedEventNotification (offered to the Notification Forwarder objects)
+- WriteGroup (mutation-gated, one decision per Channel write; no response)
 - UnconfirmedAuditNotification (explicit sink and its own `ServerPolicy` approval, denied by default; no response or duplicate tracking)
 
 **Outgoing (server-initiated):**
@@ -14111,9 +14110,9 @@ A node's server takes the same handler, on the builder given to
 disables communication outright and the type has no variant for it.
 `EnableDisable::from(state)` gives the wire value (0 or 2), and
 `DccState::initiation_restricted()` says whether the server is holding back
-what it would start. Only an accepted DeviceCommunicationControl request and
-the expiry of its duration change the state, and every start begins at
-`Enable`.
+what it would start. An accepted DeviceCommunicationControl request, the
+expiry of its duration and an accepted WARMSTART or COLDSTART change the
+state, and every start begins at `Enable`.
 
 ### The Device clock's zone
 
@@ -14863,8 +14862,8 @@ fixes them, and the warning logged with each skip gives the finer reason:
   `cov_retry_timeout_ms` held to a minute (#1322, #1368)
 - Event notifications waiting for their Device recipient's I-Am: at most
   1,024 at once, across every device (#1368)
-- `comm_state`: `Arc<CommState>`, a lock-free DCC state that only the DCC
-  timer (an accepted request and its expiry) changes
+- `comm_state`: `Arc<CommState>`, a lock-free DCC state that an accepted
+  request, its expiry and an accepted WARMSTART or COLDSTART change
 
 ---
 
@@ -17363,8 +17362,7 @@ All positive values remain compatible, including 1/1, 65535/65535, 1200/480 and
 useful services. No positive floor or Max-NPDU/Max-BVLC relationship is imposed.
 Local defaults, adapter caps and independent per-peer outgoing budgets remain
 unchanged; generic codecs/constructors and manual raw sending still permit zero
-syntax. Post-start public mutation is outside this receive guard. #519 remains
-open/partial; closed #517 identity acceptance and lifetime exclusions remain valid.
+syntax. Post-start public mutation is outside this receive guard.
 
 ```rust
 use bacnet_client::client::BACnetClient;
@@ -17665,7 +17663,7 @@ The pre-1.0 Rust helper moved directly from `bacnet_objects::network_port::Netwo
 
 Transport wrappers must delegate `TransportPort::supports_local_nonrouter_number_controls` when preserving these semantics; the default is false. This capability is independent of B/IP registration and conveys no configured-number or control-origin authority.
 
-SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization remains separate (#518). A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
+SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization is a router policy of its own ([Who may change routes](#who-may-change-routes-518)). A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
 
 B/IP BBMD and configured foreign modes start UNKNOWN unless a Network Port is registered for them, which then supplies configured authority as in NORMAL mode. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. Shared-endpoint Number wire tests cover a BBMD node's admission and Original-Broadcast replies, a foreign-device node's forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and a node's requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled endpoint tests separately prove held-send cancellation and resumed stop. Broader shared-endpoint BBMD/foreign behavior remains experimental; only a registered Network Port adds configured authority in these modes.
 
@@ -18685,9 +18683,9 @@ protection and join handles for a later stop; Drop cancels and retains structura
 protection only until owned task frames quiesce. Source projection and configuration
 restrictions deactivate on sealing. Shutdown and context changes can lose
 undelivered records and pending counts. This is not a durable delivery promise
-or full Audit Reporting/BIBB/BTL conformance. Other source operations, multiple Reporters,
-selector semantics, batching/send delay, standalone source ownership and other
-transports remain outside this subset.
+or full Audit Reporting/BIBB/BTL conformance. Operations other than READ and
+WRITE, multiple Reporters, selector semantics, batching/send delay and
+standalone source ownership remain outside this subset.
 
 
 ### Object-owned Audit policy
@@ -18713,8 +18711,8 @@ a cleared WRITE bit. Actual Auditable_Operations changes bypass WRITE only while
 the effective object level is enabled. Equal-value and failed writes use ordinary
 filters. Each WPM element captures its pre-state; later elements see committed
 policy. Successful BV CREATE uses the created policy, DELETE captures it before
-removal, and failed CREATE uses Reporter fallback. Network AV creation remains
-unsupported. Source reporting ignores remote object policy.
+removal, and failed CREATE uses Reporter fallback. An Analog Value a peer
+creates works the same way. Source reporting ignores remote object policy.
 
 For those eligible actual setting changes, network WP, each WPM element and
 `BACnetServer::write_local` prepare the immediate notification before assigning
@@ -18866,8 +18864,8 @@ object copies its served data into a memory-only object. Application clones and 
 pending writes or saved-override authority; clone/drop neither saves nor corrects,
 settles or waits on the source writer. Changes to a clone remain local to it.
 Typed remote Tags decoding is available through the Rust client helper, Python
-reads and CLI reads. Other object families remain separate work
-(#1584); this Rust provisioning surface adds no Python server provisioning API.
+reads and CLI reads. In Python, the object builders that take `tags`,
+`profile_location` and `profile_name` provision the rows.
 
 ### Target Device Audit recipient
 
