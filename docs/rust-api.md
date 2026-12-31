@@ -13,12 +13,20 @@ From 0.15.0 the workspace uses Rust edition 2024 and needs Rust 1.95 or newer
 
 ## Crate Dependency Order
 
+Each crate and the nearest crates it depends on, lowest first (the arrow means
+"depends on"; each `Cargo.toml` has the full list):
+
 ```
-bacnet-types → bacnet-encoding → bacnet-services → bacnet-transport → bacnet-network
-                                                                          ↓
-                                                    bacnet-objects → bacnet-client
-                                                                          ↓
-                                                                   bacnet-server
+bacnet-encoding      → bacnet-types
+bacnet-services      → bacnet-encoding
+bacnet-objects       → bacnet-encoding
+bacnet-transport     → bacnet-encoding
+bacnet-network       → bacnet-transport
+bacnet-endpoint-core → bacnet-network
+bacnet-device-core   → bacnet-services, bacnet-objects
+bacnet-client        → bacnet-services, bacnet-endpoint-core
+bacnet-server        → bacnet-services, bacnet-endpoint-core, bacnet-device-core
+bacnet-endpoint      → bacnet-client, bacnet-server
 ```
 
 `bacnet-device-core` sits between `bacnet-objects` and `bacnet-server`: the
