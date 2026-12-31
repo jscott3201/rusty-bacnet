@@ -512,6 +512,7 @@ def add_analog_output(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
@@ -526,6 +527,10 @@ def add_analog_output(
 ) -> None
 ```
 
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. None keeps the object type's default.
+
 Profile and parameter keywords as on `add_analog_input`.
 
 ### BACnetServer.add_analog_value
@@ -537,6 +542,7 @@ def add_analog_value(
     name: str,
     units: EngineeringUnits | int = 62,
     *,
+    present_value: float | None = None,
     present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
     value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
@@ -558,6 +564,13 @@ def add_analog_value(
 
 Optional AV Audit rows: None is absent; priority 'inherit' is present NULL.
 
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. None keeps
+the object type's default.
+
 `present_value_access` is `"commandable"` (writes go through
 Priority\_Array), `"writable"` (a write replaces Present\_Value) or
 `"read_only"` (peers write it only while out of service).
@@ -575,6 +588,7 @@ def add_binary_input(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
     polarity: Polarity | int = 0,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -586,6 +600,11 @@ def add_binary_input(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` is the logical value (already after Polarity): it
+sets Present\_Value, and the object derives its physical input state
+from it. It counts as a reading from the application; None gives
+none, and the object keeps its unset physical-input state.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -604,6 +623,7 @@ def add_binary_output(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
     polarity: Polarity | int = 0,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
@@ -614,6 +634,10 @@ def add_binary_output(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. None keeps the object type's default.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -632,6 +656,7 @@ def add_binary_value(
     instance: int,
     name: str,
     *,
+    present_value: int | None = None,
     present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
     value_source_tracking: bool = False,
     audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None,
@@ -649,6 +674,14 @@ def add_binary_value(
 ```
 
 Optional BV Audit rows: None is absent; priority 'inherit' is present NULL.
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. None keeps
+the object type's default.
+
 Access, Value\_Source and profile keywords as on `add_analog_value`,
 parameter keywords as on `add_analog_input`.
 
@@ -661,6 +694,7 @@ def add_multistate_input(
     name: str,
     number_of_states: int,
     *,
+    present_value: int | None = None,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
@@ -671,6 +705,9 @@ def add_multistate_input(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` sets Present\_Value directly, as a reading from the
+application. None keeps the object type's default.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -683,6 +720,7 @@ def add_multistate_output(
     name: str,
     number_of_states: int,
     *,
+    present_value: int | None = None,
     tags: Optional[list[NameValue]] = None,
     profile_location: Optional[str] = None,
     profile_name: Optional[str] = None,
@@ -692,6 +730,10 @@ def add_multistate_output(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` sets Relinquish\_Default. The priority array starts
+empty, so Present\_Value reads as that value until something is
+commanded. None keeps the object type's default.
 
 Profile and parameter keywords as on `add_analog_input`.
 
@@ -704,6 +746,7 @@ def add_multistate_value(
     name: str,
     number_of_states: int,
     *,
+    present_value: int | None = None,
     present_value_access: Literal["commandable", "writable", "read_only"] = "commandable",
     value_source_tracking: bool = False,
     tags: Optional[list[NameValue]] = None,
@@ -716,6 +759,13 @@ def add_multistate_value(
     clear_written_reporting: bool = False,
 ) -> None
 ```
+
+`present_value` is the initial value. With
+`present_value_access="commandable"` (the default) it sets
+Relinquish\_Default and the priority array starts empty, so
+Present\_Value reads as that value until something is commanded; with
+"writable" or "read\_only" it sets Present\_Value directly. None keeps
+the object type's default.
 
 Access, Value\_Source and profile keywords as on `add_analog_value`,
 parameter keywords as on `add_analog_input`.

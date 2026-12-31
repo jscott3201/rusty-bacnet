@@ -5293,7 +5293,7 @@ included) and moves by one with each object created, deleted or renamed
 # 62 = DEGREES_CELSIUS, 64 = DEGREES_FAHRENHEIT, 98 = PERCENT)
 server.add_analog_input(instance=1, name="Zone Temp", units=64, present_value=72.5)
 server.add_analog_output(instance=1, name="Damper Cmd", units=98)
-server.add_analog_value(instance=1, name="Setpoint", units=64)
+server.add_analog_value(instance=1, name="Setpoint", units=64, present_value=70.0)
 
 # Binary objects
 server.add_binary_input(instance=1, name="Occupancy")
@@ -5305,6 +5305,15 @@ server.add_multistate_input(instance=1, name="Mode", number_of_states=4)
 server.add_multistate_output(instance=1, name="Speed", number_of_states=3)
 server.add_multistate_value(instance=1, name="Season", number_of_states=4)
 ```
+
+All nine take `present_value`, the initial value; left out (None), the object
+type's default stands. On an Output, and on a Value built `"commandable"`
+(the default), it sets Relinquish_Default: the priority array starts empty,
+so Present_Value reads as that value until something is commanded and again
+once every command is relinquished. On a `"writable"` or `"read_only"` Value
+it sets Present_Value. A Binary Input's is the logical value, already after
+Polarity. It is a keyword on every builder but `add_analog_input`, where it
+may also be the fourth argument.
 
 An Input's `present_value` counts as a reading from the application, which
 the Input returns to when a client puts it back in service (#3156). Leave it

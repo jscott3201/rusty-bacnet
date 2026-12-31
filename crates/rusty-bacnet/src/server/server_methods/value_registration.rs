@@ -139,9 +139,13 @@ impl BACnetServer {
 
     /// Add an Analog Output object to the server (before starting).
     ///
+    /// `present_value` sets Relinquish_Default. The priority array starts
+    /// empty, so Present_Value reads as that value until something is
+    /// commanded. None keeps the object type's default.
+    ///
     /// The parameter keywords are as on `add_analog_input`.
     #[pyo3(signature = (
-        instance, name, units=62, *, tags=None, profile_location=None, profile_name=None,
+        instance, name, units=62, *, present_value=None, tags=None, profile_location=None, profile_name=None,
         high_limit=None, low_limit=None, deadband=None, limit_enable=None,
         time_delay=None, time_delay_normal=None,
         storage_path=None, clear_written_reporting=false
@@ -152,6 +156,7 @@ impl BACnetServer {
         instance: u32,
         name: &str,
         units: u32,
+        present_value: Option<f32>,
         tags: Option<&Bound<'_, PyAny>>,
         profile_location: Option<String>,
         profile_name: Option<String>,
@@ -169,7 +174,7 @@ impl BACnetServer {
             name,
             RegistrationKind::AnalogOutput {
                 units,
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::analog(
@@ -186,6 +191,11 @@ impl BACnetServer {
 
     /// Add a Binary Input object to the server (before starting).
     ///
+    /// `present_value` is the logical value (already after Polarity): it
+    /// sets Present_Value, and the object derives its physical input state
+    /// from it. It counts as a reading from the application; None gives
+    /// none, and the object keeps its unset physical-input state.
+    ///
     /// The parameter keywords are as on `add_analog_input`. `polarity` is
     /// a `Polarity` or its number: NORMAL (0, the default) or REVERSE (1),
     /// which inverts the state `set_physical_input_local` reports on its
@@ -194,7 +204,7 @@ impl BACnetServer {
     /// can read Polarity but not write it; `set_polarity_local` changes it
     /// later.
     #[pyo3(signature = (
-        instance, name, *, polarity=0, tags=None, profile_location=None, profile_name=None,
+        instance, name, *, present_value=None, polarity=0, tags=None, profile_location=None, profile_name=None,
         alarm_value=None, time_delay=None, time_delay_normal=None,
         storage_path=None, clear_written_reporting=false
     ))]
@@ -203,6 +213,7 @@ impl BACnetServer {
         &self,
         instance: u32,
         name: &str,
+        present_value: Option<u32>,
         #[pyo3(from_py_with = crate::types::int_enums::polarity_arg)] polarity: u32,
         tags: Option<&Bound<'_, PyAny>>,
         profile_location: Option<String>,
@@ -218,7 +229,7 @@ impl BACnetServer {
             name,
             RegistrationKind::BinaryInput {
                 polarity: Polarity::from_raw(polarity),
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::binary(alarm_value, time_delay, time_delay_normal),
@@ -228,6 +239,10 @@ impl BACnetServer {
 
     /// Add a Binary Output object to the server (before starting).
     ///
+    /// `present_value` sets Relinquish_Default. The priority array starts
+    /// empty, so Present_Value reads as that value until something is
+    /// commanded. None keeps the object type's default.
+    ///
     /// The parameter keywords are as on `add_analog_input`. `polarity` is
     /// a `Polarity` or its number: NORMAL (0, the default) or REVERSE (1),
     /// which inverts the state `physical_output_local` gives for the
@@ -236,7 +251,7 @@ impl BACnetServer {
     /// can read Polarity but not write it; `set_polarity_local` changes it
     /// later.
     #[pyo3(signature = (
-        instance, name, *, polarity=0, tags=None, profile_location=None, profile_name=None,
+        instance, name, *, present_value=None, polarity=0, tags=None, profile_location=None, profile_name=None,
         time_delay=None, time_delay_normal=None,
         storage_path=None, clear_written_reporting=false
     ))]
@@ -245,6 +260,7 @@ impl BACnetServer {
         &self,
         instance: u32,
         name: &str,
+        present_value: Option<u32>,
         #[pyo3(from_py_with = crate::types::int_enums::polarity_arg)] polarity: u32,
         tags: Option<&Bound<'_, PyAny>>,
         profile_location: Option<String>,
@@ -259,7 +275,7 @@ impl BACnetServer {
             name,
             RegistrationKind::BinaryOutput {
                 polarity: Polarity::from_raw(polarity),
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::delays(time_delay, time_delay_normal),
@@ -269,9 +285,12 @@ impl BACnetServer {
 
     /// Add a Multi-State Input object to the server (before starting).
     ///
+    /// `present_value` sets Present_Value directly, as a reading from the
+    /// application. None keeps the object type's default.
+    ///
     /// The parameter keywords are as on `add_analog_input`.
     #[pyo3(signature = (
-        instance, name, number_of_states, *,
+        instance, name, number_of_states, *, present_value=None,
         tags=None, profile_location=None, profile_name=None,
         alarm_values=None, time_delay=None, time_delay_normal=None,
         storage_path=None, clear_written_reporting=false
@@ -282,6 +301,7 @@ impl BACnetServer {
         instance: u32,
         name: &str,
         number_of_states: u32,
+        present_value: Option<u32>,
         tags: Option<&Bound<'_, PyAny>>,
         profile_location: Option<String>,
         profile_name: Option<String>,
@@ -296,7 +316,7 @@ impl BACnetServer {
             name,
             RegistrationKind::MultiStateInput {
                 number_of_states,
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::multistate(alarm_values, time_delay, time_delay_normal),
@@ -306,9 +326,13 @@ impl BACnetServer {
 
     /// Add a Multi-State Output object to the server (before starting).
     ///
+    /// `present_value` sets Relinquish_Default. The priority array starts
+    /// empty, so Present_Value reads as that value until something is
+    /// commanded. None keeps the object type's default.
+    ///
     /// The parameter keywords are as on `add_analog_input`.
     #[pyo3(signature = (
-        instance, name, number_of_states, *,
+        instance, name, number_of_states, *, present_value=None,
         tags=None, profile_location=None, profile_name=None,
         time_delay=None, time_delay_normal=None,
         storage_path=None, clear_written_reporting=false
@@ -319,6 +343,7 @@ impl BACnetServer {
         instance: u32,
         name: &str,
         number_of_states: u32,
+        present_value: Option<u32>,
         tags: Option<&Bound<'_, PyAny>>,
         profile_location: Option<String>,
         profile_name: Option<String>,
@@ -332,7 +357,7 @@ impl BACnetServer {
             name,
             RegistrationKind::MultiStateOutput {
                 number_of_states,
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::delays(time_delay, time_delay_normal),
@@ -342,10 +367,17 @@ impl BACnetServer {
 
     /// Add a Multi-State Value object to the server (before starting).
     ///
+    /// `present_value` is the initial value. With
+    /// `present_value_access="commandable"` (the default) it sets
+    /// Relinquish_Default and the priority array starts empty, so
+    /// Present_Value reads as that value until something is commanded; with
+    /// "writable" or "read_only" it sets Present_Value directly. None keeps
+    /// the object type's default.
+    ///
     /// `present_value_access` and `value_source_tracking` are as on
     /// `add_analog_value`, the parameter keywords as on `add_analog_input`.
     #[pyo3(signature = (
-        instance, name, number_of_states, *,
+        instance, name, number_of_states, *, present_value=None,
         present_value_access="commandable", value_source_tracking=false,
         tags=None, profile_location=None, profile_name=None,
         alarm_values=None, time_delay=None, time_delay_normal=None,
@@ -357,6 +389,7 @@ impl BACnetServer {
         instance: u32,
         name: &str,
         number_of_states: u32,
+        present_value: Option<u32>,
         present_value_access: &str,
         value_source_tracking: bool,
         tags: Option<&Bound<'_, PyAny>>,
@@ -376,7 +409,7 @@ impl BACnetServer {
                 number_of_states,
                 access,
                 value_source_tracking,
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::multistate(alarm_values, time_delay, time_delay_normal),
@@ -385,6 +418,13 @@ impl BACnetServer {
     }
 
     /// Add an Analog Value object to the server (before starting).
+    ///
+    /// `present_value` is the initial value. With
+    /// `present_value_access="commandable"` (the default) it sets
+    /// Relinquish_Default and the priority array starts empty, so
+    /// Present_Value reads as that value until something is commanded; with
+    /// "writable" or "read_only" it sets Present_Value directly. None keeps
+    /// the object type's default.
     ///
     /// `present_value_access` is `"commandable"` (writes go through
     /// Priority_Array), `"writable"` (a write replaces Present_Value) or
@@ -395,7 +435,7 @@ impl BACnetServer {
     /// to track raises ValueError. The parameter keywords are as on
     /// `add_analog_input`.
     #[pyo3(signature = (
-        instance, name, units=62, *,
+        instance, name, units=62, *, present_value=None,
         present_value_access="commandable", value_source_tracking=false,
         audit_level=None, auditable_operations=None, audit_priority_filter=None,
         tags=None, profile_location=None, profile_name=None,
@@ -409,6 +449,7 @@ impl BACnetServer {
         instance: u32,
         name: &str,
         units: u32,
+        present_value: Option<f32>,
         present_value_access: &str,
         value_source_tracking: bool,
         audit_level: Option<&str>,
@@ -439,7 +480,7 @@ impl BACnetServer {
             RegistrationKind::AnalogValue {
                 units,
                 value,
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::analog(
@@ -456,10 +497,17 @@ impl BACnetServer {
 
     /// Add a Binary Value object to the server (before starting).
     ///
+    /// `present_value` is the initial value. With
+    /// `present_value_access="commandable"` (the default) it sets
+    /// Relinquish_Default and the priority array starts empty, so
+    /// Present_Value reads as that value until something is commanded; with
+    /// "writable" or "read_only" it sets Present_Value directly. None keeps
+    /// the object type's default.
+    ///
     /// `present_value_access` and `value_source_tracking` are as on
     /// `add_analog_value`, the parameter keywords as on `add_analog_input`.
     #[pyo3(signature = (
-        instance, name, *,
+        instance, name, *, present_value=None,
         present_value_access="commandable", value_source_tracking=false,
         audit_level=None, auditable_operations=None, audit_priority_filter=None,
         tags=None, profile_location=None, profile_name=None,
@@ -471,6 +519,7 @@ impl BACnetServer {
         &self,
         instance: u32,
         name: &str,
+        present_value: Option<u32>,
         present_value_access: &str,
         value_source_tracking: bool,
         audit_level: Option<&str>,
@@ -497,7 +546,7 @@ impl BACnetServer {
             name,
             RegistrationKind::BinaryValue {
                 value,
-                present_value: None,
+                present_value,
             },
             object_profile(tags, profile_location, profile_name)?,
             AlgorithmKeywords::binary(alarm_value, time_delay, time_delay_normal),
