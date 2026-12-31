@@ -1,7 +1,6 @@
 ---
 section: Security
 ---
-- A node's client seat holds an answer relayed with the node's own network
-  number for a request its client sent straight to a device, which the
-  client only refuses, to the stray share, so a flood of them can't crowd
-  out a real answer (#2837).
+- A flood of forged answers carrying a node's own network number could fill
+  its client's queue and crowd out the real answer to a request. They now get
+  only a limited part of the queue (#2837).
