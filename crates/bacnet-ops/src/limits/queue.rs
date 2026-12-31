@@ -26,9 +26,7 @@
 //! of others: one that a new unit there went before goes before the next, and
 //! after a row of a long unit's places it goes between two of them. It has its
 //! turn at places that are owed too, if the network has no rate of its own
-//! (#3297). If it has one, that request and the renewals there can wait until
-//! all is paid at the global rate ([`renewals`](super::renewals)).
-//! [`State::choose`] has the order.
+//! (#3297). [`State::choose`] has the order.
 //!
 //! **Renewals** of subscriptions have three of four of the others' places
 //! while more wait ([`renewals`](super::renewals), #3241).
@@ -317,7 +315,7 @@ struct Chosen {
     since: Option<Instant>,
     /// The unit that it [goes before](Choice::before).
     before: Option<u64>,
-    /// The place is another's turn, [given](Choice::given) to it.
+    /// It has the turn of a renewal or a unit ([`Choice::given`]).
     given: bool,
 }
 

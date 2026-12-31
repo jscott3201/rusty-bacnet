@@ -736,11 +736,13 @@ impl State {
         let lane = self.lanes.get(&network);
         let (could, could_there) = (could(&mut lanes.clone()), could(&mut lane.into_iter()));
         let waits_there = lane.is_some_and(|lane| self.others_wait(lane));
-        let given = self.chosen.is_some_and(|chosen| chosen.given);
-        self.all.takes(now, key.rank, could, waits, given);
+        let row = self.all.renewals;
+        self.all.takes(now, key.rank, could, waits);
+        if self.chosen.is_some_and(|chosen| chosen.given) {
+            self.all.renewals = row;
+        }
         let lane = self.lane(network);
-        lane.rate
-            .takes(now, key.rank, could_there, waits_there, false);
+        lane.rate.takes(now, key.rank, could_there, waits_there);
         if let (Some(path), Some(gate)) = (lane.path.as_deref_mut(), &entry.gate) {
             path.takes(id, key.rank, gate, now);
         }

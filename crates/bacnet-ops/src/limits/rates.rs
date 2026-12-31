@@ -155,21 +155,10 @@ impl Rate {
     }
 
     /// A request of `rank` takes its place `now`, while others that are no
-    /// unit's `could` have gone, or one at least `waits` for something. If it
-    /// is `given` the turn of a renewal or a unit, the renewals' row stays as
-    /// it is: it was no turn of the others'.
-    pub(super) fn takes(
-        &mut self,
-        now: Instant,
-        rank: Rank,
-        could: Could,
-        waits: bool,
-        given: bool,
-    ) {
+    /// unit's `could` have gone, or one at least `waits` for something.
+    pub(super) fn takes(&mut self, now: Instant, rank: Rank, could: Could, waits: bool) {
         self.last = Some(now);
-        if !given {
-            self.renewals.went(rank, could.other);
-        }
+        self.renewals.went(rank, could.other);
         self.between = !rank.is_units();
         if rank == Rank::First {
             self.since = 0;
