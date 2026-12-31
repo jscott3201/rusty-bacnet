@@ -447,11 +447,18 @@ fn ai_out_of_service_simulation_preserves_range_fault_ownership() {
     ai.write_property_from(
         PropertyIdentifier::PRESENT_VALUE,
         None,
-        PropertyValue::Real(15.0),
+        PropertyValue::Real(5.0),
         None,
         &crate::command_source::test_origin(),
     )
     .unwrap();
+    // The sensor comes back into range meanwhile (#3156).
+    ai.local_input()
+        .unwrap()
+        .apply_local_input(crate::traits::LocalInputValue::present_value(
+            PropertyValue::Real(15.0),
+        ))
+        .unwrap();
     ai.write_property(
         PropertyIdentifier::RELIABILITY,
         None,
@@ -465,7 +472,7 @@ fn ai_out_of_service_simulation_preserves_range_fault_ownership() {
     assert_eq!(
         ai.read_property(PropertyIdentifier::PRESENT_VALUE, None)
             .unwrap(),
-        PropertyValue::Real(15.0)
+        PropertyValue::Real(5.0)
     );
 
     ai.write_property(
@@ -476,6 +483,11 @@ fn ai_out_of_service_simulation_preserves_range_fault_ownership() {
     )
     .unwrap();
     assert_eq!(reliability(&ai), Reliability::OVER_RANGE.to_raw());
+    assert_eq!(
+        ai.read_property(PropertyIdentifier::PRESENT_VALUE, None)
+            .unwrap(),
+        PropertyValue::Real(15.0)
+    );
     assert_changed(
         ai.reliability_eval().unwrap().evaluate_reliability(),
         Reliability::OVER_RANGE,

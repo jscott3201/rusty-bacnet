@@ -33,8 +33,8 @@
 //! Then a WriteProperty takes AI-2 out of service ([`CHANGE`]), which its
 //! six subscribers hear of, a ReadProperty of the Device's
 //! Active_COV_Subscriptions ([`READ_LIST`]) lists them, the application's
-//! next reading of AI-2 is refused, since a client's out-of-service value
-//! stands, and at [`EXPIRY_AT`] every lifetime left has run out.
+//! next reading of AI-2 is kept for its return to service (#3156) and
+//! reports nothing, and at [`EXPIRY_AT`] every lifetime left has run out.
 //!
 //! With the crate's `reporting-multiple` feature, which only a measurement
 //! build and the host test turn on (#2320), the scenario goes on once those
@@ -385,7 +385,7 @@ pub struct Summary {
     pub list: Vec<u8>,
     /// What `Reporter::update` did with AI-2's next reading once
     /// [`CHANGE`] had taken it out of service.
-    pub refused: Local,
+    pub kept: Local,
     /// What `handle` did with [`SYNC`], and the replies to
     /// [`READ_CLOCK`].
     pub clock: (Outcome, [Vec<u8>; 2]),
@@ -654,7 +654,7 @@ pub fn run(apdus: &[&[u8]; crate::objects::REQUESTS], requests: &[Request; STEPS
         fault: (Err(None), Vec::new()),
         change: Vec::new(),
         list: Vec::new(),
-        refused: Err(None),
+        kept: Err(None),
         clock: (Outcome::Unhandled, [Vec::new(), Vec::new()]),
         window: None,
         #[cfg(feature = "reporting-multiple")]
@@ -748,13 +748,13 @@ pub fn run(apdus: &[&[u8]; crate::objects::REQUESTS], requests: &[Request; STEPS
         return summary;
     };
     (summary.change, summary.list) = (change, list);
-    // Out of service, AI-2 keeps the value a client gives it: the
-    // application's next reading is refused, and reports nothing.
+    // Out of service, AI-2 keeps its Present_Value: the application's next
+    // reading waits for the return to service, and reports nothing.
     let reading = LocalValue::Real(READINGS[0]);
-    let refused = device
+    let kept = device
         .reporter
         .update(&mut device.db, ai2, reading, at(CHANGE_AT + 1));
-    summary.refused = local(refused);
+    summary.kept = local(kept);
     device.send(at(CHANGE_AT + 1), &mut summary, false);
     let synced = device.unconfirmed(SYNC, at(SYNC_AT));
     let read_at = at(SYNC_AT) + Duration::from_millis(1_500);
@@ -815,7 +815,6 @@ pub fn run(apdus: &[&[u8]; crate::objects::REQUESTS], requests: &[Request; STEPS
 /// [`run`]'s. Only host builds have it: the images compare nothing.
 #[cfg(not(target_os = "none"))]
 pub fn expected() -> Summary {
-    use bacnet_types::enums::{ErrorClass, ErrorCode};
     // SimpleACK (0x20), the invoke ID, then SubscribeCOV (5) or
     // SubscribeCOVProperty (28).
     let ack = |invoke_id: u8, service: u8| alloc::vec![0x20, invoke_id, service];
@@ -914,12 +913,8 @@ pub fn expected() -> Summary {
             list.push(0x3F);
             list
         },
-        // Out of service, AI-2 takes no reading from the application:
-        // PROPERTY, WRITE_ACCESS_DENIED.
-        refused: Err(Some(RemoteError::Error {
-            class: ErrorClass::PROPERTY,
-            code: ErrorCode::WRITE_ACCESS_DENIED,
-        })),
+        // Out of service, AI-2 takes the application's reading and keeps it.
+        kept: Ok(Applied::Written),
         // The synchronization answers nothing. ComplexACKs, invoke IDs 15
         // and 16, ReadProperty: the Device, the property, then in [3] the
         // Date, 2026-11-04 (a Wednesday), and the Time 1.5 s after 15:30

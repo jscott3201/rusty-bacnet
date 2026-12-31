@@ -192,7 +192,8 @@ pub const MAX_NUMBER_OF_STATES: u32 = 1024;
 
 /// Check a state count a client asks for, given the `current` one and
 /// `held`, the values the object keeps that name a state (Present_Value,
-/// Relinquish_Default, the commands in Priority_Array, Alarm_Values).
+/// an Input's latest state from its application, Relinquish_Default, the
+/// commands in Priority_Array, Alarm_Values).
 ///
 /// The count runs from 1 to [`MAX_NUMBER_OF_STATES`]. Clause 12.20.10 and
 /// its Multi-state Input and Output counterparts leave it to the device
@@ -563,9 +564,10 @@ macro_rules! impl_multistate {
             /// successful local change retains the State_Text prefix,
             /// truncates its tail on shrink, appends constructor-style
             /// labels on growth, and immediately re-evaluates Reliability;
-            /// the values that name a state (Present_Value, and the
-            /// commands, Relinquish_Default, Feedback_Value and Alarm_Values
-            /// of a type that has them) are not repaired. On an object
+            /// the values that name a state (Present_Value, and the state
+            /// an Input keeps from its application, the commands,
+            /// Relinquish_Default, Feedback_Value and Alarm_Values of a
+            /// type that has them) are not repaired. On an object
             /// keeping its reporting settings, a State_Text a write saved
             /// wins, and with it its count: a count outside 1 to
             /// [`MAX_NUMBER_OF_STATES`](crate::multistate::MAX_NUMBER_OF_STATES)
@@ -596,10 +598,11 @@ macro_rules! impl_multistate {
             /// write of the whole array is: 1 to
             /// [`MAX_NUMBER_OF_STATES`](crate::multistate::MAX_NUMBER_OF_STATES)
             /// labels, and no fewer than a state the object holds names
-            /// (Present_Value, and the commands, Relinquish_Default and
-            /// Alarm_Values of a type that has them), else
-            /// VALUE_OUT_OF_RANGE with nothing changed. Reliability is then
-            /// worked out again. On an object keeping its reporting
+            /// (Present_Value, and the state an Input keeps from its
+            /// application, which it returns to when back in service
+            /// (#3156), the commands, Relinquish_Default and Alarm_Values
+            /// of a type that has them), else VALUE_OUT_OF_RANGE with
+            /// nothing changed. Reliability is then worked out again. On an object keeping its reporting
             /// settings, labels its storage can't keep (one past
             /// [`MAX_KEPT_STATE_TEXT_OCTETS`](crate::multistate::MAX_KEPT_STATE_TEXT_OCTETS)
             /// octets) are RESOURCES / NO_SPACE_TO_WRITE_PROPERTY, as a

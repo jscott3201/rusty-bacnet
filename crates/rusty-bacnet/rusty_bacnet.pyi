@@ -9972,7 +9972,7 @@ class BACnetServer:
         ...
 
     # --- Analog objects ---
-    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None, storage_path: Optional[str] = None, clear_written_reporting: bool = False) -> None:
+    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float | None = None, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None, storage_path: Optional[str] = None, clear_written_reporting: bool = False) -> None:
         """The nine analog, binary and multi-state builders check each
         registration as the endpoints' builders do, in the same order
         (#2711), before anything is kept: instance 4194303 or past raises
@@ -9983,8 +9983,10 @@ class BACnetServer:
         for start and touches no ``storage_path`` file, even with
         ``clear_written_reporting=True``. ``present_value`` must
         be finite: NaN or an infinity raises BacnetProtocolError
-        VALUE_OUT_OF_RANGE. A multi-state builder takes 1 to 1024 states;
-        another count raises BacnetError.
+        VALUE_OUT_OF_RANGE. On an Analog Input it counts as a reading from
+        the application; None gives none, and Present_Value starts at 0.0.
+        A multi-state builder takes 1 to 1024 states; another count raises
+        BacnetError.
 
         ``tags``, ``profile_location`` and ``profile_name`` provision the
         optional Tags, Profile_Location and Profile_Name rows; each is served
@@ -11746,12 +11748,14 @@ class BACnetServer:
         (use ``write_property_local`` with a priority). Binary values are
         BACnet logical values after Polarity, not raw hardware/interface levels
         (a raw Binary Input state goes through ``set_physical_input_local``).
-        An object with Out_Of_Service set rejects this update to preserve
-        network simulation ownership. A Life Safety Point or Zone takes an
-        Enumerated BACnetLifeSafetyState (standard, or 256..=65535) whether or
-        not Out_Of_Service is set, since clients never write its Present_Value;
-        Tracking_Value, Silenced and Operation_Expected stay as they are. Other
-        object types are not writable through this method.
+        While Out_Of_Service is set, Present_Value stays as it is to preserve
+        network simulation ownership: an Input keeps the update, and its
+        Present_Value becomes the latest one on the return to service; a
+        Value or Loop raises WRITE_ACCESS_DENIED. A Life Safety Point or Zone
+        takes an Enumerated BACnetLifeSafetyState (standard, or 256..=65535)
+        whether or not Out_Of_Service is set, since clients never write its
+        Present_Value; Tracking_Value, Silenced and Operation_Expected stay as
+        they are. Other object types are not writable through this method.
         """
         ...
 
@@ -13750,11 +13754,12 @@ class BipEndpoint:
         range a Device can state, else ValueError."""
         ...
 
-    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
+    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float | None = None, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
         """Register an Analog Input before start.
 
-        ``present_value`` (a finite number, default 0.0) sets Present_Value
-        directly; NaN or an infinity raises BacnetProtocolError
+        ``present_value`` (a finite number) sets Present_Value directly, as
+        a reading from the application; None gives none, and Present_Value
+        starts at 0.0. NaN or an infinity raises BacnetProtocolError
         VALUE_OUT_OF_RANGE. Every point builder checks its registration as
         ``BACnetServer.add_analog_input`` says, with the same code (#2711).
 
@@ -14083,11 +14088,12 @@ class ScEndpoint:
         ValueError. The Files themselves come with protocol revision 24."""
         ...
 
-    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
+    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float | None = None, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
         """Register an Analog Input before start.
 
-        ``present_value`` (a finite number, default 0.0) sets Present_Value
-        directly; NaN or an infinity raises BacnetProtocolError
+        ``present_value`` (a finite number) sets Present_Value directly, as
+        a reading from the application; None gives none, and Present_Value
+        starts at 0.0. NaN or an infinity raises BacnetProtocolError
         VALUE_OUT_OF_RANGE. Every point builder checks its registration as
         ``BACnetServer.add_analog_input`` says, with the same code (#2711).
 
@@ -14373,11 +14379,12 @@ class MstpEndpoint:
         endpoint's own."""
         ...
 
-    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
+    def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float | None = None, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
         """Register an Analog Input before start.
 
-        ``present_value`` (a finite number, default 0.0) sets Present_Value
-        directly; NaN or an infinity raises BacnetProtocolError
+        ``present_value`` (a finite number) sets Present_Value directly, as
+        a reading from the application; None gives none, and Present_Value
+        starts at 0.0. NaN or an infinity raises BacnetProtocolError
         VALUE_OUT_OF_RANGE. Every point builder checks its registration as
         ``BACnetServer.add_analog_input`` says, with the same code (#2711).
 

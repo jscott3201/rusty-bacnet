@@ -4245,7 +4245,8 @@ Alarm_Values entry past the count is refused. State_Text written whole, at
 creation or by a later write, sets Number_Of_States to its number of labels;
 with a Number_Of_States in the same request it has to match it, and a write
 that would leave a state the object holds past the new count is refused
-with VALUE_OUT_OF_RANGE. Writing a count to State_Text at `array_index=0`
+with VALUE_OUT_OF_RANGE. A Multi-state Input out of service also holds the
+latest state its application gave it, which it returns to (#3156). Writing a count to State_Text at `array_index=0`
 resizes it the same way, adding `State n` labels when it grows.
 
 #### `delete_object(address, object_id)`
@@ -5304,6 +5305,12 @@ server.add_multistate_input(instance=1, name="Mode", number_of_states=4)
 server.add_multistate_output(instance=1, name="Speed", number_of_states=3)
 server.add_multistate_value(instance=1, name="Season", number_of_states=4)
 ```
+
+An Input's `present_value` counts as a reading from the application, which
+the Input returns to when a client puts it back in service (#3156). Leave it
+out (None, the default) when there is no reading yet: an Analog Input then
+starts at 0.0, and until the application gives a value the return to service
+keeps the one the client left.
 
 #### Builder checks
 
@@ -8068,7 +8075,8 @@ never mistaken for a logical one:
   event and COV processing see the logical value. While Out_Of_Service is set
   the state is kept but Present_Value stays the client's; the return to
   service derives Present_Value from the latest state.
-  `set_present_value_local` still takes a logical value.
+  `set_present_value_local` still takes a logical value, and out of service it
+  is kept the same way.
 - `physical_output_local(object_id)` gives the state to drive a Binary
   Output's hardware to, `True` for ON: the commanded Present_Value through
   Polarity in service, held where it was while Out_Of_Service is set.
