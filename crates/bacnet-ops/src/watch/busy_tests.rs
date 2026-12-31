@@ -240,14 +240,15 @@ const ANSWERING: u8 = 5;
 /// and else once the ask of a silent one that is out is over. So no value
 /// gets older than an interval, the lost request and one such ask.
 async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices(
-    (requests, every, most, gone, rounds): (Requests, u32, u32, u8, Range<u8>),
+    (requests, every, most, gone): (Requests, u32, u32, u8),
 ) {
     let what = format!("{requests:?}, {gone} silent");
     let site = site_every(every * SECOND, ANSWERING + gone, requests).await;
     let leases: Vec<_> = (1..=ANSWERING).map(|n| site.lease(n, 1)).collect();
     let lost = silent(&site, ANSWERING + 1..ANSWERING + 1 + gone).await;
     // At different points of the silent ones' waits.
-    for i in rounds {
+    // One case: most asks with every attempt come after the first 20 (#3323).
+    for i in 0..40 {
         let to = 1 + i % ANSWERING;
         site.device(to, |device| device.loses.next = 1);
         let from = Instant::now();
@@ -267,25 +268,20 @@ async fn no_value_gets_old_by_a_lost_answer_beside_silent_devices(
 }
 
 /// The requests, the poll interval and the oldest a value may get, both in
-/// seconds, how many devices are silent, and which of the 40 answers are lost:
-/// beside 30 devices in two halves, to share the time (#3323).
-const SILENT: [(Requests, u32, u32, u8, Range<u8>); 6] = [
-    (REQUESTS[1], 5, 15, 1, 0..40),
-    (REQUESTS[1], 5, 15, 30, 0..20),
-    (REQUESTS[1], 5, 15, 30, 20..40),
-    (REQUESTS[0], 10, 40, 1, 0..40),
-    (REQUESTS[0], 10, 40, 30, 0..20),
-    (REQUESTS[0], 10, 40, 30, 20..40),
+/// seconds, and how many devices are silent.
+const SILENT: [(Requests, u32, u32, u8); 4] = [
+    (REQUESTS[1], 5, 15, 1),
+    (REQUESTS[1], 5, 15, 30),
+    (REQUESTS[0], 10, 40, 1),
+    (REQUESTS[0], 10, 40, 30),
 ];
 
 by_case!(
     no_value_gets_old_by_a_lost_answer_beside_silent_devices in SILENT:
     three_seconds_one,
     three_seconds_thirty,
-    three_seconds_thirty_2,
     defaults_one,
     defaults_thirty,
-    defaults_thirty_2,
 );
 
 /// The same with an application that reads one of 30 silent devices without
