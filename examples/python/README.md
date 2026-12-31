@@ -24,6 +24,7 @@ accepts configured baud rates of 9600, 19200, 38400, 57600, 76800, or 115200.
 | [`cov_subscriptions.py`](cov_subscriptions.py) | COV subscription and real-time notifications |
 | [`sc_secure_connect.py`](sc_secure_connect.py) | BACnet/SC with hub, TLS, and VMAC addressing |
 | [`sc_peer_certificates.py`](sc_peer_certificates.py) | Helpers for accepted-Hub snapshots and untrusted rejected-attempt certificates on configured clients |
+| [`sc_inspect_pem.py`](sc_inspect_pem.py) | Inspecting BACnet/SC certificate, trust and key files offline, without a hub or client |
 | [`ipv6_client_server.py`](ipv6_client_server.py) | BACnet/IPv6 client and server: VMAC addressing and `resolve_vmac` |
 | [`device_management.py`](device_management.py) | DeviceCommunicationControl, CreateObject, error handling |
 | [`inventory.py`](inventory.py) | A device's points as records: `Device.inventory()` and the `Device.points()` async iterator |
@@ -50,8 +51,11 @@ python ipv6_client_server.py
 # COV example
 python cov_subscriptions.py
 
-# SC example (requires TLS certs — see comments in file)
+# SC example (requires TLS certificates and three device UUIDs; see the comments in the file)
 python sc_secure_connect.py
+
+# Offline inspection of SC credential files
+python sc_inspect_pem.py node.pem --peer-trust site-ca.pem --key node.key
 
 # Device management
 python device_management.py
