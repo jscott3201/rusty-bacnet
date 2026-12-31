@@ -23,6 +23,11 @@ impl RouterNode {
         format!("networks={:?}", self.networks)
     }
 
+    /// The number of the router's ports, of which there are at most 255.
+    pub(super) fn ports(&self) -> u8 {
+        u8::try_from(self.networks.len()).unwrap_or(u8::MAX)
+    }
+
     /// Take the port the running router parked. A start that gets this far
     /// has spent it, however the start ends, until the router's next one.
     pub(super) async fn open(&self) -> PyResult<Prebuilt<RouterApplicationPort>> {

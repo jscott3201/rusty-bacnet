@@ -71,6 +71,7 @@ impl<T: TransportPort + 'static> Node<T> {
             capacity: self.local_receive_capacity,
             is_group: &is_group,
             bip_broadcast: ingress.bip_broadcast_endpoint(),
+            attached_networks: ingress.attached_networks(),
         };
         builder.check_node(identity, self.node_device(), &link, db.as_deref_mut())
     }

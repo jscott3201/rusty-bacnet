@@ -10,7 +10,8 @@
 //! # Rows
 //!
 //! The object serves every required row of Table 12-58, plus Description and,
-//! when the application configures one, Port_Filter. Over the network:
+//! when the application configures one or the device is a router, Port_Filter.
+//! Over the network:
 //!
 //! - Recipient_List takes the same writes as a Notification Class's, capped
 //!   at [`MAX_RECIPIENT_LIST_DESTINATIONS`] destinations.
@@ -78,6 +79,7 @@ use crate::write_config::description;
 mod metadata;
 mod persistence;
 mod port_filter;
+pub(crate) mod router_ports;
 mod saving;
 mod selection;
 
@@ -111,6 +113,11 @@ pub struct NotificationForwarderObject {
     process_identifier_filter: Option<u32>,
     local_forwarding_only: bool,
     port_filter: Option<Vec<BACnetPortPermission>>,
+    /// The server's start on a router filled Port_Filter in, not the
+    /// application ([`router_ports`]).
+    port_filter_filled: bool,
+    /// The server started on a router, so Port_Filter is a required row.
+    on_a_router: bool,
     storage: Option<saving::Storage>,
     /// Kept writes taken, either list's or Description's, so a staged write
     /// can tell whether another came between.
@@ -140,6 +147,8 @@ impl NotificationForwarderObject {
             process_identifier_filter: None,
             local_forwarding_only: false,
             port_filter: None,
+            port_filter_filled: false,
+            on_a_router: false,
             storage: None,
             kept_writes: 0,
             recipient_list_written: false,
@@ -272,9 +281,15 @@ impl NotificationForwarderObject {
 
     /// Serve Port_Filter with one element per network port, or `None` to
     /// leave the property out, as a device that does not route may
-    /// (Clause 12.51.11). The server receives through one port, Port_ID 0.
+    /// (Clause 12.51.11). Such a device receives through one port, Port_ID 0.
+    ///
+    /// On a router leave it out too: when its server or node starts, the
+    /// forwarder gets one element for each of the router's ports, all
+    /// enabled. Port IDs count from 1 in port order. A list set here has to
+    /// name each of them once, in any order, or the start is refused.
     pub fn set_port_filter(&mut self, ports: Option<Vec<BACnetPortPermission>>) {
         self.port_filter = ports;
+        self.port_filter_filled = false;
     }
 
     /// The Port_Filter elements, when the property is served.

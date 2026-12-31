@@ -193,7 +193,9 @@ impl Prepare {
     /// request settings, `max_apdu`, the revision and the registered port
     /// against the link, the source Audit bindings), in
     /// [`StartPlan::take`] (the Audit configuration against the objects),
-    /// and in [`check_server`] (the server's settings). What could not work
+    /// in [`check_server`] (the server's settings), and in
+    /// [`TakenStart::check_forwarder_ports`] (a Notification Forwarder's
+    /// Port_Filter against the router's ports). What could not work
     /// with the node's source Audit Reporter was refused by its own call on
     /// the server. The Rust node checks them
     /// all again. Its checks of the database find nothing more: each `add_*`
@@ -228,6 +230,9 @@ impl Prepare {
                     taken.builder(bacnet_server::server::BACnetServer::generic_builder())?;
                 let own = device_objects(device, &taken)?;
                 check_server(&config, device, &builder).map_err(to_py_err)?;
+                taken
+                    .check_forwarder_ports(config.link.router_ports())
+                    .map_err(to_py_err)?;
                 // Only a start that passed these checks points
                 // after_reinitialize at its event loop; a running node's
                 // second start, or `async with`, never gets here.
@@ -313,6 +318,8 @@ fn check_server(
         // has: that node's start asks its link before it binds.
         is_group: &|_| false,
         bip_broadcast: None,
+        // Read only with a database, which this check has none of.
+        attached_networks: &[],
     };
     builder.check_node(&device.identity, node, &link, None)
 }

@@ -42,8 +42,10 @@
 //!    to its end on its task, the outputs are released, and the database
 //!    goes with the start.
 //! 4. **Assemble** ([`BACnetServer::assemble`], no wait, no early return).
-//!    The request limiters keep the start's identity. The BACnet/SC port
-//!    gate takes what phase 3 left it. The database is shared
+//!    The request limiters keep the start's identity. On a router, a
+//!    Notification Forwarder left without a Port_Filter gets one for the
+//!    router's ports, which phase 1 checked the others against. The
+//!    BACnet/SC port gate takes what phase 3 left it. The database is shared
 //!    ([`StartedOutputs::share`]); nothing after this can refuse, so nothing
 //!    can hand it back. Then the server's handles; the network-number task;
 //!    the target Audit owner set on the request set, before any request task
@@ -81,7 +83,7 @@ use super::super::server_seat::{Apdus, Seated};
 use super::start_outputs::StartedOutputs;
 use super::*;
 use bacnet_endpoint_core::host::{ClientCopies, SeatNumber, ServerDcc};
-use bacnet_objects::host::HostedDatabase;
+use bacnet_objects::host::{ForwarderPorts, HostedDatabase};
 
 /// What [`BACnetServer::prepare`] hands the link's start: the link, the
 /// checked settings, the Audit routes, the shared config and clocks, and the
@@ -234,6 +236,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // later does not rebind it.
         let device_instance = Some(config.device.instance());
         let (discovery_limiter, time_sync_limiter) = request_limiters(&config, device_instance);
+        // Now that nothing can refuse the start: one that is refused leaves
+        // the forwarders as they were (#3379).
+        let ports = settings::router_ports(network.transport().attached_networks());
+        outputs.db().set_forwarder_ports(ports);
         // Served from here: no refusal is left that hands the database
         // back (#2846).
         let serving = Some(outputs.db().serve());

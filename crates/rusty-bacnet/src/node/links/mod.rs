@@ -180,6 +180,15 @@ impl NodeLink {
         }
     }
 
+    /// How many ports the router has that the node runs on; 0 on a link of
+    /// its own.
+    pub(crate) fn router_ports(&self) -> u8 {
+        match self {
+            Self::Router(link) => link.ports(),
+            Self::Bip(_) | Self::Ipv6(_) | Self::Sc(_) | Self::Mstp(_) => 0,
+        }
+    }
+
     /// The largest APDU the link can receive, which the identity's is
     /// resolved against.
     pub(crate) fn capacity(&self, instance: u32) -> u16 {

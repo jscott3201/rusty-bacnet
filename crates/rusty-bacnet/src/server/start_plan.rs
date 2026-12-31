@@ -256,6 +256,11 @@ impl TakenStart {
         }
     }
 
+    /// See [`StartClaim::check_forwarder_ports`].
+    pub(crate) fn check_forwarder_ports(&self, ports: u8) -> Result<(), Error> {
+        self.claim.check_forwarder_ports(ports)
+    }
+
     /// The database the start serves: see [`StartClaim::fill_database`].
     pub(crate) fn fill_database(
         &mut self,
