@@ -3634,7 +3634,7 @@ let serial = TokioSerialPort::open(&config)?;
 // Wrap with GPIO direction control: gpiochip0, line 18, active-high, and
 // the line's baud rate, which times frames whose end the port can't
 // confirm. It must be the rate the port was opened at; nothing checks
-// that yet (#2989).
+// that yet (#2990).
 let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, config.baud_rate)?;
 
 // Or with an additional guard interval after drain (microseconds):
@@ -3657,7 +3657,7 @@ The `GpioDirectionPort` wrapper:
 
 The baud rate must be one the MS/TP transport accepts, or the constructors
 return `Error::InvalidConfig` before requesting the GPIO line. It must also
-be the rate the inner port was opened at, which nothing checks yet (#2989):
+be the rate the inner port was opened at, which nothing checks yet (#2990):
 a rate above the port's shortens the time limit and can cut long frames
 short. Unix `TokioSerialPort` uses the native serial backend's
 `tcdrain`-backed synchronous flush on a blocking worker, keeping the stream alive
@@ -5336,7 +5336,11 @@ router.stop().await?;
   revision that one of them can't is refused before the node runs, and the
   database comes back with the error.
 - Give the identity one Network Port per router port, each with that port's
-  network number.
+  network number. The object's instance is the port's Port ID, not its network
+  number (Clause 12.56.1): one more than the port's place in the `ports` the
+  router was started with, so 1 for the first. After a start, `router.ports()`
+  gives each port's place as `RouterPortInfo::index()`, beside its network
+  number.
 - Source Audit bindings name a Device by its network and address there, with
   `NodeBuilder::source_audit_routed_device_binding`. A link address names no
   one station on the port, so `NodeBuilder::source_audit_device_binding` is
@@ -5581,14 +5585,19 @@ trait BACnetObject {
     fn write_property(&mut self, property: PropertyIdentifier, array_index: Option<u32>,
         value: PropertyValue, priority: Option<u8>) -> Result<(), Error>;
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]>;
-    // ...then `write_property_from` and the capability accessors, all
-    // defaulted.
+    // ...then, all defaulted: `write_property_from`, `check_claim` and
+    // `tell_claim`, `event_standing`, `holds_storage_lock` (with the
+    // `durable-writes` feature) and the capability accessors.
 }
 ```
 
 That is the whole surface a custom object implements (#2179): its identity,
 its reads and writes, and its property rows, plus a capability accessor for
-each optional behaviour it has ([Capabilities](#capabilities)). Answers that
+each optional behaviour it has ([Capabilities](#capabilities)). The other
+defaulted methods suit an object as they are: it takes every
+Protocol_Revision its device claims (`check_claim`, `tell_claim`), is read by
+every event summary request (`event_standing`) and holds no storage lock.
+Answers that
 belong to the object type rather than to an instance aren't trait methods:
 whether CreateObject builds a type, what it takes only at creation, and
 whether DeleteObject removes it ([Creation and deletion](#creation-and-deletion)).
@@ -6547,8 +6556,10 @@ home. A method on a capability trait is reached through its accessor, as in
 `object.cov().and_then(|cov| cov.cov_increment())`, and a call on a concrete
 type needs the capability trait in scope. `property_metadata` has no default
 any more (#2181). `is_createable` went too: createability is
-`ObjectTypeRegistry::creates(object_type)` (#2172). Accessors marked hidden
-lend `#[doc(hidden)]` capabilities that aren't public API yet.
+`ObjectTypeRegistry::creates(object_type)` (#2172). A capability marked
+"the stack's own" serves the built-in types and the bundled server: its trait
+is in `bacnet_objects::host` since 0.17 (#2929), outside semver, and a custom
+object leaves the accessor's default.
 
 **Time and clocks: `Timed`, lent by `timed()` (#2220)**
 
@@ -6615,7 +6626,7 @@ The index gates, the list services and ReadRange answer from those rows,
 and a whole write of the list reaches `write_property` as a
 `PropertyValue::List`.
 
-**Staging and command runs: hidden `StagingSource` and `CommandRunner` (#2232)**
+**Staging and command runs: the stack's own `StagingSource` and `CommandRunner` (#2232)**
 
 | 0.15 method | In 0.16 |
 |---|---|
@@ -6628,7 +6639,7 @@ and a whole write of the list reaches `write_property` as a
 |---|---|
 | `set_present_value_internal`, `set_present_value_from_internal`, `set_tracking_value_internal`, `set_controlled_variable_value_internal`, `add_averaging_sample_internal`, `report_access_input_internal` | `LocalInput::apply_local_input(LocalInputValue::..)`, lent by `local_input()`; one enum variant per input |
 | `supports_access_event_batch_internal` | `access_events().is_some()` |
-| `record_access_event_batch_internal` | hidden `AccessEvents::record_access_event_batch`, lent by `access_events()` |
+| `record_access_event_batch_internal` | the stack's own `AccessEvents::record_access_event_batch`, lent by `access_events()` |
 | `apply_life_safety_operation` | `LifeSafety::apply_life_safety_operation`, lent by `life_safety()` |
 | `set_life_safety_operation_expected_internal` | `LifeSafety::set_life_safety_operation_expected` |
 
@@ -6645,7 +6656,7 @@ and a whole write of the list reaches `write_property` as a
 
 | 0.15 method | In 0.16 |
 |---|---|
-| `enrollment_eval_state_internal`, `set_enrollment_eval_state_internal`, `enrollment_eval_source_internal`, `set_enrollment_eval_source_internal`, `commit_event_enrollment_reliability_internal` | hidden `EnrollmentEval`: `eval_state`, `set_eval_state`, `eval_source`, `set_eval_source`, `commit_reliability`, lent by `enrollment_eval()` and `enrollment_eval_mut()` |
+| `enrollment_eval_state_internal`, `set_enrollment_eval_state_internal`, `enrollment_eval_source_internal`, `set_enrollment_eval_source_internal`, `commit_event_enrollment_reliability_internal` | the stack's own `EnrollmentEval`: `eval_state`, `set_eval_state`, `eval_source`, `set_eval_source`, `commit_reliability`, lent by `enrollment_eval()` and `enrollment_eval_mut()` |
 | `set_event_state_internal`, `set_acked_transitions_internal` | removed; seed an Event Enrollment's Event_State with its own `set_event_state` |
 | `evaluate_reliability_internal`, `reliability_evaluation_inhibited_internal`, `set_reliability_internal` | `ReliabilityEval` methods without `_internal`, lent by `reliability_eval()` |
 
@@ -6654,27 +6665,27 @@ and a whole write of the list reaches `write_property` as a
 | 0.15 method | In 0.16 |
 |---|---|
 | `tick_schedule`, `take_owed_schedule_writes`, `complete_schedule_write`, `retry_refusals_naming` | `ScheduleRunner` methods of the same names, lent by `schedule_runner()` |
-| `calendar_state_internal` | hidden `CalendarState::state_on`, lent by `calendar_state()` |
+| `calendar_state_internal` | the stack's own `CalendarState::state_on`, lent by `calendar_state()` |
 
 **Logs and files (#2254)**
 
 | 0.15 method | In 0.16 |
 |---|---|
 | `file_storage_internal`, `file_storage_internal_mut` | `file_storage()` and `file_storage_mut()`, same `FileStorage` |
-| `file_configuration_internal`, `file_configuration_internal_mut` | hidden `file_configuration()` and `file_configuration_mut()` |
-| `log_buffer_internal`, `log_record_identities_internal`, `refresh_log_window_internal` | hidden `LogBuffer`: `buffer_records`, `record_identities`, `refresh_window`, lent by `log_buffer()` and `log_buffer_mut()` |
-| `add_trend_record`, `add_trend_multiple_record`, `add_event_log_record` | the built-in log's own `add_record`; a custom log implements the hidden `LogBuffer` methods of the same names |
+| `file_configuration_internal`, `file_configuration_internal_mut` | `file_configuration()` and `file_configuration_mut()`, which lend `FileConfiguration` |
+| `log_buffer_internal`, `log_record_identities_internal`, `refresh_log_window_internal` | `LogBuffer`: `buffer_records`, `record_identities`, `refresh_window`, lent by `log_buffer()` and `log_buffer_mut()` |
+| `add_trend_record`, `add_trend_multiple_record`, `add_event_log_record` | the built-in log's own `add_record`; a custom log implements the `LogBuffer` methods of the same names |
 | `log_collecting_internal`, `logs_received_event_notifications_internal` | removed: the database asks the built-in Trend Log and Event Log directly |
 
 **Audit, Averaging and Pulse Converter (#2261)**
 
 | 0.15 method | In 0.16 |
 |---|---|
-| `audit_log_storage_internal`, `audit_log_forwarding_internal`, `set_audit_log_parent_internal`, `audit_log_notification_sink_internal` | hidden `AuditLog`: `storage`, `forwarding`, `set_parent`, `notification_sink`, lent by `audit_log()` and `audit_log_mut()` |
-| `audit_object_policy_internal`, `audit_policy_authority_internal` | hidden `AuditPolicy`: `object_policy` and `policy_authority`, lent by `audit_policy()` and `audit_policy_mut()` |
+| `audit_log_storage_internal`, `audit_log_forwarding_internal`, `set_audit_log_parent_internal`, `audit_log_notification_sink_internal` | `AuditLog`: `storage`, `set_parent`, `notification_sink`, lent by `audit_log()` and `audit_log_mut()`; forwarding is the stack's own `audit_log_forwarding()`, which only the built-in Audit Log lends |
+| `audit_object_policy_internal`, `audit_policy_authority_internal` | the stack's own `AuditPolicy`: `object_policy` and `policy_authority`, lent by `audit_policy()` and `audit_policy_mut()` |
 | `audit_reporter_internal`, `audit_reporter_authority_internal` | `audit_reporter()` and `audit_reporter_mut()` |
 | `configure_audit_reporter_internal` | `AuditReporterAuthority::configure`, through `audit_reporter_mut()` |
-| `take_due_averaging_sample_internal` | hidden `Timed::take_due_sample` |
+| `take_due_averaging_sample_internal` | the stack's own `Timed::take_due_sample` |
 | `input_reference_internal`, `set_input_usable_internal`, `take_input_reading_internal` | removed: the database judges and counts the built-in Pulse Converter only |
 
 **COV reporting: `CovReporting`, lent by `cov()` (#2270)**
@@ -6686,7 +6697,7 @@ and a whole write of the list reaches `write_property` as a
 | `supports_cov_property`, `cov_increment`, `cov_reported_properties` | `CovReporting` methods of the same names; `cov_reported_properties` returns `None` for the type's standard list |
 | `set_overridden` | removed: an object computes OVERRIDDEN when it reads Status_Flags |
 
-**Creation and deletion: the type table (this release)**
+**Creation and deletion: the type table (#2171, #2172)**
 
 | 0.15 method | In 0.16 |
 |---|---|
@@ -8005,16 +8016,20 @@ a write can be refused:
 - **Logging_Type** is POLLED or TRIGGERED, through
   `set_logging_type(LoggingType)` as over the wire. A Trend Log Multiple
   never logs by COV, so COV and any other value are PROPERTY /
-  VALUE_OUT_OF_RANGE (Clause 12.30.12). A Trend Log could, but this stack has
-  no COV acquisition yet (#1480), so it refuses COV rather than serve a mode
-  it doesn't carry out: COV and any other value are PROPERTY /
+  VALUE_OUT_OF_RANGE (Clause 12.30.12). A Trend Log takes COV too (#1480),
+  which sets Log_Interval to 0; any other value is PROPERTY /
   OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED, the answer Clause 12.25.26 gives for a
-  value the object doesn't support. POLLED with a zero Log_Interval sets
+  value the object doesn't support. A COV log records a property of its own
+  device, with the monitored object's Status_Flags, once at first and then
+  whenever the server's COV notifications would report a change, measured by
+  Client_COV_Increment when that isn't NULL. The poller looks on every pass and
+  makes no subscription; a reference to another device logs its failure.
+  POLLED with a zero Log_Interval sets
   `trend::DEFAULT_LOG_INTERVAL` (6000 hundredths, one minute); TRIGGERED sets
   Log_Interval to 0 and makes it read-only, so a write or
   `set_log_interval` then is WRITE_ACCESS_DENIED. On a POLLED Trend Log, a
-  nonzero Log_Interval written to 0 is the older way to ask for COV logging
-  (Clause 12.25.9) and gets the same OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED; a
+  nonzero Log_Interval written to 0 turns on COV logging, and a nonzero one
+  written to a COV log makes it poll at that interval (Clause 12.25.9); a
   Trend Log Multiple just stops polling at 0.
 - **Trigger** written TRUE (or `trigger()`) asks a TRIGGERED log for one
   acquisition; it reads TRUE until the poller's record is accepted, and a
@@ -8354,7 +8369,7 @@ installed with `ObjectDatabase::with_object_adapter` isn't consulted, so a
 wrapped COV Trend Log keeps no Enable or window gate and no baseline restart,
 and a wrapped Event Log takes no received notifications.
 `TrendLogObject::set_logging_type` returns `Result`, as Trend Log
-Multiple's does. Only POLLED and TRIGGERED logs are polled. Complete log-family
+Multiple's does. Complete log-family
 conformance is not claimed.
 
 #### Audit Reporter configuration and send delay
@@ -8362,7 +8377,7 @@ conformance is not claimed.
 Trusted local configuration through `dyn BACnetObject` uses one atomic
 contract, `audit_reporter_mut()` and then
 `AuditReporterAuthority::configure(level, operations, confirmed, selectors,
-priorities, maximum_send_delay)` (the hidden
+priorities, maximum_send_delay)` (the
 `configure_audit_reporter_internal` hook before #2179). A wrapper around a
 Reporter lends the Reporter's own authority, so it can't intercept a
 configuration; the endpoint's source Reporter adapter marks the authority
@@ -8940,7 +8955,7 @@ fallible result handling:
 ```rust
 use bacnet_objects::staging::{StagingConfig, StagingObject};
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
-use bacnet_types::enums::ObjectType;
+use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::primitives::ObjectIdentifier;
 
 let target = BACnetDeviceObjectReference {
@@ -8953,7 +8968,7 @@ let staging = StagingObject::new(
     StagingConfig {
         present_value: 5.0,
         min_present_value: 0.0,
-        units: 62,
+        units: EngineeringUnits::DEGREES_CELSIUS,
         priority_for_writing: 8,
         stages: vec![
             BACnetStageLimitValue {
@@ -9360,7 +9375,11 @@ The colour properties use their standard identifiers: `DEFAULT_COLOR` is
 (#887). Identifiers 508 to 511 are the Network Port properties
 `ADDITIONAL_REFERENCE_PORTS`, `CERTIFICATE_SIGNING_REQUEST_FILE`,
 `COMMAND_VALIDATION_RESULT` and `ISSUER_CERTIFICATE_FILES` (Addendum
-135-2020cc); no object serves them yet.
+135-2020cc). A Network Port serves the last three when its database claims
+protocol revision 24 or later: the command's result on
+[a port whose changes wait](#validating-and-discarding-pending-changes), and
+the two certificate file rows on a BACnet/SC port. No object serves
+`ADDITIONAL_REFERENCE_PORTS`.
 
 A Channel passes each value written to its Present_Value on to its members
 (Clause 12.53, #1151). Give it the members with `ChannelObject::set_members`,
@@ -17167,7 +17186,8 @@ behind. Add a `bacnet-tool` dependency and change the paths:
 | `bacnet_ops::destination` | private to `bacnet-cli`, its only user |
 
 `bacnet-ops` itself gains three public items the moved code reads:
-`client::rpm_rows`, `format::timestamp_text` and `format::alarms::cell`.
+`raw::rpm_rows` (`client::rpm_rows` in 0.16), `format::timestamp_text` and
+`format::alarms::cell`.
 `bacnet_ops::decode` stays where it was: the frame summaries
 (`decode::frame`), the field trees (`decode::tree`: `Field`, `decode_tree`,
 `decode_npdu_tree`, `decode_apdu_tree`, which the Python bindings use too,
@@ -17395,7 +17415,7 @@ let serial = TokioSerialPort::open(&SerialConfig {
 })?;
 
 // Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high, at the
-// port's 76800 baud (unchecked until #2989)
+// port's 76800 baud (unchecked until #2990)
 let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, 76800)?;
 let config = MstpConfig {
     this_station: 1,
@@ -18440,9 +18460,10 @@ What a caller sees differently:
 - A routed request whose router is the link's broadcast or a group address
   is refused before anything is sent, as the narrow requester refused it
   (#2722); so is one whose station's MAC is its network's broadcast (#2709).
-- Not yet as the narrow requester had it: a Complex-ACK naming
-  WriteProperty ends a write as success, where the narrow requester ignored
-  it (#2721).
+- A Complex-ACK naming WriteProperty ends a write with
+  `Error::UnexpectedAck`, where the narrow requester ignored it (#2721).
+  `ClientConfig::accept_complex_ack_for_simple_services` takes it as success
+  instead.
 
 ### Bounded endpoint source READ reporting
 
