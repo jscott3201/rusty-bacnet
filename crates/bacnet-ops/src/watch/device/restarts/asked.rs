@@ -195,6 +195,7 @@ impl Answers {
     /// the hour. A cue still has it read at its pace, as the device may only
     /// have been away.
     pub(super) fn not_there(&mut self, instance: u32) {
+        self.lost = 0;
         self.lacks(instance, false);
     }
 

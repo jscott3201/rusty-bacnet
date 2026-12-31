@@ -143,3 +143,48 @@ async fn a_device_that_was_away_for_the_first_reading_is_read_for_a_cue() {
     drop(told);
     bench.stop().await;
 }
+
+/// "No such Device object" is an answer, and ends a row of losses as "no such
+/// property" does. The table is wrong, the first read is lost, and the next has
+/// that answer. The device says which it is, and the first read of its own time
+/// is lost too. That is one loss, which has it read again after the wait, and
+/// not the second in a row, which would leave the time out for an hour: each of
+/// the three restarts it announces then is told.
+#[tokio::test(start_paused = true)]
+async fn an_instance_that_is_not_there_ends_a_row_of_losses() {
+    let no_property = Failure::Error(ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY);
+    for no in [Failure::UNKNOWN_OBJECT, no_property] {
+        let unit = booted(1).with(|unit| {
+            (unit.unnamed, unit.steady) = (true, true);
+            unit.time_alone = Timed::Fails(no);
+        });
+        let bench = Bench::start(vec![unit], Some(OTHER), polls()).await;
+        let from = Instant::now();
+        let lose_next = |bench: &Bench| {
+            let mut lose = true;
+            bench.meets(move |_, asks| !(asks.is_time() && std::mem::take(&mut lose)));
+        };
+        lose_next(&bench);
+        let mut told = Told::new(&bench, By::Address, 2);
+        told.after(600).await;
+        are_about(&alone(&bench, from), &[10, 71], "the other's");
+        bench.world(|world| world.unit(N).time_alone = Timed::Takes);
+        bench.announce(N);
+        told.after(100).await;
+        lose_next(&bench);
+        bench.announce(N);
+        told.after(300).await;
+        let lost = bench.sent(from).iter().filter(|went| went.lost).count();
+        assert_eq!(lost, 2, "a read of each instance");
+        // The first within the wait that the lost read left, the others at once.
+        for (count, within) in [(1, 300), (2, 12), (3, 12)] {
+            bench.world(restart);
+            bench.announce(N);
+            told.after(within).await;
+            told.all_told(2, count);
+            told.after(600 - within).await;
+        }
+        drop(told);
+        bench.stop().await;
+    }
+}
