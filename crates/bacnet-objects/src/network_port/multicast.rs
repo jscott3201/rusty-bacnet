@@ -53,7 +53,7 @@ impl Multicast {
         self.pending.is_some()
     }
 
-    /// Drop the written group: the mode or owner changed.
+    /// Drop the written group: the mode or owner changed, or a peer asked.
     pub(super) fn clear_pending(&mut self) {
         self.pending = None;
     }

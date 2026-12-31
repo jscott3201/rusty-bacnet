@@ -419,10 +419,14 @@ impl core::fmt::Debug for ScPortAtStart {
 impl NetworkPortObject {
     /// `object` as the built-in BACnet/SC port it is, if it is one.
     pub(crate) fn builtin_sc<'a>(object: &'a (dyn BACnetObject + 'static)) -> Option<&'a Self> {
+        Self::builtin(object).filter(|port| port.is_sc())
+    }
+
+    /// `object` as the built-in Network Port it is, if it is one.
+    pub(crate) fn builtin<'a>(object: &'a (dyn BACnetObject + 'static)) -> Option<&'a Self> {
         object
             .as_stored_any(crate::traits::ObjectStorageAccess(()))
             .downcast_ref::<Self>()
-            .filter(|port| port.is_sc())
     }
 
     /// This BACnet/SC port as a start finds it in a database claiming

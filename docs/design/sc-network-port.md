@@ -1303,7 +1303,8 @@ amends it (and as ci amends it again from claim 27):
 | VALIDATE_CHANGES | Supported. Runs the checks of §6.5 step 3 on the pending values without activating, writes Command_Validation_Result, and returns Command to IDLE before the reply. Accepted while Changes_Pending is TRUE. |
 | IDLE | PROPERTY / VALUE_OUT_OF_RANGE |
 | A value that belongs to another network type (RENEW_FD_REGISTRATION, RESTART_SUBORDINATE_DISCOVERY, RENEW_DHCP, DISCONNECT) | PROPERTY / VALUE_OUT_OF_RANGE, as each value's entry asks |
-| DISCARD_CHANGES, RESTART_AUTONEGOTIATION, RESTART_PORT, GENERATE_CSR_FILE, proprietary values | PROPERTY / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED |
+| DISCARD_CHANGES, RESTART_AUTONEGOTIATION, RESTART_PORT, GENERATE_CSR_FILE | PROPERTY / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED |
+| A number the revision gives no meaning, proprietary values included | PROPERTY / VALUE_OUT_OF_RANGE (#3014; this note first had the row above) |
 | Any write while Command is not IDLE | OBJECT / BUSY; validation finishes under the guard before the reply, so a peer never sees it in practice |
 
 Writes of Command go through `authorize_mutation` and the decision of

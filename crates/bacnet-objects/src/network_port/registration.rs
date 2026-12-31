@@ -62,6 +62,7 @@ impl NetworkPortObject {
             NetworkNumber::configured(config.network_number()).expect("validated Network Number");
         self.mode = bip_mode::LiveMode::Normal;
         self.pending = Default::default();
+        self.commands.validation = None;
         self.multicast = Default::default();
         self.activation = false;
         self.binding = Arc::downgrade(lease);
@@ -90,6 +91,7 @@ impl NetworkPortObject {
         self.apdu_length = reserved.apdu_length;
         self.mode = bip_mode::LiveMode::Normal;
         self.pending = Default::default();
+        self.commands.validation = None;
         self.multicast = Default::default();
         self.activation = false;
     }
@@ -127,6 +129,7 @@ impl NetworkPortObject {
         self.ip = Some(config);
         self.mode = mode;
         self.pending = Default::default();
+        self.commands.validation = None;
         self.multicast.clear_pending();
         Ok(())
     }

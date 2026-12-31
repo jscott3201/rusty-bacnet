@@ -535,6 +535,9 @@ async fn a_granted_peer_validates_through_command() {
         ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
     );
     assert_eq!(site.command(Command::RESTART_PORT).await, Some(unsupported));
+    // A number the revision gives no meaning is no unsupported command.
+    let unknown = site.command(Command::from_raw(700)).await;
+    assert_eq!(unknown, Some(out_of_range));
     let wrong_type = site.write(PropertyIdentifier::COMMAND, off()).await;
     assert_eq!(
         wrong_type,
