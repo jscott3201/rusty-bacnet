@@ -4596,7 +4596,12 @@ makes the local receiver an `AdmissionReceiver` with queue snapshots and a
 per-source quota, `control_policy()` and `control_authorizer()` set the RB-09
 gate for routing controls, and `network_control_receiver()` adds the receiver
 described below (`network_control_receiver_with_admission()` for a tracked
-one). The start returns a `StartedRouter` holding the router, the
+one). Four more are off unless asked for: `congestion(Congestion)` announces
+Router-Busy for a port whose send queue stays full (#1697),
+`next_hop_rejects()` lets a reject change a learned route only when it came
+from that route's next router (#1698), `duplicates(Duplicates)` drops repeats
+that come round a loop (#1698, #1810), and `remote_table_updates()` is
+described below. The start returns a `StartedRouter` holding the router, the
 local APDU receiver and, when asked for, the network-control receiver.
 
 A port is `RouterPort::new(transport, network_number)`. To let each SC hub
@@ -4781,8 +4786,9 @@ let options = RouterOptions::new()
 
 The router stays `Permissive` unless a policy is configured, so routers that
 announce themselves as the standard expects keep working by default.
-Advertisements circulating in a looped topology are a separate problem, tracked
-in #1810. A relayed Who-Is-Router-To-Network keeps the requester's SNET/SADR, or
+Advertisements that circulate in a looped topology are a separate problem:
+`RouterOptions::duplicates(Duplicates)` drops their repeats, and is off unless
+set (#1810). A relayed Who-Is-Router-To-Network keeps the requester's SNET/SADR, or
 gains the arrival network and sender when it had none (Clause 6.6.3.2), pinned
 by `envelope_discovery_tests`.
 
@@ -5555,11 +5561,13 @@ save writer's own thread (saves run inline on the caller's thread), the
 wall-clock expiry of staged writes and tracing. Hosted builds that turn
 default features off pick `features = ["std"]`.
 
-Two features compile capabilities out of such a build (#2215). With one
+Three features compile capabilities out of such a build (#2215). With one
 off, the built-in objects answer `None` from that capability's accessors, as
 an object without the behaviour does, and the code only those accessors
-reach drops out of a firmware image. `std` turns both on; `alloc` alone has
-neither.
+reach drops out of a firmware image. `std` turns all three on; `alloc` alone
+has none. The third, `zone-writes` (#2395), carries a peer's write of the
+Device's UTC_Offset and Daylight_Savings_Status through a clock that takes it;
+with it off both stay read-only. The other two:
 
 | Feature | Accessors | Drops |
 | --- | --- | --- |
@@ -12356,8 +12364,8 @@ the old one until they restart, standalone clients under this rule among
 them. Until then the client hears two numbers in each window, keeps the
 number it held and counts the disagreement. Restart those nodes; servers
 and endpoints with a registered Network Port configured with the number
-never answer with a stale one. The standalone client has no setting for
-its own number.
+never answer with a stale one. A standalone client can be given its number
+with `NetworkNumberSource::Given`, described above; it then learns none.
 
 Another: a router that, against Clause 6.6.3.2, lists the network of the
 port a router query came in on keeps the client from taking that number,
