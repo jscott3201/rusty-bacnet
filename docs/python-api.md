@@ -6131,8 +6131,7 @@ the configured text, or none when the entry is empty. An Alert Enrollment
 serves them as well, with Event_Message_Texts (#1865); the server doesn't
 send alerts yet, so its rows only hold what is written.
 
-An Audit Log's `storage_path` is application-owned and produces two sibling
-snapshot files with `.slot0` and `.slot1` suffixes. Reuse the same path when
+An Audit Log's `storage_path` is application-owned. Reuse the same path when
 reopening that Audit Log; the server does not infer a global or
 working-directory location.
 
@@ -6321,8 +6320,8 @@ production. `Member_Of` identifies the intended parent; AuditNotification has no
 target-log parameter, so the receiving Device's sink selection decides which log
 actually receives it. Configure that sink consistently and use an **acyclic hierarchy**.
 
-With a parent configured, local/property reads expose `Member_Of` as the existing
-context-tagged `PropertyValue.application_data` bytes, `Delete_On_Forward` as false,
+With a parent configured, local/property reads expose `Member_Of` as a `tagged`
+value holding the reference's context-tagged octets, `Delete_On_Forward` as false,
 `Issue_Confirmed_Notifications` as true, and `Reliability`; these properties remain
 read-only over BACnet. An unresolved binding or local-address alias retains the
 Rust `CONFIGURATION_ERROR` / no-forward behavior. Delivery failure never rolls back
@@ -7415,9 +7414,9 @@ Access_Event_Tag, Access_Event_Time, Access_Event_Credential and
 Access_Event_Authentication_Factor on an Access Point; Update_Time on a
 Credential Data Input; and Requested_Shed_Level, Start_Time, Shed_Duration
 and Duty_Window on a Load Control. A Load Control runs a client's shed
-request on the Device clock (#2464), but the binding has no route yet for
-the application that sheds the loads, so a request runs SHED_NON_COMPLIANT
-from its Start_Time to its end. While a door's Out_Of_Service is TRUE,
+request on the Device clock (#2464), through the application's `shed`
+callable; without one the request runs SHED_NON_COMPLIANT from its Start_Time
+to its end (see [Building Control](#building-control)). While a door's Out_Of_Service is TRUE,
 clients can write its Door_Status, Lock_Status and Door_Alarm_State to simulate it (Table 12-30
 footnote 1); returning it to service brings back the door's own values. A
 door's Secured_Status follows its command, Door_Status and Lock_Status,
@@ -8711,7 +8710,7 @@ except OSError as e:
 `BacnetStateError` derives from both `BacnetError` and `RuntimeError`, so `except RuntimeError` and `except BacnetError` around a call both catch it. The bindings' own lifecycle checks raise it as the Rust stack's do (#2819), with the messages they always gave (`"client not started — use 'async with'"`, `"server not started"`, `"router not started or already closing"` and the rest). They raised a plain `RuntimeError` before, so `except RuntimeError` is unaffected, but `except BacnetError` now catches them too: a loop that retries on `BacnetError` should let `BacnetStateError` through (or retry only its `"not_connected"`, a link waiting for its hub), or it retries a client that isn't running forever.
 
 - `"not_running"`: a client, server, node, router or hub called before its start, or after its stop (each starts again from there);
-- `"already_started"`: a second start, or what only a component not started yet takes: adding objects or configuring a server once its start has begun. A server's `add_device_binding`, `configure_audit_reporters`, `configure_audit_recipient` and `configure_audit_log_parent` stay refused after its stop too, since its first start consumed that configuration: a stopped server answers `"not_running"` to `local_address()` but `"already_started"` to those;
+- `"already_started"`: a second start, or what only a component not started yet takes: adding objects or configuring a server once its start has begun. After its stop a server takes both again, for its next start (see [Audit configuration across runs](#audit-configuration-across-runs));
 - `"stopping"`: a stop under way, or a stop that failed and awaits another `stop()`: a client called while its `stop()` runs or after one that failed (until a `stop()` succeeds), a router a `close()` was asked of;
 - `"closed"`: a `routing_table()` query whose client stopped under it, a router whose cleanup failed, or whose `BACnetRouter` is gone, for a stack still on it.
 
