@@ -44,6 +44,9 @@ pub enum OriginateFailure {
     /// For a global broadcast this means at least one port is down, the
     /// first in port order being named: the copies of the ports whose queues
     /// had room were queued and are sent.
+    ///
+    /// Once none of the router's ports is left, every send fails as
+    /// [`Stopped`](Self::Stopped) instead, though no one stopped it.
     PortDown {
         /// The port's network number.
         network: u16,
@@ -51,6 +54,9 @@ pub enum OriginateFailure {
     /// The router has stopped, or is stopping: a stop closes every port's
     /// queue before its dispatch ends (#2865). A global broadcast may have
     /// left by the ports whose queues were still open.
+    ///
+    /// A router with none of its ports left fails every send this way too,
+    /// though no one stopped it: it has nothing left to send on.
     Stopped,
 }
 

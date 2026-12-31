@@ -117,8 +117,11 @@ impl Outputs {
     ///
     /// Read it only after finding the queue closed. A stop sets the signal
     /// first and a sender lets its queue go on seeing it, so a queue that a
-    /// stop closed always reads as stopping. It takes the watch's lock,
-    /// which a send on an open queue never does.
+    /// stop closed always reads as stopping, unless the runtime itself is
+    /// torn down under a live handle: some sends then say
+    /// [`PortDown`](super::OriginateFailure::PortDown) for a moment, before
+    /// `Stopped`. It takes the watch's lock, which a send on an open queue
+    /// never does.
     pub(super) fn stopping(&self) -> bool {
         *self.stop_signal.borrow()
     }

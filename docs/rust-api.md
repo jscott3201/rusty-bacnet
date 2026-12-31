@@ -5249,10 +5249,11 @@ let ack = client
 - A port of the running router whose sender ended, after a panic in its
   transport, is down for good: every send to it fails with
   `PortDown { network }`, an `Error::Transport` of kind `NetworkDown`, while
-  the other ports work (#2875). Only a new router brings it back. When the
-  ports of one broadcast fail for different reasons, a stopped router is
-  reported before a port that is down, and that before a full queue; of two
-  ports that are down, the first in port order.
+  the other ports work (#2875). Only a new router brings it back. Once none
+  of the router's ports is left, every send fails as `Stopped`, though no one
+  stopped it. When the ports of one broadcast fail for different reasons, a
+  stopped router is reported before a port that is down, and that before a
+  full queue; of two ports that are down, the first in port order.
 - The port reports the smallest NPDU limits among the router's ports as they
   are now, and the longest of the router's MACs as its own. When a port's
   transport publishes a new limit, such as BACnet/SC on hub failover, the

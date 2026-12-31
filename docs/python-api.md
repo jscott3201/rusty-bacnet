@@ -1278,7 +1278,8 @@ learned, a retry goes. If one port of the running router has failed for good,
 a send to that port's network raises `BacnetTransportError` with errno
 `ENETDOWN` and names the network (#2875): the other ports still work, and only
 a new router brings that one back. `BacnetStateError` means that the router
-itself is closed. Audit bindings name a Device the same way: an
+itself is closed, or that none of its ports is left, though no one closed it.
+Audit bindings name a Device the same way: an
 `audit_device_bindings` address is a `RoutedTarget` or
 `"network:0xMAC"` text, and another one, or an `audit_recipient` that is an
 address, raises `ValueError`.
