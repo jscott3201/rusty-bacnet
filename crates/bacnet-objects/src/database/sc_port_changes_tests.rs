@@ -546,7 +546,11 @@ fn command_validates_and_refuses_the_other_values() {
         (Command::RESTART_AUTONEGOTIATION, unsupported),
         (Command::RESTART_PORT, unsupported),
         (Command::GENERATE_CSR_FILE, unsupported),
-        (Command::from_raw(700), unsupported),
+        // Numbers revision 24 gives no meaning: one a later revision
+        // names, one reserved and one proprietary (#3014).
+        (Command::RESTART_DEVICE_DISCOVERY, out_of_range),
+        (Command::from_raw(11), out_of_range),
+        (Command::from_raw(700), out_of_range),
     ] {
         assert_eq!(code(command(&mut db, value)), expected, "{value:?}");
     }

@@ -823,21 +823,7 @@ impl NetworkPortObject {
                 // Validation changes nothing that waits.
                 return Ok(());
             }
-            // IDLE is what the property reads, not a command; the others
-            // are another network type's (Clause 12.56.14).
-            ScPortChangeKind::Command(
-                NetworkPortCommand::IDLE
-                | NetworkPortCommand::RENEW_FD_REGISTRATION
-                | NetworkPortCommand::RESTART_SUBORDINATE_DISCOVERY
-                | NetworkPortCommand::RENEW_DHCP
-                | NetworkPortCommand::DISCONNECT,
-            ) => return Err(common::value_out_of_range_error()),
-            ScPortChangeKind::Command(_) => {
-                return Err(common::protocol_error(
-                    ErrorClass::PROPERTY,
-                    ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
-                ));
-            }
+            ScPortChangeKind::Command(command) => return Err(self.command_refusal(command)),
             // No row: an activation goes through `activate_sc_changes`, a
             // certificate File's write through the database, and a start
             // through `start_sc`.
