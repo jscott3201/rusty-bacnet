@@ -47,13 +47,14 @@ async fn what_brings_the_time_back_is_what_kept_it_out() {
     assert!(answers.rides());
 }
 
-/// The losses count in a row, in polls and alone. Lost in a poll of the
-/// device's own, the time is left out after one if no poll ever had it, and
-/// after two otherwise. Lost in a poll that only a call had go, it is after two
-/// either way: after the first the polls are without it, a cue may have it read,
-/// and it goes alone an hour later. An answer has the count begin again.
+/// The losses count in a row, in polls and alone, and the second leaves the
+/// time out. If a poll ever had it, the first in any poll changes nothing. If
+/// none did, the first in a poll of the device's own leaves it out too. One that
+/// only a call had go counts as a read alone then: the polls are without the
+/// time, a cue may have it read, and it goes alone an hour later. An answer has
+/// the count begin again.
 #[tokio::test(start_paused = true)]
-async fn a_poll_that_a_call_had_go_counts_as_a_read_alone() {
+async fn a_poll_that_a_call_had_go_counts_as_a_read_alone_if_none_had_the_time() {
     use Answers as A;
     type Loss = fn(&mut Answers);
     let losses: [Loss; 3] = [A::lost_in_poll, A::lost_in_call, A::lost_alone];
@@ -63,10 +64,10 @@ async fn a_poll_that_a_call_had_go_counts_as_a_read_alone() {
             answers.given(polled);
             first(&mut answers);
             let what = format!("{polled}, {nth}");
-            let out = nth == 0 && !polled;
+            let (out, late) = (nth == 0 && !polled, nth == 1 && !polled);
             assert_eq!(answers.serve_cues(), !out, "{what}");
-            assert_eq!(answers.rides(), nth != 1 && !out, "{what}");
-            let due = (out || nth == 1).then(|| Instant::now() + REMEMBERED_FOR);
+            assert_eq!(answers.rides(), !late && !out, "{what}");
+            let due = (out || late).then(|| Instant::now() + REMEMBERED_FOR);
             assert_eq!(answers.due(), due, "{what}");
             for (then, second) in losses.into_iter().enumerate() {
                 let mut again = Answers { ..answers };

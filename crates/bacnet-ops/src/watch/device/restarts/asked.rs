@@ -11,7 +11,7 @@
 //! | answers it with an error, or fails or finds too large a request that it answers without it | is left out |
 //! | does either beside the question, and doesn't say which device it is | counts as not asked: it was asked of the wildcard instance, and the device has none (#3343) |
 //! | leaves a request with it unanswered, and answers something else after that | is in the next poll all the same, if the device ever answered it in one: that may have been one lost answer. After two such polls in a row, or one if it never did, it is left out |
-//! | does so in a poll that only a call had go | is out of the polls for an hour, as they may be why, and read alone for a cue. After two such in a row it is left out |
+//! | does so in a poll that only a call had go, and never answered it in one | is out of the polls for an hour, as they may be why, and read alone for a cue. After two such in a row it is left out |
 //! | fails or finds too large the same request without it too | isn't why. It is set aside |
 //!
 //! **The losses are counted** in a row, in polls and alone, and any answer with
@@ -174,10 +174,13 @@ impl Answers {
         }
     }
 
-    /// The same of a poll that only a call had go: it counts as a read alone.
-    /// The device may not take the time in a poll, so the next calls' are
-    /// without it.
+    /// The same of a poll that only a call had go. If no poll ever gave the
+    /// time, it counts as a read alone, and the next polls are without it, as it
+    /// may be why.
     fn lost_in_call(&mut self) {
+        if self.polled {
+            return self.lost_in_poll();
+        }
         if self.rides() {
             self.asked = Asked::Late(Instant::now() + REMEMBERED_FOR);
         }

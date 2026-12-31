@@ -16181,22 +16181,22 @@ reading only teaches the time.
   asks for the time beside that, at no request more, so a restart between two
   polls shows in the second. So does a poll that only has check reads, or reads
   that a call asked for. Two kinds of device give the time in none of these: one
-  that takes no ReadPropertyMultiple, and one that refuses to say which device it
-  is, unless the points name its instance at the address (`exactly`). The time is
-  asked of the wildcard Device instance, as the question is, and the second kind
-  has none, so its error says nothing of the time. Any other device that answers
-  the time with an error keeps its polls: it is asked for the time alone, once an
-  hour. So is one whose first request fits only without the time, watched by its
-  address or by its instance: it finds the request with it too large, or fails
-  it, and takes the same without it. One that leaves such a request unanswered
-  instead is asked so after the first if it never answered one, and after two in
-  a row if it did. A request that only a call had go counts there as a read of
-  the time alone does: the device is asked once an hour after two in a row that
-  are lost, and after the first its polls are without the time for an hour.
-  Where the same request fails without the time too, as for a point that the
-  device no longer has, the time isn't why: the polls go without it until the
-  first request of one is answered whole, and it is read alone after a cue
-  meanwhile.
+  that takes no ReadPropertyMultiple, and one that refuses to say which device
+  it is, unless the points name its instance at the address (`exactly`). The
+  time is asked of the wildcard Device instance, as the question is, and the
+  second kind has none, so its error says nothing of the time. Any other device
+  that answers the time with an error keeps its polls: it is asked for the time
+  alone, once an hour. So is one whose first request fits only without the time,
+  watched by its address or by its instance: it finds the request with it too
+  large, or fails it, and takes the same without it. One that leaves such a
+  request unanswered instead is asked so after the first if it never answered
+  one, and after two in a row if it did. If it never answered one, a request
+  that only a call had go counts there as a read of the time alone does: the
+  device is asked once an hour after two in a row that are lost, and after the
+  first its polls are without the time for an hour. Where the same request fails
+  without the time too, as for a point that the device no longer has, the time
+  isn't why: the polls go without it until the first request of one is answered
+  whole, and it is read alone after a cue meanwhile.
 - **Not without a cue.** Where every point of a device is subscribed and
   `check_every` isn't set, no such poll goes. If the device restarts and sends
   neither an I-Am nor a restart notification, the hub tells nothing until one of

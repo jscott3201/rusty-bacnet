@@ -334,6 +334,63 @@ async fn calls_lose_one_poll_an_hour_for_the_time() {
     }
 }
 
+/// The polls are minutes apart and bring the time. The answer to one that goes
+/// for a call is lost, and the device restarts with nothing to say so: the
+/// next check or poll finds it, as one lost answer leaves the time where it is.
+async fn is_found_by_the_next_poll_after_a_lost_call((by, checked, every): (By, bool, u64)) {
+    let apart = Some(Duration::from_secs(every));
+    let options = match checked {
+        true => WatchOptions {
+            check_every: apart,
+            ..options()
+        },
+        false => WatchOptions {
+            poll_every: apart.unwrap(),
+            ..polls()
+        },
+    };
+    let unit = booted(1).with(|unit| unit.steady = true);
+    let bench = Bench::start(vec![unit], Some(N), options).await;
+    bench.renews_together();
+    let mut told = Told::new(&bench, by, 2);
+    // One has brought it, and the next is due 100 s before the same again.
+    told.after(every + 100).await;
+    let mut lose = true;
+    bench.meets(move |world, _| !(world.timed && std::mem::take(&mut lose)));
+    let from = Instant::now();
+    read_again(&told);
+    told.after(130).await;
+    let lost = bench.sent(from).iter().filter(|went| went.lost).count();
+    assert_eq!(lost, 1, "the call's poll");
+    bench.world(restart);
+    // A poll counts from the last one, a check from the last of its point.
+    let next = if checked { every - 100 } else { every };
+    told.after(next - 130 - 5).await;
+    assert_eq!(told.all_told(2, 0), None, "it was {next} s after the call");
+    told.after(10).await;
+    assert_eq!(told.all_told(2, 1).unwrap().told_by, ToldBy::Poll);
+    drop(told);
+    bench.stop().await;
+}
+
+const APART: [(By, bool, u64); 6] = [
+    (By::Address, true, 300),
+    (By::Instance, true, 300),
+    (By::Address, true, 1800),
+    (By::Instance, true, 1800),
+    (By::Address, false, 300),
+    (By::Instance, false, 300),
+];
+
+by_case!(is_found_by_the_next_poll_after_a_lost_call in APART:
+    checked,
+    checked_of_an_instance,
+    checked_seldom,
+    checked_seldom_of_an_instance,
+    polled,
+    polled_of_an_instance,
+);
+
 /// The points are subscribed and checked each 30 s, and the first poll goes
 /// for a call and is lost with the time. The checks ask for it as well, so that
 /// counts as any poll does: the device never gave the time in one, so it is left
