@@ -21,6 +21,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::NodeLink;
+use super::mstp::MstpLinkSettings;
 use super::test_serial::{
     PEER_MAC, SESSION_MAC, SerialOpener, answer_to_peer, counting_opener, peer_opener,
     request_frame,
@@ -28,7 +29,7 @@ use super::test_serial::{
 use crate::node::class::PyBACnetNode;
 
 /// Run `script` with `globals`, failing the test on a Python error.
-fn run(globals: &Py<PyDict>, script: &str) {
+pub(super) fn run(globals: &Py<PyDict>, script: &str) {
     let script = std::ffi::CString::new(script).unwrap();
     Python::attach(|py| {
         if let Err(error) = py.run(&script, Some(globals.bind(py)), None) {
@@ -40,7 +41,7 @@ fn run(globals: &Py<PyDict>, script: &str) {
 /// A node as station 3, made by `BACnetNode.mstp({keywords})`, whose serial
 /// ports `opener` opens: the globals (`node`, `asyncio`, the class and the
 /// enumerations the tests name).
-fn node(keywords: &str, opener: Option<SerialOpener>) -> Py<PyDict> {
+pub(super) fn node(keywords: &str, opener: Option<SerialOpener>) -> Py<PyDict> {
     Python::initialize();
     let globals = Python::attach(|py| {
         let globals = PyDict::new(py);
@@ -63,12 +64,7 @@ fn node(keywords: &str, opener: Option<SerialOpener>) -> Py<PyDict> {
         ),
     );
     if let Some(opener) = opener {
-        with_node(&globals, |node| {
-            let NodeLink::Mstp(link) = &node.config.link else {
-                panic!("not an MS/TP node");
-            };
-            link.inject_serial(opener);
-        });
+        link_settings(&globals).inject_serial(opener);
     }
     globals
 }
@@ -82,6 +78,31 @@ fn with_node<R>(globals: &Py<PyDict>, read: impl FnOnce(&PyBACnetNode) -> R) -> 
         let node = globals.bind(py).get_item("node").unwrap().unwrap();
         read(node.cast::<PyBACnetNode>().unwrap().get())
     })
+}
+
+/// The settings of the MS/TP link `globals`' node is on.
+pub(super) fn link_settings(globals: &Py<PyDict>) -> MstpLinkSettings {
+    with_node(globals, |node| {
+        let NodeLink::Mstp(link) = &node.config.link else {
+            panic!("not an MS/TP node");
+        };
+        link.as_ref().clone()
+    })
+}
+
+/// Send `frame` from the peer and give the APDU the node answers it with,
+/// and the type of the frame that carried it.
+pub(super) fn ask(peer: &LoopbackSerial, frame: &[u8]) -> (FrameType, Apdu) {
+    let (frame_type, npdu) = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            peer.write(frame).await.unwrap();
+            answer_to_peer(peer).await
+        });
+    let apdu = decode_apdu(decode_npdu(npdu.into()).unwrap().payload).unwrap();
+    (frame_type, apdu)
 }
 
 /// The peer's WriteProperty of AI 1's Out_Of_Service, and the node's answer.
@@ -99,15 +120,7 @@ fn write_out_of_service(peer: &LoopbackSerial) -> Apdu {
     .encode(&mut parameters)
     .unwrap();
     let frame = request_frame(5, ConfirmedServiceChoice::WRITE_PROPERTY, parameters);
-    let (_, npdu) = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap()
-        .block_on(async {
-            peer.write(&frame).await.unwrap();
-            answer_to_peer(peer).await
-        });
-    decode_apdu(decode_npdu(npdu.into()).unwrap().payload).unwrap()
+    ask(peer, &frame).1
 }
 
 /// The server is `BACnetServer()`'s: a peer's write is taken by default,
@@ -213,12 +226,7 @@ fn a_start_refused_for_its_configuration_opens_no_serial_port() {
                  node.server.add_analog_input(1, 'AI 1')\n"
             ),
         );
-        with_node(&globals, |node| {
-            let NodeLink::Mstp(link) = &node.config.link else {
-                panic!("not an MS/TP node");
-            };
-            link.inject_serial(opener);
-        });
+        link_settings(&globals).inject_serial(opener);
         run(
             &globals,
             &format!(
@@ -366,12 +374,7 @@ fn a_nodes_own_write_is_reported_by_its_source_reporters_settings() {
          audit_recipient={'kind': 'device', 'object_identifier': device_9}, \
          audit_device_bindings=[(device_9, '7')])\n",
     );
-    with_node(&globals, |node| {
-        let NodeLink::Mstp(link) = &node.config.link else {
-            panic!("not an MS/TP node");
-        };
-        link.inject_serial(opener);
-    });
+    link_settings(&globals).inject_serial(opener);
     let write = 1u64 << AuditOperation::WRITE.to_raw();
     for (priority, level) in [(8, "none"), (9, "audit_all"), (10, "audit_all")] {
         run(

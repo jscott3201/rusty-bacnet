@@ -51,6 +51,24 @@ class ScNodeKeywordTests(unittest.TestCase):
                 with self.assertRaisesRegex(TypeError, "unexpected keyword"):
                     offline(**keyword)
 
+    def test_the_link_identity_is_taken_as_bytes_or_a_bytearray(self):
+        for kind in (bytes, bytearray):
+            for node in ({}, {"device_instance": None, "silent": True}):
+                with self.subTest(kind=kind, node=node):
+                    vmac, uuid = kind(VMAC), kind(b"a" * 16)
+                    link = offline(**node, vmac=vmac, device_uuid=uuid)
+                    self.assertIn("vmac=" + VMAC.hex(":"), repr(link))
+                    # Copied: a bytearray changed later changes nothing.
+                    if kind is bytearray:
+                        vmac[0] ^= 0xFF
+                        self.assertIn("vmac=" + VMAC.hex(":"), repr(link))
+        # The other links' Device keyword too.
+        for make in (lambda uuid: rb.BACnetNode.bip(1, port=0, device_uuid=uuid),
+                     lambda uuid: rb.BACnetNode.mstp(1, serial_port="/no/port", device_uuid=uuid)):
+            make(bytearray(b"a" * 16))
+            with self.assertRaisesRegex(ValueError, "16 bytes"):
+                make(bytearray(b"a"))
+
     def test_an_error_names_the_keyword_as_it_was_written(self):
         reconnect = rb.ScReconnect()
         for keywords, error, text in (

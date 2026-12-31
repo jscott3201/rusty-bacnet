@@ -1,18 +1,16 @@
-//! The endpoint's client whose own stop fails (#2617), through the Python
-//! wrapper: a seated client's stop does not fail on its own (#2637), so the
-//! failure is injected; and one a stray reference to the low-level client
-//! is still held to, which the bindings never hold. And the endpoint's
-//! server, which each call borrows through the session lock: a close and a
+//! A node's run through the Python wrapper (#2617): a close whose client
+//! won't stop still releases the link, and `node.server`'s calls, which
+//! each borrow the running server through the session lock: a close and a
 //! call in flight, and a call while another thread holds the interpreter.
+//! A seated client's stop does not fail on its own (#2637), so the failure
+//! is injected.
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::client::{BACnetClient, ClientInner};
-use crate::endpoint::PyBipEndpoint;
+use crate::node::PyBACnetNode;
 
 /// Run `script` with `globals`, failing the test on a Python error.
 fn run(globals: &Py<PyDict>, script: &std::ffi::CStr) {
@@ -32,15 +30,14 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         .block_on(future)
 }
 
-/// Start a B/IP endpoint as `instance` and take its client: the globals
-/// (`endpoint`, `client`, and the endpoint's UDP `port`), and the client's
-/// state.
-fn endpoint_with_client(instance: u32) -> (Py<PyDict>, ClientInner) {
+/// Start a B/IP node as `instance` with AI 1 at 4.0: the globals
+/// (`BACnetNode`, `node`, and the node's UDP `port`).
+fn started_node(instance: u32) -> Py<PyDict> {
     Python::initialize();
     let globals = Python::attach(|py| {
         let globals = PyDict::new(py);
         globals
-            .set_item("BipEndpoint", py.get_type::<PyBipEndpoint>())
+            .set_item("BACnetNode", py.get_type::<PyBACnetNode>())
             .unwrap();
         globals.set_item("instance", instance).unwrap();
         globals.unbind()
@@ -51,65 +48,51 @@ fn endpoint_with_client(instance: u32) -> (Py<PyDict>, ClientInner) {
             r#"
 import asyncio
 async def begin():
-    global endpoint, client, port
-    endpoint = BipEndpoint(instance, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
-    await endpoint.start()
-    client = await endpoint.client()
-    port = int((await endpoint.local_address()).rsplit(":", 1)[1])
+    global node, port
+    node = BACnetNode.bip(instance, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    node.server.add_analog_input(1, "AI 1", present_value=4.0)
+    await node.start()
+    port = int((await node.local_address()).rsplit(":", 1)[1])
 asyncio.run(begin())
 "#
         ),
     );
-    let state = Python::attach(|py| {
-        let client = globals.bind(py).get_item("client").unwrap().unwrap();
-        client.cast::<BACnetClient>().unwrap().borrow().state()
-    });
-    (globals, state)
+    globals
 }
 
-/// What the injected stop failures say.
-const STUCK: &str = "the link would not stop";
+/// The host the calls of `globals`' `node.server` go through.
+fn server_host(globals: &Py<PyDict>) -> crate::server::ServerHost {
+    Python::attach(|py| {
+        let node = globals.bind(py).get_item("node").unwrap().unwrap();
+        let server = node.getattr("server").unwrap();
+        server
+            .cast::<crate::server::BACnetServer>()
+            .unwrap()
+            .borrow()
+            .host_for_test()
+            .clone()
+    })
+}
 
-/// A failed client stop leaves the cause where `endpoint.client()` reports
-/// it, and the endpoint's close still stops and releases its link, saying
-/// the client keeps its own state; the client's next stop finishes.
+/// A close whose client fails to stop still stops the node and releases
+/// its link, and says the client failed: another node binds the same port.
 #[test]
-fn a_client_whose_stop_fails_names_the_cause_and_the_endpoint_still_closes() {
-    let (globals, state) = endpoint_with_client(2617);
-    block_on(state.fail_next_stop_for_test(STUCK));
-    run(
-        &globals,
-        pyo3::ffi::c_str!(
-            r#"
-async def failing():
-    try:
-        await client.stop()
-    except Exception as error:
-        assert "the link would not stop" in str(error), repr(error)
-    else:
-        raise AssertionError("the stop succeeded")
-    try:
-        await endpoint.client()
-    except RuntimeError as error:
-        assert "failed to stop" in str(error), repr(error)
-        assert "the link would not stop" in str(error), repr(error)
-        # A stop that failed and awaits another (#2819).
-        assert type(error).__name__ == "BacnetStateError", repr(error)
-        assert error.state == "stopping", repr(error)
-    else:
-        raise AssertionError("client() handed out another")
-asyncio.run(failing())
-"#
-        ),
-    );
-    block_on(state.fail_next_stop_for_test(STUCK));
+fn a_close_whose_client_fails_to_stop_still_releases_the_link() {
+    let globals = started_node(2617);
+    let state = Python::attach(|py| {
+        let node = globals.bind(py).get_item("node").unwrap().unwrap();
+        let client = node.getattr("client").unwrap();
+        let client = client.cast::<crate::client::BACnetClient>().unwrap();
+        client.borrow().state()
+    });
+    block_on(state.fail_next_stop_for_test("the link would not stop"));
     run(
         &globals,
         pyo3::ffi::c_str!(
             r#"
 async def closing():
     try:
-        await endpoint.close()
+        await node.close()
     except RuntimeError as error:
         assert "the link is stopped and released" in str(error), repr(error)
         assert "the link would not stop" in str(error), repr(error)
@@ -117,116 +100,21 @@ async def closing():
         assert type(error) is RuntimeError, repr(error)
     else:
         raise AssertionError("the close hid the failure")
-    # The link is released: another endpoint binds the same port.
-    again = BipEndpoint(2618, interface="127.0.0.1", port=port, broadcast_address="127.0.0.1")
+    again = BACnetNode.bip(2618, interface="127.0.0.1", port=port, broadcast_address="127.0.0.1")
     await again.start()
     await again.close()
 asyncio.run(closing())
 "#
         ),
     );
-    run(
-        &globals,
-        pyo3::ffi::c_str!(
-            r#"
-async def finishing():
-    await client.stop()
-    try:
-        await client.who_is()
-    except RuntimeError as error:
-        assert "ran on an endpoint" in str(error), repr(error)
-    else:
-        raise AssertionError("a stopped client sent")
-asyncio.run(finishing())
-"#
-        ),
-    );
 }
 
-/// A stray reference to the endpoint's low-level client holds up neither
-/// its stop nor the endpoint's one client seat (#2637): the stop succeeds,
-/// the reference's requests are refused as closed, and the endpoint hands
-/// out a new client, which sends.
-#[test]
-fn a_stray_reference_does_not_keep_the_endpoints_client_seat() {
-    let (globals, state) = endpoint_with_client(2622);
-    let held = block_on(state.hold_core_for_test()).expect("started");
-    run(
-        &globals,
-        pyo3::ffi::c_str!(
-            r#"
-async def again():
-    global client
-    first = client
-    await first.stop()
-    client = await endpoint.client()
-    assert client is not first
-    await client.who_is()
-asyncio.run(again())
-"#
-        ),
-    );
-    let device = ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap();
-    let refused = block_on(held.read_property(
-        &[127, 0, 0, 1, 0xBA, 0xC0][..],
-        device,
-        PropertyIdentifier::OBJECT_NAME,
-        None,
-    ));
-    assert!(
-        matches!(refused, Err(Error::State(Lifecycle::Closed, _))),
-        "{refused:?}"
-    );
-    drop(held);
-    close_endpoint(&globals);
-}
-
-/// Start a B/IP endpoint with AI 1 at 4.0 and take `server`, its
-/// `BACnetServer` (#2617): the globals, and the host the server's calls go
-/// through.
-fn started_server(instance: u32) -> (Py<PyDict>, crate::server::ServerHost) {
-    Python::initialize();
-    let globals = Python::attach(|py| {
-        let globals = PyDict::new(py);
-        globals
-            .set_item("BipEndpoint", py.get_type::<PyBipEndpoint>())
-            .unwrap();
-        globals.set_item("instance", instance).unwrap();
-        globals.unbind()
-    });
-    run(
-        &globals,
-        pyo3::ffi::c_str!(
-            r#"
-import asyncio
-async def begin():
-    global endpoint, server
-    endpoint = BipEndpoint(instance, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
-    endpoint.add_analog_input(1, "AI 1", present_value=4.0)
-    await endpoint.start()
-    server = await endpoint.server()
-asyncio.run(begin())
-"#
-        ),
-    );
-    let host = Python::attach(|py| {
-        let server = globals.bind(py).get_item("server").unwrap().unwrap();
-        server
-            .cast::<crate::server::BACnetServer>()
-            .unwrap()
-            .borrow()
-            .host_for_test()
-            .clone()
-    });
-    (globals, host)
-}
-
-/// Close the endpoint `started_server` started.
-fn close_endpoint(globals: &Py<PyDict>) {
+/// Close the node `started_node` started.
+fn close_node(globals: &Py<PyDict>) {
     run(
         globals,
         pyo3::ffi::c_str!(
-            "import asyncio\nasync def end():\n    await endpoint.close()\nasyncio.run(end())\n"
+            "import asyncio\nasync def end():\n    await node.close()\nasyncio.run(end())\n"
         ),
     );
 }
@@ -259,13 +147,14 @@ fn join_within<T>(thread: std::thread::JoinHandle<T>, what: &str) -> T {
     thread.join().unwrap()
 }
 
-/// A server call and the endpoint's close race without a deadlock
+/// A server call and the node's close race without a deadlock
 /// (#2617): the close waits for the call in flight, as a standalone
 /// server's `stop()` does, then stops the server, and the next call raises
 /// at once rather than waiting.
 #[test]
 fn a_close_waits_for_a_server_call_in_flight_and_the_next_call_raises() {
-    let (globals, host) = started_server(2619);
+    let globals = started_node(2619);
+    let host = server_host(&globals);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -275,7 +164,7 @@ fn a_close_waits_for_a_server_call_in_flight_and_the_next_call_raises() {
     assert!(in_flight.server().is_ok());
     let closing = std::thread::spawn({
         let globals = Python::attach(|py| globals.clone_ref(py));
-        move || close_endpoint(&globals)
+        move || close_node(&globals)
     });
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(
@@ -296,10 +185,13 @@ fn a_close_waits_for_a_server_call_in_flight_and_the_next_call_raises() {
     let error = runtime.block_on(read_ai1(&host)).unwrap_err();
     Python::attach(|py| {
         assert!(error.is_instance_of::<pyo3::exceptions::PyRuntimeError>(py));
-        assert!(error.to_string().contains("came from is closed"), "{error}");
-        // That run's server never starts again (#2819).
+        assert!(
+            error.to_string().contains("the node is not running"),
+            "{error}"
+        );
+        // The node can start again (#2819).
         let state: String = error.value(py).getattr("state").unwrap().extract().unwrap();
-        assert_eq!(state, "closed");
+        assert_eq!(state, "not_running");
     });
 }
 
@@ -309,7 +201,8 @@ fn a_close_waits_for_a_server_call_in_flight_and_the_next_call_raises() {
 /// interpreter would never finish here.
 #[test]
 fn a_server_call_runs_while_another_thread_holds_the_interpreter() {
-    let (globals, host) = started_server(2620);
+    let globals = started_node(2620);
+    let host = server_host(&globals);
     Python::attach(|_py| {
         let call = std::thread::spawn({
             let host = host.clone();
@@ -327,33 +220,5 @@ fn a_server_call_runs_while_another_thread_holds_the_interpreter() {
             Ok(PropertyValue::Real(4.0))
         );
     });
-    close_endpoint(&globals);
-}
-
-/// `endpoint.client()` shares the session lock with the server's calls
-/// (#2617): it is handed out while a server call is in flight, rather than
-/// waiting for it as it would behind a write lock.
-#[test]
-fn the_client_is_handed_out_beside_a_server_call_in_flight() {
-    let (globals, host) = started_server(2621);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let in_flight = runtime.block_on(host.read());
-    assert!(in_flight.server().is_ok());
-    let asking = std::thread::spawn({
-        let globals = Python::attach(|py| globals.clone_ref(py));
-        move || {
-            run(
-                &globals,
-                pyo3::ffi::c_str!(
-                    "import asyncio\nasync def ask():\n    global client\n    client = await endpoint.client()\nasyncio.run(ask())\n"
-                ),
-            );
-        }
-    });
-    join_within(asking, "endpoint.client() beside a server call");
-    drop(in_flight);
-    close_endpoint(&globals);
+    close_node(&globals);
 }

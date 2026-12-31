@@ -72,8 +72,8 @@ impl PyScReconnect {
 }
 
 /// The `sc_failover_hub` and `sc_connect_timeout_ms` keywords (#1829), on
-/// `BACnetClient`, `ScEndpoint` (#1946) and, without the `prefix` the
-/// others give them (`"sc_"`), `BACnetNode.sc`: SC only, and a failover hub only
+/// `BACnetClient` and, without the `prefix` it gives them (`"sc_"`),
+/// `BACnetNode.sc` (#1946): SC only, and a failover hub only
 /// with `reconnect`, since without reconnection the owner would never turn to
 /// it or come back. Each is refused with `ValueError` at construction, before
 /// any I/O.

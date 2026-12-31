@@ -1,4 +1,4 @@
-//! Shared Python subset and return shape for standalone and endpoint ReadRange.
+//! The Python subset and return shape of ReadRange.
 use crate::types::{PyObjectIdentifier, PyPropertyIdentifier};
 use bacnet_services::read_range::{
     RangeSpec, ReadRangeReply, ReadRangeRequest, ReadRangeValidation,

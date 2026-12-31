@@ -119,7 +119,7 @@ pub(crate) struct RequestKeywords {
 }
 
 impl RequestKeywords {
-    /// Check them as the endpoint classes and `BACnetClient()` do.
+    /// Check them as `BACnetClient()` does.
     pub(crate) fn parse(self) -> PyResult<Self> {
         if self.queue_capacity == 0 {
             return Err(PyValueError::new_err(
@@ -231,7 +231,10 @@ impl DeviceKeywords<'_, '_> {
         ])?;
         let uuid = match link.device_uuid() {
             Some(uuid) => uuid,
-            None => super::identity::parse_device_uuid(self.device_uuid, false, "device_uuid")?,
+            None => match self.device_uuid {
+                Some(uuid) => super::identity::parse_device_uuid(uuid, false)?,
+                None => [0; 16],
+            },
         };
         let identity = super::identity::build_identity(
             instance,

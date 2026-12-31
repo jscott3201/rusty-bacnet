@@ -34,7 +34,8 @@ async fn a_stop_ends_a_live_watch_before_it_takes_the_client() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(state.liveness(), Liveness::Stopped);
+    assert!(!state.stop_unfinished());
+    assert!(high_level(&state).await.is_err());
     assert_eq!(watch.ended_why(), Some(Ended::Stopped));
     assert!(!watch.watching());
     assert_eq!(state.live_watches(), 0);

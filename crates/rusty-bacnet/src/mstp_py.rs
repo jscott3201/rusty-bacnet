@@ -79,7 +79,7 @@ pub(crate) struct MstpOptions {
 }
 
 /// The MS/TP timing keywords every MS/TP owner takes, `BACnetClient`,
-/// `BACnetServer` and `MstpEndpoint` alike, in milliseconds: the
+/// `BACnetServer` and `BACnetNode.mstp` alike, in milliseconds: the
 /// transmit-latency pad for a port without a drain (#1654), T_usage_timeout
 /// and T_reply_timeout (#1655). `None` keeps [`MstpConfig::default`]'s.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -274,7 +274,7 @@ mod tests {
     }
 
     /// Every Python owner of an MS/TP port starts from the host tools' rate
-    /// (#2560): the `mstp_baud` keyword's default, written as a literal in
+    /// (#2560): its baud keyword's default, written as a literal in
     /// each `#[pyo3(signature)]` so `help()` shows it, is
     /// `bacnet_transport::mstp::HOST_BAUD_RATE`.
     #[test]
@@ -283,24 +283,35 @@ mod tests {
         Python::initialize();
         Python::attach(|py| {
             let inspect = py.import("inspect").unwrap();
-            let classes = [
-                py.get_type::<crate::client::BACnetClient>(),
-                py.get_type::<crate::server::BACnetServer>(),
-                py.get_type::<crate::endpoint::PyMstpEndpoint>(),
+            let owners = [
+                (
+                    py.get_type::<crate::client::BACnetClient>().into_any(),
+                    "mstp_baud",
+                ),
+                (
+                    py.get_type::<crate::server::BACnetServer>().into_any(),
+                    "mstp_baud",
+                ),
+                (
+                    py.get_type::<crate::node::PyBACnetNode>()
+                        .getattr("mstp")
+                        .unwrap(),
+                    "baud",
+                ),
             ];
-            for class in classes {
+            for (owner, keyword) in owners {
                 let default = inspect
-                    .call_method1("signature", (&class,))
+                    .call_method1("signature", (&owner,))
                     .unwrap()
                     .getattr("parameters")
                     .unwrap()
-                    .get_item("mstp_baud")
+                    .get_item(keyword)
                     .unwrap()
                     .getattr("default")
                     .unwrap()
                     .extract::<u32>()
                     .unwrap();
-                assert_eq!(default, bacnet_transport::mstp::HOST_BAUD_RATE, "{class}");
+                assert_eq!(default, bacnet_transport::mstp::HOST_BAUD_RATE, "{owner}");
             }
         });
     }

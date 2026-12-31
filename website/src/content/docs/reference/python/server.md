@@ -42,8 +42,8 @@ Provision before deployment and durably reuse the same UUID for the device's
 lifetime. No generation, persistence, change detection, or version/variant
 enforcement is provided. Non-SC transports ignore this option.
 
-Segmentation defaults to SEGMENTED\_BOTH, as the Rust server's and the
-endpoints' do (#2617); `segmentation_supported=Segmentation.NO_SEGMENTATION`
+Segmentation defaults to SEGMENTED\_BOTH, as the Rust server's and a
+node's do (#2617); `segmentation_supported=Segmentation.NO_SEGMENTATION`
 keeps every request and answer to one APDU. While it segments,
 apdu\_segment\_timeout\_ms must be positive; it supplies Device
 APDU\_SEGMENT\_TIMEOUT, response SegmentACK waits, and the 4\*Tseg receive
@@ -54,13 +54,11 @@ no-progress resource limit aborts abandoned request transfers with OTHER.
 no object may have it, so it, or anything larger, raises ValueError at
 construction (#2171).
 
-`await endpoint.server()` returns this class too (#2617): the server
-the endpoint's node runs on the endpoint's one address, with its
-objects and the endpoint's server keywords. Its runtime calls work as
-here. Its `start()` and `stop()` raise RuntimeError, since the
-endpoint starts it and the endpoint's `close()` stops it, after which
-its calls raise RuntimeError too; so do its `add_*` and `configure_*`
-calls, since the endpoint configures it before its start.
+`node.server` is a server of this class on a `BACnetNode`'s link
+(#2617), on the node's one address, with the server keywords of the
+node's constructor. Its `add_*`, `configure_*` and runtime calls work
+as here. Its `start()` and `stop()` raise RuntimeError: the node's
+`start()` starts it and the node's `close()` stops it.
 
 Usage:
 
@@ -77,7 +75,7 @@ derived from it. See "Selecting an interface" in docs/python-api.md.
 
 Properties:
 
-- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
+- `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on a node's server, the node's. The Device's Protocol\_Revision reads the same.
 
 ### BACnetServer()
 
@@ -413,8 +411,7 @@ def add_analog_input(
 ```
 
 The nine analog, binary and multi-state builders check each
-registration as the endpoints' builders do, in the same order
-(#2711), before anything is kept: instance 4194303 or past raises
+registration before anything is kept, in the same order (#2711): instance 4194303 or past raises
 BacnetError; an object identifier or name the Device or an earlier
 registration already has raises ValueError (a repeated identifier
 used to replace the earlier object silently); then the profile
@@ -1243,8 +1240,8 @@ A target Reporter is added by `instance` and `name` alone:
 `configure_audit_reporters` selects it and gives it its settings.
 
 The Reporter a `BACnetNode`'s `source_audit_reporter` names,
-which reports what the node itself sends, gets its settings here,
-as on the endpoint classes: `audit_level` and
+which reports what the node itself sends, gets its settings here:
+`audit_level` and
 `auditable_operations` (bit n for AuditOperation n), which it
 needs, and `issue_confirmed_notifications`. Nothing changes them
 later, and an added object can't be taken back, so this call raises
@@ -1747,8 +1744,7 @@ def add_group(
 
 Group whose Present\_Value is rebuilt from `members` on each read.
 
-`members` has the `read_property_multiple` spec shape and the
-endpoint `add_group` checks: a member with no properties, or one
+`members` has the `read_property_multiple` spec shape. A member with no properties, or one
 reporting a group's Present\_Value, raises ValueError naming its
 position and the rule. Any property identifier is taken, those ASHRAE
 assigns above 4194303 included. Indexes outside unsigned32 raise
@@ -2567,9 +2563,9 @@ cancelling it once it runs drops them. What a cancelled start gives
 back returns when its future is dropped, so an immediate retry can
 raise "in progress" once. A running
 server raises RuntimeError; so do `add_*`, `set_file_*`, Audit
-selection and a second `start()` while a start is in progress. An endpoint's server
-(`await endpoint.server()`) raises RuntimeError: it started with its
-endpoint.
+selection and a second `start()` while a start is in progress. A
+node's server (`node.server`) raises RuntimeError: its node starts
+it.
 
 A start takes the registered objects; after `stop()`, add them
 again before the next start. The Audit configuration (recipient,
@@ -2587,9 +2583,9 @@ again under its instance keeps its parent and forwards to it.
 def stop(self) -> Awaitable[None]
 ```
 
-Join admitted work and release the owned transport. An endpoint's
-server (`await endpoint.server()`) raises RuntimeError: the
-endpoint's `close()` stops it.
+Join admitted work and release the owned transport. A node's
+server (`node.server`) raises RuntimeError: the node's `close()`
+stops it.
 
 Cancelling the returned Future retains shutdown ownership. Call stop()
 again to join it; a cleanup error also retains the owner for retry.
@@ -3036,8 +3032,8 @@ def report_device_reset_local(self) -> Awaitable[None]
 Record a reset the application makes for its own reasons: a
 DEVICE\_RESET Audit record from this device, with no invoke ID
 (#1564). A peer's accepted restart is recorded already. RuntimeError
-when the server is not running. On an endpoint's server (#2617) the
-record goes through the endpoint's `source_audit_reporter`, as its
+when the server is not running. On a node's server (#2617) the
+record goes through the node's `source_audit_reporter`, as its
 peers' resets do, and nothing is recorded without one.
 
 ### BACnetServer.purge_audit_log

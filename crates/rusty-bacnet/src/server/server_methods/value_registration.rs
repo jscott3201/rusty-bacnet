@@ -7,10 +7,9 @@
 //! `value_source_tracking` (#1552) and the independently optional Audit
 //! policy.
 //!
-//! The nine builders register through the endpoints' path (#2711): each
-//! reads its arguments into a [`Registration`], which
-//! [`BACnetServer::register_point`] admits as an endpoint admits it and
-//! builds with the same code.
+//! The nine builders register through one path (#2711): each reads its
+//! arguments into a [`Registration`], which
+//! [`BACnetServer::register_point`] admits and builds.
 use super::super::*;
 use crate::algorithm_keywords::AlgorithmKeywords;
 use crate::object_options::{object_profile, present_value_access};
@@ -20,8 +19,7 @@ use bacnet_types::enums::Polarity;
 
 impl BACnetServer {
     /// Keep `point`, built once with `storage`, for start (#2711), once
-    /// it has been admitted as an endpoint admits it (#2748: through the
-    /// path every builder takes). Every check comes before the object is
+    /// it has been admitted through the path every builder takes (#2748). Every check comes before the object is
     /// built, or inside the build before storage attaches, so a refused
     /// registration has touched no storage file and leaves the others as
     /// they were.
@@ -35,13 +33,12 @@ impl BACnetServer {
     /// Add an Analog Input object to the server (before starting).
     ///
     /// `present_value` must be finite: NaN or an infinity raises
-    /// BacnetProtocolError VALUE_OUT_OF_RANGE, as on the endpoints. It
+    /// BacnetProtocolError VALUE_OUT_OF_RANGE. It
     /// counts as a reading from the application; None gives none, and
     /// Present_Value starts at 0.0 (#3156).
     ///
     /// The nine analog, binary and multi-state builders check each
-    /// registration as the endpoints' builders do (#2711), before anything
-    /// is kept: instance 4194303 or past raises BacnetError, an object
+    /// registration before anything is kept (#2711): instance 4194303 or past raises BacnetError, an object
     /// identifier or name the Device or an earlier registration already has
     /// raises ValueError, and a refused registration leaves the others for
     /// start. A multi-state builder takes 1 to 1024 states.

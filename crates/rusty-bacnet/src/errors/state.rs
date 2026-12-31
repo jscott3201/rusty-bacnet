@@ -6,7 +6,7 @@
 //! It derives from `BacnetError` and Python's `RuntimeError`, so
 //! `except BacnetError` and `except RuntimeError` both catch it. The
 //! bindings' own lifecycle checks raise it too (#2819), through
-//! [`lifecycle_error`]: a client, server, endpoint, router or hub called
+//! [`lifecycle_error`]: a client, server, node, router or hub called
 //! before its start, during or after its stop, or started twice. Those
 //! raised a plain `RuntimeError` before, which this class still is. `state`
 //! names the state in the stable form [`Lifecycle::name`] gives. It is built
@@ -39,7 +39,7 @@ pub(crate) fn state_error_type(py: Python<'_>) -> PyResult<&Py<PyType>> {
         namespace.set_item(
             "__doc__",
             "A call refused for the state its component was in: a transport, client, server, \
-             endpoint, router or hub not started or stopped, a second start, a closed channel, \
+             node, router or hub not started or stopped, a second start, a closed channel, \
              a BACnet/SC node whose hub isn't connected. Nothing was done. Also a \
              RuntimeError. `state` is one of \
              'already_started', 'not_running', 'stopping', 'not_connected' or 'closed'.",

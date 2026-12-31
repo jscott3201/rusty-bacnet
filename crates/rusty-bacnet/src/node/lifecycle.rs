@@ -25,11 +25,6 @@ pub(crate) enum LifecycleError<E> {
     WorkerEnded,
 }
 
-struct Pending<P> {
-    sealed: bool,
-    objects: Vec<P>,
-}
-
 #[derive(Default)]
 struct Preparation {
     cancel: Option<oneshot::Sender<()>>,
@@ -46,75 +41,48 @@ impl Drop for CloseRequest {
     }
 }
 
-pub(crate) struct Lifecycle<S, P> {
+pub(crate) struct Lifecycle<S> {
     /// The running session. Start and close take it whole; every other
     /// call shares it, so a server call that waits long holds up no other
     /// call, and close waits for the calls in flight (#2617).
     pub(crate) session: Arc<RwLock<Option<S>>>,
-    on_close: Option<Arc<dyn Fn() + Send + Sync>>,
-    pending: Arc<StdMutex<Pending<P>>>,
     preparing: Arc<StdMutex<Preparation>>,
+    /// Held by a test to stop a start between its admission and its
+    /// preparation sender.
+    #[cfg(test)]
+    admission_gap: Arc<StdMutex<()>>,
 }
 
-impl<S, P> Clone for Lifecycle<S, P> {
+impl<S> Clone for Lifecycle<S> {
     fn clone(&self) -> Self {
         Self {
             session: self.session.clone(),
-            on_close: self.on_close.clone(),
-            pending: self.pending.clone(),
             preparing: self.preparing.clone(),
+            #[cfg(test)]
+            admission_gap: self.admission_gap.clone(),
         }
     }
 }
 
-impl<S, P> Lifecycle<S, P> {
+impl<S> Lifecycle<S> {
     pub(crate) fn new() -> Self {
         Self {
             session: Arc::new(RwLock::new(None)),
-            on_close: None,
             preparing: Arc::new(StdMutex::new(Preparation::default())),
-            pending: Arc::new(StdMutex::new(Pending {
-                sealed: false,
-                objects: Vec::new(),
-            })),
+            #[cfg(test)]
+            admission_gap: Default::default(),
         }
-    }
-
-    /// Admit a registration under the same lock that seals the pending set.
-    pub(crate) fn with_open_registrations<T>(
-        &self,
-        register: impl FnOnce(&mut Vec<P>) -> T,
-    ) -> Option<T> {
-        let mut pending = self.pending.locked();
-        if pending.sealed {
-            return None;
-        }
-        Some(register(&mut pending.objects))
-    }
-
-    /// End an owner's observations at close admission, while the session
-    /// lock excludes subscriptions and startup of a later generation.
-    pub(crate) fn with_close_observer(
-        mut self,
-        observer: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
-        self.on_close = Some(Arc::new(observer));
-        self
-    }
-
-    pub(crate) fn pending_count(&self) -> usize {
-        self.pending.locked().objects.len()
     }
 }
 
-impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
+impl<S: Session> Lifecycle<S> {
     pub(crate) async fn start<F, Fut>(
         &self,
         reenter: bool,
         build: F,
     ) -> Result<(), LifecycleError<S::Error>>
     where
-        F: FnOnce(Vec<P>) -> Fut + Send + 'static,
+        F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<S, S::Error>> + Send,
     {
         let mut session = self.session.clone().write_owned().await;
@@ -125,13 +93,9 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
                 Err(LifecycleError::AlreadyStarted)
             };
         }
-        // No await between admission, registration sealing, and worker transfer.
-        let objects = {
-            let mut pending = self.pending.locked();
-            pending.sealed = true;
-            std::mem::take(&mut pending.objects)
-        };
-        let pending = self.pending.clone();
+        // No await between admission and worker transfer.
+        #[cfg(test)]
+        drop(self.admission_gap.locked());
         let preparing = self.preparing.clone();
         let (cancel, cancelled) = oneshot::channel();
         {
@@ -151,7 +115,7 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
                 biased;
                 _ = result.closed() => None,
                 _ = cancelled => Some(Err(LifecycleError::StartupCancelled)),
-                prepared = build(objects.clone()) => Some(prepared.map_err(LifecycleError::Operation)),
+                prepared = build() => Some(prepared.map_err(LifecycleError::Operation)),
             };
             preparing.locked().cancel.take();
             let outcome = match prepared {
@@ -172,11 +136,6 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
                 Some(Err(error)) => Err(error),
                 None => Ok(()),
             };
-            if session.is_none() {
-                let mut pending = pending.locked();
-                pending.objects = objects;
-                pending.sealed = false;
-            }
             // A cancellation racing this publication can leave a running session.
             // Awaited close is the cleanup barrier in either outcome.
             let _ = result.send(outcome);
@@ -198,10 +157,6 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
         };
         let mut session = self.session.clone().write_owned().await;
         drop(request);
-        if let Some(observer) = &self.on_close {
-            observer();
-        }
-        let pending = self.pending.clone();
         let (result, waiter) = oneshot::channel();
         tokio::spawn(async move {
             let outcome = match session.as_mut() {
@@ -210,7 +165,6 @@ impl<S: Session, P: Clone + Send + 'static> Lifecycle<S, P> {
             };
             // stop has settled; dropping the terminal owner releases resources.
             session.take();
-            pending.locked().sealed = false;
             let _ = result.send(outcome);
         });
         waiter.await.map_err(|_| LifecycleError::WorkerEnded)?
@@ -236,13 +190,13 @@ mod admission_gap_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[allow(clippy::await_holding_lock)] // Deliberate private barrier before sender publication.
     async fn close_intent_covers_admitted_start_before_preparation_sender_exists() {
-        let owner = Lifecycle::<Ready, ()>::new();
-        let pending = owner.pending.lock().unwrap();
+        let owner = Lifecycle::<Ready>::new();
+        let gap = owner.admission_gap.lock().unwrap();
         let start = tokio::spawn({
             let owner = owner.clone();
             async move {
                 owner
-                    .start(false, |_| async {
+                    .start(false, || async {
                         std::future::pending::<()>().await;
                         Ok(Ready)
                     })
@@ -263,7 +217,7 @@ mod admission_gap_tests {
             close.as_mut().poll(&mut Context::from_waker(Waker::noop())),
             Poll::Pending
         ));
-        drop(pending);
+        drop(gap);
         tokio::time::timeout(std::time::Duration::from_secs(2), close)
             .await
             .unwrap()
@@ -272,7 +226,7 @@ mod admission_gap_tests {
             start.await.unwrap(),
             Err(LifecycleError::StartupCancelled)
         ));
-        owner.start(false, |_| async { Ok(Ready) }).await.unwrap();
+        owner.start(false, || async { Ok(Ready) }).await.unwrap();
         owner.close().await.unwrap();
     }
 }

@@ -1,6 +1,5 @@
 //! The serial port a test gives an MS/TP link in place of the operating
-//! system's, for `MstpEndpoint` and `BACnetNode.mstp` alike, and the raw
-//! frames a test peer exchanges over its other end.
+//! system's, for `BACnetNode.mstp`, and the raw frames a test peer exchanges over its other end.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

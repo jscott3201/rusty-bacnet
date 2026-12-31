@@ -4,8 +4,8 @@
 //! A target Reporter gets its settings from `configure_audit_reporters`. A
 //! node's source Reporter, which reports what the node itself sends
 //! (Clause 12.63.9), is in no such list, and neither a peer nor the program
-//! can set its Audit_Level later, so it brings its settings as it is added,
-//! as the endpoint classes' Reporters do. The node's constructor fixes which
+//! can set its Audit_Level later, so it brings its settings as it is added.
+//! The node's constructor fixes which
 //! Reporter that is, and an added object can't be taken back, so a Reporter
 //! that could not work is refused as it is added: the source without its
 //! settings, and any other with them, whose Audit_Level nothing would audit

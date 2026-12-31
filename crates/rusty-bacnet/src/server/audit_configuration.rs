@@ -419,7 +419,7 @@ impl BACnetServer {
 
 /// Check a Device's Audit recipient before start: a concrete remote Device,
 /// or, on B/IP (`bip_broadcast` is the link's broadcast address), a direct
-/// unicast IPv4 address. Shared by the server and the B/IP endpoint (#2348);
+/// unicast IPv4 address. Shared by the server and the node (#2348);
 /// `name` is the keyword the ValueError names.
 pub(crate) fn validate_audit_recipient(
     recipient: &bacnet_types::constructed::BACnetRecipient,
@@ -461,7 +461,7 @@ pub(crate) fn validate_audit_recipient(
 }
 
 /// A Reporter's `audit_level` keyword: "none", "audit_config" or
-/// "audit_all". Shared with the B/IP endpoint's `add_audit_reporter`.
+/// "audit_all".
 pub(crate) fn reporter_audit_level(value: &str) -> PyResult<AuditLevel> {
     match value {
         "none" => Ok(AuditLevel::NONE),
@@ -474,8 +474,7 @@ pub(crate) fn reporter_audit_level(value: &str) -> PyResult<AuditLevel> {
 }
 
 /// A Reporter's `auditable_operations` keyword: an unsigned64 bit mask, bit
-/// n for AuditOperation n. Shared with the B/IP endpoint's
-/// `add_audit_reporter`.
+/// n for AuditOperation n.
 pub(crate) fn reporter_auditable_operations(
     operations: &Bound<'_, PyAny>,
 ) -> PyResult<AuditOperationFlags> {

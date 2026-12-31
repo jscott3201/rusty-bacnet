@@ -56,41 +56,7 @@ impl Session for Resource {
     }
 }
 
-type Owner = Lifecycle<Resource, usize>;
-
-fn add<S>(owner: &Lifecycle<S, usize>, value: usize) -> Option<()> {
-    owner.with_open_registrations(|items| items.push(value))
-}
-
-#[tokio::test(start_paused = true)]
-async fn observations_end_at_close_admission_before_joining_teardown() {
-    let closed = Arc::new(AtomicUsize::new(0));
-    let observer = closed.clone();
-    let owner = Owner::new().with_close_observer(move || {
-        observer.fetch_add(1, Ordering::SeqCst);
-    });
-    let live = Arc::new(AtomicUsize::new(0));
-    let (entered, stopping) = oneshot::channel();
-    let (release, held) = oneshot::channel();
-    owner
-        .start(false, move |_| async move {
-            let mut resource = Resource::new(live);
-            resource.stop_entered = Some(entered);
-            resource.stop_release = Some(held);
-            Ok(resource)
-        })
-        .await
-        .unwrap();
-    let close = tokio::spawn({
-        let owner = owner.clone();
-        async move { owner.close().await }
-    });
-    stopping.await.unwrap();
-    assert_eq!(closed.load(Ordering::SeqCst), 1);
-    assert!(!close.is_finished());
-    release.send(()).unwrap();
-    close.await.unwrap().unwrap();
-}
+type Owner = Lifecycle<Resource>;
 
 #[tokio::test]
 async fn close_waits_for_admitted_start_then_drops_resource() {
@@ -103,7 +69,7 @@ async fn close_waits_for_admitted_start_then_drops_resource() {
         let live = live.clone();
         async move {
             owner
-                .start(false, move |_| async move {
+                .start(false, move || async move {
                     let mut resource = Resource::new(live);
                     resource.start_entered = Some(entered);
                     resource.start_release = Some(held);
@@ -113,7 +79,6 @@ async fn close_waits_for_admitted_start_then_drops_resource() {
         }
     });
     admitted.await.unwrap();
-    assert!(add(&owner, 7).is_none());
     let closing = tokio::spawn({
         let owner = owner.clone();
         async move { owner.close().await }
@@ -125,14 +90,11 @@ async fn close_waits_for_admitted_start_then_drops_resource() {
     closing.await.unwrap().unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 0);
     assert!(owner.session.read().await.is_none());
-    add(&owner, 8).unwrap();
 }
 
 #[tokio::test]
-async fn cancelled_start_settles_then_cleans_before_restoring_exact_registrations() {
+async fn a_cancelled_start_settles_then_cleans_up_and_permits_another() {
     let owner = Owner::new();
-    add(&owner, 11).unwrap();
-    add(&owner, 22).unwrap();
     let live = Arc::new(AtomicUsize::new(0));
     let (entered, admitted) = oneshot::channel();
     let (release, held) = oneshot::channel();
@@ -141,8 +103,7 @@ async fn cancelled_start_settles_then_cleans_before_restoring_exact_registration
         let live = live.clone();
         async move {
             owner
-                .start(false, move |objects| async move {
-                    assert_eq!(objects, vec![11, 22]);
+                .start(false, move || async move {
                     let mut resource = Resource::new(live);
                     resource.start_entered = Some(entered);
                     resource.start_release = Some(held);
@@ -154,27 +115,19 @@ async fn cancelled_start_settles_then_cleans_before_restoring_exact_registration
     admitted.await.unwrap();
     starting.abort();
     assert!(starting.await.unwrap_err().is_cancelled());
-    assert!(add(&owner, 33).is_none());
-    assert_eq!(owner.pending_count(), 0);
     release.send(()).unwrap();
     owner.close().await.unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 0);
-    assert_eq!(owner.pending_count(), 2);
     owner
-        .start(false, move |objects| async move {
-            assert_eq!(objects, vec![11, 22]);
-            Ok(Resource::new(live))
-        })
+        .start(false, move || async move { Ok(Resource::new(live)) })
         .await
         .unwrap();
-    assert_eq!(owner.pending_count(), 0);
     owner.close().await.unwrap();
-    assert_eq!(owner.pending_count(), 0);
 }
 
 #[tokio::test]
 async fn competing_start_and_context_entry_construct_only_one_resource() {
-    // Each wrapper passes its transport-specific factory through these modes.
+    // `start()` and `async with` pass these modes.
     for modes in [[false, false], [false, true], [true, false], [true, true]] {
         let owner = Owner::new();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -188,7 +141,7 @@ async fn competing_start_and_context_entry_construct_only_one_resource() {
             let held = held.clone();
             async move {
                 owner
-                    .start(modes[0], move |_| async move {
+                    .start(modes[0], move || async move {
                         calls.fetch_add(1, Ordering::SeqCst);
                         let resource = Resource::new(live);
                         entered.send(()).unwrap();
@@ -205,7 +158,7 @@ async fn competing_start_and_context_entry_construct_only_one_resource() {
             let calls = calls.clone();
             async move {
                 owner
-                    .start(modes[1], move |_| async move {
+                    .start(modes[1], move || async move {
                         calls.fetch_add(1, Ordering::SeqCst);
                         Ok(Resource::new(live))
                     })
@@ -236,7 +189,7 @@ async fn cancelled_close_keeps_cleanup_owned_and_next_close_joins() {
     owner
         .start(false, {
             let live = live.clone();
-            move |_| async move {
+            move || async move {
                 let mut resource = Resource::new(live);
                 resource.stop_entered = Some(entered);
                 resource.stop_release = Some(held);
@@ -253,7 +206,6 @@ async fn cancelled_close_keeps_cleanup_owned_and_next_close_joins() {
     close.abort();
     assert!(close.await.unwrap_err().is_cancelled());
     assert_eq!(live.load(Ordering::SeqCst), 1);
-    assert!(add(&owner, 1).is_none());
     let next = tokio::spawn({
         let owner = owner.clone();
         async move { owner.close().await }
@@ -263,28 +215,20 @@ async fn cancelled_close_keeps_cleanup_owned_and_next_close_joins() {
     release.send(()).unwrap();
     next.await.unwrap().unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 0);
-    add(&owner, 1).unwrap();
 }
 
 #[tokio::test]
-async fn failed_start_restores_pending_and_permits_retry() {
+async fn a_failed_start_permits_retry() {
     let owner = Owner::new();
-    add(&owner, 9).unwrap();
     let error = owner
-        .start(false, |objects| async move {
-            assert_eq!(objects, vec![9]);
-            Err("setup failed")
-        })
+        .start(false, || async move { Err("setup failed") })
         .await;
     assert!(matches!(
         error,
         Err(LifecycleError::Operation("setup failed"))
     ));
-    assert_eq!(owner.pending_count(), 1);
-    add(&owner, 10).unwrap();
     owner
-        .start(false, |objects| async move {
-            assert_eq!(objects, vec![9, 10]);
+        .start(false, || async move {
             Ok(Resource::new(Arc::new(AtomicUsize::new(0))))
         })
         .await
@@ -293,9 +237,8 @@ async fn failed_start_restores_pending_and_permits_retry() {
 }
 
 #[tokio::test]
-async fn close_cancels_unbounded_preparation_and_restores_after_drop() {
+async fn close_cancels_unbounded_preparation_and_permits_another_start() {
     let owner = Owner::new();
-    add(&owner, 4).unwrap();
     let live = Arc::new(AtomicUsize::new(0));
     let (entered, admitted) = oneshot::channel();
     let start = tokio::spawn({
@@ -303,7 +246,7 @@ async fn close_cancels_unbounded_preparation_and_restores_after_drop() {
         let live = live.clone();
         async move {
             owner
-                .start(false, move |_| async move {
+                .start(false, move || async move {
                     let resource = Resource::new(live);
                     entered.send(()).unwrap();
                     std::future::pending::<()>().await;
@@ -313,19 +256,14 @@ async fn close_cancels_unbounded_preparation_and_restores_after_drop() {
         }
     });
     admitted.await.unwrap();
-    assert!(add(&owner, 5).is_none());
     owner.close().await.unwrap();
     assert!(matches!(
         start.await.unwrap(),
         Err(LifecycleError::StartupCancelled)
     ));
     assert_eq!(live.load(Ordering::SeqCst), 0);
-    assert_eq!(owner.pending_count(), 1);
     owner
-        .start(false, move |objects| async move {
-            assert_eq!(objects, vec![4]);
-            Ok(Resource::new(live))
-        })
+        .start(false, move || async move { Ok(Resource::new(live)) })
         .await
         .unwrap();
     owner.close().await.unwrap();
@@ -334,7 +272,6 @@ async fn close_cancels_unbounded_preparation_and_restores_after_drop() {
 #[tokio::test]
 async fn cancelled_waiter_drops_unbounded_preparation_before_close_returns() {
     let owner = Owner::new();
-    add(&owner, 4).unwrap();
     let live = Arc::new(AtomicUsize::new(0));
     let (entered, admitted) = oneshot::channel();
     let start = tokio::spawn({
@@ -342,7 +279,7 @@ async fn cancelled_waiter_drops_unbounded_preparation_before_close_returns() {
         let live = live.clone();
         async move {
             owner
-                .start(false, move |_| async move {
+                .start(false, move || async move {
                     let resource = Resource::new(live);
                     entered.send(()).unwrap();
                     std::future::pending::<()>().await;
@@ -356,7 +293,6 @@ async fn cancelled_waiter_drops_unbounded_preparation_before_close_returns() {
     assert!(start.await.unwrap_err().is_cancelled());
     owner.close().await.unwrap();
     assert_eq!(live.load(Ordering::SeqCst), 0);
-    assert_eq!(owner.pending_count(), 1);
 }
 
 #[tokio::test]
@@ -369,7 +305,7 @@ async fn cancellation_while_waiting_for_admission_never_acquires_resource() {
         let calls = calls.clone();
         async move {
             owner
-                .start(false, move |_| async move {
+                .start(false, move || async move {
                     calls.fetch_add(1, Ordering::SeqCst);
                     Ok(Resource::new(Arc::new(AtomicUsize::new(0))))
                 })
@@ -385,7 +321,7 @@ async fn cancellation_while_waiting_for_admission_never_acquires_resource() {
 }
 
 #[tokio::test]
-async fn node_start_error_releases_resources_before_registration_retry() {
+async fn a_sessions_start_error_releases_its_resources() {
     struct FailedSession(Resource);
     impl Session for FailedSession {
         type Error = &'static str;
@@ -397,13 +333,12 @@ async fn node_start_error_releases_resources_before_registration_retry() {
             Ok(())
         }
     }
-    let owner = Lifecycle::<FailedSession, usize>::new();
+    let owner = Lifecycle::<FailedSession>::new();
     let live = Arc::new(AtomicUsize::new(0));
-    add(&owner, 3).unwrap();
     let result = owner
         .start(false, {
             let live = live.clone();
-            move |_| async move { Ok(FailedSession(Resource::new(live))) }
+            move || async move { Ok(FailedSession(Resource::new(live))) }
         })
         .await;
     assert!(matches!(
@@ -411,8 +346,6 @@ async fn node_start_error_releases_resources_before_registration_retry() {
         Err(LifecycleError::Operation("session failed"))
     ));
     assert_eq!(live.load(Ordering::SeqCst), 0);
-    assert_eq!(owner.pending_count(), 1);
-    add(&owner, 4).unwrap();
     owner.close().await.unwrap();
 }
 
@@ -434,7 +367,7 @@ async fn cancelled_close_before_admission_cannot_cancel_a_later_start() {
     }
     drop(guard);
     owner
-        .start(false, |_| async {
+        .start(false, || async {
             Ok(Resource::new(Arc::new(AtomicUsize::new(0))))
         })
         .await

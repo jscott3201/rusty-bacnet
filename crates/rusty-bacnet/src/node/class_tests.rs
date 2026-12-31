@@ -324,7 +324,13 @@ fn an_undone_start_says_when_the_node_did_not_stop() {
                 .await
                 .unwrap();
         session.start().await.unwrap();
-        crate::node::Running::new(session)
+        let start = super::NodeStart {
+            server: None,
+            client: crate::client::BACnetClient::for_node("bip").state(),
+            settings: Default::default(),
+            first_sc_events: None,
+        };
+        crate::node::Running::new(session, start)
             .undo_start(None, pyo3::exceptions::PyValueError::new_err("no client"))
             .await
     });

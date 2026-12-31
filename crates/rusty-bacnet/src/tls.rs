@@ -135,16 +135,16 @@ fn sc_only(transport: &str, keyword: &str) -> PyResult<()> {
     )))
 }
 
-/// The `peer_chain_limit` keyword of `ScHub` and `sc_peer_chain_limit` of
-/// `ScEndpoint` (#2891): how many certificates a peer may present, in the
+/// The `peer_chain_limit` keyword of `ScHub` and `BACnetNode.sc`, and
+/// `sc_peer_chain_limit` of `BACnetClient` and `BACnetServer` (#2891): how many certificates a peer may present, in the
 /// transport's own range (1 to 16), whose refusal is the `ValueError`.
 pub fn peer_chain_limit_arg(count: usize) -> PyResult<ScPeerChainLimit> {
     ScPeerChainLimit::new(count)
         .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
 }
 
-/// The `sc_key_exchange` keyword of `ScEndpoint` and `key_exchange` on
-/// `ScHub` (#2871): one of the transport's three policy names. Anything
+/// The `key_exchange` keyword of `ScHub` and `BACnetNode.sc`, and
+/// `sc_key_exchange` of `BACnetClient` and `BACnetServer` (#2871): one of the transport's three policy names. Anything
 /// else is a `ValueError` naming them, at construction and before any I/O.
 pub fn key_exchange_arg(keyword: &str, name: &str) -> PyResult<ScKeyExchangePolicy> {
     name.parse().map_err(|_| {
@@ -159,8 +159,8 @@ pub fn key_exchange_arg(keyword: &str, name: &str) -> PyResult<ScKeyExchangePoli
     })
 }
 
-/// The `sc_authentication` keyword of `BACnetClient`, `BACnetServer` and
-/// `ScEndpoint`, and `authentication` on `ScHub` (#2872): one of the
+/// The `sc_authentication` keyword of `BACnetClient` and `BACnetServer`,
+/// and `authentication` on `ScHub` and `BACnetNode.sc` (#2872): one of the
 /// transport's two policy names, and a policy that may be set beside the
 /// key-exchange policy given with it, by the transport's own rule. Anything
 /// else is a `ValueError` at construction and before any I/O, naming the

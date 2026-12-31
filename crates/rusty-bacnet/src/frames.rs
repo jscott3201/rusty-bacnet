@@ -187,8 +187,8 @@ pub(crate) fn hex_address(mac: &[u8]) -> String {
         .to_string()
 }
 
-/// `link` as the `transport=` argument of `BACnetClient`, `BACnetServer`
-/// and the endpoints spells it: `"bip"`, `"ipv6"`, `"sc"` or `"mstp"`. A
+/// `link` as the `transport=` argument of `BACnetClient` and `BACnetServer`
+/// spells it, and a node's status: `"bip"`, `"ipv6"`, `"sc"` or `"mstp"`. A
 /// link no Python owner runs (Ethernet, the in-process loopback, or one
 /// added later) is `"other"`.
 pub(crate) fn link_token(link: DataLink) -> &'static str {
