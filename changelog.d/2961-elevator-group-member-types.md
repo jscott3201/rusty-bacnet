@@ -1,6 +1,6 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** An Elevator Group takes only Lifts and Escalators as
-  members: `ElevatorGroupObject::add_member` refuses any other object type, and
-  so does Python's `add_elevator_group(members=...)` (#2961).
+- **Breaking (Rust API):** an Elevator Group takes only Lifts and Escalators
+  as members: `ElevatorGroupObject::add_member` returns a `Result` and
+  refuses any other object type (#2961).
