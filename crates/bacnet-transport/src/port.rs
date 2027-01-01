@@ -181,28 +181,35 @@ impl std::fmt::Debug for DirectScIdentity {
 /// ```
 #[derive(Clone)]
 pub struct TransportProvenance {
+    // Every received NPDU and APDU carries one of these, so its size costs
+    // instructions on every request. The peer stands beside a plain kind,
+    // not inside it, to leave room for the network in 16 bytes (#3379).
+    /// The verified peer of [`ProvenanceKind::DirectPeer`], `None` for every
+    /// other kind.
+    peer: Option<Arc<VerifiedDirectPeer>>,
     kind: ProvenanceKind,
     ingress_network: Option<u16>,
 }
 
 impl PartialEq for TransportProvenance {
     fn eq(&self, other: &Self) -> bool {
-        self.kind == other.kind
+        self.kind == other.kind && self.peer == other.peer
     }
 }
 impl Eq for TransportProvenance {}
 impl std::hash::Hash for TransportProvenance {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.kind.hash(state);
+        self.peer.hash(state);
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ProvenanceKind {
     Unverified,
-    // Constructed only by sc-tls direct ingress.
+    // Constructed only by sc-tls direct ingress, always with its peer.
     #[cfg_attr(not(feature = "sc-tls"), allow(dead_code))]
-    DirectPeer(Arc<VerifiedDirectPeer>),
+    DirectPeer,
     HubChannel,
     RelayedOrigin,
 }
@@ -245,9 +252,10 @@ impl LeafCertificate {
 }
 
 impl TransportProvenance {
-    /// `kind`, from a link of the stack's own.
+    /// `kind`, which has no peer, from a link of the stack's own.
     const fn of(kind: ProvenanceKind) -> Self {
         Self {
+            peer: None,
             kind,
             ingress_network: None,
         }
@@ -265,10 +273,13 @@ impl TransportProvenance {
         identity: DirectScIdentity,
         certificate: LeafCertificate,
     ) -> Self {
-        Self::of(ProvenanceKind::DirectPeer(Arc::new(VerifiedDirectPeer {
-            identity,
-            certificate,
-        })))
+        Self {
+            peer: Some(Arc::new(VerifiedDirectPeer {
+                identity,
+                certificate,
+            })),
+            ..Self::of(ProvenanceKind::DirectPeer)
+        }
     }
 
     /// Hub registration callback's own verified TLS-client channel, not a leaf
@@ -304,10 +315,7 @@ impl TransportProvenance {
 
     /// Verified direct identity, absent on unverified and both Hub scopes.
     pub fn direct_sc_identity(&self) -> Option<DirectScIdentity> {
-        match &self.kind {
-            ProvenanceKind::DirectPeer(peer) => Some(peer.identity),
-            _ => None,
-        }
+        self.peer.as_ref().map(|peer| peer.identity)
     }
 
     /// The immediate direct-SC hop's verified leaf certificate, the one
@@ -317,10 +325,7 @@ impl TransportProvenance {
     /// withhold it for routed requests, as they do the principal.
     #[cfg(feature = "sc-tls")]
     pub fn leaf_certificate(&self) -> Option<&crate::sc_tls::ScPeerCertificate> {
-        match &self.kind {
-            ProvenanceKind::DirectPeer(peer) => peer.certificate.0.as_deref(),
-            _ => None,
-        }
+        self.peer.as_ref()?.certificate.0.as_deref()
     }
 
     /// The immediate direct-SC hop's leaf-certificate principal: for a routed
@@ -338,7 +343,7 @@ impl TransportProvenance {
 
     /// True only for direct-SC ingress with a verified identity.
     pub fn is_direct_peer(&self) -> bool {
-        matches!(self.kind, ProvenanceKind::DirectPeer(..))
+        self.kind == ProvenanceKind::DirectPeer
     }
 
     /// True only for the Hub admission callback's own TLS-client channel.
@@ -360,7 +365,7 @@ impl TransportProvenance {
     pub fn scope(&self) -> &'static str {
         match self.kind {
             ProvenanceKind::Unverified => "unverified legacy origin (no assertion)",
-            ProvenanceKind::DirectPeer(..) => {
+            ProvenanceKind::DirectPeer => {
                 "authenticated immediate direct SC-TLS peer and connection incarnation"
             }
             ProvenanceKind::HubChannel => {
@@ -381,7 +386,7 @@ impl std::fmt::Debug for TransportProvenance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let label = match self.kind {
             ProvenanceKind::Unverified => "unverified",
-            ProvenanceKind::DirectPeer(..) => "verified-direct-peer",
+            ProvenanceKind::DirectPeer => "verified-direct-peer",
             ProvenanceKind::HubChannel => "verified-hub-channel",
             ProvenanceKind::RelayedOrigin => "verified-relayed-origin",
         };
