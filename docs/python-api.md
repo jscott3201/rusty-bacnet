@@ -5868,10 +5868,12 @@ by the router port each notification came in on:
   networks, let only one of them forward: disable every port of the other's
   forwarder, or give the copies a `process_identifier` that no forwarder on the
   loop takes.
-- Where routers stand in a row, let each router's forwarder name only networks
-  that router is attached to, or let only one forwarder on the site name networks
-  further away: a copy sent on to a further network is heard by the next router's
-  forwarder, which may send it back, and the copies can then go round without end.
+- Routers in a row need a limit too. Let each router's forwarder broadcast only
+  on networks that router is attached to, or let only one forwarder on the site
+  broadcast on networks further away. Otherwise a forwarder on the further
+  network hears the copy and may send it back, and copies can go round without
+  end. A single station further away is fine as a recipient, unless it forwards
+  notifications itself.
 - An address that is a network's B/IP subnet broadcast address (such as
   192.0.2.255) is taken for one station, because the server doesn't know that
   port's subnet mask. A copy of a notification sent to this device alone can
