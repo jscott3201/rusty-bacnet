@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-bip-codec"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "heapless",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-bip-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-npdu",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-cli"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-core",
  "bacnet-client",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-client"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-endpoint-core",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-device-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-objects",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-encoding"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-npdu",
  "bacnet-types",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-endpoint"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-client",
  "bacnet-device-core",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-endpoint-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-network",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-integration-tests"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-client",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-mcp"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-client",
  "bacnet-device-core",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-mstp-codec"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "heapless",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-mstp-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-mstp-codec",
  "bacnet-npdu",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-mstp-sim"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-mstp-codec",
  "bacnet-mstp-core",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-network"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-npdu",
@@ -549,14 +549,14 @@ dependencies = [
 
 [[package]]
 name = "bacnet-npdu"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "bacnet-objects"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-time",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-ops"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-client",
  "bacnet-encoding",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-ops-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-encoding",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-router-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-core",
  "bacnet-encoding",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-sc-codec"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-types",
  "bytes",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-server"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-client",
  "bacnet-device-core",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-services"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-encoding",
  "bacnet-types",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-test-pki"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "rcgen",
  "rustls",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-test-support"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "tokio",
 ]
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-tool"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-client",
  "bacnet-encoding",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-transport"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "aws-lc-rs",
  "bacnet-bip-codec",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "bacnet-types"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags 2.13.2",
@@ -1590,7 +1590,7 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "firmware-link"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-bip-codec",
  "bacnet-bip-core",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "nostd-harness"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bytes",
  "portable-atomic",
@@ -3341,7 +3341,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty-bacnet"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "bacnet-client",
  "bacnet-device-core",
