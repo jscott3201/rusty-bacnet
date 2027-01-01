@@ -5,7 +5,7 @@ description: "Which no_std crates an MS/TP device, a B/IP device or a router nee
 
 The portable crates run on a microcontroller with no operating system and no heap. Each one is a sans-IO core: it reads no clock and owns no UART or socket. Your firmware feeds it what the line does, stamped with the time, and carries out the actions it hands back. This page says which crates a product needs, how they share time, how much memory they take, and what the adapter between them and your hardware must do.
 
-This page describes v0.16.0. The firmware images, the `device` image among them, live in the repository, not on crates.io. Nothing here is a hardware qualification: the images are measured and checked natively, and run under emulation by hand.
+This page describes v0.17.0. The firmware images, the `device` image among them, live in the repository, not on crates.io. Nothing here is a hardware qualification: the images are measured and checked natively, and run under emulation by hand.
 
 ## Crates by product
 
@@ -18,7 +18,7 @@ Every crate below is `no_std` and needs no allocator. The cores re-export what t
 | B/IP BBMD | `bacnet-bip-core`'s `BbmdPort` and `Tables` | `bacnet-npdu` | the same three crates, when it hosts a Device object | `bbmd`, for the link alone |
 | Router between B/IP and MS/TP | `bacnet-router-core` with `bip` and `mstp` | `bacnet-router-core` | the same three crates, for its Device object | `router`, for routing alone |
 
-A router is also a device: Clause 6.6 of the standard holds it to the device requirements of Clause 22.1.5, so a product router adds a Device object and the ReadProperty service to the routing the `router` image measures. B/IPv6, BACnet/SC and Ethernet stay hosted, on the standard library.
+A router is also a device: Clause 6.6 of the standard holds it to the device requirements of Clause 22.1.5, so a product router adds a Device object and the ReadProperty service to the routing the `router` image measures. The links for B/IPv6, BACnet/SC and Ethernet stay hosted, on the standard library. Two portable parts of them build without it, given an allocator: `bacnet-bip-core` with `alloc` has a B/IPv6 node's neighbour table, and `bacnet-sc-codec` has the BACnet/SC message codec.
 
 The `device` image in `firmware/link` is the reference for an MS/TP device: it answers Who-Is with an I-Am and ReadProperty for a Device object and an Analog Input, with the Error, Reject or Abort each refused request needs. Its source, `firmware/link/src/device/app.rs`, is the application part to copy. It is a starting point, not a conformant Device as it stands: it lacks Property_List and other properties Clause 12.11 requires of a Device object, and its Vendor_Identifier of 0 is a placeholder. A product fills these in with its own.
 
@@ -41,12 +41,12 @@ CI links each image below for four targets, `thumbv7m-none-eabi`, `thumbv6m-none
 
 | Image | What it links | Flash (bytes) | Static RAM (bytes) | Stack budget (bytes) |
 | --- | --- | --- | --- | --- |
-| `mstp` | MS/TP codec and master core, standard frames | 18,292 | 5,528 | 2,560 |
-| `mstp-extended` | the same with extended frames | 17,152 | 7,696 | 3,776 |
+| `mstp` | MS/TP codec and master core, standard frames | 18,264 | 5,528 | 2,560 |
+| `mstp-extended` | the same with extended frames | 17,124 | 7,696 | 3,776 |
 | `node` | B/IP foreign-device node and its port | 17,772 | 240 | 6,816 |
 | `bbmd` | a BBMD's port and tables | 13,528 | 240 | 2,976 |
-| `device` | a whole MS/TP device with Who-Is and ReadProperty | 30,904 | 3,496 | 3,328 |
-| `router` | a B/IP-to-MS/TP router whose B/IP port is the BBMD | 50,168 | 15,640 | 5,584 |
+| `device` | a whole MS/TP device with Who-Is and ReadProperty | 30,852 | 3,496 | 3,328 |
+| `router` | a B/IP-to-MS/TP router whose B/IP port is the BBMD | 50,140 | 15,640 | 5,584 |
 
 What drives the RAM:
 
@@ -87,4 +87,4 @@ Without `alloc`, the application crates have the enums, the object identifier, t
 
 ## Sources
 
-[firmware/link](https://github.com/jscott3201/rusty-bacnet/tree/v0.16.0/firmware/link) (the images, their scenarios and budgets) · [Rust API notes](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/rust-api.md) · [CI's firmware link test](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/ci.md#firmware-link-test).
+[firmware/link](https://github.com/jscott3201/rusty-bacnet/tree/v0.17.0/firmware/link) (the images, their scenarios and budgets) · [Rust API notes](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/rust-api.md) · [CI's firmware link test](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/ci.md#firmware-link-test).

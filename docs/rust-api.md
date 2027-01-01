@@ -2,9 +2,9 @@
 
 Rusty BACnet is a workspace of library crates implementing the BACnet protocol stack (ASHRAE 135-2020). The [installation guide](https://jscott3201.github.io/rusty-bacnet/start/installation/#add-the-rust-crates) lists the crates each release publishes to crates.io.
 
-This reference follows the `dev` branch. At the `v0.16.0` tag it describes the
-published 0.16.0 crates, which the site's tutorials also target; see
-[docs.rs](https://docs.rs/bacnet-client/0.16.0/bacnet_client/) and the
+This reference follows the `dev` branch. At the `v0.17.0` tag it describes the
+published 0.17.0 crates, which the site's tutorials also target; see
+[docs.rs](https://docs.rs/bacnet-client/0.17.0/bacnet_client/) and the
 [installation guidance](../README.md#install). Changes merged after the release
 wait in [`changelog.d/`](../changelog.d/); to use them, follow
 [Build from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/).
@@ -5284,9 +5284,10 @@ let ack = client
   `Refused(NoRoute)`, and the router starts a search for it, as `originate`
   does.
 - A port of the running router whose sender ended, after a panic in its
-  transport, is down for good: every send to it fails with
+  transport, is down for good: every request or broadcast to it fails with
   `PortDown { network }`, an `Error::Transport` of kind `NetworkDown`, while
-  the other ports work (#2875). Only a new router brings it back. Once none
+  the other ports work (#2875). An answer on a reply route saved for that
+  port fails as `Lifecycle::Closed`. Only a new router brings it back. Once none
   of the router's ports is left, every send fails as `Stopped`, though no one
   stopped it. When the ports of one broadcast fail for different reasons, a
   stopped router is reported before a port that is down, and that before a

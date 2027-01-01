@@ -25,22 +25,18 @@
   },
   "bip_router.py": {
     "path": "python/bip_router.py",
-    "language": "python",
-    "follows": "dev"
+    "language": "python"
   },
   "first_read.py": {
     "path": "python/first_read.py",
-    "language": "python",
-    "follows": "dev"
+    "language": "python"
   },
   "loopback_lab.py": {
     "path": "python/loopback_lab.py",
-    "language": "python",
-    "follows": "dev"
+    "language": "python"
   },
   "server_device.py": {
     "path": "python/server_device.py",
-    "language": "python",
-    "follows": "dev"
+    "language": "python"
   }
 }

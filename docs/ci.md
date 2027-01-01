@@ -2308,10 +2308,10 @@ To release:
    ```bash
    bash scripts/ci/fuzz.sh lock                # the fuzz crates' Cargo.lock files
    python3 scripts/changelog.py preview        # what the section will hold
-   python3 scripts/changelog.py assemble --version 0.16.0 [--date 2026-12-05]
+   python3 scripts/changelog.py assemble --version 0.17.0 [--date 2027-01-01]
    ```
 
-   `assemble` adds `## [0.16.0] - <date>` below `[Unreleased]`, with the
+   `assemble` adds `## [0.17.0] - <date>` below `[Unreleased]`, with the
    entries grouped by heading and ordered by issue number, and deletes the
    fragments it used. Each entry ends with a link to the GitHub commit that
    brought its fragment into dev, found along the first-parent history, so run
@@ -2369,7 +2369,7 @@ To release:
 
    **Guide prose audit (#2798).** A PR that changes behaviour updates the
    guide pages with it, so between releases their text follows `dev` while
-   their version claims (a page that "describes v0.16.0", links at the
+   their version claims (a page that "describes v0.17.0", links at the
    release tag) stay on the last release. The audit is split between two
    PRs.
 
@@ -2454,7 +2454,7 @@ To release:
    (a test ties it to the script's state):
 
    ```bash
-   python3 scripts/release/website_samples.py --pin 0.16.0
+   python3 scripts/release/website_samples.py --pin 0.17.0
    ```
 2. Optionally, dispatch a dry run on the release branch first: it runs
    everything the release does short of publishing.
@@ -2462,8 +2462,8 @@ To release:
    not one inside a merged branch), once its CI has passed:
 
    ```bash
-   git tag -a v0.16.0 -m "Rusty BACnet 0.16.0"
-   git push origin v0.16.0
+   git tag -a v0.17.0 -m "Rusty BACnet 0.17.0"
+   git push origin v0.17.0
    ```
 
    The tag push also starts CI's heavy jobs on the tagged commit, and the
@@ -2479,8 +2479,8 @@ To release:
    can't use, to fix forward:
 
    ```bash
-   git checkout --detach v0.16.0
-   python3 scripts/release/website_samples.py --build --build-python 0.16.0   # --build needs CMake for BACnet/SC's aws-lc
+   git checkout --detach v0.17.0
+   python3 scripts/release/website_samples.py --build --build-python 0.17.0   # --build needs CMake for BACnet/SC's aws-lc
    ```
 
    Dispatch Pages (`docs-pages.yml`, publish) only after both pass, so the

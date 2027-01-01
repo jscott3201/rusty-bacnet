@@ -15,7 +15,7 @@ local lab. It targets ASHRAE Standard 135-2020 and isn't BTL certified.
 **[Python API](docs/python-api.md)**
 
 > [!IMPORTANT]
-> The packages, the website and docs.rs describe release **0.16.0**; this README
+> The packages, the website and docs.rs describe release **0.17.0**; this README
 > and [`docs/`](docs/) follow `dev`. It is pre-1.0, so APIs change between minor
 > releases. Use it only on networks you are authorized to access: discovery
 > sends traffic, writes change real equipment, and it makes no physical-safety
@@ -285,15 +285,15 @@ Add only the crates you need. These cover the examples above:
 
 ```toml
 [dependencies]
-bacnet-client = "0.16"
-bacnet-encoding = "0.16"
-bacnet-objects = "0.16"
-bacnet-server = "0.16"
-bacnet-types = "0.16"
+bacnet-client = "0.17"
+bacnet-encoding = "0.17"
+bacnet-objects = "0.17"
+bacnet-server = "0.17"
+bacnet-types = "0.17"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ```
 
-The 0.16 release uses edition 2024 and needs Rust 1.95 or newer
+The 0.17 release uses edition 2024 and needs Rust 1.95 or newer
 ([building from source](https://jscott3201.github.io/rusty-bacnet/development/build-from-source/)).
 
 ## Transports
@@ -314,7 +314,7 @@ More: the [transport matrix](https://jscott3201.github.io/rusty-bacnet/reference
 
 ## Cryptography on BACnet/SC
 
-As of release 0.16.0, December 2026. Release 0.15.0, built with the
+As of release 0.17.0, January 2027. Release 0.15.0, built with the
 project's default features, lists its one hybrid group last, so two 0.15.0
 peers settle on a classical key exchange; it has no policy setting or
 session report.
@@ -423,19 +423,19 @@ Depend on the highest layer that covers your task; the
 
 - **Codecs and cores** (`no_std`, no allocator): `bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`, `bacnet-bip-codec`, `bacnet-mstp-core`, `bacnet-bip-core`, `bacnet-router-core`
 - **Protocol** (`no_std`, allocator optional): `bacnet-types`, `bacnet-encoding`, `bacnet-services`
-- **BACnet/SC messages** (`no_std` with an allocator): `bacnet-sc-codec`
+- **BACnet/SC messages** (`no_std` with an allocator): `bacnet-sc-codec`, new in 0.17.0
 - **Transports and network:** `bacnet-transport`, `bacnet-network`
-- **Roles:** `bacnet-objects` and, new in 0.16.0, `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
-- **Decode, format and grammar** (no I/O; builds for WebAssembly): `bacnet-ops-core`, which `bacnet-ops` re-exports
-- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and, new in 0.16.0, `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
+- **Roles:** `bacnet-objects` and `bacnet-device-core` (also `no_std` with an allocator), `bacnet-client`, `bacnet-server`, `bacnet-endpoint-core`, `bacnet-endpoint`
+- **Decode, format and grammar** (no I/O; builds for WebAssembly): `bacnet-ops-core`, new in 0.17.0, which `bacnet-ops` re-exports
+- **Tools:** `bacnet-cli`, `bacnet-ops` (the high-level client the CLI, TUI and MCP server share), `bacnet-mcp` and `bacnet-tool` (the tool's own layer over `bacnet-ops`: write safety, command classes and the BBMD survey)
 - **Python:** [`crates/rusty-bacnet`](crates/rusty-bacnet), built with [maturin](https://www.maturin.rs/)
 
 ## Find it in the docs
 
-The website covers 0.16.0, as do the
-[Python](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md)
-and [CLI](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md)
-references at the `v0.16.0` tag; [`docs/`](docs/) tracks `dev`.
+The website covers 0.17.0, as do the
+[Python](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/python-api.md)
+and [CLI](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/CLI.md)
+references at the `v0.17.0` tag; [`docs/`](docs/) tracks `dev`.
 
 | Topic | Where to look |
 |---|---|

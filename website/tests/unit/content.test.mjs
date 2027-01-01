@@ -17,7 +17,7 @@ test('all install tabs and assets survive the text export', async () => {
     `[SHA256SUMS](${assets}SHA256SUMS)`, `(${assets}bacnet-windows-amd64.exe)`, `rusty-bacnet==${release}`,
     String.raw`.\.venv\Scripts\python.exe -m pip install`, `bacnet-client = "=${release}"`, `**${release}**`, `\`${release}\``,
     `[Release workflow](${repository}/blob/v${release}/.github/workflows/release.yml)`, 'sha256sum -c', 'shasum -a 256 -c', 'Get-FileHash',
-    `\`rusty_bacnet-${release}.tar.gz\``, `\`rusty_bacnet-${release}-cp3XY-cp3XY-PLATFORM.whl\``, '`THIRD-PARTY-NOTICES`',
+    `\`rusty_bacnet-${release}.tar.gz\``, `\`rusty_bacnet-${release}-cp311-abi3-PLATFORM.whl\``, '`THIRD-PARTY-NOTICES`',
     `[v${release}](${repository}/releases/tag/v${release})`]) assert.ok(body.includes(value), value);
   assert.ok(!body.includes('<TabItem'));
   assert.doesNotMatch(body, /\$\{|\{release\}|<a\b|<code>|libpcap\.so/);
