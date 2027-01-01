@@ -190,12 +190,14 @@ a router's own node reaches recipients given as addresses (#3291).
   SC port needs `with_device_uuid` (the SC server builder fills it from its
   `device_uuid`). ([9ff0dc0](https://github.com/jscott3201/rusty-bacnet/commit/9ff0dc0a3f354986795a8a0d9e4dc18f31db6670))
 
-- **Router port errors (Rust and Python APIs, #2875):** for a send through a
-  running router to a port that is down, match `Error::Transport` of kind
-  `NetworkDown` where code matched `Error::State` with `Lifecycle::Closed`,
-  and `OriginateFailure::PortDown` where it matched `Stopped`. In Python,
-  catch `BacnetTransportError` where code caught `BacnetStateError` (neither
-  derives from the other), or catch `BacnetError`. ([6f87f7a](https://github.com/jscott3201/rusty-bacnet/commit/6f87f7ae5724c65f169bf3bf1ddc0daf5c7e2813))
+- **Router port errors (Rust and Python APIs, #2875):** for a request or
+  broadcast through a running router to a port that is down, match
+  `Error::Transport` of kind `NetworkDown` where code matched `Error::State`
+  with `Lifecycle::Closed`, and `OriginateFailure::PortDown` where it matched
+  `Stopped`. An answer on a saved reply route still fails as
+  `Lifecycle::Closed`. In Python, catch `BacnetTransportError` where code
+  caught `BacnetStateError` (neither derives from the other), or catch
+  `BacnetError`. ([6f87f7a](https://github.com/jscott3201/rusty-bacnet/commit/6f87f7ae5724c65f169bf3bf1ddc0daf5c7e2813))
 
 - **Claim of an object (Rust API, #2882):** in place of
   `ChannelObject::set_protocol_revision`, add the Channel to a database of
@@ -1526,10 +1528,11 @@ a router's own node reaches recipients given as addresses (#3291).
   cut short the stop's wait for its Disconnect-ACK. The stop now finishes
   (#2852). ([203660b](https://github.com/jscott3201/rusty-bacnet/commit/203660b4861fe035abd6e0d20a66ea0ed08a37b6))
 
-- **Breaking (Rust and Python APIs):** a send through a router to a port that
-  is down fails with `Error::Transport`, not `Error::State`, and in Python
-  with `BacnetTransportError`, not `BacnetStateError`. `originate` gives
-  `PortDown`. Python's errno for an unknown network is `ENETUNREACH` (#2875). ([6f87f7a](https://github.com/jscott3201/rusty-bacnet/commit/6f87f7ae5724c65f169bf3bf1ddc0daf5c7e2813))
+- **Breaking (Rust and Python APIs):** a request through a router to a down
+  port fails with `Error::Transport`, not `Error::State`; in Python,
+  `BacnetTransportError` (`ENETDOWN`), not `BacnetStateError`. `originate`
+  gives `PortDown`. Python's errno for an unknown network is `ENETUNREACH`
+  (#2875). ([6f87f7a](https://github.com/jscott3201/rusty-bacnet/commit/6f87f7ae5724c65f169bf3bf1ddc0daf5c7e2813))
 
 - `ObjectDatabase::retire_refused` records an Event Enrollment whose evaluator
   reset fails for a later reset, as `remove` does (#2882). ([d6e92a0](https://github.com/jscott3201/rusty-bacnet/commit/d6e92a0685dc93d3837a2fb8d29952060ea79ceb))

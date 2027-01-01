@@ -5284,9 +5284,10 @@ let ack = client
   `Refused(NoRoute)`, and the router starts a search for it, as `originate`
   does.
 - A port of the running router whose sender ended, after a panic in its
-  transport, is down for good: every send to it fails with
+  transport, is down for good: every request or broadcast to it fails with
   `PortDown { network }`, an `Error::Transport` of kind `NetworkDown`, while
-  the other ports work (#2875). Only a new router brings it back. Once none
+  the other ports work (#2875). An answer on a reply route saved for that
+  port fails as `Lifecycle::Closed`. Only a new router brings it back. Once none
   of the router's ports is left, every send fails as `Stopped`, though no one
   stopped it. When the ports of one broadcast fail for different reasons, a
   stopped router is reported before a port that is down, and that before a
