@@ -26,7 +26,7 @@ broad_discovery = false       # true allows a global or wide Who-Is, one a minut
 mcp_writes = "never"          # the default; "elicit" offers bacnet_write and bacnet_revert
 ```
 
-The table also sets the rates (`max_rate`, `network_rate`, `slow_rate`, `fast_rate`, `principal_rate`, `principal_burst`) and the per-call caps (`max_values`, `page_devices`, `page_objects`, `max_text`, `call_budget_s`). The [profile key reference](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/mcp.md#profile-keys) lists every key with its meaning, default and limits; a value outside the limits stops the server from starting.
+The table also sets the rates (`max_rate`, `network_rate`, `slow_rate`, `fast_rate`, `principal_rate`, `principal_burst`) and the per-call caps (`max_values`, `page_devices`, `page_objects`, `max_text`, `call_budget_s`). The [profile key reference](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/mcp.md#profile-keys) lists every key with its meaning, default and limits; a value outside the limits stops the server from starting.
 
 Before an agent host can use the profile, a person consents in a terminal. The command shows what the table lets an agent reach and asks for the profile's name:
 
@@ -132,4 +132,4 @@ An agent can watch up to 32 points at once, and the server 256 in all. The subsc
 - **Reads are logged as summaries** on stderr, always: a line per call, and the counts per device when the server stops.
 - **Site data reaches the agent's host.** Don't share an agent session that reads a sensitive site with tools that can send data elsewhere.
 
-The design, with the approval channels of later releases, is in [`docs/design/mcp.md`](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/design/mcp.md).
+The design, with the approval channels of later releases, is in [`docs/design/mcp.md`](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/design/mcp.md).

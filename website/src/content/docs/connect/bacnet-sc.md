@@ -5,7 +5,7 @@ description: "Treat certificate trust, local identities, and build features as e
 
 BACnet/SC setup combines a WebSocket/TLS connection with BACnet-specific identities and hub behavior. A successful TCP or TLS connection alone does not establish a complete BACnet/SC deployment.
 
-This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. The [upgrade guide](/rusty-bacnet/project/upgrading/v0-16/#wire-behavior) lists what the release changes for BACnet/SC on the wire: the hybrid key exchange, the new limits on certificate chains, control messages, broadcasts and pending handshakes, and per-peer limits counted by certificate.
+This guide covers CLI, Python and Rust setup, trust roles, durable device identity and failure stages. [Post-quantum key exchange on BACnet/SC](/rusty-bacnet/connect/post-quantum/) explains what the TLS layer protects and what its hybrid key exchange adds. If you come from a release before the hybrid key exchange, its [upgrade guide](/rusty-bacnet/project/upgrading/v0-16/#wire-behavior) lists what changed for BACnet/SC on the wire: the hybrid key exchange, the new limits on certificate chains, control messages, broadcasts and pending handshakes, and per-peer limits counted by certificate.
 
 ## Before connecting
 
@@ -47,7 +47,7 @@ bacnet --sc \
 
 Replace every identity and path with an approved value for your network. The final VMAC is the **remote** target; `--sc-vmac` is the **local** node identity. Do not reuse the example VMAC or UUID throughout a deployment.
 
-The read targets the named peer without discovery. Check the [CLI transport reference](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md#transport-variants) for parser and startup failures.
+The read targets the named peer without discovery. Check the [CLI transport reference](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/CLI.md#transport-variants) for parser and startup failures.
 
 ### Trust the hub's issuer, not the system roots
 
@@ -65,7 +65,7 @@ A hub always requires `ca_cert` and verifies each node's certificate; there is n
 
 Python's `BACnetClient.sc` and `BACnetServer.sc` require nonempty `ca_cert`, `client_cert`, `client_key` and `device_uuid`. Load the latter as 16 bytes from caller-owned durable storage. Missing or invalid identity/credential presence fails construction; file loading and TLS configuration happen at async startup. A trusted hub's verification policy remains a separate fact.
 
-The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#required-operational-credentials) and [UUID migration](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#sc-device-uuid-migration) are the signature authority. Local TLS configuration errors can be repaired at the same paths and retried within the documented boundary; this does not promise rollback after every later peer/dial failure.
+The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/python-api.md#required-operational-credentials) and [UUID migration](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/python-api.md#sc-device-uuid-migration) are the signature authority. Local TLS configuration errors can be repaired at the same paths and retried within the documented boundary; this does not promise rollback after every later peer/dial failure.
 
 Rust uses `ScNodeTlsConfig` and the transport's configured device identity. Raw `ScTransport::new(ws, vmac)` is initially unconfigured; set a valid UUID before start. Because the caller can dial `ws` first, transport validation cannot undo that earlier connection. A shared endpoint's node is built over an `ScHubLink`, which dials, or an `ScSocketLink` over a caller-dialed TLS WebSocket; see [shared endpoints](/rusty-bacnet/integrate/shared-endpoints/).
 
@@ -389,10 +389,10 @@ These instructions explain configuration boundaries. They are not a certificate-
 
 ## Sources and release scope
 
-These instructions target **v0.16.0**. Source review is not a claim of hardware qualification.
+These instructions target **v0.17.0**. Source review is not a claim of hardware qualification.
 
-[CLI SC transport](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md#transport-variants) · [CLI flags](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/crates/bacnet-cli/src/args.rs) · [Python credentials](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/python-api.md#required-operational-credentials) · [SC example](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/examples/python/sc_secure_connect.py).
+[CLI SC transport](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/CLI.md#transport-variants) · [CLI flags](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/crates/bacnet-cli/src/args.rs) · [Python credentials](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/python-api.md#required-operational-credentials) · [SC example](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/examples/python/sc_secure_connect.py).
 
 ## Next steps
 
-[SC Rust contracts](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/rust-api.md#bacnetsc-client-transport) · [Post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) · [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) · [Transport evidence](/rusty-bacnet/reference/transports/) · [Network Number controls](/rusty-bacnet/integrate/network-ports/)
+[SC Rust contracts](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/rust-api.md#bacnetsc-client-transport) · [Post-quantum key exchange](/rusty-bacnet/connect/post-quantum/) · [Shared endpoints](/rusty-bacnet/integrate/shared-endpoints/) · [Transport evidence](/rusty-bacnet/reference/transports/) · [Network Number controls](/rusty-bacnet/integrate/network-ports/)

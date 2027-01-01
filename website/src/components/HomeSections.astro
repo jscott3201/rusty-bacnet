@@ -47,7 +47,7 @@ const base = '/rusty-bacnet/';
       ))}
     </ul>
   </section>
-  <aside class="rb-dev-note" aria-labelledby="new-title"><div><strong id="new-title">New in v{release}</strong><p>BACnet/SC nodes and hubs offer a hybrid post-quantum key exchange first, which protects recorded traffic against later decryption by a quantum computer, and an opt-in policy requires ML-DSA certificates. Applications get a high-level client in <code>bacnet-ops</code>.</p></div><a href={`${base}connect/post-quantum/`}>Post-quantum key exchange <span aria-hidden="true">→</span></a></aside>
+  <aside class="rb-dev-note" aria-labelledby="new-title"><div><strong id="new-title">New in v{release}</strong><p>One node now runs a client and a device on one link, over B/IP, B/IPv6, BACnet/SC, MS/TP or a router. Python has one constructor for each link and one wheel per platform for CPython 3.11 and later. A watch tells you when a device restarts.</p></div><a href={`${base}project/upgrading/v0-17/`}>Upgrade to v{release} <span aria-hidden="true">→</span></a></aside>
   <p class="rb-home-contribute">Working on Rusty BACnet itself? <a class="rb-text-link" href={`${base}development/build-from-source/`}>Build from source</a> · <a class="rb-text-link" href={`${base}development/documentation/`}>Improve the documentation</a></p>
   <p class="rb-footnote">Rusty BACnet is an MIT-licensed protocol stack. It targets ASHRAE Standard 135-2020 and isn't BTL certified. Pre-1.0: APIs change between minor releases. Work only on networks you are authorized to access.</p>
 </div>
