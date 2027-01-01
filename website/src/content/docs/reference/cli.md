@@ -6,7 +6,7 @@ description: "Every bacnet command and option with its defaults, generated from 
 The `bacnet` executable (Cargo package `bacnet-cli`) runs one command and exits, or opens the terminal UI. The command and option lists below are generated from the definitions `bacnet --help` prints. Use `bacnet <command> --help` for the binary you actually have.
 
 :::note[On `dev` after the release]
-This page is generated from the `dev` branch and tracks the next release, so it can list commands and options merged after v0.16.0 that the released `bacnet` doesn't have. The [v0.16.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.16.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
+This page is generated from the `dev` branch and tracks the next release, so it can list commands and options merged after v0.17.0 that the released `bacnet` doesn't have. The [v0.17.0 release notes](https://github.com/jscott3201/rusty-bacnet/releases/tag/v0.17.0) and the [changes waiting for the next release](https://github.com/jscott3201/rusty-bacnet/tree/dev/changelog.d) say what changed.
 :::
 
 ## Features and release executables
@@ -46,7 +46,7 @@ Use `--json` explicitly in automation. Preserve protocol errors and nonzero proc
 
 ## Sources
 
-The [CLI guide](https://github.com/jscott3201/rusty-bacnet/blob/v0.16.0/docs/CLI.md) covers target syntax, transports and session details at length. `crates/bacnet-cli/src/args.rs` defines the commands and options below; the test in `crates/bacnet-cli/src/args/reference.rs` writes this part of the page from them, so edit the definitions, not the page.
+The [CLI guide](https://github.com/jscott3201/rusty-bacnet/blob/v0.17.0/docs/CLI.md) covers target syntax, transports and session details at length. `crates/bacnet-cli/src/args.rs` defines the commands and options below; the test in `crates/bacnet-cli/src/args/reference.rs` writes this part of the page from them, so edit the definitions, not the page.
 
 <!-- generated:start by crates/bacnet-cli/src/args/reference.rs (node website/scripts/reference-cli.mjs); do not edit below this line -->
 
