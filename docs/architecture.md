@@ -48,7 +48,8 @@ Foundations
                         #2320)
 
 Runtime and application roles
-  bacnet-endpoint-core  Private lifecycle, ingress, egress, coordination
+  bacnet-endpoint-core  The shared runtime under a node: lifecycle, ingress, egress,
+                        coordination
   bacnet-client         Async requester, transactions, discovery
   bacnet-server         Full server dispatch, COV, events, scheduling
   bacnet-endpoint       Public shared owner composing bounded sibling roles
@@ -116,7 +117,7 @@ NetworkLayer::start() -> ApduReceiver
     |  Filters: drops messages not for this device (wrong DNET)
     |  Extracts APDU bytes + source addressing + raw/effective group facts + attributes
     v
-Optional private EndpointIngress classifier / Client dispatch task / Server dispatch task
+Optional EndpointIngress classifier / Client dispatch task / Server dispatch task
     |  Decodes APDU header (PDU type, service choice, invoke ID)
     |  Routes to appropriate handler
     v
@@ -161,7 +162,7 @@ completed cleanup or immediate endpoint reuse. An awaited startup failure settle
 all attempted rollback stops and returns the original start error; secondary
 cleanup failures are logged with their network number.
 
-`bacnet-router-core` is the router's portable half (#1679); it publishes with 0.13.0. It is `no_std` and needs no allocator: a borrowed view of an NPDU's control information, which a property test holds equal to `bacnet-encoding`'s decoder, and a writer into caller storage; views and writers for the network-layer messages; the routing table in caller-sized arrays, with the convergence modes, busy and unreachable marks, the reject hold-down and aging; bounded route discovery; and the sans-IO `Router` engine over them, all on `bacnet-time`'s `Instant`. The engine takes each frame a port receives, with the time, returns what it means for the router's own application, and has the caller poll the sends it calls for from one output scratch; the hooks of a `Host` authorize protected network messages and observe events. A port is data to it (a network number, the router's MAC there, its group classifier and the longest NPDU it carries), so any link plugs in the same way. It follows the clause throughout, where the hosted router once departed from it too. `BACnetRouter` runs on it: its Tokio tasks hand each port's frames to the engine under one lock, drain the sends it asks for onto the port queues, and keep the local queues, the control gate, data attributes and the send warnings hosted; its `RouterTable` is the engine's table. For firmware, its `bip` and `mstp` features add the glue that joins a `bacnet-bip-core` node, in any of its three modes, and a `bacnet-mstp-core` master to the engine, with no allocator: each port hands the router what its link delivers and carries out the sends the router polls.
+`bacnet-router-core` is the router's portable half (#1679); it has been published since 0.13.0. It is `no_std` and needs no allocator: a borrowed view of an NPDU's control information, which a property test holds equal to `bacnet-encoding`'s decoder, and a writer into caller storage; views and writers for the network-layer messages; the routing table in caller-sized arrays, with the convergence modes, busy and unreachable marks, the reject hold-down and aging; bounded route discovery; and the sans-IO `Router` engine over them, all on `bacnet-time`'s `Instant`. The engine takes each frame a port receives, with the time, returns what it means for the router's own application, and has the caller poll the sends it calls for from one output scratch; the hooks of a `Host` authorize protected network messages and observe events. A port is data to it (a network number, the router's MAC there, its group classifier and the longest NPDU it carries), so any link plugs in the same way. It follows the clause throughout, where the hosted router once departed from it too. `BACnetRouter` runs on it: its Tokio tasks hand each port's frames to the engine under one lock, drain the sends it asks for onto the port queues, and keep the local queues, the control gate, data attributes and the send warnings hosted; its `RouterTable` is the engine's table. For firmware, its `bip` and `mstp` features add the glue that joins a `bacnet-bip-core` node, in any of its three modes, and a `bacnet-mstp-core` master to the engine, with no allocator: each port hands the router what its link delivers and carries out the sends the router polls.
 
 Data attributes are carried on `ReceivedNpdu` and `ReceivedApdu`, and attribute-aware send helpers are available on `TransportPort` and `NetworkLayer`. `ReceivedApdu.link_layer_group` preserves whether the incoming data-link destination was a group address, while `ReceivedApdu.is_group` describes the effective BACnet network destination; a routed unicast can therefore have `link_layer_group == true` and `is_group == false`. `ReceivedApdu.global_broadcast` marks an NPDU addressed to the global broadcast network (DNET 65535), which `is_group` alone does not tell apart from a local or one-network broadcast. BACnet/SC maps every inbound Annex AB Data Option to these attributes and maps outbound attributes back to SC Data Options. Unknown Data Options do not block NPDU delivery. For received Encapsulated-NPDUs, an unsupported Must Understand Destination Option returns a BVLC-Result NAK with the original option marker to the unicast source through the hub and drops broadcast without a result. This message-level NAK does not close the source connection. A Destination Option without Must Understand does not block delivery. The current `DataAttribute.must_understand` field stores the Data Option bit-6 value, but Addendum 135-2020cf Every Segment behavior is not implemented. The router preserves inbound data attributes when forwarding unicast or broadcast NPDUs across attribute-capable transports, while data links that do not support attributes expose an empty list on receive and ignore attributes on send.
 
@@ -186,10 +187,18 @@ pub trait TransportPort: Send + Sync {
     fn max_npdu_changes(&self) -> Option<watch::Receiver<NpduLimits>>; // SC: its hub's limit; default None
     fn link_returns(&self) -> Option<watch::Receiver<u64>>; // SC hub reconnects, B/IP(v6) foreign re-registration; default None
     fn prepare_for_routing(&mut self); // BACnetRouter calls it before start; MS/TP turns on extended frames
+    fn data_link(&self) -> Option<DataLink>; // which link this is; a wrapper forwards it
+    fn closed_on_purpose(&self) -> bool; // whether its owner closed the link, not a failure (#3160); default false
+    // ...and more defaulted methods: sends with data attributes, group and
+    // broadcast addresses, a router port's networks and links, a BACnet/SC
+    // port's status, and access to a wrapped B/IP or B/IPv6 transport.
 }
 ```
 
-`TransportPort` owns data-link framing and link-specific controls. `NetworkLayer` owns NPDU addressing and APDU delivery forms. The private `bacnet-endpoint-core` runtime can own one network lifecycle and expose bounded ingress and network-service egress to application-role adapters; those role handles cannot start or stop the network or transport. The public `bacnet-endpoint` crate composes sibling client and server roles on that private foundation: a node with a Device runs a full `bacnet-server` server on its seat, with the policies of the builder it is given (#2617). One `Node` owns one B/IP, B/IPv6, SC or MS/TP transport; this is not a multi-link router. See [endpoint scope](rust-api.md#bacnet-endpoint).
+A transport that wraps another forwards every defaulted method, or the stack
+sees the default in place of the inner link's answer.
+
+`TransportPort` owns data-link framing and link-specific controls. `NetworkLayer` owns NPDU addressing and APDU delivery forms. The `bacnet-endpoint-core` runtime can own one network lifecycle and expose bounded ingress and network-service egress to application-role adapters; those role handles cannot start or stop the network or transport. The public `bacnet-endpoint` crate composes sibling client and server roles on it: a node with a Device runs a full `bacnet-server` server on its seat, with the policies of the builder it is given (#2617). One `Node` owns one B/IP, B/IPv6, SC or MS/TP transport; this is not a multi-link router. See [endpoint scope](rust-api.md#bacnet-endpoint).
 
 Local nonrouter Number controls take a separate bounded path: one serial state owner per standalone client, full server or shared endpoint consumes eligible parsed controls without blocking independent APDU dispatch. Raw network controls remain available for other consumers, including routed Reject correlation. A client or unregistered owner starts UNKNOWN on an opted-in transport; the standalone client asks once, on first need (before its first Who-Is, or when it first stores a routed row), and again when the link reports coming back while the number is still unknown (#2572). Only an explicitly registered B/IP receiving-port object, in any B/IP mode, supplies configured number authority; an unrelated database declaration cannot supply it. The capability is separate from registration metadata and from multiport/router behavior. See [Number controls and lifecycle](rust-api.md#local-network-number-controls).
 
@@ -413,7 +422,8 @@ pub trait BACnetObject: Send + Sync {
     fn read_property(&self, property: PropertyIdentifier, array_index: Option<u32>) -> Result<PropertyValue, Error>;
     fn write_property(&mut self, property: PropertyIdentifier, array_index: Option<u32>, value: PropertyValue, priority: Option<u8>) -> Result<(), Error>;
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]>;
-    // ... plus COV, intrinsic reporting, scheduling methods
+    // ... plus defaulted methods and one accessor per optional behaviour
+    // (COV, event reporting, schedules, logs, files), each `None` by default
 }
 ```
 

@@ -59,8 +59,7 @@ one giant record), allocator capacity, actual OOM, RSS, CPU, deadlines and rollb
 **Requested record count is not a total storage-byte bound.** This is not a
 whole-memory guarantee or preemption mechanism. No FileStorage API changes,
 AtomicWriteFile changes, file writes, authorization/fairness policy, other-service
-budgets, or broader support/issue-closure claims are included. Audit/#125,
-EventLog/#181, GATE0007 and SC identity hard stops remain unchanged.
+budgets, or broader support claims are included.
 
 ## Source rationale
 

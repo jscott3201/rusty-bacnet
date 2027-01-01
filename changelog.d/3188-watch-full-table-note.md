@@ -1,7 +1,6 @@
 ---
-section: Fixed
+section: Added
 ---
-- A watch of a device behind a router, by its address, says when the full
-  discovery table may be why the device isn't found. The text is the new
-  `watch::Update::note` (`WatchUpdate.note` in Python) and the `note` in MCP; the
-  TUI shows it for a device it never had a way to (#3188).
+- A watch update carries a note: `watch::Update::note` in Rust,
+  `WatchUpdate.note` in Python, `note` in MCP. It says, for one, when the full
+  discovery table may be why a device behind a router isn't found (#3188).

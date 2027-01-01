@@ -16,9 +16,9 @@ transport, a server executor or event/COV delivery.
 | Hosted | `std` (default) | Everything, including the file persistence backends (`FileLogStorage` and the others), a writer thread per saving object, and tracing. |
 | `no_std` with a heap | `alloc` (without `std`) | Every object type, the database and the persistence traits, for a target with a global allocator and atomic compare-and-swap (#1615). A save runs on the caller's thread, and the application supplies the storage; `snapshot` gives it the octets the file backends write (#2047). |
 
-Two capability features (#2215) let a firmware image drop code it never
-uses. `std` turns both on, so a hosted build has them; a `no_std` build with
-`alloc` alone has neither until it names them.
+Three capability features (#2215, #2395) let a firmware image drop code it
+never uses. `std` turns them all on, so a hosted build has them; a `no_std`
+build with `alloc` alone has none until it names them. Two are in the table:
 
 | Feature | Off, the built-in objects lend nothing through | What drops out | Objects image, flash saved (thumbv7m / thumbv7em / riscv32imac) |
 | --- | --- | --- | --- |
@@ -34,7 +34,12 @@ the reporting store's staged-save check links the parameter encoders. The object
 properties and the capability traits are the same with either feature on or
 off, so turning one on never breaks another crate's build.
 
-There is no build with neither feature: the database boxes every object, so a
+The third, `zone-writes`, carries a peer's write of the Device's UTC_Offset
+and Daylight_Savings_Status through a clock that takes it. Off, both stay
+read-only whatever the clock says. A Tags file holding a written value of
+either still loads and keeps it, unapplied.
+
+There is no build with neither `std` nor `alloc`: the database boxes every object, so a
 heap-free device answers from a static table instead. ARMv6-M
 (`thumbv6m-none-eabi`) lacks compare-and-swap, which `alloc::sync::Arc`
 needs, so the crate doesn't build there.

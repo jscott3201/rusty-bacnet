@@ -74,7 +74,7 @@ In Rust, a B/IPv6 node is built over a `Bip6Link` (the `bacnet-transport/ipv6` f
 |---|---|
 | Client | Rust `node.client()` or Python `node.client`: a `BACnetClient` with every call the standalone client has, on a running node of either kind; a Rust node hands out one at a time, a Python node has the same one for its life |
 | Client beside a server | Answers only the COV notifications of its own subscriptions; the server answers every other request. While no client is attached, the server acknowledges a confirmed COV notification that decodes, counts it in `unclaimed_cov_notifications` (Python `status()`: `server_seat_unclaimed_cov_notifications`) and drops it, and rejects one that doesn't as the client would |
-| Server role | The full server's service set, on the node's Device identity; a Rust silent client has none |
+| Server role | The full server's service set, on the node's Device identity; a silent client has none |
 | Read-only server | Rust `server(read_only_server())`, or Python `mutation_policy="read_only"` with `time_sync_policy={"enabled": False}`: reads, Who-Is, Who-Has and COV subscriptions answered; writes, creates and deletes denied; ReinitializeDevice and DeviceCommunicationControl refused; time synchronization ignored |
 | Server with a policy | Rust `server(builder)` or Python `mutation_policy`: that policy, as on a standalone server. A node given neither runs the standalone default, which lets any peer write |
 

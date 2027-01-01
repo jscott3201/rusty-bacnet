@@ -1,5 +1,5 @@
 ---
-section: Added
+section: Changed
 ---
 - **Breaking (Rust API):** `ResolvedEnum` gains `BinaryLightingPV`,
   `DoorValue` and `ShedState`, which a caller that knows the object type

@@ -1,10 +1,10 @@
-"""BACnet/SC (Secure Connect) example.
+r"""BACnet/SC (Secure Connect) example.
 
 Demonstrates:
 - Running a BACnet/SC Hub (TLS WebSocket relay)
 - Connecting a server to the hub
 - Connecting a client to the hub
-- Reading properties via VMAC addressing
+- Reading and writing properties via VMAC addressing
 
 Prerequisites:
     Provision a distinct UUID for each node and hub-hosting device before first
@@ -14,13 +14,23 @@ Prerequisites:
     parses them; it never generates or persists identity. Do not share UUIDs or
     generate a new one on each start. See docs/python-api.md#sc-device-uuid-migration.
 
-    Generate TLS certificates first:
-        openssl ecparam -genkey -name prime256v1 -out ca-key.pem
-        openssl req -new -x509 -key ca-key.pem -out ca-cert.pem -days 365 -subj "/CN=BACnet CA"
-        openssl ecparam -genkey -name prime256v1 -out hub-key.pem
-        openssl req -new -key hub-key.pem -out hub.csr -subj "/CN=localhost"
-        openssl x509 -req -in hub.csr -CA ca-cert.pem -CAkey ca-key.pem -out hub-cert.pem -days 365
-        # Repeat for server-key.pem/server-cert.pem and client-key.pem/client-cert.pem
+    Generate TLS certificates first, in a private directory (the hub's must
+    name the host in its URL, localhost here):
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+            -days 365 -subj "/CN=BACnet CA" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+            -keyout ca-key.pem -out ca-cert.pem
+        printf '%s\n' "basicConstraints=critical,CA:FALSE" \
+            "keyUsage=critical,digitalSignature" \
+            "extendedKeyUsage=serverAuth,clientAuth" \
+            "subjectAltName=DNS:localhost,IP:127.0.0.1" > leaf.ext
+        for name in hub server client; do
+            openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+                -subj "/CN=$name" -keyout $name-key.pem -out $name.csr
+            openssl x509 -req -in $name.csr -CA ca-cert.pem -CAkey ca-key.pem \
+                -CAcreateserial -days 365 -extfile leaf.ext -out $name-cert.pem
+        done
 """
 
 import asyncio
@@ -67,7 +77,7 @@ async def main():
         client_key="server-key.pem",
     )
     server.add_analog_input(instance=1, name="Secure Temp", units=62, present_value=68.5)
-    server.add_binary_value(instance=1, name="Alarm Status")
+    server.add_analog_output(instance=1, name="Damper Position", units=98)
     await server.start()
     print("Server connected to hub")
 
@@ -98,19 +108,20 @@ async def main():
         )
         print(f"\nSecure read: {value.value} °F")
 
-        # Write and read back
+        # Command the output (an input's Present_Value is read-only), read back
         await client.write_property(
             server_vmac,
-            ObjectIdentifier(ObjectType.ANALOG_INPUT, 1),
+            ObjectIdentifier(ObjectType.ANALOG_OUTPUT, 1),
             PropertyIdentifier.PRESENT_VALUE,
-            PropertyValue.real(70.0),
+            PropertyValue.real(65.0),
+            priority=8,
         )
         value = await client.read_property(
             server_vmac,
-            ObjectIdentifier(ObjectType.ANALOG_INPUT, 1),
+            ObjectIdentifier(ObjectType.ANALOG_OUTPUT, 1),
             PropertyIdentifier.PRESENT_VALUE,
         )
-        print(f"After write: {value.value} °F")
+        print(f"After write: {value.value} %")
 
         # Read multiple
         results = await client.read_property_multiple(

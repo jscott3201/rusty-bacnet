@@ -167,7 +167,7 @@ and then asked for again with a negative acknowledgment: about two segment
 timeouts for each request that spans more than one window.
 
 `DeviceIdentity` is shared by full servers and endpoints, with a 5000 ms
-segment timeout. `with_apdu_segment_timeout_ms(...)` changes both. An
+segment timeout. `with_apdu_segment_timeout_ms(...)` changes both. A
 `Node` takes any of the four modes (#2617): its full server follows
 the table above, and its client follows the same identity, accepting segmented
 answers only when the Device receives segments, sending segmented requests only

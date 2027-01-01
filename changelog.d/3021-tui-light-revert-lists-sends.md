@@ -1,7 +1,7 @@
 ---
-section: Changed
+section: Security
 ---
-- A TUI revert dialog, the exit guard's included, lists every change it will
-  undo, the light `y` newest first with each target, value written and value
-  sent; a long list pages (`PgDn`, `PgUp`), keys in view, and sends only
-  once every page was shown whole (#3021).
+- **TUI:** A write, revert or exit-guard confirmation, an attached agent's
+  batch included, cut off what didn't fit the screen and still sent it. It now
+  lists every change in the order sent, pages a long list (`PgDn`, `PgUp`),
+  and sends only once every page was shown (#3021, #3050).

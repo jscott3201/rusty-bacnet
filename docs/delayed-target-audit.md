@@ -75,9 +75,8 @@ Known local queue/admission losses feed the existing bounded AUDITING_FAILURE
 coalescer. Confirmed errors, timeouts and ambiguous transport failures do not
 invent remote-loss counts. A summary never recursively counts itself. Captured
 non-NONE Audit_Level and the AUDITING_FAILURE bit still filter summaries in this
-partial profile. The tension between that filtering and the complete §19.6.6
-requirements remains tracked by issues #345/#732/#783; this is not a full Audit
-conformance claim. Source reporting retains its separate current-context policy.
+partial profile, which falls short of the complete §19.6.6 requirements; this is
+not a full Audit conformance claim. Source reporting retains its separate current-context policy.
 
 The first target stop seals new application work and starts one absolute
 three-second drain deadline. ACK/control ingress continues while application

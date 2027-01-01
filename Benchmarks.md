@@ -1349,13 +1349,14 @@ Where the time goes, and what to measure next.
   would show how much of the gap is left.
 - **Two encoding differences remain measurable.** The repeated experiment
   below confirms a consistent NPDU-decode increase and a smaller increase in
-  whole-request encoding. Component measurements narrow the latter question;
-  neither change has a demonstrated causal commit in this report.
+  whole-request encoding. [Section 10.5](#105-the-1979-shifts-explained-by-counts)
+  ties the encoding increase to one change, in builds without link-time
+  optimization only. Instruction counts do not explain the decode increase.
 - **Admission refusals at 100 B/IP clients.** Fresh classified runs observe
   `OUT_OF_RESOURCES` Aborts and matching global admission counters. The
-  historical failure counts were not timeout evidence. The higher refusal
-  rate from B to C still needs causal attribution; changing admission limits
-  is outside this measurement pass.
+  historical failure counts were not timeout evidence. The Aborts are the
+  server's admission policy at work, and above its limit the rate varies widely
+  between runs ([section 10.5](#105-the-1979-shifts-explained-by-counts)).
 - **Concurrency peaks early.** One server peaks at 5 to 10 clients over
   B/IP and B/IPv6 and loses up to a third beyond that. Profiling the
   server's dispatch under 25 to 100 clients would show whether the limit is
@@ -1438,9 +1439,9 @@ The service and NPDU encoder results point to narrower investigation; APDU
 pairs have mixed directions. These standalone workloads use different buffer
 sizes and payload/copy arrangements from the composite, so their costs cannot
 be added to establish the composite's cause. Section 10.2 adds a bounded
-historical NPDU decode attribution; later-current-head decode differences and
-precise encode attribution remain open in
-[#1979](https://github.com/jscott3201/rusty-bacnet/issues/1979).
+historical NPDU decode attribution, and
+[section 10.5](#105-the-1979-shifts-explained-by-counts) follows both differences
+through the later changes by counting instructions.
 
 **One hundred B/IP clients.** A sanity curve at 1, 10, 50 and 100 clients ran
 once per stack; then ABCCBA ran five times, giving ten 100-client repeats per
@@ -1479,13 +1480,15 @@ receive/drop counters were zero; this does not exclude kernel loss, and
 `npdu_too_long` measures size refusals rather than general socket-send failures.
 
 The B-to-C error-rate difference is positive in all ten adjacent pairs: median
-0.146 percentage points, range 0.018–0.471. Its cause remains unproven; observing
+0.146 percentage points, range 0.018–0.471. This run does not prove its cause; observing
 refusals before #1713's final cuts does not show that later changes had no effect.
 Throughput varies substantially between runs, so this data is not a claim of a
 stable throughput improvement. No OS UDP sampling or Linux repeat was needed
-to classify the observed terminal failures, and neither was performed. Causal
-attribution and any production optimization remain separate work under #1979
-and [#1978](https://github.com/jscott3201/rusty-bacnet/issues/1978).
+to classify the observed terminal failures, and neither was performed.
+[Section 10.5](#105-the-1979-shifts-explained-by-counts) explains the refusals:
+they are the server's admission policy, and above its limit the rate depends on
+scheduling. The production optimizations that followed are in sections 10.6 to
+10.13.
 
 ### 10.2 NPDU owned-decode attribution
 
@@ -1537,11 +1540,11 @@ establish arbitrary-packet equivalence or a current-head production optimization
 
 The earlier current-stack value of 16.061 ns in section 10.1 came from a different
 revision and experiment. Historical Q's 14.662 ns does not explain that entire
-gap, and subtracting the datasets would not quantify a later residual. Later
-current-head decode changes, full ReadProperty encoding attribution and admission
-refusal frequency remain open under
-[#1979](https://github.com/jscott3201/rusty-bacnet/issues/1979). This PR contains
-no production tuning, extra timing bracket or cross-platform performance claim.
+gap, and subtracting the datasets would not quantify a later residual.
+[Section 10.5](#105-the-1979-shifts-explained-by-counts) takes up the later decode
+changes, the encoding of a full ReadProperty request and the admission refusals.
+This experiment contains no production tuning, extra timing bracket or
+cross-platform performance claim.
 
 ### 10.3 Address-copy experiment (#1978)
 

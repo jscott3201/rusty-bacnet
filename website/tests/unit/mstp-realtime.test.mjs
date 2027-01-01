@@ -34,7 +34,7 @@ test('MS/TP real-time page is release-scoped, with the baud scan in the monitor 
     'Benchmarks.md#44-mstp',
   ]) assert.ok(released.includes(`${repo}/blob/v${release}/${path}`), path);
   // No qualification claim: the open hardware issues stay named.
-  for (const issue of [501, 502, 707]) assert.ok(released.includes(`${repo}/issues/${issue}`), `#${issue}`);
+  for (const issue of [502, 707]) assert.ok(released.includes(`${repo}/issues/${issue}`), `#${issue}`);
   assert.ok(released.includes('No adapter or host is qualified for on-wire timing yet.'));
 });
 

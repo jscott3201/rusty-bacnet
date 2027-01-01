@@ -1,7 +1,7 @@
 ---
 section: Added
 ---
-- BACnet/SC port certificates: `ScNodeTlsConfig::with_port_certificates`
-  checks certificates with the TLS library and yields a
-  configuration only through the verdict; `FileScPortPersistence` stores an
-  activated set, refusing a save it cannot make durable (#2852).
+- A BACnet/SC port's certificates can be replaced through its Files. The TLS
+  library checks a new set before it goes into effect, `FileScPortPersistence`
+  keeps it across restarts, and a change that would shut out the hub in use is
+  refused (#2852).

@@ -35,7 +35,7 @@ bbmd = Bbmd(["203.0.113.1:47809", "198.51.100.2:47809"],
             bdt_persist_path="/var/lib/bacnet/bdt.bin")
 ```
 
-Give it to a `BACnetServer`, `BACnetClient` or `BACnetNode.bip` as `bbmd=`, bound to the BBMD's private address. `Bbmd` checks the rules when it is built and raises `ValueError` when the BDT doesn't list the global address as its own row, when a row isn't two-hop (plain `"ip:port"` rows have the all-ones mask), or when the global address is loopback. An empty BDT is accepted: a BBMD with no peers that serves only foreign devices.
+Give it to `BACnetServer.bip`, `BACnetClient.bip` or `BACnetNode.bip` as `bbmd=`, bound to the BBMD's private address. `Bbmd` checks the rules when it is built and raises `ValueError` when the BDT doesn't list the global address as its own row, when a row isn't two-hop (plain `"ip:port"` rows have the all-ones mask), or when the global address is loopback. An empty BDT is accepted: a BBMD with no peers that serves only foreign devices.
 
 `alone_on_subnet=True` fits most NAT sites: the BBMD is then the only device of its B/IP network on its subnet, and it skips the local rebroadcast of forwarded and distributed broadcasts.
 

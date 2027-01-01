@@ -60,8 +60,9 @@ the call fails before installation. Timestamped COV uses each event's coherent
 Device-clock sample for `Time_Of_Change`; this can differ from the advanced
 `Access_Event_Time` trigger.
 
-Custom objects must explicitly opt in through the internal batch trait seam and
-honor its atomic refusal and retained-snapshot contract. The server does not
+Only the built-in Access Point takes such a batch: the capability,
+`bacnet_objects::host::AccessEvents`, is the stack's own (#2929), and an
+application's object type leaves its accessor's default. The server does not
 emulate atomicity by calling a fallible single-record setter repeatedly.
 
 ## Contention, cancellation and delivery

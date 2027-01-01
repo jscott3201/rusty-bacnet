@@ -142,9 +142,10 @@ async def main() -> None:
              for number, address, broadcast in NETWORKS]
     router = BACnetRouter(ports, application=True)
     node = BACnetNode.router(router, 2071, mutation_policy="read_only")
-    # The device has one Network Port object for each router port.
-    for number, address, _ in NETWORKS:
-        node.server.add_bip_network_port(number, f"Network {number}",
+    # The device has one Network Port object for each router port. Its instance
+    # is the port's Port ID: 1 for the first port, 2 for the second.
+    for port_id, (number, address, _) in enumerate(NETWORKS, start=1):
+        node.server.add_bip_network_port(port_id, f"Network {number}",
                                          ip_address=address, network_number=number)
     node.server.add_analog_input(1, "Supply Temp", present_value=18.5)
     async with router, node:
@@ -156,10 +157,15 @@ asyncio.run(main())
 ```
 
 - `network_number`, `network_port_instance` and `registered_network_port` describe a node's one Network Port, so `BACnetNode.router` refuses them. Add each port to `node.server` before the start, as above.
+- A Network Port object's instance is the Port ID the router uses for that port in its routing table (Clause 12.56.1), not the network number: the ports count from 1 in the order `BACnetRouter` was given them. The network number goes in `network_number=`.
 - The node is on each of the router's networks, so a plain `discover()` asks every one of them and no network beyond; `scope="global"` or a network number widen or narrow it. Every device is on a numbered network: use the `_from_device` methods, or name one with a `RoutedTarget`.
 - The device answers at the router's address on the network a request came from. A local broadcast from the node, such as its I-Am or an event notification to a local-broadcast recipient, goes to each of the router's networks, isolated ports included; a recipient that names one network's number reaches that network alone.
 - Each start of the router makes one port, for one node or one client. Once it is taken, another start on it raises `RuntimeError`, also when the first one failed or its node has closed: restart the router, with `close()` and `start()`. Close the node before the router, as `async with router, node` does.
 - `BACnetNode.router(router, silent=True)` runs no device and answers no Who-Is. `BACnetClient.router(router)` is a client alone on the port.
+
+:::caution[Known limit of a device on a router]
+On a device that routes, Network_Number of its Network Port objects is read-only: a write is answered with WRITE_ACCESS_DENIED. Renumber a network in the router's configuration instead. This is tracked in [issue #3380](https://github.com/jscott3201/rusty-bacnet/issues/3380).
+:::
 
 ## Read the contracts
 

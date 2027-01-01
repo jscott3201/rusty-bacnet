@@ -1,10 +1,10 @@
 ---
 section: Migration notes
 ---
-- **Ledger checked on load (#2985):** an older ledger is refused only if
-  it holds what no write records, such as over 10,000 entries; an old
-  value a device sent that doesn't decode loads as unknown (that change
-  can't be reverted). To recover, fix or delete the entry the reason names
-  in `ledger.json`; the rest keep their reverts. Values show from their
-  bytes, cut to 200 characters; a state read back from the file shows as
-  its number. In Rust, match on `OpenError`.
+- **bacnet-tool ledger and desk (Rust API, #2969, #2985, #2988):**
+  `Ledger::open` fails with `OpenError`, and `desk::prepare` and
+  `Desk::prepare` with `Unplanned`, not `String`. Pass `desk::prepare` the
+  ledger with the writer's `Origin` (`Origin::tui()` or
+  `Origin::mcp(principal)`), not `Ledger::written_by`. `Desk::revert` returns
+  `Undone` rows and `bacnet_mcp::attach::DeskJob::run` `desk::Sent` rows, not
+  pairs; a `Sent` built by hand sets `audit`.

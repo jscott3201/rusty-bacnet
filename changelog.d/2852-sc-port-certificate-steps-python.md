@@ -1,7 +1,6 @@
 ---
 section: Added
 ---
-- Python: a `Device` stages, validates and activates a BACnet/SC port's
-  certificates, each fault a typed exception saying what the File holds; a
-  server does the same on its own port and counts failed roll-back saves.
-  `ScInspectedCertificate.ca` says whether a certificate is a CA's (#2852).
+- **Python API:** a `Device` stages, validates and activates the certificates
+  of another device's BACnet/SC port, and a server those of its own port. Each
+  fault is a typed exception that says what the File holds then (#2852).

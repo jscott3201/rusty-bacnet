@@ -157,8 +157,9 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
         ports = await self.started(router)
         owner = hosted(router)
         for number, port in zip((1, 5), ports):
+            # The instance is the port's Port ID (Clause 12.56.1), from 1.
             owner.server.add_bip_network_port(
-                number, f"Port {number}", network_number=number, ip_address="127.0.0.1",
+                port.index + 1, f"Port {number}", network_number=number, ip_address="127.0.0.1",
                 udp_port=int(port.address.rpartition(":")[2]))
         await self.run_node(owner)
         status = await owner.status()
@@ -188,7 +189,7 @@ class RouterNodeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(ours.value, 20.5 + network)
                 # The Network Port added for this router port.
                 number = await peer.read_property(
-                    port.address, ObjectIdentifier(ObjectType.NETWORK_PORT, network),
+                    port.address, ObjectIdentifier(ObjectType.NETWORK_PORT, port.index + 1),
                     P.NETWORK_NUMBER)
                 self.assertEqual(number.value, network)
 

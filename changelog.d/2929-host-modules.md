@@ -1,7 +1,7 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** hidden items moved to `host` modules:
-  `bacnet_server::host` and `bacnet_endpoint_core::host` now document the
-  interface the workspace's own crates share, outside semver; the
-  `__endpoint_*` aliases are gone (#2929).
+- **Breaking (Rust API):** hidden items our crates share are documented,
+  outside semver, in `host` modules of `bacnet_objects`, `bacnet_server`,
+  `bacnet_client` and `bacnet_endpoint_core`; no `__endpoint_*` name is
+  left. `AuditReporterAuthority` and `DeviceAuthority` are public (#2929).

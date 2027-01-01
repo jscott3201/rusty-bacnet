@@ -38,8 +38,9 @@ Turtle, and, when a profile allows it, write and revert values.
   plan never covers a write whose tier comes from the object type nor a
   property whose value is a priority, an address or a place to write or
   report to, or what an object writes at its own priority,
-  and a Command object's Present_Value, Program_Change and a Network
-  Port's Command are never sent.
+  and a Command object's Present_Value, Program_Change, a Network
+  Port's Command and File_Size of a File a BACnet/SC port keeps a certificate
+  in are never sent.
 
 Experimental in 0.16; the API (`McpServer`, `Policy`) may change in any
 release before 1.0. The design is
