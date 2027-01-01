@@ -1133,8 +1133,9 @@ property is absent. On a router there is one pair for each router port,
 with Port IDs from 1 in the order the router was given its ports: left
 out, the start fills it in with every port enabled, and a list that
 doesn't name each port once makes `start()` raise BacnetError. There,
-name each recipient's network by its number: a local broadcast without
-one gets no copy of a received notification.
+name each recipient's network by its number, and only networks the
+router is attached to: a local broadcast without a number gets no copy
+of a received notification.
 
 ### BACnetServer.add_trend_log
 

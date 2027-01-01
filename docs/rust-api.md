@@ -14638,7 +14638,9 @@ networks, so its forwarders go by the router port a notification came in on
 (#3379):
 
 - **Port_Filter** has one entry for each router port. Port IDs count from 1 in
-  the order the router was given its ports. Leave the filter out, and the start
+  the order the router was given its ports. They are the same numbers as the
+  instances of the Network Port objects for those ports, so number the objects in
+  port order too. Leave the filter out, and the start
   fills it in with every port enabled. A list given with `set_port_filter` has
   to name each port once, in any order; otherwise the start is refused with
   `Error::InvalidConfig`, which names the forwarder and the ports. Clients can
@@ -14658,6 +14660,11 @@ networks, let only one of them forward: disable every port in the other's
 the loop takes. The loop rules stop a copy from going straight back, but not
 from coming round through the other router, and disabling only some of its
 ports isn't enough.
+
+Routers in a row need a limit too. Let each router's forwarder name only networks
+that router is attached to, or let only one forwarder on the site name networks
+further away: a copy sent on to a further network is heard by the next router's
+forwarder, which may send it back, and the copies can then go round without end.
 
 A recipient whose address is a network's B/IP subnet broadcast address, such as
 `192.0.2.255:47808`, is taken for one station, because the server doesn't know

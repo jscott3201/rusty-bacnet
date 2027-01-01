@@ -5850,7 +5850,9 @@ Save failures are counted by
 by the router port each notification came in on:
 
 - `port_filter` has one pair for each router port, with Port IDs from 1 in the
-  order `BACnetRouter` was given its ports. Leave it out, and the start fills it
+  order `BACnetRouter` was given its ports. They are the same numbers as the
+  instances of the Network Port objects for those ports, so number the objects in
+  port order too. Leave it out, and the start fills it
   in with every port enabled. A list that doesn't name each port once, such as
   `[(0, True)]`, makes `start()` raise `BacnetError`, which names the forwarder
   and the ports; the node keeps its objects, and the router's application port
@@ -5866,6 +5868,10 @@ by the router port each notification came in on:
   networks, let only one of them forward: disable every port of the other's
   forwarder, or give the copies a `process_identifier` that no forwarder on the
   loop takes.
+- Where routers stand in a row, let each router's forwarder name only networks
+  that router is attached to, or let only one forwarder on the site name networks
+  further away: a copy sent on to a further network is heard by the next router's
+  forwarder, which may send it back, and the copies can then go round without end.
 - An address that is a network's B/IP subnet broadcast address (such as
   192.0.2.255) is taken for one station, because the server doesn't know that
   port's subnet mask. A copy of a notification sent to this device alone can
