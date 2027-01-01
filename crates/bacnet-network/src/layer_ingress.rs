@@ -82,7 +82,7 @@ impl Ingress {
                 direct_response: received.direct_response,
                 apdu,
                 source_mac: received.source_mac,
-                ingress_network: None,
+                ingress_network: received.provenance.ingress_network(),
                 source_network,
                 link_layer_group: received.link_layer_group,
                 is_group,

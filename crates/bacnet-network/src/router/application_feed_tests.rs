@@ -11,7 +11,7 @@ use tokio::time::{Duration, advance, timeout};
 use super::super::RouterOptions;
 use super::super::priority_harness::*;
 use super::QUEUE;
-use crate::layer::{AdmissionReceiver, ReceivedApdu};
+use crate::layer::{AdmissionReceiver, NetworkLayer, ReceivedApdu};
 
 /// With a stack that takes nothing, the feed stops taking from the
 /// router's queue, which keeps its accounting and fills. Once the stack
@@ -77,6 +77,66 @@ async fn a_stopped_port_lets_the_routers_queue_go() {
         assert_eq!(counters.snapshot().current_depth, 0);
         router.stop().await.unwrap();
     }
+}
+
+/// A stack on the port gets, with each APDU, the network of the router port
+/// it came in on (#3379), beside its source: the sender's own network, which
+/// can lie behind another router.
+#[tokio::test(start_paused = true)]
+async fn each_apdu_comes_up_with_the_network_it_came_in_on() {
+    let (mut router, apdus, peers): (_, AdmissionReceiver<ReceivedApdu>, _) =
+        start_any(2, RouterOptions::new().track_admission()).await;
+    let port = router.application_port(apdus);
+    let networks = port.attached_networks().to_vec();
+    let mut layer = NetworkLayer::new(port);
+    let mut stack = layer.start().await.unwrap();
+    // A Who-Is, and one of station 0x33 on network 5, which a router relayed.
+    let local = vec![1, 0, 0x10, 0x08];
+    let relayed = vec![1, 0x08, 0, 5, 1, 0x33, 0x10, 0x08];
+    for (peer, network) in peers.iter().zip(&networks) {
+        for (npdu, source) in [(&local, *network), (&relayed, 5)] {
+            receive(peer, npdu.clone(), 0).await;
+            let up = timeout(Duration::from_secs(1), stack.recv()).await;
+            let up = up.expect("an APDU").expect("open");
+            assert_eq!(up.ingress_network, Some(*network));
+            assert_eq!(up.source_network.unwrap().network, source);
+            assert_eq!(up.provenance.ingress_network(), Some(*network));
+        }
+    }
+    layer.stop().await.unwrap();
+    router.stop().await.unwrap();
+}
+
+/// A tracked layer on the port gives each station a quota of its own: one
+/// MAC on two networks is two stations. The seventeenth APDU from one is
+/// dropped, and the other still gets its sixteen in.
+#[tokio::test(start_paused = true)]
+async fn one_mac_on_two_networks_has_a_quota_on_each() {
+    const QUOTA: u8 = 16;
+    let (mut router, apdus, peers) = start(2).await;
+    let port = router.application_port(apdus);
+    let networks = port.attached_networks().to_vec();
+    let mut layer = NetworkLayer::new(port);
+    let mut stack = layer.start_with_admission().await.unwrap();
+    let counters = stack.counters();
+    for (peer, drops) in peers.iter().zip([1, 2]) {
+        for invoke_id in 0..=QUOTA {
+            receive(peer, vec![1, 0, 0x20, invoke_id, 0x0F], 0).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(counters.snapshot().fairness_drops, drops);
+    }
+    for network in networks {
+        for invoke_id in 0..QUOTA {
+            let up = stack.try_recv().unwrap();
+            assert_eq!(up.ingress_network, Some(network));
+            assert_eq!(up.source_mac[..], [7]);
+            assert_eq!(up.apdu[1], invoke_id);
+        }
+    }
+    assert!(stack.try_recv().is_err());
+    layer.stop().await.unwrap();
+    router.stop().await.unwrap();
 }
 
 /// The port follows the router ports' limits, capped when it is given a

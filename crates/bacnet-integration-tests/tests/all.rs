@@ -74,6 +74,14 @@ mod router_application_node_roles;
 mod router_application_port_down;
 #[path = "router_discovery.rs"]
 mod router_discovery;
+#[path = "router_forwarder.rs"]
+mod router_forwarder;
+#[path = "router_forwarder_chain.rs"]
+mod router_forwarder_chain;
+#[path = "router_forwarder_ports.rs"]
+mod router_forwarder_ports;
+#[path = "router_forwarder_recipients.rs"]
+mod router_forwarder_recipients;
 #[path = "sc_lab_pki_source.rs"]
 mod sc_lab_pki_source;
 #[path = "sc_operator_policy.rs"]

@@ -22,6 +22,71 @@ use std::net::Ipv4Addr;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
 
+/// The router port an NPDU came in on (#3379) is no part of who sent it:
+/// provenance that differs in it alone is equal and hashes alike, and what it
+/// says of the sender stays.
+#[test]
+fn the_ingress_network_is_carried_and_not_compared() {
+    use std::hash::BuildHasher;
+    let hash = |of: &TransportProvenance| {
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new()
+            .hash_one(of)
+    };
+    let direct = TransportProvenance::verified_direct_peer(
+        crate::port::DirectScIdentity::verified([1; 32], 1),
+        Default::default(),
+    );
+    for sender in [TransportProvenance::unverified(), direct] {
+        assert_eq!(sender.ingress_network(), None);
+        let on_10 = sender.clone().with_ingress_network(Some(10));
+        assert_eq!(on_10.clone().ingress_network(), Some(10));
+        assert_eq!(on_10, sender);
+        assert_eq!(on_10, sender.clone().with_ingress_network(Some(20)));
+        assert_eq!(hash(&on_10), hash(&sender));
+        assert_eq!(on_10.direct_sc_identity(), sender.direct_sc_identity());
+        assert_eq!(on_10.scope(), sender.scope());
+        assert_eq!(on_10.with_ingress_network(None).ingress_network(), None);
+    }
+}
+
+/// Every received NPDU and APDU carries its provenance by value, on every
+/// link. At 24 bytes each request cost 43 to 121 instructions more, and the
+/// instruction counts failed on every row (#3379).
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn provenance_stays_two_words() {
+    assert_eq!(size_of::<TransportProvenance>(), 16);
+}
+
+/// Two direct peers are equal, and hash alike, by their identity: shared or
+/// built apart, and never because both are direct.
+#[test]
+fn direct_peers_compare_by_identity() {
+    use std::hash::BuildHasher;
+    let hash = |of: &TransportProvenance| {
+        std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::new()
+            .hash_one(of)
+    };
+    let peer = |leaf, incarnation| {
+        TransportProvenance::verified_direct_peer(
+            crate::port::DirectScIdentity::verified([leaf; 32], incarnation),
+            Default::default(),
+        )
+    };
+    assert_eq!(peer(1, 1), peer(1, 1));
+    assert_eq!(hash(&peer(1, 1)), hash(&peer(1, 1)));
+    for other in [
+        peer(2, 1),
+        peer(1, 2),
+        TransportProvenance::unverified(),
+        TransportProvenance::verified_hub_channel(),
+        TransportProvenance::verified_relayed_origin(),
+    ] {
+        assert_ne!(peer(1, 1), other);
+        assert_ne!(hash(&peer(1, 1)), hash(&other));
+    }
+}
+
 #[test]
 fn provenance_variants_and_scope() {
     let unverified = TransportProvenance::unverified();

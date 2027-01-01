@@ -62,6 +62,8 @@
 //!   while it is served, and the mark that it is.
 //! - [`DeviceListReads`]: the two properties of the local Device the
 //!   database keeps.
+//! - [`ForwarderPorts`] and [`check_forwarder_ports`]: the Port_Filter of the
+//!   Notification Forwarders on a router.
 //! - [`EventNumbers`], [`EventSequence`] and [`EventSequenceReservation`]:
 //!   the sequence numbers that stand in for times on a clockless device.
 //! - [`MembershipChanges`], [`MembershipWork`] and [`MembershipWaker`]: what
@@ -146,6 +148,7 @@ pub use crate::notification_class::enrollment_summary::{
     EnrollmentSummaryClassProjection, EnrollmentSummaryClassProjectionError,
     resolve_enrollment_summary_class,
 };
+pub use crate::notification_forwarder::router_ports::check_forwarder_ports;
 pub use crate::staging::plan::{StagingTargetWrite, StagingWritePlan};
 use crate::traits::BACnetObject;
 pub use crate::traits::capabilities::access_events::AccessEvents;
@@ -198,6 +201,27 @@ pub trait HostedDatabase: sealed::Sealed {
     /// has gone. The server's refused start and the endpoint's both take
     /// this one step (#2752, #2766).
     fn undo_refused_start(&mut self);
+}
+
+/// The Port_Filter of a database's Notification Forwarders when its device
+/// is a router (Clause 12.51.11, #3379). A router's Port IDs count from 1 in
+/// port order, so the number of `ports` gives them all; 0 is a device that
+/// does not route.
+pub trait ForwarderPorts: sealed::Sealed {
+    /// Refuse, as [`Error::InvalidConfig`] naming the forwarder and the
+    /// ports, a forwarder whose Port_Filter doesn't name each of `ports`
+    /// router ports exactly once. One without the property passes, and so
+    /// does one a start filled in. An application's own forwarder type is
+    /// judged by the property it serves. It changes nothing, and on a
+    /// device that does not route it refuses nothing.
+    fn check_forwarder_ports(&self, ports: u8) -> Result<(), Error>;
+
+    /// Give each built-in forwarder without a Port_Filter of its own one
+    /// element for each of `ports` router ports, all enabled, and make the
+    /// row required. For 0 ports, take out what a start on a router filled
+    /// in. The server calls it once nothing can refuse its start, so a
+    /// refused start leaves the forwarders as they were.
+    fn set_forwarder_ports(&mut self, ports: u8);
 }
 
 /// Reading the two properties of the local Device that the database keeps,

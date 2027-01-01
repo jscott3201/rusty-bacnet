@@ -158,10 +158,10 @@ fn a_delaying_audit_reporter_requires_its_delay_rows() {
 }
 
 /// Table 12-58 footnote 1 requires Port_Filter only on a device that
-/// routes, which the object can't know, so a configured one stays optional
-/// (#2959 review).
+/// routes, which a server's start tells the object (#3379): until then a
+/// configured one stays optional (#2959 review).
 #[test]
-fn a_configured_port_filter_stays_optional() {
+fn a_configured_port_filter_stays_optional_off_a_router() {
     let mut forwarder = NotificationForwarderObject::new(1, "NF").unwrap();
     let property = PropertyIdentifier::PORT_FILTER;
     assert_eq!(required(&forwarder, property), None);

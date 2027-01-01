@@ -6,7 +6,7 @@ use bacnet_encoding::constructed::{
     decode_event_notification_subscription, decode_port_permission,
 };
 use bacnet_types::bitstring::DaysOfWeek;
-use bacnet_types::constructed::BACnetRecipient;
+use bacnet_types::constructed::{BACnetPortPermission, BACnetRecipient};
 use bacnet_types::enums::{EventState, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, Time};
 
@@ -128,20 +128,28 @@ fn takes(forwarder: &dyn BACnetObject, input: &ForwardingInput<'_>) -> bool {
 /// Whether a served Port_Filter value enables `port`. A port the array does
 /// not name, or an array that does not decode, is not enabled.
 fn port_enabled(value: &PropertyValue, port: u8) -> bool {
+    permissions(value)
+        .flatten()
+        .any(|permission| permission.port_id == port && permission.enabled)
+}
+
+/// The elements of a served Port_Filter value, `None` for one that does not
+/// decode.
+pub(super) fn permissions(
+    value: &PropertyValue,
+) -> impl Iterator<Item = Option<BACnetPortPermission>> {
     let elements: &[PropertyValue] = match value {
         PropertyValue::List(elements) => elements,
         single => core::slice::from_ref(single),
     };
-    elements.iter().any(|element| {
+    elements.iter().map(|element| {
         let PropertyValue::ApplicationData(bytes) = element else {
-            return false;
+            return None;
         };
-        matches!(
-            decode_port_permission(bytes, 0),
-            Ok((permission, end)) if end == bytes.len()
-                && permission.port_id == port
-                && permission.enabled
-        )
+        match decode_port_permission(bytes, 0) {
+            Ok((permission, end)) if end == bytes.len() => Some(permission),
+            _ => None,
+        }
     })
 }
 

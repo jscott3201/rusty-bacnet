@@ -171,21 +171,45 @@ impl std::fmt::Debug for DirectScIdentity {
 /// hashing follow the [`DirectScIdentity`], whose SHA-256 already names that
 /// certificate.
 ///
+/// On a router's application port it also carries the network the NPDU came
+/// in on ([`Self::ingress_network`]). That says where the NPDU arrived, not
+/// who sent it, so equality and hashing leave it out.
+///
 /// ```compile_fail
 /// use bacnet_transport::port::TransportProvenance;
 /// let forged = TransportProvenance::verified_hub_channel();
 /// ```
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct TransportProvenance {
+    // Every received NPDU and APDU carries one of these, so its size costs
+    // instructions on every request. The peer stands beside a plain kind,
+    // not inside it, to leave room for the network in 16 bytes (#3379).
+    /// The verified peer of [`ProvenanceKind::DirectPeer`], `None` for every
+    /// other kind.
+    peer: Option<Arc<VerifiedDirectPeer>>,
     kind: ProvenanceKind,
+    ingress_network: Option<u16>,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+impl PartialEq for TransportProvenance {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.peer == other.peer
+    }
+}
+impl Eq for TransportProvenance {}
+impl std::hash::Hash for TransportProvenance {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        self.peer.hash(state);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ProvenanceKind {
     Unverified,
-    // Constructed only by sc-tls direct ingress.
+    // Constructed only by sc-tls direct ingress, always with its peer.
     #[cfg_attr(not(feature = "sc-tls"), allow(dead_code))]
-    DirectPeer(Arc<VerifiedDirectPeer>),
+    DirectPeer,
     HubChannel,
     RelayedOrigin,
 }
@@ -228,11 +252,18 @@ impl LeafCertificate {
 }
 
 impl TransportProvenance {
+    /// `kind`, which has no peer, from a link of the stack's own.
+    const fn of(kind: ProvenanceKind) -> Self {
+        Self {
+            peer: None,
+            kind,
+            ingress_network: None,
+        }
+    }
+
     /// Unverified legacy origin; no authentication assertion.
     pub fn unverified() -> Self {
-        Self {
-            kind: ProvenanceKind::Unverified,
-        }
+        Self::of(ProvenanceKind::Unverified)
     }
 
     /// Only built-in verified direct TLS ingress may mint this principal-bearing
@@ -243,10 +274,11 @@ impl TransportProvenance {
         certificate: LeafCertificate,
     ) -> Self {
         Self {
-            kind: ProvenanceKind::DirectPeer(Arc::new(VerifiedDirectPeer {
+            peer: Some(Arc::new(VerifiedDirectPeer {
                 identity,
                 certificate,
             })),
+            ..Self::of(ProvenanceKind::DirectPeer)
         }
     }
 
@@ -254,23 +286,36 @@ impl TransportProvenance {
     /// identity for application ingress relayed through that Hub.
     #[cfg(any(test, feature = "sc-tls"))]
     pub(crate) fn verified_hub_channel() -> Self {
-        Self {
-            kind: ProvenanceKind::HubChannel,
-        }
+        Self::of(ProvenanceKind::HubChannel)
     }
 
     pub(crate) fn verified_relayed_origin() -> Self {
+        Self::of(ProvenanceKind::RelayedOrigin)
+    }
+
+    /// This provenance, for an NPDU that came in on the router port attached
+    /// to `network`. A router's application port sets it on what it hands
+    /// up, whatever the port's own transport said; it changes nothing about
+    /// who sent the NPDU.
+    #[must_use]
+    pub fn with_ingress_network(self, network: Option<u16>) -> Self {
         Self {
-            kind: ProvenanceKind::RelayedOrigin,
+            ingress_network: network,
+            ..self
         }
+    }
+
+    /// The number of the attached network the NPDU came in on, when it came
+    /// up a router's application port; `None` on a link of the stack's own.
+    /// It names the router port, not the sender's network: an NPDU from
+    /// behind another router has that one's network as its SNET.
+    pub fn ingress_network(&self) -> Option<u16> {
+        self.ingress_network
     }
 
     /// Verified direct identity, absent on unverified and both Hub scopes.
     pub fn direct_sc_identity(&self) -> Option<DirectScIdentity> {
-        match &self.kind {
-            ProvenanceKind::DirectPeer(peer) => Some(peer.identity),
-            _ => None,
-        }
+        self.peer.as_ref().map(|peer| peer.identity)
     }
 
     /// The immediate direct-SC hop's verified leaf certificate, the one
@@ -280,10 +325,7 @@ impl TransportProvenance {
     /// withhold it for routed requests, as they do the principal.
     #[cfg(feature = "sc-tls")]
     pub fn leaf_certificate(&self) -> Option<&crate::sc_tls::ScPeerCertificate> {
-        match &self.kind {
-            ProvenanceKind::DirectPeer(peer) => peer.certificate.0.as_deref(),
-            _ => None,
-        }
+        self.peer.as_ref()?.certificate.0.as_deref()
     }
 
     /// The immediate direct-SC hop's leaf-certificate principal: for a routed
@@ -301,7 +343,7 @@ impl TransportProvenance {
 
     /// True only for direct-SC ingress with a verified identity.
     pub fn is_direct_peer(&self) -> bool {
-        matches!(self.kind, ProvenanceKind::DirectPeer(..))
+        self.kind == ProvenanceKind::DirectPeer
     }
 
     /// True only for the Hub admission callback's own TLS-client channel.
@@ -323,7 +365,7 @@ impl TransportProvenance {
     pub fn scope(&self) -> &'static str {
         match self.kind {
             ProvenanceKind::Unverified => "unverified legacy origin (no assertion)",
-            ProvenanceKind::DirectPeer(..) => {
+            ProvenanceKind::DirectPeer => {
                 "authenticated immediate direct SC-TLS peer and connection incarnation"
             }
             ProvenanceKind::HubChannel => {
@@ -344,7 +386,7 @@ impl std::fmt::Debug for TransportProvenance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let label = match self.kind {
             ProvenanceKind::Unverified => "unverified",
-            ProvenanceKind::DirectPeer(..) => "verified-direct-peer",
+            ProvenanceKind::DirectPeer => "verified-direct-peer",
             ProvenanceKind::HubChannel => "verified-hub-channel",
             ProvenanceKind::RelayedOrigin => "verified-relayed-origin",
         };

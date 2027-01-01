@@ -17,6 +17,7 @@ const REMOTE_MAC: [u8; 2] = [0x0C, 0x0D];
 const BROADCAST: Reception = Reception {
     group: true,
     global: false,
+    port: None,
 };
 
 fn confirmed(to: To, process_identifier: u32) -> Copy {
@@ -83,6 +84,7 @@ async fn a_received_notification_no_forwarder_takes_is_counted() {
     let global = Reception {
         group: true,
         global: true,
+        port: None,
     };
     assert!(
         forwarding

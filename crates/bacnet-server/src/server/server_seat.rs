@@ -48,7 +48,7 @@
 //!
 //! [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
 
-use bacnet_objects::host::{DeviceRuntime, NetworkPorts};
+use bacnet_objects::host::{DeviceRuntime, ForwarderPorts, NetworkPorts};
 use bacnet_objects::network_port::ScPortAtStart;
 use std::any::Any;
 use std::future::Future;
@@ -405,6 +405,9 @@ impl<T: TransportPort + 'static> crate::host::NodeServerBuilder for ServerBuilde
         let settled = super::lifecycle::settings::settle(&mut config, bindings, link.is_group)?;
         if let Some(db) = db {
             crate::local_device::validate_startup(db, &config.device)?;
+            db.check_forwarder_ports(super::lifecycle::settings::router_ports(
+                link.attached_networks,
+            ))?;
             let bindings = &settled.device_bindings;
             AuditRoutes::prepare_for(db, &config, bindings, link.bip_broadcast, link.is_group)?;
         }
@@ -422,6 +425,9 @@ pub struct NodeLink<'a> {
     pub is_group: &'a dyn Fn(&[u8]) -> bool,
     /// The link's B/IP broadcast endpoint, on B/IP.
     pub bip_broadcast: Option<std::net::SocketAddrV4>,
+    /// The networks of the router whose application port the link is
+    /// ([`TransportPort::attached_networks`]); empty for any other link.
+    pub attached_networks: &'a [u16],
 }
 
 /// What a node checks of a [`ServerBuilder`] before it builds the server on

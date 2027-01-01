@@ -22,9 +22,14 @@ impl BACnetServer {
     /// destinations a client could write: more than 32, or an address MAC
     /// past 18 octets, raises BacnetProtocolError. With `storage_path`, a
     /// Recipient_List a client wrote, once saved, wins: until a write sets
-    /// the list, the seed applies at every start and is not saved. `port_filter` serves
-    /// Port_Filter as `(port_id, enabled)` pairs, one per network port; the
-    /// server receives through Port_ID 0. Without it the property is absent.
+    /// the list, the seed applies at every start and is not saved.
+    ///
+    /// `port_filter` serves Port_Filter as `(port_id, enabled)` pairs, one per
+    /// network port. The server receives through Port_ID 0, and without
+    /// `port_filter` the property is absent. On a router there is one pair for
+    /// each router port, with Port IDs from 1: left out, the start fills it in
+    /// with every port enabled, and a list that doesn't name each port once
+    /// refuses the start.
     #[pyo3(signature = (
         instance,
         name,

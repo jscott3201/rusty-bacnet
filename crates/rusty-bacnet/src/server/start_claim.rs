@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::check_forwarder_ports;
 use bacnet_objects::network_port::ScPortAtStart;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::error::Error;
@@ -126,6 +127,15 @@ impl StartClaim {
             .chain(&self.objects)
             .filter_map(|object| ScPortAtStart::of(object.as_ref(), claimed))
             .collect()
+    }
+
+    /// Check the Port_Filter of each Notification Forwarder among the
+    /// registrations against the router's `ports`, 0 off a router, as the
+    /// Rust start does once a database holds them (#3379).
+    pub(super) fn check_forwarder_ports(&self, ports: u8) -> Result<(), Error> {
+        self.objects
+            .iter()
+            .try_for_each(|object| check_forwarder_ports(object.as_ref(), ports))
     }
 
     /// The database the start serves: the registrations in the order they

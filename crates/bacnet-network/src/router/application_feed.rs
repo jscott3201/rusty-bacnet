@@ -2,7 +2,8 @@
 //! [application port](super::RouterApplicationPort) (#1808).
 //!
 //! One task takes each APDU off the router's local queue and passes it up
-//! as an NPDU whose SNET and SADR name its origin. Everything goes to the
+//! as an NPDU whose SNET and SADR name its origin, with the network of the
+//! port it came in on in its provenance. Everything goes to the
 //! one stack on the port: which role takes an APDU is for a node's own
 //! ingress to tell (#3191).
 //!
@@ -118,7 +119,9 @@ fn deliver(apdu: ReceivedApdu, replies: &Replies) -> Option<ReceivedNpdu> {
         source_mac: apdu.source_mac,
         link_layer_group: apdu.is_group && !apdu.global_broadcast,
         data_attributes: apdu.data_attributes,
-        provenance: apdu.provenance,
+        // SNET names the sender's network, which can lie behind another
+        // router; the port it came in on goes up beside it (#3379).
+        provenance: apdu.provenance.with_ingress_network(apdu.ingress_network),
         // Answers go back through the saved plan, not on the arrival link's
         // reply paths.
         direct_response: None,

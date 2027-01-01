@@ -370,7 +370,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                     Self::forward_event_notification(
                         &services.event_delivery(),
                         vec![notification],
-                        ForwardOrigin::Received(Reception::of(received)),
+                        ForwardOrigin::Received(Reception::of(
+                            received,
+                            network.transport().attached_networks(),
+                        )),
                     )
                     .await;
                 }

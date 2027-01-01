@@ -49,6 +49,7 @@ async fn the_cap_counts_only_copies_the_loop_rules_let_through() {
     let broadcast = Reception {
         group: true,
         global: false,
+        port: None,
     };
     // The refused nodes take no room: the first 64 of the 70 remote nodes go.
     let expected: Vec<_> = (30..30 + MAX_FORWARDED_DESTINATIONS)
@@ -143,6 +144,7 @@ async fn a_copy_that_waited_for_its_device_keeps_to_the_loop_rules() {
         let reception = Reception {
             group,
             global: false,
+            port: None,
         };
         forwarding.deliver(&notification(5), reception).await;
         assert!(forwarding.sent.frames().iter().all(who_is));
@@ -188,6 +190,7 @@ async fn a_copy_that_waited_for_its_device_draws_on_the_cap_as_it_goes() {
     let unicast = Reception {
         group: false,
         global: false,
+        port: None,
     };
     forwarding.deliver(&notification(5), unicast).await;
     let (who_is, sent): (Vec<_>, Vec<_>) = forwarding.sent.take().into_iter().partition(who_is);
@@ -217,6 +220,7 @@ async fn the_cap_warning_goes_out_at_most_once_an_interval() {
         let broadcast = Reception {
             group: true,
             global: false,
+            port: None,
         };
         forwarding.receive(&notification(5), broadcast).await;
     }
