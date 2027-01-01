@@ -14563,8 +14563,10 @@ Device object, with that recipient's process identifier. A forwarder takes a
 notification when it is in service, its `Process_Identifier_Filter` is NULL
 or equals the notification's process identifier, its `Local_Forwarding_Only`
 is FALSE or the notification is the device's own, and, for a received
-notification, its `Port_Filter` (absent unless configured with
-`set_port_filter`) enables Port_ID 0, the server's one port. It sends a copy to
+notification, its `Port_Filter` enables the port it came in on. Off a router
+that is Port_ID 0, the server's one port, and the property is absent unless
+`set_port_filter` configures it; for a device on a router see
+[below](#forwarding-on-a-router). It sends a copy to
 each `Recipient_List` destination whose days, times and transitions admit the
 notification and to each live `Subscribed_Recipients` entry, confirmed or not
 as the destination asks. A forwarder that cannot serve
@@ -14628,6 +14630,42 @@ acknowledged again but not offered to the forwarders again, and does not count
 in `received_not_forwarded`. One that comes later, or after newer
 notifications pushed its entry out, is forwarded again. The record is in
 memory only.
+
+#### Forwarding on a router
+
+A server or node on a router's application port is on each of the router's
+networks, so its forwarders go by the router port a notification came in on
+(#3379):
+
+- **Port_Filter** has one entry for each router port. Port IDs count from 1 in
+  the order the router was given its ports. Leave the filter out, and the start
+  fills it in with every port enabled. A list given with `set_port_filter` has
+  to name each port once, in any order; otherwise the start is refused with
+  `Error::InvalidConfig`, which names the forwarder and the ports. Clients can
+  change which ports are enabled, not the Port IDs or their number. A forwarder
+  added while the server runs, without a list, takes from every port.
+- **The loop rules above** take the network of that port as the local one,
+  also for a sender behind another router on it. `ReceivedApdu::ingress_network`
+  names that network.
+- **Recipients** on the router's networks are named by network number: the
+  number with an empty MAC for everyone there. A local broadcast recipient with
+  no network number gets no copy of a received notification, since it stands for
+  all the router's networks, the one it came from included.
+
+Where routers form a loop, for example two side by side between the same
+networks, let only one of them forward: disable every port in the other's
+`Port_Filter`, or give the copies a process identifier that no forwarder on
+the loop takes. The loop rules stop a copy from going straight back, but not
+from coming round through the other router, and disabling only some of its
+ports isn't enough.
+
+A recipient whose address is a network's B/IP subnet broadcast address, such as
+`192.0.2.255:47808`, is taken for one station, because the server doesn't know
+that port's subnet mask. A copy of a notification sent to this device alone can
+then go back to everyone on the network it came from. Name the network by its
+number with an empty MAC instead.
+
+#### What a forwarder keeps
 
 `with_persistence` keeps `Recipient_List` and `Subscribed_Recipients` in an
 application-owned `NotificationForwarderPersistence`, saving both lists as one

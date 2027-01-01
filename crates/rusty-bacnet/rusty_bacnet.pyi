@@ -10572,9 +10572,16 @@ class BACnetServer:
         ``recipients`` seeds Recipient_List in order; more than 32 destinations,
         or an address MAC past 18 octets, raises BacnetProtocolError, as a
         client's write would be refused. With ``storage_path``, a
-        Recipient_List a client wrote, once saved, wins over the seed. ``port_filter`` serves Port_Filter as
-        ``(port_id, enabled)`` pairs; the server receives through Port_ID 0.
-        Without it Port_Filter is absent."""
+        Recipient_List a client wrote, once saved, wins over the seed.
+
+        ``port_filter`` serves Port_Filter as ``(port_id, enabled)`` pairs. The
+        server receives through Port_ID 0, and without ``port_filter`` the
+        property is absent. On a router there is one pair for each router port,
+        with Port IDs from 1 in the order the router was given its ports: left
+        out, the start fills it in with every port enabled, and a list that
+        doesn't name each port once makes ``start()`` raise BacnetError. There,
+        name each recipient's network by its number: a local broadcast without
+        one gets no copy of a received notification."""
     def add_trend_log(
         self,
         instance: int,

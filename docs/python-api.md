@@ -5755,7 +5755,7 @@ server.add_notification_forwarder(
             "transitions": 0b101,          # bit 0 to-offnormal, 1 to-fault, 2 to-normal
         },
     ],
-    port_filter=[(0, True)],  # keyword-only; (port_id, enabled) per network port
+    port_filter=[(0, True)],  # keyword-only; (port_id, enabled); leave out on a router
 )
 server.add_alert_enrollment(
     instance=1,
@@ -5835,8 +5835,9 @@ and a destination's address can't be marked one station (#2738), so an ARCNET
 station 255, or a gateway's virtual network that numbers stations with two
 octets starting `0x00` or `0xFF`, can't take confirmed ones here.
 `port_filter` serves Port_Filter as
-`(port_id, enabled)` pairs, one per network port; the server receives through
-Port_ID 0, and without `port_filter` the property is absent. Clients can still
+`(port_id, enabled)` pairs, one per network port. Off a router the server
+receives through Port_ID 0, and without `port_filter` the property is absent;
+on a router there is one pair per router port (see below). Clients can still
 change both lists over the network, within the limits Port_Filter's writes
 allow. With `storage_path`, a Recipient_List a client wrote, once saved, wins
 over `recipients`; until a write sets the list, `recipients` applies at every
@@ -5844,6 +5845,32 @@ start and is not saved. Both lists read back in these forms, each destination
 with every key (see [typed constructed values](#typed-constructed-values)).
 Save failures are counted by
 [`forwarder_save_counters()`](#forwarder_save_counters---dictint-forwardersavecounters).
+
+**A Notification Forwarder on a router** (`BACnetNode.router(...)`, #3379) goes
+by the router port each notification came in on:
+
+- `port_filter` has one pair for each router port, with Port IDs from 1 in the
+  order `BACnetRouter` was given its ports. Leave it out, and the start fills it
+  in with every port enabled. A list that doesn't name each port once, such as
+  `[(0, True)]`, makes `start()` raise `BacnetError`, which names the forwarder
+  and the ports; the node keeps its objects, and the router's application port
+  stays free for the next start.
+- Name each network in `recipients` by its number: `"network_number": 5` with
+  `"mac_address": b""` is everyone on network 5. A local broadcast
+  (`"network_number": 0` with an empty MAC) gets no copy of a received
+  notification.
+- A copy never goes back onto the network its notification came from as a
+  broadcast. A notification that came by broadcast goes to no station there
+  either.
+- Where routers form a loop, for example two side by side between the same
+  networks, let only one of them forward: disable every port of the other's
+  forwarder, or give the copies a `process_identifier` that no forwarder on the
+  loop takes.
+- An address that is a network's B/IP subnet broadcast address (such as
+  192.0.2.255) is taken for one station, because the server doesn't know that
+  port's subnet mask. A copy of a notification sent to this device alone can
+  then go back to everyone on the network it came from. Use the network number
+  with an empty MAC.
 
 `initial_source` is required and becomes the Alert Enrollment object's
 read-only `Present_Value`. This is an intentional breaking correction; there
