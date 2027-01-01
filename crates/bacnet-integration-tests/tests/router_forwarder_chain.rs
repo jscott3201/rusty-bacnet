@@ -23,6 +23,10 @@ fn heard(log: &SendLog) -> usize {
         .count()
 }
 
+/// Scheduler rounds enough for one notification's copies to get everywhere
+/// they go.
+const ROUNDS: usize = 1000;
+
 /// A notification on network 10 makes one copy on 20 and one on 30, none
 /// back on 10 from the first router or on 20 from the second, and nothing
 /// more as time goes on. The same the other way round.
@@ -72,7 +76,12 @@ async fn one_notification_crosses_two_forwarding_routers_once() {
 
     for (inbound, copies) in [(on_10, [0, 1, 0, 1]), (on_30, [1, 0, 1, 0])] {
         put(&inbound, &notification(), SENDER, true, None).await;
-        sleep(Duration::from_secs(1)).await;
+        // Counted before any sleep: copies that go round without end never
+        // leave the runtime idle, so the paused clock would stand still and
+        // a sleep here would hang instead of failing.
+        for _ in 0..ROUNDS {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(logs.each_ref().map(heard), copies);
         // An hour later there is still nothing more.
         sleep(Duration::from_secs(3600)).await;
