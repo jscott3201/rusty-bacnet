@@ -107,6 +107,38 @@ async fn each_apdu_comes_up_with_the_network_it_came_in_on() {
     router.stop().await.unwrap();
 }
 
+/// A tracked layer on the port gives each station a quota of its own: one
+/// MAC on two networks is two stations. The seventeenth APDU from one is
+/// dropped, and the other still gets its sixteen in.
+#[tokio::test(start_paused = true)]
+async fn one_mac_on_two_networks_has_a_quota_on_each() {
+    const QUOTA: u8 = 16;
+    let (mut router, apdus, peers) = start(2).await;
+    let port = router.application_port(apdus);
+    let networks = port.attached_networks().to_vec();
+    let mut layer = NetworkLayer::new(port);
+    let mut stack = layer.start_with_admission().await.unwrap();
+    let counters = stack.counters();
+    for (peer, drops) in peers.iter().zip([1, 2]) {
+        for invoke_id in 0..=QUOTA {
+            receive(peer, vec![1, 0, 0x20, invoke_id, 0x0F], 0).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(counters.snapshot().fairness_drops, drops);
+    }
+    for network in networks {
+        for invoke_id in 0..QUOTA {
+            let up = stack.try_recv().unwrap();
+            assert_eq!(up.ingress_network, Some(network));
+            assert_eq!(up.source_mac[..], [7]);
+            assert_eq!(up.apdu[1], invoke_id);
+        }
+    }
+    assert!(stack.try_recv().is_err());
+    layer.stop().await.unwrap();
+    router.stop().await.unwrap();
+}
+
 /// The port follows the router ports' limits, capped when it is given a
 /// cap, and publishes each change once started; its receive capacity stays
 /// as it was made.
