@@ -1,7 +1,7 @@
 ---
 section: Fixed
 ---
-- **Breaking (Python API):** a send through a router to a port that is down
-  raises `BacnetTransportError` (errno `ENETDOWN`), not `BacnetStateError`.
-  Rust has `OriginateFailure::PortDown { network }`. For an unknown network
-  errno is `ENETUNREACH`, not `None` (#2875).
+- **Breaking (Rust and Python APIs):** a send through a router to a port that
+  is down fails with `Error::Transport`, not `Error::State`, and in Python
+  with `BacnetTransportError`, not `BacnetStateError`. `originate` gives
+  `PortDown`. Python's errno for an unknown network is `ENETUNREACH` (#2875).
