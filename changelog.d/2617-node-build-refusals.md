@@ -1,6 +1,8 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** a node's build refuses what a session's start refused before: a server builder on a
-  silent client, or one bringing a transport, database or registered port; a non-IP link's registered port; SC at
-  revision 24. Audit bindings with no Reporter are refused, not ignored (#2617).
+- **Breaking (Rust API):** a node's build refuses, before its link opens,
+  what a session's start refused, such as a server builder that brings a
+  transport or database, and two settings a session ignored:
+  `max_apdu_length()` beside `device()`, and Audit bindings with no Reporter
+  (#2617).

@@ -1,7 +1,7 @@
 ---
 section: Fixed
 ---
-- A send to a router port whose sender died while the router runs fails as that
-  port's transport error, not as a stopped router. **Rust API:** a caller that
-  matched `OriginateFailure::Stopped` for it now gets `PortDown { network }`
-  (#2875).
+- **Breaking (Python API):** a send through a router to a port that is down
+  raises `BacnetTransportError` (errno `ENETDOWN`), not `BacnetStateError`.
+  Rust has `OriginateFailure::PortDown { network }`. For an unknown network
+  errno is `ENETUNREACH`, not `None` (#2875).

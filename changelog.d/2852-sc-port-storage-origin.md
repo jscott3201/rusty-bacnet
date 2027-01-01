@@ -1,7 +1,8 @@
 ---
-section: Security
+section: Added
 ---
-- **Breaking (Rust API):** a BACnet/SC port's record marks its certificates
-  and its settings apart by who gave them (`certificates_origin`,
-  `settings_origin`). What a start saved gives way to the configuration, so a
-  CA taken out of it is no longer trusted (#2852).
+- A BACnet/SC port's storage records whether an activation or the
+  configuration gave its certificates, and its settings. An activated set
+  wins over a changed configuration, with a warning at start, until the
+  storage is cleared; one a start saved gives way to the configuration
+  (#2852).

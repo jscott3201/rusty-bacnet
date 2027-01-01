@@ -43,7 +43,7 @@ Replace the serial path, MAC, baud, and device instance before connecting. The e
 
 The example passes `serial_port`, `baud`, `mac`, `max_master`, and `max_info_frames` to `BACnetServer.mstp`. The <a href={`${repository}/blob/v${release}/docs/python-api.md`}>Python API</a> documents the same options for `BACnetClient.mstp(...)` and `BACnetNode.mstp(...)`, and the rest they all take: `extended_frames` (off by default) for NPDUs of up to 1497 octets, `echo` and `echo_grace_ms` for an adapter that hears its own frames, and `transmit_latency_pad_ms`, `usage_timeout_ms` and `reply_timeout_ms` for USB adapter latency (by default a 4 ms pad on Windows and none elsewhere, and 35 ms and 300 ms waits).
 
-For one station that both serves and asks, `BACnetNode.mstp(...)` takes the same options without the `mstp_` before them:
+For one station that both serves and asks, `BACnetNode.mstp(...)` takes the same options:
 
 ```python
 import asyncio

@@ -13,12 +13,20 @@ From 0.15.0 the workspace uses Rust edition 2024 and needs Rust 1.95 or newer
 
 ## Crate Dependency Order
 
+Each crate and the nearest crates it depends on, lowest first (the arrow means
+"depends on"; each `Cargo.toml` has the full list):
+
 ```
-bacnet-types → bacnet-encoding → bacnet-services → bacnet-transport → bacnet-network
-                                                                          ↓
-                                                    bacnet-objects → bacnet-client
-                                                                          ↓
-                                                                   bacnet-server
+bacnet-encoding      → bacnet-types
+bacnet-services      → bacnet-encoding
+bacnet-objects       → bacnet-encoding
+bacnet-transport     → bacnet-encoding
+bacnet-network       → bacnet-transport
+bacnet-endpoint-core → bacnet-network
+bacnet-device-core   → bacnet-services, bacnet-objects
+bacnet-client        → bacnet-services, bacnet-endpoint-core
+bacnet-server        → bacnet-services, bacnet-endpoint-core, bacnet-device-core
+bacnet-endpoint      → bacnet-client, bacnet-server
 ```
 
 `bacnet-device-core` sits between `bacnet-objects` and `bacnet-server`: the
@@ -2641,7 +2649,7 @@ dialled peer for an accepted one.
   holder which also claims the owner's VMAC receives what this node sends
   directly to that VMAC (a free VMAC was first come, first served before
   #2954 too). A binding of a device UUID to a certificate on direct listeners,
-  like the hub's, is planned.
+  like the hub's, is planned (#2981).
 - A dial through `with_custom_direct_dialer` has no holder. Such dials
   replace one another as before, and neither replace nor are replaced by a
   connection with a certificate.
@@ -2950,7 +2958,7 @@ This is opt-in installation policy allowed by 135-2020 Annex AB.7.4, not its
 default authentication requirement. Configure every Hub feeding a trusted router
 ingress consistently. It does not convey a certificate principal in relayed BVLC
 frames, authorize BACnet operations, bind direct-peer requests, or complete the
-Annex AB security profile (#518/#524 remain separate; accepted-direct identity
+Annex AB security profile (accepted-direct identity
 is described [above](#accepted-direct-tls-identity)). Runtime tests use
 distinct real same-CA leaves, native registration/relay and joined shutdown.
 
@@ -3213,8 +3221,7 @@ anchors. Base Standard 135-2020 AB.7.4/AB.7.4.1.1 provides the mutual operationa
 authentication and installation-credential context; TLS 1.3-*only* is local policy,
 not the Standard's TLS 1.3-*support* requirement. This does not add direct-issuer,
 revocation or SAN policy, or close the full security
-profile gap (#513 remains open for final acceptance assessment and the remaining
-policy limits, not for a public raw hub startup path).
+profile gap.
 
 Evidence includes executable/compile-fail rustdoc, native preflight rejection,
 TLS 1.3 mutual authentication with Connect-Accept and relay barriers after missing,
@@ -3272,7 +3279,7 @@ limit; strict hub and reconnect/failover tests cover the configured mTLS paths.
 other WebSocket implementations are outside this built-in driver guarantee.
 Python constructors, CLI flags, file-I/O/error phases, and Docker provisioning stay
 compatible; their existing node policy is consolidated internally. The local raw
-configuration gap is closed, not the full Annex AB profile or issue #513.
+configuration gap is closed, not the full Annex AB profile.
 
 #### SC TLS material from PEM
 
@@ -3634,7 +3641,7 @@ let serial = TokioSerialPort::open(&config)?;
 // Wrap with GPIO direction control: gpiochip0, line 18, active-high, and
 // the line's baud rate, which times frames whose end the port can't
 // confirm. It must be the rate the port was opened at; nothing checks
-// that yet (#2989).
+// that yet (#2990).
 let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, config.baud_rate)?;
 
 // Or with an additional guard interval after drain (microseconds):
@@ -3657,7 +3664,7 @@ The `GpioDirectionPort` wrapper:
 
 The baud rate must be one the MS/TP transport accepts, or the constructors
 return `Error::InvalidConfig` before requesting the GPIO line. It must also
-be the rate the inner port was opened at, which nothing checks yet (#2989):
+be the rate the inner port was opened at, which nothing checks yet (#2990):
 a rate above the port's shortens the time limit and can cut long frames
 short. Unix `TokioSerialPort` uses the native serial backend's
 `tcdrain`-backed synchronous flush on a blocking worker, keeping the stream alive
@@ -4097,8 +4104,8 @@ before the local send and does not depend on it, so in BBMD mode an `Err` from
 ### B/IP modes on the builders
 
 A B/IP node is in one mode, and `BipMode` names it (#938): `Normal` (the
-default), `Foreign(ForeignDeviceConfig)` or `Bbmd(BbmdOptions)`. The client,
-server and endpoint builders take it as `.mode(...)`, so a BBMD that also
+default), `Foreign(ForeignDeviceConfig)` or `Bbmd(BbmdOptions)`. The client
+and server builders take it as `.mode(...)`, and a node on its `BipLink`, so a BBMD that also
 registers as a foreign device can't be built. `BbmdOptions` carries what the
 BBMD setters above take: the BDT, the foreign-device policy (`None` refuses
 every registration), the Delete-FDT-Entry ACL (empty denies every source), the
@@ -4299,8 +4306,8 @@ transport.set_multicast(Some(group))?;
   group on the local network; raise it with `with_ttl` (1 to 255) for a
   group that spans IP routers, which must forward multicast. The group's
   UDP port is the transport's own unless `with_port` sets another (on
-  Windows it must equal the transport's port). The client, server and
-  endpoint builders take `.multicast(Option<BipMulticast>)`.
+  Windows it must equal the transport's port). The client and server
+  builders, and a node's `BipLink`, take `.multicast(Option<BipMulticast>)`.
 - **An explicit interface.** The group is joined on the transport's
   interface and multicasts leave from it, so `set_multicast` refuses a
   `0.0.0.0` interface: there is no route lookup to pick one. With no group
@@ -4597,7 +4604,12 @@ makes the local receiver an `AdmissionReceiver` with queue snapshots and a
 per-source quota, `control_policy()` and `control_authorizer()` set the RB-09
 gate for routing controls, and `network_control_receiver()` adds the receiver
 described below (`network_control_receiver_with_admission()` for a tracked
-one). The start returns a `StartedRouter` holding the router, the
+one). Four more are off unless asked for: `congestion(Congestion)` announces
+Router-Busy for a port whose send queue stays full (#1697),
+`next_hop_rejects()` lets a reject change a learned route only when it came
+from that route's next router (#1698), `duplicates(Duplicates)` drops repeats
+that come round a loop (#1698, #1810), and `remote_table_updates()` is
+described below. The start returns a `StartedRouter` holding the router, the
 local APDU receiver and, when asked for, the network-control receiver.
 
 A port is `RouterPort::new(transport, network_number)`. To let each SC hub
@@ -4782,8 +4794,9 @@ let options = RouterOptions::new()
 
 The router stays `Permissive` unless a policy is configured, so routers that
 announce themselves as the standard expects keep working by default.
-Advertisements circulating in a looped topology are a separate problem, tracked
-in #1810. A relayed Who-Is-Router-To-Network keeps the requester's SNET/SADR, or
+Advertisements that circulate in a looped topology are a separate problem:
+`RouterOptions::duplicates(Duplicates)` drops their repeats, and is off unless
+set (#1810). A relayed Who-Is-Router-To-Network keeps the requester's SNET/SADR, or
 gains the arrival network and sender when it had none (Clause 6.6.3.2), pinned
 by `envelope_discovery_tests`.
 
@@ -5336,7 +5349,15 @@ router.stop().await?;
   revision that one of them can't is refused before the node runs, and the
   database comes back with the error.
 - Give the identity one Network Port per router port, each with that port's
-  network number.
+  network number. The object's instance is the port's Port ID, not its network
+  number (Clause 12.56.1): one more than the port's place in the `ports` the
+  router was started with, so 1 for the first. After a start, `router.ports()`
+  gives each port's place as `RouterPortInfo::index()`, beside its network
+  number.
+- `Network_Number` of the Network Port objects is read-only on a device that
+  routes: a write is answered with `WRITE_ACCESS_DENIED`. So a network is
+  renumbered in the router's configuration
+  ([#3380](https://github.com/jscott3201/rusty-bacnet/issues/3380)).
 - Source Audit bindings name a Device by its network and address there, with
   `NodeBuilder::source_audit_routed_device_binding`. A link address names no
   one station on the port, so `NodeBuilder::source_audit_device_binding` is
@@ -5548,11 +5569,13 @@ save writer's own thread (saves run inline on the caller's thread), the
 wall-clock expiry of staged writes and tracing. Hosted builds that turn
 default features off pick `features = ["std"]`.
 
-Two features compile capabilities out of such a build (#2215). With one
+Three features compile capabilities out of such a build (#2215). With one
 off, the built-in objects answer `None` from that capability's accessors, as
 an object without the behaviour does, and the code only those accessors
-reach drops out of a firmware image. `std` turns both on; `alloc` alone has
-neither.
+reach drops out of a firmware image. `std` turns all three on; `alloc` alone
+has none. The third, `zone-writes` (#2395), carries a peer's write of the
+Device's UTC_Offset and Daylight_Savings_Status through a clock that takes it;
+with it off both stay read-only. The other two:
 
 | Feature | Accessors | Drops |
 | --- | --- | --- |
@@ -5581,14 +5604,19 @@ trait BACnetObject {
     fn write_property(&mut self, property: PropertyIdentifier, array_index: Option<u32>,
         value: PropertyValue, priority: Option<u8>) -> Result<(), Error>;
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]>;
-    // ...then `write_property_from` and the capability accessors, all
-    // defaulted.
+    // ...then, all defaulted: `write_property_from`, `check_claim` and
+    // `tell_claim`, `event_standing`, `holds_storage_lock` (with the
+    // `durable-writes` feature) and the capability accessors.
 }
 ```
 
 That is the whole surface a custom object implements (#2179): its identity,
 its reads and writes, and its property rows, plus a capability accessor for
-each optional behaviour it has ([Capabilities](#capabilities)). Answers that
+each optional behaviour it has ([Capabilities](#capabilities)). The other
+defaulted methods suit an object as they are: it takes every
+Protocol_Revision its device claims (`check_claim`, `tell_claim`), is read by
+every event summary request (`event_standing`) and holds no storage lock.
+Answers that
 belong to the object type rather than to an instance aren't trait methods:
 whether CreateObject builds a type, what it takes only at creation, and
 whether DeleteObject removes it ([Creation and deletion](#creation-and-deletion)).
@@ -6409,6 +6437,8 @@ writes in the same file, with the same rules:
   `device_storage_path` ([The Device's storage](#the-devices-storage-2730));
 - Color and Color Temperature, with Present_Value and a written default,
   through `with_output_persistence`;
+- Load Control, beside its request, through
+  `LoadControlObject::with_persistence` (#2479);
 - the Audit Log, in the images and journal it keeps on its `LogStorage`,
   beside its records, Enable and Buffer_Size (#2407, #2921).
 
@@ -6429,7 +6459,8 @@ the others have no setter) until the type's clear drops it:
   they keep;
 - `clear_written_description` on Notification Class, Notification
   Forwarder, Access Rights, Device, Lighting Output, Binary Lighting Output,
-  Color, Color Temperature and Audit Log, which drops the Description alone.
+  Color, Color Temperature, Load Control and Audit Log, which drops the
+  Description alone.
   A colour object's `clear_written_default` leaves it in place.
 
 Each clear saves before it returns, keeps what was written when the save
@@ -6439,8 +6470,8 @@ are: it waits for its save. The text served stays until the setter or a
 write changes it. A log's `written_reporting().description`, and the
 `description` field of `TimerWriteConfig`, `ChannelWriteConfig`,
 `LogReportingSettings`, `NotificationClassSnapshot`, `ForwarderSnapshot`,
-`AccessRightsSnapshot`, `TagsSnapshot`, `ColorOutputSnapshot` and
-`AuditLogSnapshot`, and an Audit Log's `written_description()`, show what is
+`AccessRightsSnapshot`, `TagsSnapshot`, `ColorOutputSnapshot`,
+`LoadControlSnapshot` and `AuditLogSnapshot`, and an Audit Log's `written_description()`, show what is
 saved. `AuditLogSnapshot` gained the field: a struct literal of it now sets
 `description` (`None` for none).
 
@@ -6473,13 +6504,16 @@ build refuses one with it as an unknown version:
 - `RBNCLR03` (`snapshot::color::MAGIC_WITH_DESCRIPTION`): the Description
   between the header and version 2's body. Versions 1 to 3 all load, and
   the file's cap rises from 64 octets to 16,452;
-- the Audit Log's slot, schema version 4 of `RBALOG01`
-  (`snapshot::audit_log::VERSION_WITH_DESCRIPTION`, #2407): the Description,
-  its length in four octets and its UTF-8, after the completed receipts.
-  Versions 1 to 4 all load.
+- the Audit Log's slot: 0.16 wrote schema version 4 of `RBALOG01`
+  (`snapshot::audit_log::VERSION_WITH_DESCRIPTION`, #2407) for a snapshot
+  with a Description; this build writes version 5
+  (`snapshot::audit_log::VERSION_JOURNALED`, #2921) for every image, and
+  reads versions 1 to 5.
 
-Once a clear leaves no Description saved, the next save writes the older
-version again.
+A Load Control's file has a place for it in each version of its format.
+
+Once a clear leaves no Description saved, the next save of a one-file format
+writes the older version again. The logs and the Audit Log keep theirs.
 
 An endpoint node's server, a full server (#2617), keeps it the same way.
 
@@ -6547,8 +6581,10 @@ home. A method on a capability trait is reached through its accessor, as in
 `object.cov().and_then(|cov| cov.cov_increment())`, and a call on a concrete
 type needs the capability trait in scope. `property_metadata` has no default
 any more (#2181). `is_createable` went too: createability is
-`ObjectTypeRegistry::creates(object_type)` (#2172). Accessors marked hidden
-lend `#[doc(hidden)]` capabilities that aren't public API yet.
+`ObjectTypeRegistry::creates(object_type)` (#2172). A capability marked
+"the stack's own" serves the built-in types and the bundled server: its trait
+is in `bacnet_objects::host` since 0.17 (#2929), outside semver, and a custom
+object leaves the accessor's default.
 
 **Time and clocks: `Timed`, lent by `timed()` (#2220)**
 
@@ -6615,7 +6651,7 @@ The index gates, the list services and ReadRange answer from those rows,
 and a whole write of the list reaches `write_property` as a
 `PropertyValue::List`.
 
-**Staging and command runs: hidden `StagingSource` and `CommandRunner` (#2232)**
+**Staging and command runs: the stack's own `StagingSource` and `CommandRunner` (#2232)**
 
 | 0.15 method | In 0.16 |
 |---|---|
@@ -6628,7 +6664,7 @@ and a whole write of the list reaches `write_property` as a
 |---|---|
 | `set_present_value_internal`, `set_present_value_from_internal`, `set_tracking_value_internal`, `set_controlled_variable_value_internal`, `add_averaging_sample_internal`, `report_access_input_internal` | `LocalInput::apply_local_input(LocalInputValue::..)`, lent by `local_input()`; one enum variant per input |
 | `supports_access_event_batch_internal` | `access_events().is_some()` |
-| `record_access_event_batch_internal` | hidden `AccessEvents::record_access_event_batch`, lent by `access_events()` |
+| `record_access_event_batch_internal` | the stack's own `AccessEvents::record_access_event_batch`, lent by `access_events()` |
 | `apply_life_safety_operation` | `LifeSafety::apply_life_safety_operation`, lent by `life_safety()` |
 | `set_life_safety_operation_expected_internal` | `LifeSafety::set_life_safety_operation_expected` |
 
@@ -6645,7 +6681,7 @@ and a whole write of the list reaches `write_property` as a
 
 | 0.15 method | In 0.16 |
 |---|---|
-| `enrollment_eval_state_internal`, `set_enrollment_eval_state_internal`, `enrollment_eval_source_internal`, `set_enrollment_eval_source_internal`, `commit_event_enrollment_reliability_internal` | hidden `EnrollmentEval`: `eval_state`, `set_eval_state`, `eval_source`, `set_eval_source`, `commit_reliability`, lent by `enrollment_eval()` and `enrollment_eval_mut()` |
+| `enrollment_eval_state_internal`, `set_enrollment_eval_state_internal`, `enrollment_eval_source_internal`, `set_enrollment_eval_source_internal`, `commit_event_enrollment_reliability_internal` | the stack's own `EnrollmentEval`: `eval_state`, `set_eval_state`, `eval_source`, `set_eval_source`, `commit_reliability`, lent by `enrollment_eval()` and `enrollment_eval_mut()` |
 | `set_event_state_internal`, `set_acked_transitions_internal` | removed; seed an Event Enrollment's Event_State with its own `set_event_state` |
 | `evaluate_reliability_internal`, `reliability_evaluation_inhibited_internal`, `set_reliability_internal` | `ReliabilityEval` methods without `_internal`, lent by `reliability_eval()` |
 
@@ -6654,27 +6690,27 @@ and a whole write of the list reaches `write_property` as a
 | 0.15 method | In 0.16 |
 |---|---|
 | `tick_schedule`, `take_owed_schedule_writes`, `complete_schedule_write`, `retry_refusals_naming` | `ScheduleRunner` methods of the same names, lent by `schedule_runner()` |
-| `calendar_state_internal` | hidden `CalendarState::state_on`, lent by `calendar_state()` |
+| `calendar_state_internal` | the stack's own `CalendarState::state_on`, lent by `calendar_state()` |
 
 **Logs and files (#2254)**
 
 | 0.15 method | In 0.16 |
 |---|---|
 | `file_storage_internal`, `file_storage_internal_mut` | `file_storage()` and `file_storage_mut()`, same `FileStorage` |
-| `file_configuration_internal`, `file_configuration_internal_mut` | hidden `file_configuration()` and `file_configuration_mut()` |
-| `log_buffer_internal`, `log_record_identities_internal`, `refresh_log_window_internal` | hidden `LogBuffer`: `buffer_records`, `record_identities`, `refresh_window`, lent by `log_buffer()` and `log_buffer_mut()` |
-| `add_trend_record`, `add_trend_multiple_record`, `add_event_log_record` | the built-in log's own `add_record`; a custom log implements the hidden `LogBuffer` methods of the same names |
+| `file_configuration_internal`, `file_configuration_internal_mut` | `file_configuration()` and `file_configuration_mut()`, which lend `FileConfiguration` |
+| `log_buffer_internal`, `log_record_identities_internal`, `refresh_log_window_internal` | `LogBuffer`: `buffer_records`, `record_identities`, `refresh_window`, lent by `log_buffer()` and `log_buffer_mut()` |
+| `add_trend_record`, `add_trend_multiple_record`, `add_event_log_record` | the built-in log's own `add_record`; a custom log implements the `LogBuffer` methods of the same names |
 | `log_collecting_internal`, `logs_received_event_notifications_internal` | removed: the database asks the built-in Trend Log and Event Log directly |
 
 **Audit, Averaging and Pulse Converter (#2261)**
 
 | 0.15 method | In 0.16 |
 |---|---|
-| `audit_log_storage_internal`, `audit_log_forwarding_internal`, `set_audit_log_parent_internal`, `audit_log_notification_sink_internal` | hidden `AuditLog`: `storage`, `forwarding`, `set_parent`, `notification_sink`, lent by `audit_log()` and `audit_log_mut()` |
-| `audit_object_policy_internal`, `audit_policy_authority_internal` | hidden `AuditPolicy`: `object_policy` and `policy_authority`, lent by `audit_policy()` and `audit_policy_mut()` |
+| `audit_log_storage_internal`, `audit_log_forwarding_internal`, `set_audit_log_parent_internal`, `audit_log_notification_sink_internal` | `AuditLog`: `storage`, `set_parent`, `notification_sink`, lent by `audit_log()` and `audit_log_mut()`; forwarding is the stack's own `audit_log_forwarding()`, which only the built-in Audit Log lends |
+| `audit_object_policy_internal`, `audit_policy_authority_internal` | the stack's own `AuditPolicy`: `object_policy` and `policy_authority`, lent by `audit_policy()` and `audit_policy_mut()` |
 | `audit_reporter_internal`, `audit_reporter_authority_internal` | `audit_reporter()` and `audit_reporter_mut()` |
 | `configure_audit_reporter_internal` | `AuditReporterAuthority::configure`, through `audit_reporter_mut()` |
-| `take_due_averaging_sample_internal` | hidden `Timed::take_due_sample` |
+| `take_due_averaging_sample_internal` | `Timed::take_due_sample` |
 | `input_reference_internal`, `set_input_usable_internal`, `take_input_reading_internal` | removed: the database judges and counts the built-in Pulse Converter only |
 
 **COV reporting: `CovReporting`, lent by `cov()` (#2270)**
@@ -6686,7 +6722,7 @@ and a whole write of the list reaches `write_property` as a
 | `supports_cov_property`, `cov_increment`, `cov_reported_properties` | `CovReporting` methods of the same names; `cov_reported_properties` returns `None` for the type's standard list |
 | `set_overridden` | removed: an object computes OVERRIDDEN when it reads Status_Flags |
 
-**Creation and deletion: the type table (this release)**
+**Creation and deletion: the type table (#2171, #2172)**
 
 | 0.15 method | In 0.16 |
 |---|---|
@@ -6970,10 +7006,10 @@ framing, through the shared `bacnet-encoding` codecs.
   Event_Parameters algorithm of the 2020 standard is modeled (#2090) and
   round-trips; a body under one of their tags that doesn't follow its form is
   refused with INVALID_DATA_TYPE, and a string in a character set the stack
-  can't convert with CHARACTER_SET_NOT_SUPPORTED. Only an alternative under
-  an unassigned tag (23 and up) is kept as opaque bytes. Omitted, deprecated
-  and reserved choices, or trailing bytes after a framed element, are
-  rejected. The server runs five of them (out-of-range, floating-limit,
+  can't convert with CHARACTER_SET_NOT_SUPPORTED. An alternative under a tag
+  the 2020 standard doesn't assign (7, deprecated; 12, reserved; 23 and up) is
+  kept as opaque bytes (#2483). The two choices left out on purpose (6 and
+  19), and trailing bytes after a framed element, are rejected. The server runs five of them (out-of-range, floating-limit,
   change-of-value, change-of-state and change-of-bitstring); the others
   are stored and served but produce no transition, and an unset
   Time_Delay_Normal reads back their time delay. Event_Parameters never set
@@ -7773,7 +7809,7 @@ covered by [the external-crate tests](../crates/bacnet-server/tests/event_enroll
 | `TrendLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
 | `TrendLogMultipleObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
 | `EventLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
-| `AuditLogObject` | `::new(instance, name, buffer_size, persistence)` |
+| `AuditLogObject` | `::new(instance, name, buffer_size, storage, lock)`, `::with_file(instance, name, buffer_size, base_path, lock)` |
 | `AuditReporterObject` | `::new(instance, name)` |
 
 `TrendLogObject::add_record`, `TrendLogMultipleObject::add_record`, and
@@ -8005,16 +8041,20 @@ a write can be refused:
 - **Logging_Type** is POLLED or TRIGGERED, through
   `set_logging_type(LoggingType)` as over the wire. A Trend Log Multiple
   never logs by COV, so COV and any other value are PROPERTY /
-  VALUE_OUT_OF_RANGE (Clause 12.30.12). A Trend Log could, but this stack has
-  no COV acquisition yet (#1480), so it refuses COV rather than serve a mode
-  it doesn't carry out: COV and any other value are PROPERTY /
+  VALUE_OUT_OF_RANGE (Clause 12.30.12). A Trend Log takes COV too (#1480),
+  which sets Log_Interval to 0; any other value is PROPERTY /
   OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED, the answer Clause 12.25.26 gives for a
-  value the object doesn't support. POLLED with a zero Log_Interval sets
+  value the object doesn't support. A COV log records a property of its own
+  device, with the monitored object's Status_Flags, once at first and then
+  whenever the server's COV notifications would report a change, measured by
+  Client_COV_Increment when that isn't NULL. The poller looks on every pass and
+  makes no subscription; a reference to another device logs its failure.
+  POLLED with a zero Log_Interval sets
   `trend::DEFAULT_LOG_INTERVAL` (6000 hundredths, one minute); TRIGGERED sets
   Log_Interval to 0 and makes it read-only, so a write or
   `set_log_interval` then is WRITE_ACCESS_DENIED. On a POLLED Trend Log, a
-  nonzero Log_Interval written to 0 is the older way to ask for COV logging
-  (Clause 12.25.9) and gets the same OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED; a
+  nonzero Log_Interval written to 0 turns on COV logging, and a nonzero one
+  written to a COV log makes it poll at that interval (Clause 12.25.9); a
   Trend Log Multiple just stops polling at 0.
 - **Trigger** written TRUE (or `trigger()`) asks a TRIGGERED log for one
   acquisition; it reads TRUE until the poller's record is accepted, and a
@@ -8354,7 +8394,7 @@ installed with `ObjectDatabase::with_object_adapter` isn't consulted, so a
 wrapped COV Trend Log keeps no Enable or window gate and no baseline restart,
 and a wrapped Event Log takes no received notifications.
 `TrendLogObject::set_logging_type` returns `Result`, as Trend Log
-Multiple's does. Only POLLED and TRIGGERED logs are polled. Complete log-family
+Multiple's does. Complete log-family
 conformance is not claimed.
 
 #### Audit Reporter configuration and send delay
@@ -8362,7 +8402,7 @@ conformance is not claimed.
 Trusted local configuration through `dyn BACnetObject` uses one atomic
 contract, `audit_reporter_mut()` and then
 `AuditReporterAuthority::configure(level, operations, confirmed, selectors,
-priorities, maximum_send_delay)` (the hidden
+priorities, maximum_send_delay)` (the
 `configure_audit_reporter_internal` hook before #2179). A wrapper around a
 Reporter lends the Reporter's own authority, so it can't intercept a
 configuration; the endpoint's source Reporter adapter marks the authority
@@ -8940,7 +8980,7 @@ fallible result handling:
 ```rust
 use bacnet_objects::staging::{StagingConfig, StagingObject};
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
-use bacnet_types::enums::ObjectType;
+use bacnet_types::enums::{EngineeringUnits, ObjectType};
 use bacnet_types::primitives::ObjectIdentifier;
 
 let target = BACnetDeviceObjectReference {
@@ -8953,7 +8993,7 @@ let staging = StagingObject::new(
     StagingConfig {
         present_value: 5.0,
         min_present_value: 0.0,
-        units: 62,
+        units: EngineeringUnits::DEGREES_CELSIUS,
         priority_for_writing: 8,
         stages: vec![
             BACnetStageLimitValue {
@@ -9360,7 +9400,11 @@ The colour properties use their standard identifiers: `DEFAULT_COLOR` is
 (#887). Identifiers 508 to 511 are the Network Port properties
 `ADDITIONAL_REFERENCE_PORTS`, `CERTIFICATE_SIGNING_REQUEST_FILE`,
 `COMMAND_VALIDATION_RESULT` and `ISSUER_CERTIFICATE_FILES` (Addendum
-135-2020cc); no object serves them yet.
+135-2020cc). A Network Port serves the last three when its database claims
+protocol revision 24 or later: the command's result on
+[a port whose changes wait](#validating-and-discarding-pending-changes), and
+the two certificate file rows on a BACnet/SC port. No object serves
+`ADDITIONAL_REFERENCE_PORTS`.
 
 A Channel passes each value written to its Present_Value on to its members
 (Clause 12.53, #1151). Give it the members with `ChannelObject::set_members`,
@@ -10093,7 +10137,7 @@ builds hosted (`std`, the default) and `no_std` with an allocator (`alloc`),
 on targets with atomic compare-and-swap, as `bacnet-objects` does. The
 [design note](design/device-core.md) has the whole plan.
 
-One feature, `structured-writes` (#2210), keeps the write path's own
+The feature `structured-writes` (#2210) keeps the write path's own
 decoding of three structured datatypes: a BACnetEventParameter, and the
 elements of a BACnetPortPermission or BACnetStageLimitValue array. `std`
 turns it on; `alloc` alone leaves it off, and a write of one of those values
@@ -12334,8 +12378,8 @@ the old one until they restart, standalone clients under this rule among
 them. Until then the client hears two numbers in each window, keeps the
 number it held and counts the disagreement. Restart those nodes; servers
 and endpoints with a registered Network Port configured with the number
-never answer with a stale one. The standalone client has no setting for
-its own number.
+never answer with a stale one. A standalone client can be given its number
+with `NetworkNumberSource::Given`, described above; it then learns none.
 
 Another: a router that, against Clause 6.6.3.2, lists the network of the
 port a router query came in on keeps the client from taking that number,
@@ -12731,7 +12775,7 @@ the count. A broken rule fails with
 `Error::Decoding`. `read_range_with` and `ReadRangeValidation::Lenient` keep
 the decoded page instead, with every rule it broke in
 `ReadRangeReply::violations`, so a device that numbers the record after its
-sequence wrap 0 doesn't cost a second request. The endpoint client has the
+sequence wrap 0 doesn't cost a second request. A node's client has the
 same `read_range_with`.
 
 `ReadRangeAck::log_records()` picks the record kind from the object type of a
@@ -12786,7 +12830,7 @@ save_checkpoint(cursor); // resume from it later for the records logged since
   records before the failing one; `read_range_with` and
   `ReadRangeAck::log_records` keep them.
 
-The endpoint client has the same `read_log_page`, and
+A node's client is the same `BACnetClient` and has `read_log_page` too, and
 `bacnet_client::log_reader::read_log_page` runs over any `LogRequester`. The
 node's pacing interval (`NodeBuilder::requests`) paces its pages as below.
 
@@ -12838,7 +12882,7 @@ request takes its path lease, which every device on that network behind that
 router shares, so there the pause after a reply holds for requests made one
 after another, not for concurrent ones.
 
-The endpoint client takes the same setting (#1542): the pacing interval of
+A node's client takes the same setting (#1542): the pacing interval of
 `NodeBuilder::requests`, with the same default and cap (more than an hour
 fails `NodeBuilder::build`). It uses the same pacer, so
 the interval is measured and a destination is keyed (network plus MAC) as
@@ -12847,8 +12891,7 @@ holds none of the node's shared pool, and an audited request waits before
 its record is stamped. A node that stops or drops ends every wait at once
 with the shutdown error, so a waiting caller holds nothing of it. On either
 client only new confirmed requests wait: a retry keeps its request's turn (as
-does a segment of one `BACnetClient` sent; the endpoint client doesn't
-segment), and replies, notifications and unconfirmed requests go at once.
+does a segment of one), and replies, notifications and unconfirmed requests go at once.
 
 ```rust
 let client = BACnetClient::bip_builder().min_request_interval_ms(50).build().await?;
@@ -13143,38 +13186,17 @@ whole under the existing local inclusion policy.
 use bacnet_services::audit::{
     AuditLogQueryAck, AuditLogQueryRequest, AuditNotificationRequest,
 };
-use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
-use bytes::BytesMut;
 
-let notification_request: AuditNotificationRequest = /* build typed request */;
-let mut service_data = BytesMut::new();
-notification_request.try_encode(&mut service_data)?;
-client.confirmed_request(
-    &mac,
-    ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-    &service_data,
-).await?;
+let notification: AuditNotificationRequest = /* build typed request */;
+client.confirmed_audit_notification(&mac, &notification).await?;
+client.unconfirmed_audit_notification(&mac, &notification).await?;
 
-client.unconfirmed_request(
-    &mac,
-    UnconfirmedServiceChoice::UNCONFIRMED_AUDIT_NOTIFICATION,
-    &service_data,
-).await?;
-
-let query_request: AuditLogQueryRequest = /* build typed request */;
-let mut query_data = BytesMut::new();
-query_request.try_encode(&mut query_data)?;
-let raw_ack = client.confirmed_request(
-    &mac,
-    ConfirmedServiceChoice::AUDIT_LOG_QUERY,
-    &query_data,
-).await?;
-let query_ack = AuditLogQueryAck::decode(&raw_ack)?;
+let query: AuditLogQueryRequest = /* build typed request */;
+let ack: AuditLogQueryAck = client.audit_log_query(&mac, &query).await?;
 ```
 
-These remain generic-client examples. The bundled server executes
-AuditLogQuery against the retained in-memory snapshot of an explicitly backed
-`AuditLogObject`, returning newest-first typed records through the existing
+The bundled server executes AuditLogQuery against the records an
+`AuditLogObject` retains, returning newest-first typed records through the existing
 ComplexACK segmentation path. ConfirmedAuditNotification and
 UnconfirmedAuditNotification receipt are available only when the server is
 configured with exactly one `audit_notification_sink` and a `ServerPolicy`
@@ -13185,7 +13207,7 @@ peer-reported payload; only the confirmed context has an invoke ID. Accepted
 lists merge or create records atomically through the sink's durable backend.
 For the built-in `AuditLogObject`, a successful confirmed receipt also stores
 its complete exact-request identity and Unix UTC completion timestamp in that
-same snapshot transaction. The 60-second / 256-entry receipt list survives a reopen;
+same journal transaction. The 60-second / 256-entry receipt list survives a reopen;
 retained duplicates are discarded before authorization without a SimpleACK
 replay. Entries expire at 60 seconds, and a stored future timestamp fails open
 rather than suppressing indefinitely. The general process-local confirmed-
@@ -13338,7 +13360,7 @@ completed receipts survive, so a confirmed notification already stored
 is still a duplicate afterwards. AuditLogQuery then returns no records, since
 it returns notifications only; ReadRange shows the purge record.
 
-Both stage like a Enable write, so the commit runs with the database
+Both stage like an Enable write, so the commit runs with the database
 guard dropped and the log serves the new state only once storage holds it.
 A WritePropertyMultiple that turns Enable off and then writes
 Buffer_Size stages the two together as one commit, made off the guard as
@@ -13350,7 +13372,7 @@ served state, and a log dropped with changes still staged commits the served
 state as it goes. A staged notification batch is left as it stands, since
 the log takes a batch whose commit succeeded.
 A commit that fails refuses the write or the purge with
-`DEVICE / OPERATIONAL_PROBLEM` and leaves the log as it was; a Enable
+`DEVICE / OPERATIONAL_PROBLEM` and leaves the log as it was; an Enable
 write whose commit fails is refused the same way. Changes to one log land one
 at a time, in the order they were staged, so a notification batch lands whole
 on one side of a purge: a batch already committing when the purge is asked for
@@ -13793,6 +13815,7 @@ The server automatically dispatches:
 - TimeSynchronization, UTCTimeSynchronization (opt-in source, step and rate limits, and an off switch; a policy that is off or accepts no source also drops both from Protocol_Services_Supported: [time synchronization policy](time-sync-policy.md))
 - UnconfirmedTextMessage
 - UnconfirmedEventNotification (offered to the Notification Forwarder objects)
+- WriteGroup (mutation-gated, one decision per Channel write; no response)
 - UnconfirmedAuditNotification (explicit sink and its own `ServerPolicy` approval, denied by default; no response or duplicate tracking)
 
 **Outgoing (server-initiated):**
@@ -14081,9 +14104,9 @@ A node's server takes the same handler, on the builder given to
 disables communication outright and the type has no variant for it.
 `EnableDisable::from(state)` gives the wire value (0 or 2), and
 `DccState::initiation_restricted()` says whether the server is holding back
-what it would start. Only an accepted DeviceCommunicationControl request and
-the expiry of its duration change the state, and every start begins at
-`Enable`.
+what it would start. An accepted DeviceCommunicationControl request, the
+expiry of its duration and an accepted WARMSTART or COLDSTART change the
+state, and every start begins at `Enable`.
 
 ### The Device clock's zone
 
@@ -14828,8 +14851,8 @@ fixes them, and the warning logged with each skip gives the finer reason:
   `cov_retry_timeout_ms` held to a minute (#1322, #1368)
 - Event notifications waiting for their Device recipient's I-Am: at most
   1,024 at once, across every device (#1368)
-- `comm_state`: `Arc<CommState>`, a lock-free DCC state that only the DCC
-  timer (an accepted request and its expiry) changes
+- `comm_state`: `Arc<CommState>`, a lock-free DCC state that an accepted
+  request, its expiry and an accepted WARMSTART or COLDSTART change
 
 ---
 
@@ -15068,9 +15091,10 @@ address and found another device there (#2795). What this leaves: a read
 moves a following handle once its old address misses one identity question
 (about 24 s at the default timers; about 3 to 6 s for a routed address with
 no row) while another address names the instance, and later writes go to
-the new place. A routed device's path through its router is #2823. Nothing
-in BACnet/IP is authenticated, so a station answering the client's question
-as the instance at its own address, while the device itself hasn't claimed
+the new place. The router a routed device is reached through is not the
+handle's to change: the client moves it by its own checks, two of them a
+minute apart (#2823). Nothing in BACnet/IP is authenticated, so a station
+answering the client's question as the instance at its own address, while the device itself hasn't claimed
 it by the time the claims are asked, can't be told from the device having
 moved there, and is placed (#2824). That class takes in a device absent or
 silent to the Who-Is; one slower to answer it than the settle time, and
@@ -15201,8 +15225,11 @@ the client fails to send is asked again, and is no refusal by the device.
 
 Every call fails with `OpsError` (`#[non_exhaustive]`): `Parse { what,
 input, reason }` for text that names nothing this client can address,
-`UnknownDevice { target }` (also a B/IPv6 node that doesn't say its VMAC),
+`UnknownDevice { target, asked }` (also a B/IPv6 node that doesn't say its
+VMAC; `asked` is where the last Who-Is for it went unanswered),
 `Ambiguous { instance, candidates }` (the addresses as `DeviceAddress`),
+`NotConfirmed`, `TableFull` and `NoRoomForRoute` for a device that can't be
+placed for certain (see `Client::device` above),
 `Unreachable { device, source }` for a timeout, a link failure (a
 transaction state machine's TSM_TIMEOUT abort included) or a router's
 network reject (`Error::NetworkRejected`, after which a following `Device`
@@ -15216,7 +15243,10 @@ object again, or saying more remain with no new object), and
 `NoPriorityArray { device, object, relinquished }` ([writes and
 priorities](#writes-and-priorities)). `Together(TogetherError)` is a
 request held back from the ones [kept together](#requests-kept-together),
-with nothing sent.
+with nothing sent. `ObjectList { index, total, source }` is an Object_List
+that failed at one element, `Watch(WatchError)` a watch that couldn't be made or
+changed, `ScPort(ScPortFault)` a step on a BACnet/SC port's certificates, and
+`Tls(ScTlsConfigError)` (feature `sc-tls`) TLS material a configuration refused.
 `error.unreachable()`, `error.timed_out()` and `error.remote()` answer the
 usual questions. Its text is the low-level error's, and its `source()` that
 error's own source, so a printed chain names each cause once.
@@ -15328,7 +15358,8 @@ An `Update` (`#[non_exhaustive]`) carries:
   `Unreachable` for it while the hub looks for its device, and one that names
   its instance with the address until that device is back), `Unconfirmed` (the
   device there doesn't say which it is, or whether it is the one named),
-  `Capped` (the
+  `ForeignSender { sender }` (its notifications name another device as their
+  sender, so the point is polled), `Capped` (the
   watch's cap on the device's subscriptions is held by points ranked ahead),
   `IncrementRefused` (the device refused the subscription carrying the point's
   own increment) or `Silent` (a check read found the subscription silent);
@@ -16342,9 +16373,9 @@ row constants.
 |---|---|
 | `Hub::new(..) -> Result<Hub, String>`, subscriber ranges handed out in turn, wrapping after 256 hubs made | `Result<Hub, WatchError>` (`Settings`, `NoRuntime`, `Hubs`); the next range no live hub holds, going round, given back once the hub is gone (#2561) |
 | `watch::Point { device: u32, .. }`, `Copy` | `watch::Point { device: DeviceAddress, .. }`, `Clone`, from `Device::point`; entries, schedulers and subscription targets key on the address, never an instance lookup |
-| `watch::Point { device: DeviceAddress, .. }` | `watch::Point { device: Target, .. }`: `Binding::At(address)`, or `Binding::Follows { instance, network }`, which the hub follows; `Device::point` picks by the handle (#2795) |
+| `watch::Point { device: DeviceAddress, .. }` | `watch::Point { device: Binding, .. }`: `Binding::At(address)`, or `Binding::Follows { instance, network }`, which the hub follows; `Device::point` picks by the handle (#2795) |
 | a following handle's points pinned at its address, given up with `Why::Moved` | following its instance: `Update::{at, instance, moved}`, `Snapshot::moved`, `Lease::at` |
-| a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); a routed device's path is #2823; a new handle is placed only where a device answered as its instance (#2795, #2824) |
+| a following handle moving on the discovery table's rows, and with the hub's look | a read moves it only once its own address, asked, isn't the device (one missed question counts) and the new address names it; a write never moves it (`OpsError::NotConfirmed`); the router of a routed device changes by the client's own checks or a registration by hand (#2823); a new handle is placed only where a device answered as its instance (#2795, #2824) |
 | `watch::{Hub, Lease, Changes, Snapshot, Samples, Sample, WatchOptions, Reads, Backoff, Fallback, MissingDevice, Lifetime, HubStats, renewal_margin, first, POINT_PROPERTIES, MISSING, MIN_POLL, POLL_FLOOR, MAX_ROWS, MAX_SAMPLES}` | the same names under `watch::hub` |
 | `watch::{State, Source}` (the snapshot's) | `watch::hub::{Phase, Source}`; `watch::State` is the update's one state with its reason |
 | a point whose instance two addresses claim failing its start as ambiguous | two points, one an address |
@@ -16401,8 +16432,8 @@ a checked 1 to 16 (`Priority::new(8)?`, `"8".parse()`, constants such as
   (`priority`), who holds it (`Occupancy::{NotCommandable, Empty, Held,
   Unknown}`), what the write replaces (`before`), the `Effect` on
   Present_Value (`Changes { from, to }`, `Unchanged { held_by }` when a
-  stronger slot keeps control, or `Unknown` when the device wouldn't give
-  the slots), the `PriorityView`, and `denied` when the policy would
+  stronger slot keeps control, `NotPresentValue` for a write to another
+  property, or `Unknown` when the device wouldn't give the slots), the `PriorityView`, and `denied` when the policy would
   refuse it.
 
 The client's `WritePolicy` refuses priorities 1, 2, 5 and 6 by default
@@ -16482,7 +16513,7 @@ And where that network has no rate of its own, it also has its turn at the
 places that units owe, as a request elsewhere does. On a network with a rate of
 its own it can still wait until a long unit, there or elsewhere, is through and
 all that it owes is paid, and such requests pile up if they come more often than
-units begin there (#3297).
+units begin there (#3318).
 
 On the path, what a [unit](#requests-kept-together) that has begun still
 sends goes first. After that three kinds go in turn: new units, the
@@ -16615,8 +16646,7 @@ async fn raise(device: &Device) -> Result<f64, OpsError> {
   [the order of the requests](#the-order-of-the-requests).
 - **The wait for the first request** can be long among many units, and isn't
   part of the longest time. The documentation of `Device::together` gives
-  numbers and the cases that take longest, one of them without an end
-  (#3290). A timeout of your own around the call limits it, and has to leave
+  numbers and the cases that take longest. A timeout of your own around the call limits it, and has to leave
   room for it. That timeout alone doesn't tell whether something was sent: note
   inside the future, just before its write, that it got there.
 - **A long unit behind a router** makes requests to other networks wait after it
@@ -17119,8 +17149,8 @@ shown as `ROUTER/NETWORK`.
   default as a `RoutedPathStatus` (`max_npdu`, `source` as
   `RoutedPathLimitSource`, the configured and learned values, and
   `below_minimum_reject_seen`), with `too_long_reject_drops`,
-  `below_minimum_reject_drops` and `off_path_answer_drops` (answers refused
-  for the path they came by, #2831). `status(&path)` reads one path, the default
+  `below_minimum_reject_drops`, `off_path_answer_drops` (answers refused
+  for the path they came by, #2831) and `network_number_disagreements` (#2826). `status(&path)` reads one path, the default
   `bacnet_ops::client::DEFAULT_ROUTED_PATH_MAX_NPDU` (228 octets, the
   low-level client's `bacnet_client::client::DEFAULT_ROUTED_PATH_MAX_NPDU`)
   when it is not listed. It serializes with `source` as `default`,
@@ -17167,7 +17197,8 @@ behind. Add a `bacnet-tool` dependency and change the paths:
 | `bacnet_ops::destination` | private to `bacnet-cli`, its only user |
 
 `bacnet-ops` itself gains three public items the moved code reads:
-`client::rpm_rows`, `format::timestamp_text` and `format::alarms::cell`.
+`raw::rpm_rows` (`client::rpm_rows` in 0.16), `format::timestamp_text` and
+`format::alarms::cell`.
 `bacnet_ops::decode` stays where it was: the frame summaries
 (`decode::frame`), the field trees (`decode::tree`: `Field`, `decode_tree`,
 `decode_npdu_tree`, `decode_apdu_tree`, which the Python bindings use too,
@@ -17327,8 +17358,7 @@ All positive values remain compatible, including 1/1, 65535/65535, 1200/480 and
 useful services. No positive floor or Max-NPDU/Max-BVLC relationship is imposed.
 Local defaults, adapter caps and independent per-peer outgoing budgets remain
 unchanged; generic codecs/constructors and manual raw sending still permit zero
-syntax. Post-start public mutation is outside this receive guard. #519 remains
-open/partial; closed #517 identity acceptance and lifetime exclusions remain valid.
+syntax. Post-start public mutation is outside this receive guard.
 
 ```rust
 use bacnet_client::client::BACnetClient;
@@ -17395,7 +17425,7 @@ let serial = TokioSerialPort::open(&SerialConfig {
 })?;
 
 // Seeed Studio RS-485 Shield: GPIO18 for DE/RE, active-high, at the
-// port's 76800 baud (unchecked until #2989)
+// port's 76800 baud (unchecked until #2990)
 let port = GpioDirectionPort::new(serial, "/dev/gpiochip0", 18, true, 76800)?;
 let config = MstpConfig {
     this_station: 1,
@@ -17477,7 +17507,7 @@ A transport reports its registration capability through `TransportPort::bip_port
 - **BBMD** adds BBMD_Broadcast_Distribution_Table and BBMD_Foreign_Device_Table (BACnetLISTs of `BACnetBDTEntry` and `BACnetFDTEntry`) and BBMD_Accept_FD_Registrations. The object holds the transport's own BBMD state through the `bacnet_types::bip_port::BbmdTables` view and reads it on every property read, so a BDT change, a new or expired registration, or a policy change made through `BipTransport::bbmd_state()` shows on the next read. FDT entries carry each registrant's time to live and the seconds it has left, grace period included; an entry past its time no longer appears even before the purge task removes it. The BDT includes the BBMD's own row.
 - **NORMAL** has none of them: reading one answers UNKNOWN_PROPERTY.
 
-In BBMD mode BBMD_Broadcast_Distribution_Table and BBMD_Accept_FD_Registrations are writable (Clauses 12.56.34, 12.56.35, #1578), and the PICS draft lists them so. A written BDT is checked on its own against the transport's BDT policy at once, through `BbmdTables::check_value` (whose default checks it with `check_broadcast_distribution_table`; `BipTransport`'s view checks the rows itself and leaves the NAT rules for activation, below): a row with no host, a host name, an IPv6 host or no mask, or a table `BbmdState::set_bdt` would refuse, answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. An accepted write waits: Changes_Pending reads TRUE and the property reads back the value written, while the BBMD keeps using the old one, so a Read-BDT still answers with the BDT in use (Clause 12.56.13, 12.56.34). For ACTIVATE_CHANGES or WARMSTART the server first checks, changing nothing, that the transport would still take the pending values (`ObjectDatabase::check_network_port_changes`), and refuses with PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1) before the handler runs if not, so a handler never schedules a restart for a request that fails. Once the handler accepts, the server calls `ObjectDatabase::activate_network_port_changes` under the same database lock, which hands the values to the transport (`BbmdTables::activate`, all or none per port, not across ports) and clears Changes_Pending; a refusal then, which only a race with a change to the transport can cause, gets the same Error PDU, and the values stay pending. The rows take writes only on a server or endpoint with a ReinitializeDevice handler (`on_reinitialize`, on a server builder or the one a node is given), and only when the transport's view takes changes (`BbmdTables::can_change`, `ForeignRegistration::can_change`, true for `BipTransport`'s views): otherwise nothing could activate them, so a write answers WRITE_ACCESS_DENIED and the PICS lists them read-only. Turning registrations off keeps the foreign-device policy for when they are turned on again; with none kept, `ForeignDevicePolicy::default()` applies. **Security:** that default has no allowed-source list, so on a BBMD started without a policy, writing TRUE to BBMD_Accept_FD_Registrations lets any source register; start the BBMD with the policy you want, then switch it off, if it should come back restricted. With a persisted-BDT file (`set_bdt_persist_path`), an activated BDT is saved there, replacing the file whole through a temporary file and a rename, so a restart starts from it (#1826). The save runs on a thread of its own after the activation has released its locks, which a runtime shutdown doesn't cancel; a save older than one already written is skipped, so the file always ends with the newest table, and a save that never runs or panics counts as failed. A failed save is logged at warn and counted in `BipTransport::bdt_persist_failures`, and the BBMD keeps using the new BDT. In FOREIGN mode FD_BBMD_Address and FD_Subscription_Lifetime are writable the same way (Clauses 12.56.37, 12.56.38, #1825), and wait for the same activation. A written value is checked at once with the other one waiting, through `ForeignRegistration::check`: the BBMD must be an IPv4 host and a nonzero port that a start would accept (not the unspecified, a broadcast or a multicast address, nor the device's own address), and the time-to-live must be nonzero. The BBMD may instead be a host name in the RFC 1123 form with a nonzero port, checked for its form only. Anything else answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. A client can't see `ForeignDeviceConfig::renewal_interval`, so a new lifetime cuts a configured interval to at most half of it rather than being refused. Only a running transport takes a change, since only its node knows the address it is bound to: while it is stopped the rows answer WRITE_ACCESS_DENIED, and values accepted while it ran, left pending across a stop, fail the check before the handler runs, so ACTIVATE_CHANGES answers PROPERTY / INVALID_CONFIGURATION_DATA. A lifetime over 65535 is out of range for its Unsigned16 type. On activation the running foreign device drops the attempt in flight and sends its next Register-Foreign-Device to the new BBMD with the new time-to-live at once; a lease the old BBMD granted no longer counts, so `bvlc_client_snapshot().foreign_registration` shows the device unregistered until the new BBMD answers, while a new time-to-live for the same BBMD keeps the lease it has. Broadcasts made after a move to another BBMD are held, as at start, until that BBMD answers the first registration (Annex J.4.5). A later restart uses the new values (`BipTransport::foreign_device_config`). A host name is looked up at each activation (#1852), on the side, so the activation never waits for it: by the system's resolver on Tokio's blocking pool, or by the `bacnet_transport::bbmd_lookup::BbmdResolver` given to `BipTransport::set_bbmd_resolver` (or to the client and endpoint builders' `bbmd_resolver`, #2307). A resolver answers with addresses of either family, and B/IP takes the IPv4 ones. The device then moves to the first address it can register with, as it would for an address. Later lookups run alongside the registration attempts (the first after a start, renewals and retries), at most one every 30 seconds, so a 1-second lifetime drives one query every 30 seconds rather than two a second: the attempt still goes to the address in use, and a lookup that finds the BBMD elsewhere moves the device, which registers there at once. One resolver call runs at a time; a name activated while one runs is looked up when it ends. While the address in use is still among the answers the device stays put, so a name with several addresses doesn't move it. A lookup that fails, has no answer after 10 seconds, finds no IPv4 address, finds only addresses a start would refuse, or ends without an answer (a panicking resolver, a runtime shutting down) leaves the device registering with the address it had (before the first success, the BBMD it used before the name) and is logged and counted in the snapshot's `bbmd_lookups`, `bbmd_lookup_failures` and `last_bbmd_lookup_failure`. The row reads back the name throughout, and `foreign_device_config` the address in use. With `BipTransport::set_release_previous_bbmd(true)` (off by default; the client and endpoint builders' `release_previous_bbmd(true)`, #2307), a move to another BBMD, by activation or because the BBMD's host name now resolves elsewhere, also has the node engine send the old BBMD one Delete-Foreign-Device-Table-Entry for the device's own address, after the first registration with the new BBMD and given up after the old registration's response timeout (3 seconds, or its renewal interval when shorter), so its entry goes before its time-to-live and grace period run out (Annex J.2.9, J.5.2.3, #1852; `Foreign::release_previous` in `bacnet-bip-core`, #2307); a NAK or silence never fails the move and is counted in the snapshot's `previous_release_refused` and `previous_release_unanswered`. This stack's own BBMD refuses such a deletion unless its management access list names the device. The request names the device's own local address (`link().address`; on a wildcard bind, the default-route address): behind a NAT router, or on a multi-homed host whose registration left from another address, the old BBMD knows the device by another address and will usually refuse (counted), and in a rare case it could delete another device's entry registered from the same private address and port on its side. Those are further reasons the option is off by default. The other configuration rows stay read-only and answer WRITE_ACCESS_DENIED. A transport configured both as a BBMD and as a foreign device has no single mode, and starting with a port registered on it fails with an error that says so. After the owner stops, the port keeps reporting the last published mode, as it keeps the last published bind; a BBMD's rows then show the stopped transport's tables as they were left, until a new registration. On an IPv4 BBMD port the transport can run behind a NAT router, so the port also serves BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address (Clauses 12.56.32, 12.56.33; Table 12-71 footnotes 9 and 10, #940): FALSE and the unset address (no host, port 0) until NAT is configured. Both are writable the same way, since this stack never discovers the global address, and the three NAT-related rows can be written in any order. A write is checked on its own (`BbmdTables::check_value`): a BDT against the row policy, a global address as an IPv4 unicast host and nonzero port (not the unspecified, broadcast, a multicast or a loopback address), or the unset sentinel; a host name, an IPv6 host or anything else answers PROPERTY / VALUE_OUT_OF_RANGE. The rules that tie them together are checked at ReinitializeDevice, before the handler runs (`BbmdTables::check`): behind NAT a BDT with rows must list the global address, every row must be two-hop, and NAT needs a global address; a set that breaks them answers PROPERTY / INVALID_CONFIGURATION_DATA and stays pending. So moving the global address while NAT is on takes a new address and a BDT that lists it, activated together (`Tables::set_nat_and_bdt` in the core). Turning NAT off drops the BDT row of the old global address, from a BDT written in the same activation too, and adds the local own row. The private ranges are configuration only. With a persisted-BDT file, an activation that changed BACnet_IP_NAT_Traversal or BACnet_IP_Global_Address saves the NAT setting (on or off, and the global address) with the BDT, and every later save carries it, as does every save after a start that loaded a file holding one; a restart loads the three together, and the saved setting wins over the configured one, as the saved BDT does, with a warning when the two differ. Until then a BDT-only activation saves the rows alone, so a NAT setting changed in the configuration still applies at the next start. A pending set that's invalid as a whole (NAT on with no global address, or with a BDT that doesn't list it or has a one-hop row) makes every ReinitializeDevice ACTIVATE_CHANGES and WARMSTART on the device answer PROPERTY / INVALID_CONFIGURATION_DATA until it's fixed, since the check covers all pending Network Port values. To clear it, write BACnet_IP_NAT_Traversal FALSE, or write back the BDT and global address the BBMD runs with (a Read-BDT still answers with the BDT in use), or a pair that fits together, then activate. From claim 24, a peer can also [drop what waits](#validating-and-discarding-pending-changes) with DISCARD_CHANGES. A port whose transport can use B/IP multicast (an explicit interface, NORMAL or BBMD mode, not sharing its port by address, and a port for the group) also serves BACnet_IP_Multicast_Address, in whichever state, through the `bacnet_types::bip_port::IpMulticast` view in `BipPort::multicast` (Clause 12.56.26; Table 12-71 footnote 7, #941): the group as four octets, or 0.0.0.0 while multicast is off. So every NORMAL or BBMD B/IP port with an explicit interface now lists the row, multicast on or off. On a NORMAL port it is writable the same way, with a ReinitializeDevice handler: a written group must be four octets, class D outside 224.0.0.0/24, or 0.0.0.0, or it answers PROPERTY / VALUE_OUT_OF_RANGE; the written value reads back with Changes_Pending TRUE while the old group stays in use, and activation moves the running transport to it ([B/IP multicast](#bip-multicast-bip-m)). A listener that can't be bound or joined fails the activation with the old group still in use. **Deviation:** Clause 12.56.26 makes the property writable whenever it is present, but on a server or endpoint without a ReinitializeDevice handler nothing could activate a written group, so, as with the BBMD rows (#1578), the row is served read-only there (WRITE_ACCESS_DENIED, and the PICS lists it read-only) rather than left out. A group activated this way is kept by a later start, and across a new process with `BipTransport::set_multicast_persist_path` (#1954). Endpoint nodes publish it too. On a BBMD port the row is writable the same way, and a written group goes in with the BBMD rows in one activation, both or neither, since the BBMD's own BDT row depends on the group ([B/IP multicast](#bip-multicast-bip-m), J.8.3, #1963).
+In BBMD mode BBMD_Broadcast_Distribution_Table and BBMD_Accept_FD_Registrations are writable (Clauses 12.56.34, 12.56.35, #1578), and the PICS draft lists them so. A written BDT is checked on its own against the transport's BDT policy at once, through `BbmdTables::check_value` (whose default checks it with `check_broadcast_distribution_table`; `BipTransport`'s view checks the rows itself and leaves the NAT rules for activation, below): a row with no host, a host name, an IPv6 host or no mask, or a table `BbmdState::set_bdt` would refuse, answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. An accepted write waits: Changes_Pending reads TRUE and the property reads back the value written, while the BBMD keeps using the old one, so a Read-BDT still answers with the BDT in use (Clause 12.56.13, 12.56.34). For ACTIVATE_CHANGES or WARMSTART the server first checks, changing nothing, that the transport would still take the pending values (`ObjectDatabase::check_network_port_changes`), and refuses with PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1) before the handler runs if not, so a handler never schedules a restart for a request that fails. Once the handler accepts, the server calls `ObjectDatabase::activate_network_port_changes` under the same database lock, which hands the values to the transport (`BbmdTables::activate`, all or none per port, not across ports) and clears Changes_Pending; a refusal then, which only a race with a change to the transport can cause, gets the same Error PDU, and the values stay pending. The rows take writes only on a server or endpoint with a ReinitializeDevice handler (`on_reinitialize`, on a server builder or the one a node is given), and only when the transport's view takes changes (`BbmdTables::can_change`, `ForeignRegistration::can_change`, true for `BipTransport`'s views): otherwise nothing could activate them, so a write answers WRITE_ACCESS_DENIED and the PICS lists them read-only. Turning registrations off keeps the foreign-device policy for when they are turned on again; with none kept, `ForeignDevicePolicy::default()` applies. **Security:** that default has no allowed-source list, so on a BBMD started without a policy, writing TRUE to BBMD_Accept_FD_Registrations lets any source register; start the BBMD with the policy you want, then switch it off, if it should come back restricted. With a persisted-BDT file (`set_bdt_persist_path`), an activated BDT is saved there, replacing the file whole through a temporary file and a rename, so a restart starts from it (#1826). The save runs on a thread of its own after the activation has released its locks, which a runtime shutdown doesn't cancel; a save older than one already written is skipped, so the file always ends with the newest table, and a save that never runs or panics counts as failed. A failed save is logged at warn and counted in `BipTransport::bdt_persist_failures`, and the BBMD keeps using the new BDT. In FOREIGN mode FD_BBMD_Address and FD_Subscription_Lifetime are writable the same way (Clauses 12.56.37, 12.56.38, #1825), and wait for the same activation. A written value is checked at once with the other one waiting, through `ForeignRegistration::check`: the BBMD must be an IPv4 host and a nonzero port that a start would accept (not the unspecified, a broadcast or a multicast address, nor the device's own address), and the time-to-live must be nonzero. The BBMD may instead be a host name in the RFC 1123 form with a nonzero port, checked for its form only. Anything else answers PROPERTY / VALUE_OUT_OF_RANGE and changes nothing. A client can't see `ForeignDeviceConfig::renewal_interval`, so a new lifetime cuts a configured interval to at most half of it rather than being refused. Only a running transport takes a change, since only its node knows the address it is bound to: while it is stopped the rows answer WRITE_ACCESS_DENIED, and values accepted while it ran, left pending across a stop, fail the check before the handler runs, so ACTIVATE_CHANGES answers PROPERTY / INVALID_CONFIGURATION_DATA. A lifetime over 65535 is out of range for its Unsigned16 type. On activation the running foreign device drops the attempt in flight and sends its next Register-Foreign-Device to the new BBMD with the new time-to-live at once; a lease the old BBMD granted no longer counts, so `bvlc_client_snapshot().foreign_registration` shows the device unregistered until the new BBMD answers, while a new time-to-live for the same BBMD keeps the lease it has. Broadcasts made after a move to another BBMD are held, as at start, until that BBMD answers the first registration (Annex J.4.5). A later restart uses the new values (`BipTransport::foreign_device_config`). A host name is looked up at each activation (#1852), on the side, so the activation never waits for it: by the system's resolver on Tokio's blocking pool, or by the `bacnet_transport::bbmd_lookup::BbmdResolver` given to `BipTransport::set_bbmd_resolver` (or to the client builder's and a node's `BipLink`'s `bbmd_resolver`, #2307). A resolver answers with addresses of either family, and B/IP takes the IPv4 ones. The device then moves to the first address it can register with, as it would for an address. Later lookups run alongside the registration attempts (the first after a start, renewals and retries), at most one every 30 seconds, so a 1-second lifetime drives one query every 30 seconds rather than two a second: the attempt still goes to the address in use, and a lookup that finds the BBMD elsewhere moves the device, which registers there at once. One resolver call runs at a time; a name activated while one runs is looked up when it ends. While the address in use is still among the answers the device stays put, so a name with several addresses doesn't move it. A lookup that fails, has no answer after 10 seconds, finds no IPv4 address, finds only addresses a start would refuse, or ends without an answer (a panicking resolver, a runtime shutting down) leaves the device registering with the address it had (before the first success, the BBMD it used before the name) and is logged and counted in the snapshot's `bbmd_lookups`, `bbmd_lookup_failures` and `last_bbmd_lookup_failure`. The row reads back the name throughout, and `foreign_device_config` the address in use. With `BipTransport::set_release_previous_bbmd(true)` (off by default; the client builder's and a node's `BipLink`'s `release_previous_bbmd(true)`, #2307), a move to another BBMD, by activation or because the BBMD's host name now resolves elsewhere, also has the node engine send the old BBMD one Delete-Foreign-Device-Table-Entry for the device's own address, after the first registration with the new BBMD and given up after the old registration's response timeout (3 seconds, or its renewal interval when shorter), so its entry goes before its time-to-live and grace period run out (Annex J.2.9, J.5.2.3, #1852; `Foreign::release_previous` in `bacnet-bip-core`, #2307); a NAK or silence never fails the move and is counted in the snapshot's `previous_release_refused` and `previous_release_unanswered`. This stack's own BBMD refuses such a deletion unless its management access list names the device. The request names the device's own local address (`link().address`; on a wildcard bind, the default-route address): behind a NAT router, or on a multi-homed host whose registration left from another address, the old BBMD knows the device by another address and will usually refuse (counted), and in a rare case it could delete another device's entry registered from the same private address and port on its side. Those are further reasons the option is off by default. The other configuration rows stay read-only and answer WRITE_ACCESS_DENIED. A transport configured both as a BBMD and as a foreign device has no single mode, and starting with a port registered on it fails with an error that says so. After the owner stops, the port keeps reporting the last published mode, as it keeps the last published bind; a BBMD's rows then show the stopped transport's tables as they were left, until a new registration. On an IPv4 BBMD port the transport can run behind a NAT router, so the port also serves BACnet_IP_NAT_Traversal and BACnet_IP_Global_Address (Clauses 12.56.32, 12.56.33; Table 12-71 footnotes 9 and 10, #940): FALSE and the unset address (no host, port 0) until NAT is configured. Both are writable the same way, since this stack never discovers the global address, and the three NAT-related rows can be written in any order. A write is checked on its own (`BbmdTables::check_value`): a BDT against the row policy, a global address as an IPv4 unicast host and nonzero port (not the unspecified, broadcast, a multicast or a loopback address), or the unset sentinel; a host name, an IPv6 host or anything else answers PROPERTY / VALUE_OUT_OF_RANGE. The rules that tie them together are checked at ReinitializeDevice, before the handler runs (`BbmdTables::check`): behind NAT a BDT with rows must list the global address, every row must be two-hop, and NAT needs a global address; a set that breaks them answers PROPERTY / INVALID_CONFIGURATION_DATA and stays pending. So moving the global address while NAT is on takes a new address and a BDT that lists it, activated together (`Tables::set_nat_and_bdt` in the core). Turning NAT off drops the BDT row of the old global address, from a BDT written in the same activation too, and adds the local own row. The private ranges are configuration only. With a persisted-BDT file, an activation that changed BACnet_IP_NAT_Traversal or BACnet_IP_Global_Address saves the NAT setting (on or off, and the global address) with the BDT, and every later save carries it, as does every save after a start that loaded a file holding one; a restart loads the three together, and the saved setting wins over the configured one, as the saved BDT does, with a warning when the two differ. Until then a BDT-only activation saves the rows alone, so a NAT setting changed in the configuration still applies at the next start. A pending set that's invalid as a whole (NAT on with no global address, or with a BDT that doesn't list it or has a one-hop row) makes every ReinitializeDevice ACTIVATE_CHANGES and WARMSTART on the device answer PROPERTY / INVALID_CONFIGURATION_DATA until it's fixed, since the check covers all pending Network Port values. To clear it, write BACnet_IP_NAT_Traversal FALSE, or write back the BDT and global address the BBMD runs with (a Read-BDT still answers with the BDT in use), or a pair that fits together, then activate. From claim 24, a peer can also [drop what waits](#validating-and-discarding-pending-changes) with DISCARD_CHANGES. A port whose transport can use B/IP multicast (an explicit interface, NORMAL or BBMD mode, not sharing its port by address, and a port for the group) also serves BACnet_IP_Multicast_Address, in whichever state, through the `bacnet_types::bip_port::IpMulticast` view in `BipPort::multicast` (Clause 12.56.26; Table 12-71 footnote 7, #941): the group as four octets, or 0.0.0.0 while multicast is off. So every NORMAL or BBMD B/IP port with an explicit interface now lists the row, multicast on or off. On a NORMAL port it is writable the same way, with a ReinitializeDevice handler: a written group must be four octets, class D outside 224.0.0.0/24, or 0.0.0.0, or it answers PROPERTY / VALUE_OUT_OF_RANGE; the written value reads back with Changes_Pending TRUE while the old group stays in use, and activation moves the running transport to it ([B/IP multicast](#bip-multicast-bip-m)). A listener that can't be bound or joined fails the activation with the old group still in use. **Deviation:** Clause 12.56.26 makes the property writable whenever it is present, but on a server or endpoint without a ReinitializeDevice handler nothing could activate a written group, so, as with the BBMD rows (#1578), the row is served read-only there (WRITE_ACCESS_DENIED, and the PICS lists it read-only) rather than left out. A group activated this way is kept by a later start, and across a new process with `BipTransport::set_multicast_persist_path` (#1954). Endpoint nodes publish it too. On a BBMD port the row is writable the same way, and a written group goes in with the BBMD rows in one activation, both or neither, since the BBMD's own BDT row depends on the group ([B/IP multicast](#bip-multicast-bip-m), J.8.3, #1963).
 
 #### Validating and discarding pending changes
 
@@ -17613,7 +17643,7 @@ The BBMD state lock is a synchronous `std::sync::Mutex` (it was a Tokio mutex be
 
 ### Local Network Number controls
 
-Three owners consume the two local nonrouter controls automatically, one per transport: the full server, the shared endpoint and the standalone client. The full server and the standalone client cover B/IP in NORMAL, BBMD and configured foreign-device modes, B/IPv6 in normal and configured foreign-device modes, BACnet/SC, MS/TP and Linux Ethernet. The shared endpoint covers the three B/IP modes, BACnet/SC and MS/TP; there is no B/IPv6 or Ethernet endpoint builder. Every built-in data link transport opts in through `TransportPort::supports_local_nonrouter_number_controls`, and each owner keys only on that capability, with no per-transport branch. Only the in-process `LoopbackTransport`, which attaches an application to a router port, keeps the false default. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects, unless it is a standalone client given its number (`NetworkNumberSource::Given`, #3157).
+Three owners consume the two local nonrouter controls automatically, one per transport: the full server, the shared endpoint and the standalone client. The full server and the standalone client cover B/IP in NORMAL, BBMD and configured foreign-device modes, B/IPv6 in normal and configured foreign-device modes, BACnet/SC, MS/TP and Linux Ethernet. The shared endpoint, a `Node`, covers the three B/IP modes, B/IPv6 (`Bip6Link`), BACnet/SC and MS/TP. Ethernet has no link spec, so a node takes an `EthernetTransport` only through `Prebuilt`. No Number wire test covers a node on B/IPv6 or Ethernet. Every built-in data link transport opts in through `TransportPort::supports_local_nonrouter_number_controls`, and each owner keys only on that capability, with no per-transport branch. Only the in-process `LoopbackTransport`, which attaches an application to a router port, keeps the false default. An owner that knows its number replies to a valid local What-Is-Network-Number with a Network-Number-Is addressed to the whole local link (Clauses 6.4.19–6.4.20). A question sent to the owner alone is answered at once. One that came as a broadcast is answered after a random wait of half a second to ten seconds, and not at all when another node's Network-Number-Is is heard in that wait with the owner's number, flagged configured if the owner's own answer would be (#2597): none of these owners is a router, and Clause 6.4.19 gives such a node both options, so one question on a segment draws one answer, a router's when there is one, where every node used to send its own. A learned answer does not stand in for a configured owner's, and an answer with another number never does. Questions that arrive during the wait share its one answer, and stopping the owner drops it. There is no proactive startup announcement: the Standard asks that of configured routers, not of every nonrouter node. An explicit registered Network Port with a nonzero configured number reports `CONFIGURED` and never replaces that number from an announcement. Zero starts `UNKNOWN`; an owner without registration also starts unknown, regardless of other declared objects, unless it is a standalone client given its number (`NetworkNumberSource::Given`, #3157).
 
 An owner without a configured number takes one by one rule, the same for the full server, the shared endpoint and the standalone client (#2826, #2839): only from the answers to its own What-Is-Network-Number, when every answer heard in the window after it (the APDU timeout or ten seconds, whichever is longer, and two more) names one number, and a number other than the one it holds only after a router check, one APDU timeout and three seconds at least, finds no router on the link that routes there. A Network-Number-Is nobody asked for that names another number is a cue: the owner asks, at once the first time and then at most once per hold (a minute, doubling to ten), and takes nothing from the announcement itself. A standalone client whose options leave the asking to the application (`NetworkNumberSource::AskOnCall`, #3157) sends nothing for one. Answers that name two numbers, an answer that may have been lost, a refused check, an agreed number the one held outranks, and an answer naming another number that reaches the owner after its window was decided leave the number as it was and count as a disagreement. So a router's announcement is learned about 15 s later on a server (its window, then its 3 s notification timeout) and 18 s on an endpoint or client at the default timers, and a link whose router answers neither message leaves the number unknown: requests keep their network numbers, and a registered Network Port with a configured number is the way to set it, or `NetworkNumberSource::Given` for a standalone client. The precedence below applies to the number that rule lets through.
 
@@ -17623,19 +17653,19 @@ Routed controls, malformed payloads and unicast Network-Number-Is are ignored. A
 
 The full server publishes the number its owner holds on `NetworkLayer::local_network_number` (a `bacnet_network::network_number::LocalNetworkNumber` handle), where event routing, writes in other devices and Audit delivery read it without the database lock (#1298, #1358). With a registered Network Port the port stays the one authority: startup copies the port's number there once the bind is published, and the worker copies the port's state after each control under the same database write lock that changed it, so the handle never holds a number the port does not. Without a registered port, the handle holds the number the worker learned. A later announcement that replaces the number takes effect for the next notification or write sent. Nothing withdraws a known number, since no announcement can, so it stays until a new runtime starts again from the configured number or unknown. The standalone client publishes its learned number on its own layer the same way, where its routed requests and network broadcasts read it (#1358); neither exposes its layer. Every sender that reads the number sends a destination naming it as local traffic, with no DNET, and keys a confirmed request to the MAC it went to, since the answer comes from there with no SNET. `NetworkLayer`'s own send methods frame the destination they are given and never rewrite it, so answers to a request, and COV notifications to a subscriber, keep the route the request arrived by. The shared endpoint node's owner publishes on its own layer in the same way, a registered port's number from startup, and the endpoint's requester and source Audit routes read it (#1403); its answers also keep their route.
 
-Standalone clients start UNKNOWN on transports that opt into local nonrouter Number controls. They reply using the same validation and precedence rules, without a Device object, registered Network Port or persistence, and learn only from the answers to their own question, when every answer in the window after it names one number, and for a network they reach through a router only once no router on the link answers that it routes there; a Network-Number-Is they did not ask for that names another number is a paced cue to ask, not a number (#2826; the client's Discovery section has the rule). The full server and the shared endpoint learn by the same rule through the same owner (#2839). Unlike the other two owners, a standalone client also asks unprompted (#2572): one local-broadcast What-Is-Network-Number on first need (before its first Who-Is, or when it first stores a routed row while the number is unknown; never at start), and, once it has asked, one more each time `TransportPort::link_returns` reports the link back while the number is still unknown; a known number is not asked for again, and a change of a known number is logged as a warning. `ClientOptions::with_network_number` leaves the asking to the application, or gives the client its number, which it then holds as configured (#3157). Learning a number folds the client's discovery table to it, as the client's Discovery section describes. One 256-entry serial worker owns this state; full or closed admission drops only Number controls. A held Number send leaves routed reason-4 Reject correlation and independent APDU dispatch available. Stop aborts and joins both the Number worker and dispatch before transport cleanup, retaining their joins across a canceled stop waiter. Drop aborts both. Already transmitted bytes cannot be retracted. Controlled-client tests qualify the shared intake/lifecycle behavior; Linux NORMAL-B/IP loopback and Ethernet virtual-link tests independently observe actual reply frames. Constrained-TLS SC tests observe Hub broadcast VMAC and exact Number bytes, including replies to direct-peer queries, while ordinary confirmed client requests complete. SC stop/drop retires client connections; the external DirectListener must separately be stopped and joined before its bind is released. Pending-send/queue cancellation remains covered by the generic controlled-client tests, rather than inferred from wire silence. Rust standalone-client B/IPv6 tests independently capture normal selected-link OriginalBroadcast and configured-foreign DBTN with exact source, destination, interface and Number bytes. Positive reply fences cover UNKNOWN, precedence and invalid/admission refusal; stop and eventual Drop release the socket, and reconstruction starts UNKNOWN. These external ignored Linux tests require the integration `ipv6` feature and isolated observer; ordinary hosted CI does not execute them. They add no Python foreign-device API, configured-client authority or physical-LAN claim. Separate isolated Linux standalone-client BBMD/foreign tests capture own Original-Broadcast versus forwarding traffic and exact DBTN to the configured BBMD. Positive Number fences cover UNKNOWN, BDT/FDT admission/refusal, the refusal of another sender's Forwarded-NPDU in foreign mode, precedence and representative invalid/routed controls; registration NAKs retain DBTN attempts and the timer retries registration. An ordinary client ReadProperty completes during live Number controls, and awaited stop permits exclusive socket rebind before client Drop. No new registration policy or complete Annex J claim is added. MS/TP LoopbackSerial tests also cover the standalone client in both execution modes, with the same frame decoding and fences as the full server and shared endpoint below; its own ReadProperty to the peer completes while a Number send is held.
+Standalone clients start UNKNOWN on transports that opt into local nonrouter Number controls. They reply using the same validation and precedence rules, without a Device object, registered Network Port or persistence, and learn only from the answers to their own question, when every answer in the window after it names one number, and for a network they reach through a router only once no router on the link answers that it routes there; a Network-Number-Is they did not ask for that names another number is a paced cue to ask, not a number (#2826; the client's Discovery section has the rule). The full server and the shared endpoint learn by the same rule through the same owner (#2839). Unlike the other two owners, a standalone client also asks unprompted (#2572): one local-broadcast What-Is-Network-Number on first need (before its first Who-Is, or when it first stores a routed row while the number is unknown; never at start), and, once it has asked, one more each time `TransportPort::link_returns` reports the link back while the number is still unknown; a known number is not asked for again, and a change of a known number is logged as a warning. `ClientOptions::with_network_number` leaves the asking to the application, or gives the client its number, which it then holds as configured (#3157). Learning a number folds the client's discovery table to it, as the client's Discovery section describes. One 256-entry serial worker owns this state; full or closed admission drops only Number controls. A held Number send leaves routed reason-4 Reject correlation and independent APDU dispatch available. Stop aborts and joins both the Number worker and dispatch before transport cleanup, retaining their joins across a canceled stop waiter. Drop aborts both. Already transmitted bytes cannot be retracted. Controlled-client tests qualify the shared intake/lifecycle behavior; Linux NORMAL-B/IP loopback and Ethernet virtual-link tests independently observe actual reply frames. Constrained-TLS SC tests observe Hub broadcast VMAC and exact Number bytes, including replies to direct-peer queries, while ordinary confirmed client requests complete. SC stop/drop retires client connections; the external DirectListener must separately be stopped and joined before its bind is released. Pending-send/queue cancellation remains covered by the generic controlled-client tests, rather than inferred from wire silence. Rust standalone-client B/IPv6 tests independently capture normal selected-link OriginalBroadcast and configured-foreign DBTN with exact source, destination, interface and Number bytes. Positive reply fences cover UNKNOWN, precedence and invalid/admission refusal; stop and eventual Drop release the socket, and reconstruction starts UNKNOWN. These external ignored Linux tests require the integration `ipv6` feature and isolated observer; ordinary hosted CI does not execute them. They make no physical-LAN claim. Separate isolated Linux standalone-client BBMD/foreign tests capture own Original-Broadcast versus forwarding traffic and exact DBTN to the configured BBMD. Positive Number fences cover UNKNOWN, BDT/FDT admission/refusal, the refusal of another sender's Forwarded-NPDU in foreign mode, precedence and representative invalid/routed controls; registration NAKs retain DBTN attempts and the timer retries registration. An ordinary client ReadProperty completes during live Number controls, and awaited stop permits exclusive socket rebind before client Drop. No new registration policy or complete Annex J claim is added. MS/TP LoopbackSerial tests also cover the standalone client in both execution modes, with the same frame decoding and fences as the full server and shared endpoint below; its own ReadProperty to the peer completes while a Number send is held.
 
 The pre-1.0 Rust helper moved directly from `bacnet_objects::network_port::NetworkNumber` to `bacnet_types::network_number::NetworkNumber`, with no compatibility alias. Its default is UNKNOWN; `configured(number)` returns `None` for reserved 65535. Pure observation reports configured conflicts to the caller for logging. Shared nonrouter packet parsing and reply encoding live in `bacnet_network::network_number`, with the bounds of the wait before an answer (`ANSWER_DELAY_MIN`, `ANSWER_DELAY_MAX`); `NumberControl::WhatIs` says whether the question came as a broadcast. Registered database authority remains in the server/object adapter.
 
 Transport wrappers must delegate `TransportPort::supports_local_nonrouter_number_controls` when preserving these semantics; the default is false. This capability is independent of B/IP registration and conveys no configured-number or control-origin authority.
 
-SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization remains separate (#518). A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
+SC starts UNKNOWN with no configured SC Network Port API; unrelated configured objects provide no authority. SC logical broadcast is the BVLC broadcast destination VMAC. A direct unicast What-Is is valid, but its Number reply uses the Hub broadcast path, never the saved original-direct APDU response capability. Hub-relayed controls do not identify an originating TLS leaf; SC control-origin authorization is a router policy of its own ([Who may change routes](#who-may-change-routes-518)). A message from a direct-connection peer is never a logical broadcast, so it can ask but cannot teach.
 
 B/IP BBMD and configured foreign modes start UNKNOWN unless a Network Port is registered for them, which then supplies configured authority as in NORMAL mode. BBMD mode learns admitted Original-Broadcast, BDT Forwarded-NPDU and registered foreign-device DBTN announcements; its own Number reply is a local Original-Broadcast, which it also forwards as a Forwarded-NPDU to its BDT peers and registered foreign devices like its other broadcasts (#937). It rejects an exact self UDP source tuple before forwarded delivery or fanout, preserving the self BDT row and admitted peers on the same IP at different ports. Configured foreign mode accepts a Forwarded-NPDU only from its configured BBMD by unicast, and drops any other, counting it in `ReceiveCounters::forwarded_untrusted` (#1622); it answers by DBTN to its configured BBMD. Logical broadcast conveys no authenticated origin. Registration rejection does not suppress DBTN attempts; the registration retries continue. Shared-endpoint Number wire tests cover a BBMD node's admission and Original-Broadcast replies, a foreign-device node's forwarding from the BBMD (another sender's forwards teach nothing) and DBTN through registration rejection/retry, and a node's requester/responder progress during live controls plus stop/drop socket release. Linux loopback supplies the independent BBMD broadcast capture; foreign direct capture also runs on macOS. Existing controlled endpoint tests separately prove held-send cancellation and resumed stop. Broader shared-endpoint BBMD/foreign behavior remains experimental; only a registered Network Port adds configured authority in these modes.
 
-B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (#1579), which then supplies configured authority as on B/IP. Normal mode learns admitted OriginalBroadcast announcements and answers by multicast OriginalBroadcast on the selected link. In the Rust configured foreign-device mode, an admitted Forwarded-NPDU from the configured BBMD is a logical broadcast despite its unicast UDP hop; replies use DBTN to that BBMD. A different BBMD endpoint cannot teach. Unicast NNI, routed controls and malformed payloads remain ineligible. Existing selected-link, source-address, destination/interface and VMAC checks still apply. There is no new IPv6 endpoint builder, number setter or Python foreign-device API.
+B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (#1579), which then supplies configured authority as on B/IP. Normal mode learns admitted OriginalBroadcast announcements and answers by multicast OriginalBroadcast on the selected link. In configured foreign-device mode (Rust, or Python's `foreign_device=`, #1941), an admitted Forwarded-NPDU from the configured BBMD is a logical broadcast despite its unicast UDP hop; replies use DBTN to that BBMD. A different BBMD endpoint cannot teach. Unicast NNI, routed controls and malformed payloads remain ineligible. Existing selected-link, source-address, destination/interface and VMAC checks still apply. A node runs on B/IPv6 over a `Bip6Link`, in Python as `BACnetNode.ipv6`. The configured number comes from the registered port or, on a standalone Rust client, from `NetworkNumberSource::Given` (#3157).
 
-Linux Ethernet full servers and standalone Rust clients start UNKNOWN with no configured Ethernet Network Port authority. The AF_PACKET receive path admits only the bound MAC and all-FF broadcast, before UI, XID or TEST handling; of those, only all-FF is a logical group. As a destination, though, every MAC with the group bit (the low bit of its first octet) set is a group destination (`bacnet_transport::ethernet::is_group_mac`), so no confirmed request goes to a multicast MAC either (#1493). No station sends from a group address, so a frame whose source MAC has the group bit set is dropped before the XID and TEST handlers and before decoding, and counted in `EthernetTransport::group_source_drops()` (#1492): otherwise an answer to it, or to a confirmed request in it, would go to the whole group. This is the local single-link admission policy, not an additional quoted Clause 7 mandate. Existing self-source refusal remains. Actual isolated Docker Ethernet tests independently inspect destination/source, 802.3 length, LLC bytes, exact learned reply flag zero and padding, and verify stop/drop raw-FD release plus canceled transport-stop resumption. No privileged host interface or physical LAN is involved. The [opt-in fixture](../crates/bacnet-integration-tests/tests/ethernet_network_numbers/README.md) requires Linux and CAP_NET_RAW and is excluded from ordinary CI. There is no Ethernet endpoint builder or Python Ethernet API in this slice.
+Linux Ethernet full servers and standalone Rust clients start UNKNOWN with no configured Ethernet Network Port authority. The AF_PACKET receive path admits only the bound MAC and all-FF broadcast, before UI, XID or TEST handling; of those, only all-FF is a logical group. As a destination, though, every MAC with the group bit (the low bit of its first octet) set is a group destination (`bacnet_transport::ethernet::is_group_mac`), so no confirmed request goes to a multicast MAC either (#1493). No station sends from a group address, so a frame whose source MAC has the group bit set is dropped before the XID and TEST handlers and before decoding, and counted in `EthernetTransport::group_source_drops()` (#1492): otherwise an answer to it, or to a confirmed request in it, would go to the whole group. This is the local single-link admission policy, not an additional quoted Clause 7 mandate. Existing self-source refusal remains. Actual isolated Docker Ethernet tests independently inspect destination/source, 802.3 length, LLC bytes, exact learned reply flag zero and padding, and verify stop/drop raw-FD release plus canceled transport-stop resumption. No privileged host interface or physical LAN is involved. The [opt-in fixture](../crates/bacnet-integration-tests/tests/ethernet_network_numbers/README.md) requires Linux and CAP_NET_RAW and is excluded from ordinary CI. There is no Ethernet link spec for a node (`Prebuilt` takes the transport) and no Python Ethernet API.
 
 `send_unicast` and `send_broadcast` return an error for a short send, one that
 wrote fewer octets than the frame ("short Ethernet send: N of M octets"), and
@@ -18440,9 +18470,10 @@ What a caller sees differently:
 - A routed request whose router is the link's broadcast or a group address
   is refused before anything is sent, as the narrow requester refused it
   (#2722); so is one whose station's MAC is its network's broadcast (#2709).
-- Not yet as the narrow requester had it: a Complex-ACK naming
-  WriteProperty ends a write as success, where the narrow requester ignored
-  it (#2721).
+- A Complex-ACK naming WriteProperty ends a write with
+  `Error::UnexpectedAck`, where the narrow requester ignored it (#2721).
+  `NodeBuilder::accept_complex_ack_for_simple_services` takes it as success
+  instead.
 
 ### Bounded endpoint source READ reporting
 
@@ -18648,9 +18679,9 @@ protection and join handles for a later stop; Drop cancels and retains structura
 protection only until owned task frames quiesce. Source projection and configuration
 restrictions deactivate on sealing. Shutdown and context changes can lose
 undelivered records and pending counts. This is not a durable delivery promise
-or full Audit Reporting/BIBB/BTL conformance. Other source operations, multiple Reporters,
-selector semantics, batching/send delay, standalone source ownership and other
-transports remain outside this subset.
+or full Audit Reporting/BIBB/BTL conformance. Operations other than READ and
+WRITE, multiple Reporters, selector semantics, batching/send delay and
+standalone source ownership remain outside this subset.
 
 
 ### Object-owned Audit policy
@@ -18676,8 +18707,8 @@ a cleared WRITE bit. Actual Auditable_Operations changes bypass WRITE only while
 the effective object level is enabled. Equal-value and failed writes use ordinary
 filters. Each WPM element captures its pre-state; later elements see committed
 policy. Successful BV CREATE uses the created policy, DELETE captures it before
-removal, and failed CREATE uses Reporter fallback. Network AV creation remains
-unsupported. Source reporting ignores remote object policy.
+removal, and failed CREATE uses Reporter fallback. An Analog Value a peer
+creates works the same way. Source reporting ignores remote object policy.
 
 For those eligible actual setting changes, network WP, each WPM element and
 `BACnetServer::write_local` prepare the immediate notification before assigning
@@ -18829,8 +18860,8 @@ object copies its served data into a memory-only object. Application clones and 
 pending writes or saved-override authority; clone/drop neither saves nor corrects,
 settles or waits on the source writer. Changes to a clone remain local to it.
 Typed remote Tags decoding is available through the Rust client helper, Python
-reads and CLI reads. Other object families remain separate work
-(#1584); this Rust provisioning surface adds no Python server provisioning API.
+reads and CLI reads. In Python, the object builders that take `tags`,
+`profile_location` and `profile_name` provision the rows.
 
 ### Target Device Audit recipient
 

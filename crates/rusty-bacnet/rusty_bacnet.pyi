@@ -9035,9 +9035,9 @@ class BACnetClient:
         context-0 lighting command, context-1 xy colour or context-2 colour
         command (as ``bytes``, or the same octets in
         ``PropertyValue.application_data``), with no wrapper tag. Raises
-        ``ValueError`` for anything else, a list for one, ``TypeError`` for a
-        value of another type (a list of ints included), and ``OverflowError``
-        for integers that don't fit.
+        ``ValueError`` for anything else, a list of several values for one,
+        ``TypeError`` for a value of another type (a list of ints included),
+        and ``OverflowError`` for integers that don't fit.
         """
         ...
 
@@ -13887,7 +13887,10 @@ class BACnetNode:
         ``registered_network_port``, which describe a node's one Network
         Port, raise ValueError, even at their defaults. Add each to
         ``node.server`` before the start, with
-        ``add_bip_network_port(..., network_number=...)``.
+        ``add_bip_network_port(instance, name, network_number=...)``. Its
+        instance is the Port ID of its router port, not the network number:
+        the port's ``index`` in ``router.ports()`` plus 1, so 1 for the first
+        port the router was given.
 
         ``audit_device_bindings`` takes a Device by its network and address,
         as a ``RoutedTarget`` or ``"5:0x0a000002bac0"``: a link address

@@ -244,7 +244,7 @@ release carries the fix.
   sessions.
 - SecP384r1MLKEM1024, ML-KEM alone, and TLS 1.2 in any form.
 - **A measured connect-time cost** of the hybrid: it goes in
-  `Benchmarks.md` under #2883 once it has been measured on a quiet machine.
+  `Benchmarks.md` under #3172 once it has been measured on a quiet machine.
 
 ## What is not tested
 

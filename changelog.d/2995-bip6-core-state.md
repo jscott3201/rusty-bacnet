@@ -1,8 +1,6 @@
 ---
-section: Changed
+section: Added
 ---
-- `bacnet-bip-core` gains a `bip6` module behind a new `alloc` feature: the
-  B/IPv6 neighbour state (`Neighbours`, `ResolutionId`, `Action`, `Counters`,
-  `OnLink`, `random_vmac`), which the B/IPv6 transport runs on, and a
-  `test-support` feature for a host's tests. Not breaking for applications
-  (#2995).
+- **Rust API:** `bacnet-bip-core` has the B/IPv6 neighbour state without I/O,
+  in a `bip6` module behind the new `alloc` feature; the B/IPv6 transport runs
+  on it (#2995).

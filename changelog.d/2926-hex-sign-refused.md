@@ -1,7 +1,7 @@
 ---
 section: Fixed
 ---
-- Hex text no longer takes a sign: an MCP cursor or sealed write token, the
-  MCP decode tool's octets, a MAC target such as `+f:00:00:00:00:00` and a
-  write-ledger entry each read `+f` as the octet `0x0F`, and now refuse it
+- Hex text no longer takes a sign: `+f` in a MAC target, an MCP cursor or
+  token, or octets to decode was read as `0x0F` and is now refused. An MS/TP
+  target's hex form takes one or two digits, so `mstp:0x005` is refused
   (#2926).

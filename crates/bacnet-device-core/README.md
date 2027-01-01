@@ -35,6 +35,10 @@ the database guard, the transport, addressing and time.
   feature a `Reporter` answers the service and queues its reports as it
   does the other COV notifications. A firmware image leaves it off unless
   it serves the service: it adds about 134 KB of flash on a Cortex-M3.
+- `zone-writes`, which `std` turns on, lets a peer write the Device's
+  UTC_Offset and Daylight_Savings_Status when the clock is built with
+  `DeviceClock::with_writable_zone` (#2395), and turns on `bacnet-objects`'
+  feature of the same name. Off, both properties are read-only to a peer.
 - `bacnet-server` runs its ReadProperty, ReadPropertyMultiple,
   WriteProperty, WritePropertyMultiple, Who-Is and Who-Has on it, through
   the staged functions in `read`, `write` and `discovery`.

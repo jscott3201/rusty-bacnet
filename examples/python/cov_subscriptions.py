@@ -13,7 +13,6 @@ from rusty_bacnet import (
     BACnetServer,
     ObjectIdentifier,
     ObjectType,
-    PropertyIdentifier,
     PropertyValue,
 )
 
@@ -60,12 +59,8 @@ async def main():
         # Simulate value changes on the server
         for temp in [73.0, 74.5, 71.0, 75.0]:
             await asyncio.sleep(0.3)
-            await server.write_property_local(
-                ai1,
-                PropertyIdentifier.PRESENT_VALUE,
-                PropertyValue.real(temp), source_object=None,
-            )
-            print(f"Server wrote: {temp}")
+            await server.set_present_value_local(ai1, PropertyValue.real(temp))
+            print(f"Server set: {temp}")
 
         await asyncio.sleep(0.5)
 

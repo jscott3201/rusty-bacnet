@@ -1,6 +1,7 @@
 ---
 section: Changed
 ---
-- **Python API:** a log added with `storage_path` appends each record to `<storage_path>.journal` and
-  synchronizes it every 100 records or once a minute, where it wrote the whole log. A second server on the
-  same files raises `BacnetError`. Files 0.16 wrote are upgraded at the first start (#2921).
+- **Python API:** a log added with `storage_path` appends to a journal beside
+  it instead of writing the whole log each time: synced for each record of an
+  Audit Log, else every 100 records or once a minute. Files 0.16 wrote are
+  upgraded. A second server on them raises `BacnetError` (#2921).

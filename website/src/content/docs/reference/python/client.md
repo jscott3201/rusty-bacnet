@@ -1924,9 +1924,9 @@ application-tagged primitive (`PropertyValue.real(72.0)`), or a
 context-0 lighting command, context-1 xy colour or context-2 colour
 command (as `bytes`, or the same octets in
 `PropertyValue.application_data`), with no wrapper tag. Raises
-`ValueError` for anything else, a list for one, `TypeError` for a
-value of another type (a list of ints included), and `OverflowError`
-for integers that don't fit.
+`ValueError` for anything else, a list of several values for one,
+`TypeError` for a value of another type (a list of ints included),
+and `OverflowError` for integers that don't fit.
 
 ### BACnetClient.vt_open
 

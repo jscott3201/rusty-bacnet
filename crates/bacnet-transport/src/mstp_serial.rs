@@ -697,7 +697,7 @@ impl<S: SerialPort> GpioDirectionPort<S> {
     /// - `active_high`: If true, GPIO HIGH enables the transmitter (most
     ///   common — MAX485 DE pin is active-high). If false, GPIO LOW enables TX.
     /// - `baud_rate`: The line's baud rate. It must match the rate the
-    ///   serial port was opened at; nothing checks it yet (#2989). Frames
+    ///   serial port was opened at; nothing checks it yet (#2990). Frames
     ///   are timed at this rate: after a failed drain DE stays asserted for
     ///   the frame's time on the wire (plus a margin) and no longer, and a
     ///   write or drain is given that plus 100 ms before it is given up, so
